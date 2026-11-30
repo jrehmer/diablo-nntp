@@ -21,6 +21,7 @@ Prototype artno_t artno_nb(artno_t nb, artno_t ne, int numberingmode);
 Prototype artno_t artno_ne(artno_t nb, artno_t ne, int numberingmode);
 Prototype artno_t artno_art(artno_t nb, artno_t ne, artno_t art, int numberingmode);
 Prototype artno_t artno_input(artno_t nb, artno_t ne, artno_t in, int numberingmode);
+Prototype int artno_parse(const char *s, char **pend, artno_t *pv);
 
 
 artno_t
@@ -124,6 +125,27 @@ artno_input(artno_t nb, artno_t ne, artno_t in, int numberingmode) {
 	}
 
 	return(in);
+}
+
+/*
+ * artno_parse() - strtoll() of an article number a client sent, into *pv,
+ *		   and its end into *pend (if not NULL).  Returns -1 for a
+ *		   number that does not fit in an artno_t: strtoll() sets
+ *		   ERANGE and gives LLONG_MAX, which would stand for the
+ *		   article 9223372036854775807.  The caller answers 501, as
+ *		   for any malformed number (RFC 3977 section 3.2.1, D-344);
+ *		   leading zeroes are no overflow.
+ */
+int
+artno_parse(const char *s, char **pend, artno_t *pv)
+{
+	char *e;
+
+	errno = 0;
+	*pv = strtoll(s, &e, 10);
+	if (pend != NULL)
+		*pend = e;
+	return((errno == ERANGE) ? -1 : 0);
 }
 
 char *

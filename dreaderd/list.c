@@ -616,8 +616,10 @@ NNTPListModerators(Connection *conn, char **pptr)
 
 /*
  * A LISTGROUP range that is no n, n- or n-m of numbers, or has a number above
- * the RFC 3977 limit in that numbering: checked before the group is selected,
- * so a refused command leaves the client's group alone.
+ * the RFC 3977 limit in that numbering, or above 9223372036854775807 at all
+ * (no number, RFC 3977 section 3.2.1, D-344; leading zeroes are fine):
+ * checked before the group is selected, so a refused command leaves the
+ * client's group alone.
  */
 static int
 badListgroupRange(const Connection *conn, const char *range)
@@ -630,10 +632,9 @@ badListgroupRange(const Connection *conn, const char *range)
 	int digits = 0;
 
 	for (; *p >= '0' && *p <= '9'; p++) {
-	    if (v <= (LL_MAX - 9) / 10)
-		v = v * 10 + (*p - '0');
-	    else
-		v = LL_MAX;
+	    if (v > (LL_MAX - (*p - '0')) / 10)
+		return(1);
+	    v = v * 10 + (*p - '0');
 	    digits++;
 	}
 	if (part == 0 && digits == 0)

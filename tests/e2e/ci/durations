@@ -780,7 +780,9 @@ TestReaderConformanceAuthinfo 21.53
 TestReaderControlCancelNoNewsgroups 0.07
 TestReaderControlLogLockFailure 0.47
 TestReaderLargeArtnums 0.30
+TestReaderLargeArtnumsAlias 0.14
 TestReaderLargeArtnumsDataFileOnce 0.42
+TestReaderLargeArtnumsTooBig 0.13
 TestReaderLargeArtnumsTop 0.09
 TestReaderLargeArtnumsUnwrittenSlot 0.15
 TestReaderdefNumberComment 0.05

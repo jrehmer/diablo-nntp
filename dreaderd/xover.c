@@ -32,6 +32,7 @@ void NNStartListOverviewRange(Connection *conn);
 static void StartListOverviewMsgId(Connection *conn);
 void NNListOverviewRange(Connection *conn);
 static int StartListOverviewRangeRun(Connection *conn);
+static int rangeTooBig(const char *ran);
 static int ListOverviewRangeRun(Connection *conn);
 
 Prototype char *OverViewFmt;
@@ -265,6 +266,21 @@ FinishOverviewDotNewline(Connection *conn)
 
 
 /*
+ * rangeTooBig() - a range "n", "n-" or "n-m" has a number that does not fit
+ *		   in an artno_t (artno_parse()).
+ */
+static int
+rangeTooBig(const char *ran)
+{
+    char *p;
+    artno_t v;
+
+    if (artno_parse(ran, &p, &v) < 0)
+	return(1);
+    return(*p == '-' && p[1] != 0 && artno_parse(p + 1, NULL, &v) < 0);
+}
+
+/*
  * NNStartListOverview() - list selected overview for specified article range
  *			   or message-id
  */
@@ -287,6 +303,17 @@ NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const ch
     }
 
     /*
+     * A number above 9223372036854775807 is no number, not that one: 501,
+     * for every form of the command (RFC 3977 section 3.2.1, D-344).  The
+     * strtoll() calls below see only numbers that fit.
+     */
+    if (ran != NULL && ran[0] != '<' && rangeTooBig(ran)) {
+	MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", ran);
+	NNCommand(conn);
+	return;
+    }
+
+    /*
      * HDR and OVER answer an error instead of an empty list: 420 without a
      * current article, 423 when the range holds no article, 501 for a range
      * that isn't one.  The message-id form is handled below.
@@ -306,15 +333,9 @@ NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const ch
 	    int bad = (p == ran || lo < 0);
 	    artno_t lbeg = conn->co_ArtBeg;
 	    artno_t lend = conn->co_ArtEnd;
-	    const char *rec;
-	    int recLen;
 
-	    /* the group's range now, not as of GROUP */
-	    if ((rec = KPDBReadRecord(KDBActive, conn->co_GroupName, KP_LOCK_RO, &recLen)) != NULL) {
-		lbeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "0"), NULL, 10);
-		lend = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "0"), NULL, 10);
-		KPDBUnlock(KDBActive, rec);
-	    }
+	    /* the group's range now, not as of GROUP (ArtNoWindow(), D-344) */
+	    ArtNoWindow(conn->co_GroupName, &lbeg, &lend);
 
 	    if (!bad) {
 		lo = artno_input(conn->co_ArtBeg, conn->co_ArtEnd, lo, conn->co_Numbering);
@@ -474,8 +495,6 @@ StartListOverviewRangeRun(Connection *conn)
     /*
      * trim list range
      */
-    const char *rec;
-    int recLen;
     artno_t lbeg;
     artno_t lend;
 
@@ -488,16 +507,18 @@ StartListOverviewRangeRun(Connection *conn)
     if (conn->co_ListEndNo < 0)
 	conn->co_ListEndNo = 0;
 
-    if ((rec = KPDBReadRecord(KDBActive, conn->co_GroupName, KP_LOCK_RO, &recLen)) == NULL) {
+    /*
+     * Not below NE - (2^31 - 1): a record matches the numbers k * 2^31 away
+     * on its slot too, and the stored NB can lie that far below NE until
+     * dexpireover moves it (ArtNoWindow(), D-344).
+     */
+    if (ArtNoWindow(conn->co_GroupName, &lbeg, &lend) < 0) {
 	if (conn->co_ArtMode == COM_NEWNEWS)
 	    return(1);			/* no such group: the next one */
 	FinishOverviewDotNewline(conn);
 	NNCommand(conn);
 	return(0);
     }
-    lbeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "0"), NULL, 10);
-    lend = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "0"), NULL, 10);
-    KPDBUnlock(KDBActive, rec);
 
     /*
      * Handle some stupid case begin and end numbers

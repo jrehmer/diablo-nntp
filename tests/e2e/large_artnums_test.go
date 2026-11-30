@@ -460,3 +460,150 @@ func TestDreadoverLargeArtnum(t *testing.T) {
 		})
 	}
 }
+
+// reply sends cmd on a new connection and returns its status code and line (a dot block after
+// it is not read: the connection is closed).
+func (ls *largeSite) reply(t *testing.T, cmd string) (int, string) {
+	t.Helper()
+	c := ls.conn(t)
+	defer c.Close()
+	code, line, err := c.TryCmd("%s", cmd)
+	if err != nil {
+		t.Errorf("%s: %v", cmd, err)
+	}
+	return code, line
+}
+
+// TestReaderLargeArtnumsTooBig: an article number above 9223372036854775807 (2^63, and a
+// 20-digit number) in STAT, HEAD, BODY, ARTICLE, OVER, XOVER, HDR, XHDR, XPAT and LISTGROUP is
+// no number: 501 (RFC 3977 section 3.2.1), alone and as either end of a range. The numbers
+// that fit still work, with leading zeroes too (a group whose articles are 2^63-2 and
+// 2^63-1). **Fails** on eb042de1: strtoll() gave 9223372036854775807 for the number that does
+// not fit (ERANGE not checked), so "STAT 9223372036854775808" answered "223
+// 9223372036854775807 <id>" and the lists gave that article.
+func TestReaderLargeArtnumsTooBig(t *testing.T) {
+	ls := newLargeSite(t, math.MaxInt64-1, 2, "")
+	const big, huge = "9223372036854775808", "99999999999999999999"
+	for _, cmd := range []string{
+		"STAT " + big, "STAT " + huge, "HEAD " + big, "BODY " + huge, "ARTICLE " + big,
+		"OVER " + big, "OVER 9223372036854775806-" + big, "OVER " + big + "-", "OVER 1-" + huge,
+		"XOVER " + big, "XOVER 9223372036854775806-" + huge, "XOVER " + huge + "-",
+		"HDR Subject " + big, "HDR Subject 1-" + huge,
+		"XHDR Subject " + huge, "XHDR Subject 9223372036854775806-" + big,
+		"XPAT Subject " + big + " *", "XPAT Subject 1-" + huge + " *",
+		"LISTGROUP e2e.test " + big, "LISTGROUP e2e.test 1-" + huge, "LISTGROUP e2e.test " + huge + "-",
+	} {
+		if code, line := ls.reply(t, cmd); code != 501 {
+			t.Errorf("%s: %q, want 501", cmd, line)
+		}
+	}
+
+	// the numbers that fit, also with leading zeroes, are unchanged
+	c := ls.conn(t)
+	ls.wantStat(t, c, "STAT 9223372036854775807", 1)
+	ls.wantStat(t, c, "STAT 0009223372036854775806", 0)
+	c.ExpectCmd(205, "QUIT")
+	cmd := "OVER 09223372036854775806-009223372036854775807"
+	ls.wantOver(t, cmd, ls.list(t, 224, cmd), 0, 1)
+	cmd = "XOVER 0009223372036854775807"
+	ls.wantOver(t, cmd, ls.list(t, 224, cmd), 1)
+	cmd = "HDR Subject 09223372036854775806-"
+	ls.wantHdr(t, cmd, ls.list(t, 225, cmd), subjectOf, 0, 1)
+	cmd = "LISTGROUP e2e.test 09223372036854775806-09223372036854775807"
+	ls.wantNumbers(t, cmd, ls.list(t, 211, cmd), 0, 1)
+}
+
+// TestReaderLargeArtnumsAlias: an overview record keeps 31 bits of its number, so the record
+// of the article N = 2^32+1 also matches M = N - 2^31 = 2^31+1 on the same slot (512 slots
+// divide 2^31). The group has the article M+1 (it writes the data file of M's block) and,
+// after NE was moved up to N-1, the article N; NB stays at M, so NB..NE spans 2^31 + 1
+// numbers. A reader command by number reads only NB..NE, at most 2^31-1 below NE (no two
+// numbers in it share a 31-bit record): STAT, HEAD, BODY and ARTICLE of M, of N+1 (above NE;
+// its slot holds M+1's record) and of N - 2^32 answer 423; OVER and HDR of M 423; XOVER, XHDR
+// and XPAT of M list nothing. M+1 = N - (2^31-1), a real article below the window GROUP
+// reports, is still read (STAT, OVER, XOVER and HDR of M..M+1 give only M+1), and N works;
+// general.log has no "corrupt overview entry". **Fails** on eb042de1: STAT M answered 223
+// with M+1's Message-ID (N's record read from M's data file), OVER M and HDR M answered 224
+// and 225, and XOVER, XHDR and XPAT of M listed it.
+func TestReaderLargeArtnumsAlias(t *testing.T) {
+	const m = 1<<31 + 1
+	const n = m + 1<<31
+	st, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool})
+	// the same length for both, so N's record (its size) fits M+1's data too
+	id := msgID(t)
+	idA, idN := strings.Replace(id, "@", ".a@", 1), strings.Replace(id, "@", ".n@", 1)
+	groupHigh := func(want int64) string {
+		c := s.Reader(t)
+		defer c.ExpectCmd(205, "QUIT")
+		var line string
+		testkit.WaitFor(t, 10*time.Second, fmt.Sprintf("GROUP e2e.test up to %d", want), func() bool {
+			_, line = c.Cmd("GROUP e2e.test")
+			f := strings.Fields(line)
+			return len(f) > 3 && f[3] == strconv.FormatInt(want, 10)
+		})
+		return line
+	}
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "="+strconv.FormatInt(m, 10))
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "="+strconv.FormatInt(m, 10))
+	feedReader(t, s, st, "e2e.test", newArticle(idA, "e2e.test", "subject 0", "body 0"))
+	groupHigh(m + 1)
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "="+strconv.FormatInt(n-1, 10))
+	feedReader(t, s, st, "e2e.test", newArticle(idN, "e2e.test", "subject 1", "body 1"))
+	line := groupHigh(n)
+	if f := strings.Fields(line); len(f) < 4 || f[2] == strconv.FormatInt(m, 10) {
+		t.Fatalf("GROUP e2e.test: %q, want a low mark above %d (NE - the slots)", line, m)
+	}
+	ls := &largeSite{s: s, first: n, ids: []string{idN}}
+
+	for _, no := range []int64{m, n + 1, n - 1<<32} {
+		for _, verb := range []string{"STAT", "HEAD", "BODY", "ARTICLE"} {
+			if code, line := ls.reply(t, fmt.Sprintf("%s %d", verb, no)); code != 423 {
+				t.Errorf("%s %d: %q, want 423", verb, no, line)
+			}
+		}
+	}
+	for _, cmd := range []string{fmt.Sprintf("OVER %d", m), fmt.Sprintf("HDR Subject %d", m)} {
+		if code, line := ls.reply(t, cmd); code != 423 {
+			t.Errorf("%s: %q, want 423", cmd, line)
+		}
+	}
+	for _, r := range []struct {
+		code int
+		cmd  string
+	}{
+		{224, fmt.Sprintf("XOVER %d", m)},
+		{221, fmt.Sprintf("XHDR Subject %d", m)},
+		{221, fmt.Sprintf("XPAT Subject %d *", m)},
+	} {
+		if got := ls.list(t, r.code, r.cmd); len(got) != 0 {
+			t.Errorf("%s: %q, want nothing", r.cmd, got)
+		}
+	}
+	// M+1 = N - (2^31 - 1), the lowest number of the window, is read
+	la := &largeSite{s: s, first: m + 1, ids: []string{idA}}
+	cmd := fmt.Sprintf("OVER %d-%d", m, m+1)
+	la.wantOver(t, cmd, la.list(t, 224, cmd), 0)
+	cmd = fmt.Sprintf("XOVER %d-%d", m, m+1)
+	la.wantOver(t, cmd, la.list(t, 224, cmd), 0)
+	cmd = fmt.Sprintf("HDR Subject %d-%d", m, m+1)
+	la.wantHdr(t, cmd, la.list(t, 225, cmd), subjectOf, 0)
+	cmd = fmt.Sprintf("OVER %d-%d", n, n+1)
+	ls.wantOver(t, cmd, ls.list(t, 224, cmd), 0)
+	cmd = fmt.Sprintf("LISTGROUP e2e.test %d-", m)
+	ls.wantNumbers(t, cmd, ls.list(t, 211, cmd), 0)
+
+	c := ls.conn(t)
+	la.wantStat(t, c, fmt.Sprintf("STAT %d", m+1), 0)
+	ls.wantStat(t, c, fmt.Sprintf("STAT %d", n), 0)
+	c.ExpectCmd(222, "BODY %d", n)
+	if b := c.ReadDotLines(); len(b) != 1 || b[0] != "body 1" {
+		t.Errorf("BODY %d: %q, want [body 1]", n, b)
+	}
+	c.ExpectCmd(205, "QUIT")
+	for _, l := range strings.Split(generalLog(s), "\n") {
+		if strings.Contains(l, "corrupt overview entry") {
+			t.Errorf("general.log: %s", l)
+		}
+	}
+}
