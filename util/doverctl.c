@@ -1423,6 +1423,17 @@ DeleteFile(const char *dirPath, const char *name)
     return(0);
 }
 
+/*
+ * ArtGap() - b is at least n above a (b >= a + n, for n > 0), without the
+ * sum: a + n overflows artno_t for numbers at the top of its range (D-343).
+ * b - a of b > a always fits an unsigned long long.
+ */
+static int
+ArtGap(artno_t a, artno_t b, long long n)
+{
+    return(b > a && (unsigned long long)b - (unsigned long long)a >=
+						(unsigned long long)n);
+}
 
 /*
  * DataFileStale() - the data file path (artBase, iteration iter) is outside
@@ -1470,9 +1481,14 @@ DataFileStale(Group *group, artno_t artBase, int iter, const char *path, int own
 	ovpath = ownPath;
     }
     dataEntries = getDataEntries(ovpath);
-    /* same criteria as dexpireover: also misaligned or empty ranges */
-    if (artBase + dataEntries <= group->gr_StartNo ||
-	artBase >= group->gr_EndNo + dataEntries ||
+    /*
+     * same criteria as dexpireover: also misaligned or empty ranges; the
+     * block ends below StartNo (artBase + dataEntries <= StartNo) or starts
+     * a block past EndNo (artBase >= EndNo + dataEntries), compared without
+     * the sums, which wrapped at the top of the range (D-343)
+     */
+    if (ArtGap(artBase, group->gr_StartNo, dataEntries) ||
+	ArtGap(group->gr_EndNo, artBase, dataEntries) ||
 	group->gr_StartNo > group->gr_EndNo ||
 	(artBase & (dataEntries - 1))
     ) {

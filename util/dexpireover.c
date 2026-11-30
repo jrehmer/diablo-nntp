@@ -192,6 +192,8 @@ static int gzPairShared(const Group *group, char *pair, size_t size);
 static int activeHas(const char *name);
 static int dataRegular(const Group *group, const char *dirPath, artno_t startNo, artno_t endNo, int dataEntries, int top, char *bad, size_t size);
 static int dataOpen(const char *path);
+static int artGap(artno_t a, artno_t b, long long n);
+static int artNext(artno_t *artNo, long long step, artno_t last);
 static int topOverIrregular(const Group *group, char *bad, size_t size);
 void DeleteJunkFile(const char *dirPath, const char *name);
 void ProcessOverviewFile(const char *dirPath, const char *name, int type, int top);
@@ -1341,6 +1343,34 @@ gzPairShared(const Group *group, char *pair, size_t size)
 }
 
 /*
+ * artGap() - b is at least n above a (b >= a + n, for n > 0), without the
+ * sum: a + n overflows artno_t for numbers at the top of its range (D-343).
+ * b - a of b > a always fits an unsigned long long.
+ */
+static int
+artGap(artno_t a, artno_t b, long long n)
+{
+    return(b > a && (unsigned long long)b - (unsigned long long)a >=
+						(unsigned long long)n);
+}
+
+/*
+ * artNext() - the step of a loop over articles or data blocks up to last:
+ * *artNo += step and 1 while that is not past last, else 0 with *artNo as
+ * it was.  "artNo <= endNo; artNo += step" did not end when the block or
+ * article of endNo was the last below LL_MAX: the sum wrapped negative and
+ * stayed <= endNo (D-343).  No number past last is computed.
+ */
+static int
+artNext(artno_t *artNo, long long step, artno_t last)
+{
+    if (!artGap(*artNo, last, step))
+	return(0);
+    *artNo += step;
+    return(1);
+}
+
+/*
  * dataRegular() - every data file name of group in dirPath for the articles
  * startNo..endNo, plain and ".gz", as RewriteData() opens and removes them,
  * is a regular file or not there (D-338, go-while's R2-F2): a FIFO there
@@ -1357,11 +1387,12 @@ dataRegular(const Group *group, const char *dirPath, artno_t startNo,
     struct stat lst;
     char path[PATH_MAX];
     int gz;
+    int more;
 
     if (dataEntries <= 0)
 	dataEntries = OD_HARTS;
-    for (artNo = startNo & ~((artno_t)dataEntries - 1); artNo <= endNo;
-						artNo += dataEntries) {
+    for (artNo = startNo & ~((artno_t)dataEntries - 1), more = (artNo <= endNo);
+		more; more = artNext(&artNo, dataEntries, endNo)) {
 	for (gz = 0; gz < 2; ++gz) {
 	    snprintf(path, sizeof(path), "%s/%s%s", dirPath,
 		    GFName(group->gr_GroupName, GRPFTYPE_DATA, artNo, 0,
@@ -2299,9 +2330,14 @@ dataFileStale(Group *group, artno_t artBase, const char *path, int *dataEntries)
     if (dataEntries)
 	*dataEntries = de;
 
-    /* data files have been rewritten if DataEntries has been changed */
-    if (artBase + de <= group->gr_StartNo ||
-	artBase >= group->gr_EndNo + de ||
+    /*
+     * data files have been rewritten if DataEntries has been changed; the
+     * block ends below StartNo (artBase + de <= StartNo) or starts a block
+     * past EndNo (artBase >= EndNo + de), compared without the sums, which
+     * wrapped at the top of the range (D-343)
+     */
+    if (artGap(artBase, group->gr_StartNo, de) ||
+	artGap(group->gr_EndNo, artBase, de) ||
 	group->gr_StartNo > group->gr_EndNo ||
 	(artBase & (de-1))
     ) {
@@ -2854,6 +2890,9 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
 		printf("test %d vs %lld (i = %lld)\n", oa->oa_ArtNo, group->gr_StartNo, i);
 	    if (OA_ARTNOEQ(group->gr_StartNo, oa->oa_ArtNo))
 		break;
+	    /* NB stays at LL_MAX: NE + 1 is past artno_t (D-343) */
+	    if (group->gr_StartNo == LL_MAX)
+		break;
 	    ++group->gr_StartNo;
 	    switch(oa->oa_ArtNo) {
 	    case -2:
@@ -2965,6 +3004,9 @@ ExpireBySpool(Group *group, int fd, OverHead *oh)
 	    if (VerboseOpt > 2)
 		printf("test %d vs %lld (i = %lld)\n", oa->oa_ArtNo, group->gr_StartNo, i);
 	    if (OA_ARTNOEQ(group->gr_StartNo, oa->oa_ArtNo))
+		break;
+	    /* NB stays at LL_MAX: NE + 1 is past artno_t (D-343) */
+	    if (group->gr_StartNo == LL_MAX)
 		break;
 	    ++group->gr_StartNo;
 	    switch(oa->oa_ArtNo) {
@@ -3079,6 +3121,9 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
 		printf("test %d vs %lld (i = %lld)\n", oa->oa_ArtNo, group->gr_StartNo, i);
 	    if (OA_ARTNOEQ(group->gr_StartNo, oa->oa_ArtNo))
 		break;
+	    /* NB stays at LL_MAX: NE + 1 is past artno_t (D-343) */
+	    if (group->gr_StartNo == LL_MAX)
+		break;
 	    ++group->gr_StartNo;
 	    switch(oa->oa_ArtNo) {
 	    case -2:
@@ -3121,6 +3166,7 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
     artno_t startNo;
     artno_t endNo;
     artno_t artNo;
+    int more;
     int rblt;
     long long n;
     int ok = 1;
@@ -3245,7 +3291,8 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 	int cacheSize = 0;
 	artno_t cacheArtBase = -1;
 
-	for (artNo = startNo; artNo <= endNo; ++artNo) {
+	for (artNo = startNo, more = (artNo <= endNo); more;
+					more = artNext(&artNo, 1, endNo)) {
 	    long long i = ((artNo & 0x7FFFFFFFFFFFFFFFLL) % n);
 	    const OverArt *oa = &oaBase[i];
 
@@ -3259,7 +3306,7 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 
 	    if (cacheArtBase == -1 ||
 		artNo < cacheArtBase ||
-		artNo >= (cacheArtBase + oldDataEntries)
+		artGap(cacheArtBase, artNo, oldDataEntries)	/* D-343 */
 	    ) {
 		char path[PATH_MAX];
 		struct stat st;
@@ -3491,8 +3538,9 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 	    ++RewriteFailed;
 	    remove(ovPath1);
 	    if (startNo <= endNo) {
-		for (artNo = (startNo & ~(newDataEntries-1)); artNo <= endNo;
-						artNo += newDataEntries) {
+		for (artNo = (startNo & ~(newDataEntries-1)),
+			more = (artNo <= endNo); more;
+			more = artNext(&artNo, newDataEntries, endNo)) {
 		    char path1[PATH_MAX];
 
 		    snprintf(path1, sizeof(path1), "%s/.%s", dirPath,
@@ -3517,8 +3565,8 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
      */
     {
 	artno_t artNo;
-	for (artNo = (startNo & ~(oldDataEntries-1));artNo <= endNo;
-						artNo += oldDataEntries) {
+	for (artNo = (startNo & ~(oldDataEntries-1)), more = (artNo <= endNo);
+			more; more = artNext(&artNo, oldDataEntries, endNo)) {
 	    char path1[PATH_MAX];
 	    snprintf(path1, sizeof(path1), "%s/%s", dirPath,
 					GFName(group->gr_GroupName,
@@ -3552,8 +3600,8 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
      */
     rblt = 0;
     if (startNo<=endNo) {
-	for (artNo = (startNo & ~(newDataEntries-1)); artNo <= endNo;
-						artNo += newDataEntries) {
+	for (artNo = (startNo & ~(newDataEntries-1)), more = (artNo <= endNo);
+			more; more = artNext(&artNo, newDataEntries, endNo)) {
 	    char path1[PATH_MAX];
 	    char path2[PATH_MAX];
 	    int lost = 0;
@@ -3668,9 +3716,13 @@ static int
 rangeHasData(const OverArt *oa, long long n, artno_t base, int entries, artno_t startNo, artno_t endNo)
 {
     artno_t artNo;
+    artno_t last = base | (entries - 1);	/* base + entries - 1 (aligned), D-343 */
+    int more;
 
-    for (artNo = (base > startNo) ? base : startNo;
-	 artNo < base + entries && artNo <= endNo; ++artNo) {
+    if (last > endNo)
+	last = endNo;
+    for (artNo = (base > startNo) ? base : startNo, more = (artNo <= last);
+		more; more = artNext(&artNo, 1, last)) {
 	const OverArt *ob = &oa[(artNo & 0x7FFFFFFFFFFFFFFFLL) % n];
 
 	if (OA_ARTVALID(ob) && OA_ARTNOEQ(artNo, ob->oa_ArtNo) &&
@@ -3690,9 +3742,13 @@ static int
 rangeHasRecords(const OverArt *oa, long long n, artno_t base, int entries, artno_t startNo, artno_t endNo)
 {
     artno_t artNo;
+    artno_t last = base | (entries - 1);	/* base + entries - 1 (aligned), D-343 */
+    int more;
 
-    for (artNo = (base > startNo) ? base : startNo;
-	 artNo < base + entries && artNo <= endNo; ++artNo) {
+    if (last > endNo)
+	last = endNo;
+    for (artNo = (base > startNo) ? base : startNo, more = (artNo <= last);
+		more; more = artNext(&artNo, 1, last)) {
 	const OverArt *ob = &oa[(artNo & 0x7FFFFFFFFFFFFFFFLL) % n];
 
 	if (OA_ARTVALID(ob) && OA_ARTNOEQ(artNo, ob->oa_ArtNo))
@@ -3910,6 +3966,7 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 	OverArt *ob = calloc(newSize, sizeof(OverArt));
 	long long n;
 	long long i;
+	int more;
 	int recLen;
 	const char *rec;
 
@@ -3991,7 +4048,8 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 	 * Run through and copy validated entries
 	 */
 
-	for (i = group->gr_StartNo; i <= group->gr_EndNo; ++i) {
+	for (i = group->gr_StartNo, more = (i <= group->gr_EndNo); more;
+				more = artNext(&i, 1, group->gr_EndNo)) {
 	    OverArt *op = &oa[(i & 0x7FFFFFFFFFFFFFFFLL) % oh->oh_MaxArts];
 
 	    if (OA_ARTNOEQ(i, op->oa_ArtNo)) {
@@ -4086,11 +4144,12 @@ gzipOnlyData(Group *group, const char *dirPath, artno_t startNo, artno_t endNo, 
     char path[PATH_MAX];
     struct stat st;
     artno_t artNo;
+    int more;
 
     if (dataEntries <= 0 || startNo > endNo)
 	return(0);
-    for (artNo = startNo & ~((artno_t)dataEntries - 1); artNo <= endNo;
-						artNo += dataEntries) {
+    for (artNo = startNo & ~((artno_t)dataEntries - 1), more = 1; more;
+				more = artNext(&artNo, dataEntries, endNo)) {
 	const char *name = GFName(group->gr_GroupName, GRPFTYPE_DATA, artNo,
 					0, group->gr_Iter,
 					&DOpts.ReaderGroupHashMethod);
