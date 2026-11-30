@@ -792,9 +792,10 @@ main(int ac, char **av)
 
 		/*
 		 * the name comes from the remote: it becomes a key in
-		 * dactive.kp and part of the overview file names
+		 * dactive.kp and part of the overview file names.  Pass 3
+		 * makes no group, so any name a group that exists may have.
 		 */
-		if (ValidGroupName(group) < 0)
+		if (SafeGroupName(group) < 0)
 		    continue;
 
 		/*
@@ -1026,9 +1027,12 @@ processLine(char *cmd, char *wild, int *count, int *ok)
 
 	/*
 	 * the name comes from the remote (or the -G file): it becomes a key
-	 * in dactive.kp and part of the overview file names
+	 * in dactive.kp and part of the overview file names.  A group that
+	 * exists may have any such name, so it is still known as listed by
+	 * the remote (-D keeps it); a new one also needs RFC 5536
+	 * (EnterGroup()).
 	 */
-	if (ValidGroupName(group) < 0) {
+	if (SafeGroupName(group) < 0) {
 	    SanitizeString(group);
 	    printf("Invalid group name - skipping : %s\n", group);
 	    return;
@@ -1131,6 +1135,15 @@ EnterGroup(int pass, const char *groupName, artno_t begNo, artno_t endNo, artno_
 	 */
 	if (SyncGroupsOpt == 0 || pass == 3)
 	    return(NULL);
+	/*
+	 * A group of the remote that is new here needs a name of RFC 5536
+	 * section 3.1.4, unless legacygroupnames is on (D-342).  The groups
+	 * of dactive.kp (pass 1) exist.
+	 */
+	if (pass != 1 && ValidGroupName(groupName) < 0) {
+	    printf("Group name not allowed by RFC 5536 - not created : %s\n", groupName);
+	    return(NULL);
+	}
 	*pgroup = group = calloc(sizeof(Group) + strlen(groupName) + 1, 1);
 	group->gr_State = GRF_NEW | GRF_LMTS | GRF_CTS;
 	group->gr_GroupName = (char *)(group + 1);

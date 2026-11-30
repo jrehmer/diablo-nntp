@@ -148,6 +148,7 @@ initDOpts(void)
     DOpts.ReaderSupersedeLock = CANLOCK_INHERIT;	/* as readercanlock */
     DOpts.ReaderAutoAddToActive = 0;
     DOpts.FeederAutoAddToActive = 0;
+    DOpts.LegacyGroupNames = 0;		/* new groups: RFC 5536 names (D-342) */
     DOpts.ReaderDetailLog = 1;
     DOpts.ReaderIdentTimeout = 10;
     DOpts.ReaderAuthTimeout = 10;
@@ -668,6 +669,11 @@ SetCommand(FILE *fo, char *cmd, char *opt, int *cmdErr)
 		DOpts.DisplayAdminVersion = enabled(opt);
 		optErr = 0;
 	    }
+	} else if (strcasecmp(cmd, "legacygroupnames") == 0) {
+	    if (opt) {
+		DOpts.LegacyGroupNames = enabled(opt);
+		optErr = 0;
+	    }
 	} else if (strcasecmp(cmd, "autoaddtoactive") == 0) {
 	    if (opt) {
 		DOpts.FeederAutoAddToActive = enabled(opt);
@@ -1166,6 +1172,8 @@ DumpConfigOptions(FILE *fo, char *cmd, int which)
     fprintf(fo, "Options with '*' cannot be changed while server is running\n");
     if (cmd == NULL || strcasecmp(cmd, "displayadminversion") == 0)
 	fprintf(fo, "displayadminversion: %d\n", DOpts.DisplayAdminVersion);
+    if (cmd == NULL || strcasecmp(cmd, "legacygroupnames") == 0)
+	fprintf(fo, "legacygroupnames: %d\n", DOpts.LegacyGroupNames);
     if (cmd == NULL || strcasecmp(cmd, "newsadmin") == 0)
 	fprintf(fo, "newsadmin: %s\n", safestr(DOpts.NewsAdmin, NULL));
     if (cmd == NULL || strcasecmp(cmd, "newsmaster") == 0)

@@ -74,6 +74,7 @@ void deleteDnsResHash(DnsRes *dres, ForkDesc *desc);
 int getReaderForkSlot(void);
 void delReaderForkSlot(pid_t pid);
 static int AvailableCpus(void);
+static void LogNonStandardGroupNames(void);
 #ifdef __linux__
 static int CgroupCpuLimit(void);
 #endif
@@ -1061,6 +1062,8 @@ main(int ac, char **av)
 
 	AddThread("drcmd", ufd, -1, THREAD_DRCMD, -1, 0);
     }
+    LogNonStandardGroupNames();	/* once per start, before the first fork */
+
     /*
      * accept()/pipe-processing loop, fork child processes as required
      * to maintain requested parameters (initial fork is done as part of
@@ -4141,3 +4144,62 @@ DumpBannedConfigs(FILE *fo)
 }
 
 #endif	/* READER_BAN_LISTS */
+
+/*
+ * LogNonStandardGroupNames() - log the groups of dactive.kp whose names
+ * RFC 5536 section 3.1.4 does not allow (D-342): no new group gets such a
+ * name now, but a group made before (or with legacygroupnames) keeps it,
+ * and keeps working.  Nothing is changed.  The master does this once when
+ * dreaderd starts, before it forks its readers: one line for each of the
+ * first GROUPNAME_LOG_MAX such groups, then one with their number.  Not
+ * with legacygroupnames on, where such names are wanted.
+ */
+#define GROUPNAME_LOG_MAX	20
+
+static void
+LogNonStandardGroupNames(void)
+{
+    KPDB *db;
+    int recOff;
+    int recLen;
+    int n = 0;
+
+    if (DOpts.LegacyGroupNames)
+	return;
+    if ((db = KPDBOpen(PatDbExpand(ReaderDActivePat), O_RDWR)) == NULL)
+	return;			/* each reader fork reports it */
+    for (recOff = KPDBScanFirst(db, 0, &recLen);
+	recOff;
+	recOff = KPDBScanNext(db, recOff, 0, &recLen)
+    ) {
+	const char *rec = KPDBReadRecordAt(db, recOff, 0, NULL);
+	const char *group;
+	int groupLen;
+	char grpbuf[MAXGNAME];
+	int i;
+
+	if (rec == NULL)
+	    continue;
+	group = KPDBGetField(rec, recLen, NULL, &groupLen, NULL);
+	/* a name of MAXGNAME or more is no group a reader can use */
+	if (group == NULL || groupLen <= 0 || groupLen >= MAXGNAME)
+	    continue;
+	memcpy(grpbuf, group, groupLen);
+	grpbuf[groupLen] = 0;
+	if (StandardGroupName(grpbuf))
+	    continue;
+	if (++n > GROUPNAME_LOG_MAX)
+	    continue;
+	for (i = 0; i < groupLen; ++i) {
+	    if (!isprint((unsigned char)grpbuf[i]))
+		grpbuf[i] = '?';
+	}
+	logit(LOG_WARNING, "dactive.kp: group %s has a name RFC 5536 does not allow", grpbuf);
+    }
+    KPDBClose(db);
+    if (n > 0) {
+	logit(LOG_WARNING, "dactive.kp: %d %s RFC 5536 does not allow (%d logged; they keep working, rmgroup them if unwanted)",
+	    n, (n == 1) ? "group has a name" : "groups have names",
+	    (n > GROUPNAME_LOG_MAX) ? GROUPNAME_LOG_MAX : n);
+    }
+}

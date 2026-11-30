@@ -950,7 +950,7 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
     int isNew = 0;
     int hasCts = 0;
 
-    if (ValidGroupName(cmd[1]) < 0) {
+    if (SafeGroupName(cmd[1]) < 0) {
 	if (ctl->ct_LogFo)
 	    fprintf(ctl->ct_LogFo, ">> Newgroup: Illegal newsgroup name\n");
 	return(NULL);
@@ -968,6 +968,15 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
 
     rec = KPDBReadRecord(KDBActive, cmd[1], KP_LOCK, &recLen);
     if (rec == NULL) {
+	/*
+	 * A new group needs a name of RFC 5536 section 3.1.4 (D-342); an
+	 * existing one is updated whatever its name.
+	 */
+	if (ValidGroupName(cmd[1]) < 0) {
+	    if (ctl->ct_LogFo)
+		fprintf(ctl->ct_LogFo, ">> Newgroup: Illegal newsgroup name for a new group (RFC 5536): %s\n", cmd[1]);
+	    return(NULL);
+	}
 	/*
 	 * Create if absent (D-254): the group may have been made, and
 	 * numbered, since the read above.  Then it is the existing group
@@ -1066,7 +1075,7 @@ CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, i
     const char *rec;
     int recLen;
 
-    if (ValidGroupName(cmd[1]) < 0) {
+    if (SafeGroupName(cmd[1]) < 0) {		/* any group that exists */
 	if (ctl->ct_LogFo)
 	    fprintf(ctl->ct_LogFo, ">> Rmgroup: Illegal newsgroup name\n");
 	return(NULL);
@@ -1696,7 +1705,11 @@ CgNextLine(const char *body, int bodyLen, int *pi, char *line, char *group, char
 
     if ((newsgroup = strtok(line, " \t\r\n")) == NULL)
 	return(-1);
-    if (ValidGroupName(newsgroup) < 0)		/* valid group name	*/
+    /*
+     * Any name a group that exists may have: a new group also needs one of
+     * RFC 5536 (CgCheck()), but an existing one the list names is kept.
+     */
+    if (SafeGroupName(newsgroup) < 0)
 	return(-1);
     if (strlen(newsgroup) >= MAXGNAME)
 	return(-1);
@@ -1815,6 +1828,17 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	    continue;
 	if (local && WildOrCmp(local, newsgroup) == 0)
 	    continue;
+	/*
+	 * A group that does not exist is made only with a name of RFC 5536
+	 * section 3.1.4 (D-342); one that exists stays in the list, so it is
+	 * not removed.
+	 */
+	if (ValidGroupName(newsgroup) < 0 &&
+			KPDBReadRecord(KDBActive, newsgroup, 0, &recLen) == NULL) {
+	    if (ctl->ct_LogFo)
+		fprintf(ctl->ct_LogFo, ">> Checkgroups: Illegal newsgroup name for a new group (RFC 5536), not added: %s\n", newsgroup);
+	    continue;
+	}
 
 	if (nEnts == maxEnts) {
 	    CgEnt *ne;
@@ -2021,6 +2045,8 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 
 	if (rec == NULL && !ents[i].ce_Ok) {
 	    continue;			/* logged below */
+	} else if (rec == NULL && ValidGroupName(g) < 0) {
+	    continue;			/* removed since the look above (D-342) */
 	} else if (rec == NULL) {
 	    if (doit) {
 		if (CgCreate(g, ents[i].ce_Flags, ents[i].ce_Desc)) {

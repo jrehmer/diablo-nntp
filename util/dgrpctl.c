@@ -308,7 +308,7 @@ GrpCtlGroupInfo(char *group)
     artno_t nb;
     int iter = 0;
 
-    if (ValidGroupName(group) < 0) {
+    if (SafeGroupName(group) < 0) {		/* any group that exists */
 	printf(">> groupinfo: Illegal newsgroup name\n");
 	return(NULL);
     }
@@ -589,7 +589,7 @@ GrpCtlNewGroup(int ac, char **av, int pos)
 	    snprintf(description, sizeof(description), "%s", av[pos]);
     }
 
-    if (ValidGroupName(group) < 0) {
+    if (SafeGroupName(group) < 0) {
 	printf(">> Newgroup: Illegal newsgroup name\n");
 	return(NULL);
     }
@@ -605,6 +605,15 @@ GrpCtlNewGroup(int ac, char **av, int pos)
 
     rec = KPDBReadRecord(KDBActive, group, KP_LOCK, &recLen);
     if (rec == NULL) {
+	/*
+	 * A new group needs a name of RFC 5536 section 3.1.4 (D-342), unless
+	 * legacygroupnames is on; an existing one is updated (modgroup)
+	 * whatever its name.
+	 */
+	if (ValidGroupName(group) < 0) {
+	    printf(">> Newgroup: Illegal newsgroup name for a new group (RFC 5536): %s\n", group);
+	    return(NULL);
+	}
 	/*
 	 * Create if absent (D-254): the group may have been made, and
 	 * numbered, since the read above.  Then it is the existing group
@@ -667,7 +676,7 @@ GrpCtlRmGroup(char *options)
 
     group = options;
 
-    if (ValidGroupName(group) < 0) {
+    if (SafeGroupName(group) < 0) {		/* any group that exists */
 	printf(">> Rmgroup: Illegal newsgroup name\n");
 	return(NULL);
     }
@@ -721,7 +730,7 @@ GrpCtlAdjust(int ac, char **av, int pos)
         adjust = strtoll(av[pos++], NULL, 10);
     }
 
-    if (ValidGroupName(group) < 0) {
+    if (SafeGroupName(group) < 0) {		/* any group that exists */
 	printf(">> adjust: Illegal newsgroup name\n");
 	return(NULL);
     }
@@ -832,7 +841,8 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 
 	if ((newsgroup = strtok(buf, " \t\r\n")) == NULL)
 	    continue;
-	if (ValidGroupName(newsgroup) < 0)              /* valid group name */
+	/* any group that exists; a new one also needs RFC 5536 (below) */
+	if (SafeGroupName(newsgroup) < 0)
 	    continue;
 	if (strlen(newsgroup) >= MAXGNAME)              /* fits the buffers below */
 	    continue;
@@ -889,6 +899,11 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	}
 
 	rec = KPDBReadRecord(KDBActive, newsgroup, KP_LOCK, &recLen);
+	if (rec == NULL && ValidGroupName(newsgroup) < 0) {
+	    /* no new group of a name outside RFC 5536 section 3.1.4 (D-342) */
+	    printf(">> Checkgroups: Illegal newsgroup name for a new group (RFC 5536), not added: %s\n", newsgroup);
+	    continue;
+	}
 	if (rec == NULL && exec) {
 	    char tsBuf[64];
 

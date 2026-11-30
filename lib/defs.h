@@ -270,6 +270,7 @@ struct DiabloOpts {
     int HostCacheRebuildTime;
     int FeederLogFrequency;	/* feederlogfrequency: articles per status line, 0: none */
     int DisplayAdminVersion;
+    int LegacyGroupNames;	/* legacygroupnames: new groups need no RFC 5536 name (D-342) */
     int RejectArtsWithNul;
     int RejectArtsWithBareCR;
     int FeederBufferSize;

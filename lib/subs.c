@@ -33,6 +33,9 @@ Prototype int GetIPHost(struct sockaddr *sa, char *hname, int hnamelen, char *ip
 Prototype int TestForwardLookup(const char *hostName, const char *ipst, const struct sockaddr *res);
 Prototype char *NetAddrToSt(int fd, struct sockaddr *sa, int ip4conv, int port, int v6spec);
 Prototype int ValidGroupName(const char *name);
+Prototype int SafeGroupName(const char *name);
+Prototype int StandardGroupName(const char *name);
+Prototype int GroupComponentChar(int c);
 Prototype void SanitizeString(char *name);
 Prototype void SanitizeDescString(char *name);
 Prototype char *StrnCpyNull(char *dst, const char *src, size_t maxlen);
@@ -619,8 +622,33 @@ TestForwardLookup(const char *hostName, const char *ipst, const struct sockaddr 
 #endif
 }
 
-int 
+/*
+ * ValidGroupName() - name may be given to a new group (newgroup and
+ * checkgroups, by control message or dgrpctl, dsyncgroups -g, and
+ * readerautoaddtoactive and feederautoaddtoactive): it is a newsgroup-name
+ * of RFC 5536 section 3.1.4 (StandardGroupName()), or, with
+ * "legacygroupnames on" in diablo.config, a name SafeGroupName() takes
+ * (D-342).  0 if it may, -1 if not.  What is done to a group that exists
+ * (rmgroup, groupinfo, adjust, articles to it) checks SafeGroupName() only,
+ * so a group made under the old rule can still be used and removed.
+ */
+int
 ValidGroupName(const char *name)
+{
+    if (DOpts.LegacyGroupNames)
+	return(SafeGroupName(name));
+    return(StandardGroupName(name) ? 0 : -1);
+}
+
+/*
+ * SafeGroupName() - name is safe as the key of a dactive.kp record and as
+ * part of the names of the group's overview files: not empty, shorter than
+ * MAXGNAME, no '.' at its start or end and no "..", no space, '/' or
+ * non-printable character.  Every other printable character is taken (the
+ * check of group names before D-342).  0 if it is, -1 if not.
+ */
+int
+SafeGroupName(const char *name)
 {
     int r = 0;
 
@@ -634,16 +662,6 @@ ValidGroupName(const char *name)
 	    if (*name == ' ' || *name == '/' || !isprint((unsigned char)*name)) {
 		r = -1;
 	    }
-	    if (*name >= 'a' && *name <= 'z')
-		continue;
-	    if (*name >= 'A' && *name <= 'Z')
-		continue;
-	    if (*name >= '0' && *name <= '9')
-		continue;
-	    if (*name == '+')
-		continue;
-	    if (*name == '-')
-		continue;
 	    if (*name == '.') {
 		if (name[-1] == '.' || name[1] == '.' || name[1] == 0)
 		    r = -1;
@@ -651,6 +669,52 @@ ValidGroupName(const char *name)
 	}
     }
     return(r);
+}
+
+/*
+ * StandardGroupName() - name is a newsgroup-name of RFC 5536 section 3.1.4,
+ * and shorter than MAXGNAME (the buffers that hold a group name):
+ *
+ *	newsgroup-name	= component *( "." component )
+ *	component	= 1*component-char
+ *	component-char	= ALPHA / DIGIT / "+" / "-" / "_"
+ *
+ * So no empty component: no '.' at the start or the end, no "..".  The
+ * SHOULD NOT rules of that section (upper case, components of digits only,
+ * components starting with '+', '-' or '_') and its reserved names
+ * ("example.*", "poster", "to.*", "control.*", "junk", "all", "ctl") are
+ * not checked: those names fit the grammar, and diablo itself uses
+ * "control" and "junk".  1 if it is, 0 if not.
+ */
+int
+StandardGroupName(const char *name)
+{
+    size_t len = strlen(name);
+    size_t i;
+
+    if (len == 0 || len >= MAXGNAME)
+	return(0);
+    for (i = 0; i < len; ++i) {
+	if (GroupComponentChar((unsigned char)name[i]))
+	    continue;
+	if (name[i] == '.' && i > 0 && name[i-1] != '.' && i + 1 < len)
+	    continue;
+	return(0);
+    }
+    return(1);
+}
+
+/*
+ * GroupComponentChar() - c is a component-char of RFC 5536 section 3.1.4:
+ * ALPHA / DIGIT / "+" / "-" / "_" (ASCII, whatever the locale).  Used for
+ * group names (StandardGroupName()) and the hierarchy directories of the
+ * overview (lib/hash.c HierTopDirName()).
+ */
+int
+GroupComponentChar(int c)
+{
+    return((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+	(c >= '0' && c <= '9') || c == '+' || c == '-' || c == '_');
 }
 
 void
