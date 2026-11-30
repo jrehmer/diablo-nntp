@@ -1435,12 +1435,86 @@ GetOverArt(OverInfo *ov, artno_t artno, off_t *ppos)
     return(oa);
 }
 
+/*
+ * overRecordIsOwn() - whether the header r[0..len) read for the overview
+ *		       record oa is oa's article: the hash of its Message-ID
+ *		       is oa_MsgHash (D-344).
+ *
+ *	A record keeps 31 bits of its number (OA_ARTNOEQ), and the header
+ *	is read from the data file of the number asked for.  The record of
+ *	an article M that no later article on its slot overwrote also
+ *	matches N = M + k * 2^31, and its offset then points into N's data
+ *	file: at another article's header, the same length as M's.  So for
+ *	a number above 2^31-1 (the only ones with such an M) the header must
+ *	carry the Message-ID the record was written with.  It is taken as
+ *	NNFeedOverview() takes the one WriteOverview() hashes: the last
+ *	Message-ID: header before the blank line, its folded lines joined,
+ *	CR and LF dropped, blanks trimmed at both ends (zallocStrTrim2()).
+ *	A header without one is not the record's article (every record
+ *	written has one).
+ */
+static int
+overRecordIsOwn(const OverArt *oa, const char *r, int len)
+{
+    const char *v = NULL;
+    int vlen = 0;
+    int off;
+    int l;
+    int i;
+    int n;
+    int lead;
+    char sbuf[512];
+    char *buf;
+    hash_t hv;
+
+    for (off = 0; off < len; off += l + 1) {
+	for (l = off; l < len; ++l) {
+	    if (r[l] == '\n' &&
+		(l + 1 >= len || l == off || (r[l+1] != ' ' && r[l+1] != '\t')))
+		break;
+	}
+	l -= off;
+	if (l == 0 || (l == 1 && r[off] == '\r'))
+	    break;
+	if (l >= 11 && strncasecmp(r + off, "Message-ID:", 11) == 0) {
+	    v = r + off + 11;
+	    vlen = l - 11;
+	}
+    }
+    if (v == NULL)
+	return(0);
+    while (vlen > 0 && (*v == ' ' || *v == '\t')) {
+	++v;
+	--vlen;
+    }
+    while (vlen > 0 && (v[vlen-1] == '\r' || v[vlen-1] == '\n' ||
+			v[vlen-1] == ' ' || v[vlen-1] == '\t'))
+	--vlen;
+    buf = (vlen < (int)sizeof(sbuf)) ? sbuf : malloc(vlen + 1);
+    if (buf == NULL)
+	return(0);
+    for (i = n = 0, lead = 1; i < vlen && v[i] != 0; ++i) {
+	if (v[i] == '\r' || v[i] == '\n')
+	    continue;
+	if (lead && (v[i] == ' ' || v[i] == '\t'))
+	    continue;
+	buf[n++] = v[i];
+	lead = 0;
+    }
+    buf[n] = 0;
+    hv = msgidhash(buf);
+    if (buf != sbuf)
+	free(buf);
+    return(hv.h1 == oa->oa_MsgHash.h1 && hv.h2 == oa->oa_MsgHash.h2);
+}
+
 const char *
 GetOverRecord(OverInfo *ov, artno_t artno, int *plen, int *alen, int *plines, TimeRestrict *tr, int *TimeRcvd)
 {
     int hvpos;
     int xpos;
     int xsize;
+    int hlen;
     const OverArt *oa;
     OverData *od;
 
@@ -1478,8 +1552,15 @@ GetOverRecord(OverInfo *ov, artno_t artno, int *plen, int *alen, int *plines, Ti
     if (plines)
 	*plines = OA_LINES(oa);
 
-    if (plen == NULL) 
-	return((const char *)1);
+    /*
+     * Whether there is a record: above 2^31-1 the header is read for
+     * overRecordIsOwn() (D-344).
+     */
+    if (plen == NULL) {
+	if (artno <= OA_ARTNOMASK)
+	    return((const char *)1);
+	plen = &hlen;
+    }
 
     if (oa->oa_SeekPos == -1)
 	return(NULL);
@@ -1556,6 +1637,9 @@ GetOverRecord(OverInfo *ov, artno_t artno, int *plen, int *alen, int *plines, Ti
 	    logit(LOG_ERR, "corrupt overview entry for %s:%lld", ov->ov_Group, artno);
 	    return(NULL);
 	}
+	/* the record of a number 2^31 below, read from this data file */
+	if (artno > OA_ARTNOMASK && !overRecordIsOwn(oa, r, oa->oa_Bytes))
+	    return(NULL);
 	return(r);
     }
 }
@@ -1808,6 +1892,10 @@ ScanMappedOverviewRange(OverInfo *ov, OverStoreRange *range)
 		logit(LOG_ERR, "corrupt overview entry for %s:%lld", ov->ov_Group, range->next);
 		continue;
 	    }
+	    /* the record of a number 2^31 below (GetOverRecord()) */
+	    if (range->next > OA_ARTNOMASK &&
+		!overRecordIsOwn(oa, r, oa->oa_Bytes))
+		continue;
 	    range->emit(range->context, range->next, r, oa->oa_Bytes,
 			oa->oa_ArtSize, OA_LINES(oa));
 	}

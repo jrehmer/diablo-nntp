@@ -513,6 +513,21 @@ func TestReaderLargeArtnumsTooBig(t *testing.T) {
 	ls.wantNumbers(t, cmd, ls.list(t, 211, cmd), 0, 1)
 }
 
+// largeGroupHigh waits until GROUP e2e.test reports the high mark want (the feed is done) and
+// returns GROUP's reply.
+func largeGroupHigh(t *testing.T, s *Site, want int64) string {
+	t.Helper()
+	c := s.Reader(t)
+	defer c.ExpectCmd(205, "QUIT")
+	var line string
+	testkit.WaitFor(t, 10*time.Second, fmt.Sprintf("GROUP e2e.test up to %d", want), func() bool {
+		_, line = c.Cmd("GROUP e2e.test")
+		f := strings.Fields(line)
+		return len(f) > 3 && f[3] == strconv.FormatInt(want, 10)
+	})
+	return line
+}
+
 // TestReaderLargeArtnumsAlias: an overview record keeps 31 bits of its number, so the record
 // of the article N = 2^32+1 also matches M = N - 2^31 = 2^31+1 on the same slot (512 slots
 // divide 2^31). The group has the article M+1 (it writes the data file of M's block) and,
@@ -533,17 +548,7 @@ func TestReaderLargeArtnumsAlias(t *testing.T) {
 	// the same length for both, so N's record (its size) fits M+1's data too
 	id := msgID(t)
 	idA, idN := strings.Replace(id, "@", ".a@", 1), strings.Replace(id, "@", ".n@", 1)
-	groupHigh := func(want int64) string {
-		c := s.Reader(t)
-		defer c.ExpectCmd(205, "QUIT")
-		var line string
-		testkit.WaitFor(t, 10*time.Second, fmt.Sprintf("GROUP e2e.test up to %d", want), func() bool {
-			_, line = c.Cmd("GROUP e2e.test")
-			f := strings.Fields(line)
-			return len(f) > 3 && f[3] == strconv.FormatInt(want, 10)
-		})
-		return line
-	}
+	groupHigh := func(want int64) string { return largeGroupHigh(t, s, want) }
 	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "="+strconv.FormatInt(m, 10))
 	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "="+strconv.FormatInt(m, 10))
 	feedReader(t, s, st, "e2e.test", newArticle(idA, "e2e.test", "subject 0", "body 0"))
@@ -606,4 +611,185 @@ func TestReaderLargeArtnumsAlias(t *testing.T) {
 			t.Errorf("general.log: %s", l)
 		}
 	}
+}
+
+// largeRecordSize is the header size of the overview record of e2e.test:<no> (dreadover's
+// "size=" field), or "" when dreadover prints none.
+func largeRecordSize(t *testing.T, s *Site, no int64) string {
+	t.Helper()
+	out := s.Run(t, "dreadover", fmt.Sprintf("e2e.test:%d", no))
+	_, v, ok := strings.Cut(out, "\tsize=")
+	if !ok {
+		return ""
+	}
+	v, _, _ = strings.Cut(v, "\t")
+	return v
+}
+
+// TestReaderLargeArtnumsStaleRecord: the article 1 is fed, NE moves up to S = 2^31+1, and the
+// article N = 2^31+2 is fed. S was never written, and its slot (1 of 512) still holds 1's
+// record, whose 31 bits match S. S lies inside the window of a command by number (NB = 1, at
+// most 2^31-1 below NE, ArtNoWindow()), so the window alone does not keep it out. 1's header
+// and N's are each the first in their data file and the same length (1's subject is padded by
+// the 9 digits its Xref: number is shorter; dreadover shows the sizes), so 1's record read
+// from S's data file gives N's header. The record keeps the hash of 1's Message-ID, which N's
+// header does not have: S is no article. STAT, HEAD, BODY and ARTICLE of S answer 423; OVER,
+// XOVER, HDR, XHDR and XPAT of S list nothing (a hole inside the window); OVER, XOVER, HDR and
+// LISTGROUP of S-1..N list only N; LAST from N answers 422; N works; general.log has no
+// "corrupt overview entry". **Fails** on 6e7519f0: STAT S answered 223 with N's Message-ID,
+// OVER S listed a line for S, and LAST from N answered 223 S.
+func TestReaderLargeArtnumsStaleRecord(t *testing.T) {
+	const sNo = 1<<31 + 1
+	const n = sNo + 1
+	st, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool})
+	id := msgID(t)
+	idA, idN := strings.Replace(id, "@", ".a@", 1), strings.Replace(id, "@", ".n@", 1)
+	pad := strings.Repeat("x", len(strconv.FormatInt(n, 10))-1)
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "=0")
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "=1")
+	feedReader(t, s, st, "e2e.test", newArticle(idA, "e2e.test", "subject 0"+pad, "body A"))
+	largeGroupHigh(t, s, 1)
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "="+strconv.FormatInt(sNo, 10))
+	feedReader(t, s, st, "e2e.test", newArticle(idN, "e2e.test", "subject 0", "body N"))
+	largeGroupHigh(t, s, n)
+	if a, b := largeRecordSize(t, s, 1), largeRecordSize(t, s, n); a == "" || a != b {
+		t.Fatalf("overview record sizes of 1 and %d: %q and %q, want the same (the test's premise)", n, a, b)
+	}
+	ls := &largeSite{s: s, first: n, ids: []string{idN}}
+
+	for _, verb := range []string{"STAT", "HEAD", "BODY", "ARTICLE"} {
+		if code, line := ls.reply(t, fmt.Sprintf("%s %d", verb, sNo)); code != 423 {
+			t.Errorf("%s %d: %q, want 423", verb, sNo, line)
+		}
+	}
+	// a hole inside the window: OVER and HDR answer 224 and 225 with an empty list, as for
+	// any number never written
+	for _, r := range []struct {
+		code int
+		cmd  string
+	}{
+		{224, fmt.Sprintf("OVER %d", sNo)},
+		{225, fmt.Sprintf("HDR Subject %d", sNo)},
+		{224, fmt.Sprintf("XOVER %d", sNo)},
+		{221, fmt.Sprintf("XHDR Subject %d", sNo)},
+		{221, fmt.Sprintf("XPAT Subject %d *", sNo)},
+	} {
+		if got := ls.list(t, r.code, r.cmd); len(got) != 0 {
+			t.Errorf("%s: %q, want nothing", r.cmd, got)
+		}
+	}
+	cmd := fmt.Sprintf("OVER %d-%d", sNo-1, n)
+	ls.wantOver(t, cmd, ls.list(t, 224, cmd), 0)
+	cmd = fmt.Sprintf("XOVER %d-%d", sNo-1, n)
+	ls.wantOver(t, cmd, ls.list(t, 224, cmd), 0)
+	cmd = fmt.Sprintf("HDR Subject %d-%d", sNo-1, n)
+	ls.wantHdr(t, cmd, ls.list(t, 225, cmd), subjectOf, 0)
+	cmd = fmt.Sprintf("LISTGROUP e2e.test %d-%d", sNo-1, n)
+	ls.wantNumbers(t, cmd, ls.list(t, 211, cmd), 0)
+
+	c := ls.conn(t)
+	ls.wantStat(t, c, fmt.Sprintf("STAT %d", n), 0)
+	if code, line := c.Cmd("LAST"); code != 422 {
+		t.Errorf("LAST from %d: %q, want 422", n, line)
+	}
+	c.ExpectCmd(222, "BODY %d", n)
+	if b := c.ReadDotLines(); len(b) != 1 || b[0] != "body N" {
+		t.Errorf("BODY %d: %q, want [body N]", n, b)
+	}
+	c.ExpectCmd(205, "QUIT")
+	for _, l := range strings.Split(generalLog(s), "\n") {
+		if strings.Contains(l, "corrupt overview entry") {
+			t.Errorf("general.log: %s", l)
+		}
+	}
+}
+
+// TestReaderLargeArtnumsNextLastWindow: NEXT and LAST step through the range of the last GROUP,
+// which is as of GROUP; they take only numbers inside ArtNoWindow() as of the command, as STAT
+// does. Articles 1, 2 and 3 (XNUMBERING rfc977, the default, rfc3977 and window): one
+// connection at 1, another at 2, both step once each way while NE is 3; then NE moves to
+// 2^31+3, so the window is 4..2^31+3: NEXT from 1 answers 421 and LAST from 2 422, as STAT 2
+// and STAT 1 answer 423 on the same connections. **Fails** on 6e7519f0: NEXT answered 223 2
+// and LAST 223 1.
+func TestReaderLargeArtnumsNextLastWindow(t *testing.T) {
+	for _, mode := range []string{"rfc977", "rfc3977", "window"} {
+		t.Run(mode, func(t *testing.T) {
+			ls := newLargeSite(t, 1, 3, "")
+			cn, cl := ls.conn(t), ls.conn(t)
+			cn.ExpectCmd(203, "XNUMBERING %s", mode)
+			cl.ExpectCmd(203, "XNUMBERING %s", mode)
+			ls.wantStat(t, cn, "STAT 1", 0)
+			ls.wantStat(t, cn, "NEXT", 1)
+			ls.wantStat(t, cn, "LAST", 0)
+			ls.wantStat(t, cl, "STAT 2", 1)
+			ls.wantStat(t, cl, "LAST", 0)
+			ls.wantStat(t, cl, "NEXT", 1)
+			ls.s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "="+strconv.FormatInt(1<<31+3, 10))
+			for _, r := range []struct {
+				c    *client.Conn
+				code int
+				cmd  string
+			}{{cn, 421, "NEXT"}, {cn, 423, "STAT 2"}, {cl, 422, "LAST"}, {cl, 423, "STAT 1"}} {
+				if code, line := r.c.Cmd("%s", r.cmd); code != r.code {
+					t.Errorf("%s: %q, want %d", r.cmd, line, r.code)
+				}
+			}
+			cn.ExpectCmd(205, "QUIT")
+			cl.ExpectCmd(205, "QUIT")
+		})
+	}
+}
+
+// TestReaderLargeArtnumsMessageIDForms: above 2^31-1 a record counts only if the header read
+// for it has the Message-ID the feed hashed for it (TestReaderLargeArtnumsStaleRecord), so
+// that Message-ID must be taken as the feed takes it. Three articles from 2^31+1: a plain
+// Message-ID: header; another Message-ID: header before the article's own (the feed indexes
+// the last one); and the Message-ID folded onto the next line. LISTGROUP and XOVER of the
+// three list all three, and STAT of the first two answers 223. Passes on 6e7519f0 too
+// (coverage: a check that took the first Message-ID: header, or did not join a folded one,
+// hid the second or the third article).
+func TestReaderLargeArtnumsMessageIDForms(t *testing.T) {
+	const first = 1<<31 + 1
+	_, spool := spoolStore(t) // no body is read: the spool's Message-ID check would refuse two
+	s := NewReaderSite(t, ReaderOptions{Spool: spool})
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "="+strconv.FormatInt(first-1, 10))
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "="+strconv.FormatInt(first, 10))
+	ids := []string{msgID(t), msgID(t), msgID(t)}
+	arts := make([][]string, len(ids))
+	for i, id := range ids {
+		arts[i] = newArticle(id, "e2e.test", subjectOf(i), fmt.Sprintf("body %d", i))
+	}
+	arts[1] = append([]string{"Message-ID: " + msgID(t)}, arts[1]...)
+	for k, l := range arts[2] {
+		if l == "Message-ID: "+ids[2] {
+			arts[2] = append(arts[2][:k:k], append([]string{"Message-ID:", "\t" + ids[2]}, arts[2][k+1:]...)...)
+			break
+		}
+	}
+	p := s.dialFrom(t, PeerIP)
+	for i, a := range arts {
+		p.ExpectCmd(335, "IHAVE %s", ids[i])
+		p.MustSend(client.Stuff(a))
+		p.ExpectStatus(235, "IHAVE "+ids[i])
+	}
+	p.ExpectCmd(205, "QUIT")
+	ls := &largeSite{s: s, first: first, ids: ids}
+	largeGroupHigh(t, s, ls.no(2))
+
+	cmd := fmt.Sprintf("LISTGROUP e2e.test %d-%d", ls.no(0), ls.no(2))
+	ls.wantNumbers(t, cmd, ls.list(t, 211, cmd), 0, 1, 2)
+	cmd = fmt.Sprintf("XOVER %d-%d", ls.no(0), ls.no(2))
+	var nos []string
+	for _, l := range ls.list(t, 224, cmd) {
+		nos = append(nos, strings.SplitN(l, "\t", 2)[0])
+	}
+	ls.wantNumbers(t, cmd, nos, 0, 1, 2)
+	c := ls.conn(t)
+	for i := 0; i < 2; i++ {
+		if code, line := c.Cmd("STAT %d", ls.no(i)); code != 223 || !strings.HasPrefix(line, fmt.Sprintf("223 %d ", ls.no(i))) {
+			t.Errorf("STAT %d: %q, want 223 %d", ls.no(i), line, ls.no(i))
+		}
+	}
+	c.ExpectCmd(205, "QUIT")
 }

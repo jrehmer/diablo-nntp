@@ -480,6 +480,9 @@ void
 NNTPLast(Connection *conn, char **pptr)
 {
     artno_t saveArtNo = conn->co_ArtNo;
+    artno_t low;
+    artno_t high;
+    int window;
 
     if (parseword(pptr, " \t") != NULL) {
 	MBLogPrintf(conn, &conn->co_TMBuf, "501 Usage error\r\n");
@@ -497,13 +500,20 @@ NNTPLast(Connection *conn, char **pptr)
 	return;
     }
 
+    /*
+     * Only numbers inside ArtNoWindow() now, as STAT reads them
+     * (NNArticleRetrieveByArtNo()): GROUP's range is as of GROUP, and
+     * NE may have moved since (D-344).
+     */
+    window = ArtNoWindow(conn->co_GroupName, &low, &high);
     while (artno_art(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_ArtNo, conn->co_Numbering) > artno_nb(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_Numbering)) {
 	const char *ovdata;
 	const char *msgid;
 	int ovlen;
 
 	--conn->co_ArtNo;
-	if ((ovdata = NNRetrieveHead(conn, &ovlen, &msgid, NULL, NULL, NULL)) != NULL) {
+	if (window == 0 && conn->co_ArtNo >= low && conn->co_ArtNo <= high &&
+	    (ovdata = NNRetrieveHead(conn, &ovlen, &msgid, NULL, NULL, NULL)) != NULL) {
 	    MBLogPrintf(conn, &conn->co_TMBuf, 
 		"223 %lld %s Article retrieved; request text separately.\r\n", 
 		artno_art(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_ArtNo, conn->co_Numbering),
@@ -522,6 +532,9 @@ void
 NNTPNext(Connection *conn, char **pptr)
 {
     artno_t saveArtNo = conn->co_ArtNo;
+    artno_t low;
+    artno_t high;
+    int window;
 
     if (parseword(pptr, " \t") != NULL) {
 	MBLogPrintf(conn, &conn->co_TMBuf, "501 Usage error\r\n");
@@ -539,13 +552,20 @@ NNTPNext(Connection *conn, char **pptr)
 	return;
     }
 
+    /*
+     * Only numbers inside ArtNoWindow() now, as STAT reads them
+     * (NNArticleRetrieveByArtNo()): GROUP's range is as of GROUP, and
+     * NE may have moved since (D-344).
+     */
+    window = ArtNoWindow(conn->co_GroupName, &low, &high);
     while (artno_art(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_ArtNo, conn->co_Numbering) < artno_ne(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_Numbering)) {
 	const char *ovdata;
 	const char *msgid;
 	int ovlen;
 
 	++conn->co_ArtNo;
-	if ((ovdata = NNRetrieveHead(conn, &ovlen, &msgid, NULL, NULL, NULL)) != NULL) {
+	if (window == 0 && conn->co_ArtNo >= low && conn->co_ArtNo <= high &&
+	    (ovdata = NNRetrieveHead(conn, &ovlen, &msgid, NULL, NULL, NULL)) != NULL) {
 	    MBLogPrintf(conn, &conn->co_TMBuf, 
 		"223 %lld %s Article retrieved; request text separately.\r\n", 
 		artno_art(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_ArtNo, conn->co_Numbering),

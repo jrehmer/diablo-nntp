@@ -782,6 +782,9 @@ TestReaderControlLogLockFailure 0.47
 TestReaderLargeArtnums 0.30
 TestReaderLargeArtnumsAlias 0.14
 TestReaderLargeArtnumsDataFileOnce 0.42
+TestReaderLargeArtnumsMessageIDForms 0.08
+TestReaderLargeArtnumsNextLastWindow 0.25
+TestReaderLargeArtnumsStaleRecord 0.12
 TestReaderLargeArtnumsTooBig 0.13
 TestReaderLargeArtnumsTop 0.09
 TestReaderLargeArtnumsUnwrittenSlot 0.15
