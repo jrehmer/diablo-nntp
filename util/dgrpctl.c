@@ -243,7 +243,8 @@ GrpCtlMassCancel(char *group)
 
 		    oa = GetOverArt(ov, artEnd, &ovpos);
 
-		    if (oa && oa->oa_ArtNo == artEnd) {
+		    /* the record keeps 31 bits of the number (D-344) */
+		    if (oa && OA_ARTNOEQ(artEnd, oa->oa_ArtNo)) {
 			int found = 0;
 
 		        /* Copy the hv into a more friendly form */

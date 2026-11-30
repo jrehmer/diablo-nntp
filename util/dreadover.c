@@ -190,6 +190,7 @@ DReadOver(char *data)
     OverHead oh;
     struct stat st;
     int maxarts;
+    int more;
     char path[1024];
 
     if ((ptr = strrchr(data, ':')) != NULL) {
@@ -204,7 +205,9 @@ DReadOver(char *data)
     /*
      * Cycle through the overview entries
      */
-    for (artNo = artNoStart; artNo <= artNoEnd; artNo++) {
+    /* no number past artNoEnd is computed: it can be LL_MAX (D-344) */
+    for (artNo = artNoStart, more = (artNo <= artNoEnd); more;
+		more = (artNo < artNoEnd) ? (++artNo, 1) : 0) {
 	off_t pos;
 	OverArt oa;
 
@@ -258,7 +261,8 @@ DReadOver(char *data)
 		close(fd1);
 		return;
 	}
-	if (oa.oa_ArtNo <= 0) {
+	/* 0 is the record of k * 2^31 (31 bits), unless never written (D-344) */
+	if (!OA_ARTVALID(&oa)) {
 	    if (oa.oa_ArtNo == -1)
 		printf("\t(Article cancelled)(%lld)\n", artNo);
 	    else if (oa.oa_ArtNo == -2)

@@ -597,8 +597,11 @@ ListOverviewRangeRun(Connection *conn)
 	NNCommand(conn);
 	return(0);
     }
-    if (conn->co_ListBegNo > conn->co_ListEndNo) {
+    if (range.done) {
 	/*
+	 * The range is through (not "co_ListBegNo > co_ListEndNo": the end
+	 * can be LL_MAX, D-344).
+	 *
 	 * NEWNEWS: only this group is done.  NNListNewNews() takes the next
 	 * one and calls NNCommand() after the final ".".  NNCommand() here
 	 * would read the next command the client sent and answer it inside

@@ -324,6 +324,7 @@ TestDgrpctlCheckgroupsPrintsAfterUnlock 0.56
 TestDgrpctlGroupinfoLongDescription 0.01
 TestDgrpctlGroupinfoTimes 0.01
 TestDgrpctlMasscancelHierLongGroupName 0.01
+TestDgrpctlMasscancelLargeArtnum 0.42
 TestDgrpctlMasscancelLockFailure 0.29
 TestDgrpctlMasscancelPrintsAfterUnlock 0.34
 TestDgrpctlNewgroupLongDescription 0.01
@@ -466,6 +467,7 @@ TestDoverctlConvertMovesCompressedData 0.02
 TestDoverctlConvertSamePath 3.99
 TestDreadartLongDumpLine 0.04
 TestDreadoverHeaderOnlyOver 0.02
+TestDreadoverLargeArtnum 0.15
 TestDrequeueLongCSize 0.00
 TestDrequeueOpenFails 0.00
 TestDrequeueReopenFails 1.66
@@ -524,6 +526,7 @@ TestFeederXrefFoldedActiveDrop 0.07
 TestFeederXrefFoldedLimit 0.05
 TestFeederXrefLongLine 2.04
 TestFeederXrefLongLineLimit 0.05
+TestFeederXrefNumberWraps 0.04
 TestFeederXrefSyncBadNumber 0.10
 TestFeederXrefSyncMissingGroupActiveDrop 0.07
 TestFeederXrefSyncMissingGroupNoDrop 0.05
@@ -776,6 +779,10 @@ TestReaderCommandLongLine 0.23
 TestReaderConformanceAuthinfo 21.53
 TestReaderControlCancelNoNewsgroups 0.07
 TestReaderControlLogLockFailure 0.47
+TestReaderLargeArtnums 0.30
+TestReaderLargeArtnumsDataFileOnce 0.42
+TestReaderLargeArtnumsTop 0.09
+TestReaderLargeArtnumsUnwrittenSlot 0.15
 TestReaderdefNumberComment 0.05
 TestReaderdefNumbersRejectedReload 0.06
 TestReaderdefNumbersValidated 1.59

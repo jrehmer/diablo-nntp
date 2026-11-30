@@ -102,6 +102,8 @@ OverData *MakeOverHFile(OverInfo *ov, artno_t artNo, int create);
 void FreeOverInfo(OverInfo *ov);
 void FreeOverData(OverData *od);
 static OverInfo *OpenOverInfo(const char *group, int create);
+static int artGap(artno_t a, artno_t b, long long n);
+static int artNext(artno_t *artNo, long long step, artno_t last);
 
 /* Overview records are fixed-size on disk.  Never publish a partial record. */
 static int
@@ -1444,7 +1446,12 @@ GetOverRecord(OverInfo *ov, artno_t artno, int *plen, int *alen, int *plines, Ti
 
     oa = GetOverArt(ov, artno, NULL);
 
-    if (oa == NULL || ! OA_ARTNOEQ(artno, oa->oa_ArtNo) || oa->oa_Bytes > OVER_HMAPSIZE / 2) {
+    /*
+     * A slot never written is all zero, and its oa_ArtNo 0 matches the
+     * numbers k * 2^31 (OA_ARTNOEQ): a record has a time received (D-344).
+     */
+    if (oa == NULL || ! OA_ARTNOEQ(artno, oa->oa_ArtNo) || !OA_ARTVALID(oa) ||
+	oa->oa_Bytes > OVER_HMAPSIZE / 2) {
 	if (plen)
 	    *plen = 0;
 	return(NULL);
@@ -1553,25 +1560,85 @@ GetOverRecord(OverInfo *ov, artno_t artno, int *plen, int *alen, int *plines, Ti
     }
 }
 
+/*
+ * artGap() - b is at least n above a (b >= a + n, for n > 0), without the
+ * sum: a + n overflows artno_t for numbers at the top of its range.  b - a
+ * of b > a always fits an unsigned long long (as in dexpireover, D-343).
+ */
+static int
+artGap(artno_t a, artno_t b, long long n)
+{
+    return(b > a && (unsigned long long)b - (unsigned long long)a >=
+						(unsigned long long)n);
+}
+
+/*
+ * artNext() - the step of a loop over articles up to last: *artNo += step
+ * and 1 while that is not past last, else 0 with *artNo as it was.  No
+ * number past last is computed: last can be LL_MAX (D-344).
+ */
+static int
+artNext(artno_t *artNo, long long step, artno_t last)
+{
+    if (!artGap(*artNo, last, step))
+	return(0);
+    *artNo += step;
+    return(1);
+}
+
 #ifdef USE_OVER_MADVISE
+
+/*
+ * rangeSkip() - range->next goes past end (at most range->last): to end + 1,
+ * or, when end is range->last, the range is done (range->next is left as it
+ * is: end + 1 may be above LL_MAX).  "range->next = end + 1" wrapped
+ * negative for the last article number LL_MAX and the range never ended
+ * (D-344).
+ */
+static void
+rangeSkip(OverStoreRange *range, artno_t end)
+{
+    if (end >= range->last)
+	range->done = 1;
+    else
+	range->next = end + 1;
+}
+
+/*
+ * rangeStep() - "++range->next" up to end: 1 while range->next <= end, else
+ * 0 with range->next past end as rangeSkip() puts it.
+ */
+static int
+rangeStep(OverStoreRange *range, artno_t end)
+{
+    if (artNext(&range->next, 1, end))
+	return(1);
+    rangeSkip(range, end);
+    return(0);
+}
+
 static int
 ProcessOverMmapNeed(OverInfo *ov, OverStoreRange *range, artno_t artend,
 		    int *beg, int *end)
 {
     artno_t i;
+    int more;
     int nart=0;
     const OverArt *oa;
     TimeRestrict *tr = range->timeRestrict;
 
-    for (i=range->next; i<=artend; i++) {
+    for (i = range->next, more = (i <= artend); more;
+					more = artNext(&i, 1, artend)) {
 	oa = GetOverArt(ov, i, NULL);
 	if ( (oa == NULL)
 		|| (! OA_ARTNOEQ(i, oa->oa_ArtNo)) 
+		|| (! OA_ARTVALID(oa))		/* never written (D-344) */
 		|| (tr && tr->tr_Time > oa->oa_TimeRcvd)
 		|| (oa->oa_SeekPos < 0)
 	) {
 	    /* move artno to first available article */
-	    if (i==range->next) range->next++;
+	    if (i == range->next)
+		(void)rangeStep(range, artend);
 	    continue;
 	}
 	if (nart) {
@@ -1603,6 +1670,7 @@ ScanMappedOverviewRange(OverInfo *ov, OverStoreRange *range)
     artno_t artBase = range->next & ~ov->ov_DataEntryMask;
     artno_t artend = range->last;
     TimeRestrict *tr = range->timeRestrict;
+    int more;
 
     /* one datafile at a time */
     if (artend>artBase+ov->ov_DataEntryMask) {
@@ -1618,7 +1686,7 @@ ScanMappedOverviewRange(OverInfo *ov, OverStoreRange *range)
 
     /* mmaping datafile */
     if ((od = MakeOverHFile(ov, artBase, 0)) == NULL) {
-	range->next = artend+1;
+	rangeSkip(range, artend);
 	return;
     }
 
@@ -1650,12 +1718,12 @@ ScanMappedOverviewRange(OverInfo *ov, OverStoreRange *range)
 	    if (xsize) {
 		logit(LOG_CRIT, "Group %s data file is empty (%i/%i)", range->group, st.st_size, xsize);
 	    }
-	    range->next = artend+1;
+	    rangeSkip(range, artend);
 	    return;
 	}
 	if (xpos > st.st_size) {
 	    logit(LOG_CRIT, "Group %s data file is too small to be mmapped (%i/%i)", range->group, st.st_size, xpos);
-	    range->next = artend+1;
+	    rangeSkip(range, artend);
 	    return;
 	} 
 
@@ -1677,7 +1745,7 @@ ScanMappedOverviewRange(OverInfo *ov, OverStoreRange *range)
 	    oa = GetOverArt(ov, range->next, NULL);
 	    if (oa->oa_SeekPos + oa->oa_Bytes > st.st_size) {
 		logit(LOG_CRIT, "Group %s data file is too small to contain header #%lld (%i+%i>%i)", range->group, range->next, oa->oa_SeekPos, oa->oa_Bytes, st.st_size);
-		range->next++;
+		(void)rangeStep(range, artend);
 		return;
 	    }
 	    logit(LOG_CRIT, "Group %s data file is too small to be fully mmapped (%i+%i>%i)", range->group, xpos, xsize, st.st_size);
@@ -1694,11 +1762,12 @@ ScanMappedOverviewRange(OverInfo *ov, OverStoreRange *range)
 	xadvise(od->od_HMapBase, od->od_HMapBytes, advise);
     }
 
-    for( ; range->next <= artend ; range->next++) {
+    for (more = !range->done && range->next <= artend; more;
+					more = rangeStep(range, artend)) {
 
 	oa = GetOverArt(ov, range->next, NULL);
 
-	if (oa==NULL || ! OA_ARTNOEQ(range->next, oa->oa_ArtNo)) continue;
+	if (oa==NULL || ! OA_ARTNOEQ(range->next, oa->oa_ArtNo) || ! OA_ARTVALID(oa)) continue;
 	if (tr && tr->tr_Time > oa->oa_TimeRcvd) continue;
     	if (oa->oa_SeekPos == -1) continue;
 
@@ -1754,7 +1823,9 @@ OverStoreReadRange(OverStoreRange *range)
     if ((ov = GetOverInfo(range->group)) == NULL)
 	return(0);
 
-    while (range->next <= range->last && range->canContinue(range->context)) {
+    if (range->next > range->last)
+	range->done = 1;
+    while (!range->done && range->canContinue(range->context)) {
 #ifdef USE_OVER_MADVISE
 	ScanMappedOverviewRange(ov, range);
 #else
@@ -1767,7 +1838,8 @@ OverStoreReadRange(OverStoreRange *range)
 			    range->timeRestrict, NULL);
 	if (res != NULL)
 	    range->emit(range->context, range->next, res, resLen, artSize, lines);
-	++range->next;
+	if (!artNext(&range->next, 1, range->last))
+	    range->done = 1;
 #endif
     }
     PutOverInfo(ov);

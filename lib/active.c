@@ -271,10 +271,15 @@ GenerateXRef(Buffer *b, const char *nglist, const char *npName, const char *ctl)
 		    artno_t n;
 		    char buf[20];
 
-		    if (f2)
-			n = (strtoll(f2, NULL, 10) + 1) & 0x7FFFFFFFFFFFFFFFLL;
-		    else
-			n = (strtoll(f1, NULL, 10) + 1) & 0x7FFFFFFFFFFFFFFFLL;
+		    /*
+		     * The next number wraps after LL_MAX, in unsigned
+		     * arithmetic (LL_MAX + 1 overflowed artno_t), and to 1:
+		     * there is no article 0 (RFC 3977 section 6) (D-344).
+		     */
+		    n = (artno_t)(((unsigned long long)strtoll(f2 ? f2 : f1,
+				NULL, 10) + 1) & 0x7FFFFFFFFFFFFFFFULL);
+		    if (n == 0)
+			n = 1;
 
 		    sprintf(buf, "%010lld", n);
 		    KPDBWrite(DActiveDB, group, "NX", buf, KP_UNLOCK);
