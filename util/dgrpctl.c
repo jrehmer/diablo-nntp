@@ -178,6 +178,58 @@ OutAppend(char **pbuf, size_t *plen, size_t *pcap, const char *fmt, ...)
 }
 
 /*
+ * massCancelNumber() - the number of the article whose record oa, found
+ *			on the slot of artNo, masscancel cancels (D-344).
+ *
+ *	The record keeps 31 bits of its number, so with NB more than
+ *	2^31-1 below artNo it can also be the record of artNo - k * 2^31.
+ *	Then each such number down to NB is tried, artNo first, at most
+ *	MASSCANCEL_TRIES of them (an NB far below would make it billions of
+ *	file opens): the one whose data file holds the record's header
+ *	(OverHeaderIsArticle(), as dreaderd reads it) is the record's.
+ *	Returns -1 if none is (the header not readable, e.g. a data file
+ *	dexpireover compressed, or the number further down).
+ */
+#define MASSCANCEL_TRIES	16
+
+static artno_t
+massCancelNumber(OverInfo *ov, const char *group, const OverArt *oa,
+		 artno_t artNo, artno_t nb)
+{
+    artno_t c;
+    char *buf;
+    artno_t r = -1;
+    int tries = 0;
+
+    if (nb < 1)
+	nb = 1;
+    if (artNo - nb <= OA_ARTNOMASK)	/* the only number it can be */
+	return(artNo);
+    if (oa->oa_SeekPos < 0 || oa->oa_Bytes <= 0 ||
+	(buf = malloc(oa->oa_Bytes)) == NULL)
+	return(-1);
+    for (c = artNo; r < 0 && c >= nb && tries < MASSCANCEL_TRIES;
+					c -= OA_ARTNOMASK + 1, ++tries) {
+	char path[PATH_MAX];
+	const char *gfname = GFName(group, GRPFTYPE_DATA,
+				    c & ~(artno_t)ov->ov_DataEntryMask, 1,
+				    ov->ov_Iter, &DOpts.ReaderGroupHashMethod);
+	int fd;
+
+	if (snprintf(path, sizeof(path), "%s/%s", PatExpand(GroupHomePat),
+					gfname) >= (int)sizeof(path) ||
+	    (fd = open(path, O_RDONLY)) < 0)
+	    continue;
+	if (pread(fd, buf, oa->oa_Bytes, oa->oa_SeekPos) == oa->oa_Bytes &&
+	    OverHeaderIsArticle(buf, oa->oa_Bytes, group, c, oa->oa_MsgHash))
+	    r = c;
+	close(fd);
+    }
+    free(buf);
+    return(r);
+}
+
+/*
  * CANCEL -
  */
 
@@ -231,8 +283,11 @@ GrpCtlMassCancel(char *group)
 		artno_t artBeg;
 		artno_t artEnd;
 
+		artno_t nb;
+
 		artBeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
 		artEnd = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
+		nb = artBeg;
 
 		if (artEnd - artBeg > ov->ov_MaxArts)
 		    artBeg = artEnd - ov->ov_MaxArts;
@@ -246,6 +301,7 @@ GrpCtlMassCancel(char *group)
 		    /* the record keeps 31 bits of the number (D-344) */
 		    if (oa && OA_ARTNOEQ(artEnd, oa->oa_ArtNo)) {
 			int found = 0;
+			artno_t no;
 
 		        /* Copy the hv into a more friendly form */
 		        bcopy(&oa->oa_MsgHash, &hv, sizeof(hv));
@@ -275,7 +331,11 @@ GrpCtlMassCancel(char *group)
 
 				elem->found++;
 				found++;
-				OutAppend(&out, &outLen, &outCap, ">> cancelled %s:%lld\n", group, artEnd);
+				no = massCancelNumber(ov, group, oa, artEnd, nb);
+				if (no >= 0)
+				    OutAppend(&out, &outLen, &outCap, ">> cancelled %s:%lld\n", group, no);
+				else
+				    OutAppend(&out, &outLen, &outCap, ">> cancelled %s: the record on the slot of %lld (its number, %lld - k * 2147483648, not found)\n", group, artEnd, artEnd);
 			    }
 			    elem = elem->next;
 			}

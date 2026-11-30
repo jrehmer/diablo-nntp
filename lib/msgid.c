@@ -11,6 +11,7 @@
 
 Prototype const char *MsgId(const char *s, const char **badmsgid);
 Prototype int MsgIdStrict(const char *s, int len);
+Prototype int OverHeaderIsArticle(const char *r, int len, const char *group, artno_t artNo, hash_t msgHash);
 
 /*
  * atext of RFC 5322 3.2.3: letters, digits and these
@@ -178,3 +179,121 @@ MsgId(const char *s, const char **badmsgid)
     return(LMsgId);
 }
 
+
+/*
+ * headerValue() - a header value as dreaderd's feed takes it
+ *		   (zallocStrTrim2()): blanks trimmed at both ends, CR and
+ *		   LF dropped, blanks dropped after a sep character (0:
+ *		   none), up to a NUL.  In sbuf if it fits, else malloc()ed
+ *		   (NULL when that fails); the caller frees a result that is
+ *		   not sbuf.
+ */
+static char *
+headerValue(const char *v, int vlen, int sep, char *sbuf, int sbufLen)
+{
+    char *buf;
+    int i;
+    int n;
+    int trim;
+
+    while (vlen > 0 && (*v == ' ' || *v == '\t')) {
+	++v;
+	--vlen;
+    }
+    while (vlen > 0 && (v[vlen-1] == '\r' || v[vlen-1] == '\n' ||
+			v[vlen-1] == ' ' || v[vlen-1] == '\t'))
+	--vlen;
+    buf = (vlen < sbufLen) ? sbuf : malloc(vlen + 1);
+    if (buf == NULL)
+	return(NULL);
+    for (i = n = 0, trim = 1; i < vlen && v[i] != 0; ++i) {
+	if (v[i] == '\r' || v[i] == '\n')
+	    continue;
+	if (trim && (v[i] == ' ' || v[i] == '\t'))
+	    continue;
+	buf[n++] = v[i];
+	trim = (v[i] == sep);
+    }
+    buf[n] = 0;
+    return(buf);
+}
+
+/*
+ * OverHeaderIsArticle() - whether the header r[0..len) that the reader's
+ *	overview data holds for a record is the header of the article artNo
+ *	of group, the record's Message-ID hash being msgHash (D-344).
+ *
+ *	An overview record keeps 31 bits of its number, and its header is
+ *	read from the data file of the number asked for, so a record of
+ *	artNo - k * 2^31 can point at another article's header there.  The
+ *	header is taken as dreaderd's feed takes it (NNFeedOverview(),
+ *	AssignArticleNo()): the logical lines before the blank line, the
+ *	last Xref: and the last Message-ID: header counting.  If the Xref:
+ *	has an entry for group (after its first word, the host: "group:n"),
+ *	the header is artNo's when n is artNo (n below 1 counts as 1, as
+ *	there): the feed writes the reader's own Xref: with the numbers it
+ *	assigns, and in xref slave mode the number is the Xref:'s.  Else
+ *	(no Xref: before the blank line, e.g. an article whose header ends
+ *	with a bare LF, where the reader's Xref: goes after it) the hash of
+ *	the Message-ID must be msgHash; no Message-ID: is no match.
+ */
+int
+OverHeaderIsArticle(const char *r, int len, const char *group, artno_t artNo, hash_t msgHash)
+{
+    const char *mv = NULL;
+    const char *xv = NULL;
+    int mlen = 0;
+    int xlen = 0;
+    int off;
+    int l;
+    char sbuf[512];
+    char *buf;
+    hash_t hv;
+
+    for (off = 0; off < len; off += l + 1) {
+	for (l = off; l < len; ++l) {
+	    if (r[l] == '\n' &&
+		(l + 1 >= len || l == off || (r[l+1] != ' ' && r[l+1] != '\t')))
+		break;
+	}
+	l -= off;
+	if (l == 0 || (l == 1 && r[off] == '\r'))
+	    break;
+	if (l >= 11 && strncasecmp(r + off, "Message-ID:", 11) == 0) {
+	    mv = r + off + 11;
+	    mlen = l - 11;
+	} else if (l >= 5 && strncasecmp(r + off, "Xref:", 5) == 0) {
+	    xv = r + off + 5;
+	    xlen = l - 5;
+	}
+    }
+    if (xv != NULL) {
+	int glen = strlen(group);
+	const char *test;
+	int found = 0;
+	artno_t n = 0;
+
+	if ((buf = headerValue(xv, xlen, ',', sbuf, sizeof(sbuf))) == NULL)
+	    return(0);
+	for (test = strchr(buf, ' '); test; test = strchr(test, ' ')) {
+	    ++test;
+	    if (strncmp(test, group, glen) == 0 && test[glen] == ':') {
+		n = strtoll(test + glen + 1, NULL, 10);
+		found = 1;
+		break;
+	    }
+	}
+	if (buf != sbuf)
+	    free(buf);
+	if (found)
+	    return(((n < 1) ? 1 : n) == artNo);
+    }
+    if (mv == NULL)
+	return(0);
+    if ((buf = headerValue(mv, mlen, 0, sbuf, sizeof(sbuf))) == NULL)
+	return(0);
+    hv = msgidhash(buf);
+    if (buf != sbuf)
+	free(buf);
+    return(hv.h1 == msgHash.h1 && hv.h2 == msgHash.h2);
+}

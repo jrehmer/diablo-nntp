@@ -327,6 +327,7 @@ TestDgrpctlMasscancelHierLongGroupName 0.01
 TestDgrpctlMasscancelLargeArtnum 0.42
 TestDgrpctlMasscancelLockFailure 0.29
 TestDgrpctlMasscancelPrintsAfterUnlock 0.34
+TestDgrpctlMasscancelStaleRecord 0.10
 TestDgrpctlNewgroupLongDescription 0.01
 TestDhisbenchNeedsScratchHistory 0.01
 TestDhisexpireBadRecordSize 0.05
@@ -784,7 +785,7 @@ TestReaderLargeArtnumsAlias 0.14
 TestReaderLargeArtnumsDataFileOnce 0.42
 TestReaderLargeArtnumsMessageIDForms 0.08
 TestReaderLargeArtnumsNextLastWindow 0.25
-TestReaderLargeArtnumsStaleRecord 0.12
+TestReaderLargeArtnumsStaleRecord 0.45
 TestReaderLargeArtnumsTooBig 0.13
 TestReaderLargeArtnumsTop 0.09
 TestReaderLargeArtnumsUnwrittenSlot 0.15
