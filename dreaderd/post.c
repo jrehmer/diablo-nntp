@@ -2072,8 +2072,13 @@ CheckValidRestrictedGroup(const char *group)
     int recLen;
     int r = -1;
 
-    /* Allow posting into a (currently) nonexistent group.  We will create */
-    if (DOpts.ReaderAutoAddToActive)
+    /*
+     * Allow posting into a (currently) nonexistent group: AssignArticleNo()
+     * creates it, but only with a name ValidGroupName() takes (RFC 5536
+     * section 3.1.4, D-342).  Any other absent group is nonexistent, as
+     * without readerautoaddtoactive (441, RFC 3977 section 6.3.1).
+     */
+    if (DOpts.ReaderAutoAddToActive && ValidGroupName(group) == 0)
 	r = 0;
 
     rec = KPDBReadRecord(KDBActive, group, KP_LOCK_RO, &recLen);

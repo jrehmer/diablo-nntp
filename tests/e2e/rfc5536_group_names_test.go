@@ -25,6 +25,8 @@ import (
 	"time"
 
 	testkit "github.com/go-while/nntp-testkit"
+	"github.com/go-while/nntp-testkit/client"
+	"github.com/go-while/nntp-testkit/fakeserver"
 )
 
 // Names RFC 5536 does not allow (a character outside component-char), and names it does,
@@ -230,6 +232,112 @@ func TestGroupNamesReaderAutoAdd(t *testing.T) {
 		feedReader(t, s, st, g, newArticle(msgID(t), g, "to "+g, "body"))
 		waitNE(t, s, g, "0000000001", "the article to "+g)
 	}
+}
+
+// autoAddPostReader starts dreaderd with e2e.test, the existing groups (written with dkp -w),
+// the diablo.config directives cfg and an outgoing server that records what dreaderd passes
+// on (a modSite without moderated groups).
+func autoAddPostReader(t *testing.T, cfg map[string]string, existing ...string) (*modSite, *fakeserver.Store) {
+	t.Helper()
+	st, spool := spoolStore(t)
+	m := &modSite{}
+	post := fakeserver.New(t, fakeserver.Options{Handler: fakeserver.PeerHandler(&fakeserver.PeerOptions{
+		OnArticle: func(id string, wire []string) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.posted = append(m.posted, wire)
+		},
+	})})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Post: post, Groups: []string{"e2e.test"}, Config: cfg, NoStart: true})
+	if len(existing) > 0 {
+		existingGroups(t, s, existing...)
+	}
+	_, port, _ := net.SplitHostPort(s.Addr)
+	startReader(t, s, "[127.0.0.1]:"+port)
+	m.Site = s
+	return m, st
+}
+
+// postAndQuit POSTs an article to groups, then QUITs (dreaderd serves a few connections per
+// reader process, so the many posts of a test must not keep theirs open); it returns the
+// Message-ID and the reply line after the article.
+func postAndQuit(t *testing.T, s *Site, groups string) (string, string) {
+	t.Helper()
+	c := s.Reader(t)
+	id := msgID(t)
+	c.ExpectCmd(340, "POST")
+	c.MustSend(client.Stuff([]string{
+		"From: E2E Poster <poster@example.invalid>",
+		"Newsgroups: " + groups,
+		"Subject: group name test",
+		"Message-ID: " + id,
+		"Path: not-for-mail",
+		"",
+		"body",
+	}))
+	line, err := c.ReadLine()
+	if err != nil {
+		t.Fatalf("reply to the POST to %s: %v", groups, err)
+	}
+	c.ExpectCmd(205, "QUIT")
+	return id, line
+}
+
+// TestGroupNamesReaderAutoAddPost: with readerautoaddtoactive on, a POST to an absent group is
+// taken only when dreaderd may create the group (ValidGroupName()); another absent group is
+// refused as without readerautoaddtoactive. readerautoaddtoactive off: POST to foo~bar.x,
+// e2e.new.ok or e2e.test,foo~bar.x -> "441 Nonexistent newsgroup(s)". On: POST to foo~bar.x
+// (a!b.c, x.y*z) and the crosspost e2e.test,foo~bar.x -> the same 441, nothing passed on;
+// POST to e2e.new.ok and to e2e.test,e2e.new.two -> 240 and passed on, and when the first comes
+// back from the feeder e2e.new.ok is created with NE=1; POST to the existing e2e.old~x -> 240.
+// With legacygroupnames on as well, POST to foo~bar.x -> 240 as before D-342. Fails on
+// 41441e77: foo~bar.x, a!b.c, x.y*z and e2e.test,foo~bar.x got 240 and were passed on.
+func TestGroupNamesReaderAutoAddPost(t *testing.T) {
+	const refused = "441 Nonexistent newsgroup(s)"
+	t.Run("autoadd off", func(t *testing.T) {
+		m, _ := autoAddPostReader(t, nil)
+		for _, g := range []string{"foo~bar.x", "e2e.new.ok", "e2e.test,foo~bar.x"} {
+			if _, line := postAndQuit(t, m.Site, g); line != refused {
+				t.Errorf("POST to %s without readerautoaddtoactive: %q, want %q", g, line, refused)
+			}
+		}
+		m.noPost(t, "posts to absent groups without readerautoaddtoactive")
+	})
+	t.Run("autoadd on", func(t *testing.T) {
+		m, st := autoAddPostReader(t, map[string]string{"readerautoaddtoactive": "on"}, "e2e.old~x")
+		for _, g := range append(slices.Clone(nonRfcNames), "e2e.test,foo~bar.x") {
+			if _, line := postAndQuit(t, m.Site, g); line != refused {
+				t.Errorf("POST to %s with readerautoaddtoactive: %q, want %q", g, line, refused)
+			}
+		}
+		m.noPost(t, "posts to absent groups RFC 5536 does not allow")
+		wantGroups(t, m.Site, "POST with readerautoaddtoactive", false, nonRfcNames...)
+		n := len(m.Posted()) // 0, or the refused posts that went out anyway
+		for i, g := range []string{"e2e.new.ok", "e2e.test,e2e.new.two", "e2e.old~x"} {
+			id, line := postAndQuit(t, m.Site, g)
+			if !strings.HasPrefix(line, "240 ") {
+				t.Errorf("POST to %s with readerautoaddtoactive: %q, want 240", g, line)
+				continue
+			}
+			p := m.waitPost(t, n+i+1, "the post to "+g+" at the outgoing server")
+			if head, _ := splitArticle(p[n+i]); headerValue(head, "Message-ID") != id {
+				t.Errorf("outgoing server got %q, want %s (the post to %s)", headerValue(head, "Message-ID"), id, g)
+			}
+			if i == 0 {
+				// The feeder sends the posted article back; dreaderd makes the group.
+				st.AddGroup(g, g)
+				feedReader(t, m.Site, st, g, p[n])
+				waitNE(t, m.Site, g, "0000000001", "the posted article to "+g)
+			}
+		}
+	})
+	t.Run("legacygroupnames", func(t *testing.T) {
+		m, _ := autoAddPostReader(t, map[string]string{"readerautoaddtoactive": "on", "legacygroupnames": "on"})
+		if _, line := postAndQuit(t, m.Site, "foo~bar.x"); !strings.HasPrefix(line, "240 ") {
+			t.Errorf("POST to foo~bar.x with legacygroupnames on: %q, want 240", line)
+		}
+		m.waitPost(t, 1, "the post to foo~bar.x with legacygroupnames on")
+	})
 }
 
 // TestGroupNamesFeederAutoAdd: with feederautoaddtoactive on, articles crossposted to

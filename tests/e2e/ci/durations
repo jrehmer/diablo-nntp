@@ -561,6 +561,7 @@ TestGroupNamesExistingGroups 0.22
 TestGroupNamesFeederAutoAdd 0.21
 TestGroupNamesLegacyOption 0.18
 TestGroupNamesReaderAutoAdd 0.49
+TestGroupNamesReaderAutoAddPost 4.24
 TestGroupNamesStartupWarning 0.76
 TestGroupinfoHeaderOnlyOver 0.02
 TestGroupNameSlashRefused 0.02
