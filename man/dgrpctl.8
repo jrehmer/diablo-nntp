@@ -73,6 +73,10 @@ address when the \fInewsgroups\fR field is being specified.  The content of
 the \fImoderator\fR field is not currently used and is reserved for future
 use.  if provided, the \fInewsgroups\fR text is shown when the NNTP/NNRP
 client issues a "LIST NEWSGROUPS" command.
+A new group needs a name of RFC 5536 section 3.1.4 (letters, digits, +, \-
+and _ in components joined by single dots) unless legacygroupnames is on in
+diablo.config; an existing group is updated whatever its name.
+\fBrmgroup\fR, \fBgroupinfo\fR and \fBadjust\fR work on any existing group.
 
 .B rmgroup
 removes the specified \fInewsgroup\fR from the specified active file.
@@ -97,6 +101,8 @@ that an octal value was being provided.)
 .B checkgroups
 accepts list of groups in "checkgroups" format from the
 \fIfilename\fR or from \fB-\fR (stdin).
+A listed group that does not exist is added only if its name is one of
+RFC 5536; an existing group the list names is kept and updated.
 
 .B listactive
 produces 
