@@ -6,6 +6,7 @@ package e2e
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"fmt"
 	"math"
@@ -647,6 +648,20 @@ type staleOpts struct {
 	slave  bool // xref slave mode: the numbers come from the articles' Xref:
 	bareLF bool // control messages (group control.cancel) whose headers end with a bare LF: the
 	// Xref: goes after the body
+	emptyLine  bool // with bareLF: an empty body line, before which the Xref: goes
+	msgidForms bool // another Message-ID: header first, and the article's own folded
+}
+
+// withMsgIDForms puts the Message-ID: header of a (id) on two lines and another Message-ID:
+// header, other, before it: the feed hashes the last one, joined.
+func withMsgIDForms(a []string, id, other string) []string {
+	for k, l := range a {
+		if l == "Message-ID: "+id {
+			a = append(a[:k:k], append([]string{"Message-ID:", "\t" + id}, a[k+1:]...)...)
+			break
+		}
+	}
+	return append([]string{"Message-ID: " + other}, a...)
 }
 
 // asControlLF makes a an article the reader keeps with its body (a control message: a cancel of
@@ -714,6 +729,13 @@ func newStaleSite(t *testing.T, o staleOpts) (*Site, string, string, string) {
 	pad := strings.Repeat("x", len(strconv.FormatInt(staleN, 10))-1)
 	a := newArticle(idA, "e2e.test", "subject 0"+pad, "body A")
 	n := newArticle(idN, "e2e.test", "subject 0", "body N")
+	if o.emptyLine {
+		a, n = append(a, "", "end"), append(n, "", "end")
+	}
+	if o.msgidForms {
+		other := strings.Replace(id, "@", ".x@", 1)
+		a, n = withMsgIDForms(a, idA, other), withMsgIDForms(n, idN, other)
+	}
 	if o.bareLF {
 		a, n = asControlLF(t, a), asControlLF(t, n)
 	}
@@ -744,12 +766,15 @@ func newStaleSite(t *testing.T, o staleOpts) (*Site, string, string, string) {
 // Message-IDs; the same Message-ID fed twice (the reader numbers it again); the same in xref
 // slave mode (e2e.test the second Xref: entry); distinct Message-IDs as control messages (in
 // control.cancel) with a bare-LF blank line, so the stored header has no Xref: and the
-// Message-ID hash decides. Each: STAT, HEAD, BODY and ARTICLE of S answer 423; OVER, XOVER,
+// Message-ID hash decides; the same Message-ID as such control messages, where the reader's
+// own Xref: line decides (after the body, or before an empty body line, as WriteOverview()
+// put it). Each: STAT, HEAD, BODY and ARTICLE of S answer 423; OVER, XOVER,
 // HDR, XHDR and XPAT of S list nothing (a hole inside the window); OVER, XOVER, HDR and
 // LISTGROUP of S-1..N list only N; LAST from N answers 422; STAT and HEAD of N work;
 // general.log has no "corrupt overview entry". **Fails** on 6e7519f0 (every variant: STAT S
-// answered 223 with N's Message-ID, OVER S listed it, LAST from N gave S) and on 3d5a12d8 the
-// two same-Message-ID variants (the record's hash is that of N's header too).
+// answered 223 with N's Message-ID, OVER S listed it, LAST from N gave S), on 3d5a12d8 the
+// same-Message-ID variants (the record's hash is that of N's header too), and on 20358a03 the
+// two same-Message-ID control variants (no Xref: in the header: the hash decided).
 func TestReaderLargeArtnumsStaleRecord(t *testing.T) {
 	for _, v := range []struct {
 		name string
@@ -759,6 +784,8 @@ func TestReaderLargeArtnumsStaleRecord(t *testing.T) {
 		{"sameid", staleOpts{sameID: true}},
 		{"sameid-xrefslave", staleOpts{sameID: true, slave: true}},
 		{"distinct-control-barelf", staleOpts{bareLF: true}},
+		{"sameid-control-barelf", staleOpts{sameID: true, bareLF: true}},
+		{"sameid-control-barelf-emptyline", staleOpts{sameID: true, bareLF: true, emptyLine: true}},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			s, g, _, idN := newStaleSite(t, v.o)
@@ -808,13 +835,15 @@ func TestReaderLargeArtnumsStaleRecord(t *testing.T) {
 	}
 }
 
-// TestDgrpctlMasscancelStaleRecord: in the fixture of newStaleSite (distinct Message-IDs),
+// TestDgrpctlMasscancelStaleRecord: in the fixture of newStaleSite (distinct Message-IDs, each
+// article with another Message-ID: header first and its own folded: the record's hash is that
+// of the last, joined),
 // "dgrpctl masscancel" of 1's Message-ID cancels 1's record, met on the slot of S, and reports
 // it as e2e.test:1, the number the record belongs to (its header is in 1's data file, not S's);
 // masscancel of N's Message-ID reports e2e.test:N. Afterwards N is gone (STAT 423). **Fails**
 // on 3d5a12d8: it reported ">> cancelled e2e.test:2147483649" (S, never written).
 func TestDgrpctlMasscancelStaleRecord(t *testing.T) {
-	s, _, idA, idN := newStaleSite(t, staleOpts{})
+	s, _, idA, idN := newStaleSite(t, staleOpts{msgidForms: true})
 	for _, r := range []struct {
 		id string
 		no int64
@@ -867,15 +896,59 @@ func TestReaderLargeArtnumsNextLastWindow(t *testing.T) {
 	}
 }
 
-// TestReaderLargeArtnumsMessageIDForms: above 2^31-1 a header with no Xref: entry for the group
-// before its blank line counts only if it has the Message-ID the feed hashed for the record
-// (OverHeaderIsArticle(), TestReaderLargeArtnumsStaleRecord), so that Message-ID must be taken
-// as the feed takes it. Three articles from 2^31+1 in control.cancel, control messages with a
-// bare-LF blank line (the reader's Xref: then goes after the body): a plain Message-ID: header; another Message-ID: header before the
-// article's own (the feed indexes the last one); and the Message-ID folded onto the next line.
-// LISTGROUP and XOVER of the three list all three, and STAT of the first two answers 223.
-// Passes on 6e7519f0 too (coverage: a check that took the first Message-ID: header, or did not
-// join a folded one, hid the second or the third article).
+// TestDgrpctlMasscancelUnreadableBlock: A = 1, then NE moved and B = S = 2^31+1, on A's slot
+// (B's record replaced A's); both are the first in their data files and the same length
+// (dreadover), NB stays 1. B's data file is then gzip-compressed, as dexpireover -z leaves an
+// old block (masscancel reads plain data files only). "dgrpctl masscancel" of B's Message-ID
+// cancels B's record and reports its number as not found: the header at that offset in 1's
+// data file has 1 in its Xref: but A's Message-ID, not B's. **Fails** on 20358a03: it reported
+// ">> cancelled e2e.test:1" (the Xref: number alone decided).
+func TestDgrpctlMasscancelUnreadableBlock(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool})
+	id := msgID(t)
+	idA, idB := strings.Replace(id, "@", ".a@", 1), strings.Replace(id, "@", ".b@", 1)
+	pad := strings.Repeat("x", len(strconv.FormatInt(staleS, 10))-1)
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "=0")
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "=1")
+	feedRaw(t, s, []string{idA}, [][]string{newArticle(idA, "e2e.test", "subject 0"+pad, "body A")}, false)
+	largeGroupHigh(t, s, 1)
+	sizeA := largeRecordSize(t, s, "e2e.test", 1)
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "="+strconv.FormatInt(staleS-1, 10))
+	feedRaw(t, s, []string{idB}, [][]string{newArticle(idB, "e2e.test", "subject 0", "body B")}, false)
+	largeGroupHigh(t, s, staleS)
+	if b := largeRecordSize(t, s, "e2e.test", staleS); sizeA == "" || sizeA != b {
+		t.Fatalf("overview record sizes of 1 and %d: %q and %q, want the same (the test's premise)", int64(staleS), sizeA, b)
+	}
+	p := largeDataFile(t, s, staleS)
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	w.Write(data)
+	w.Close()
+	if err := os.WriteFile(p+".gz", gz.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runWith(t, s, idB+"\n", nil, "dgrpctl", "masscancel", "e2e.test")
+	want := fmt.Sprintf(">> cancelled e2e.test: the record on the slot of %d ", int64(staleS))
+	if err != nil || !strings.Contains(out, want) || strings.Count(out, ">> cancelled") != 1 {
+		t.Errorf("dgrpctl masscancel %s (err %v): %q, want %q...", idB, err, out, want)
+	}
+}
+
+// TestReaderLargeArtnumsMessageIDForms: three articles from 2^31+1 in control.cancel, control
+// messages with a bare-LF blank line (the reader's Xref: then goes after the body, and
+// OverHeaderIsArticle() reads it there): a plain Message-ID: header; another Message-ID: header
+// before the article's own (the feed indexes the last one); and the Message-ID folded onto the
+// next line. LISTGROUP and XOVER of the three list all three, and STAT of the first two answers
+// 223. Passes on 6e7519f0 too (coverage: no form of header hides the article; the Message-ID
+// forms in the hash check are covered by TestDgrpctlMasscancelStaleRecord).
 func TestReaderLargeArtnumsMessageIDForms(t *testing.T) {
 	const first = 1<<31 + 1
 	_, spool := spoolStore(t) // no body is read: the spool's Message-ID check would refuse two

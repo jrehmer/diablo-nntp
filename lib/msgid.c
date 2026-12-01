@@ -12,6 +12,7 @@
 Prototype const char *MsgId(const char *s, const char **badmsgid);
 Prototype int MsgIdStrict(const char *s, int len);
 Prototype int OverHeaderIsArticle(const char *r, int len, const char *group, artno_t artNo, hash_t msgHash);
+Prototype int OverHeaderHasMsgHash(const char *r, int len, hash_t msgHash);
 
 /*
  * atext of RFC 5322 3.2.3: letters, digits and these
@@ -219,37 +220,21 @@ headerValue(const char *v, int vlen, int sep, char *sbuf, int sbufLen)
 }
 
 /*
- * OverHeaderIsArticle() - whether the header r[0..len) that the reader's
- *	overview data holds for a record is the header of the article artNo
- *	of group, the record's Message-ID hash being msgHash (D-344).
- *
- *	An overview record keeps 31 bits of its number, and its header is
- *	read from the data file of the number asked for, so a record of
- *	artNo - k * 2^31 can point at another article's header there.  The
- *	header is taken as dreaderd's feed takes it (NNFeedOverview(),
- *	AssignArticleNo()): the logical lines before the blank line, the
- *	last Xref: and the last Message-ID: header counting.  If the Xref:
- *	has an entry for group (after its first word, the host: "group:n"),
- *	the header is artNo's when n is artNo (n below 1 counts as 1, as
- *	there): the feed writes the reader's own Xref: with the numbers it
- *	assigns, and in xref slave mode the number is the Xref:'s.  Else
- *	(no Xref: before the blank line, e.g. an article whose header ends
- *	with a bare LF, where the reader's Xref: goes after it) the hash of
- *	the Message-ID must be msgHash; no Message-ID: is no match.
+ * overHeaderScan() - the last Message-ID: and the last Xref: header of the
+ *		      header r[0..len), as dreaderd's feed takes them
+ *		      (NNFeedOverview()): logical lines before the blank line
+ *		      (CR LF or a bare LF).  The values (after the colon) go
+ *		      to *pmv, *pmlen and *pxv, *pxlen, NULL if absent.
  */
-int
-OverHeaderIsArticle(const char *r, int len, const char *group, artno_t artNo, hash_t msgHash)
+static void
+overHeaderScan(const char *r, int len, const char **pmv, int *pmlen,
+	       const char **pxv, int *pxlen)
 {
-    const char *mv = NULL;
-    const char *xv = NULL;
-    int mlen = 0;
-    int xlen = 0;
     int off;
     int l;
-    char sbuf[512];
-    char *buf;
-    hash_t hv;
 
+    *pmv = *pxv = NULL;
+    *pmlen = *pxlen = 0;
     for (off = 0; off < len; off += l + 1) {
 	for (l = off; l < len; ++l) {
 	    if (r[l] == '\n' &&
@@ -260,40 +245,157 @@ OverHeaderIsArticle(const char *r, int len, const char *group, artno_t artNo, ha
 	if (l == 0 || (l == 1 && r[off] == '\r'))
 	    break;
 	if (l >= 11 && strncasecmp(r + off, "Message-ID:", 11) == 0) {
-	    mv = r + off + 11;
-	    mlen = l - 11;
+	    *pmv = r + off + 11;
+	    *pmlen = l - 11;
 	} else if (l >= 5 && strncasecmp(r + off, "Xref:", 5) == 0) {
-	    xv = r + off + 5;
-	    xlen = l - 5;
+	    *pxv = r + off + 5;
+	    *pxlen = l - 5;
 	}
     }
-    if (xv != NULL) {
-	int glen = strlen(group);
-	const char *test;
-	int found = 0;
-	artno_t n = 0;
+}
 
-	if ((buf = headerValue(xv, xlen, ',', sbuf, sizeof(sbuf))) == NULL)
-	    return(0);
-	for (test = strchr(buf, ' '); test; test = strchr(test, ' ')) {
-	    ++test;
-	    if (strncmp(test, group, glen) == 0 && test[glen] == ':') {
-		n = strtoll(test + glen + 1, NULL, 10);
-		found = 1;
+/*
+ * readerXrefLine() - the Xref: line dreaderd's WriteOverview() wrote into
+ *		      the record r[0..len) when the header it was given had
+ *		      none.  WriteOverview() takes the first line that starts
+ *		      with CR LF (or is a CR at the end) as the end of the
+ *		      header and puts its line before it, or at the end when
+ *		      there is none: a bare-LF blank line is not one, so for a
+ *		      control message (kept with its body) whose header ends
+ *		      with a bare LF the line goes after the body, or before
+ *		      the first empty CR LF line of the body.  The same scan
+ *		      over the record stops right after that line: the bytes
+ *		      before the insertion are the article's, which did not
+ *		      stop it, and the inserted line does not start with CR.
+ *		      So the line it returns is the one WriteOverview() wrote,
+ *		      never a line of the article's body.  The value (after
+ *		      "Xref:") goes to *pxv and *pxlen; 0 if that line is no Xref:.
+ */
+static int
+readerXrefLine(const char *r, int len, const char **pxv, int *pxlen)
+{
+    int l;
+    int b;
+    int lnl = 1;
+
+    for (l = 0; l < len; ++l) {
+	if (r[l] == '\r' && (l + 1 >= len || r[l+1] == '\n')) {
+	    if (lnl)
 		break;
-	    }
 	}
-	if (buf != sbuf)
-	    free(buf);
-	if (found)
-	    return(((n < 1) ? 1 : n) == artNo);
+	lnl = 0;
+	if (r[l] == '\n')
+	    lnl = 1;
     }
-    if (mv == NULL)
+    if (l < 1 || r[l-1] != '\n')
 	return(0);
-    if ((buf = headerValue(mv, mlen, 0, sbuf, sizeof(sbuf))) == NULL)
+    for (b = l - 1; b > 0 && r[b-1] != '\n'; --b)
+	;
+    if (l - b < 5 || strncasecmp(r + b, "Xref:", 5) != 0)
+	return(0);
+    *pxv = r + b + 5;
+    *pxlen = l - b - 5;
+    return(1);
+}
+
+/*
+ * xrefNumber() - the number of group's entry in the Xref: value xv[0..xlen),
+ *		  found as AssignArticleNo() finds it (after a space,
+ *		  "group:", strtoll(); below 1 counts as 1).  Returns 1 and
+ *		  sets *pn, or 0 if there is no entry for group.
+ */
+static int
+xrefNumber(const char *xv, int xlen, const char *group, artno_t *pn)
+{
+    int glen = strlen(group);
+    const char *test;
+    int found = 0;
+    char sbuf[512];
+    char *buf;
+
+    if ((buf = headerValue(xv, xlen, ',', sbuf, sizeof(sbuf))) == NULL)
+	return(0);
+    for (test = strchr(buf, ' '); test; test = strchr(test, ' ')) {
+	++test;
+	if (strncmp(test, group, glen) == 0 && test[glen] == ':') {
+	    *pn = strtoll(test + glen + 1, NULL, 10);
+	    if (*pn < 1)
+		*pn = 1;
+	    found = 1;
+	    break;
+	}
+    }
+    if (buf != sbuf)
+	free(buf);
+    return(found);
+}
+
+/*
+ * msgIdHashIs() - whether the Message-ID: value mv[0..mlen), taken as the
+ *		   feed takes it, hashes to msgHash.  No value: no.
+ */
+static int
+msgIdHashIs(const char *mv, int mlen, hash_t msgHash)
+{
+    char sbuf[512];
+    char *buf;
+    hash_t hv;
+
+    if (mv == NULL || (buf = headerValue(mv, mlen, 0, sbuf, sizeof(sbuf))) == NULL)
 	return(0);
     hv = msgidhash(buf);
     if (buf != sbuf)
 	free(buf);
     return(hv.h1 == msgHash.h1 && hv.h2 == msgHash.h2);
+}
+
+/*
+ * OverHeaderIsArticle() - whether the header r[0..len) that the reader's
+ *	overview data holds for a record is the header of the article artNo
+ *	of group, the record's Message-ID hash being msgHash (D-344).
+ *
+ *	An overview record keeps 31 bits of its number, and its header is
+ *	read from the data file of the number asked for, so a record of
+ *	artNo - k * 2^31 can point at another article's header there.  The
+ *	number of an Xref: entry for group decides, if there is one: the
+ *	feed strips every incoming Xref: but the readerxrefslavehost's
+ *	(ValidXRef()), WriteOverview() writes the reader's own with the
+ *	numbers it assigned when there is none, and in xref slave mode the
+ *	number is the Xref:'s (AssignArticleNo()).  That Xref: is the last
+ *	one of the header (overHeaderScan()), or, for a header that ends
+ *	with a bare LF, the line WriteOverview() wrote after it
+ *	(readerXrefLine()).  Without an entry for group the hash of the
+ *	Message-ID must be msgHash.
+ */
+int
+OverHeaderIsArticle(const char *r, int len, const char *group, artno_t artNo, hash_t msgHash)
+{
+    const char *mv;
+    const char *xv;
+    int mlen;
+    int xlen;
+    artno_t n;
+
+    overHeaderScan(r, len, &mv, &mlen, &xv, &xlen);
+    if (xv != NULL && xrefNumber(xv, xlen, group, &n))
+	return(n == artNo);
+    if (readerXrefLine(r, len, &xv, &xlen) && xrefNumber(xv, xlen, group, &n))
+	return(n == artNo);
+    return(msgIdHashIs(mv, mlen, msgHash));
+}
+
+/*
+ * OverHeaderHasMsgHash() - whether the last Message-ID: of the header
+ *			    r[0..len) (overHeaderScan()) hashes to msgHash.
+ */
+int
+OverHeaderHasMsgHash(const char *r, int len, hash_t msgHash)
+{
+    const char *mv;
+    const char *xv;
+    int mlen;
+    int xlen;
+
+    overHeaderScan(r, len, &mv, &mlen, &xv, &xlen);
+    return(msgIdHashIs(mv, mlen, msgHash));
 }

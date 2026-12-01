@@ -185,8 +185,12 @@ OutAppend(char **pbuf, size_t *plen, size_t *pcap, const char *fmt, ...)
  *	2^31-1 below artNo it can also be the record of artNo - k * 2^31.
  *	Then each such number down to NB is tried, artNo first, at most
  *	MASSCANCEL_TRIES of them (an NB far below would make it billions of
- *	file opens): the one whose data file holds the record's header
- *	(OverHeaderIsArticle(), as dreaderd reads it) is the record's.
+ *	file opens): the one whose data file holds the record's header is
+ *	the record's: its Message-ID hashes to the record's hash
+ *	(OverHeaderHasMsgHash()) and, where it has an Xref: entry for the
+ *	group, that names the number (OverHeaderIsArticle(), as dreaderd
+ *	reads it).  The number alone is not enough: the header of another
+ *	article of that number, the same length, can be at that offset.
  *	Returns -1 if none is (the header not readable, e.g. a data file
  *	dexpireover compressed, or the number further down).
  */
@@ -221,6 +225,7 @@ massCancelNumber(OverInfo *ov, const char *group, const OverArt *oa,
 	    (fd = open(path, O_RDONLY)) < 0)
 	    continue;
 	if (pread(fd, buf, oa->oa_Bytes, oa->oa_SeekPos) == oa->oa_Bytes &&
+	    OverHeaderHasMsgHash(buf, oa->oa_Bytes, oa->oa_MsgHash) &&
 	    OverHeaderIsArticle(buf, oa->oa_Bytes, group, c, oa->oa_MsgHash))
 	    r = c;
 	close(fd);
