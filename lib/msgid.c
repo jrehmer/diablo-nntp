@@ -302,7 +302,11 @@ readerXrefLine(const char *r, int len, const char **pxv, int *pxlen)
  * xrefNumber() - the number of group's entry in the Xref: value xv[0..xlen),
  *		  found as AssignArticleNo() finds it (after a space,
  *		  "group:", strtoll(); below 1 counts as 1).  Returns 1 and
- *		  sets *pn, or 0 if there is no entry for group.
+ *		  sets *pn, or 0 if there is no entry for group.  The first
+ *		  word is the host, but with an empty one (dreaderd -X '')
+ *		  WriteOverview() writes "Xref:  group:n", and the value
+ *		  starts with the entry: a first word that is exactly
+ *		  "group:<digits>" counts too (a host name has no ':').
  */
 static int
 xrefNumber(const char *xv, int xlen, const char *group, artno_t *pn)
@@ -315,7 +319,19 @@ xrefNumber(const char *xv, int xlen, const char *group, artno_t *pn)
 
     if ((buf = headerValue(xv, xlen, ',', sbuf, sizeof(sbuf))) == NULL)
 	return(0);
-    for (test = strchr(buf, ' '); test; test = strchr(test, ' ')) {
+    if (strncmp(buf, group, glen) == 0 && buf[glen] == ':') {
+	const char *d = buf + glen + 1;
+
+	while (isdigit((unsigned char)*d))
+	    ++d;
+	if (d > buf + glen + 1 && (*d == 0 || *d == ' ')) {
+	    *pn = strtoll(buf + glen + 1, NULL, 10);
+	    if (*pn < 1)
+		*pn = 1;
+	    found = 1;
+	}
+    }
+    for (test = strchr(buf, ' '); !found && test; test = strchr(test, ' ')) {
 	++test;
 	if (strncmp(test, group, glen) == 0 && test[glen] == ':') {
 	    *pn = strtoll(test + glen + 1, NULL, 10);

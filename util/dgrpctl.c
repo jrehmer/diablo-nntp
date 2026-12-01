@@ -191,6 +191,10 @@ OutAppend(char **pbuf, size_t *plen, size_t *pcap, const char *fmt, ...)
  *	group, that names the number (OverHeaderIsArticle(), as dreaderd
  *	reads it).  The number alone is not enough: the header of another
  *	article of that number, the same length, can be at that offset.
+ *	The slot belongs to the highest number that wrote it, so the walk
+ *	stops at the first number whose data cannot be read (no plain data
+ *	file, or too short): an older copy of the same article further down
+ *	would match as well.
  *	Returns -1 if none is (the header not readable, e.g. a data file
  *	dexpireover compressed, or the number further down).
  */
@@ -223,9 +227,12 @@ massCancelNumber(OverInfo *ov, const char *group, const OverArt *oa,
 	if (snprintf(path, sizeof(path), "%s/%s", PatExpand(GroupHomePat),
 					gfname) >= (int)sizeof(path) ||
 	    (fd = open(path, O_RDONLY)) < 0)
-	    continue;
-	if (pread(fd, buf, oa->oa_Bytes, oa->oa_SeekPos) == oa->oa_Bytes &&
-	    OverHeaderHasMsgHash(buf, oa->oa_Bytes, oa->oa_MsgHash) &&
+	    break;
+	if (pread(fd, buf, oa->oa_Bytes, oa->oa_SeekPos) != oa->oa_Bytes) {
+	    close(fd);
+	    break;
+	}
+	if (OverHeaderHasMsgHash(buf, oa->oa_Bytes, oa->oa_MsgHash) &&
 	    OverHeaderIsArticle(buf, oa->oa_Bytes, group, c, oa->oa_MsgHash))
 	    r = c;
 	close(fd);

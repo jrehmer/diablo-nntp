@@ -650,6 +650,16 @@ type staleOpts struct {
 	// Xref: goes after the body
 	emptyLine  bool // with bareLF: an empty body line, before which the Xref: goes
 	msgidForms bool // another Message-ID: header first, and the article's own folded
+	emptyHost  bool // dreaderd -X '': the reader writes "Xref:  e2e.test:<n>" (no host)
+}
+
+// startReaderExtra starts dreaderd -d for a reader site written with NoStart, as startReader
+// does, with the further arguments extra.
+func startReaderExtra(t *testing.T, s *Site, extra ...string) {
+	t.Helper()
+	o := readerProc(s, "[127.0.0.1]:"+s.Addr[strings.LastIndex(s.Addr, ":")+1:])
+	o.Args = append(append(o.Args, extra...), "-b", listenFDArg)
+	s.Proc = startOnListener(t, listenOn(t, s.Addr), o, s.Addr)
 }
 
 // withMsgIDForms puts the Message-ID: header of a (id) on two lines and another Message-ID:
@@ -665,11 +675,11 @@ func withMsgIDForms(a []string, id, other string) []string {
 }
 
 // asControlLF makes a an article the reader keeps with its body (a control message: a cancel of
-// a Message-ID that was never fed; the reader files it in control.cancel), for feedRaw with
-// bareLF: its stored header then has no Xref:, which the reader puts after the body when it
-// finds no CR LF blank line.
-func asControlLF(t *testing.T, a []string) []string {
-	return append([]string{"Control: cancel " + msgID(t)}, a...)
+// target, a Message-ID that was never fed; the reader files it in control.cancel), for feedRaw
+// with bareLF: its stored header then has no Xref:, which the reader puts after the body when
+// it finds no CR LF blank line.
+func asControlLF(a []string, target string) []string {
+	return append([]string{"Control: cancel " + target}, a...)
 }
 
 // feedRaw feeds arts (as built by newArticle) to the reader with IHAVE ids[i] from PeerIP;
@@ -720,7 +730,11 @@ func newStaleSite(t *testing.T, o staleOpts) (*Site, string, string, string) {
 	if o.slave {
 		ro.Config = map[string]string{"readerxrefslavehost": PathHost}
 	}
+	ro.NoStart = o.emptyHost
 	s := NewReaderSite(t, ro)
+	if o.emptyHost {
+		startReaderExtra(t, s, "-X", "")
+	}
 	id := msgID(t)
 	idA, idN := strings.Replace(id, "@", ".a@", 1), strings.Replace(id, "@", ".n@", 1)
 	if o.sameID {
@@ -737,7 +751,9 @@ func newStaleSite(t *testing.T, o staleOpts) (*Site, string, string, string) {
 		a, n = withMsgIDForms(a, idA, other), withMsgIDForms(n, idN, other)
 	}
 	if o.bareLF {
-		a, n = asControlLF(t, a), asControlLF(t, n)
+		// the same target for both: the two headers stay the same length
+		target := strings.Replace(id, "@", ".c@", 1)
+		a, n = asControlLF(a, target), asControlLF(n, target)
 	}
 	if o.slave {
 		// e2e.test is not the first entry: the entry of the group counts
@@ -764,7 +780,8 @@ func newStaleSite(t *testing.T, o staleOpts) (*Site, string, string, string) {
 // (OverHeaderIsArticle()): the Xref: entry of the group gives N, not S, and with no Xref: before
 // the blank line the hash of the Message-ID must be the record's. Variants: distinct
 // Message-IDs; the same Message-ID fed twice (the reader numbers it again); the same in xref
-// slave mode (e2e.test the second Xref: entry); distinct Message-IDs as control messages (in
+// slave mode (e2e.test the second Xref: entry); the same with dreaderd -X and an empty host (an Xref: with no
+// host, the entry its first word); distinct Message-IDs as control messages (in
 // control.cancel) with a bare-LF blank line, so the stored header has no Xref: and the
 // Message-ID hash decides; the same Message-ID as such control messages, where the reader's
 // own Xref: line decides (after the body, or before an empty body line, as WriteOverview()
@@ -773,8 +790,9 @@ func newStaleSite(t *testing.T, o staleOpts) (*Site, string, string, string) {
 // LISTGROUP of S-1..N list only N; LAST from N answers 422; STAT and HEAD of N work;
 // general.log has no "corrupt overview entry". **Fails** on 6e7519f0 (every variant: STAT S
 // answered 223 with N's Message-ID, OVER S listed it, LAST from N gave S), on 3d5a12d8 the
-// same-Message-ID variants (the record's hash is that of N's header too), and on 20358a03 the
-// two same-Message-ID control variants (no Xref: in the header: the hash decided).
+// same-Message-ID variants (the record's hash is that of N's header too), on 20358a03 the two
+// same-Message-ID control variants (no Xref: in the header: the hash decided), and on 27b94d16
+// sameid-emptyhost (the hostless entry was taken for the host).
 func TestReaderLargeArtnumsStaleRecord(t *testing.T) {
 	for _, v := range []struct {
 		name string
@@ -783,6 +801,7 @@ func TestReaderLargeArtnumsStaleRecord(t *testing.T) {
 		{"distinct", staleOpts{}},
 		{"sameid", staleOpts{sameID: true}},
 		{"sameid-xrefslave", staleOpts{sameID: true, slave: true}},
+		{"sameid-emptyhost", staleOpts{sameID: true, emptyHost: true}},
 		{"distinct-control-barelf", staleOpts{bareLF: true}},
 		{"sameid-control-barelf", staleOpts{sameID: true, bareLF: true}},
 		{"sameid-control-barelf-emptyline", staleOpts{sameID: true, bareLF: true, emptyLine: true}},
@@ -900,45 +919,90 @@ func TestReaderLargeArtnumsNextLastWindow(t *testing.T) {
 // (B's record replaced A's); both are the first in their data files and the same length
 // (dreadover), NB stays 1. B's data file is then gzip-compressed, as dexpireover -z leaves an
 // old block (masscancel reads plain data files only). "dgrpctl masscancel" of B's Message-ID
-// cancels B's record and reports its number as not found: the header at that offset in 1's
-// data file has 1 in its Xref: but A's Message-ID, not B's. **Fails** on 20358a03: it reported
-// ">> cancelled e2e.test:1" (the Xref: number alone decided).
+// cancels B's record and reports its number as not found. Variants: distinct Message-IDs (the
+// header at that offset in 1's data file has 1 in its Xref: but A's Message-ID); the same
+// Message-ID for A and B (A's header matches as well, but the slot is B's, the highest number
+// that wrote it: masscancel stops at B's unreadable data). **Fails** on 20358a03 (distinct:
+// ">> cancelled e2e.test:1", the Xref: number alone decided) and on 27b94d16 (sameid: ">>
+// cancelled e2e.test:1", the walk went past B's unreadable block).
 func TestDgrpctlMasscancelUnreadableBlock(t *testing.T) {
+	for _, sameID := range []bool{false, true} {
+		name := "distinct"
+		if sameID {
+			name = "sameid"
+		}
+		t.Run(name, func(t *testing.T) {
+			_, spool := spoolStore(t)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool})
+			id := msgID(t)
+			idA, idB := strings.Replace(id, "@", ".a@", 1), strings.Replace(id, "@", ".b@", 1)
+			if sameID {
+				idB = idA
+			}
+			pad := strings.Repeat("x", len(strconv.FormatInt(staleS, 10))-1)
+			s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "=0")
+			s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "=1")
+			feedRaw(t, s, []string{idA}, [][]string{newArticle(idA, "e2e.test", "subject 0"+pad, "body A")}, false)
+			largeGroupHigh(t, s, 1)
+			sizeA := largeRecordSize(t, s, "e2e.test", 1)
+			s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "="+strconv.FormatInt(staleS-1, 10))
+			feedRaw(t, s, []string{idB}, [][]string{newArticle(idB, "e2e.test", "subject 0", "body B")}, false)
+			largeGroupHigh(t, s, staleS)
+			if b := largeRecordSize(t, s, "e2e.test", staleS); sizeA == "" || sizeA != b {
+				t.Fatalf("overview record sizes of 1 and %d: %q and %q, want the same (the test's premise)", int64(staleS), sizeA, b)
+			}
+			p := largeDataFile(t, s, staleS)
+			data, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var gz bytes.Buffer
+			w := gzip.NewWriter(&gz)
+			w.Write(data)
+			w.Close()
+			if err := os.WriteFile(p+".gz", gz.Bytes(), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+			out, err := runWith(t, s, idB+"\n", nil, "dgrpctl", "masscancel", "e2e.test")
+			want := fmt.Sprintf(">> cancelled e2e.test: the record on the slot of %d ", int64(staleS))
+			if err != nil || !strings.Contains(out, want) || strings.Count(out, ">> cancelled") != 1 {
+				t.Errorf("dgrpctl masscancel %s (err %v): %q, want %q...", idB, err, out, want)
+			}
+		})
+	}
+}
+
+// TestDgrpctlMasscancelSlaveOrder: in xref slave mode the numbers come from the Xref: and can
+// arrive out of order. C = 2^31+1 is fed first, then A = 1 on the same slot (A's record replaces
+// C's); both are the first in their data files and the same length (dreadover). "dgrpctl
+// masscancel" of A's Message-ID meets the slot at C, whose data file holds C's own header at
+// A's offset, with C in its Xref:; the Message-ID is C's, not A's, so the walk goes on and
+// reports e2e.test:1. Passes on 27b94d16 too (coverage of the Message-ID hash check of
+// massCancelNumber(): with the Xref: number alone it reported e2e.test:2147483649).
+func TestDgrpctlMasscancelSlaveOrder(t *testing.T) {
 	_, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readerxrefslavehost": PathHost}})
 	id := msgID(t)
-	idA, idB := strings.Replace(id, "@", ".a@", 1), strings.Replace(id, "@", ".b@", 1)
+	idA, idC := strings.Replace(id, "@", ".a@", 1), strings.Replace(id, "@", ".c@", 1)
 	pad := strings.Repeat("x", len(strconv.FormatInt(staleS, 10))-1)
-	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "=0")
-	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "=1")
-	feedRaw(t, s, []string{idA}, [][]string{newArticle(idA, "e2e.test", "subject 0"+pad, "body A")}, false)
-	largeGroupHigh(t, s, 1)
-	sizeA := largeRecordSize(t, s, "e2e.test", 1)
-	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "="+strconv.FormatInt(staleS-1, 10))
-	feedRaw(t, s, []string{idB}, [][]string{newArticle(idB, "e2e.test", "subject 0", "body B")}, false)
+	c := append([]string{fmt.Sprintf("Xref: %s e2e.test:%d", PathHost, int64(staleS))},
+		newArticle(idC, "e2e.test", "subject 0", "body C")...)
+	a := append([]string{"Xref: " + PathHost + " e2e.test:1"},
+		newArticle(idA, "e2e.test", "subject 0"+pad, "body A")...)
+	feedRaw(t, s, []string{idC}, [][]string{c}, false)
 	largeGroupHigh(t, s, staleS)
-	if b := largeRecordSize(t, s, "e2e.test", staleS); sizeA == "" || sizeA != b {
-		t.Fatalf("overview record sizes of 1 and %d: %q and %q, want the same (the test's premise)", int64(staleS), sizeA, b)
+	sizeC := largeRecordSize(t, s, "e2e.test", staleS)
+	feedRaw(t, s, []string{idA}, [][]string{a}, false) // the 235 comes after the overview write
+	if sizeA := largeRecordSize(t, s, "e2e.test", 1); sizeC == "" || sizeA != sizeC {
+		t.Fatalf("overview record sizes of %d and 1: %q and %q, want the same (the test's premise)", int64(staleS), sizeC, sizeA)
 	}
-	p := largeDataFile(t, s, staleS)
-	data, err := os.ReadFile(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var gz bytes.Buffer
-	w := gzip.NewWriter(&gz)
-	w.Write(data)
-	w.Close()
-	if err := os.WriteFile(p+".gz", gz.Bytes(), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(p); err != nil {
-		t.Fatal(err)
-	}
-	out, err := runWith(t, s, idB+"\n", nil, "dgrpctl", "masscancel", "e2e.test")
-	want := fmt.Sprintf(">> cancelled e2e.test: the record on the slot of %d ", int64(staleS))
-	if err != nil || !strings.Contains(out, want) || strings.Count(out, ">> cancelled") != 1 {
-		t.Errorf("dgrpctl masscancel %s (err %v): %q, want %q...", idB, err, out, want)
+	out, err := runWith(t, s, idA+"\n", nil, "dgrpctl", "masscancel", "e2e.test")
+	if want := ">> cancelled e2e.test:1\n"; err != nil || !strings.Contains(out, want) ||
+		strings.Count(out, ">> cancelled") != 1 {
+		t.Errorf("dgrpctl masscancel %s (err %v): %q, want %q", idA, err, out, want)
 	}
 }
 
@@ -963,7 +1027,7 @@ func TestReaderLargeArtnumsMessageIDForms(t *testing.T) {
 	}
 	arts[1] = append([]string{"Message-ID: " + msgID(t)}, arts[1]...)
 	for i := range arts {
-		arts[i] = asControlLF(t, arts[i])
+		arts[i] = asControlLF(arts[i], strings.Replace(ids[i], "@", ".c@", 1))
 	}
 	for k, l := range arts[2] {
 		if l == "Message-ID: "+ids[2] {
