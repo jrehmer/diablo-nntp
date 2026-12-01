@@ -591,13 +591,21 @@ NNTPStat(Connection *conn, char **pptr)
 void
 NNArticleRetrieve(Connection *conn, const char *artid, const char *artopts, int mode)
 {
+    artno_t tooBig;
+
     conn->co_ArtMode = mode;
 
     ++conn->co_Auth.dr_ArtCount;
 
     conn->co_RequestFlags = ARTFETCH_MSGID;
+    /*
+     * requiregroupcmd: 412 without a group, but a number above
+     * 9223372036854775807 is no number and gets the 501 below (D-344)
+     */
     if (conn->co_Auth.dr_ReaderDef->rd_RequireGroupCmd &&
-		conn->co_GroupName == NULL) {
+		conn->co_GroupName == NULL &&
+		!(artid != NULL && artid[0] != '<' && IsArticleNumber(artid) &&
+		  artno_parse(artid, NULL, &tooBig) < 0)) {
 	MBLogPrintf(conn, &conn->co_TMBuf, "412 Not in a newsgroup\r\n");
 	NNCommand(conn);
 	return;

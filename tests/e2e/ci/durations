@@ -327,6 +327,7 @@ TestDgrpctlMasscancelHierLongGroupName 0.01
 TestDgrpctlMasscancelLargeArtnum 0.42
 TestDgrpctlMasscancelLockFailure 0.29
 TestDgrpctlMasscancelPrintsAfterUnlock 0.34
+TestDgrpctlMasscancelRaisedNB 0.10
 TestDgrpctlMasscancelSlaveOrder 0.08
 TestDgrpctlMasscancelStaleRecord 0.10
 TestDgrpctlMasscancelUnreadableBlock 0.20
@@ -789,6 +790,7 @@ TestReaderLargeArtnumsMessageIDForms 0.08
 TestReaderLargeArtnumsNextLastWindow 0.25
 TestReaderLargeArtnumsStaleRecord 0.90
 TestReaderLargeArtnumsTooBig 0.13
+TestReaderLargeArtnumsTooBigNoGroup 0.06
 TestReaderLargeArtnumsTop 0.09
 TestReaderLargeArtnumsUnwrittenSlot 0.15
 TestReaderdefNumberComment 0.05

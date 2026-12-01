@@ -294,23 +294,24 @@ NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const ch
     conn->co_ListPat = (pat) ? zallocStr(&conn->co_MemPool, pat) : NULL;
     conn->co_ListHdrs = zallocStr(&conn->co_MemPool, hdr);
 
+    /*
+     * A number above 9223372036854775807 is no number, not that one: 501,
+     * for every form of the command (RFC 3977 section 3.2.1, D-344), also
+     * with no group selected.  The strtoll() calls below see only numbers
+     * that fit.
+     */
+    if (ran != NULL && ran[0] != '<' && rangeTooBig(ran)) {
+	MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", ran);
+	NNCommand(conn);
+	return;
+    }
+
     if (ran == NULL || ran[0] != '<') {
 	if (conn->co_GroupName == NULL) {
 	    MBLogPrintf(conn, &conn->co_TMBuf, "412 Not in a newsgroup\r\n");
 	    NNCommand(conn);
 	    return;
 	}
-    }
-
-    /*
-     * A number above 9223372036854775807 is no number, not that one: 501,
-     * for every form of the command (RFC 3977 section 3.2.1, D-344).  The
-     * strtoll() calls below see only numbers that fit.
-     */
-    if (ran != NULL && ran[0] != '<' && rangeTooBig(ran)) {
-	MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", ran);
-	NNCommand(conn);
-	return;
     }
 
     /*

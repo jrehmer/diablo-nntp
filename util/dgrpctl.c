@@ -181,16 +181,17 @@ OutAppend(char **pbuf, size_t *plen, size_t *pcap, const char *fmt, ...)
  * massCancelNumber() - the number of the article whose record oa, found
  *			on the slot of artNo, masscancel cancels (D-344).
  *
- *	The record keeps 31 bits of its number, so with NB more than
- *	2^31-1 below artNo it can also be the record of artNo - k * 2^31.
- *	Then each such number down to NB is tried, artNo first, at most
- *	MASSCANCEL_TRIES of them (an NB far below would make it billions of
- *	file opens): the one whose data file holds the record's header is
- *	the record's: its Message-ID hashes to the record's hash
- *	(OverHeaderHasMsgHash()) and, where it has an Xref: entry for the
- *	group, that names the number (OverHeaderIsArticle(), as dreaderd
- *	reads it).  The number alone is not enough: the header of another
- *	article of that number, the same length, can be at that offset.
+ *	The record keeps 31 bits of its number, so above 2^31-1 it can also
+ *	be the record of artNo - k * 2^31 (NB does not rule that out: it can
+ *	be raised by hand, the index unchanged).  Then each such number down
+ *	to 1 is tried, artNo first, at most MASSCANCEL_TRIES of them (from
+ *	2^63-1 it would be billions of file opens): the one whose data
+ *	file holds the record's header is the record's: its Message-ID
+ *	hashes to the record's hash (OverHeaderHasMsgHash()) and, where it
+ *	has an Xref: entry for the group, that names the number
+ *	(OverHeaderIsArticle(), as dreaderd reads it).  The number alone
+ *	is not enough: the header of another article of that number, the
+ *	same length, can be at that offset.
  *	The slot belongs to the highest number that wrote it, so the walk
  *	stops at the first number whose data cannot be read (no plain data
  *	file, or too short): an older copy of the same article further down
@@ -202,21 +203,19 @@ OutAppend(char **pbuf, size_t *plen, size_t *pcap, const char *fmt, ...)
 
 static artno_t
 massCancelNumber(OverInfo *ov, const char *group, const OverArt *oa,
-		 artno_t artNo, artno_t nb)
+		 artno_t artNo)
 {
     artno_t c;
     char *buf;
     artno_t r = -1;
     int tries = 0;
 
-    if (nb < 1)
-	nb = 1;
-    if (artNo - nb <= OA_ARTNOMASK)	/* the only number it can be */
+    if (artNo <= OA_ARTNOMASK)		/* the only number it can be */
 	return(artNo);
     if (oa->oa_SeekPos < 0 || oa->oa_Bytes <= 0 ||
 	(buf = malloc(oa->oa_Bytes)) == NULL)
 	return(-1);
-    for (c = artNo; r < 0 && c >= nb && tries < MASSCANCEL_TRIES;
+    for (c = artNo; r < 0 && c >= 1 && tries < MASSCANCEL_TRIES;
 					c -= OA_ARTNOMASK + 1, ++tries) {
 	char path[PATH_MAX];
 	const char *gfname = GFName(group, GRPFTYPE_DATA,
@@ -295,11 +294,8 @@ GrpCtlMassCancel(char *group)
 		artno_t artBeg;
 		artno_t artEnd;
 
-		artno_t nb;
-
 		artBeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
 		artEnd = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
-		nb = artBeg;
 
 		if (artEnd - artBeg > ov->ov_MaxArts)
 		    artBeg = artEnd - ov->ov_MaxArts;
@@ -343,7 +339,7 @@ GrpCtlMassCancel(char *group)
 
 				elem->found++;
 				found++;
-				no = massCancelNumber(ov, group, oa, artEnd, nb);
+				no = massCancelNumber(ov, group, oa, artEnd);
 				if (no >= 0)
 				    OutAppend(&out, &outLen, &outCap, ">> cancelled %s:%lld\n", group, no);
 				else

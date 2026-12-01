@@ -544,6 +544,33 @@ func largeGroupHighIn(t *testing.T, s *Site, group string, want int64) string {
 	return line
 }
 
+// TestReaderLargeArtnumsTooBigNoGroup: a number above 9223372036854775807 is no number for
+// every form of a command, also before a group is selected: OVER, XOVER, HDR, XHDR and XPAT of
+// 9223372036854775808 (alone or as a range end) answer 501 on a connection with no group, and
+// with requiregroupcmd STAT, HEAD, BODY and ARTICLE of it answer 501 too. A number that fits
+// still gets 412 there (OVER 1; STAT 1 with requiregroupcmd), and so does a Message-ID with
+// requiregroupcmd. **Fails** on 2a76ee9a: the group check came first, 412.
+func TestReaderLargeArtnumsTooBigNoGroup(t *testing.T) {
+	const big = "9223372036854775808"
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: accessWith("requiregroupcmd yes")})
+	c := client.DialWith(t, s.Addr, largeWait)
+	for _, r := range []struct {
+		code int
+		cmd  string
+	}{
+		{501, "OVER " + big}, {501, "OVER 1-" + big}, {501, "XOVER " + big},
+		{501, "HDR Subject " + big}, {501, "XHDR Subject 1-" + big}, {501, "XPAT Subject " + big + " *"},
+		{501, "STAT " + big}, {501, "HEAD " + big}, {501, "BODY " + big}, {501, "ARTICLE " + big},
+		{412, "OVER 1"}, {412, "XOVER 1-2"}, {412, "STAT 1"}, {412, "STAT " + msgID(t)},
+	} {
+		if code, line := c.Cmd("%s", r.cmd); code != r.code {
+			t.Errorf("%s with no group: %q, want %d", r.cmd, line, r.code)
+		}
+	}
+	c.ExpectCmd(205, "QUIT")
+}
+
 // TestReaderLargeArtnumsAlias: an overview record keeps 31 bits of its number, so the record
 // of the article N = 2^32+1 also matches M = N - 2^31 = 2^31+1 on the same slot (512 slots
 // divide 2^31). The group has the article M+1 (it writes the data file of M's block) and,
@@ -912,6 +939,22 @@ func TestReaderLargeArtnumsNextLastWindow(t *testing.T) {
 			cn.ExpectCmd(205, "QUIT")
 			cl.ExpectCmd(205, "QUIT")
 		})
+	}
+}
+
+// TestDgrpctlMasscancelRaisedNB: in the fixture of newStaleSite (distinct Message-IDs) NB is
+// then raised to 3 by hand (the index unchanged), so NB..NE is less than 2^31 wide. "dgrpctl
+// masscancel" of 1's Message-ID still reports e2e.test:1: above 2^31-1 masscancel checks the
+// data whatever NB says, as dreaderd does. **Fails** on 2a76ee9a: with NB within 2^31-1 of the
+// slot's number it took that number unchecked, ">> cancelled e2e.test:2147483649" (S, never
+// written).
+func TestDgrpctlMasscancelRaisedNB(t *testing.T) {
+	s, _, idA, _ := newStaleSite(t, staleOpts{})
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "=3")
+	out, err := runWith(t, s, idA+"\n", nil, "dgrpctl", "masscancel", "e2e.test")
+	if want := ">> cancelled e2e.test:1\n"; err != nil || !strings.Contains(out, want) ||
+		strings.Count(out, ">> cancelled") != 1 {
+		t.Errorf("dgrpctl masscancel %s (err %v): %q, want %q", idA, err, out, want)
 	}
 }
 
