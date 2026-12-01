@@ -166,8 +166,9 @@ reads message-ids, one per line, from standard input and cancels each
 one's overview record in \fInewsgroup\fR, in one pass over the group's
 overview.
 Works for any article number up to 9223372036854775807.
-When the group's low mark lies more than 2147483647 below the article,
-masscancel reads the article's overview data to report its number.
+For an article number above 2147483647, masscancel reads the article's
+overview data to report its number; if that data cannot be read (for
+example, a compressed block), it reports the record without a number.
 
 .SH WILDMAT PATTERNS
 Similar to those found in the \fBfind\fR(1) command.  Patterns are
