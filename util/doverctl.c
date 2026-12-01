@@ -697,10 +697,16 @@ HierDirOf(const char *name, GroupHashType *method, char *dir, size_t size)
  * hierarchy layout (gh_hierfull flipped); the directory follows from the
  * name and the layout only, so the group need not be loaded.  Also the same
  * directory by stat() counts (a link below the group home, a file system
- * that ignores case).
+ * that ignores case).  A stat() that fails with ENOENT or ENOTDIR means
+ * that directory is not there; any other failure (EACCES, ELOOP, EIO, a
+ * name too long) means it cannot be told whether dirPath is that
+ * directory, and the class is not known (D-348): HIERDIR_OFF would make
+ * the caller remove the files as those of no group.
  *	HIERDIR_IN	the group's directory in the configured layout, or
  *			not known (dirPath not below the group home, a path
- *			too long): the file can be the group's, as before
+ *			too long, a stat() that fails other than with ENOENT
+ *			or ENOTDIR before the class is known): the file can
+ *			be the group's, as before
  *	HIERDIR_OTHER	the group's directory in the other hierarchy layout
  *			only: a copy left by a switch made by editing
  *			readergrouphash, or the live file of a dreaderd
@@ -721,6 +727,8 @@ HierDirClass(const char *name, const char *dirPath)
     struct stat gst;
     size_t homeLen;
     int haveSt;
+    int stErr;
+    int err;
     int pass;
     int n;
 
@@ -739,6 +747,7 @@ HierDirClass(const char *name, const char *dirPath)
     else
 	return(HIERDIR_IN);
     haveSt = (stat(dirPath, &st) == 0);
+    stErr = haveSt ? 0 : errno;
     other.gh_hierfull = !other.gh_hierfull;
     for (pass = 0; pass < 2; ++pass) {
 	if (!HierDirOf(name, pass ? &other : &DOpts.ReaderGroupHashMethod,
@@ -747,10 +756,23 @@ HierDirClass(const char *name, const char *dirPath)
 	n = snprintf(path, sizeof(path), "%s/%s", home, dir);
 	if (n < 0 || (size_t)n >= sizeof(path))
 	    return(HIERDIR_IN);
-	if (strcmp(rel, dir) == 0 ||
-	    (haveSt && stat(path, &gst) == 0 &&
-	     st.st_dev == gst.st_dev && st.st_ino == gst.st_ino))
+	if (strcmp(rel, dir) == 0)
 	    return(pass ? HIERDIR_OTHER : HIERDIR_IN);
+	err = haveSt ? (stat(path, &gst) == 0 ? 0 : errno) : stErr;
+	if (err == 0 && st.st_dev == gst.st_dev && st.st_ino == gst.st_ino)
+	    return(pass ? HIERDIR_OTHER : HIERDIR_IN);
+	/*
+	 * Not there (ENOENT, ENOTDIR) is not this directory; any other
+	 * failure (a link through a directory without search permission:
+	 * EACCES) cannot tell, and the file is not taken for that of no
+	 * group (D-348).
+	 */
+	if (err != 0 && err != ENOENT && err != ENOTDIR) {
+	    if (VerboseOpt)
+		printf("cannot check whether %s is the directory of %s (%s): taken as its own\n",
+						dirPath, name, strerror(err));
+	    return(HIERDIR_IN);
+	}
     }
     if (VerboseOpt > 1)
 	printf("files named for %s in %s are not that group's: not its directory in either hierarchy layout\n",

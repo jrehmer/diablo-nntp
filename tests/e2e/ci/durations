@@ -292,6 +292,7 @@ TestDexpireoverHierarchyGzGroupName 0.40
 TestDexpireoverHierarchyGzOneReadingCovers 0.15
 TestDexpireoverHierarchyGzWild 0.10
 TestDexpireoverHierarchyIter 0.05
+TestDexpireoverHierDirStatFails 0.20
 TestDexpireOverListUnwritable 12.04
 TestDexpireoverLockTimeoutKept 1.02
 TestDexpireoverMd564SignSymlink 0.11
@@ -444,6 +445,7 @@ TestDoverctlCleanHierarchyGz 0.15
 TestDoverctlCleanHierarchyGzCreatedDuringClean 0.30
 TestDoverctlCleanHierarchyGzGroupName 0.30
 TestDoverctlCleanHierarchyOneCharComponent 0.15
+TestDoverctlCleanHierDirStatFails 0.20
 TestDoverctlCleanIterChangeDuringClean 0.30
 TestDoverctlCleanLeavesForeignDirs 0.45
 TestDoverctlCleanMd5NumBuckets 0.30
