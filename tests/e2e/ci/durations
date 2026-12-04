@@ -551,7 +551,7 @@ TestDspooloutLegacyConnTimers 0.01
 TestDspooloutLongLabel 0.00
 TestDspooloutNobatchMaxQueue 9.70
 TestDspooloutNobatchMaxQueueControls 6.69
-TestDspooloutNobatchRealtimeRestart 6.66
+TestDspooloutNobatchRealtimeRestart 13.29
 TestDspooloutSeqLockFailure 0.14
 TestDspoolrefeed 0.53
 TestDsyncgroupsAuthinfoUser281 0.01
