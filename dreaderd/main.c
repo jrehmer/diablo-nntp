@@ -353,6 +353,12 @@ main(int ac, char **av)
     int i;
     int passedfd = -1;
 
+    /*
+     * dreaderd waits for its child processes (reader forks, pgpverify, the
+     * mail program), so it uses the default SIGCHLD handling
+     */
+    signal(SIGCHLD, SIG_DFL);
+
     LoadDiabloConfig(ac, av);
 
 #ifdef DEBUG_ZALLOC
