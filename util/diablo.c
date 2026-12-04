@@ -71,6 +71,7 @@ typedef struct PathScan {
     int		ps_n;		/* bytes in the copy */
     int		ps_ws;		/* spaces and TABs held back, not yet in the copy */
     int		ps_wsTab;	/* one of them is a TAB */
+    int		ps_cr;		/* a bare CR since the last byte of the path */
     int		ps_fold;	/* reading the white space of a fold */
     int		ps_full;	/* the copy is full, or a NUL ended it */
 } PathScan;
@@ -3777,7 +3778,10 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		     * The check above lets a TAB pass when a CR or LF
 		     * follows it, and the copy drops CR and LF: pathAdd()
 		     * tells whether a TAB inside the line goes into the SOUT
-		     * line (trailing TABs are dropped).
+		     * line (trailing TABs are dropped).  On this line (its
+		     * first piece) the check above is the stricter one, as
+		     * before: it also refuses a TAB next to a "!", which
+		     * pathAdd() allows on the continuation lines (FWS).
 		     */
 		    pathFolded = 1;
 		    if (pathAdd(&pathScan, npath, sizeof(npath), p, bytes,
@@ -4860,15 +4864,22 @@ pathPut(PathScan *ps, char *d, int dsize, int c)
  * one with no "!" on either side ("a!b" CRLF " c") stands for one, so that
  * both names are path elements ("a!b!c"), as a fold separates two names in
  * Newsgroups: (D-208).  Spaces and TABs at the end of a line are dropped, as
- * diablo_strlcpynl() dropped them; those inside a line are copied, a TAB as a
- * space: they are held back until a byte of the path follows on the same
- * line, wherever a piece ends.  The copy stops when
- * d is full (the name the limit cuts keeps its first bytes, as before) or at
- * a NUL byte.  The article keeps its own bytes.
+ * diablo_strlcpynl() dropped them, and so are those right before or after a
+ * "!" ("a<TAB>!" CRLF " b ! c" is "a!b!c"): that is the FWS the syntax
+ * allows between a path-identity and the "!" after it, and the copy keeps
+ * none of it.  A run of them between two other bytes ("a b") is copied as
+ * spaces.  A run is held back until the next byte of the path on the same
+ * line, wherever a piece ends.  The copy stops when d is full (the name the
+ * limit cuts keeps its first bytes, as before) or at a NUL byte.  The article
+ * keeps its own bytes.
  *
- * Returns 1 if a TAB inside a line goes into the copy: the SOUT line
- * separates its fields with TABs, so the caller refuses the article
- * (PathTab).  The white space of a fold and at the end of a line is allowed.
+ * Returns 1 for a TAB that the syntax does not allow inside the line: in a
+ * run between two bytes of the path neither of which is a "!" (inside a
+ * path-identity, or between two with no "!"), or in a run with a bare CR
+ * (a CR not before the LF: not FWS, and the copy drops it, so the TAB would
+ * get other neighbours).  The SOUT line separates its fields with TABs, so
+ * the caller refuses the article (PathTab).  The white space of a fold, at
+ * the end of a line and next to a "!" is allowed.
  */
 int
 pathAdd(PathScan *ps, char *d, int dsize, const char *s, int n, int how)
@@ -4884,12 +4895,21 @@ pathAdd(PathScan *ps, char *d, int dsize, const char *s, int n, int how)
 	/* a new line: the white space held at the end of the last is dropped */
 	ps->ps_ws = 0;
 	ps->ps_wsTab = 0;
+	ps->ps_cr = 0;
 	ps->ps_fold = (how == PATH_FOLD);
     }
     for (i = 0; i < n && !ps->ps_full; ++i) {
 	int c = (unsigned char)s[i];
 
-	if (c == '\r' || c == '\n')
+	if (c == '\r') {
+	    /*
+	     * a bare CR is not FWS; the CR before the LF only ends the line
+	     * (the next one starts afresh)
+	     */
+	    ps->ps_cr = 1;
+	    continue;
+	}
+	if (c == '\n')
 	    continue;
 	if (c == ' ' || c == '\t') {
 	    if (ps->ps_fold)
@@ -4912,15 +4932,23 @@ pathAdd(PathScan *ps, char *d, int dsize, const char *s, int n, int how)
 				pathPut(ps, d, dsize, '!') < 0)
 		break;
 	}
-	/* white space inside the line, before this byte */
-	if (ps->ps_wsTab)
-	    bad = 1;
-	for (; ps->ps_ws > 0; --ps->ps_ws) {
-	    if (pathPut(ps, d, dsize, ' ') < 0)
-		break;
+	/*
+	 * white space inside the line, before this byte: next to a "!" (or
+	 * at the start of the copy) it is the FWS around the delimiter and
+	 * is dropped, unless a bare CR is in the run
+	 */
+	if (ps->ps_ws > 0 && (ps->ps_cr || (c != '!' && ps->ps_n > 0 &&
+					d[ps->ps_n - 1] != '!'))) {
+	    if (ps->ps_wsTab)
+		bad = 1;
+	    for (; ps->ps_ws > 0; --ps->ps_ws) {
+		if (pathPut(ps, d, dsize, ' ') < 0)
+		    break;
+	    }
 	}
 	ps->ps_ws = 0;
 	ps->ps_wsTab = 0;
+	ps->ps_cr = 0;
 	(void)pathPut(ps, d, dsize, c);
     }
     if (dsize > 0)
