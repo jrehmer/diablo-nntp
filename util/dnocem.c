@@ -223,6 +223,12 @@ main(int ac, char **av)
     int nfiles = 0;
     char **files;
 
+    /*
+     * dnocem waits for its child processes (gpgv, dcancel), so it uses
+     * the default SIGCHLD handling
+     */
+    signal(SIGCHLD, SIG_DFL);
+
     LoadDiabloConfig(ac, av);
     OpenLog("dnocem", LOG_PID|LOG_NDELAY);
 
@@ -1197,6 +1203,9 @@ UidHasAddress(const char *uid, size_t len, const char *addr)
  *	Good only if gpgv exits 0, says GOODSIG and its user id holds the
  *	notice's Issuer address (UidHasAddress()), and no signature of the
  *	block is BADSIG, ERRSIG or of a missing key.  Returns 1 if good.
+ *	gpgv is waited for with WaitChild(): when its exit status cannot
+ *	be had, the notice is not verified (an error, as when gpgv is
+ *	killed).
  */
 static int
 CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
@@ -1213,6 +1222,8 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
     char *out = NULL;
     size_t outLen = 0;
     int status = 0;
+    int waited;
+    int waitErr = 0;
     int good = 0;
     int bad = 0;
     char badWhat[128] = "";
@@ -1278,8 +1289,8 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
 	    outLen += r;
     }
     close(fds[0]);
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
-	;
+    if ((waited = WaitChild(pid, &status)) < 0)
+	waitErr = errno;
     if (DebugOpt < 2)
 	unlink(tmpfile);
 
@@ -1327,6 +1338,16 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
     }
     free(out);
 
+    /*
+     * gpgv's exit status is part of the verdict: without it the notice
+     * is not verified, an error (-Q keeps the notice)
+     */
+    if (waited < 0) {
+	snprintf(why, whysz, "cannot get the exit status of %s: %s",
+	    GpgvPath, strerror(waitErr));
+	ExitCode = 1;
+	return(0);
+    }
     if (WIFEXITED(status) && WEXITSTATUS(status) == 9 && !good && !bad) {
 	snprintf(why, whysz, "cannot run %s", GpgvPath);
 	ExitCode = 1;
@@ -1678,10 +1699,10 @@ SpoolRemove(char **ids, int nids, int *handed, int *status)
 /*
  * WaitChild() - wait for the child pid to end, again after EINTR.
  *		 Returns 0 with its wait status in *wstatus, or -1 with
- *		 errno set when the status cannot be had (for example
- *		 ECHILD when dnocem runs with SIGCHLD ignored, which an
- *		 exec keeps: the system then reaps the child and keeps no
- *		 status).  *wstatus is not to be used then.
+ *		 errno set when waitpid() gives no status for it.
+ *		 *wstatus is not to be used then.  main() sets the default
+ *		 SIGCHLD handling, so the system keeps a child's status
+ *		 until it is waited for.
  */
 static int
 WaitChild(pid_t pid, int *wstatus)
