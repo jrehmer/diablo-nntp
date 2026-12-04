@@ -298,6 +298,30 @@ VLog(LogInfo *LI, int priority, const char *ctl, va_list va)
     }
 }
 
+/*
+ * reapProg() - wait for a log program that CloseLog() has just stopped
+ *		(SIGINT, end of its input), so that it does not stay behind
+ *		as a child the caller does not know.  waitpid() is only
+ *		polled (WNOHANG), for at most half a second: a program still
+ *		running then is left alone, and that is logged.
+ */
+static void
+reapProg(pid_t pid)
+{
+    int n;
+
+    for (n = 0; n < 50; ++n) {
+	pid_t w = waitpid(pid, NULL, WNOHANG);
+
+	if (w == pid || (w < 0 && errno != EINTR))
+	    return;		/* reaped, or not a child of this process */
+	if (w == 0)
+	    usleep(10000);
+    }
+    syslog(LOG_NOTICE, "log program %d still running half a second after it was stopped, not waited for",
+	(int)pid);
+}
+
 void
 CloseLog(LogInfo *LI, int killit)
 {
@@ -306,13 +330,18 @@ CloseLog(LogInfo *LI, int killit)
     if (LI->UseSyslog)
 	closelog();
     if (LI->Fd != NULL) {
+	pid_t pid = -1;
+
 	if (LI->Pid > 0 && killit) {
-	    kill(LI->Pid, SIGINT);
+	    pid = LI->Pid;
+	    kill(pid, SIGINT);
 	    LI->Pid = -1;
 	}
 	fclose(LI->Fd);
 	LI->Fd = NULL;
 	LI->LastInode = 0;
+	if (pid > 0)
+	    reapProg(pid);
     }
 }
 
