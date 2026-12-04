@@ -1,10 +1,10 @@
 package e2e
 
-// pgpverify and dreaderd and the exit statuses of their verifier processes. pgpverify uses
+// pgpverify and dreaderd and the exit statuses of their child processes. pgpverify uses
 // gpgv's exit status as part of its result, and dreaderd (lib/pgp.c) uses pgpverify's: a
 // signer printed with a non-zero exit status, a verifier killed by a signal, or an exit status
-// that cannot be read means the control message is not verified. pgpverify gets gpgv's exit
-// status whatever SIGCHLD handling it was started with.
+// that cannot be read means the control message is not verified. pgpverify and dreaderd get
+// their children's exit statuses whatever SIGCHLD handling they were started with.
 
 import (
 	"bytes"
@@ -14,7 +14,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/go-while/nntp-testkit/fakeserver"
 )
@@ -228,32 +230,153 @@ func TestPgpverifySigchldIgnored(t *testing.T) {
 	}
 }
 
-// TestPgpverifyStatusUnreadable: dreaderd started with SIGCHLD ignored (through the C wrapper)
-// cannot read the exit status of the pgpverify it runs, and a run whose exit status cannot be
-// read is not verified, whatever pgpverify printed. The stand-in dbin/pgpverify prints e2e-key
-// and exits 0 or 3.
-//   - newgroup: e2e.new is not made, the control log says "cannot get the exit status of the
-//     pgp verification program".
-//   - checkgroups with a verify-e2e-key line that lists e2e.new: the line cannot verify and
-//     leaves its groups alone ("cannot verify, groups left alone"), e2e.new is not made.
+// TestPgpverifyReaderSigchldIgnored: dreaderd started with SIGCHLD ignored (through the C
+// wrapper) uses the default SIGCHLD handling, so it reads the exit status of the pgpverify it
+// runs, as when it is started with the default handling. The stand-in dbin/pgpverify prints
+// e2e-key and exits 0 (the newgroup is verified, e2e.new made) or 3 (not verified: "pgp
+// signature bad", e2e.new not made).
 //
-// All fail on 9d6959ef (e2e.new is made).
-func TestPgpverifyStatusUnreadable(t *testing.T) {
+// The exit 3 subtest fails on 9d6959ef (e2e.new is made); the exit 0 subtest passes there too.
+func TestPgpverifyReaderSigchldIgnored(t *testing.T) {
 	wrapper := pgpvIgnoreChldWrapper(t)
-	const why = "cannot get the exit status of the pgp verification program"
-
-	for _, code := range []int{0, 3} {
-		t.Run(fmt.Sprintf("newgroup, pgpverify exit %d", code), func(t *testing.T) {
-			s, st := pgpvSite(t, pgpvNewgroupCtl, nil, "cat > /dev/null", "echo e2e-key", fmt.Sprintf("exit %d", code))
+	for _, tc := range []struct {
+		code int
+		made bool
+		log  string
+	}{
+		{0, true, ">> pgp verification required, validated ok"},
+		{3, false, "pgp signature bad, or signer key not in keyring"},
+	} {
+		t.Run(fmt.Sprintf("pgpverify exit %d", tc.code), func(t *testing.T) {
+			s, st := pgpvSite(t, pgpvNewgroupCtl, nil, "cat > /dev/null", "echo e2e-key", fmt.Sprintf("exit %d", tc.code))
 			pgpvStartReaderSigchldIgnored(t, s, wrapper)
-			pgpvWant(t, s, pgpvFeed(t, s, st, pgpvNewgroup(t)), false, ">> unable to execute control ("+why)
+			pgpvWant(t, s, pgpvFeed(t, s, st, pgpvNewgroup(t)), tc.made, tc.log)
 		})
 	}
+}
 
-	t.Run("checkgroups, pgpverify exit 0", func(t *testing.T) {
-		s, st := pgpvSite(t, cgLogLine+"checkgroups:*:*:verify-e2e-key\n"+cgGroupLines, nil,
-			"cat > /dev/null", "echo e2e-key", "exit 0")
-		pgpvStartReaderSigchldIgnored(t, s, wrapper)
+// pgpvWaitFaultSource is an LD_PRELOAD library whose waitpid(), while the file named by
+// WAITFAULT_FLAG exists, reaps the child as usual but then fails with ECHILD and leaves *status
+// as it was, as a waitpid() that gives no status does. Each such result is marked (shim_mark).
+// Calls with options other than 0, or for any child (pid -1 or less), go through.
+const pgpvWaitFaultSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+/*MARK*/
+pid_t
+waitpid(pid_t pid, int *status, int options)
+{
+    static pid_t (*real)(pid_t, int *, int);
+    const char *flag = getenv("WAITFAULT_FLAG");
+    int saved = 0;
+    pid_t r;
+
+    if (real == NULL)
+	real = (pid_t (*)(pid_t, int *, int))dlsym(RTLD_NEXT, "waitpid");
+    if (status != NULL)
+	saved = *status;
+    r = real(pid, status, options);
+    if (r > 0 && pid > 0 && options == 0 && flag != NULL && access(flag, F_OK) == 0) {
+	if (status != NULL)
+	    *status = saved;
+	shim_mark("waitpid of %ld: no status (ECHILD)", (long)r);
+	errno = ECHILD;
+	return -1;
+    }
+    return r;
+}
+`
+
+// pgpvWaitFault builds pgpvWaitFaultSource and returns the environment that loads it armed,
+// and the mark file.
+func pgpvWaitFault(t *testing.T) ([]string, string) {
+	t.Helper()
+	so := preloadShim(t, "waitfault", withMark(pgpvWaitFaultSource))
+	dir := t.TempDir()
+	flag := filepath.Join(dir, "armed")
+	mark := filepath.Join(dir, "mark")
+	if err := os.WriteFile(flag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return []string{lockFaultEnv(so), "WAITFAULT_FLAG=" + flag, "SHIM_MARK=" + mark}, mark
+}
+
+// pgpvBuiltinsOnly are the lines of a stand-in pgpverify that reads the article and prints
+// e2e-key with shell builtins only, so the shell itself never waits for a child (the preloaded
+// waitpid() acts in every process that loads it).
+var pgpvBuiltinsOnly = []string{"while IFS= read -r l; do :; done", "echo e2e-key", "exit 0"}
+
+// TestPgpverifyWaitStatusUnreadable: a verifier run whose exit status cannot be read is not
+// verified. A preloaded waitpid() (pgpvWaitFaultSource) reaps the child and then reports ECHILD
+// with no status.
+//   - pgpverify, with a stand-in gpgv that prints a GOODSIG line for e2e-key and exits 0 (shell
+//     builtins only), run on testdata/pgp/good.art: it prints nothing, says "cannot get the exit
+//     status of" on standard error and exits 2.
+//   - dreaderd, with a stand-in dbin/pgpverify that prints e2e-key and exits 0 (builtins
+//     only): a newgroup is not acted on (control log "cannot get the exit status of the pgp
+//     verification program", general log "cannot get the exit status of .../dbin/pgpverify:
+//     <reason>"), and
+//     a checkgroups verify-e2e-key line leaves its groups alone ("cannot verify, groups left
+//     alone").
+//
+// Skipped where LD_PRELOAD shims do not run. All three fail on 9d6959ef (pgpverify prints
+// e2e-key and exits 0; e2e.new is made).
+func TestPgpverifyWaitStatusUnreadable(t *testing.T) {
+	const why = "cannot get the exit status of the pgp verification program"
+
+	t.Run("pgpverify", func(t *testing.T) {
+		env, mark := pgpvWaitFault(t)
+		gpgv := pgpvScript(t, t.TempDir(), "gpgv-goodsig", "echo '[GNUPG:] GOODSIG 0123456789ABCDEF e2e-key'", "exit 0")
+		cmd := exec.Command(filepath.Join(bin(t), "pgpverify"), gpgv)
+		cmd.Env = append(os.Environ(), env...)
+		cmd.Stdin = bytes.NewReader(pgpGoodArt)
+		var out, errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		err := cmd.Run()
+		got := 0
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			got = ee.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if got != 2 || out.Len() != 0 || !strings.Contains(errb.String(), "pgpverify: cannot get the exit status of "+gpgv) {
+			t.Errorf("exit status %d, stdout %q, stderr %q, want 2, nothing and %q", got, out.String(), errb.String(),
+				"pgpverify: cannot get the exit status of "+gpgv)
+		}
+		if len(shimMarked(mark, "no status")) == 0 {
+			t.Errorf("the preloaded waitpid() did not act")
+		}
+	})
+
+	t.Run("dreaderd newgroup", func(t *testing.T) {
+		env, mark := pgpvWaitFault(t)
+		s, st := pgpvSite(t, pgpvNewgroupCtl, map[string]string{"path_generallog": "%s/general.log"}, pgpvBuiltinsOnly...)
+		s.Env = append(s.Env, env...)
+		pgpvStartReader(t, s)
+		pgpvWant(t, s, pgpvFeed(t, s, st, pgpvNewgroup(t)), false, ">> unable to execute control ("+why)
+		if countLogLines(generalLog(s), "cannot get the exit status of ", "/dbin/pgpverify: ") != 1 {
+			t.Errorf("general log without one \"cannot get the exit status of .../dbin/pgpverify: <reason>\":\n%s", generalLog(s))
+		}
+		if len(shimMarked(mark, "no status")) == 0 {
+			t.Errorf("the preloaded waitpid() did not act")
+		}
+	})
+
+	t.Run("dreaderd checkgroups", func(t *testing.T) {
+		env, _ := pgpvWaitFault(t)
+		s, st := pgpvSite(t, cgLogLine+"checkgroups:*:*:verify-e2e-key\n"+cgGroupLines, nil, pgpvBuiltinsOnly...)
+		s.Env = append(s.Env, env...)
+		pgpvStartReader(t, s)
 		log := pgpvFeed(t, s, st, cgArticle(t, "", []string{"X-PGP-Sig: 1.0 Subject,Control,Message-ID e2e"},
 			"e2e.test\tThe test group.", "e2e.new\tNew."))
 		cgWant(t, s, log, []string{"e2e.test"}, []string{"e2e.new"})
@@ -261,4 +384,44 @@ func TestPgpverifyStatusUnreadable(t *testing.T) {
 			t.Errorf("control log:\n%s", log)
 		}
 	})
+}
+
+// TestReaderSigchldIgnoredWorkerReplaced: dreaderd started with SIGCHLD ignored (through the C
+// wrapper) reaps its forks: a reader killed with SIGKILL is logged as "Lost reader process <pid>"
+// and replaced by a new fork, as when dreaderd is started with the default handling.
+//
+// Fails on 9d6959ef (no "Lost reader process" line, no new fork).
+func TestReaderSigchldIgnoredWorkerReplaced(t *testing.T) {
+	wrapper := pgpvIgnoreChldWrapper(t)
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true,
+		Config: map[string]string{"readerforks": "1", "path_generallog": "%s/general.log"}})
+	pgpvStartReaderSigchldIgnored(t, s, wrapper)
+	main := s.Proc.Pid()
+	reader := readerPids(t, s, 1)[0]
+	initial := map[int]bool{}
+	for _, p := range procChildren(t, main) {
+		initial[p] = true
+	}
+	signalReader(t, s, reader, syscall.SIGKILL)
+	lost := fmt.Sprintf("Lost reader process %d", reader)
+	respawned := 0
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		for _, p := range procChildren(t, main) {
+			if !initial[p] {
+				respawned = p
+			}
+		}
+		if respawned != 0 && strings.Contains(generalLog(s), lost) {
+			break
+		}
+	}
+	if respawned == 0 {
+		t.Errorf("no new reader was forked after reader %d was killed", reader)
+	}
+	if !strings.Contains(generalLog(s), lost) {
+		t.Errorf("general log without %q:\n%s", lost, generalLog(s))
+	}
+	c := s.Reader(t)
+	c.ExpectCmd(205, "QUIT")
 }
