@@ -117,9 +117,16 @@ char *NNPHMangle(char *vserv, char *node, char *cryptpw)
 }
 
 #ifdef	POST_CRYPTXTRACE
+/*
+ * XTRAMANGLEMAX - the size of XTRAMangle()'s result: the base64 of a
+ * 639-byte xtrace, salted: 16 + 640 bytes, 876 characters (a posting-host or
+ * posting-account of Injection-Info is shorter)
+ */
+#define XTRAMANGLEMAX	900
+
 char *XTRAMangle(char *xtrace, char *cryptpw)
 {
-	static char res[512];	/* the base64 of a 255-byte xtrace, salted */
+	static char res[XTRAMANGLEMAX];
 	char *c = aes_encrypt(cryptpw, (unsigned char *)xtrace, strlen(xtrace));
 	if (c != NULL) {
 	    snprintf(res, sizeof(res), "%s", c);
@@ -270,7 +277,7 @@ injIdent(const Vserver *vs, char *buf, int size)
 static void
 injCrypted(MBufHead *mb, const char *plain, const char *cryptpw, const char *cryptgen)
 {
-    char enc[600];	/* "G=", the generation, ",C=" and XTRAMangle()'s 512 */
+    char enc[XTRAMANGLEMAX + 72];	/* "G=", the generation (60), ",C=" and XTRAMangle() */
 
     if (cryptgen)
 	snprintf(enc, sizeof(enc), "G=%.60s,C=%s", cryptgen, XTRAMangle((char *)plain, (char *)cryptpw));
@@ -753,7 +760,11 @@ NNPostBuffer(Connection *conn)
     int badNgLine = 0;		/* white space between two Newsgroups names */
     char *base = MBNormalize(&conn->co_ArtBuf, &artLen);
 #ifdef	POST_CRYPTXTRACE
-    char xtrace[256];
+    /*
+     * "time hostname pid !user/ident@[address]:port": 20 + 1 +
+     * DNSHOSTLEN - 1 + 1 + 11 + 1 + 1 + AUTHLEN - 1 + 1 + 15 + 1 + about 70
+     */
+    char xtrace[640];
 #endif
     MBufHead	tmbuf;
 

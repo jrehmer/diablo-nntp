@@ -105,7 +105,11 @@ NNTPAuthInfo(Connection *conn, char **pptr)
 	return;
     }
 
-    if (type && args && strlen(args) < 64) {
+    /*
+     * A user or password of up to AUTHLEN - 1 (254) characters, as an
+     * authdef takes them; a longer one gets 501 and is not cut.
+     */
+    if (type && args && strlen(args) < AUTHLEN) {
 	if (strcasecmp(type, "user") == 0) {
 	    strncpy(conn->co_Auth.dr_AuthUser, args,
 				sizeof(conn->co_Auth.dr_AuthUser) - 1);

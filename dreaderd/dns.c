@@ -212,9 +212,10 @@ StoreDnsHost(DnsRes *dres, const char *hostname, const char *ipname)
 
 /*
  * Normally ignored AUTHINFO usernames are recorded as "!user" for
- * accounting and diagnostics.  A 63-byte username cannot fit that prefix
- * in the fixed-size DNS worker result.  Preserve the entire name and mark
- * the exceptional representation separately to avoid accounting aliases.
+ * accounting and diagnostics.  A username of the longest length (AUTHLEN - 1)
+ * cannot fit that prefix in the fixed-size DNS worker result.  Preserve the
+ * entire name and mark the exceptional representation separately to avoid
+ * accounting aliases.
  */
 static int
 StoreIgnoredAuthUser(const DnsReq *dreq, DnsRes *dres)
@@ -232,7 +233,7 @@ StoreIgnoredAuthUser(const DnsReq *dreq, DnsRes *dres)
         dres->dr_AuthUser[0] = '!';
         memcpy(dres->dr_AuthUser + 1, dreq->dr_AuthUser, len + 1);
     } else {
-        /* Only the 63-byte case reaches here for valid DnsReq data. */
+        /* Only the AUTHLEN - 1 case reaches here for valid DnsReq data. */
         if (len + 1 > sizeof(dres->dr_AuthUser))
             return 0;
         memcpy(dres->dr_AuthUser, dreq->dr_AuthUser, len + 1);
@@ -1016,9 +1017,13 @@ cdbAuthenticate(char *user, char *pass, char *conf)
 	    close(fd);
 	    return(NULL);
 	}
-	if (pwlen > 0) {
-	    char pw[64];
-	    if (pwlen > sizeof(pw) - 1) pwlen = sizeof(pw) - 1;
+	/*
+	 * A stored password longer than any AUTHINFO password (AUTHLEN - 1)
+	 * matches none: it was cut to the buffer before, and its first
+	 * characters were then taken as the password.
+	 */
+	if (pwlen > 0 && pwlen < AUTHLEN) {
+	    char pw[AUTHLEN];
 	    if (read(fd, pw, pwlen) == pwlen) {
 		pw[pwlen] = 0;
 		if (!strcmp(pw, pass)) {
@@ -2138,7 +2143,7 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 
 	if (AuthNeeded) {
 
-	    char user[128];
+	    char user[sizeof(dreq->dr_AuthUser)];	/* the whole AUTHINFO user */
 	    int authok;
 #ifdef AUTH_CALLS
 	    AuthArgs aa;

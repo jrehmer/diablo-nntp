@@ -131,6 +131,12 @@ typedef struct ForkDesc {
 
 #define DEFNAMELEN	128
 
+/*
+ * AUTHLEN - the size of an AUTHINFO user or password field: 254 characters
+ * and the NUL, as the user and pass of an authdef (au_User, au_Pass).
+ */
+#define AUTHLEN		255
+
 #define MAXVSINTERFACE	4
 
 typedef struct Vserver {		/* Define a virtual server	*/
@@ -171,8 +177,8 @@ typedef struct AuthDef {		/* Define an authentication type */
     char au_Db[255];
     char au_External[255];
     char au_Radius[255];
-    char au_User[255];
-    char au_Pass[255];
+    char au_User[AUTHLEN];
+    char au_Pass[AUTHLEN];
     char au_Realm[255];
     char au_AddRealm[255];
     char au_NetRemote[255];
@@ -339,8 +345,8 @@ typedef struct AccessMap {		/* Define an access mapping	*/
 typedef struct DnsReq {
     struct sockaddr_storage dr_LSin;	/* local interface		*/
     struct sockaddr_storage dr_RSin;	/* remote ip:port		*/
-    char dr_AuthUser[64];		/* authinfo user		*/
-    char dr_AuthPass[64];		/* authinfo pass		*/
+    char dr_AuthUser[AUTHLEN];		/* authinfo user		*/
+    char dr_AuthPass[AUTHLEN];		/* authinfo pass		*/
     int dr_Lookup;			/* DL_*: known lookup result	*/
     char dr_RevHost[DNSHOSTLEN];	/* its name (DL_HOST/MISMATCH)	*/
     unsigned int dr_CacheGen;		/* DNS cache flush generation	*/
@@ -395,8 +401,8 @@ typedef struct DnsRes {
     char dr_ReaderName[DEFNAMELEN];	/* the reader group name	*/
     char dr_VServer[DEFNAMELEN];	/* the virtual server		*/
     char dr_IdentUser[16];		/* the ident username		*/
-    char dr_AuthUser[64];		/* the authinfo user		*/
-    char dr_AuthPass[64];		/* the authinfo pass		*/
+    char dr_AuthUser[AUTHLEN];		/* the authinfo user		*/
+    char dr_AuthPass[AUTHLEN];		/* the authinfo pass		*/
     int dr_Lookup;			/* DL_*: name lookup result	*/
     char dr_RevHost[DNSHOSTLEN];	/* reverse name (DL_HOST/MISMATCH) */
     struct sockaddr_storage dr_LookupAddr; /* address it is for	*/
