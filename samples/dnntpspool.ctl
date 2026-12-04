@@ -99,7 +99,11 @@
 #			  the number of queue files to 1 when using this 
 #			  option. (do not use this option on critical feeds!,
 #			  always make sure there is at least one guarenteed way
-#			  out for an article).
+#			  out for an article).  On a realtime feed, dspoolout
+#			  starts the realtime dnewslink however many queue
+#			  files are waiting, and keeps only the newest 2 queue
+#			  files unless maxfileq is set; the older ones are
+#			  removed with their articles (see dspoolout(8)).
 #
 #	headfeed	- dspoolout passes -H option to dnewslink to dump a
 #			  header-only feed, used by caching diablo newsreader
