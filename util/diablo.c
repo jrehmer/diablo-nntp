@@ -3365,9 +3365,14 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	char xrefdata[MAXLINE];
 	char dateBuf[64];
 	char subject[80];
-	char nntpPostingHost[64];
+	/*
+	 * the posting host for the spam filter: a host name of up to 255
+	 * characters, whole (a cut one shared its filter slot with every
+	 * host of the same first characters)
+	 */
+	char nntpPostingHost[DNSHOSTLEN];
 #ifdef USE_X_ORIGINAL_NPH
-	char nntpXPostingHost[64];
+	char nntpXPostingHost[DNSHOSTLEN];
 #endif
 	char control[64];
 	char dist[80];
