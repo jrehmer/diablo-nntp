@@ -132,6 +132,12 @@ typedef struct ForkDesc {
 #define DEFNAMELEN	128
 
 /*
+ * DNSHOSTLEN (lib/defs.h, 256: 255 characters and the NUL) is the size of
+ * the host names of a vserverdef (hostname, clustername, postpath) and of a
+ * reader's name (dr_Host), and of newsadmin too: a mail address has at most
+ * 254 characters (RFC 5321 4.5.3.1.3, a path of 256 octets with its angle
+ * brackets).
+ *
  * AUTHLEN - the size of an AUTHINFO user or password field: 254 characters
  * and the NUL, as the user and pass of an authdef (au_User, au_Pass).
  */
@@ -141,10 +147,10 @@ typedef struct ForkDesc {
 
 typedef struct Vserver {		/* Define a virtual server	*/
     char vs_Name[DEFNAMELEN];
-    char vs_ClusterName[64];
-    char vs_HostName[64];
-    char vs_PostPath[64];
-    char vs_NewsAdm[64];
+    char vs_ClusterName[DNSHOSTLEN];
+    char vs_HostName[DNSHOSTLEN];
+    char vs_PostPath[DNSHOSTLEN];
+    char vs_NewsAdm[DNSHOSTLEN];
     char vs_Org[128];
     char vs_AbuseTo[64];
     char vs_CryptPw[64];
@@ -282,7 +288,7 @@ typedef struct AccessDef {		/* Define the access list	*/
  * version number.
  */
 #define ACCESS_CACHE_MAGIC	"\211DRACC\r\n"	/* 8 bytes, without the NUL */
-#define ACCESS_CACHE_VERSION	1
+#define ACCESS_CACHE_VERSION	2	/* 2: Vserver host names of DNSHOSTLEN */
 #define ACCESS_CACHE_HDRSIZE	64
 
 #define ACCESS_CACHE_VSERVER	1	/* ah_Kind: cache.vserverdef */
@@ -333,7 +339,6 @@ typedef struct AccessMap {		/* Define an access mapping	*/
  * result (DNS cache, or the connect-time result on AUTHINFO) in DnsReq and
  * the worker then skips the reverse and forward lookups.
  */
-#define DNSHOSTLEN	256		/* longest name we pass (DNS: 253) */
 #define DL_NONE		0		/* unknown: worker looks it up	*/
 #define DL_HOST		1		/* name, forward lookup confirms */
 #define DL_MISMATCH	2		/* name, forward does not confirm */
@@ -397,7 +402,7 @@ typedef struct DnsRes {
     time_t dr_TimeStart;		/* Time connection was made	*/
     int dr_ReaderPid;			/* process ID of reader process	*/
     struct sockaddr_storage dr_Addr;	/* remote IP address and port	*/
-    char dr_Host[64];			/* the remote hostname		*/
+    char dr_Host[DNSHOSTLEN];		/* the remote hostname		*/
     char dr_ReaderName[DEFNAMELEN];	/* the reader group name	*/
     char dr_VServer[DEFNAMELEN];	/* the virtual server		*/
     char dr_IdentUser[16];		/* the ident username		*/
@@ -536,10 +541,11 @@ typedef struct TimeRestrict {
 /*
  * What follows "Path:" in a header line, held back until it is known whether
  * this site's name is first in the value (dfa.c): up to DFA_PATHWS characters
- * of white space, then up to 64 of the value (the cluster name is shorter).
+ * of white space, then the cluster name (less than DNSHOSTLEN characters) and
+ * the character after it.
  */
 #define DFA_PATHWS	256
-#define DFA_PATHBUF	(DFA_PATHWS + 66)
+#define DFA_PATHBUF	(DFA_PATHWS + DNSHOSTLEN + 2)
 
 typedef struct DirectFileAccess {
 #if USE_AIO

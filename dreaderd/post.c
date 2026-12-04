@@ -96,8 +96,9 @@ PostLogRefused(Connection *conn, const char *msgid, const char *reply)
 
 char *NNPHMangle(char *vserv, char *node, char *cryptpw)
 {
-	char buffer[256], md5buf[34];
-	static char res[256];
+	/* node and vserv are host names (DNSHOSTLEN): all of each goes into the hash */
+	char buffer[2 * DNSHOSTLEN + 128], md5buf[34];
+	static char res[DNSHOSTLEN + 16];
 
 	/* This string is arbitrary, as long as it is the same for
 	   any given node, you're ok */
@@ -291,7 +292,7 @@ void
 PostInjectionHeaders(MBufHead *mb, Connection *conn, time_t t, const char *cryptpw, const char *cryptgen, int addDate)
 {
     const Vserver *vs = conn->co_Auth.dr_VServerDef;
-    char ident[64];
+    char ident[DNSHOSTLEN];
     char addr[NI_MAXHOST + 8];		/* the client's address, for posting-host */
     const char *a;
 
@@ -1294,7 +1295,7 @@ NNPostBuffer(Connection *conn)
 			cryptpw = conn->co_Auth.dr_VServerDef->vs_CryptPw;
 	}
 
-	char identBuf[64];
+	char identBuf[DNSHOSTLEN];
 
 	if (!vs->vs_Rfc5537 || injIdent(vs, identBuf, sizeof(identBuf))[0] == 0) {
 	/*

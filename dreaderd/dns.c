@@ -184,7 +184,8 @@ sigHupDns(int SigNo)
 }
 
 /*
- * dr_Host is a fixed-size field in the DNS worker's reply structure.
+ * dr_Host is a fixed-size field (DNSHOSTLEN) in the DNS worker's reply
+ * structure: a name of up to 255 characters, more than any DNS name has.
  * Never store a partial DNS name: use the complete numeric address when a
  * verified hostname will not fit.  Callers must first validate that the
  * numeric address fits (which it does for ordinary IPv4 and IPv6 addresses).
@@ -553,9 +554,9 @@ DnsTask(int fd, const char *id)
 	    dres.dr_Flags = dreq.dr_Flags;
 
 	    /*
-	     * dr_Host is only 64 bytes in the DNS response.  A complete
-	     * numeric address must fit before we evaluate access rules;
-	     * a truncated address is not a reliable client identity.
+	     * dr_Host is a fixed-size field (DNSHOSTLEN) in the DNS response.
+	     * A complete numeric address must fit before we evaluate access
+	     * rules; a truncated address is not a reliable client identity.
 	     */
 	    if (strlen(ipname) >= sizeof(dres.dr_Host)) {
 		logit(LOG_ERR, "Client numeric address exceeds DNS result capacity");
@@ -3112,6 +3113,28 @@ accessValue(char *dst, size_t size, const char *val, const char *opt, int lineco
 }
 
 /*
+ * defaultValue() - copy readerhostname, readerpath or newsadmin (diablo.config,
+ * or dreaderd -h, -p, -A) into its field of the built-in DEFAULT vserverdef.
+ *
+ * These were strncpy()s too, that cut a long value to the field without a
+ * word.  A value that does not fit is refused as accessValue() refuses one
+ * from dreader.access (-1: the access cache is not installed).
+ */
+static int
+defaultValue(char *dst, size_t size, const char *val, const char *opt)
+{
+    if (val == NULL)
+	return(0);
+    if (strlen(val) >= size) {
+	logit(LOG_ERR, "diablo.config: value of %s is too long (at most %d characters)",
+				opt, (int)size - 1);
+	return(-1);
+    }
+    snprintf(dst, size, "%s", val);
+    return(0);
+}
+
+/*
  * RenameAccessCache() - install the .new cache files.  The lock file means
  * no other processes should make updates from the cache; its time is also
  * checked to cater for possible race conditions.
@@ -3675,14 +3698,16 @@ InstallAccessCache(void) {
     bzero(&vserver, sizeof(vserver));
     vserver.vs_Rfc5537 = 1;
     strcpy(vserver.vs_Name, "DEFAULT");
-    if (DOpts.ReaderHostName != NULL)
-    strncpy(vserver.vs_HostName, DOpts.ReaderHostName, sizeof(vserver.vs_HostName) - 1);
-    if (DOpts.ReaderHostName != NULL)
-    strncpy(vserver.vs_ClusterName, DOpts.ReaderHostName, sizeof(vserver.vs_ClusterName) - 1);
-    if (DOpts.ReaderPathHost != NULL)
-    strncpy(vserver.vs_PostPath, DOpts.ReaderPathHost, sizeof(vserver.vs_PostPath) - 1);
-    if (DOpts.NewsAdmin != NULL)
-	strncpy(vserver.vs_NewsAdm, DOpts.NewsAdmin, sizeof(vserver.vs_NewsAdm) - 1);
+    if (defaultValue(vserver.vs_HostName, sizeof(vserver.vs_HostName),
+		DOpts.ReaderHostName, "readerhostname (or hostname, dreaderd -h)") < 0)
+	parseError = 1;
+    snprintf(vserver.vs_ClusterName, sizeof(vserver.vs_ClusterName), "%s", vserver.vs_HostName);
+    if (defaultValue(vserver.vs_PostPath, sizeof(vserver.vs_PostPath),
+		DOpts.ReaderPathHost, "readerpath (or path, dreaderd -p)") < 0)
+	parseError = 1;
+    if (defaultValue(vserver.vs_NewsAdm, sizeof(vserver.vs_NewsAdm),
+		DOpts.NewsAdmin, "newsadmin (or dreaderd -A)") < 0)
+	parseError = 1;
     fwrite(&vserver, sizeof(vserver), 1, vsf);
 
     fwrite("DEFAULT\0", 8, 1, grf);

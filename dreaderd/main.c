@@ -924,8 +924,20 @@ main(int ac, char **av)
 	free(DOpts.ReaderHostName);
 	DOpts.ReaderHostName = NULL;
     }
-    if (DOpts.NewsAdmin == NULL)
+    if (DOpts.NewsAdmin == NULL) {
 	SetNewsAdmin(&DOpts.NewsAdmin, DOpts.ReaderHostName);
+	/*
+	 * news@ a long host name may not fit the newsadmin field of a
+	 * vserverdef: none then, as for a vserverdef that names its own
+	 * host (a cut address is another one).  A newsadmin that is set
+	 * and too long is refused when the access cache is built.
+	 */
+	if (strlen(DOpts.NewsAdmin) >= sizeof(((Vserver *)0)->vs_NewsAdm)) {
+	    logit(LOG_WARNING, "%s is too long for the default newsadmin (at most %d characters), none set",
+		DOpts.NewsAdmin, (int)sizeof(((Vserver *)0)->vs_NewsAdm) - 1);
+	    DOpts.NewsAdmin[0] = 0;
+	}
+    }
     if (*DOpts.NewsAdmin == 0) {
 	free(DOpts.NewsAdmin);
 	DOpts.NewsAdmin = NULL;

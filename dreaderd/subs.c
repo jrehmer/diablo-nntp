@@ -292,13 +292,31 @@ GenerateMessageID(Connection *conn)
 	MsgIdCounter = 0;
     }
 
-    sprintf(msgid, "<%08lx$%d$%d$%x@%s>",
-	(long)t,
-	MsgIdCounter,
-	(int)getpid(),
-	shash(conn->co_Auth.dr_VServerDef->vs_HostName),
-	conn->co_Auth.dr_VServerDef->vs_ClusterName
-    );
+    /*
+     * A Message-ID has at most MAXMSGIDLEN octets (RFC 5536 3.1.3).  The
+     * cluster name may have up to 255 characters: of a long one only the
+     * last labels that fit are taken (a domain of the site still).
+     */
+    {
+	const char *dom = conn->co_Auth.dr_VServerDef->vs_ClusterName;
+	int n = snprintf(msgid, sizeof(msgid), "<%08lx$%d$%d$%x@>",
+	    (long)t,
+	    MsgIdCounter,
+	    (int)getpid(),
+	    shash(conn->co_Auth.dr_VServerDef->vs_HostName));
+	int room = MAXMSGIDLEN - n;
+
+	while ((int)strlen(dom) > room) {
+	    const char *dot = strchr(dom, '.');
+
+	    if (dot == NULL) {
+		dom += strlen(dom) - room;	/* one long label: its end */
+		break;
+	    }
+	    dom = dot + 1;
+	}
+	snprintf(msgid + n - 1, sizeof(msgid) - (n - 1), "%s>", dom);
+    }
     ++MsgIdCounter;
     if (DebugOpt)
 	printf("Generated Message-ID: %s\n", msgid);

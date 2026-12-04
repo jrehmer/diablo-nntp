@@ -753,9 +753,9 @@ DumpOVHeaders(Connection *conn, const char *ovdata, int ovlen)
 	ch = tolower((unsigned char)ovdata[0]);
 	if (*vserver && ch == 'p' && strncasecmp(ovdata, "Path:", 5) == 0) {
 	    int b = 5;
-	    char newpath[256];
+	    char newpath[DNSHOSTLEN + 1];	/* the cluster name and its '!' */
 
-	    sprintf(newpath, "%s!", vserver);
+	    snprintf(newpath, sizeof(newpath), "%s!", vserver);
 
 	    while (b < i && (ovdata[b] == ' ' || ovdata[b] == '\t'))
 		++b;
