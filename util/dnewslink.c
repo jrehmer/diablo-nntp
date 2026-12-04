@@ -2940,6 +2940,39 @@ UnmapArticle(ArtMap *am)
 }
 
 /*
+ * wireWrite() - send art[b..e) of a wire format article as stored, the
+ *		 rest of the article and its terminator, except that each
+ *		 bare LF a "." follows goes out as CRLF and the "." is
+ *		 stuffed (see WireBareLF()), and a bare LF before the
+ *		 terminator goes out as CRLF.  stuffFirst: art[b] starts a
+ *		 line after a bare LF that went out as CRLF, so a "." there
+ *		 is stuffed too.  Returns 0 or -1.
+ */
+static int
+wireWrite(int cfd, const char *art, int b, int e, int stuffFirst)
+{
+    int t = WireTerminator(art, b, e);
+    int i;
+
+    if (stuffFirst && b < t && art[b] == '.' &&
+	    commandWrite(cfd, ".", 1, 1) < 0)
+	return(-1);
+    while ((i = WireBareLF(art, b, t, 1)) >= 0) {
+	if (commandWrite(cfd, art + b, i - b, 1) < 0 ||
+		commandWrite(cfd, "\r\n.", 3, 1) < 0)
+	    return(-1);
+	b = i + 1;		/* the "." after the LF goes out next */
+    }
+    if (t < e && t > b && WireBareLF(art, t - 1, t, 0) >= 0) {
+	if (commandWrite(cfd, art + b, t - 1 - b, 1) < 0 ||
+		commandWrite(cfd, "\r\n", 2, 1) < 0)
+	    return(-1);
+	b = t;
+    }
+    return(commandWrite(cfd, art + b, e - b, 1));
+}
+
+/*
  * DumpArticle() - send an article mapped by MapArticle() and its
  * terminator, and unmap it.  Returns 0 or T_FAILED.
  */
@@ -2963,6 +2996,7 @@ DumpArticle(int cfd, ArtMap *am)
 	int i;
 	int b;
 	int inHeaders = 1;
+	int bareLF = 0;		/* the line before ended in a bare LF */
 
 	if (DebugOpt > 1) {
 	    printf("%s >> (article, %d bytes)\n", dtstamp(), size);
@@ -2995,72 +3029,94 @@ DumpArticle(int cfd, ArtMap *am)
 	    wireFormat = 0;
 	}
 
+	/*
+	 * A big wire format article goes out as stored in one write,
+	 * unless it has a bare LF: then it goes out as a small one does,
+	 * below (see WireBareLF()).
+	 */
 	if (wireFormat && !HeaderOnlyFeed && !GenLinesHeader &&
 #ifdef USE_ZLIB
 			!CompressOn &&
 #endif
-			artSize > CMDBUFFSIZE ) { 
+			artSize > CMDBUFFSIZE &&
+			WireBareLF(ptr, 0, artSize, 0) < 0) {
 	    if (writeLarge(cfd, ptr, artSize) < 0)
 		r = T_FAILED;
 	    UnmapArticle(am);
 	    return(r);
 	}
-	    
+
 	for (i = b = 0; i < artSize; b = i) {
-	    /*
-	     * if first character is a '.', escape it
-	     */
-
-	    if (ptr[i] == '.' && !wireFormat)
-		if (commandWrite(cfd, ".", 1, 1) < 0)
-		    goto failed;
+	    int e;	/* the end of the line's text, before its CRLF or LF */
 
 	    /*
-	     * dump the article (body in a single write if wireformat).
+	     * in wire format the body goes out as stored, in a single
+	     * write unless a bare LF needs a CR (wireWrite()).  bareLF:
+	     * the empty line before it was a bare LF, which went out as
+	     * CRLF, so a "." that starts the body was data: it is stuffed.
 	     */
 
 	    if (wireFormat && !inHeaders) {
-		if (commandWrite(cfd, ptr + i, artSize - i, 1) < 0)
+		if (wireWrite(cfd, ptr, i, artSize, bareLF) < 0)
 		    goto failed;
 		i = artSize;
 		continue;
 	    }
 
+	    /*
+	     * if first character is a '.', escape it.  A wire format
+	     * article is stuffed already, but not after a bare LF: a "."
+	     * there is data (RFC 3977 3.1.1), and the bare LF goes out as
+	     * CRLF.
+	     */
+
+	    if (ptr[i] == '.' && (!wireFormat || bareLF))
+		if (commandWrite(cfd, ".", 1, 1) < 0)
+		    goto failed;
+
+	    /*
+	     * dump the line without its LF (in wire format, without its
+	     * CRLF or bare LF); CRLF follows below.
+	     */
+
 	    while (i < artSize && ptr[i] != '\n')
 		++i;
-	    if (wireFormat && i > 0 && ptr[i-1] == '\r')
-		--i;
-	    if (commandWrite(cfd, ptr + b, i - b, 1) < 0)
+	    e = i;
+	    if (wireFormat && e > b && ptr[e - 1] == '\r')
+		--e;
+	    if (commandWrite(cfd, ptr + b, e - b, 1) < 0)
 		goto failed;
+	    bareLF = (wireFormat && i < artSize && e == i);
 
 	    if (inHeaders) {
-		HeaderSize += i - b;
+		HeaderSize += e - b;
 
-		if (i - b > 8 && strncasecmp(ptr + b, "Control:", 8) == 0)
+		if (e - b > 8 && strncasecmp(ptr + b, "Control:", 8) == 0)
 		    wasControl = 1;
-		if (i - b > 6 && strncasecmp(ptr + b, "Lines:", 6) == 0)
+		if (e - b > 6 && strncasecmp(ptr + b, "Lines:", 6) == 0)
 		    haveLines = 1;
-		if (KeepBytes && i - b > 6 && strncasecmp(ptr + b, "Bytes:", 6) == 0)
+		if (KeepBytes && e - b > 6 && strncasecmp(ptr + b, "Bytes:", 6) == 0)
 		    doBytes = 0;
 	    }
 
 	    /*
-	     * skip newline. if i > fsize, we hit the end of the file without
-	     * a terminating LF.  We don't have to do anything
+	     * skip the LF. if i == artSize, we hit the end of the file
+	     * without a terminating LF.  We don't have to do anything
 	     * since we've already terminated the last line.
 	     */
-	    ++i;
-	    if (wireFormat && ptr[i] == '\n')
+	    if (i < artSize)
 		++i;
 
 	    /*
-	     * end of headers ?  We include the blank line of the headers
-	     * terminate in the output, but don't push the rest of the 
-	     * article.
+	     * end of headers ?  The first empty line ends them (RFC 5322
+	     * 2.1); in wire format it may end in CRLF or, as the feeder
+	     * takes it, in a bare LF.  We include the blank line of the
+	     * headers terminate in the output, but don't push the rest of
+	     * the article.
 	     *
 	     * If the article is a control message, we push the whole thing
 	     */
-	    if (inHeaders && (i - b == 1 || (wireFormat && i - b == 2))) {
+	    if (inHeaders && e == b) {
 		/*
 		 * the body lines: from the queue line (diablo counts them
 		 * when the article comes in, D-174), so a header feed does

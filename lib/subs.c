@@ -57,6 +57,8 @@ Prototype int SameFile(const char *a, const char *b);
 Prototype int TimeSpec(char *t, char *def);
 Prototype int ParseIntRange(const char *str, int base, long min, long max, int *out);
 Prototype int NntpCode(const char *line);
+Prototype int WireBareLF(const char *art, int b, int e, int dot);
+Prototype int WireTerminator(const char *art, int b, int e);
 
 u_long ascToAddr(const char *str);
 u_long ascToMask(const char *str);
@@ -540,6 +542,13 @@ cidrMaskBits(const char *cidr, int max)
  * Match CIDR address - return 1 for sucess else 0
  *
  * This is really messy
+ *
+ * ip is the client's (or the local) address as getnameinfo() gives it: a
+ * link-local IPv6 address comes with its zone, the network interface after
+ * a '%', "fe80::1%net0" (RFC 4007 11.2), which inet_pton() does not take.
+ * The address is matched without its zone, so ::/0 and fe80::/10 match it.
+ * A pattern with a zone matches nothing and is logged (see cidrBadOnce()
+ * for how often).
  */
 int
 CidrMatch(const char *cidr, const char *ip)
@@ -549,6 +558,7 @@ CidrMatch(const char *cidr, const char *ip)
     char mask[256];
     int maskbits;
     char maskst[NI_MAXHOST];
+    char ipst[NI_MAXHOST];
     char *p;
     int i;
 
@@ -566,12 +576,18 @@ CidrMatch(const char *cidr, const char *ip)
 		logit(LOG_ERR, "Invalid IPv6 mask: %s", cidr);
 	    return(0);
 	}
-	if (inet_pton(AF_INET6, ip, addr) != 1) {
+	snprintf(ipst, sizeof(ipst), "%s", ip);
+	if ((p = strchr(ipst, '%')) != NULL)	/* the zone: fe80::1%net0 */
+	    *p = '\0';
+	if (inet_pton(AF_INET6, ipst, addr) != 1) {
 	    logit(LOG_ERR, "Invalid IPv6 address: %s", ip);
 	    return(0);
 	}
 	if (inet_pton(AF_INET6, maskst, mask) != 1) {
-	    logit(LOG_ERR, "Invalid IPv6 address: %s", cidr);
+	    if (cidrBadOnce(cidr))
+		logit(LOG_ERR, "Invalid IPv6 address: %s%s", cidr,
+			strchr(maskst, '%') ?
+			" (a zone is not allowed in an address pattern)" : "");
 	    return(0);
 	}
 	
@@ -1574,4 +1590,55 @@ NntpCode(const char *line)
 	!(line[3] == '\r' && (line[4] == 0 || line[4] == '\n')))
 	return(-1);
     return((line[0] - '0') * 100 + (line[1] - '0') * 10 + (line[2] - '0'));
+}
+
+/*
+ * WireBareLF() - the offset of the first bare LF (an LF with no CR
+ *		  before it) in art[b..e), or -1.  With dot set, only a
+ *		  bare LF that a "." follows inside art[b..e) counts.  art
+ *		  is the start of the article, so the byte before art[b]
+ *		  decides for an LF at b.
+ *
+ * An article stored in wire format holds the bytes the peer sent: lines
+ * that end in CRLF, a "." at the start of a line stuffed to "..", the
+ * "." CRLF terminator.  Only CRLF "." CRLF ends an article, and a line
+ * starts only after a CRLF (RFC 3977 3.1.1), so a bare LF is data and so
+ * is a "." after it.  A program that sends a stored article on
+ * (dnewslink; diablo for ARTICLE, HEAD and BODY) writes a bare LF that a
+ * "." follows as CRLF and stuffs the ".", so that a receiver that ends
+ * lines at any LF and one that ends them only at CRLF read the same
+ * lines.
+ */
+int
+WireBareLF(const char *art, int b, int e, int dot)
+{
+    const char *p;
+
+    while (b < e && (p = memchr(art + b, '\n', e - b)) != NULL) {
+	int i = p - art;
+
+	if ((i == 0 || art[i - 1] != '\r') &&
+		(!dot || (i + 1 < e && art[i + 1] == '.')))
+	    return(i);
+	b = i + 1;
+    }
+    return(-1);
+}
+
+/*
+ * WireTerminator() - the offset of the "." CRLF line that ends the wire
+ *		      format article stored in art[..e), when it is in
+ *		      art[b..e), or e.  The feeder stores the terminator
+ *		      with the article, as its last line.  In a spool entry
+ *		      written before the feeder took a "." after a bare LF
+ *		      as data, a bare LF can come just before that line:
+ *		      it is the terminator too.
+ */
+int
+WireTerminator(const char *art, int b, int e)
+{
+    if (e - b >= 3 && memcmp(art + e - 3, ".\r\n", 3) == 0 &&
+	    (e - 3 == 0 || art[e - 4] == '\n'))
+	return(e - 3);
+    return(e);
 }
