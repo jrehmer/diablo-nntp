@@ -1211,7 +1211,21 @@ main(int ac, char **av)
 		    }
 		    DelThread(desc);
 		} else {
-		    fatal("main loop, wait3() pid %d, pid is not known to me!", (int)pid);
+		    /*
+		     * Another child of the master, such as a log program
+		     * (path_generallog |prog) that CloseLog() stopped but
+		     * could not wait for: reaped here, logged, skipped.
+		     */
+		    char how[32];
+
+		    if (WIFEXITED(status))
+			snprintf(how, sizeof(how), "exit status %d", WEXITSTATUS(status));
+		    else if (WIFSIGNALED(status))
+			snprintf(how, sizeof(how), "signal %d", WTERMSIG(status));
+		    else
+			snprintf(how, sizeof(how), "status 0x%x", (unsigned)status);
+		    logit(LOG_NOTICE, "main loop: process %d, not a reader, feed or DNS process, ended (%s)",
+			(int)pid, how);
 		}
 	    }
 	    /* a worker replaced after an auth timeout: no pass without one */
