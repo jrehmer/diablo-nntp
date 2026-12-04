@@ -764,6 +764,10 @@ TestNewsgroupsLongLineLimit 0.05
 TestNewsgroupsSpaceActive 0.06
 TestNewsgroupsSpaceAfterComma 0.05
 TestNewsgroupsSpaceInsideList 0.05
+TestNocemReaderFetch 0.83
+TestNocemReaderFetchSpoolStalls 101.63
+TestNocemReaderFromDiablo 0.59
+TestNocemReaderHeadFeedDropLogged 0.30
 TestNoZlibCompressionOff 0.00
 TestNulTakethisFraming 0.12
 TestOfflineOverviewSQLite 8.00

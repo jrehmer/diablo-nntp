@@ -431,6 +431,82 @@ but a copy larger than
 .B feedermaxartsize
 (256 MB when that is 0) is dropped, and that is logged; the article itself
 is still taken.
+.PP
+A header-only feed
+.RB ( headfeed
+in diablo's dnewsfeeds, the usual feed from a diablo feeder to
+dreaderd) sends no body, so a notice fed that way has no "@@BEGIN NCM
+HEADERS" line: the feed takes the article, but drops the copy and logs
+.PP
+.nf
+nocem: \fIcopy\fP: notice \fI<Message-ID>\fP dropped: no @@BEGIN NCM HEADERS line (header-only feed)
+.fi
+.PP
+There are two ways to have such notices acted on.
+One is to feed the
+.B nocemgroups
+groups to dreaderd whole, with a second dnewsfeeds label for dreaderd
+without
+.BR headfeed ,
+and to leave those groups out of the header-only label with
+.BR delgroupany ,
+so that dreaderd gets each notice once, whole (also one crossposted to
+other groups).
+For example, with the default
+.B nocemgroups
+and the
+.B reader
+label of samples/feeder+reader/dnewsfeeds, add the two
+.B delgroupany
+lines at the end of that label (after its
+.BR addgroup ),
+and a new label:
+.PP
+.nf
+label reader
+    ...
+    addgroup    *
+    headfeed    yes
+    delgroupany news.lists.filters
+    delgroupany alt.nocem.misc
+end
+
+label readernocem
+    hostname    localhost
+    alias       dummy
+    realtime    yes
+    rtflush
+    addgroup    news.lists.filters
+    addgroup    alt.nocem.misc
+end
+.fi
+.PP
+The other is
+.B readernocemfetch
+on in diablo.config (default off): dreaderd then fetches the body of a
+notice from a header-only feed from its spool servers (dserver.hosts),
+as for a reader's ARTICLE, and queues the notice when the body has the
+"@@BEGIN NCM HEADERS" line.
+The feed answers the article (235) first and reads the next one when the
+body is in.
+It drops the notice, and logs why, when no spool server has the article,
+when the body has no such line or is larger than
+.BR feedermaxartsize ,
+or when no body has come after 60 seconds (this is checked about every
+30 seconds, so the feed can wait up to about 100 seconds).
+A spool server connection that has not sent the whole article by then is
+closed and opened again, so that later notices are not fetched behind it.
+A notice it fetched is logged as
+"notice \fI<Message-ID>\fP: body fetched from \fIserver\fP".
+With
+.B readernocemfetch
+on, the feed-only processes
+.RB ( readerfeedforks )
+connect to the spool servers of dserver.hosts too, as the reader
+processes do (not to the post servers): on a diablo spool,
+.B maxconnect
+for dreaderd's host must allow for them as well.
+.PP
 When it starts, with
 .B readernocem
 on, dreaderd starts

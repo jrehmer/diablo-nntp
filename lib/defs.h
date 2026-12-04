@@ -313,6 +313,7 @@ struct DiabloOpts {
     int FeederNocem;		/* feedernocem: queue NoCeM notices, dnocem -h -p */
     int FeederNocemSpool;	/* feedernocemspool: and -s */
     int ReaderNocem;		/* readernocem: queue NoCeM notices, dnocem -r */
+    int ReaderNocemFetch;	/* readernocemfetch: fetch a notice's body for a header-only feed */
     char *NocemGroups;		/* nocemgroups: where notices are looked for */
     char *FeederPathHost;
     char *FeederXRefHost;

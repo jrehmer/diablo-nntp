@@ -82,7 +82,13 @@ NNSpoolCommand1(Connection *conn)
 	MBPrintf(&conn->co_TMBuf, "head %s%s\r\n", sreq->sr_MsgId, smaxage);
 	conn->co_ServerArticleRequestedCount++;
 	NNSpoolResponse1(conn);
-    } else if (conn->co_Desc->d_LocalSpool) {
+    } else if (conn->co_Desc->d_LocalSpool &&
+	    !(sreq->sr_CConn && sreq->sr_CConn->co_ArtMode == COM_NOCEMFETCH)) {
+	/*
+	 * the local spool file goes straight to the client's output
+	 * (NNSendLocalArticle()); the body of a feed's NoCeM notice
+	 * (readernocemfetch) must not, it is fetched with "article"
+	 */
 	if (strcmp(conn->co_Desc->d_LocalSpool, "/") == 0)
 	    MBPrintf(&conn->co_TMBuf, "whereis %s\r\n", sreq->sr_MsgId);
 	else
@@ -455,6 +461,10 @@ NNSpoolResponse1(Connection *conn)
 			sreq->sr_MsgId,
 			GoodResId(sreq->sr_CConn)
 		    );
+		    break;
+		case COM_NOCEMFETCH:
+		    /* readernocemfetch: the body (again) from its start */
+		    NocemFetchStart(sreq->sr_CConn);
 		    break;
 		case COM_ARTICLEWVF:
 		    {
@@ -882,6 +892,11 @@ NNSpoolResponse3(Connection *conn)
 		case COM_STAT:
 		    NNFinishSReq(conn, "", 0);
 		    break;
+		case COM_NOCEMFETCH:
+		    /* readernocemfetch: the whole body is in the notice's copy */
+		    sreq->sr_CConn->co_NcmState |= NCMS_FETCHED;
+		    NNFinishSReq(conn, NULL, 0);
+		    break;
 		default:
 		    NNFinishSReq(conn, "(something blew up in the spool code)\r\n.\r\n", 0);
 		    break;
@@ -899,6 +914,9 @@ NNSpoolResponse3(Connection *conn)
 	    case COM_BODYWVF:
 	    case COM_BODYNOSTAT:
 		MBWrite(&sreq->sr_CConn->co_ArtBuf, buf, len);
+		break;
+	    case COM_NOCEMFETCH:
+		NocemFetchLine(sreq->sr_CConn, buf, len);
 		break;
 	    }
 	}

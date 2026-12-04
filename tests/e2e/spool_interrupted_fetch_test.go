@@ -75,7 +75,8 @@ const interruptedFetchDriver = `
 enum { COF_CLOSESERVER=1, COF_ININIT=2, COF_INPROGRESS=4,
        THREAD_POST=1, THREAD_LIMSIZE=1000,
        COM_ARTICLE=0, COM_STAT=1, COM_BODY=2, COM_BODYWVF=3,
-       COM_BODYNOSTAT=4, COM_HEAD=5, LOG_ERR=3 };
+       COM_BODYNOSTAT=4, COM_HEAD=5, COM_NOCEMFETCH=6, NCMS_FETCHED=0x40,
+       LOG_ERR=3 };
 #define logit(...) ((void)0)
 typedef struct { int mh_Bytes; } Buf;
 typedef struct { int d_Count, d_Type, d_Timeout; const char *d_Id; } Desc;
@@ -89,7 +90,7 @@ typedef struct ServReq {
     const char *sr_MsgId;
 } ServReq;
 struct Connection {
-    int co_Flags, co_ArtMode;
+    int co_Flags, co_ArtMode, co_NcmState;
     int co_ServerByteCount, co_ServerArticleCount;
     const char *co_State;
     void (*co_Func)(Connection *);
@@ -113,6 +114,7 @@ static void MBWrite(Buf *b, const char *p, int len) { b->mh_Bytes += len; }
 static void AbortCache(int fd, const char *id, int x) { abort(); }
 static void CommitCache(Connection *c, int x) { abort(); }
 static const char *ArtDeniedReply(Connection *c) { abort(); }
+static void NocemFetchLine(Connection *c, char *buf, int len) { abort(); }
 static void NNFinishSReq(Connection *conn, const char *text, int retry) {
     if (retry || !(conn->co_Flags & COF_CLOSESERVER)) {
         puts("request was finished while its server was still open");

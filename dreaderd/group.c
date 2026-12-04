@@ -389,6 +389,7 @@ NNFeedOverview(Connection *conn)
     char ch;
     int err = 0;
     int ncmAccepted = 0;	/* readernocem: the article was taken */
+    int ncmFetching;		/* readernocemfetch: its body is fetched */
 
     char *newsgroups = NULL;
     char *msgid = NULL;
@@ -753,18 +754,24 @@ NNFeedOverview(Connection *conn)
     }
 
     zfreeStr(&conn->co_MemPool, &newsgroups);
-    zfreeStr(&conn->co_MemPool, &msgid);
     zfreeStr(&conn->co_MemPool, &subject);
     zfreeStr(&conn->co_MemPool, &date);
     zfreeStr(&conn->co_MemPool, &xref);
     zfreeStr(&conn->co_MemPool, &control);
     zfreeStr(&conn->co_MemPool, &supers);
     zfreeStr(&conn->co_MemPool, &conn->co_IHaveMsgId);
-
-    /* a NoCeM notice (readernocem): to dnocem once the overview is written */
-    NocemFeedEnd(conn, ncmAccepted);
     MBFree(&conn->co_ArtBuf);
-    NNCommand(conn);
+
+    /*
+     * a NoCeM notice (readernocem): to dnocem once the overview is written;
+     * its Message-ID names it in the log when it is dropped.  While its
+     * body is fetched from a spool server (readernocemfetch, a header-only
+     * feed) the next command waits: NocemFetchDone() reads it.
+     */
+    ncmFetching = NocemFeedEnd(conn, ncmAccepted, msgid);
+    zfreeStr(&conn->co_MemPool, &msgid);
+    if (!ncmFetching)
+	NNCommand(conn);
 }
 
 /* group already has a number in the list (an earlier name in Newsgroups) */

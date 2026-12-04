@@ -308,6 +308,17 @@ Names starting with a dot are not notices; a temporary file
 a regular file, not a symbolic link) left more than an hour is removed
 (not with
 .BR \-n ).
+.PP
+dreaderd queues a notice only with its body.  A header-only feed
+.RB ( headfeed
+in diablo's dnewsfeeds, the usual feed from a diablo feeder to
+dreaderd) sends none, so dreaderd drops such a notice and logs it
+("no @@BEGIN NCM HEADERS line (header-only feed)").  Either feed the
+.B nocemgroups
+groups to dreaderd whole with a dnewsfeeds label of their own, or turn
+.B readernocemfetch
+on so that dreaderd fetches the body from its spool server first; see
+.BR dreaderd (8).
 .SH "NOCEM.CTL"
 One line per issuer,
 .IR issuer : type [, type ...],

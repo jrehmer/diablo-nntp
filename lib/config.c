@@ -163,6 +163,7 @@ initDOpts(void)
     DOpts.FeederNocem = 0;
     DOpts.FeederNocemSpool = 0;
     DOpts.ReaderNocem = 0;
+    DOpts.ReaderNocemFetch = 0;
     strdupfree(&DOpts.NocemGroups, NOCEM_GROUPS, NULL);
     DOpts.FeederXRefHost = NULL;
     DOpts.ReaderXRefHost = NULL;
@@ -949,6 +950,11 @@ SetCommand(FILE *fo, char *cmd, char *opt, int *cmdErr)
 		DOpts.ReaderNocem = enabled(opt);
 		optErr = 0;
 	    }
+	} else if (strcasecmp(cmd, "readernocemfetch") == 0) {
+	    if (opt) {
+		DOpts.ReaderNocemFetch = enabled(opt);
+		optErr = 0;
+	    }
 	} else if (strcasecmp(cmd, "nocemgroups") == 0) {
 	    if (opt) {
 		strdupfree(&DOpts.NocemGroups, opt, NOCEM_GROUPS);
@@ -1157,6 +1163,8 @@ dumpConfigReader(FILE *fo, char *cmd)
 	fprintf(fo, "readerautoaddtoactive: %d\n", DOpts.ReaderAutoAddToActive);
     if (cmd == NULL || strcasecmp(cmd, "readernocem") == 0)
 	fprintf(fo, "readernocem: %d\n", DOpts.ReaderNocem);
+    if (cmd == NULL || strcasecmp(cmd, "readernocemfetch") == 0)
+	fprintf(fo, "readernocemfetch: %d\n", DOpts.ReaderNocemFetch);
     if (cmd == NULL || strcasecmp(cmd, "readerdetaillog") == 0)
 	fprintf(fo, "readerdetaillog: %d\n", DOpts.ReaderDetailLog);
     if (cmd == NULL || strcasecmp(cmd, "readerthreads") == 0)

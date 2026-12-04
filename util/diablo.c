@@ -1207,6 +1207,39 @@ DoXClient(FILE *fp, struct sockaddr *res, char *ipst)
 
 
 /*
+ * NOSESSIONREPLY() - the master could not start a session process for a
+ *		new connection (fork failed).  Answer 400 like a session
+ *		does during the startup delay, so the client comes back
+ *		later instead of seeing the connection closed without a
+ *		reply.  The master must not wait for a client: the socket
+ *		is made non-blocking first, and when that fails nothing is
+ *		written.  A new connection's send buffer is empty and takes
+ *		the line at once; if it ever did not, the line is lost and
+ *		the client only sees the close.
+ */
+
+static void
+NoSessionReply(int fd)
+{
+    char buf[1024];
+    int n = -1;
+
+    if (DOpts.DisplayAdminVersion && DOpts.NewsAdmin != NULL)
+	n = snprintf(buf, sizeof(buf),
+	    "400 %s: Service temporarily unavailable - Try again later - %s (DIABLO %s-%s)\r\n",
+	    DOpts.FeederHostName, DOpts.NewsAdmin, VERS, SUBREV);
+    if (n < 0 || n >= (int)sizeof(buf))
+	n = snprintf(buf, sizeof(buf),
+	    "400 %s: Service temporarily unavailable - Try again later\r\n",
+	    DOpts.FeederHostName);
+    if (n < 0 || n >= (int)sizeof(buf))
+	return;
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
+	return;
+    WriteBestEffort(fd, buf, n);
+}
+
+/*
  * DOACCEPT()	- accept and deal with a new connection
  */
 
@@ -1557,6 +1590,8 @@ authenticate:
 	    }
 	    if (pid < 0) {
 		logit(LOG_EMERG, "fork failed: %s", strerror(errno));
+		NoSessionReply(fd);
+		ok = -1;	/* the pipe was fine: no descriptor message */
 	    } else {
 		ok = 1;
 		++NumForks;
@@ -1584,7 +1619,9 @@ authenticate:
 		MaxFds = fds[0] + 1;
 	} else {
 	    if (fds[0] >= 0) {
-		logit(LOG_WARNING, "Maximum file descriptors exceeded");
+		/* ok is still 0 only when the read end is at MAXFDS or above */
+		if (ok == 0)
+		    logit(LOG_WARNING, "Maximum file descriptors exceeded");
 		close(fds[0]);
 	    } else if (ok == 0 && fds[0] < 0) {
 		logit(LOG_EMERG, "pipe() failed: %s", strerror(errno));

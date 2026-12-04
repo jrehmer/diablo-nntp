@@ -658,6 +658,8 @@ typedef struct Connection {
     FILE	*co_NcmFo;	/* its copy in the queue (temporary name) */
     char	*co_NcmTmp;	/* that name (malloc)			*/
     long	co_NcmBytes;	/* bytes written to it			*/
+    long	co_NcmHead;	/* of them its header (a blank line follows) */
+    time_t	co_NcmFetchTime; /* readernocemfetch: its body asked for then */
 } Connection;
 
 #define NCMS_GROUP	0x01	/* a group nocemgroups matches		*/
@@ -666,6 +668,7 @@ typedef struct Connection {
 #define NCMS_REFS	0x08	/* a References: header			*/
 #define NCMS_INNG	0x10	/* the header line is Newsgroups: (folded) */
 #define NCMS_MARK	0x20	/* "@@BEGIN NCM HEADERS" in the body	*/
+#define NCMS_FETCHED	0x40	/* readernocemfetch: a spool server sent the body */
 
 #define COF_SERVER	0x00000001
 #define COF_HEADFEED	0x00000002
@@ -731,6 +734,7 @@ typedef struct Connection {
 
 #define	COM_XZVER	15
 #define	COM_ACTIVETIMES	16		/* list active.times		*/
+#define	COM_NOCEMFETCH	17		/* a feed's NoCeM notice body, to its copy only */
 
 #define	ARTFETCH_MSGID	0x01		/* Request was by Message-ID */
 #define	ARTFETCH_ARTNO	0x02		/* Request was by article number */

@@ -339,7 +339,8 @@ NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const ch
 		}
 	    }
 	    if (bad || *p != 0) {
-		MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", ran);
+		/* RFC 3977 3.1 limits the initial reply line to 512 octets. */
+		MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %.496s\r\n", ran);
 		NNCommand(conn);
 		return;
 	    }
