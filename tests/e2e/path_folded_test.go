@@ -149,6 +149,12 @@ func pathCode(cmd string) int {
 //     queued for loop, maxpath gets it (3 elements); "e2e.peer!one.example!" CRLF
 //     "<TAB>e2e.loop <TAB>! not-for-mail" -> neither. The copy keeps none of that white space
 //     ("e2e.peer!e2e.loop!not-for-mail"). Before, loop got both.
+//   - The same on the Path: line: "e2e.peer<TAB>!e2e.loop <TAB>!not-for-mail" -> not queued
+//     for loop, maxpath gets it, and the stored Path: has no ".MISMATCH!": the first element
+//     still matches the peer's alias e2e.peer with the TAB after it. Before (up to 54d92d9c),
+//     437 and 439 PathTab. "e2e.peer! e2e.loop!not-for-mail" -> not queued for loop (on
+//     1ba00238 loop got it: the copy kept the space, and the element " e2e.loop" was not
+//     matched).
 //   - The path log has each path unfolded ("Path: e2e.peer!one.example!e2e.loop!not-for-mail"),
 //     one line per article in the order offered.
 //   - The spool holds the Path: line, with this site's name in front, and its continuation
@@ -176,6 +182,8 @@ func TestPathFoldedFeedChecks(t *testing.T) {
 		{" e2e.peer!h1\r\n !not-for-mail", "e2e.peer!h1!not-for-mail", true, true},
 		{" e2e.peer!\r\n e2e.loop\t!not-for-mail", "e2e.peer!e2e.loop!not-for-mail", false, true},
 		{" e2e.peer!one.example!\r\n\te2e.loop \t! not-for-mail", "e2e.peer!one.example!e2e.loop!not-for-mail", false, false},
+		{" e2e.peer\t!e2e.loop \t!not-for-mail", "e2e.peer!e2e.loop!not-for-mail", false, true},
+		{" e2e.peer! e2e.loop!not-for-mail", "e2e.peer!e2e.loop!not-for-mail", false, true},
 	}
 	// sent on to loop's peer, and checked there
 	const sentValue = " e2e.peer!h1!\r\n h2!not-for-mail"
@@ -279,31 +287,38 @@ func TestPathFoldedFeedChecks(t *testing.T) {
 	}
 }
 
-// TestPathFoldedTabRefused (D-405): the TAB rule of the Path: line holds for its
-// continuation lines too. A TAB that the syntax does not allow there, and that would go into
-// diablo's copy of the path and so into the TAB-separated SOUT line, refuses the article with
-// "437 Rejected ... PathTab" and "439 <id> ... PathTab", as on the first line. The white space
-// of the fold, at the end of a line and right before or after a "!" (the FWS RFC 5536 3.1.5
-// allows between a path-identity and the "!") is left out of the copy and allowed. Input ->
-// expected, each by IHAVE and TAKETHIS:
+// TestPathFoldedTabRefused (D-405): one TAB rule for the Path: line and its continuation
+// lines. A TAB that the syntax does not allow, and that would go into diablo's copy of the path
+// and so into the TAB-separated SOUT line, refuses the article with "437 Rejected ... PathTab"
+// and "439 <id> ... PathTab". The white space of the fold, at the end of a line and right
+// before or after a "!" (the FWS RFC 5536 3.1.5 allows between a path-identity and the "!";
+// RFC 5322 3.2.2 has TAB in FWS) is left out of the copy and allowed. Input -> expected, each
+// by IHAVE and TAKETHIS:
 //
-//   - "e2e.peer!" CRLF " one<TAB>.example!not-for-mail" (inside a name on the continuation
-//     line), "e2e.peer!one.example!" CRLF " e2e<TAB><CR>loop!not-for-mail" (next to a bare
-//     CR inside the line, which the copy drops) and "e2e.peer!" CRLF
-//     " one.example<TAB><CR>!not-for-mail" (a bare CR in the run before the "!": not FWS)
-//     -> 437, 439 PathTab, not queued. Before, the continuation lines were not looked at: 235,
-//     239.
+//   - A TAB inside a name, on a continuation line ("e2e.peer!" CRLF
+//     " one<TAB>.example!not-for-mail") and on the Path: line ("e2e.peer!one<TAB>.example!
+//     not-for-mail"); a TAB next to a bare CR inside a continuation line ("e2e.peer!one.example!"
+//     CRLF " e2e<TAB><CR>loop!not-for-mail"), which the copy drops; a bare CR in the run before
+//     a "!" (not FWS), on a continuation line ("e2e.peer!" CRLF
+//     " one.example<TAB><CR>!not-for-mail") and on the Path: line -> 437, 439 PathTab, not
+//     queued. Before, the continuation lines were not looked at (235, 239); the Path: line
+//     cases were refused before too.
 //   - "e2e.peer!" CRLF "<TAB><TAB>one.example!not-for-mail<TAB>" (the fold's TABs and a
 //     trailing TAB), and "e2e.peer!" CRLF " one.example" + w + "!" + w' + "not-for-mail" with a
 //     TAB or a space before the "!", after it, or " <TAB>" before and "<TAB> " after it ->
-//     235, 239, queued for loop and for maxpath (pass before too: the controls for the TAB
-//     rule).
+//     235, 239, queued for loop and for maxpath (pass on 1ba00238 too).
+//   - The same on the Path: line: "e2e.peer!one.example" + w + "!" + w' + "not-for-mail", and
+//     "e2e.peer!one.example!not-for-mail<TAB> <TAB>" (trailing white space) -> 235, 239,
+//     queued. Before (up to 54d92d9c), the Path: line refused every TAB not right before its
+//     line end: the TAB cases got 437, 439 PathTab; the space cases passed.
 func TestPathFoldedTabRefused(t *testing.T) {
 	s := NewSite(t, SiteOptions{Newsfeeds: pathNewsfeeds})
 	refused := []string{
 		" e2e.peer!\r\n one\t.example!not-for-mail",
+		" e2e.peer!one\t.example!not-for-mail",
 		" e2e.peer!one.example!\r\n e2e\t\rloop!not-for-mail",
 		" e2e.peer!\r\n one.example\t\r!not-for-mail",
+		" e2e.peer!one.example\t\r!not-for-mail",
 	}
 	accepted := []string{
 		" e2e.peer!\r\n\t\tone.example!not-for-mail\t",
@@ -312,6 +327,12 @@ func TestPathFoldedTabRefused(t *testing.T) {
 		" e2e.peer!\r\n one.example !not-for-mail",
 		" e2e.peer!\r\n one.example! not-for-mail",
 		" e2e.peer!\r\n one.example \t!\t not-for-mail",
+		" e2e.peer!one.example\t!not-for-mail",
+		" e2e.peer!one.example!\tnot-for-mail",
+		" e2e.peer!one.example !not-for-mail",
+		" e2e.peer!one.example! not-for-mail",
+		" e2e.peer!one.example \t!\t not-for-mail",
+		" e2e.peer!one.example!not-for-mail\t \t",
 	}
 	offers := offerPath(t, s, append(append(slices.Clone(refused), accepted...), pathControl))
 	q := pathQueues(t, s, offers)
@@ -358,7 +379,9 @@ func TestPathFoldedTabRefused(t *testing.T) {
 //   - "e2e.peer!" CRLF " " + n spaces + "one<TAB>.example!not-for-mail" (a TAB inside a name
 //     in a later piece) -> 437, 439 PathTab. Before, 235 and 239.
 //   - "e2e.peer!" CRLF " e2e.loop" + n TABs + "!not-for-mail" (FWS before the "!", over the
-//     piece end) -> 235, 239, not queued for loop. Before, loop got it.
+//     piece end) -> 235, 239, not queued for loop. Before, loop got it. The same on the Path:
+//     line ("e2e.peer!e2e.loop" + n TABs + "!not-for-mail") -> the same; up to 54d92d9c 437,
+//     439 PathTab.
 //   - The control, which passes before too: "e2e.peer!" CRLF " one.example!not-for-mail" + n
 //     TABs (trailing, over the piece end) -> 235, 239, queued for loop.
 func TestPathFoldedLongLine(t *testing.T) {
@@ -376,6 +399,7 @@ func TestPathFoldedLongLine(t *testing.T) {
 		{" e2e.peer!one.example!\r\n" + tabs + "e2e.loop!not-for-mail", 235, false},
 		{" e2e.peer!\r\n " + spaces + "one\t.example!not-for-mail", 437, false},
 		{" e2e.peer!\r\n e2e.loop" + tabs + "!not-for-mail", 235, false},
+		{" e2e.peer!e2e.loop" + tabs + "!not-for-mail", 235, false},
 		{" e2e.peer!\r\n one.example!not-for-mail" + tabs, 235, true}, // the control
 	}
 	if page <= 8192 {

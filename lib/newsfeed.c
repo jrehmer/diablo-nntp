@@ -822,7 +822,12 @@ PathElmMatches(const char *hlabel, const char *p, int bytes, int *pidx)
 	}
 	NFCache = feed;
     }
-    for (i = 0; i < bytes && p[i] != '!' && p[i] != '\n' && p[i] != '\r'; ++i)
+    /*
+     * the element ends at its "!", or at the white space before it: RFC
+     * 5536 3.1.5 allows FWS between a path-identity and the "!" (D-405)
+     */
+    for (i = 0; i < bytes && p[i] != '!' && p[i] != '\n' && p[i] != '\r' &&
+					p[i] != ' ' && p[i] != '\t'; ++i)
 	;
     *pidx = i;
 

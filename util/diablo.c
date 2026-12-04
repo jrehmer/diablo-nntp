@@ -3785,22 +3785,6 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 			--bytes;
 		    }
 		    /*
-		     * FeedAdd breaks if Path: header contains a tab.  Drop
-		     * the article (the idiots who put the tab in there have
-		     * to fix their news system).
-		     */
-		    {
-			int i;
-
-			for (i = 0; i < bytes; ++i) {
-			    if (p[i] == '\t' &&
-					p[i+1] != '\r' && p[i+1] != '\n') {
-				artError |= LAERR_PATHTAB;
-			    }
-			}
-		    }
-
-		    /*
 		     * check first path element against aliases
 		     * in dnewsfeeds file.
 		     */
@@ -3846,13 +3830,13 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		     * line alone, before it is written; the article keeps
 		     * the line and its continuation lines as they came.
 		     *
-		     * The check above lets a TAB pass when a CR or LF
-		     * follows it, and the copy drops CR and LF: pathAdd()
-		     * tells whether a TAB inside the line goes into the SOUT
-		     * line (trailing TABs are dropped).  On this line (its
-		     * first piece) the check above is the stricter one, as
-		     * before: it also refuses a TAB next to a "!", which
-		     * pathAdd() allows on the continuation lines (FWS).
+		     * FeedAdd() separates the fields of the SOUT line with
+		     * TABs, so a TAB must not go into the copy.  pathAdd()
+		     * applies one rule to this line and its continuation
+		     * lines: white space next to a "!" (FWS, RFC 5536 3.1.5)
+		     * and at the end of a line is left out and allowed; a TAB
+		     * inside a path element, or next to a bare CR, refuses
+		     * the article (PathTab).
 		     */
 		    pathFolded = 1;
 		    if (pathAdd(&pathScan, npath, sizeof(npath), p, bytes,
@@ -4936,21 +4920,23 @@ pathPut(PathScan *ps, char *d, int dsize, int c)
  * both names are path elements ("a!b!c"), as a fold separates two names in
  * Newsgroups: (D-208).  Spaces and TABs at the end of a line are dropped, as
  * diablo_strlcpynl() dropped them, and so are those right before or after a
- * "!" ("a<TAB>!" CRLF " b ! c" is "a!b!c"): that is the FWS the syntax
- * allows between a path-identity and the "!" after it, and the copy keeps
- * none of it.  A run of them between two other bytes ("a b") is copied as
- * spaces.  A run is held back until the next byte of the path on the same
- * line, wherever a piece ends.  The copy stops when d is full (the name the
- * limit cuts keeps its first bytes, as before) or at a NUL byte.  The article
- * keeps its own bytes.
+ * "!", on the Path: line as on its continuation lines ("a<TAB>!" CRLF
+ * " b ! c" is "a!b!c", and is accepted): that is the FWS the syntax allows
+ * between a path-identity and the "!" after it, and the copy keeps none of
+ * it.  A run of them between two other bytes ("a b") is copied as spaces.
+ * A run is held back until the next byte of the path on the same line,
+ * wherever a piece ends.  The copy stops when d is full (the name the limit
+ * cuts keeps its first bytes, as before) or at a NUL byte.  The article keeps
+ * its own bytes.
  *
  * Returns 1 for a TAB that the syntax does not allow inside the line: in a
  * run between two bytes of the path neither of which is a "!" (inside a
  * path-identity, or between two with no "!"), or in a run with a bare CR
  * (a CR not before the LF: not FWS, and the copy drops it, so the TAB would
  * get other neighbours).  The SOUT line separates its fields with TABs, so
- * the caller refuses the article (PathTab).  The white space of a fold, at
- * the end of a line and next to a "!" is allowed.
+ * the caller refuses the article (PathTab): "a<TAB>b!c", and "a<TAB><CR>!b"
+ * on any line.  The white space of a fold, at the end of a line and next to
+ * a "!" is allowed.
  */
 int
 pathAdd(PathScan *ps, char *d, int dsize, const char *s, int n, int how)
