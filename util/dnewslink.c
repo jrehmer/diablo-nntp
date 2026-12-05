@@ -427,7 +427,7 @@ int MsCount;
 int OurMsTotal;
 int TheirMsTotal;
 int MsCountTotal;
-int WouldHaveRefiled;
+int WouldHaveRefiled;	/* realtime: entries not sent, which keep the queue file */
 int HasStatusLine;
 
 void sigTerm(int sigNo);
@@ -1368,8 +1368,12 @@ main(int ac, char **av)
 				keepOld = 1;
 			    }
 			} else {
-			    WouldHaveRefiled += RefilePendingStreams(NULL);
-			    if (!bufInval)
+			    /*
+			     * The pending and retry entries are counted at
+			     * the end of the pass, once each; buf only when
+			     * it is none of them.
+			     */
+			    if (!bufInval && !StreamHolds(msgId))
 				++WouldHaveRefiled;
 			}
 			break; /* break out of for(EVER) */
@@ -1580,16 +1584,35 @@ main(int ac, char **av)
 		}
 	    } else {
 		/*
-		 * refiling does not work if we are in realtime mode
+		 * A realtime queue is not rewritten: what was not sent
+		 * (pending streams, deferred entries not sent again, entries
+		 * kept by keepQueueLine(), lines not read) stays in the
+		 * queue file.  A rotated file is removed only when nothing
+		 * of it is left; otherwise it is kept, and dspoolout runs it
+		 * again as a batch.
 		 */
-		if (StreamPend)
+		int unread;
+
+		/*
+		 * Entries kept for a retry after a reconnect count too: a
+		 * stop between two retries leaves them with StreamPend 0.
+		 */
+		if (StreamPend || StreamRetry)
 		    WouldHaveRefiled += RefilePendingStreams(NULL);
 		while (deferbegin < deferend) {
 		    ++WouldHaveRefiled;
 		    zfreeStr(&SysMemPool, &deferbuf[deferbegin++]);
 		}
-		if (readline(fd, buf, sizeof(buf), TimeNow) == 0)
-		    WouldHaveRefiled = 1;
+		unread = (readline(fd, buf, sizeof(buf), TimeNow) == 0);
+		if (RotatedBatch) {
+		    if (WouldHaveRefiled == 0 && !unread)
+			AttemptRemoveRenamedFile(&CurSt, BatchFileCtl);
+		    else
+			dl_logit("rotated queue file kept: %d entries not sent%s",
+			    WouldHaveRefiled, unread ? ", more lines not read" : "");
+		}
+		if (unread)
+		    ++WouldHaveRefiled;
 	    }
 
 	    /*
@@ -2703,8 +2726,9 @@ putQueueLine(FILE *fo, const char *line)
 /*
  * keepQueueLine() - put a queue line back into the queue: into the
  * rewrite of the batch file, which is opened if it is not open yet.  A
- * realtime feed cannot rewrite its queue.  The line gets its newline if
- * readline() cut it.
+ * realtime feed cannot rewrite its queue: it counts the entry, and the
+ * queue file is then kept at its rotation, for dspoolout to run again as
+ * a batch (see main()).  The line gets its newline if readline() cut it.
  */
 void
 keepQueueLine(FILE **pfo, const char *path, int *keepOld, const char *line)
@@ -3332,9 +3356,10 @@ StreamTransact(int cfd, const char *relPath, char *msgId, off_t off, int size, i
 	     * it (history busy or failed).  A one-line reply: defer the
 	     * article once, as for CHECK below.  An article answered
 	     * during replay, or one that was deferred already, is kept in
-	     * the batch queue (the peer can take it on a later run, as
-	     * innfeed requeues a deferral); a realtime feed has no queue
-	     * to write it to and rejects.
+	     * the queue (the peer can take it on a later run, as innfeed
+	     * requeues a deferral; 431 asks to try again later, RFC 4644
+	     * 2.4).  A realtime feed keeps it by keeping its queue file
+	     * (keepQueueLine()).
 	     */
 	    if ((s = LocateStream(ptr, STATE_POSTED)) != NULL) {
 		delMe = 1;
@@ -3344,9 +3369,7 @@ StreamTransact(int cfd, const char *relPath, char *msgId, off_t off, int size, i
 		StrnCpyNull(reason, ptr, MAXREASON);
 		if (sentSize)
 		    *sentSize = s->st_Size;
-		if ((s->st_Defers || defers) && RealTimeOpt) {
-		    r = T_REJECTED;
-		} else {
+		{
 		    char cst[32];
 
 		    r = (defers || s->st_Defers) ? T_REQUEUE : T_DEFERIT;
@@ -4476,9 +4499,12 @@ readline(int fd, char *buf, int size, time_t t)
 	    /*
 	     * sleep and retry the read.  Effectively a tail -f.  When the file
 	     * is renamed AND a new realtime batchfile exists, we switch to the
-	     * new realtime batch and attempt to remove the renamed one that
-	     * we still have a lock on.  This only works if the batch file
-	     * is named after the label / sequence file.
+	     * new realtime batch.  The renamed one, which we still have a
+	     * lock on, is removed at the end of the pass, and only when
+	     * nothing of it is left to send (see main()): the entries the
+	     * peer deferred are sent again only after this point.  This only
+	     * works if the batch file is named after the label / sequence
+	     * file.
 	     *
 	     * If the file is renamed, we stay with the file until a new 
 	     * realtime batch is available.  
@@ -4490,12 +4516,6 @@ readline(int fd, char *buf, int size, time_t t)
 		if (stat(CurrentBatchFile,&st) == 0 &&
 				st.st_ino != CurSt.st_ino) {
 		    RotatedBatch = 1;
-		    /*
-		     * do not attempt to remove the batchfile if we would have
-		     * had to refile some of our entries.
-		     */
-		    if (WouldHaveRefiled == 0)
-			AttemptRemoveRenamedFile(&CurSt, BatchFileCtl);
 		    break;
 		}
 	    }

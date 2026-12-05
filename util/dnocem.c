@@ -26,8 +26,8 @@
  * these differences: only the Message-IDs of the one clear-signed block
  * that gpgv verified are used (text outside it is never read), the
  * Issuer of the notice must equal an issuer of nocem.ctl (ignoring case;
- * INN takes a substring), and the issuer address must appear as a whole
- * address in the user id of the good signature.
+ * INN takes a substring), and the issuer address must be the address of
+ * the user id of the good signature (UidAddress()), not just appear in it.
  *
  * (c)Copyright 2026, the diablo-nntp maintainers.  Refer to the COPYRIGHT
  *    file in the base directory of this distribution for specific rights
@@ -66,7 +66,7 @@ typedef struct NcmPair {
 
 typedef struct NcmLine {
     const char	*nl_Ptr;	/* the line, dash-escaping undone	*/
-    size_t	nl_Len;
+    size_t	nl_Len;		/* without trailing white space (trimLen()) */
 } NcmLine;
 
 typedef struct Notice {
@@ -148,7 +148,7 @@ static int WantNotice(const Notice *n);
 static int IssuerAddress(const char *issuer, char *addr, size_t size);
 static int QueueRun(const char *dir);
 static int CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz);
-static int UidHasAddress(const char *uid, size_t len, const char *addr);
+static int UidAddress(const char *uid, size_t len, char *addr, size_t size);
 static void MergeIds(Notice *n);
 static void FreeNotice(Notice *n);
 static void ReaderActions(Notice *n, NcmStats *st);
@@ -652,11 +652,17 @@ nextLine(const char *buf, size_t len, size_t *pos, const char **line, size_t *ll
     return(1);
 }
 
-/* length of the line without trailing spaces and tabs */
+/*
+ * length of the line without its trailing white space: spaces, tabs and
+ * CRs, which gpgv ignores at the end of each line of a clear-signed
+ * block (OpenPGP cleartext signatures, RFC 4880 section 7.1; GnuPG drops
+ * CRs too).  ReadInput() took the CR of each CR LF line end; a CR still
+ * at the end of a line stood before that one.
+ */
 static size_t
 trimLen(const char *l, size_t len)
 {
-    while (len > 0 && (l[len - 1] == ' ' || l[len - 1] == '\t'))
+    while (len > 0 && (l[len - 1] == ' ' || l[len - 1] == '\t' || l[len - 1] == '\r'))
 	--len;
     return(len);
 }
@@ -692,7 +698,9 @@ linePrefix(const char *l, size_t len, const char *what)
  *	The pseudo headers and the Message-IDs come only from the text of
  *	the one clear-signed block of the body (between the armor headers
  *	after BEGIN PGP SIGNED MESSAGE and BEGIN PGP SIGNATURE), with the
- *	dash-escaping ("- ") undone: the text gpgv verifies.  An article
+ *	dash-escaping ("- ") undone and each line without its trailing
+ *	white space (trimLen()): the text gpgv verifies.  The armor lines
+ *	are read without it too, as gpgv reads them.  An article
  *	with more than one BEGIN PGP SIGNED MESSAGE line is refused.  So is
  *	a block whose armor headers are not all "Hash:" (GnuPG honours a
  *	"NotDashEscaped:" header, which would make its text differ from
@@ -813,7 +821,8 @@ ParseNotice(char *buf, size_t len, Notice *n, char *why, size_t whysz)
 	if (n->n_NLines % 256 == 0)
 	    n->n_Lines = xrealloc(n->n_Lines, (n->n_NLines + 256) * sizeof(NcmLine));
 	n->n_Lines[n->n_NLines].nl_Ptr = l;
-	n->n_Lines[n->n_NLines].nl_Len = ll;
+	/* as gpgv reads it: "<id> \r" is "<id>", a line without a group */
+	n->n_Lines[n->n_NLines].nl_Len = trimLen(l, ll);
 	++n->n_NLines;
     }
     for (;;) {
@@ -976,10 +985,12 @@ addGroups(Notice *n, NcmId *id, const char *p, size_t pl)
  *	As INN: "<msgid> group [group...]" (blanks or commas between the
  *	groups), a line that starts with a blank adds groups to the
  *	Message-ID before it, '#' starts a comment line, a line without a
- *	group after the Message-ID is skipped.  A Message-ID must be one
- *	token "<...>" that lib's MsgId() takes whole (no blank, no '<'
- *	inside, at most MAXMSGIDLEN); one that is not is counted as skipped,
- *	and the continuation lines after it are ignored.
+ *	group after the Message-ID is skipped.  The continuation lines after
+ *	such a line are ignored too: they add no groups to an earlier
+ *	Message-ID.  A Message-ID must be one token "<...>" that lib's
+ *	MsgId() takes whole (no blank, no '<' inside, at most MAXMSGIDLEN);
+ *	one that is not is counted as skipped, and the continuation lines
+ *	after it are ignored.
  */
 static int
 ParseIds(Notice *n, int first)
@@ -1001,8 +1012,16 @@ ParseIds(Notice *n, int first)
 	    ;
 	for (g = e; g < pl && (p[g] == ' ' || p[g] == '\t'); ++g)
 	    ;
-	if (g == e || g >= pl)
-	    continue;		/* no blank, or nothing after it */
+	if (g == e || g >= pl) {
+	    /*
+	     * no blank, or nothing after it: an empty line, or a line
+	     * without a group, which is skipped with the continuation
+	     * lines after it
+	     */
+	    if (e > 0)
+		cur = NULL;
+	    continue;
+	}
 	if (e == 0) {
 	    if (cur != NULL)
 		addGroups(n, cur, p + g, pl - g);
@@ -1161,37 +1180,88 @@ FindGpgv(void)
     return(NULL);
 }
 
-/* a character that can be part of an e-mail address */
+/* the value of a hexadecimal digit */
 static int
-addrChar(int c)
+hexValue(int c)
 {
-    return(isalnum(c) || (c != 0 && strchr("!#$%&'*+-/=?^_`{|}~.@", c) != NULL));
+    if (c >= '0' && c <= '9')
+	return(c - '0');
+    return(tolower(c) - 'a' + 10);
 }
 
 /*
- * UidHasAddress() - does the user id (len bytes) hold addr as a whole
- *		     address (ignoring case): not inside a longer one, so
- *		     "<nocem@example.org>" and "nocem@example.org" do,
- *		     "xnocem@example.org" and "nocem@example.org.x" don't.
+ * UidAddress() - the address of the user id of a GOODSIG line (len
+ *		  bytes), which gpgv writes with '%', control characters
+ *		  and DEL as %XX: that is decoded first.  The address is the
+ *		  text inside the user id's <...> ("Name (Comment)
+ *		  <address>", the form gpg makes), or, with no '<' and no
+ *		  '>', the whole user id without the white space around it
+ *		  ("address").  A user id with more than one '<' or '>' has
+ *		  none (gpg would take the first <...>, an Issuer the last),
+ *		  nor has an address that is empty or holds a blank or
+ *		  control character.  Returns 0 with the address in addr
+ *		  (size bytes), -1 if none.
  */
 static int
-UidHasAddress(const char *uid, size_t len, const char *addr)
+UidAddress(const char *uid, size_t len, char *addr, size_t size)
 {
-    size_t al = strlen(addr);
+    char *u = xrealloc(NULL, len + 1);
+    size_t ul = 0;
+    size_t s;
+    size_t e;
     size_t i;
+    size_t lt = 0;
+    size_t gt = 0;
+    int nlt = 0;
+    int ngt = 0;
+    int r = -1;
 
-    if (al == 0 || al > len)
-	return(0);
-    for (i = 0; i + al <= len; ++i) {
-	if (strncasecmp(uid + i, addr, al) != 0)
-	    continue;
-	if (i > 0 && addrChar((unsigned char)uid[i - 1]))
-	    continue;
-	if (i + al < len && addrChar((unsigned char)uid[i + al]))
-	    continue;
-	return(1);
+    for (i = 0; i < len; ++i) {
+	int c = (unsigned char)uid[i];
+
+	if (c == '%' && i + 2 < len && isxdigit((unsigned char)uid[i + 1]) &&
+	    isxdigit((unsigned char)uid[i + 2])) {
+	    c = hexValue((unsigned char)uid[i + 1]) * 16 + hexValue((unsigned char)uid[i + 2]);
+	    i += 2;
+	}
+	u[ul++] = (char)c;
     }
-    return(0);
+    s = 0;
+    e = ul;
+    while (s < e && isspace((unsigned char)u[s]))
+	++s;
+    while (e > s && isspace((unsigned char)u[e - 1]))
+	--e;
+    for (i = s; i < e; ++i) {
+	if (u[i] == '<') {
+	    lt = i;
+	    ++nlt;
+	} else if (u[i] == '>') {
+	    gt = i;
+	    ++ngt;
+	}
+    }
+    if (nlt == 1 && ngt == 1 && lt < gt) {
+	s = lt + 1;
+	e = gt;
+    } else if (nlt != 0 || ngt != 0) {
+	e = s;
+    }
+    if (e > s && e - s < size) {
+	for (i = s; i < e; ++i) {
+	    unsigned char c = (unsigned char)u[i];
+
+	    if (c <= ' ' || c == 0x7f)
+		break;
+	}
+	if (i == e) {
+	    memcpy(addr, u + s, e - s);
+	    addr[e - s] = 0;
+	    r = 0;
+	}
+    }
+    free(u);
+    return(r);
 }
 
 /*
@@ -1200,12 +1270,12 @@ UidHasAddress(const char *uid, size_t len, const char *addr)
  *	a temporary file, gpgv started without a shell (RunProgramPipe())
  *	with HOME set to diablo's home as for pgpverify.
  *
- *	Good only if gpgv exits 0, says GOODSIG and its user id holds the
- *	notice's Issuer address (UidHasAddress()), and no signature of the
- *	block is BADSIG, ERRSIG or of a missing key.  Returns 1 if good.
- *	gpgv is waited for with WaitChild(): when its exit status cannot
- *	be had, the notice is not verified (an error, as when gpgv is
- *	killed).
+ *	Good only if gpgv exits 0, says GOODSIG and the address of its user
+ *	id (UidAddress()) is the notice's Issuer address, ignoring case, and
+ *	no signature of the block is BADSIG, ERRSIG or of a missing key.
+ *	Returns 1 if good.  gpgv is waited for with WaitChild(): when its
+ *	exit status cannot be had, the notice is not verified (an error, as
+ *	when gpgv is killed).
  */
 static int
 CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
@@ -1228,6 +1298,7 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
     int bad = 0;
     char badWhat[128] = "";
     char goodUid[128] = "";
+    char uidAddr[NCM_MAXVAL];
     size_t pos;
     const char *l;
     size_t ll;
@@ -1318,7 +1389,8 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
 	    if (uid != NULL) {
 		size_t ul = ll - (uid + 1 - l);
 
-		if (UidHasAddress(uid + 1, ul, n->n_IssuerAddr))
+		if (UidAddress(uid + 1, ul, uidAddr, sizeof(uidAddr)) == 0 &&
+		    strcasecmp(uidAddr, n->n_IssuerAddr) == 0)
 		    good = 1;
 		else
 		    safeCopy(goodUid, sizeof(goodUid), uid + 1, ul);
