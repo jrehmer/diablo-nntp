@@ -309,6 +309,7 @@ struct DiabloOpts {
     int FeederMaxHeaderSize;
     int ReaderIdentTimeout;
     int ReaderAuthTimeout;	/* readerauthtimeout: seconds per auth backend, 0 = none */
+    int ReaderInitialTimeout;	/* readerinitialtimeout: seconds to the first command, 0 = none */
     char *SpamFilterOpt;
     int FeederNocem;		/* feedernocem: queue NoCeM notices, dnocem -h -p */
     int FeederNocemSpool;	/* feedernocemspool: and -s */

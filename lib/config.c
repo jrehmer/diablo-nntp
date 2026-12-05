@@ -152,6 +152,7 @@ initDOpts(void)
     DOpts.ReaderDetailLog = 1;
     DOpts.ReaderIdentTimeout = 10;
     DOpts.ReaderAuthTimeout = 10;
+    DOpts.ReaderInitialTimeout = 10;	/* as INN's initialtimeout */
     DOpts.RememberSecs = 14 * 24 * 60 * 60;
     DOpts.FeederMaxAcceptAge = DOpts.RememberSecs;
     DOpts.FeederStrictDate = 0;
@@ -726,6 +727,9 @@ SetCommand(FILE *fo, char *cmd, char *opt, int *cmdErr)
 	} else if (strcasecmp(cmd, "readerauthtimeout") == 0) {
 	    if (opt && confRange(opt, 0, 300, &DOpts.ReaderAuthTimeout))
 		optErr = 0;
+	} else if (strcasecmp(cmd, "readerinitialtimeout") == 0) {
+	    if (opt && confRange(opt, 0, 3600, &DOpts.ReaderInitialTimeout))
+		optErr = 0;
 	} else if (strcasecmp(cmd, "readerthreads") == 0) {
 	    if (opt) {
 		DOpts.ReaderThreads = strtol(opt, NULL, 0);
@@ -1135,6 +1139,8 @@ dumpConfigReader(FILE *fo, char *cmd)
 	fprintf(fo, "readerdnswait: %d\n", DOpts.ReaderDnsWait);
     if (cmd == NULL || strcasecmp(cmd, "readerauthtimeout") == 0)
 	fprintf(fo, "readerauthtimeout: %d\n", DOpts.ReaderAuthTimeout);
+    if (cmd == NULL || strcasecmp(cmd, "readerinitialtimeout") == 0)
+	fprintf(fo, "*readerinitialtimeout: %d\n", DOpts.ReaderInitialTimeout);
     if (cmd == NULL || strcasecmp(cmd, "readerbindhost") == 0)
 	fprintf(fo, "*readerbindhost: %s\n",
 					safestr(DOpts.ReaderBindHost, "ANY"));

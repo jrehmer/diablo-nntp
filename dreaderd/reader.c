@@ -38,6 +38,7 @@ void sigHup(int SigNo);
 void sigUsr1(int SigNo);
 void sigSegVReader(int sigNo);
 static char *MaskAuthInfo(char *line);
+static void InitialTimeoutCheck(ForkDesc *desc);
 
 KPDB *KDBActive;
 int   TFd = -1;		/* thread's return fd to the parent */
@@ -145,6 +146,7 @@ ReaderTask(int fd, const char *id)
     int counter = 0;
     int forceallcheck = 0;
     int check_disconn_counter = 0;
+    time_t initialcheck = 0;
 
     TFd = fd;
 
@@ -523,6 +525,17 @@ ReaderTask(int fd, const char *id)
 	    }
 	}
 	forceallcheck = 0;
+
+	/*
+	 * readerinitialtimeout, once a second: the clients that sent no
+	 * command within the time (see co_InitialDeadline; a feed-only
+	 * process has none)
+	 */
+	if (FeedOnlyServer <= 0 && DOpts.ReaderInitialTimeout > 0 &&
+		CurTime.tv_sec != initialcheck) {
+	    initialcheck = CurTime.tv_sec;
+	    ScanThreads(THREAD_NNTP, InitialTimeoutCheck);
+	}
 	(void)ScanTimers(1, 0);
 	if (CanTerminate)
 	    break;
@@ -530,6 +543,30 @@ ReaderTask(int fd, const char *id)
     RTStatusClose();
     KPDBClose(KDBActive);
     exit(0);
+}
+
+/*
+ * readerinitialtimeout: end a reader client that sent no command within the
+ * time, with a 400 (RFC 3977 3.2.1), as INN's nnrpd does with its
+ * initialtimeout.  Called once a second for each client connection.
+ */
+static void
+InitialTimeoutCheck(ForkDesc *desc)
+{
+    Connection *conn = desc->d_Data;
+
+    if (conn == NULL || conn->co_InitialDeadline == 0 ||
+	    CurTime.tv_sec <= conn->co_InitialDeadline)
+	return;
+    conn->co_InitialDeadline = 0;
+    logit(LOG_INFO, "timeout initial %s (no command within %d seconds)",
+	conn->co_Auth.dr_Host, DOpts.ReaderInitialTimeout);
+    LogCmd(conn, '$', "initial timeout: no command");
+    MBLogPrintf(conn, &conn->co_TMBuf, "400 %s: No command within %d seconds\r\n",
+	conn->co_Auth.dr_VServerDef->vs_HostName, DOpts.ReaderInitialTimeout);
+    NNTerminate(conn);
+    DeleteConnection(conn);
+    DelThread(desc);
 }
 
 void
@@ -600,6 +637,16 @@ HandleReaderMsg(ForkDesc *desc)
 	    if (conn->co_Auth.dr_ResultFlags & DR_REQUIRE_DNS) {
 		NNAuthDone(conn);
 	    } else {
+		/*
+		 * readerinitialtimeout: a new reader client has that long
+		 * for its first command (one coming back from AUTHINFO,
+		 * above, has sent it).  Not for a feed (COF_SERVER), which
+		 * every connection of a feed-only process is.
+		 */
+		if (DOpts.ReaderInitialTimeout > 0 &&
+			(conn->co_Flags & COF_SERVER) == 0)
+		    conn->co_InitialDeadline = conn->co_SessionStartTime +
+						DOpts.ReaderInitialTimeout;
 		NNWriteHello(conn);
 		if (conn->co_Auth.dr_ResultFlags & DR_REQUIRE_DNS) {
 	          FD_SET(ndesc->d_Fd, &WFds);
@@ -1373,6 +1420,9 @@ NNCommand2(Connection *conn)
 
     ++conn->co_CommandCount;
     LogCmd(conn, '<', MaskAuthInfo(ptr));
+
+    /* the first command stops readerinitialtimeout, login or not */
+    conn->co_InitialDeadline = 0;
 
     if ((conn->co_Auth.dr_Flags & (DF_HAPROXY|DF_USEPROXIED)) &&
 	!ProxyFromOk(conn->co_Auth.dr_ReaderDef, &conn->co_Auth.dr_Addr)) {
