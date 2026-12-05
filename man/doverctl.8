@@ -150,6 +150,44 @@ removed.  A later run refuses the group there, says that the file may be
 the group's own, and names what to do: move it back to its old name, or
 remove the copy, or remove the source that was copied; then run convert
 again.
+With plain hierarchy, a group X whose last name component has one
+character and the group X.gz have their files in one directory, and
+d.<n>.X.gz is the name of X's compressed data and of X.gz's plain data
+at once.
+From hierarchy, such a file moves with X.gz, as its plain data, when
+X.gz is in the active file; it moves with X, as its compressed data,
+only for a block of X's article range where the file holds gzip data
+and X.gz has no article in that block (beside X's plain data file of the
+block, if X has one).
+Such a file that neither group reads (no gzip data, in a block where
+X.gz has no article) is not moved: doverctl names it, and it stays in
+the old directory; check it before removing the old directories or
+running
+.BR clean ,
+which
+.B convert
+with
+.B clean
+then skips.
+When the block is in the article ranges of both groups, X has no plain
+data file of it and the file holds gzip data, it can be the data of
+either, and neither group is moved, whichever the active file lists
+first: doverctl names the file and exits 1; if the file is X's,
+decompress it to X's plain data file name, remove it, and run convert
+again.
+Into hierarchy, a compressed data block of X cannot be moved while X.gz
+is in the active file: X is not converted, also with
+.BR \-n ,
+and doverctl says how to keep the block plain; when X has both a plain
+and a compressed file of the block, dreaderd reads the plain one and the
+two may differ, so doverctl says to compare them before moving the
+compressed one out of the group home.
+When another file is already at X.gz's new plain data name, doverctl
+says what it is when it can tell (a copy of X.gz's own file, or of X's
+compressed file still at its old name, left by a convert
+.B \-m
+that was stopped, or gzip data that may be X's), and otherwise not to
+remove it.
 A group whose name is longer than the hierarchy layouts allow (229
 characters) is not converted to hierarchy or hierarchy-full: nothing of
 it is moved, and doverctl exits 1.
@@ -166,7 +204,8 @@ converts the rest.
 with
 .B clean
 skips the clean when a group was not converted, the run was
-interrupted, or
+interrupted, the conversion left a file that no group reads in the old
+layout (see above), or
 .B \-w
 limited the conversion to some groups, says so and exits 1: the files
 of the other groups are still in the old layout, and clean would remove
