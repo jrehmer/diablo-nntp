@@ -3690,6 +3690,7 @@ InstallAccessCache(void) {
     fwrite(&authdef, sizeof(authdef), 1, auf);
 
     bzero(&readerdef, sizeof(readerdef));
+    readerdef.rd_MaxConnPerHost = -1;	/* not set: READER_MAXCONNPERHOST */
     strcpy(readerdef.rd_Name, "DEFAULT");
     strcpy(readerdef.rd_Auth, "DEFAULT");
     strcpy(readerdef.rd_Groups, "DEFAULT");
@@ -4524,6 +4525,7 @@ InstallAccessCache(void) {
 	    readerdef.rd_GroupLog = 1;
 	    readerdef.rd_CheckPostGroups = 1;
 	    readerdef.rd_LogCmd = -1;
+	    readerdef.rd_MaxConnPerHost = -1;	/* not set: READER_MAXCONNPERHOST */
 #ifdef	IP_TOS
 	    readerdef.rd_SetTOS = -1;
 #endif

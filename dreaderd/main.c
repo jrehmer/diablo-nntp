@@ -3246,6 +3246,15 @@ HandleDnsThread(ForkDesc *desc)
 	int ucount = 0;
 	int icount = 0;
 	int vcount = 0;
+	int hlimit = dres.dr_ReaderDef->rd_MaxConnPerHost;
+
+	/*
+	 * maxconnperhost not set in the readerdef: READER_MAXCONNPERHOST
+	 * for a reader connection, no limit for one of the feed-only
+	 * processes (a header feed is not a client)
+	 */
+	if (hlimit < 0)
+	    hlimit = (dres.dr_Flags & DF_FEEDONLY) ? 0 : READER_MAXCONNPERHOST;
 
 	/*
 	 * Until later, the counters only reflect the values of
@@ -3257,7 +3266,13 @@ HandleDnsThread(ForkDesc *desc)
 	    /* we count per-vserver, not global! */
 	    if (ipname != NULL && strcmp(tmpaddr, ipname) == 0 &&
 			strcmp(dres.dr_VServer, dr->dr_VServer) == 0) {
-		++hcount;
+		/*
+		 * the connections of the feed-only processes and those
+		 * of the readers are counted apart: a header feed from
+		 * this address takes nothing of its clients' share
+		 */
+		if (((dres.dr_Flags ^ dr->dr_Flags) & DF_FEEDONLY) == 0)
+		    ++hcount;
 		if (*dres.dr_IdentUser && *dr->dr_IdentUser &&
 			strcmp(dres.dr_IdentUser, dr->dr_IdentUser) == 0)
 		    ++icount;
@@ -3317,7 +3332,7 @@ HandleDnsThread(ForkDesc *desc)
 			NumActive, dres.dr_ReaderDef->rd_MaxConnTotal,
 			vcount, dres.dr_ReaderDef->rd_MaxConnPerVs,
 			gcount, dres.dr_ReaderDef->rd_MaxConnPerGroup,
-			hcount, dres.dr_ReaderDef->rd_MaxConnPerHost,
+			hcount, hlimit,
 			ucount, dres.dr_ReaderDef->rd_MaxConnPerUser,
 			icount, dres.dr_ReaderDef->rd_ByteLimit);
 
@@ -3372,11 +3387,10 @@ HandleDnsThread(ForkDesc *desc)
 #endif
 	}
 
-	if (dres.dr_ReaderDef->rd_MaxConnPerHost &&
-		hcount > dres.dr_ReaderDef->rd_MaxConnPerHost) {
+	if (hlimit && hcount > hlimit) {
 	    snprintf(errbuf, sizeof(errbuf), "400 %s: Too many connections from your host (max %d)%s%s\r\n",
 				dres.dr_VServerDef->vs_HostName,
-				dres.dr_ReaderDef->rd_MaxConnPerHost,
+				hlimit,
 				*dres.dr_VServerDef->vs_NewsAdm ? " - " : "",
 				dres.dr_VServerDef->vs_NewsAdm);
 	    error1 = errbuf;

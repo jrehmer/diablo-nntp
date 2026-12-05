@@ -206,7 +206,7 @@ typedef struct ReaderDef {		/* Define a reader group	*/
     int rd_Quiet;
     int rd_ControlPost;
     int rd_MaxConnTotal;
-    int rd_MaxConnPerHost;
+    int rd_MaxConnPerHost;		/* -1: not set, READER_MAXCONNPERHOST */
     int rd_MaxConnPerUser;
     int rd_MaxConnPerGroup;
     int rd_MaxConnUniqueHostLimit;
@@ -242,6 +242,14 @@ typedef struct ReaderDef {		/* Define a reader group	*/
     int rd_NProxyFrom;			/* proxyfrom entries; 0 = any peer */
     ProxyFrom rd_ProxyFrom[MAXPROXYFROM];
 } ReaderDef;
+
+/*
+ * maxconnperhost of a readerdef that does not set it (rd_MaxConnPerHost
+ * -1): at most this many reader connections from one client address (per
+ * vserver), and no limit for the connections of the feed-only processes.
+ * "maxconnperhost 0" is no limit.
+ */
+#define READER_MAXCONNPERHOST	20
 
 #define CANLOCK_USER_NAME	0	/* the AUTHINFO user (default) */
 #define CANLOCK_USER_IP		1	/* the client's IP address */
