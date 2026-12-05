@@ -38,7 +38,17 @@ func TestSpoolInterruptedFetch(t *testing.T) {
 	if i < 0 || j <= i {
 		t.Fatal("network fast-copy block not found")
 	}
-	prog := interruptedFetchDriver + response + "\nstatic void publish(ServReq *sreq) {\n" + response[i:j] + "}\n"
+	// NNSpoolResponse3() calls the static spoolAfterCrlf() helper where
+	// spool.c has it (bare-LF framing): copy it in before the function.
+	helpers := ""
+	if _, tail, ok := strings.Cut(spool, "\nstatic int\nspoolAfterCrlf("); ok {
+		body, _, end := strings.Cut(tail, "\n}\n")
+		if !end {
+			t.Fatal("end of spoolAfterCrlf not found")
+		}
+		helpers = "static int\nspoolAfterCrlf(" + body + "\n}\n"
+	}
+	prog := interruptedFetchDriver + helpers + response + "\nstatic void publish(ServReq *sreq) {\n" + response[i:j] + "}\n"
 	if strings.Contains(spool, "\nNNFinishInterruptedSpool(") {
 		prog += function(spool, "NNFinishInterruptedSpool")
 	}
@@ -90,7 +100,7 @@ typedef struct ServReq {
     const char *sr_MsgId;
 } ServReq;
 struct Connection {
-    int co_Flags, co_ArtMode, co_NcmState;
+    int co_Flags, co_ArtMode, co_NcmState, co_PrevCrlf;
     int co_ServerByteCount, co_ServerArticleCount;
     const char *co_State;
     void (*co_Func)(Connection *);

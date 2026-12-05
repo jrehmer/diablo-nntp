@@ -376,13 +376,13 @@ func TestArticleTypes(t *testing.T) {
 		{"boundary of 70 characters with a quoted pair", []string{"Mime-Version: 1.0", "Content-Type: multipart/mixed; boundary=\"" + strings.Repeat("b", 69) + "\\\"\""}, mpBody(strings.Repeat("b", 69)+"\"", b64TextPart()), atMIME | atMultipart, ""},
 		{"boundary of 71 characters", []string{"Mime-Version: 1.0", "Content-Type: multipart/mixed; boundary=\"" + strings.Repeat("b", 71) + "\""}, mpBody(strings.Repeat("b", 71), b64TextPart()), atMIME | atMultipart | atBinary | atBase64, "by design: not a valid boundary (RFC 2046), so its parts are not decoded, and 30 base64 lines are a binary as on main"},
 		// Nested multiparts: a closing delimiter ends its multipart, so siblings do not push out
-		// an outer boundary; past four levels the parts are not decoded (as on main).
+		// an outer boundary; multiparts are followed through 64 levels (TestArttypeNestedMimeDepth).
 		{"four nested multipart siblings, then a base64 text part", []string{"Mime-Version: 1.0", "Content-Type: multipart/mixed; boundary=XX"},
 			mpBody("XX", mpPart("Y1", []string{"", "a"}), mpPart("Y2", []string{"", "b"}), mpPart("Y3", []string{"", "c"}), mpPart("Y4", []string{"", "d"}), b64TextPart()), atMIME | atMultipart, ""},
 		{"base64 text part four levels deep", []string{"Mime-Version: 1.0", "Content-Type: multipart/mixed; boundary=B1"},
 			mpBody("B1", mpPart("B2", mpPart("B3", mpPart("B4", b64TextPart())))), atMIME | atMultipart, ""},
 		{"base64 text part five levels deep", []string{"Mime-Version: 1.0", "Content-Type: multipart/mixed; boundary=B1"},
-			mpBody("B1", mpPart("B2", mpPart("B3", mpPart("B4", mpPart("B5", b64TextPart()))))), atMIME | atMultipart | atBinary | atBase64, "by design: past four levels nothing is decoded, and 30 base64 lines are a binary as on main"},
+			mpBody("B1", mpPart("B2", mpPart("B3", mpPart("B4", mpPart("B5", b64TextPart()))))), atMIME | atMultipart, ""},
 		{"base64 image part five levels deep", []string{"Mime-Version: 1.0", "Content-Type: multipart/mixed; boundary=B1"},
 			mpBody("B1", mpPart("B2", mpPart("B3", mpPart("B4", mpPart("B5", append([]string{"Content-Type: image/png", "Content-Transfer-Encoding: base64", ""}, b64...)))))), atMIME | atMultipart | atBinary | atBase64, ""},
 		{"epilogue quoting a part after the closing delimiter", []string{"Mime-Version: 1.0", "Content-Type: multipart/mixed; boundary=XX"},

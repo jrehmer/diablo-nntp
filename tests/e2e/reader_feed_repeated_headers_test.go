@@ -84,10 +84,11 @@ func feedTreeAnonKB(t *testing.T, pid int) int64 {
 // feedMemSite is a reader site with one feed connection that stays open, and the number of
 // articles fed to e2e.test so far.
 type feedMemSite struct {
-	s    *Site
-	p    *client.Conn
-	n    int    // articles that take a number in e2e.test
-	last string // the last of them
+	s     *Site
+	p     *client.Conn
+	n     int    // articles that take a number in e2e.test
+	last  string // the last of them
+	reply int    // the reply to each IHAVE's article; 0: 235
 }
 
 func newFeedMemSite(t *testing.T, conf map[string]string) *feedMemSite {
@@ -97,7 +98,7 @@ func newFeedMemSite(t *testing.T, conf map[string]string) *feedMemSite {
 }
 
 // feed sends count articles over the feed connection; extra adds header lines to article i.
-// numbered: the article takes a number in e2e.test (not a control message).
+// numbered: the article takes a number in e2e.test (not a control message, not refused).
 func (m *feedMemSite) feed(t *testing.T, count int, numbered bool, extra func(i int, id string, head []string) []string) {
 	t.Helper()
 	for range count {
@@ -106,7 +107,11 @@ func (m *feedMemSite) feed(t *testing.T, count int, numbered bool, extra func(i 
 		head, body := splitArticle(newArticle(id, "e2e.test", "feed memory "+strconv.Itoa(i), "body"))
 		head = extra(i, id, head)
 		art := strings.Join(append(append(head, ""), body...), "\r\n") + "\r\n"
-		m.p.ExpectIhave(235, id, []byte(art))
+		want := 235
+		if m.reply != 0 {
+			want = m.reply
+		}
+		m.p.ExpectIhave(want, id, []byte(art))
 		if numbered {
 			m.n = i
 			m.last = id
@@ -147,8 +152,9 @@ func (m *feedMemSite) check(t *testing.T) {
 
 // TestReaderFeedRepeatedHeadersMemory: over one feed connection, articles to settle, then
 // 800 articles with 500 Supersedes: lines each, 800 with 500 repeated lines each (Subject:,
-// Newsgroups:, Date: and Message-ID: in turn), and 600 control messages with 500 Control: lines each
-// (refused: a control message with Control: twice is not carried out). A second site in
+// Newsgroups: and Date: in turn), 800 with 500 Message-ID: lines each (refused with 437 since
+// D-402; the header scan has read them all by then), and 600 control messages with 500 Control:
+// lines each (refused: a control message with Control: twice is not carried out). A second site in
 // xref slave mode (where dreaderd keeps the Xref: lines of a feed) gets 600 articles with 500
 // Xref: lines each. The private memory of dreaderd and its forks must not grow with the
 // number of articles in any part. Without the fix each part added about 32 to 40 bytes per
@@ -172,16 +178,21 @@ func TestReaderFeedRepeatedHeadersMemory(t *testing.T) {
 	repeated := func(i int, id string, head []string) []string {
 		date := headerValue(head, "Date")
 		for k := range lines {
-			switch k % 4 {
+			switch k % 3 {
 			case 0:
 				head = append(head, "Subject: feed memory "+strconv.Itoa(i)+" copy "+strconv.Itoa(k))
 			case 1:
 				head = append(head, "Newsgroups: e2e.test")
-			case 2:
-				head = append(head, "Date: "+date)
 			default:
-				head = append(head, "Message-ID: "+id)
+				head = append(head, "Date: "+date)
 			}
+		}
+		return head
+	}
+	// with its own, 501 Message-ID: lines in all
+	msgids := func(i int, id string, head []string) []string {
+		for range lines {
+			head = append(head, "Message-ID: "+id)
 		}
 		return head
 	}
@@ -195,9 +206,15 @@ func TestReaderFeedRepeatedHeadersMemory(t *testing.T) {
 	m := newFeedMemSite(t, nil)
 	m.feed(t, settle, true, supersedes)
 	m.feed(t, settle/2, true, repeated)
+	m.reply = 437
+	m.feed(t, settle/2, false, msgids)
+	m.reply = 0
 	m.feed(t, settle/2, false, control)
 	m.part(t, strconv.Itoa(lines)+" Supersedes: lines", 800, limitKB, true, supersedes)
-	m.part(t, strconv.Itoa(lines)+" repeated Subject:, Newsgroups:, Date: and Message-ID: lines", 800, limitKB, true, repeated)
+	m.part(t, strconv.Itoa(lines)+" repeated Subject:, Newsgroups: and Date: lines", 800, limitKB, true, repeated)
+	m.reply = 437
+	m.part(t, strconv.Itoa(lines)+" more Message-ID: lines", 800, limitKB, false, msgids)
+	m.reply = 0
 	m.part(t, strconv.Itoa(lines)+" Control: lines", 600, limitKB, false, control)
 	m.check(t)
 

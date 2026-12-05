@@ -83,6 +83,7 @@ void DoListNotify(FILE *fo, char *l);
 void DoStats(FILE *fo, int dt, int raw);
 int LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *refBuf, char *artType);
 int SendArticle(const char *data, int fsize, FILE *fo, int doHead, int doBody);
+static int SendWireArticle(const char *art, int size, uint32 artHdrLen, FILE *fo, int doHead, int doBody);
 void ArticleFileInit(void);
 int ArticleFile(History *h, off_t *pbpos);
 void ArticleFileCloseAll(void);
@@ -1190,6 +1191,39 @@ DoXClient(FILE *fp, struct sockaddr *res, char *ipst)
 
 
 /*
+ * NOSESSIONREPLY() - the master could not start a session process for a
+ *		new connection (fork failed).  Answer 400 like a session
+ *		does during the startup delay, so the client comes back
+ *		later instead of seeing the connection closed without a
+ *		reply.  The master must not wait for a client: the socket
+ *		is made non-blocking first, and when that fails nothing is
+ *		written.  A new connection's send buffer is empty and takes
+ *		the line at once; if it ever did not, the line is lost and
+ *		the client only sees the close.
+ */
+
+static void
+NoSessionReply(int fd)
+{
+    char buf[1024];
+    int n = -1;
+
+    if (DOpts.DisplayAdminVersion && DOpts.NewsAdmin != NULL)
+	n = snprintf(buf, sizeof(buf),
+	    "400 %s: Service temporarily unavailable - Try again later - %s (DIABLO %s-%s)\r\n",
+	    DOpts.FeederHostName, DOpts.NewsAdmin, VERS, SUBREV);
+    if (n < 0 || n >= (int)sizeof(buf))
+	n = snprintf(buf, sizeof(buf),
+	    "400 %s: Service temporarily unavailable - Try again later\r\n",
+	    DOpts.FeederHostName);
+    if (n < 0 || n >= (int)sizeof(buf))
+	return;
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
+	return;
+    WriteBestEffort(fd, buf, n);
+}
+
+/*
  * DOACCEPT()	- accept and deal with a new connection
  */
 
@@ -1540,6 +1574,8 @@ authenticate:
 	    }
 	    if (pid < 0) {
 		logit(LOG_EMERG, "fork failed: %s", strerror(errno));
+		NoSessionReply(fd);
+		ok = -1;	/* the pipe was fine: no descriptor message */
 	    } else {
 		ok = 1;
 		++NumForks;
@@ -1567,7 +1603,9 @@ authenticate:
 		MaxFds = fds[0] + 1;
 	} else {
 	    if (fds[0] >= 0) {
-		logit(LOG_WARNING, "Maximum file descriptors exceeded");
+		/* ok is still 0 only when the read end is at MAXFDS or above */
+		if (ok == 0)
+		    logit(LOG_WARNING, "Maximum file descriptors exceeded");
 		close(fds[0]);
 	    } else if (ok == 0 && fds[0] < 0) {
 		logit(LOG_EMERG, "pipe() failed: %s", strerror(errno));
@@ -3030,6 +3068,97 @@ DoSession(int fd, int count)
 }
 
 /*
+ * SendWireArticle() - send what ARTICLE (doHead and doBody), HEAD or BODY
+ * asks for of an article stored in wire format, and the terminator.  art
+ * is the article (size bytes, the peer's "." CRLF at its end); its header
+ * is the first artHdrLen bytes, the empty line after it follows.  Returns
+ * the number of bytes sent.
+ *
+ * The article goes out as the peer sent it, dot-stuffed already, except
+ * as follows, so that a receiver that ends lines only at CRLF (RFC 3977
+ * 3.1.1) and one that ends them at any LF read the same lines (see
+ * WireBareLF()):
+ *  - each header line goes out ended by CRLF: the feeder read a bare LF
+ *    there as the end of a header line.  A "." that starts the line after
+ *    a bare LF was data, and is stuffed.
+ *  - the empty line after the header, CRLF or a bare LF (RFC 5322 2.1, as
+ *    the feeder takes it), goes out as CRLF for ARTICLE; HEAD and BODY
+ *    leave it out.
+ *  - in the body, a bare LF that a "." follows goes out as CRLF and the
+ *    "." is stuffed, and so is a "." that starts the body after an empty
+ *    line that was a bare LF.  The stored terminator is not stuffed, and
+ *    a bare LF just before it goes out as CRLF (WireTerminator()).
+ */
+static int
+SendWireArticle(const char *art, int size, uint32 artHdrLen, FILE *fo,
+						int doHead, int doBody)
+{
+    int hdrLen;
+    int body;		/* the start of the body */
+    int bareSep = 0;	/* the empty line after the header was a bare LF */
+    int bytes = 0;
+    int b;
+    int i;
+    int t;
+
+    if (size < 0)
+	size = 0;
+    /* a header that does not fit the article */
+    hdrLen = (artHdrLen > (uint32)size) ? size : (int)artHdrLen;
+    body = hdrLen;
+    if (body < size && art[body] == '\n') {
+	++body;
+	bareSep = 1;
+    } else if (body + 1 < size && art[body] == '\r' && art[body + 1] == '\n') {
+	body += 2;
+    }
+
+    if (doHead) {
+	for (b = 0; (i = WireBareLF(art, b, hdrLen, 0)) >= 0; b = i + 1) {
+	    bytes += fwrite(art + b, 1, i - b, fo);
+	    bytes += fwrite("\r\n", 1, 2, fo);
+	    if (i + 1 < hdrLen && art[i + 1] == '.')
+		bytes += fwrite(".", 1, 1, fo);
+	}
+	bytes += fwrite(art + b, 1, hdrLen - b, fo);
+	if (!doBody) {
+	    xfprintf(fo, ".\r\n");
+	    return(bytes + 3);
+	}
+	if (body > hdrLen)
+	    bytes += fwrite("\r\n", 1, 2, fo);
+    } else if (body >= size) {
+	/*
+	 * Nothing left to send (a header length that takes the whole
+	 * entry): the status line is out already, so end the reply
+	 * instead of leaving the client waiting.
+	 */
+	xfprintf(fo, ".\r\n");
+	return(3);
+    }
+
+    /*
+     * the body, and the terminator stored with it (WireTerminator()); a
+     * bare LF just before the terminator goes out as CRLF
+     */
+    b = body;
+    t = WireTerminator(art, b, size);
+    if (bareSep && b < t && art[b] == '.')
+	bytes += fwrite(".", 1, 1, fo);
+    for (; (i = WireBareLF(art, b, t, 1)) >= 0; b = i + 1) {
+	bytes += fwrite(art + b, 1, i - b, fo);
+	bytes += fwrite("\r\n.", 1, 3, fo);
+    }
+    if (t < size && t > b && WireBareLF(art, t - 1, t, 0) >= 0) {
+	bytes += fwrite(art + b, 1, t - 1 - b, fo);
+	bytes += fwrite("\r\n", 1, 2, fo);
+	b = t;
+    }
+    bytes += fwrite(art + b, 1, size - b, fo);
+    return(bytes);
+}
+
+/*
  * Send a mmap'ed article to a FILE, doing conversion if necessary
  */
 int
@@ -3048,6 +3177,8 @@ SendArticle(const char *data, int fsize, FILE *fo, int doHead, int doBody)
 				(uint8)ah.Magic2 == STORE_MAGIC2) {
 	fsize -= ah.HeadLen;
 	data += ah.HeadLen;
+	if (ah.StoreType & STORETYPE_WIRE)
+	    return(SendWireArticle(data, fsize, ah.ArtHdrLen, fo, doHead, doBody));
 	if (doHead && doBody)
 	    ;
 	else if (doHead) {
@@ -3055,32 +3186,9 @@ SendArticle(const char *data, int fsize, FILE *fo, int doHead, int doBody)
 	} else if (doBody) {
 	    data += ah.ArtHdrLen;
 	    fsize -= ah.ArtHdrLen;
-	    if (ah.StoreType & STORETYPE_WIRE) {
-		data += 2;
-		fsize -= 2;
-	    }
 	}
 	if (fsize < 0)		/* a header that does not fit the article */
 	    fsize = 0;
-	if (ah.StoreType & STORETYPE_WIRE) {
-	    if (doBody) {
-		/*
-		 * Nothing left to send (a header length that takes the
-		 * whole entry): the status line is out already, so end
-		 * the reply instead of leaving the client waiting.
-		 */
-		if (fsize == 0) {
-		    xfprintf(fo, ".\r\n");
-		    return(3);
-		}
-		return(fwrite(data, 1, fsize, fo));
-	    } else {
-		int b;
-		b = fwrite(data, 1, fsize, fo);
-		xfprintf(fo, ".\r\n");
-		return(b + 3);
-	    }
-	}
     } else if (*data == 0) {
 	data++;
     }

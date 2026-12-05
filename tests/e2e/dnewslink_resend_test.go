@@ -122,16 +122,17 @@ func hasDnewslinkStatsField(out, want string) bool {
 	return false
 }
 
-// TestDnewslinkTakethis431RejectedBytes: a 431 to TAKETHIS that is a reject adds the size of the
-// article it answers to the rejected bytes (the article was sent). A batch feed keeps such an
-// article in its queue instead (D-214: TestDnewslinkTakethis431KeptDuringReplay), so the
-// reject is left to a realtime feed (-r), which has no queue to write it to.
+// TestDnewslinkTakethis431RejectedBytes: a second 431 to TAKETHIS is no reject and adds nothing
+// to the rejected articles or bytes. A batch feed keeps such an article in its queue (D-214:
+// TestDnewslinkTakethis431KeptDuringReplay); since D-257 a realtime feed (-r) keeps it too, by
+// keeping its queue file (TestDnewslinkRealtimeDeferRotation). Before, the realtime feed took
+// it as a reject, which counted the article's bytes (D-216, #468).
 //
 // Input: a realtime dnewslink and 85 articles of 100 bytes; the first 82 get 431 to their first
-// CHECK (the replay of the deferred ones starts after 80 defers, MAXDEFER less 20), every
-// TAKETHIS of those 82 gets 431. Expected: the replayed ones are rejects (rej > 0) and each adds
-// its 100 bytes: rejbytes = 100 * rej, as the statistics read after dnewslink has ended
-// (SIGTERM) say.
+// CHECK (the replay of the deferred ones starts after 80 defers, MAXDEFER less 20, without a
+// rotation), every TAKETHIS of those 82 gets 431. Expected: the replayed ones are logged "kept",
+// none "rejected", and the statistics read after dnewslink has ended (SIGTERM) say rej=0 and
+// rejbytes=0. Fails on 8a90d420: they were rejects.
 func TestDnewslinkTakethis431RejectedBytes(t *testing.T) {
 	const (
 		total    = 85
@@ -210,12 +211,20 @@ func TestDnewslinkTakethis431RejectedBytes(t *testing.T) {
 	}
 	stats := s.Run(t, "dfeedinfo", "-o", "-r", "out")
 	t.Logf("statistics: %s", strings.TrimSpace(stats))
-	var rej, rejbytes int
-	for _, field := range strings.Fields(stats) {
-		fmt.Sscanf(field, "rej=%d", &rej)
-		fmt.Sscanf(field, "rejbytes=%d", &rejbytes)
+	var rec string // the record of the label: "OUTFEED out ... rej=N ... rejbytes=N"
+	for _, l := range strings.Split(stats, "\n") {
+		if f := strings.Fields(l); len(f) >= 2 && f[0] == "OUTFEED" && f[1] == "out" {
+			rec = l
+		}
 	}
-	if rej == 0 || rejbytes != 100*rej {
-		t.Errorf("431 reject statistics: want rej > 0 and rejbytes = 100 * rej, got rej=%d rejbytes=%d: %s", rej, rejbytes, stats)
+	if rec == "" {
+		t.Fatalf("dfeedinfo has no OUTFEED record for the label out: %s", stats)
+	}
+	if !hasDnewslinkStatsField(rec, "rej=0") || !hasDnewslinkStatsField(rec, "rejbytes=0") {
+		t.Errorf("a second 431 counted as a reject: want rej=0 and rejbytes=0 in %q", rec)
+	}
+	feed := rcuFeedlog(s)
+	if !strings.Contains(feed, " kept") || strings.Contains(feed, " rejected") {
+		t.Errorf("feedlog: want the replayed articles kept, none rejected:\n%s", feed)
 	}
 }

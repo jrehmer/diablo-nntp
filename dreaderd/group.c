@@ -398,6 +398,7 @@ NNFeedOverview(Connection *conn)
     char *xref = NULL;
     char *control = NULL;
     char *supers = NULL;	/* Supersedes */
+    int msgidCount = 0;		/* Message-ID: headers seen (D-402) */
 
     /*
      * Scan headers, look for Newsgroups: line, Subject:, Date:, From:, and
@@ -445,6 +446,7 @@ NNFeedOverview(Connection *conn)
 		newsgroups = t;
 	    }
 	} else if (ch == 'm' && strncasecmp(line, "Message-ID:", 11) == 0) {
+	    ++msgidCount;
 	    zfreeStr(&conn->co_MemPool, &msgid);
 	    msgid = zallocStrTrim2(&conn->co_MemPool, 0, line + 11, l - 11);
 	} else if (ch == 's' && strncasecmp(line, "Subject:", 8) == 0) {
@@ -494,6 +496,34 @@ NNFeedOverview(Connection *conn)
 	    MBLogPrintf(conn, &conn->co_TMBuf, "437 Rejected, headers missing\r\n");
 	} else {
 	    MBLogPrintf(conn, &conn->co_TMBuf, "439 %s\r\n",  conn->co_IHaveMsgId);
+	}
+    } else if (msgidCount != 1 || conn->co_IHaveMsgId == NULL ||
+	strcmp(msgid, conn->co_IHaveMsgId) != 0
+    ) {
+	/*
+	 * D-402: the article must have one Message-ID: header (RFC 5536
+	 * 3.1.3), and it must be the Message-ID of the IHAVE or TAKETHIS
+	 * (RFC 3977 3.6).  Else the overview would list the article under
+	 * another Message-ID than the one the peer offered, which is the
+	 * one a feeder keeps it under in its history.  The feeder's
+	 * LoadArticle() refuses such an article too (MissingHeader,
+	 * MsgIdMismatch).
+	 */
+	const char *why = (msgidCount != 1) ?
+	    "more than one Message-ID header" : "Message-ID mismatch";
+	char logbuf[1024];
+
+	conn->co_Auth.dr_PostFailCount++;
+	snprintf(logbuf, sizeof(logbuf), "%s rejected: %s (header %.100s)",
+	    conn->co_IHaveMsgId ? conn->co_IHaveMsgId : "<>", why, msgid);
+	LogCmd(conn, '-', logbuf);
+	if (DRIncomingLogPat != NULL)
+	    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
+	if (conn->co_Flags & COF_IHAVE) {
+	    MBLogPrintf(conn, &conn->co_TMBuf, "437 Rejected, %s\r\n", why);
+	} else {
+	    MBLogPrintf(conn, &conn->co_TMBuf, "439 %s %s\r\n",
+		conn->co_IHaveMsgId ? conn->co_IHaveMsgId : "<>", why);
 	}
     } else if (conn->co_ByteCounter == 0.0 && conn->co_BytesHeader == 0) {
 	conn->co_Auth.dr_PostFailCount++;
@@ -2034,8 +2064,8 @@ OverMsgIdCheck(OverInfo *ov, artno_t artNo, const char *msgid)
      * the compare then matches the index, and a first header that equals
      * the Message-ID of another article does not make this one match.
      * CacheMsgIdMatches() reads the first header it is given, so it gets
-     * the last one.  POST refuses such an article (post.c), a feed does
-     * not.
+     * the last one.  POST refuses such an article (post.c), and so does
+     * a feed since D-402, but overview data written before can hold one.
      */
     for (off = 0; off < hlen; off = nl + 1) {
 	for (nl = off; nl < hlen && data[nl] != '\n'; ++nl)

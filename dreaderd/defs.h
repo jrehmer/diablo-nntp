@@ -471,6 +471,15 @@ typedef struct MBufHead {
     char	mh_LongCR;	/* the dropped long line ended with CR LF */
     char	mh_NoNL;	/* its last line ended at EOF, not with a newline */
     int		mh_RErrno;	/* errno of a read() error taken as EOF, 0 = none */
+    /*
+     * Where MBReadLine() stopped when it last returned without a line:
+     * the last mbuf of the list, and the bytes of the unfinished line in
+     * the mbufs before it (scanned, no newline).  NULL = scan the list
+     * from its head.  Every other function that changes the list resets
+     * mh_LineTail to NULL.
+     */
+    MBuf	*mh_LineTail;
+    int		mh_LineBytes;
 } MBufHead;
 
 /*

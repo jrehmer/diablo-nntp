@@ -61,6 +61,56 @@ accHeaderLine(ServReq *sreq, const char *buf, int len)
     sreq->sr_AccHdr[sreq->sr_AccLen++] = '\n';
 }
 
+/*
+ * spoolAfterCrlf() - for a line of a text block from the spool server
+ *		      (buf and len as MBReadLine() returns them: the LF is
+ *		      a \0, counted in len), whether it starts after a CRLF:
+ *		      the line before ended in CRLF, or it is the first line
+ *		      of the block.  Keeps whether this one ends in CRLF.
+ *
+ * Only CRLF "." CRLF ends the block, and only a line that starts after a
+ * CRLF is dot-stuffed (RFC 3977 3.1.1).  A "." line after a bare LF is
+ * data: a spool server in wire format sends an article's bytes as its
+ * peer sent them, bare LFs too, and the rest of the article follows.
+ */
+static int
+spoolAfterCrlf(Connection *conn, const char *buf, int len)
+{
+    int after = conn->co_PrevCrlf;
+
+    conn->co_PrevCrlf = (len >= 2 && buf[len - 2] == '\r');
+    return(after);
+}
+
+/*
+ * spoolReplyNamesOther() - D-401: whether the status line buf of a 220 or
+ *			    221 names another article than msgid.  The
+ *			    status line names the article it is for (RFC 3977
+ *			    6.2.1.2: "220 n message-id"; a Diablo spool server
+ *			    answers "220 0 article <id>"): the first word after
+ *			    the code that starts with '<' is taken for its
+ *			    Message-ID and compared with msgid octet by octet
+ *			    (RFC 3977 3.6).  A status line with no such word
+ *			    names no article and is taken as before.
+ */
+static int
+spoolReplyNamesOther(const char *buf, const char *msgid)
+{
+    const char *p = buf + 3;	/* NntpCode() checked the three digits */
+    size_t n;
+
+    for (;;) {
+	while (*p == ' ' || *p == '\t')
+	    ++p;
+	if (*p == '\0' || *p == '\r' || *p == '\n')
+	    return(0);
+	n = strcspn(p, " \t\r\n");
+	if (*p == '<')
+	    return(n != strlen(msgid) || memcmp(p, msgid, n) != 0);
+	p += n;
+    }
+}
+
 void
 NNSpoolCommand1(Connection *conn)
 {
@@ -418,6 +468,18 @@ NNSpoolResponse1(Connection *conn)
     if ((len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
 	conn->co_ServerByteCount += len;
 	code = NntpCode(buf);
+	/* a text block that follows starts after a CRLF (spoolAfterCrlf()) */
+	conn->co_PrevCrlf = 1;
+	/*
+	 * D-401: a 220 or 221 for another article is not taken.  It goes
+	 * the way of an unexpected reply below: logged, nothing of it sent
+	 * to the client or cached, the request goes to the next spool
+	 * server or is answered as not found, and the connection is closed
+	 * (the article text after the status line is not read).
+	 */
+	if ((code == 220 || code == 221) &&
+		spoolReplyNamesOther(buf, sreq->sr_MsgId))
+	    code = -1;
 	if (sreq->sr_HeadOnly && code == 221) {
 	    if (sreq->sr_CConn)
 		MBFree(&sreq->sr_CConn->co_ArtBuf);
@@ -555,9 +617,10 @@ NNSpoolHdrResponse(Connection *conn)
     conn->co_State = "sphdr";
     while ((len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
 	Connection *client = sreq->sr_CConn;
+	int afterCrlf = spoolAfterCrlf(conn, buf, len);
 
 	conn->co_ServerByteCount += len;
-	if (len == 3 && strcmp(buf, ".\r") == 0) {
+	if (afterCrlf && len == 3 && strcmp(buf, ".\r") == 0) {
 	    conn->co_ServerArticleCount++;
 	    if (client == NULL) {
 		NNFinishSReq(conn, NULL, 0);
@@ -587,7 +650,7 @@ NNSpoolHdrResponse(Connection *conn)
 	    return;
 	}
 	buf[len - 1] = '\n';
-	if (len > 1 && buf[0] == '.') {
+	if (afterCrlf && len > 1 && buf[0] == '.') {
 	    ++buf;
 	    --len;
 	}
@@ -640,6 +703,8 @@ NNSpoolResponse2(Connection *conn)
 	vserver = "";
 
     while ((len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
+	int afterCrlf = spoolAfterCrlf(conn, buf, len);
+
 #ifdef STATS_ART_AGE_DR
 	if (! strncasecmp(buf, "Date:", 5)) {
 	    logit(LOG_INFO, "articleage %s %d", sreq->sr_MsgId, (int)(time(NULL)) - parsedate(buf));
@@ -671,7 +736,7 @@ NNSpoolResponse2(Connection *conn)
 	    NNSpoolResponse3(conn);
 	    return;
 	}
-	if (len == 3 && strcmp(buf, ".\r") == 0) {
+	if (afterCrlf && len == 3 && strcmp(buf, ".\r") == 0) {
 	    if (sreq->sr_CConn == NULL)
 		NNFinishSReq(conn, NULL, 0);
 	    else if (sreq->sr_CConn->co_ArtMode == COM_BODYNOSTAT)
@@ -859,7 +924,8 @@ NNSpoolResponse3(Connection *conn)
 
 
 	conn->co_ServerByteCount += len + 1;
-	if (len == 3 && strcmp(buf, ".\r") == 0) {
+	if (spoolAfterCrlf(conn, buf, len) && len == 3 &&
+		strcmp(buf, ".\r") == 0) {
 	    conn->co_ServerArticleCount++;
 	    if (sreq->sr_CConn) {
 		MBCopy(
@@ -965,7 +1031,8 @@ NNSpoolResponseScrap(Connection *conn)
 
     while ((len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
 	conn->co_ServerByteCount += len + 1;
-	if (len == 3 && strcmp(buf, ".\r") == 0) {
+	if (spoolAfterCrlf(conn, buf, len) && len == 3 &&
+		strcmp(buf, ".\r") == 0) {
 	    conn->co_ServerArticleCount++;
 	    if (sreq->sr_Cache) {
 		fflush(sreq->sr_Cache);

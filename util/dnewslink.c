@@ -427,7 +427,7 @@ int MsCount;
 int OurMsTotal;
 int TheirMsTotal;
 int MsCountTotal;
-int WouldHaveRefiled;
+int WouldHaveRefiled;	/* realtime: entries not sent, which keep the queue file */
 int HasStatusLine;
 
 void sigTerm(int sigNo);
@@ -1368,8 +1368,12 @@ main(int ac, char **av)
 				keepOld = 1;
 			    }
 			} else {
-			    WouldHaveRefiled += RefilePendingStreams(NULL);
-			    if (!bufInval)
+			    /*
+			     * The pending and retry entries are counted at
+			     * the end of the pass, once each; buf only when
+			     * it is none of them.
+			     */
+			    if (!bufInval && !StreamHolds(msgId))
 				++WouldHaveRefiled;
 			}
 			break; /* break out of for(EVER) */
@@ -1580,16 +1584,35 @@ main(int ac, char **av)
 		}
 	    } else {
 		/*
-		 * refiling does not work if we are in realtime mode
+		 * A realtime queue is not rewritten: what was not sent
+		 * (pending streams, deferred entries not sent again, entries
+		 * kept by keepQueueLine(), lines not read) stays in the
+		 * queue file.  A rotated file is removed only when nothing
+		 * of it is left; otherwise it is kept, and dspoolout runs it
+		 * again as a batch.
 		 */
-		if (StreamPend)
+		int unread;
+
+		/*
+		 * Entries kept for a retry after a reconnect count too: a
+		 * stop between two retries leaves them with StreamPend 0.
+		 */
+		if (StreamPend || StreamRetry)
 		    WouldHaveRefiled += RefilePendingStreams(NULL);
 		while (deferbegin < deferend) {
 		    ++WouldHaveRefiled;
 		    zfreeStr(&SysMemPool, &deferbuf[deferbegin++]);
 		}
-		if (readline(fd, buf, sizeof(buf), TimeNow) == 0)
-		    WouldHaveRefiled = 1;
+		unread = (readline(fd, buf, sizeof(buf), TimeNow) == 0);
+		if (RotatedBatch) {
+		    if (WouldHaveRefiled == 0 && !unread)
+			AttemptRemoveRenamedFile(&CurSt, BatchFileCtl);
+		    else
+			dl_logit("rotated queue file kept: %d entries not sent%s",
+			    WouldHaveRefiled, unread ? ", more lines not read" : "");
+		}
+		if (unread)
+		    ++WouldHaveRefiled;
 	    }
 
 	    /*
@@ -2703,8 +2726,9 @@ putQueueLine(FILE *fo, const char *line)
 /*
  * keepQueueLine() - put a queue line back into the queue: into the
  * rewrite of the batch file, which is opened if it is not open yet.  A
- * realtime feed cannot rewrite its queue.  The line gets its newline if
- * readline() cut it.
+ * realtime feed cannot rewrite its queue: it counts the entry, and the
+ * queue file is then kept at its rotation, for dspoolout to run again as
+ * a batch (see main()).  The line gets its newline if readline() cut it.
  */
 void
 keepQueueLine(FILE **pfo, const char *path, int *keepOld, const char *line)
@@ -2940,6 +2964,39 @@ UnmapArticle(ArtMap *am)
 }
 
 /*
+ * wireWrite() - send art[b..e) of a wire format article as stored, the
+ *		 rest of the article and its terminator, except that each
+ *		 bare LF a "." follows goes out as CRLF and the "." is
+ *		 stuffed (see WireBareLF()), and a bare LF before the
+ *		 terminator goes out as CRLF.  stuffFirst: art[b] starts a
+ *		 line after a bare LF that went out as CRLF, so a "." there
+ *		 is stuffed too.  Returns 0 or -1.
+ */
+static int
+wireWrite(int cfd, const char *art, int b, int e, int stuffFirst)
+{
+    int t = WireTerminator(art, b, e);
+    int i;
+
+    if (stuffFirst && b < t && art[b] == '.' &&
+	    commandWrite(cfd, ".", 1, 1) < 0)
+	return(-1);
+    while ((i = WireBareLF(art, b, t, 1)) >= 0) {
+	if (commandWrite(cfd, art + b, i - b, 1) < 0 ||
+		commandWrite(cfd, "\r\n.", 3, 1) < 0)
+	    return(-1);
+	b = i + 1;		/* the "." after the LF goes out next */
+    }
+    if (t < e && t > b && WireBareLF(art, t - 1, t, 0) >= 0) {
+	if (commandWrite(cfd, art + b, t - 1 - b, 1) < 0 ||
+		commandWrite(cfd, "\r\n", 2, 1) < 0)
+	    return(-1);
+	b = t;
+    }
+    return(commandWrite(cfd, art + b, e - b, 1));
+}
+
+/*
  * DumpArticle() - send an article mapped by MapArticle() and its
  * terminator, and unmap it.  Returns 0 or T_FAILED.
  */
@@ -2963,6 +3020,7 @@ DumpArticle(int cfd, ArtMap *am)
 	int i;
 	int b;
 	int inHeaders = 1;
+	int bareLF = 0;		/* the line before ended in a bare LF */
 
 	if (DebugOpt > 1) {
 	    printf("%s >> (article, %d bytes)\n", dtstamp(), size);
@@ -2995,72 +3053,94 @@ DumpArticle(int cfd, ArtMap *am)
 	    wireFormat = 0;
 	}
 
+	/*
+	 * A big wire format article goes out as stored in one write,
+	 * unless it has a bare LF: then it goes out as a small one does,
+	 * below (see WireBareLF()).
+	 */
 	if (wireFormat && !HeaderOnlyFeed && !GenLinesHeader &&
 #ifdef USE_ZLIB
 			!CompressOn &&
 #endif
-			artSize > CMDBUFFSIZE ) { 
+			artSize > CMDBUFFSIZE &&
+			WireBareLF(ptr, 0, artSize, 0) < 0) {
 	    if (writeLarge(cfd, ptr, artSize) < 0)
 		r = T_FAILED;
 	    UnmapArticle(am);
 	    return(r);
 	}
-	    
+
 	for (i = b = 0; i < artSize; b = i) {
-	    /*
-	     * if first character is a '.', escape it
-	     */
-
-	    if (ptr[i] == '.' && !wireFormat)
-		if (commandWrite(cfd, ".", 1, 1) < 0)
-		    goto failed;
+	    int e;	/* the end of the line's text, before its CRLF or LF */
 
 	    /*
-	     * dump the article (body in a single write if wireformat).
+	     * in wire format the body goes out as stored, in a single
+	     * write unless a bare LF needs a CR (wireWrite()).  bareLF:
+	     * the empty line before it was a bare LF, which went out as
+	     * CRLF, so a "." that starts the body was data: it is stuffed.
 	     */
 
 	    if (wireFormat && !inHeaders) {
-		if (commandWrite(cfd, ptr + i, artSize - i, 1) < 0)
+		if (wireWrite(cfd, ptr, i, artSize, bareLF) < 0)
 		    goto failed;
 		i = artSize;
 		continue;
 	    }
 
+	    /*
+	     * if first character is a '.', escape it.  A wire format
+	     * article is stuffed already, but not after a bare LF: a "."
+	     * there is data (RFC 3977 3.1.1), and the bare LF goes out as
+	     * CRLF.
+	     */
+
+	    if (ptr[i] == '.' && (!wireFormat || bareLF))
+		if (commandWrite(cfd, ".", 1, 1) < 0)
+		    goto failed;
+
+	    /*
+	     * dump the line without its LF (in wire format, without its
+	     * CRLF or bare LF); CRLF follows below.
+	     */
+
 	    while (i < artSize && ptr[i] != '\n')
 		++i;
-	    if (wireFormat && i > 0 && ptr[i-1] == '\r')
-		--i;
-	    if (commandWrite(cfd, ptr + b, i - b, 1) < 0)
+	    e = i;
+	    if (wireFormat && e > b && ptr[e - 1] == '\r')
+		--e;
+	    if (commandWrite(cfd, ptr + b, e - b, 1) < 0)
 		goto failed;
+	    bareLF = (wireFormat && i < artSize && e == i);
 
 	    if (inHeaders) {
-		HeaderSize += i - b;
+		HeaderSize += e - b;
 
-		if (i - b > 8 && strncasecmp(ptr + b, "Control:", 8) == 0)
+		if (e - b > 8 && strncasecmp(ptr + b, "Control:", 8) == 0)
 		    wasControl = 1;
-		if (i - b > 6 && strncasecmp(ptr + b, "Lines:", 6) == 0)
+		if (e - b > 6 && strncasecmp(ptr + b, "Lines:", 6) == 0)
 		    haveLines = 1;
-		if (KeepBytes && i - b > 6 && strncasecmp(ptr + b, "Bytes:", 6) == 0)
+		if (KeepBytes && e - b > 6 && strncasecmp(ptr + b, "Bytes:", 6) == 0)
 		    doBytes = 0;
 	    }
 
 	    /*
-	     * skip newline. if i > fsize, we hit the end of the file without
-	     * a terminating LF.  We don't have to do anything
+	     * skip the LF. if i == artSize, we hit the end of the file
+	     * without a terminating LF.  We don't have to do anything
 	     * since we've already terminated the last line.
 	     */
-	    ++i;
-	    if (wireFormat && ptr[i] == '\n')
+	    if (i < artSize)
 		++i;
 
 	    /*
-	     * end of headers ?  We include the blank line of the headers
-	     * terminate in the output, but don't push the rest of the 
-	     * article.
+	     * end of headers ?  The first empty line ends them (RFC 5322
+	     * 2.1); in wire format it may end in CRLF or, as the feeder
+	     * takes it, in a bare LF.  We include the blank line of the
+	     * headers terminate in the output, but don't push the rest of
+	     * the article.
 	     *
 	     * If the article is a control message, we push the whole thing
 	     */
-	    if (inHeaders && (i - b == 1 || (wireFormat && i - b == 2))) {
+	    if (inHeaders && e == b) {
 		/*
 		 * the body lines: from the queue line (diablo counts them
 		 * when the article comes in, D-174), so a header feed does
@@ -3276,9 +3356,10 @@ StreamTransact(int cfd, const char *relPath, char *msgId, off_t off, int size, i
 	     * it (history busy or failed).  A one-line reply: defer the
 	     * article once, as for CHECK below.  An article answered
 	     * during replay, or one that was deferred already, is kept in
-	     * the batch queue (the peer can take it on a later run, as
-	     * innfeed requeues a deferral); a realtime feed has no queue
-	     * to write it to and rejects.
+	     * the queue (the peer can take it on a later run, as innfeed
+	     * requeues a deferral; 431 asks to try again later, RFC 4644
+	     * 2.4).  A realtime feed keeps it by keeping its queue file
+	     * (keepQueueLine()).
 	     */
 	    if ((s = LocateStream(ptr, STATE_POSTED)) != NULL) {
 		delMe = 1;
@@ -3288,9 +3369,7 @@ StreamTransact(int cfd, const char *relPath, char *msgId, off_t off, int size, i
 		StrnCpyNull(reason, ptr, MAXREASON);
 		if (sentSize)
 		    *sentSize = s->st_Size;
-		if ((s->st_Defers || defers) && RealTimeOpt) {
-		    r = T_REJECTED;
-		} else {
+		{
 		    char cst[32];
 
 		    r = (defers || s->st_Defers) ? T_REQUEUE : T_DEFERIT;
@@ -4420,9 +4499,12 @@ readline(int fd, char *buf, int size, time_t t)
 	    /*
 	     * sleep and retry the read.  Effectively a tail -f.  When the file
 	     * is renamed AND a new realtime batchfile exists, we switch to the
-	     * new realtime batch and attempt to remove the renamed one that
-	     * we still have a lock on.  This only works if the batch file
-	     * is named after the label / sequence file.
+	     * new realtime batch.  The renamed one, which we still have a
+	     * lock on, is removed at the end of the pass, and only when
+	     * nothing of it is left to send (see main()): the entries the
+	     * peer deferred are sent again only after this point.  This only
+	     * works if the batch file is named after the label / sequence
+	     * file.
 	     *
 	     * If the file is renamed, we stay with the file until a new 
 	     * realtime batch is available.  
@@ -4434,12 +4516,6 @@ readline(int fd, char *buf, int size, time_t t)
 		if (stat(CurrentBatchFile,&st) == 0 &&
 				st.st_ino != CurSt.st_ino) {
 		    RotatedBatch = 1;
-		    /*
-		     * do not attempt to remove the batchfile if we would have
-		     * had to refile some of our entries.
-		     */
-		    if (WouldHaveRefiled == 0)
-			AttemptRemoveRenamedFile(&CurSt, BatchFileCtl);
 		    break;
 		}
 	    }
