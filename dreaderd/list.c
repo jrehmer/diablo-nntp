@@ -671,8 +671,7 @@ NNTPListGroup(Connection *conn, char **pptr)
 	    return;
 	}
 	if (range != NULL && badListgroupRange(conn, range)) {
-	    /* RFC 3977 3.1 limits the initial reply line to 512 octets. */
-	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %.496s\r\n", range);
+	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", range);
 	    NNCommand(conn);
 	    return;
 	}
@@ -701,7 +700,7 @@ NNTPListGroup(Connection *conn, char **pptr)
 	int openEnd = 0;
 
 	if (p == range || lo < 0) {
-	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %.496s\r\n", range);
+	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", range);
 	    NNCommand(conn);
 	    return;
 	}
@@ -718,7 +717,7 @@ NNTPListGroup(Connection *conn, char **pptr)
 	    }
 	}
 	if (*p != 0) {
-	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %.496s\r\n", range);
+	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", range);
 	    NNCommand(conn);
 	    return;
 	}
@@ -727,7 +726,7 @@ NNTPListGroup(Connection *conn, char **pptr)
 	    hi = artno_input(conn->co_ArtBeg, conn->co_ArtEnd, hi, conn->co_Numbering);
 	if (lo < 0 || (!openEnd && hi < 0)) {
 	    /* a number above the RFC 3977 limit is no bound */
-	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %.496s\r\n", range);
+	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", range);
 	    NNCommand(conn);
 	    return;
 	}

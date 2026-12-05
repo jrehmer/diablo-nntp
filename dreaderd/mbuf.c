@@ -45,6 +45,8 @@ MBFlush(Connection *conn, MBufHead *mh)
     MBuf *mbuf;
     ForkDesc *desc = conn->co_Desc;
 
+    mh->mh_LineTail = NULL;
+
     /*
      * Try to flush mbuf's, but if a timer gets set we have a delayed-write
      * situation and must break out of the loop.
@@ -184,6 +186,8 @@ MBFree(MBufHead *mh)
 	    zfree(mh->mh_BufPool, mbuf->mb_Buf, mbuf->mb_Max);
 	zfree(mh->mh_MemPool, mbuf, sizeof(MBuf));
     }
+    mh->mh_LineTail = NULL;
+    mh->mh_LineBytes = 0;
     mh->mh_Bytes = 0;
     mh->mh_TotalBytes = 0.0;
     mh->mh_Wait = 0;
@@ -216,7 +220,8 @@ MBWrite(MBufHead *mh, const void *data, int len)
      */
 
     if (mh->mh_Fd >= 0)
-	FD_CLR(mh->mh_Fd, &WFds); 
+	FD_CLR(mh->mh_Fd, &WFds);
+    mh->mh_LineTail = NULL;
 
     /*
      * Queue the remainder and set WFds for the descriptor
@@ -401,7 +406,8 @@ MBWriteDecode(MBufHead *mh, const char *data, int len)
      */
 
     if (mh->mh_Fd >= 0)
-	FD_CLR(mh->mh_Fd, &WFds); 
+	FD_CLR(mh->mh_Fd, &WFds);
+    mh->mh_LineTail = NULL;
 
     /*
      * Queue the remainder and set WFds for the descriptor
@@ -461,6 +467,8 @@ MBCopy(MBufHead *m1, MBufHead *m2)
 	);
 	exit(1);
     }
+    m1->mh_LineTail = NULL;
+    m2->mh_LineTail = NULL;
 
     for (pmbuf = &m2->mh_MBuf; (mbuf = *pmbuf) != NULL; pmbuf = &mbuf->mb_Next)
 	;
@@ -521,6 +529,7 @@ MBRead(MBufHead *mh, void *data, int len)
 
     if (mh->mh_Fd >= 0)
 	FD_CLR(mh->mh_Fd, &RFds);
+    mh->mh_LineTail = NULL;
 
     while (len) {
 	MBuf *mbuf;
@@ -584,6 +593,30 @@ MBRead(MBufHead *mh, void *data, int len)
 }
 
 /*
+ * mbScanNL() - look for a newline in the part of mbuf not scanned yet.
+ *		Set mb_NLScan just past the first one and return 1, or
+ *		set it to mb_Size and return 0.
+ */
+
+static int
+mbScanNL(MBuf *mbuf)
+{
+    int i = mbuf->mb_NLScan;
+    char *nl;
+
+    if (i < mbuf->mb_Index)
+	i = mbuf->mb_Index;
+    if (i < mbuf->mb_Size &&
+	(nl = memchr(mbuf->mb_Buf + i, '\n', mbuf->mb_Size - i)) != NULL
+    ) {
+	mbuf->mb_NLScan = nl + 1 - mbuf->mb_Buf;
+	return(1);
+    }
+    mbuf->mb_NLScan = mbuf->mb_Size;
+    return(0);
+}
+
+/*
  * MBReadLine() - read one line and return the length of the
  *		  line.  Return -1 on EOF, 0 if no line is yet
  *		  available.  If a line cannot be returned,
@@ -605,12 +638,22 @@ MBRead(MBufHead *mh, void *data, int len)
  *		  received, is dropped as it arrives (mh_Skip).  Once the
  *		  line is dropped up to its newline, which can be after
  *		  the return, mh_LongCR tells whether it ended with CR LF.
+ *
+ *		  An unfinished line is kept in as few mbufs as it needs:
+ *		  each read() goes into the free space of the last mbuf,
+ *		  and a new mbuf is added only when that one is full.  So
+ *		  a line that arrives a few bytes per read() takes about
+ *		  its own length in buffers, not an mbuf per read().  When
+ *		  a call returns without a line, mh_LineTail and
+ *		  mh_LineBytes keep where the scan for the newline stopped,
+ *		  and the next call scans only the bytes that are new.
  */
 
 int
 MBReadLine(MBufHead *mh, char **pptr)
 {
-    int r = 0;
+    int r = 0;		/* bytes of the line up to mb_NLScan of mbuf */
+    int pend = 0;	/* of those, the bytes in the mbufs before mbuf */
     int haveit = 0;
     int nonl = 0;
     MBuf *mbuf = NULL;
@@ -618,170 +661,161 @@ MBReadLine(MBufHead *mh, char **pptr)
     if (mh->mh_Fd >= 0)
 	FD_CLR(mh->mh_Fd, &RFds);
 
-    while (haveit == 0) {
+    /*
+     * Look for the newline in what is buffered.  If the last call
+     * returned without a line, mh_LineTail is the last mbuf, and the
+     * mbufs before it hold mh_LineBytes bytes of this line and no
+     * newline: only mh_LineTail needs a look.  Else walk the list from
+     * its head, and free the mbufs that the lines returned before left
+     * empty.  Either way mbuf is then the mbuf with the newline or, if
+     * there is none, the last mbuf (NULL if the list is empty).
+     */
+
+    if ((mbuf = mh->mh_LineTail) != NULL) {
+	pend = mh->mh_LineBytes;
+	haveit = mbScanNL(mbuf);
+    } else {
 	MBuf **pmbuf = &mh->mh_MBuf;
+	MBuf *scan;
 
-	r = 0;
-	nonl = 0;
-
-	while (haveit == 0 && (mbuf = *pmbuf) != NULL) {
-	    int i = mbuf->mb_NLScan;
-
-	    while (i < mbuf->mb_Size) {
-		++i;
-		/*
-		 * ??? i != mbuf->mb_Index ?
-		 */
-		if (i != mbuf->mb_Index && mbuf->mb_Buf[i - 1] == '\n') {
-		    haveit = 1;
-		    break;
-		}
+	while ((scan = *pmbuf) != NULL) {
+	    haveit = mbScanNL(scan);
+	    if (scan->mb_Index == scan->mb_Size) {
+		*pmbuf = scan->mb_Next;
+		if (scan->mb_Buf)
+		    zfree(mh->mh_BufPool, scan->mb_Buf, scan->mb_Max);
+		zfree(mh->mh_MemPool, scan, sizeof(MBuf));
+		continue;
 	    }
-	    mbuf->mb_NLScan = i;
-	    r += mbuf->mb_NLScan - mbuf->mb_Index;
-
-	    /* 
-	     * delete mbuf's left over from the last valid MBReadLine()
-	     * if they are marked empty.
-	     */
-	    if (mbuf->mb_Index == mbuf->mb_Size) {
-		*pmbuf = mbuf->mb_Next;
-		if (mbuf->mb_Buf)
-		    zfree(mh->mh_BufPool, mbuf->mb_Buf, mbuf->mb_Max);
-		zfree(mh->mh_MemPool, mbuf, sizeof(MBuf));
-	    } else {
-		pmbuf = &mbuf->mb_Next;
-	    }
+	    if (mbuf != NULL)
+		pend += mbuf->mb_NLScan - mbuf->mb_Index;
+	    mbuf = scan;
+	    if (haveit)
+		break;
+	    pmbuf = &scan->mb_Next;
 	}
+    }
+    mh->mh_LineTail = NULL;
+
+    for (;;) {
+	int n;
+
+	r = pend;
+	if (mbuf != NULL)
+	    r += mbuf->mb_NLScan - mbuf->mb_Index;
 
 	/*
 	 * stop reading as soon as the line is too long, see below
 	 */
-	if (mh->mh_MaxLine > 0 && r > mh->mh_MaxLine)
+	if (haveit || (mh->mh_MaxLine > 0 && r > mh->mh_MaxLine))
 	    break;
 
 	/*
-	 * NOTE!  if haveit == 1, pmbuf will not be valid.  If haveit == 0
-	 *	  we have exhausted all mbufs and pmbuf is valid to append
-	 *	  a new one.
+	 * No newline yet: read more, into the free space of the last
+	 * mbuf, or into a new mbuf when that one is full.  We have to
+	 * add the new mbuf even if we are at REof or we will not be able
+	 * to append the \0 if the last line is unterminated.
+	 */
+	if (mbuf == NULL || mbuf->mb_Size == mbuf->mb_Max) {
+	    MBuf *nmbuf = zalloc(mh->mh_MemPool, sizeof(MBuf));
+
+	    nmbuf->mb_Buf = nzalloc(mh->mh_BufPool, MBUF_SIZE);
+	    nmbuf->mb_Max = MBUF_SIZE;
+	    if (mbuf != NULL) {
+		pend = r;
+		mbuf->mb_Next = nmbuf;
+	    } else {
+		mh->mh_MBuf = nmbuf;
+	    }
+	    mbuf = nmbuf;
+	}
+
+	/*
+	 * attempt to read.
 	 */
 
-	if (haveit == 0) {
-	    /*
-	     * did not find newline in MBuf list, read more.  If there
-	     * isn't enough room in this mbuf, allocate a new mbuf.  We
-	     * have to do this even if we are at REof or we will not be
-	     * able to append the \0 if the last line is unterminated.
-	     */
-	    int n = 0;
-
-	    if (mbuf == NULL || mbuf->mb_Size == mbuf->mb_Max) {
-		*pmbuf = mbuf = zalloc(mh->mh_MemPool, sizeof(MBuf));
-		mbuf->mb_Buf = nzalloc(mh->mh_BufPool, MBUF_SIZE);
-		mbuf->mb_Max = MBUF_SIZE;
+	if (mh->mh_Fd < 0)
+	    mh->mh_REof = 1;
+	if (mh->mh_REof) {
+	    if (mh->mh_Bytes) {
+		nonl = 1;
+		haveit = 1;
 	    }
-
-	    /*
-	     * attempt to read.
-	     */
-
-	    if (mh->mh_Fd < 0)
-		mh->mh_REof = 1;
-	    if (mh->mh_REof) {
-	        if (mh->mh_Bytes) {
-		    nonl = 1;
-		    haveit = 1;
-		}
-		break;
-	    }
-	    {
-		errno = 0;
-		n = read(
-		    mh->mh_Fd, 
-		    mbuf->mb_Buf + mbuf->mb_Size, 
-		    mbuf->mb_Max - mbuf->mb_Size
-		);
-		if (n < 0) {
-		    if (errno == EINTR)
-			continue;
-		    if (errno == EWOULDBLOCK || 
-			errno == EINPROGRESS ||
-			errno == EAGAIN
-		    ) {
-			FD_SET(mh->mh_Fd, &RFds);
-			break;	/* break while */
-		    }
-		    if (errno == ENOTCONN) {
-			FD_SET(mh->mh_Fd, &RFds);
-			break;	/* break while */
-		    }
-		    /*
-		     * Any other error (ECONNRESET, ...) is treated as EOF; keep
-		     * which one, so the owner can tell a reset from a plain
-		     * close (the reader logs it with the client's address).
-		     */
-		    mh->mh_RErrno = errno;
-		    n = 0;
-		}
-		if (n == 0) {
-		    mh->mh_REof = 1;
-		    /*
-		     * leave mb_NLScan == mb_Size.  if mh->mh_Bytes != 0,
-		     * the last line at EOF was not newline-terminated.
-		     * we set haveit (and later on do not try to replace
-		     * the last valid character in the line with \0 because
-		     * it will not be a newline).
-		     */
-		    if (mh->mh_Bytes) {
-			haveit = 1;
-			nonl = 1;
-		    }
-		    break;
-		}
-		if (mh->mh_Skip) {
-		    /*
-		     * end of a long line not yet reached, drop the data
-		     * unless it holds the newline.  The rest is kept.
-		     * mh_LongCR follows the last byte dropped, so a CR and
-		     * its LF in two reads still count as CR LF.
-		     */
-		    char *p = mbuf->mb_Buf + mbuf->mb_Size;
-		    char *nl = memchr(p, '\n', n);
-
-		    mh->mh_TotalBytes += n;
-		    if (nl == NULL) {
-			mh->mh_LongCR = (p[n - 1] == '\r');
-			continue;
-		    }
-		    if (nl > p)
-			mh->mh_LongCR = (nl[-1] == '\r');
-		    mh->mh_Skip = 0;
-		    n -= nl + 1 - (mbuf->mb_Buf + mbuf->mb_Size);
-		    mbuf->mb_Size = mbuf->mb_Index = mbuf->mb_NLScan =
-					nl + 1 - mbuf->mb_Buf;
-		    mbuf->mb_Size += n;
-		    mh->mh_Bytes += n;
-		    continue;
-		}
-		if (DebugOpt > 1) {
-		    DebugData("<<", mbuf->mb_Buf + mbuf->mb_Size, n);
-		}
-		mh->mh_Bytes += n;
-		mh->mh_TotalBytes += n;
-		mbuf->mb_Size += n;
-
-		n = mbuf->mb_NLScan;
-		while (n < mbuf->mb_Size) {
-		    ++n;
-		    if (mbuf->mb_Buf[n - 1] == '\n') {
-			haveit = 1;
-			break;
-		    }
-		}
-		r += n - mbuf->mb_Index;
-		mbuf->mb_NLScan = n;
-	    }
+	    break;
 	}
+	errno = 0;
+	n = read(
+	    mh->mh_Fd,
+	    mbuf->mb_Buf + mbuf->mb_Size,
+	    mbuf->mb_Max - mbuf->mb_Size
+	);
+	if (n < 0) {
+	    if (errno == EINTR)
+		continue;
+	    if (errno == EWOULDBLOCK ||
+		errno == EINPROGRESS ||
+		errno == EAGAIN
+	    ) {
+		FD_SET(mh->mh_Fd, &RFds);
+		break;	/* break for */
+	    }
+	    if (errno == ENOTCONN) {
+		FD_SET(mh->mh_Fd, &RFds);
+		break;	/* break for */
+	    }
+	    /*
+	     * Any other error (ECONNRESET, ...) is treated as EOF; keep
+	     * which one, so the owner can tell a reset from a plain
+	     * close (the reader logs it with the client's address).
+	     */
+	    mh->mh_RErrno = errno;
+	    n = 0;
+	}
+	if (n == 0) {
+	    mh->mh_REof = 1;
+	    /*
+	     * leave mb_NLScan == mb_Size.  if mh->mh_Bytes != 0,
+	     * the last line at EOF was not newline-terminated.
+	     * we set haveit (and later on do not try to replace
+	     * the last valid character in the line with \0 because
+	     * it will not be a newline).
+	     */
+	    if (mh->mh_Bytes) {
+		haveit = 1;
+		nonl = 1;
+	    }
+	    break;
+	}
+	if (mh->mh_Skip) {
+	    /*
+	     * end of a long line not yet reached, drop the data
+	     * unless it holds the newline.  The rest is kept.
+	     * mh_LongCR follows the last byte dropped, so a CR and
+	     * its LF in two reads still count as CR LF.
+	     */
+	    char *p = mbuf->mb_Buf + mbuf->mb_Size;
+	    char *nl = memchr(p, '\n', n);
+
+	    mh->mh_TotalBytes += n;
+	    if (nl == NULL) {
+		mh->mh_LongCR = (p[n - 1] == '\r');
+		continue;
+	    }
+	    if (nl > p)
+		mh->mh_LongCR = (nl[-1] == '\r');
+	    mh->mh_Skip = 0;
+	    n -= nl + 1 - p;
+	    mbuf->mb_Size = mbuf->mb_Index = mbuf->mb_NLScan =
+				nl + 1 - mbuf->mb_Buf;
+	} else {
+	    if (DebugOpt > 1) {
+		DebugData("<<", mbuf->mb_Buf + mbuf->mb_Size, n);
+	    }
+	    mh->mh_TotalBytes += n;
+	}
+	mh->mh_Bytes += n;
+	mbuf->mb_Size += n;
+	haveit = mbScanNL(mbuf);
     }
 
     /*
@@ -896,8 +930,8 @@ MBReadLine(MBufHead *mh, char **pptr)
 	}
 
 	/*
-	 * XXX check bounds for nonl case when we do not cross a buffer
-	 * boundry.
+	 * nonl: mbuf has room for the \0, since a full last mbuf gets a
+	 * new one after it before the EOF test above.
 	 */
 	if (nonl)
 	    mbuf->mb_Buf[mbuf->mb_NLScan] = 0;	/* do not replace last char */
@@ -912,6 +946,16 @@ MBReadLine(MBufHead *mh, char **pptr)
     } else {
 	r = 0;
 	*pptr = "";
+
+	/*
+	 * No line yet: mbuf is the last mbuf, all of it scanned, and
+	 * the mbufs before it hold pend bytes of the line.  The next
+	 * call starts there.
+	 */
+	if (mbuf != NULL) {
+	    mh->mh_LineTail = mbuf;
+	    mh->mh_LineBytes = pend;
+	}
     }
 
     if (r == 0 && mh->mh_REof)
@@ -935,6 +979,7 @@ MBNormalize(MBufHead *mh, int *plen)
     MBuf *scan;
     int bytes = 0;
 
+    mh->mh_LineTail = NULL;
     for (scan = mh->mh_MBuf; scan; scan = scan->mb_Next) {
 	bytes += scan->mb_Size - scan->mb_Index;
     }
