@@ -549,12 +549,18 @@ AddServer(char *bindinfo, int txbufsize, int rxbufsize, const char *host, int ty
     conn = InitConnection(desc, NULL);
     conn->co_RMBuf.mh_MaxLine = SERVER_MAXLINE;
     if (flags & COF_LOGIN) {
-	if (password) {
-	    snprintf(conn->co_Auth.dr_AuthUser, sizeof(conn->co_Auth.dr_AuthUser), "%s", login);
-	    snprintf(conn->co_Auth.dr_AuthPass, sizeof(conn->co_Auth.dr_AuthPass), "%s", password);
-	} else {
+	if (password == NULL) {
 	    logit(LOG_ERR, "no password specified with login: %s\n", login);
 	    flags &= ~COF_LOGIN;
+	} else if (strlen(login) >= sizeof(conn->co_Auth.dr_AuthUser) ||
+		    strlen(password) >= sizeof(conn->co_Auth.dr_AuthPass)) {
+	    /* they were cut to the field (63 characters, then 254) and sent cut */
+	    logit(LOG_ERR, "dserver.hosts: login or password for %s has more than %d characters, not used",
+		    host, (int)sizeof(conn->co_Auth.dr_AuthPass) - 1);
+	    flags &= ~COF_LOGIN;
+	} else {
+	    snprintf(conn->co_Auth.dr_AuthUser, sizeof(conn->co_Auth.dr_AuthUser), "%s", login);
+	    snprintf(conn->co_Auth.dr_AuthPass, sizeof(conn->co_Auth.dr_AuthPass), "%s", password);
 	}
     }
     conn->co_Flags |= flags;
