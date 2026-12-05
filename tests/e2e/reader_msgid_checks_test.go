@@ -87,6 +87,31 @@ func readerCacheTexts(t *testing.T, s *Site) []string {
 	return out
 }
 
+// cachedAndServed checks that the accepted spool reply to ARTICLE id left a committed reader
+// cache file with that article (Message-ID id, body line body), and that ARTICLE id on c again
+// is answered from it: 220 with the same article and no further spool request (asked counts
+// them).
+func cachedAndServed(t *testing.T, s *Site, c *client.Conn, id, body string, asked func() int) {
+	t.Helper()
+	testkit.WaitFor(t, 10*time.Second, "a committed reader cache file with "+id, func() bool {
+		for _, f := range readerCacheTexts(t, s) {
+			if strings.Contains(f, "Message-ID: "+id) && strings.Contains(f, body) {
+				return true
+			}
+		}
+		return false
+	})
+	n := asked()
+	code, line, lines := readerArticle(t, c, id)
+	head, got := splitArticle(lines)
+	if code != 220 || headerValue(head, "Message-ID") != id || !slices.Equal(got, []string{body}) {
+		t.Errorf("ARTICLE %s again: %d %q, Message-ID %q, body %q; want 220 with the article", id, code, line, headerValue(head, "Message-ID"), got)
+	}
+	if more := asked() - n; more != 0 {
+		t.Errorf("ARTICLE %s again: %d more spool requests, want none: not answered from the reader cache", id, more)
+	}
+}
+
 // readerArticle sends ARTICLE id on c and returns the reply code and line and, after 220, the
 // article's lines.
 func readerArticle(t *testing.T, c *client.Conn, id string) (int, string, []string) {
@@ -104,9 +129,10 @@ func readerArticle(t *testing.T, c *client.Conn, id string) (int, string, []stri
 // ("other": the text of <b> after "220 0 <b> article"; "diablo": "220 0 article <b>", the
 // form a Diablo spool server sends; "case": <a> with its domain in upper case, a's own text).
 // A status line that names no article, or <a> itself in either form, is served as before
-// ("noid", "own", "text"). "next": with a second spool server (priority 2) that has <a>, the
-// request goes there and the client gets <a>. "hdr": HDR by Message-ID (the spool's "head"):
-// a 221 that names another article gives 430. Fails on main: the client got the other text
+// ("noid", "own", "text"), cached, and served from the cache the second time. "next": with a
+// second spool server (priority 2) that has <a>, the request goes there, the client gets <a>,
+// and it is cached. "hdr": HDR by Message-ID (the spool's "head"):
+// a 221 that names another article gives 430. Fails before #571 (at 1ba00238): the client got the other text
 // as <a>, and the reader cache kept it under <a>.
 func TestReaderSpoolReplyMsgIdMismatch(t *testing.T) {
 	for _, tc := range []struct {
@@ -156,6 +182,9 @@ func TestReaderSpoolReplyMsgIdMismatch(t *testing.T) {
 					t.Errorf("the reader cache keeps %q for %s", f, a)
 				}
 			}
+			if tc.want == 220 {
+				cachedAndServed(t, s, c, a, "body of a", func() int { return sp.Count("ARTICLE") })
+			}
 		})
 	}
 
@@ -191,6 +220,7 @@ func TestReaderSpoolReplyMsgIdMismatch(t *testing.T) {
 				t.Errorf("the reader cache keeps the article %s for the request %s", b, a)
 			}
 		}
+		cachedAndServed(t, s, c, a, "body of a", func() int { return sp1.Count("ARTICLE") + sp2.Count("ARTICLE") })
 	})
 
 	// hdr: HDR by Message-ID of an article not in the overview asks the spool server "head";
@@ -232,7 +262,7 @@ func msgidLines(art []string, lines ...string) []string {
 // domain in upper case), no Message-ID ("none"), or two Message-ID headers ("two": <id>
 // then another; "same": <id> twice) are refused with 437 and 439 <id>, and no overview record
 // is written for them: GROUP e2e.test and OVER list only the articles fed as they are
-// ("plain"), with the header name in lower case ("lower") or folded ("folded"). Fails on main:
+// ("plain"), with the header name in lower case ("lower") or folded ("folded"). Fails before #571 (at 1ba00238):
 // every one but "none" was taken (235, 239), and "other" and "two" are listed in OVER under
 // the header's (the last header's) Message-ID.
 func TestReaderFeedHeaderMsgIdMismatch(t *testing.T) {

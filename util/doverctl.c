@@ -122,6 +122,7 @@ int Failures = 0;		/* moves and removals that failed: exit status 1 */
 int FileCopy = 0;
 int ActiveSeq = -1;		/* append count of dactive.kp when it was last scanned */
 int CleanOther = 0;		/* clean -o: remove the other hierarchy layout's files (D-337) */
+int ConvLeftovers = 0;		/* files convert named and left in the old layout (D-407) */
 #define READER_CONNECT_WAIT 3	/* s: ReaderRunning() waits at most this for its connect() */
 
 void
@@ -353,6 +354,15 @@ main(int ac, char **av)
 	cleanSkipped = 1;
     } else if ((Action & ACT_CLEAN) && (Action & ACT_CONVERT) && GroupMatch) {
 	printf("Clean skipped: -w limited the conversion, the files of the groups it does not name are still in the old layout; run clean after a conversion of every group\n");
+	cleanSkipped = 1;
+    } else if ((Action & ACT_CLEAN) && (Action & ACT_CONVERT) && ConvLeftovers) {
+	/*
+	 * #568 r3: an old directory can have a name of the new layout (a
+	 * hierarchy directory "ab" is a crc bucket), and clean would remove
+	 * a file there that the conversion named for the admin to check.
+	 */
+	printf("Clean skipped: the conversion left %d file(s) in the old layout that no group reads, named above, and clean could remove them; check them, then run clean\n",
+								ConvLeftovers);
 	cleanSkipped = 1;
     } else if (Action & ACT_CLEAN)
 	CleanSpool(CleanDir);
@@ -650,6 +660,492 @@ ConvertIter(const char *group, GroupHashType *dstHash, int iter, const char *ovS
 }
 
 /*
+ * ActiveRange() - the group name is in the active file now: 1, with its NB
+ * and NE in *begNo and *endNo when they are not NULL (-1 for a field the
+ * record lacks, as ScanActive() reads them); 0 when it is not there.  The
+ * file itself is asked, as dexpireover's activeHas() does, so a group that
+ * the scan of ScanActive() has not reached yet, or that -w leaves out, is
+ * found too.
+ */
+static int
+ActiveRange(const char *name, artno_t *begNo, artno_t *endNo)
+{
+    int recLen;
+    const char *rec = KPDBReadRecord(KDBActive, name, KP_LOCK, &recLen);
+
+    if (rec == NULL)
+	return(0);
+    if (begNo != NULL)
+	*begNo = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
+    if (endNo != NULL)
+	*endNo = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
+    KPDBUnlock(KDBActive, rec);
+    return(1);
+}
+
+/*
+ * ActiveIter() - the iteration number (ITER) of the group name in the
+ * active file, 0 when it has none or is not there.
+ */
+static int
+ActiveIter(const char *name)
+{
+    int recLen;
+    int iter;
+    const char *rec = KPDBReadRecord(KDBActive, name, KP_LOCK, &recLen);
+
+    if (rec == NULL)
+	return(0);
+    iter = (int)strtoul(KPDBGetField(rec, recLen, "ITER", NULL, "0"), NULL, 10);
+    KPDBUnlock(KDBActive, rec);
+    return(iter);
+}
+
+/*
+ * HierGzPair() - the group whose data file names meet those of group in the
+ * hierarchy layout method (D-325).  Plain hierarchy leaves a component of
+ * one character out of the directory (FindGroupDir()), so a group X whose
+ * last component has one character and the group X.gz have their files in
+ * one directory (e2e.x and e2e.x.gz in e2e/, x and x.gz at the top of the
+ * group home), and "d.<n>.X.gz" is the name of X's compressed data and of
+ * X.gz's plain data at once.  gz gets "<group>.gz" when that group is in
+ * the active file and its plain data names are group's compressed data
+ * names; plain gets group without its ".gz" when that group is in the
+ * active file and its compressed data names are group's plain data names;
+ * "" otherwise (hierarchy-full, crc and md5 never give two groups one
+ * name).  The directory part of a data name is the same for every block,
+ * so the names of block 0 are compared.
+ */
+static void
+HierGzPair(const char *group, GroupHashType *method, char *gz, size_t gzSize,
+						char *plain, size_t plainSize)
+{
+    size_t len = strlen(group);
+    char mine[PATH_MAX];
+    char name[PATH_MAX];
+    char z[PATH_MAX];
+    int n;
+
+    gz[0] = 0;
+    plain[0] = 0;
+    if (method->gh_type != HASHGRP_HIER)
+	return;
+    n = snprintf(mine, sizeof(mine), "%s", GFName(group, GRPFTYPE_DATA, 0, 1, 0, method));
+    if (n < 0 || (size_t)n + 3 >= sizeof(mine))
+	return;
+    /* group is X: X.gz's plain data name is "<X's plain data name>.gz" */
+    n = snprintf(name, sizeof(name), "%s.gz", group);
+    if (n > 0 && (size_t)n < gzSize &&
+	snprintf(z, sizeof(z), "%s.gz", mine) < (int)sizeof(z) &&
+	strcmp(GFName(name, GRPFTYPE_DATA, 0, 1, 0, method), z) == 0 &&
+	ActiveRange(name, NULL, NULL))
+	snprintf(gz, gzSize, "%s", name);
+    /* group is X.gz: its plain data name is "<X's plain data name>.gz" */
+    if (len > 3 && strcmp(group + len - 3, ".gz") == 0 && len - 3 < plainSize) {
+	snprintf(name, sizeof(name), "%.*s", (int)(len - 3), group);
+	n = snprintf(z, sizeof(z), "%s.gz", GFName(name, GRPFTYPE_DATA, 0, 1, 0, method));
+	if (n > 0 && (size_t)n < sizeof(z) && strcmp(z, mine) == 0 &&
+	    ActiveRange(name, NULL, NULL))
+	    snprintf(plain, plainSize, "%s", name);
+    }
+}
+
+/*
+ * GzMagic() - the file path begins with the gzip magic bytes 0x1f 0x8b: 1;
+ * with other bytes, or it is shorter than two bytes: 0; -1 when it cannot
+ * be read, or is no regular file.  The article headers that dreaderd writes
+ * into a plain data file never begin with them.  The file is opened first
+ * and then looked at (fstat()), so what is read is what was checked; with
+ * O_NONBLOCK a FIFO at the name does not hold the open (it has no effect on
+ * reading a regular file).
+ */
+static int
+GzMagic(const char *path)
+{
+    unsigned char magic[2];
+    struct stat st;
+    ssize_t n;
+    int fd;
+
+    if ((fd = open(path, O_RDONLY | O_NONBLOCK)) < 0)
+	return(-1);
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+	close(fd);
+	return(-1);
+    }
+    n = read(fd, magic, sizeof(magic));
+    close(fd);
+    if (n < 0)
+	return(-1);
+    return(n == 2 && magic[0] == 0x1f && magic[1] == 0x8b);
+}
+
+/*
+ * SameBytes() - the regular files a and b have the same contents: 1; else,
+ * also when one of them cannot be read or is no regular file, 0.  Both are
+ * opened first and then looked at (fstat()), so the files compared are the
+ * ones checked (a stat() by name before the open() could look at another
+ * file than the one opened); O_NONBLOCK as in GzMagic().
+ */
+static int
+SameBytes(const char *a, const char *b)
+{
+    char ba[8192];
+    char bb[8192];
+    struct stat sa;
+    struct stat sb;
+    int fa;
+    int fb;
+    int same = 0;
+
+    if ((fa = open(a, O_RDONLY | O_NONBLOCK)) < 0)
+	return(0);
+    if ((fb = open(b, O_RDONLY | O_NONBLOCK)) < 0) {
+	close(fa);
+	return(0);
+    }
+    if (fstat(fa, &sa) != 0 || fstat(fb, &sb) != 0 || !S_ISREG(sa.st_mode) ||
+	!S_ISREG(sb.st_mode) || sa.st_size != sb.st_size) {
+	close(fa);
+	close(fb);
+	return(0);
+    }
+    for (;;) {
+	ssize_t na = read(fa, ba, sizeof(ba));
+	ssize_t nb;
+	ssize_t got = 0;
+
+	if (na <= 0) {
+	    same = (na == 0 && read(fb, bb, 1) == 0);
+	    break;
+	}
+	while (got < na && (nb = read(fb, bb + got, na - got)) > 0)
+	    got += nb;
+	if (got != na || memcmp(ba, bb, na) != 0)
+	    break;
+    }
+    close(fa);
+    close(fb);
+    return(same);
+}
+
+/*
+ * PairBlockOf() - D-407: artBase is the base of a data block of the group g
+ * in the hierarchy layout method within its article range: g is in the
+ * active file with NB <= NE, has an over file in this layout, artBase is a
+ * multiple of its articles per data file (from the over file's header, as
+ * ConvertHash() reads it) and the block holds an article of NB..NE.  When
+ * the header cannot be read, any base up to NE counts.  1 when so, else 0.
+ * Called in the group home.
+ */
+static int
+PairBlockOf(const char *g, GroupHashType *method, artno_t artBase)
+{
+    char ov[PATH_MAX];
+    struct stat st;
+    OverHead oh;
+    artno_t begNo;
+    artno_t endNo;
+    artno_t mask;
+    int r;
+
+    if (!ActiveRange(g, &begNo, &endNo) || begNo > endNo)
+	return(0);
+    if (snprintf(ov, sizeof(ov), "%s", GFName(g, GRPFTYPE_OVER, 0, 1, 0, method)) >= (int)sizeof(ov))
+	return(0);
+    /* no over file: g has nothing to read, and convert skips it */
+    if (stat(ov, &st) != 0 && (errno == ENOENT || errno == ENOTDIR))
+	return(0);
+    if ((r = ReadOverHead(ov, &oh, NULL, 0)) != 0 && r != -4)
+	return(artBase <= endNo);
+    mask = OverHeadDataEntries(&oh) - 1;	/* -4: all zero, OD_HARTS */
+    return((artBase & mask) == 0 && artBase >= (begNo & ~mask) &&
+					artBase <= (endNo & ~mask));
+}
+
+/*
+ * PairGzOwner() - D-407: whose the file path is, the compressed data name of
+ * the block artBase of the group x and the plain data file name of that
+ * block of the group xgz ("<x>.gz") in the hierarchy layout method (a pair
+ * of HierGzPair()).  The same is asked whichever of the two groups is being
+ * converted, from both groups' ranges and block sizes, so that the answer
+ * does not depend on the order of the active file:
+ *   xgz reads it: the block is one of xgz's range;
+ *   x reads it: the block is one of x's range (PairBlockOf()), x has no
+ *	plain data file of it (dreaderd's MakeOverHFile() then opens path as
+ *	x's compressed data), and path holds gzip data or cannot be read
+ *	(GzMagic()).
+ * PAIR_GZ when xgz reads it and x does not: xgz's plain data; PAIR_BOTH
+ * when both do: whose it is cannot be told; PAIR_X when xgz has no article
+ * in the block and path holds gzip data (or cannot be read) at a block of
+ * x's range: x's compressed block (made by a dexpireover -z from before
+ * D-318, or moved there by a convert into plain hierarchy), which x reads,
+ * or a second, compressed copy beside x's plain file, which then moves with
+ * it (#568 r2: it stayed in the old layout, unreported); PAIR_NONE when
+ * neither group reads it and it is not x's: it stays in the old layout, and
+ * ConvertHash() names it.  *unread is set when path could not be read.
+ */
+#define PAIR_GZ		0
+#define PAIR_X		1
+#define PAIR_BOTH	2
+#define PAIR_NONE	3
+
+static int
+PairGzOwner(const char *x, const char *xgz, GroupHashType *method, artno_t artBase,
+						const char *path, int *unread)
+{
+    struct stat st;
+    int xPlain;
+    int inGz;
+    int gz;
+
+    *unread = 0;
+    xPlain = (stat(GFName(x, GRPFTYPE_DATA, artBase, 1, 0, method), &st) == 0);
+    inGz = PairBlockOf(xgz, method, artBase);
+    if (inGz && xPlain)
+	return(PAIR_GZ);		/* dreaderd reads x's plain data file */
+    if (!PairBlockOf(x, method, artBase))
+	return(inGz ? PAIR_GZ : PAIR_NONE);
+    if ((gz = GzMagic(path)) == 0)	/* not gzip data: not x's compressed data */
+	return(inGz ? PAIR_GZ : PAIR_NONE);
+    *unread = (gz < 0);
+    return(inGz ? PAIR_BOTH : PAIR_X);
+}
+
+/*
+ * ConvertPairClaimed() - D-407: before anything of group moves out of the
+ * hierarchy source layout srcHash, each block of its range begNo..endNo
+ * whose file is also a file of the other group of a pair (HierGzPair():
+ * gzPair, whose plain data is at group's compressed data names, or
+ * plainPair, whose compressed data names are group's plain data names) is
+ * looked at with PairGzOwner(): when both groups read the file (PAIR_BOTH),
+ * 1, with the reason in msg and what to do in hint; then neither group of
+ * the pair is converted, in either order of the active file: such a block
+ * is in the range of both, so the loop of each meets it, and both ask
+ * PairGzOwner() the same.  0 when no block is so.
+ */
+static int
+ConvertPairClaimed(const char *group, GroupHashType *srcHash, const char *gzPair,
+			const char *plainPair, artno_t begNo, artno_t endNo,
+			int dataEntriesMask, char *msg, size_t msgSize,
+			char *hint, size_t hintSize)
+{
+    artno_t artBase;
+
+    if (begNo > endNo)
+	return(0);
+    for (artBase = begNo & ~dataEntriesMask; ; artBase += dataEntriesMask + 1) {
+	char src[PATH_MAX];
+	char srcGz[PATH_MAX];
+	char xPlain[PATH_MAX];
+	struct stat st;
+	const char *x = NULL;
+	const char *xgz = NULL;
+	const char *path = NULL;
+	int unread = 0;
+
+	if (snprintf(src, sizeof(src), "%s", GFName(group, GRPFTYPE_DATA, artBase, 1, 0, srcHash)) >= (int)sizeof(src) ||
+	    snprintf(srcGz, sizeof(srcGz), "%s.gz", src) >= (int)sizeof(srcGz))
+	    return(0);			/* ConvertHash() refuses the long name */
+	if (gzPair[0] && stat(srcGz, &st) == 0 &&
+	    PairGzOwner(group, gzPair, srcHash, artBase, srcGz, &unread) == PAIR_BOTH) {
+	    x = group;
+	    xgz = gzPair;
+	    path = srcGz;
+	} else if (plainPair[0] && stat(src, &st) == 0 &&
+	    PairGzOwner(plainPair, group, srcHash, artBase, src, &unread) == PAIR_BOTH) {
+	    x = plainPair;
+	    xgz = group;
+	    path = src;
+	}
+	if (x != NULL) {
+	    snprintf(xPlain, sizeof(xPlain), "%s", GFName(x, GRPFTYPE_DATA, artBase, 1, 0, srcHash));
+	    if (snprintf(msg, msgSize, "%s is the plain data file of the group %s and the compressed data of %s for a block of the articles of both, %s has no plain data file %s for it (D-325), and the file %s: whose it is cannot be told",
+				path, xgz, x, x, xPlain,
+				unread ? "cannot be read" : "holds gzip data") < 0 ||
+		snprintf(hint, hintSize, "if it is the compressed data of %s, decompress it to %s and remove it, then run convert again",
+				x, xPlain) < 0)
+		hint[0] = 0;
+	    return(1);
+	}
+	/* no base past the block of endNo is computed: it may be above LL_MAX */
+	if (artBase >= (endNo & ~dataEntriesMask))
+	    break;
+    }
+    return(0);
+}
+
+/*
+ * ConvertPairDest() - D-408: in a plain hierarchy destination dstHash the
+ * compressed data name of a group X whose X.gz is in the active file is
+ * X.gz's plain data file name (HierGzPair(): dstGzPair), so no compressed
+ * block of X can be moved there: it would take X.gz's name, and dreaderd
+ * would write X.gz's articles of that block into it (dexpireover -z keeps
+ * X's data plain in that layout for the same reason, D-318).  A group X
+ * with the compressed file of a block of its range in the old layout
+ * (srcHash, iteration iter: its own names, ConvertHash() found its over
+ * file there) is not converted, whichever group the active file lists
+ * first and whatever is at the new names, so also with -n, where nothing
+ * reserves the names of a group checked before: 1 with the reason in msg
+ * and what to do in hint (keep the block plain; when the old layout has
+ * both files of the block, dreaderd reads the plain one, and the two may
+ * differ, so neither is to be written over or removed unseen).  0 when it
+ * has none.
+ */
+static int
+ConvertPairDest(const char *group, const char *dstGzPair, GroupHashType *srcHash,
+		GroupHashType *dstHash, int iter, artno_t begNo, artno_t endNo,
+		int dataEntriesMask, char *msg, size_t msgSize, char *hint, size_t hintSize)
+{
+    artno_t artBase;
+
+    if (begNo > endNo)
+	return(0);
+    for (artBase = begNo & ~dataEntriesMask; ; artBase += dataEntriesMask + 1) {
+	char src[PATH_MAX];
+	char srcGz[PATH_MAX];
+	char dstGz[PATH_MAX];
+	struct stat st;
+	int r;
+
+	if (snprintf(src, sizeof(src), "%s", GFName(group, GRPFTYPE_DATA, artBase, 1, iter, srcHash)) >= (int)sizeof(src) ||
+	    snprintf(srcGz, sizeof(srcGz), "%s.gz", src) >= (int)sizeof(srcGz) ||
+	    snprintf(dstGz, sizeof(dstGz), "%s.gz", GFName(group, GRPFTYPE_DATA, artBase, 1, 0, dstHash)) >= (int)sizeof(dstGz))
+	    return(0);			/* ConvertDataTaken() refuses the long name */
+	if (stat(srcGz, &st) == 0) {
+	    if (stat(src, &st) == 0)
+		r = snprintf(hint, hintSize, "the block has two files, %s and %s, both of %s, and dreaderd reads %s: they may differ, so compare them (gzip -dc %s | cmp - %s); then move %s out of the group home (keep it if they differ) and run convert again",
+				src, srcGz, group, src, srcGz, src, srcGz);
+	    else
+		r = snprintf(hint, hintSize, "keep the block plain: decompress %s to %s and remove %s, then run convert again",
+				srcGz, src, srcGz);
+	    if (r < 0 ||
+		snprintf(msg, msgSize, "its data block %s is compressed, and in plain hierarchy its compressed data name %s is the plain data file name of the group %s (D-325)",
+				srcGz, dstGz, dstGzPair) < 0)
+		msg[0] = 0;
+	    return(1);
+	}
+	/* no base past the block of endNo is computed: it may be above LL_MAX */
+	if (artBase >= (endNo & ~dataEntriesMask))
+	    break;
+    }
+    return(0);
+}
+
+/*
+ * OldIterOf() - D-408, #568 r3: the iteration of the group x's files in the
+ * old layout srcHash, as ConvertHash() finds it, when that is x's ITER: its
+ * over file at ITER names x, or has a header that names no group (version
+ * 1) or is all zero, which ConvertHash() takes as x's.  1 with ITER in
+ * *iter; 0 (ITER in *iter) when that is not shown: no over file there, one
+ * of another group, or a header that cannot be read; ConvertHash() then
+ * goes up past it, or skips or refuses x.  Called in the group home.
+ */
+static int
+OldIterOf(const char *x, GroupHashType *srcHash, int *iter)
+{
+    OverHead oh;
+    int r;
+
+    *iter = ActiveIter(x);
+    r = ReadOverHead(GFName(x, GRPFTYPE_OVER, 0, 1, *iter, srcHash), &oh, NULL, 0);
+    return(r == -4 || (r == 0 && OverHeadGroup(&oh, x, NULL, 0) != 0));
+}
+
+/*
+ * ConvertPairHint() - D-408: the hint for the group X.gz, whose new plain
+ * data name dst holds another file, when dst is also the compressed data
+ * name of the group X (plainPair) in a plain hierarchy destination dstHash;
+ * src and srcGz are X.gz's names of the block artBase in the old layout
+ * srcHash, hasPlain and hasGz whether it has them.  This run never moves a
+ * compressed block of X there (ConvertPairDest()), so the file is from an
+ * earlier run or another program.  Only what is shown is said, and no file
+ * whose owner is not shown is to be removed or written over: a file with
+ * the bytes of src is X.gz's own copy, left by a convert -m stopped before
+ * it removed src; with only srcGz in the old layout, a dstGz with the bytes
+ * of srcGz shows that a convert -m copied the block, but not that dst is
+ * the plain file of that copy, which dreaderd reads first, so dst is to be
+ * checked before srcGz goes (#568 r2); a file that is no gzip data may be
+ * X.gz's plain file that a convert stopped between its two renames left
+ * there.  Gzip data: a file with the bytes of X's compressed file at its
+ * old name is a copy of it (X's own refusal says how to keep the block
+ * plain in the old layout, the one way given, #568 r2); the old name is
+ * the one of the iteration ConvertHash() would find, and where that is not
+ * shown to be X's ITER (OldIterOf()) the hint says that whose the file is
+ * could not be established (#568 r3); next to X's plain
+ * data file at its new name it is not to be decompressed onto that file
+ * (dreaderd reads that one for X, and the two may differ); with X
+ * converted and no plain file of the block it may be X's only copy, to be
+ * decompressed; with X not converted it is no copy of X's old file, and it
+ * is not to be decompressed here.  Else whose the file is cannot be told.
+ * 1 with the hint.
+ */
+static int
+ConvertPairHint(const char *plainPair, GroupHashType *srcHash, GroupHashType *dstHash,
+		artno_t artBase, const char *dst, const char *dstGz,
+		const char *src, const char *srcGz, int hasPlain, int hasGz,
+		char *hint, size_t hintSize)
+{
+    char xPlain[PATH_MAX];
+    char xOldGz[PATH_MAX];
+    char xOver[PATH_MAX];
+    struct stat st;
+    const char *isGz;
+    int gz;
+    int r;
+
+    snprintf(xPlain, sizeof(xPlain), "%.*s", (int)(strlen(dst) - 3), dst);
+    gz = GzMagic(dst);
+    isGz = (gz > 0) ? "is gzip data" : "cannot be read";
+    if (hasPlain && SameBytes(dst, src))
+	r = snprintf(hint, hintSize, "%s is a copy of %s (the same bytes), left by a convert -m stopped before it removed %s: remove the copy %s and run convert again",
+				dst, src, src, dst);
+    else if (!hasPlain && hasGz && lstat(dstGz, &st) == 0 && SameBytes(dstGz, srcGz))
+	/* dst is not shown to be of the copy: dreaderd reads it first (#568 r2) */
+	r = snprintf(hint, hintSize, "%s has the bytes of %s: a convert -m stopped before it removed %s copied this block, and %s should be the plain file of the same copy, which dreaderd reads before %s: check that %s holds this group's data of the block; if it does, remove %s and run convert again; if not, move %s out of the group home and remove %s, the copy, then run convert again",
+				dstGz, srcGz, srcGz, dst, dstGz, dst, srcGz, dst, dstGz);
+    else if (!hasPlain && hasGz && gz == 0 && lstat(dstGz, &st) != 0)
+	r = snprintf(hint, hintSize, "%s is no gzip data, so not the compressed data of the group %s (D-325): it may be the group's own plain data file, left there by a convert stopped between the moves of the plain and the .gz file of the block; if it is, move it back to %s and run convert again",
+				dst, plainPair, src);
+    else if (gz != 0) {
+	/*
+	 * X's data of this block: in the old layout while X is not converted
+	 * (its over file is not at its new name), where its own refusal
+	 * (ConvertPairDest()) says how to keep a compressed block plain; one
+	 * way only, so that X does not end with a plain file in both layouts
+	 * (#568 r2).  The old name is that of X's ITER, as dreaderd names it.
+	 */
+	int xIter;
+	int known = OldIterOf(plainPair, srcHash, &xIter);
+
+	snprintf(xOldGz, sizeof(xOldGz), "%s.gz",
+		GFName(plainPair, GRPFTYPE_DATA, artBase, 1, xIter, srcHash));
+	snprintf(xOver, sizeof(xOver), "%s", GFName(plainPair, GRPFTYPE_OVER, 0, 1, 0, dstHash));
+	if (known && SameBytes(dst, xOldGz))
+	    r = snprintf(hint, hintSize, "%s is a copy of %s (the same bytes), the compressed data of the group %s, which is still at its old name, left by a convert -m stopped before it removed it (D-325): keep %s, move the copy out of the group home, and run convert again; %s itself is converted once that block is plain, as its own message says",
+				dst, xOldGz, plainPair, xOldGz, plainPair);
+	else if (lstat(xPlain, &st) == 0)
+	    r = snprintf(hint, hintSize, "%s %s, and in plain hierarchy it is also the compressed data name of the group %s, which has the plain data file %s of this block, read by dreaderd for it (D-325): do not remove it, and do not decompress it onto %s, as the two may differ; compare them and move it out of the group home once you know it is not needed, then run convert again",
+				dst, isGz, plainPair, xPlain, xPlain);
+	else if (stat(xOver, &st) == 0)
+	    r = snprintf(hint, hintSize, "%s %s, and in plain hierarchy it is also the compressed data name of the group %s, which is converted and has no plain data file %s of this block (D-325): if it is the compressed data of %s, decompress it to %s and remove it, then run convert again",
+				dst, isGz, plainPair, xPlain, plainPair, xPlain);
+	else if (known)
+	    r = snprintf(hint, hintSize, "%s %s, and in plain hierarchy it is also the compressed data name of the group %s, which is not converted yet (D-325), and it is no copy of %s: do not remove it and do not decompress it here; compare it with the data of %s of this block in the old layout, and move it out of the group home once you know it is not needed, then run convert again",
+				dst, isGz, plainPair, xOldGz, plainPair);
+	else
+	    /* #568 r3: the old file compared would not be the one convert moves */
+	    r = snprintf(hint, hintSize, "%s %s, and in plain hierarchy it is also the compressed data name of the group %s, which is not converted yet (D-325); whose it is could not be established, as the old files of %s are not shown to be at its iteration number %d: do not remove it and do not decompress it here; compare it with the data of %s of this block in the old layout, and move it out of the group home once you know it is not needed, then run convert again",
+				dst, isGz, plainPair, plainPair, xIter, plainPair);
+    } else
+	r = snprintf(hint, hintSize, "%s is no gzip data and not a copy of the group's own data file, and in plain hierarchy it is also the compressed data name of the group %s (D-325): whose it is cannot be told; do not remove it, and move it out of the group home once you know whose it is, then run convert again",
+				dst, plainPair);
+    if (r < 0)
+	hint[0] = 0;
+    return(1);
+}
+
+/*
  * ConvertDataTaken() - the check of the data file names of group in the new
  * layout before any of its files moves (D-317): 1 and the first name that
  * holds another file in taken, 0 when none does, -1 when a name is too long.
@@ -677,12 +1173,26 @@ ConvertIter(const char *group, GroupHashType *dstHash, int iter, const char *ovS
  * run stopped between the two renames of MoveGroupBlock() (#537 r1 F6), or,
  * with the new .gz name taken too, both copies of a -m run stopped between
  * its two unlinks; at a name a file moves onto, a copy of a -m run stopped
- * before it removed the source (#537 check L4).
+ * before it removed the source (#537 check L4).  None of these when the
+ * new plain name of the group X.gz is also the compressed data name of the
+ * group X in a plain hierarchy destination (dstPlainPair): the file may be
+ * X's data, and ConvertPairHint() says only what it shows (D-408).  There
+ * the .gz name of a group X whose X.gz is in the active file (dstGzPair)
+ * is X.gz's plain data name: X with a compressed block is refused before
+ * (ConvertPairDest()), and when X has only the plain file of a block, the
+ * file of X.gz at that name stays beside X's block, as it does in that
+ * layout (dreaderd reads X's plain file first, and dexpireover -z keeps X's
+ * data plain there, D-318), so the name is not looked at; it refused X
+ * when the active file listed X.gz first.  gzPair: with a hierarchy source,
+ * the group whose plain data files are at the group's .gz data names
+ * (D-407); such a file is the group's compressed block only when
+ * PairGzOwner() says so, as ConvertHash() moves it.
  */
 static int
 ConvertDataTaken(const char *group, GroupHashType *srcHash, GroupHashType *dstHash,
 			int iter, int newIter, artno_t begNo, artno_t endNo,
-			int dataEntriesMask, char *taken, size_t takenSize,
+			int dataEntriesMask, const char *gzPair, const char *dstGzPair,
+			const char *dstPlainPair, char *taken, size_t takenSize,
 			char *hint, size_t hintSize)
 {
     artno_t artBase;
@@ -708,15 +1218,24 @@ ConvertDataTaken(const char *group, GroupHashType *srcHash, GroupHashType *dstHa
 	/* the group's files are looked for as ConvertHash() moves them */
 	hasPlain = (stat(src, &st) == 0);
 	hasGz = (stat(srcGz, &st) == 0);
+	if (hasGz && gzPair[0]) {
+	    int unread;
+
+	    hasGz = (PairGzOwner(group, gzPair, srcHash, artBase, srcGz, &unread) == PAIR_X);
+	}
 	if (hasPlain || hasGz) {
 	    if (hasPlain ? !ConvertDestFree(src, dst) : !ConvertAltFree(src, dst))
 		name = dst;
-	    else if (hasGz ? !ConvertDestFree(srcGz, dstGz) : !ConvertAltFree(srcGz, dstGz))
+	    else if (hasGz ? !ConvertDestFree(srcGz, dstGz) :
+			     !dstGzPair[0] && !ConvertAltFree(srcGz, dstGz))
 		name = dstGz;
 	    if (name) {
 		snprintf(taken, takenSize, "%s", name);
 		if (lstat(name, &st) == 0 && S_ISREG(st.st_mode)) {
-		    if (name == dst && !hasPlain && lstat(dstGz, &st) != 0)
+		    if (dstPlainPair[0] && name == dst)
+			ConvertPairHint(dstPlainPair, srcHash, dstHash, artBase, dst, dstGz, src, srcGz,
+						hasPlain, hasGz, hint, hintSize);
+		    else if (name == dst && !hasPlain && lstat(dstGz, &st) != 0)
 			snprintf(hint, hintSize, "%s may be the group's own plain data file, left there by a convert stopped between the moves of the plain and the .gz file of the block: then move it back to %s and run convert again",
 								dst, src);
 		    else if (name == dst && !hasPlain)
@@ -746,7 +1265,12 @@ ConvertHash(const char *group, GroupHashType *srcHash, GroupHashType *dstHash, i
     char dir[PATH_MAX];
     char taken[PATH_MAX];
     char other[PATH_MAX];
-    char hint[4 * PATH_MAX + 256];
+    char hint[5 * PATH_MAX + 512];
+    char msg[4 * PATH_MAX + 256];
+    char gzPair[PATH_MAX];
+    char plainPair[PATH_MAX];
+    char dstGzPair[PATH_MAX];
+    char dstPlainPair[PATH_MAX];
     char why[256];
     const char *tooLong;
     int rh;
@@ -880,6 +1404,39 @@ ConvertHash(const char *group, GroupHashType *srcHash, GroupHashType *dstHash, i
 	printf("Converting %s -> %s\n", path1, path2);
     /* the entry count is the old file's, read before it moves */
     dataEntriesMask = OverHeadDataEntries(&oh) - 1;
+    /*
+     * D-407: with plain hierarchy as the source, the compressed data names
+     * of a group X whose last component has one character are the plain
+     * data files of the group X.gz, when that group exists (HierGzPair(),
+     * D-325).  Such a file moves with X.gz as its plain data, and with X as
+     * its compressed data only when X alone reads it (PairGzOwner(): a
+     * block of X's range with no plain file of X, gzip data, and no block
+     * of X.gz's range); before, it went with X, which took X.gz's data away
+     * when the active file listed X first.  When both read it, neither
+     * group is converted (ConvertPairClaimed()), in either order.
+     */
+    HierGzPair(group, srcHash, gzPair, sizeof(gzPair), plainPair, sizeof(plainPair));
+    if ((gzPair[0] || plainPair[0]) &&
+	ConvertPairClaimed(group, srcHash, gzPair, plainPair, begNo, endNo,
+			dataEntriesMask, msg, sizeof(msg), hint, sizeof(hint))) {
+	printf("Cannot convert %s: %s, nothing moved\n", group, msg);
+	printf("  %s\n", hint);
+	++Failures;
+	return;
+    }
+    if (gzPair[0] && VerboseOpt)
+	printf("%s: its .gz data file names are the plain data files of the group %s (D-325)\n",
+							group, gzPair);
+    /* D-408: X with a compressed block into plain hierarchy beside X.gz */
+    HierGzPair(group, dstHash, dstGzPair, sizeof(dstGzPair), dstPlainPair, sizeof(dstPlainPair));
+    if (dstGzPair[0] &&
+	ConvertPairDest(group, dstGzPair, srcHash, dstHash, srcIter, begNo, endNo,
+			dataEntriesMask, msg, sizeof(msg), hint, sizeof(hint))) {
+	printf("Cannot convert %s: %s, nothing moved\n", group, msg);
+	printf("  %s\n", hint);
+	++Failures;
+	return;
+    }
     taken[0] = 0;
     if (dstHash->gh_type != HASHGRP_HIER) {
 	newIter = ConvertIter(group, dstHash, iter, path1, path2, sizeof(path2),
@@ -917,7 +1474,8 @@ ConvertHash(const char *group, GroupHashType *srcHash, GroupHashType *dstHash, i
 								path2, path1);
     } else {
 	int r = ConvertDataTaken(group, srcHash, dstHash, srcIter, newIter, begNo, endNo,
-					dataEntriesMask, other, sizeof(other), hint, sizeof(hint));
+					dataEntriesMask, gzPair, dstGzPair, dstPlainPair,
+					other, sizeof(other), hint, sizeof(hint));
 
 	if (r < 0) {
 	    printf("Path too long for data file of %s\n", group);
@@ -968,6 +1526,28 @@ ConvertHash(const char *group, GroupHashType *srcHash, GroupHashType *dstHash, i
 	hasGz = (bad == NULL && stat(srcGz, &st) == 0);
 	if (bad == NULL && !hasGz && errno != ENOENT && errno != ENOTDIR)
 	    bad = srcGz;
+	/*
+	 * The .gz name is also the plain data file of the group gzPair (D-407):
+	 * the group's compressed block only when it alone reads it.
+	 */
+	if (hasGz && gzPair[0]) {
+	    int unread;
+	    int owner = PairGzOwner(group, gzPair, srcHash, artBase, srcGz, &unread);
+
+	    hasGz = (owner == PAIR_X);
+	    if (hasGz && VerboseOpt)
+		printf("%s: compressed data of %s, in no block of the articles of %s (D-325), moved with %s\n",
+							srcGz, group, gzPair, group);
+	    /*
+	     * Also without -v: the admin removes the old directories by
+	     * hand, and a clean in the same command is skipped (main()).
+	     */
+	    if (owner == PAIR_NONE) {
+		printf("%s: not moved, it stays in the old layout: neither %s nor %s reads it (%s has no article in that block) (D-325); check it before you remove the old directories or run clean\n",
+							srcGz, group, gzPair, gzPair);
+		++ConvLeftovers;
+	    }
+	}
 	if (bad != NULL) {
 	    printf("Cannot convert %s: cannot stat the data file %s (%s), it and the over file %s not moved: fix the error and run convert again\n",
 							group, bad, strerror(errno), ovSrc);

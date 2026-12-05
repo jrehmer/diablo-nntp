@@ -321,34 +321,51 @@ CancelReader(char *grpinfo)
 		dcancelFreeOverInfo(ov);
 }
 
+/*
+ * Return the Message-ID of the article in buf (a static buffer), or NULL.
+ * buf holds size bytes: the spool header (headLen bytes), then the
+ * article, whose header block is the hdrLen bytes after the spool header.
+ * The header block is scanned from its first byte to its last, and never
+ * past size bytes (a damaged spool header may claim more).  A header line
+ * starts at the start of the block or after a newline.
+ */
 char *
-getMsgId(int fd, char *buf, int hdrLen)
+getMsgId(const char *buf, int size, int headLen, uint32 hdrLen)
 {
     static char msgid[MAXMSGIDLEN + 1];
-    char *p;
-    char *q;
+    const char *p;
+    const char *q;
+    const char *end;
     int n;
 
     bzero(msgid, sizeof(msgid));
-    p = buf;
-    while (p - buf < hdrLen - 15 && (*p != '\n' ||
-				strncasecmp(p, "\nMessage-ID:", 12) != 0))
-	p++;
-    if (strncasecmp(p, "\nMessage-ID:", 12) != 0) {
+    if (headLen < 0 || headLen > size) {
 	fprintf(stderr, "Cannot find Message-ID header!\n");
 	return(NULL);
     }
-    p += 12;
-    while (isspace((unsigned char)*p))
+    p = buf + headLen;
+    end = (hdrLen < (uint32)(size - headLen)) ? p + hdrLen : buf + size;
+    for (;;) {
+	if (end - p < 11) {
+	    fprintf(stderr, "Cannot find Message-ID header!\n");
+	    return(NULL);
+	}
+	if (strncasecmp(p, "Message-ID:", 11) == 0)
+	    break;
+	if ((q = memchr(p, '\n', end - p)) == NULL) {
+	    fprintf(stderr, "Cannot find Message-ID header!\n");
+	    return(NULL);
+	}
+	p = q + 1;
+    }
+    p += 11;
+    while (p < end && isspace((unsigned char)*p))
 	p++;
-    if (*p != '<') {
+    if (p == end || *p != '<') {
 	fprintf(stderr, "Invalid Message-ID header!\n");
 	return(NULL);
     }
-    q = p;
-    while (q - buf < hdrLen && *q != '>')
-	q++;
-    if (*q != '>') {
+    if ((q = memchr(p, '>', end - p)) == NULL) {
 	fprintf(stderr, "Invalid Message-ID header!\n");
 	return(NULL);
     }
@@ -571,9 +588,10 @@ rewriteFile(HistoryList *hl_file)
 	    break;
 
 	/*
-	 * Extract the Message-ID from the article headers
+	 * Extract the Message-ID from the article headers (artBuf starts
+	 * with the spool header)
 	 */
-	msgid = getMsgId(oldf, artBuf, artHdr.ArtHdrLen);
+	msgid = getMsgId(artBuf, artSize, artHdr.HeadLen, artHdr.ArtHdrLen);
 	if (msgid == NULL)
 	    break;
 	hv = msgidhash(msgid);

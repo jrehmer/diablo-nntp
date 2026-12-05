@@ -105,6 +105,8 @@ typedef struct NcmStats {
     int		hi_Refused;	/* expired entries added (-p)		*/
     int		hi_Errors;
     int		sp_Handed;	/* Message-IDs given to dcancel -s	*/
+    int		sp_Failed;	/* dcancel -s did not exit 0		*/
+    int		sp_Status;	/*  its exit status, -1 if none	*/
 } NcmStats;
 
 typedef struct CtlEnt {
@@ -165,7 +167,8 @@ static int OverMsgIdCheck(NcmOver *ov, artno_t artNo, int seekPos, int bytes, co
 static int HeaderMsgIdIs(const char *map, size_t n, const char *msgid);
 static int CancelSlot(NcmOver *ov, artno_t artNo, hash_t hv);
 static void FeederActions(Notice *n, NcmStats *st);
-static int SpoolRemove(char **ids, int nids);
+static int SpoolRemove(char **ids, int nids, int *handed, int *status);
+static int WaitChild(pid_t pid, int *wstatus);
 static const char *FindGpgv(void);
 static char *xstrdup(const char *s);
 static void *xrealloc(void *p, size_t n);
@@ -219,6 +222,12 @@ main(int ac, char **av)
     int n;
     int nfiles = 0;
     char **files;
+
+    /*
+     * dnocem waits for its child processes (gpgv, dcancel), so it uses
+     * the default SIGCHLD handling
+     */
+    signal(SIGCHLD, SIG_DFL);
 
     LoadDiabloConfig(ac, av);
     OpenLog("dnocem", LOG_PID|LOG_NDELAY);
@@ -1264,7 +1273,9 @@ UidAddress(const char *uid, size_t len, char *addr, size_t size)
  *	Good only if gpgv exits 0, says GOODSIG and the address of its user
  *	id (UidAddress()) is the notice's Issuer address, ignoring case, and
  *	no signature of the block is BADSIG, ERRSIG or of a missing key.
- *	Returns 1 if good.
+ *	Returns 1 if good.  gpgv is waited for with WaitChild(): when its
+ *	exit status cannot be had, the notice is not verified (an error, as
+ *	when gpgv is killed).
  */
 static int
 CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
@@ -1281,6 +1292,8 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
     char *out = NULL;
     size_t outLen = 0;
     int status = 0;
+    int waited;
+    int waitErr = 0;
     int good = 0;
     int bad = 0;
     char badWhat[128] = "";
@@ -1347,8 +1360,8 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
 	    outLen += r;
     }
     close(fds[0]);
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
-	;
+    if ((waited = WaitChild(pid, &status)) < 0)
+	waitErr = errno;
     if (DebugOpt < 2)
 	unlink(tmpfile);
 
@@ -1397,6 +1410,16 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
     }
     free(out);
 
+    /*
+     * gpgv's exit status is part of the verdict: without it the notice
+     * is not verified, an error (-Q keeps the notice)
+     */
+    if (waited < 0) {
+	snprintf(why, whysz, "cannot get the exit status of %s: %s",
+	    GpgvPath, strerror(waitErr));
+	ExitCode = 1;
+	return(0);
+    }
     if (WIFEXITED(status) && WEXITSTATUS(status) == 9 && !good && !bad) {
 	snprintf(why, whysz, "cannot run %s", GpgvPath);
 	ExitCode = 1;
@@ -1527,7 +1550,13 @@ ProcessNotice(char *buf, size_t len, const char *source)
 	    st.hi_Expired, st.hi_Missing, st.hi_Refused, st.hi_Errors ? ", errors" : "");
     if (SpoolOpt && l < sizeof(line))
 	l += snprintf(line + l, sizeof(line) - l, "; spool: %d to dcancel -s", st.sp_Handed);
-    ncmLog((st.rd_Errors || st.hi_Errors) ? LOG_ERR : LOG_NOTICE, "%s", line);
+    if (st.sp_Failed && l < sizeof(line)) {
+	if (st.sp_Status > 0)
+	    l += snprintf(line + l, sizeof(line) - l, ", which failed (exit %d)", st.sp_Status);
+	else
+	    l += snprintf(line + l, sizeof(line) - l, ", which failed");
+    }
+    ncmLog((st.rd_Errors || st.hi_Errors || st.sp_Failed) ? LOG_ERR : LOG_NOTICE, "%s", line);
     FreeNotice(&n);
 }
 
@@ -1656,12 +1685,8 @@ FeederActions(Notice *n, NcmStats *st)
 	    }
 	}
     }
-    if (nspool > 0) {
-	if (SpoolRemove(spool, nspool) == 0)
-	    st->sp_Handed = nspool;
-	else
-	    ++st->hi_Errors;
-    }
+    if (nspool > 0 && SpoolRemove(spool, nspool, &st->sp_Handed, &st->sp_Status) < 0)
+	st->sp_Failed = 1;
     free(spool);
 }
 
@@ -1669,14 +1694,17 @@ FeederActions(Notice *n, NcmStats *st)
  * SpoolRemove() - run "dcancel -s" (diablo's home dbin/dcancel, with -C
  *		   if dnocem got one) with the Message-IDs on its standard
  *		   input; its output goes to dnocem's.  Returns 0 if it
- *		   exited 0.
+ *		   exited 0.  *handed is set to the number of Message-IDs
+ *		   written to its input (0 if it was not started), *status
+ *		   to its exit status (-1 if it was not started, did not
+ *		   exit, or its status could not be had: a failure too).
  */
 static int
-SpoolRemove(char **ids, int nids)
+SpoolRemove(char **ids, int nids, int *handed, int *status)
 {
     int pfd[2];
     pid_t pid;
-    int status = 0;
+    int wstatus = 0;
     int i;
     char *argv[5];
     int ac = 0;
@@ -1689,6 +1717,8 @@ SpoolRemove(char **ids, int nids)
     }
     argv[ac] = NULL;
 
+    *handed = 0;
+    *status = -1;
     if (pipe(pfd) < 0) {
 	ncmLog(LOG_ERR, "dcancel -s: pipe: %s", strerror(errno));
 	ExitCode = 1;
@@ -1720,16 +1750,44 @@ SpoolRemove(char **ids, int nids)
 	}
 	close(pfd[1]);
 	signal(SIGPIPE, osig);
+	*handed = i;
     }
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
-	;
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-	ncmLog(LOG_ERR, "%s -s exited with status %d", DcancelPath,
-	    WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+    if (WaitChild(pid, &wstatus) < 0) {
+	ncmLog(LOG_ERR, "%s -s: cannot get its exit status: %s", DcancelPath,
+	    strerror(errno));
+	ExitCode = 1;
+	return(-1);
+    }
+    if (WIFEXITED(wstatus))
+	*status = WEXITSTATUS(wstatus);
+    if (*status != 0) {
+	ncmLog(LOG_ERR, "%s -s exited with status %d", DcancelPath, *status);
 	ExitCode = 1;
 	return(-1);
     }
     return(0);
+}
+
+/*
+ * WaitChild() - wait for the child pid to end, again after EINTR.
+ *		 Returns 0 with its wait status in *wstatus, or -1 with
+ *		 errno set when waitpid() gives no status for it.
+ *		 *wstatus is not to be used then.  main() sets the default
+ *		 SIGCHLD handling, so the system keeps a child's status
+ *		 until it is waited for.
+ */
+static int
+WaitChild(pid_t pid, int *wstatus)
+{
+    pid_t r;
+
+    while ((r = waitpid(pid, wstatus, 0)) < 0 && errno == EINTR)
+	;
+    if (r == pid)
+	return(0);
+    if (r >= 0)
+	errno = ECHILD;
+    return(-1);
 }
 
 static int
