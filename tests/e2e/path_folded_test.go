@@ -442,3 +442,66 @@ func TestPathFoldedLongLine(t *testing.T) {
 		}
 	}
 }
+
+// TestPathFirstElementAlias (D-405): the first Path: element is checked against the
+// sending peer's aliases (PathElmMatches()); when it matches none, the feeder puts
+// "<peer>.MISMATCH!" in front of it in the stored Path:. White space between that element
+// and its "!" is FWS (RFC 5536 3.1.5) and not part of the element; white space inside it is.
+// pathNewsfeeds (the peer has alias e2e.peer); input -> expected, by IHAVE and TAKETHIS, all
+// accepted (235, 239):
+//
+//   - "e2e.peer !one.example!not-for-mail", "e2e.peer<TAB>!...", and folded before the "!"
+//     ("e2e.peer" CRLF " !one.example!not-for-mail", "e2e.peer " CRLF " !...") -> the stored
+//     Path: is "e2e.test!" + the value as it came, no ".MISMATCH!".
+//   - "e2e.peer extra!one.example!not-for-mail", and the same folded ("e2e.peer extra" CRLF
+//     " !...") -> compared as "e2e.peer extra", which is no alias: the stored Path: is
+//     "e2e.test!<peer>.MISMATCH!" + the value. On 6a3f635b the element ended at the first
+//     white space ("e2e.peer"), matched, and got no ".MISMATCH!".
+func TestPathFirstElementAlias(t *testing.T) {
+	s := NewSite(t, SiteOptions{Newsfeeds: pathNewsfeeds})
+	type aliasCase struct {
+		value    string
+		mismatch bool // ".MISMATCH!" expected in the stored Path:
+	}
+	cases := []aliasCase{
+		{" e2e.peer !one.example!not-for-mail", false},
+		{" e2e.peer\t!one.example!not-for-mail", false},
+		{" e2e.peer\r\n !one.example!not-for-mail", false},
+		{" e2e.peer \r\n !one.example!not-for-mail", false},
+		{" e2e.peer extra!one.example!not-for-mail", true},
+		{" e2e.peer extra\r\n !one.example!not-for-mail", true},
+		{pathControl, false},
+	}
+	var values []string
+	for _, c := range cases {
+		values = append(values, c.value)
+	}
+	offers := offerPath(t, s, values)
+	pathQueues(t, s, offers)
+	for _, o := range offers {
+		v := distFoldedName(o.value)
+		if want := pathCode(o.cmd); o.code != want {
+			t.Errorf("%s with Path:%s: %q, want %d", o.cmd, v, o.line, want)
+			continue
+		}
+		mismatch := cases[slices.IndexFunc(cases, func(c aliasCase) bool { return c.value == o.value })].mismatch
+		b, err := os.ReadFile(spoolFileOf(t, s, o.id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// the stored Path: line follows the Message-ID: line (pathArticle()); wireformat is
+		// off, so the lines end in LF
+		_, rest, ok := bytes.Cut(b, []byte("Message-ID: "+o.id+"\n"))
+		line, _, _ := bytes.Cut(rest, []byte("\n"))
+		first, _, _ := strings.Cut(strings.TrimPrefix(o.value, " "), "\r\n")
+		got := string(line)
+		switch {
+		case !ok:
+			t.Errorf("%s Path:%s: no \"Message-ID: %s\" line in the spool", o.cmd, v, o.id)
+		case mismatch && !(strings.HasPrefix(got, "Path: "+PathHost+"!") && strings.HasSuffix(got, ".MISMATCH!"+first)):
+			t.Errorf("%s Path:%s: stored %q, want \"Path: %s!<peer>.MISMATCH!%s\" (the first element is no alias)", o.cmd, v, got, PathHost, first)
+		case !mismatch && got != "Path: "+PathHost+"!"+first:
+			t.Errorf("%s Path:%s: stored %q, want %q (the first element is the alias e2e.peer)", o.cmd, v, got, "Path: "+PathHost+"!"+first)
+		}
+	}
+}

@@ -823,12 +823,15 @@ PathElmMatches(const char *hlabel, const char *p, int bytes, int *pidx)
 	NFCache = feed;
     }
     /*
-     * the element ends at its "!", or at the white space before it: RFC
-     * 5536 3.1.5 allows FWS between a path-identity and the "!" (D-405)
+     * the element ends at its "!" (or at the end of the line); the white
+     * space right before that end is not part of it: RFC 5536 3.1.5 allows
+     * FWS between a path-identity and the "!" (D-405).  White space inside
+     * is kept: "peer extra!" is compared as "peer extra", not as "peer".
      */
-    for (i = 0; i < bytes && p[i] != '!' && p[i] != '\n' && p[i] != '\r' &&
-					p[i] != ' ' && p[i] != '\t'; ++i)
+    for (i = 0; i < bytes && p[i] != '!' && p[i] != '\n' && p[i] != '\r'; ++i)
 	;
+    while (i > 0 && (p[i-1] == ' ' || p[i-1] == '\t'))
+	--i;
     *pidx = i;
 
     if (feed && feed->nf_NoMisMatch <= 0) {
