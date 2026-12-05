@@ -729,6 +729,20 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
     }
 
     /*
+     * A locked file left above keeps the sequence start (begSeq), but the
+     * other files past the limit behind it go all the same: a slow
+     * dnewslink must not keep the rotations after its file.
+     */
+    if (keepLocked) {
+	int seq;
+
+	for (seq = begSeq + 1; seq < endSeq - maxQueue; ++seq) {
+	    snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, seq);
+	    RemoveQueueFile(newFile, 1);
+	}
+    }
+
+    /*
      * If primary spool file exists, shift to primary
      * queue
      */
