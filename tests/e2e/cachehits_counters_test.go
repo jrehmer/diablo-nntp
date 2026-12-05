@@ -103,7 +103,9 @@ func scoringReaderSite(t *testing.T, conf map[string]string) (*Site, func(group 
 	for k, v := range conf {
 		c[k] = v
 	}
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true, Config: c})
+	// TestReaderCacheHitsConcurrent opens 24 sessions from 127.0.0.1: more than the default
+	// maxconnperhost (20)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: noHostLimit(DefaultReaderAccess), NoStart: true, Config: c})
 	s.WriteFile(t, "dserver.hosts", "127.0.0.1\ts1p"+strings.TrimPrefix(spool.Addr(), "127.0.0.1:")+"\tcache=scoring(-1,-1)\n")
 	startReader(t, s, "[127.0.0.1]:"+strings.TrimPrefix(s.Addr, "127.0.0.1:"))
 	return s, func(group string, arts ...[]string) { feedReader(t, s, st, group, arts...) }

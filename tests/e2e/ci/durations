@@ -926,6 +926,9 @@ TestReaderHashHierLongGroupName 0.05
 TestReaderHtpasswdAuth 0.46
 TestReaderHtpasswdNoFile 0.12
 TestReaderIHaveLongLine 0.07
+TestReaderInitialTimeoutDefault 11.07
+TestReaderInitialTimeoutLogin 5.62
+TestReaderInitialTimeoutNoCommand 4.59
 TestReaderListActiveAfterRecordRewrite 0.07
 TestReaderListenBacklog 0.22
 TestReaderListenLineIdent 0.26

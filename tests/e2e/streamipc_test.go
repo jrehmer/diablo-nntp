@@ -25,7 +25,8 @@ import (
 	"time"
 )
 
-// startStreamIPCReader starts a reader site (AuthReaderAccess, readerthreads 64, plus conf)
+// startStreamIPCReader starts a reader site (AuthReaderAccess with no maxconnperhost limit:
+// the tests open more sessions from 127.0.0.1 than the default 20; readerthreads 64, plus conf)
 // with the stream IPC shim, and checks that the shim did refuse SOCK_SEQPACKET.
 func startStreamIPCReader(t *testing.T, conf map[string]string) *Site {
 	t.Helper()
@@ -40,7 +41,7 @@ func startStreamIPCReader(t *testing.T, conf map[string]string) *Site {
 		config[k] = v
 	}
 	_, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: AuthReaderAccess,
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: noHostLimit(AuthReaderAccess),
 		Config: config, NoStart: true})
 	s.Env = append(s.Env, "LD_PRELOAD="+so, "STREAMIPC_BUF=8192", "STREAMIPC_LOG="+marks)
 	_, port, _ := net.SplitHostPort(s.Addr)
