@@ -5,8 +5,9 @@ package e2e
 // waiting, and kept every queue file when no maxqueue was set: once three or more had piled
 // up (the peer down for a few dspoolout runs, or files dnewslink keeps since #570), the
 // realtime dnewslink was never started again and the feed stopped for good. Now dspoolout
-// starts it whatever the number of queue files, and without a maxqueue keeps only the newest
-// two queue files (never one a dnewslink has locked); a maxqueue set for the label wins.
+// starts it whatever the number of queue files, and without a maxqueue (none in the label or
+// GLOBAL) keeps only the newest two queue files (never one a dnewslink has locked); a maxqueue
+// that is set wins, and maxqueue 0 keeps every queue file.
 
 import (
 	"fmt"
@@ -23,9 +24,10 @@ import (
 	"github.com/go-while/nntp-testkit/fakeserver"
 )
 
-// d425Feeds is the label OutLabel to 127.0.0.1:port with the extra lines opts.
-func d425Feeds(port int, opts string) string {
-	return GlobalLabel + `label ` + OutLabel + `
+// d425Feeds is the GLOBAL label with the lines global, and the label OutLabel to
+// 127.0.0.1:port with the extra lines opts.
+func d425Feeds(port int, global, opts string) string {
+	return "label GLOBAL\n" + global + "end\n" + `label ` + OutLabel + `
     hostname 127.0.0.1
     port ` + strconv.Itoa(port) + `
     alias e2e.fake
@@ -45,7 +47,13 @@ func d425Entry(i int) []byte {
 // 127.0.0.1, legacy and the peer's port.
 func d425Site(t *testing.T, peer *fakeserver.Server, opts, legacy string) (*Site, string) {
 	t.Helper()
-	o := SiteOptions{Newsfeeds: d425Feeds(peer.Port(), opts), Setup: linkBin}
+	return d425SiteGlobal(t, peer, "", opts, legacy)
+}
+
+// d425SiteGlobal is d425Site with the lines global in the GLOBAL label.
+func d425SiteGlobal(t *testing.T, peer *fakeserver.Server, global, opts, legacy string) (*Site, string) {
+	t.Helper()
+	o := SiteOptions{Newsfeeds: d425Feeds(peer.Port(), global, opts), Setup: linkBin}
 	if legacy != "" {
 		o.Files = map[string]string{"dnntpspool.ctl": OutLabel + " 127.0.0.1 " + legacy + " p" + strconv.Itoa(peer.Port()) + "\n"}
 	}
@@ -126,14 +134,33 @@ func d425Span(from, to int) []int {
 
 const d425RunRealtime = "dspoolout: run realtime " + OutLabel + "\n"
 
+// d425RunBatch starts the line dspoolout prints when it starts a batch dnewslink on a
+// numbered queue file of the label.
+const d425RunBatch = "dspoolout: run " + OutLabel + ".S"
+
+// d425SeqStart returns the first sequence number in the label's sequence file.
+func d425SeqStart(t *testing.T, q string) int {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(q, "."+OutLabel+".seq"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var beg, end int
+	if _, err := fmt.Sscanf(string(b), "%d %d", &beg, &end); err != nil {
+		t.Fatalf("sequence file %q: %v", b, err)
+	}
+	return beg
+}
+
 // TestDspooloutNobatchRealtimeRestart (D-425 fix a): a realtime label with nobatch, five old
 // queue files and an entry in the active file. dspoolout rotates the active file (six queue
 // files) and must start the realtime dnewslink ("run realtime", and it connects to the peer,
-// the only dnewslink of a nobatch label). "no maxqueue": the queue is trimmed to the newest two
-// (S00004 S00005). "maxqueue 10": the set maxqueue wins, all six stay, and the realtime
-// dnewslink must start with six queue files waiting. The same in the legacy dnntpspool.ctl
-// format, without and with maxfileq 10. Fails on 9545966c (all four): no realtime dnewslink
-// once more than two queue files were waiting, and no queue file removed without a maxqueue.
+// the only dnewslink of a nobatch label), and no batch dnewslink: no "run fake.S..." line and
+// one connection to the peer. "no maxqueue": the queue is trimmed to the newest two (S00004
+// S00005). "maxqueue 10": the set maxqueue wins, all six stay, and the realtime dnewslink must
+// start with six queue files waiting. The same in the legacy dnntpspool.ctl format, without
+// and with maxfileq 10. Fails on 9545966c (all four): no realtime dnewslink once more than two
+// queue files were waiting, and no queue file removed without a maxqueue.
 func TestDspooloutNobatchRealtimeRestart(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -162,6 +189,11 @@ func TestDspooloutNobatchRealtimeRestart(t *testing.T) {
 			if peer.Accepted() == 0 {
 				t.Errorf("no dnewslink connected to the peer within 15 s")
 			}
+			// s.Run returns 3 s after dspoolout ended (its dnewslinks hold the output
+			// pipe): a batch dnewslink would have connected by now.
+			if strings.Contains(out, d425RunBatch) || peer.Accepted() > 1 {
+				t.Errorf("a batch dnewslink was started on a nobatch label (%d connections to the peer); output:\n%s", peer.Accepted(), out)
+			}
 			if got := d425Queue(t, q); !slices.Equal(got, c.want) {
 				t.Errorf("queue files %v after dspoolout, want %v", got, c.want)
 			}
@@ -179,10 +211,12 @@ func TestDspooloutNobatchRealtimeRestart(t *testing.T) {
 // "locked by the realtime dnewslink": dspoolout rotates an entry to S00000 and starts the
 // realtime dnewslink on the new active file (the peer never answers, so it keeps the file open
 // and locked). An entry is added and dspoolout rotates that file, still locked by the realtime
-// dnewslink, to S00001. Two later queue files S00002 and S00003 are written as further
-// rotations would leave them. The next dspoolout removes S00000 and must keep S00001 (locked),
-// S00002 and S00003; once the realtime dnewslink is gone (killed), the next run removes
-// S00001 too. Fails on 9545966c (both): no queue file is removed without a maxqueue.
+// dnewslink, to S00001. Four later queue files S00002 to S00005 are written as further
+// rotations would leave them. The next dspoolout must remove S00000, keep S00001 (locked) and
+// the sequence start on it, remove S00002 and S00003 (past the limit behind the locked file)
+// and keep S00004 and S00005; once the realtime dnewslink is gone (killed), the next run
+// removes S00001 too. Fails on 9545966c (both): no queue file is removed without a maxqueue;
+// "locked" fails on 649c82e7 too, which stopped at the locked file and kept S00002 and S00003.
 func TestDspooloutNobatchMaxQueue(t *testing.T) {
 	const opts = "    realtime on\n    nobatch on\n"
 
@@ -231,16 +265,19 @@ func TestDspooloutNobatchMaxQueue(t *testing.T) {
 			t.Fatalf("queue files %v after the second dspoolout, want %v; output:\n%s", got, want, out)
 		}
 
-		// Two more rotations, as dspoolout would have left them.
-		for _, i := range []int{2, 3} {
+		// Four more rotations, as dspoolout would have left them.
+		for i := 2; i <= 5; i++ {
 			if err := os.WriteFile(filepath.Join(q, fmt.Sprintf("%s.S%05d", OutLabel, i)), d425Entry(i), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}
-		d425Seq(t, q, 0, 4)
+		d425Seq(t, q, 0, 6)
 		out = s.Run(t, "dspoolout")
-		if got, want := d425Queue(t, q), []int{1, 2, 3}; !slices.Equal(got, want) {
-			t.Errorf("queue files %v with S00001 locked by the realtime dnewslink, want %v (S00000 removed, the locked file kept); output:\n%s", got, want, out)
+		if got, want := d425Queue(t, q), []int{1, 4, 5}; !slices.Equal(got, want) {
+			t.Errorf("queue files %v with S00001 locked by the realtime dnewslink, want %v (S00000, S00002 and S00003 removed, the locked file kept); output:\n%s", got, want, out)
+		}
+		if beg := d425SeqStart(t, q); beg != 1 {
+			t.Errorf("sequence start %d with S00001 locked, want 1", beg)
 		}
 
 		if err := syscall.Kill(rt, syscall.SIGKILL); err != nil {
@@ -250,36 +287,76 @@ func TestDspooloutNobatchMaxQueue(t *testing.T) {
 			return !slices.Contains(sitePids(t, s, "dnewslink"), rt)
 		})
 		out = s.Run(t, "dspoolout")
-		if got, want := d425Queue(t, q), []int{2, 3}; !slices.Equal(got, want) {
+		if got, want := d425Queue(t, q), []int{4, 5}; !slices.Equal(got, want) {
 			t.Errorf("queue files %v once the realtime dnewslink is gone, want %v; output:\n%s", got, want, out)
 		}
 	})
 }
 
-// TestDspooloutNobatchMaxQueueControls: what D-425 does not change. Five old queue files and
-// an entry in the active file, one dspoolout run. "maxqueue 3" (realtime, nobatch): the set
-// maxqueue wins, the newest three are left. "batch feed" (realtime, no nobatch, no maxqueue)
-// and "nobatch without realtime" (no maxqueue): all six queue files stay, and no realtime
-// dnewslink is started. Passes on 9545966c too.
-func TestDspooloutNobatchMaxQueueControls(t *testing.T) {
+// TestDspooloutNobatchMaxQueueZero (D-425): maxqueue 0 keeps every queue file, also on a
+// realtime label with nobatch; only a label without a maxqueue (none in the label or in
+// GLOBAL) gets the default of two. Five old queue files and an entry in the active file, one
+// dspoolout run: all six must stay, and the realtime dnewslink is started. "maxqueue 0": in
+// the label. "label 0 over GLOBAL 3": GLOBAL has maxqueue 3, the label maxqueue 0.
+// "GLOBAL 0": GLOBAL has maxqueue 0, the label none. "dnntpspool.ctl 0": the legacy line
+// "fake 127.0.0.1 0 realtime nobatch", read without a "bad keyword" message. Fails on
+// 649c82e7 (all four: maxqueue 0 counted as unset, S00004 S00005 left; the legacy 0 was a bad
+// keyword).
+func TestDspooloutNobatchMaxQueueZero(t *testing.T) {
+	const rtonly = "    realtime on\n    nobatch on\n"
 	for _, c := range []struct {
-		name string
-		opts string
-		want []int
+		name, global, opts, legacy string
 	}{
-		{"maxqueue 3", "    realtime on\n    nobatch on\n    maxqueue 3\n", []int{3, 4, 5}},
-		{"batch feed", "    realtime on\n", d425Span(0, 5)},
-		{"nobatch without realtime", "    nobatch on\n", d425Span(0, 5)},
+		{"maxqueue 0", "", rtonly + "    maxqueue 0\n", ""},
+		{"label 0 over GLOBAL 3", "    maxqueue 3\n", rtonly + "    maxqueue 0\n", ""},
+		{"GLOBAL 0", "    maxqueue 0\n", rtonly, ""},
+		{"dnntpspool.ctl 0", "", "", "0 realtime nobatch"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			peer := newHoldPeer(t)
-			s, q := d425Site(t, peer, c.opts, "")
+			s, q := d425SiteGlobal(t, peer, c.global, c.opts, c.legacy)
+			d425Backlog(t, q, 5)
+			out := s.Run(t, "dspoolout")
+			if got, want := d425Queue(t, q), d425Span(0, 5); !slices.Equal(got, want) {
+				t.Errorf("queue files %v after dspoolout, want %v (maxqueue 0 keeps them all); output:\n%s", got, want, out)
+			}
+			if !strings.Contains(out, d425RunRealtime) {
+				t.Errorf("dspoolout did not start the realtime dnewslink; output:\n%s", out)
+			}
+			if strings.Contains(out, "bad keyword") {
+				t.Errorf("dspoolout reports a bad keyword; output:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestDspooloutNobatchMaxQueueControls: what D-425 does not change. Five old queue files and
+// an entry in the active file, one dspoolout run. "maxqueue 3" (realtime, nobatch), and
+// "GLOBAL maxqueue 3" (realtime, nobatch, none in the label): the set maxqueue wins, the newest
+// three are left. "batch feed" (realtime, no nobatch, no maxqueue) and "nobatch without
+// realtime" (no maxqueue): all six queue files stay, and no realtime dnewslink is started.
+// Passes on 9545966c too.
+func TestDspooloutNobatchMaxQueueControls(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		global string
+		opts   string
+		want   []int
+	}{
+		{"maxqueue 3", "", "    realtime on\n    nobatch on\n    maxqueue 3\n", []int{3, 4, 5}},
+		{"GLOBAL maxqueue 3", "    maxqueue 3\n", "    realtime on\n    nobatch on\n", []int{3, 4, 5}},
+		{"batch feed", "", "    realtime on\n", d425Span(0, 5)},
+		{"nobatch without realtime", "", "    nobatch on\n", d425Span(0, 5)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			peer := newHoldPeer(t)
+			s, q := d425SiteGlobal(t, peer, c.global, c.opts, "")
 			d425Backlog(t, q, 5)
 			out := s.Run(t, "dspoolout")
 			if got := d425Queue(t, q); !slices.Equal(got, c.want) {
 				t.Errorf("queue files %v after dspoolout, want %v; output:\n%s", got, c.want, out)
 			}
-			if c.name != "maxqueue 3" && strings.Contains(out, d425RunRealtime) {
+			if !strings.Contains(c.name, "maxqueue 3") && strings.Contains(out, d425RunRealtime) {
 				t.Errorf("dspoolout started the realtime dnewslink with six queue files waiting; output:\n%s", out)
 			}
 		})
