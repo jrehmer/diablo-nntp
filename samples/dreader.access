@@ -314,7 +314,15 @@
 #		   (default is 'yes')
 # maxconn:         Max connections (counted globally)
 # maxconnpervs:    Max connections to the current vserver
-# maxconnperhost : Maximum connections from a specific IP address (per vserver)
+# maxconnperhost : Maximum connections from a specific IP address (per vserver).
+#                  Default 20 for readers; 0 = no limit.  A client over it
+#                  gets "400 <host>: Too many connections from your host".
+#                  Connections that go to the feed-only processes (feed
+#                  yes without read or post) are counted apart, and have
+#                  no limit unless their readerdef sets one.  Clients that
+#                  reach dreaderd through a proxy or NAT that hides their
+#                  own address share one count: raise it there, or use
+#                  useproxied/haproxy.
 # maxconnpergroup: Max connections allowed for hosts matching this group
 #                  (readerdef, really) (per vserver).
 # maxconnperuser : Max connections for a specific user. This option is only
@@ -353,6 +361,8 @@
 #		   before being closed. Note that the check for idleness
 #		   is only done every minute + up to 20 seconds (depending
 #		   on machine load).
+#		   readerinitialtimeout (diablo.config, default 10
+#		   seconds) also ends a client that sent no command.
 # sessiontimeout : Time (in seconds) since the connection was established
 #		   before it is closed.
 #

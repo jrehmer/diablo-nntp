@@ -290,6 +290,24 @@ server, which readerauthtimeout does not cut: keep them within what a
 login may wait.  Ident lookups (only in builds without INET6) and the
 NetRemote accounting at session exit stop at the limit too.
 .PP
+A new reader client has
+.B readerinitialtimeout
+seconds (diablo.config, default 10, 0 to 3600, 0 for no limit) to send
+its first command, as with INN's nnrpd initialtimeout.  Any command stops
+the clock, also where dreader.access needs AUTHINFO: the login itself is
+not timed.  A client that sends no command in time gets "400 <host>: No
+command within N seconds", dreaderd closes it and logs "timeout initial".
+Feed connections have no such limit.
+.PP
+A readerdef without
+.B maxconnperhost
+lets at most 20 reader connections in from one client address (per
+vserver); the next one gets "400 <host>: Too many connections from your
+host (max 20)" at once and is closed.  The connections of the feed-only
+processes are counted apart and have no limit unless their readerdef sets
+one.  maxconnperhost 0 is no limit, for example for clients behind a proxy
+or NAT that hides their own addresses.
+.PP
 .B \-M numreaderprocs
 specify the number of reader processes, default is 10.  The value
 .B auto
@@ -315,6 +333,7 @@ override its diablo.config counterpart.
 .B \-N maxconnectperreaderproc
 specify the number of connections (threads) per reader process.
 Default is 40 (10x40 = 400 maximum reader connections by default).
+The connections of the feed-only processes (\-F) do not take any of them.
 You need to be careful of hitting file descriptor limits and I
 would not set it higher then 40.  It is usually a better idea to
 set this limit lower, to around 25, and to increase the number of
