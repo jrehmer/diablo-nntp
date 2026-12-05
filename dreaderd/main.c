@@ -237,6 +237,7 @@ static void ReaderOutDrop(ForkDesc *reader);
 static void ReaderOutTick(ForkDesc *reader);
 static void ReaderBroken(ForkDesc *reader);
 static ForkDesc *PickReader(int type);
+static int ReaderSlotsFree(void);
 static void CloseQueuedFds(void);
 
 double TotalClientGroups = 0.0;
@@ -1424,13 +1425,12 @@ main(int ac, char **av)
 	 * Disable listen socket if we are full up or out of descriptors,
 	 * enable listen socket otherwise.  Busy DNS workers do not turn it
 	 * off: SendDns() queues or refuses the connection.  NOTE: NumPending
-	 * is included in the NumActive number.
+	 * is included in the NumActive number; the connections of the
+	 * feed-only processes are not counted (ReaderSlotsFree()).
 	 */
 	if (ListenPauseUntil > 0 && MonoMs() >= ListenPauseUntil)
 	    ListenPauseUntil = 0;
-	if (ListenPauseUntil == 0 &&
-	    NumActive < NumReaderForks * DOpts.ReaderThreads
-	) {
+	if (ListenPauseUntil == 0 && ReaderSlotsFree()) {
 	    if (ListenersEnabled == 0) {
 		int i;
 
@@ -2773,6 +2773,30 @@ ReaderBroken(ForkDesc *reader)
     reader->d_Dead = 1;
     if (reader->d_Pid > 0)
 	kill(reader->d_Pid, SIGQUIT);
+}
+
+/*
+ * Is a reader slot (readerforks x readerthreads) free for a new client?
+ * NumActive counts the connections of the feed-only processes (the header
+ * feed) too, but they take no reader's slot: subtract them, counted only
+ * when NumActive alone fills the slots.
+ */
+static int
+ReaderSlotsFree(void)
+{
+    int slots = NumReaderForks * DOpts.ReaderThreads;
+    int used = NumActive;
+    int i;
+
+    if (used < slots)
+	return(1);
+    for (i = 0; i < MaxFds; ++i) {
+	ForkDesc *d = FindThread(i, -1);
+
+	if (d != NULL && d->d_Type == THREAD_FEEDER)
+	    used -= d->d_Count;
+    }
+    return(used < slots);
 }
 
 /*
