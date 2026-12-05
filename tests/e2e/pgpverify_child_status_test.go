@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -21,9 +22,11 @@ import (
 	"github.com/go-while/nntp-testkit/fakeserver"
 )
 
-// pgpvIgnoreChldSource is a wrapper that runs its arguments with SIGCHLD ignored, which exec
-// keeps. A shell cannot do it: dash and bash leave SIGCHLD at its default across exec even after
-// a trap with an empty action for CHLD.
+// pgpvIgnoreChldSource is a wrapper that runs its arguments with SIGCHLD ignored. Whether the
+// program it execs starts with SIGCHLD ignored is left open by POSIX: Linux keeps it, FreeBSD,
+// NetBSD and illumos may start it with the default handling (pgpvChldProbeSource tells). A shell
+// cannot set it at all: dash and bash leave SIGCHLD at its default across exec even after a trap
+// with an empty action for CHLD.
 const pgpvIgnoreChldSource = `#include <signal.h>
 #include <unistd.h>
 
@@ -37,17 +40,52 @@ main(int ac, char **av)
 }
 `
 
-// pgpvIgnoreChldWrapper compiles pgpvIgnoreChldSource and returns the program's path (needs cc;
-// skipped with E2E_NO_CC=1, see shimCC).
-func pgpvIgnoreChldWrapper(t *testing.T) string {
+// pgpvChldProbeSource prints how the program finds SIGCHLD handled when it starts: "ignored"
+// or "default".
+const pgpvChldProbeSource = `#include <signal.h>
+#include <stdio.h>
+
+int
+main(void)
+{
+    struct sigaction old;
+
+    if (sigaction(SIGCHLD, NULL, &old) != 0)
+	return 2;
+    puts(old.sa_handler == SIG_IGN ? "ignored" : "default");
+    return 0;
+}
+`
+
+// pgpvCompile compiles the C program src into a temporary directory as name and returns its
+// path (needs cc; skipped with E2E_NO_CC=1, see shimCC).
+func pgpvCompile(t *testing.T, name, src string) string {
 	t.Helper()
 	cc := shimCC(t)
-	wrapper := filepath.Join(t.TempDir(), "ignorechld")
-	if err := os.WriteFile(wrapper+".c", []byte(pgpvIgnoreChldSource), 0o600); err != nil {
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path+".c", []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(cc, "-o", wrapper, wrapper+".c").CombinedOutput(); err != nil {
-		t.Fatalf("compiling the SIGCHLD wrapper: %v\n%s", err, out)
+	if out, err := exec.Command(cc, "-o", path, path+".c").CombinedOutput(); err != nil {
+		t.Fatalf("compiling %s: %v\n%s", name, err, out)
+	}
+	return path
+}
+
+// pgpvIgnoreChldWrapper compiles pgpvIgnoreChldSource and returns the program's path. It runs
+// pgpvChldProbeSource through the wrapper first and skips the test when the probe does not
+// start with SIGCHLD ignored: a test of a start with SIGCHLD ignored proves nothing there.
+func pgpvIgnoreChldWrapper(t *testing.T) string {
+	t.Helper()
+	wrapper := pgpvCompile(t, "ignorechld", pgpvIgnoreChldSource)
+	probe := pgpvCompile(t, "chldprobe", pgpvChldProbeSource)
+	out, err := exec.Command(wrapper, probe).Output()
+	if err != nil {
+		t.Fatalf("the SIGCHLD probe through the wrapper: %v (output %q)", err, out)
+	}
+	if got := strings.TrimSpace(string(out)); got != "ignored" {
+		t.Skipf("on %s a program exec'd with SIGCHLD ignored does not start with it ignored (probe: %q; POSIX leaves it open), so a start with SIGCHLD ignored cannot be made here",
+			runtime.GOOS, got)
 	}
 	return wrapper
 }
@@ -184,8 +222,9 @@ func TestPgpverifyExitStatusDecides(t *testing.T) {
 //   - dreaderd runs dbin/pgpverify, which execs the wrapper and pgpverify: with exit 0 the
 //     newgroup is verified and e2e.new made; with exit 1 it is not ("pgp signature bad").
 //
-// The exit 1 subtests fail on 9d6959ef (pgpverify prints e2e-key and exits 0, e2e.new is made);
-// the exit 0 subtests pass there too.
+// The exit 1 subtests fail on 9d6959ef on Linux (pgpverify prints e2e-key and exits 0, e2e.new
+// is made); the exit 0 subtests pass there too. Skipped where a program exec'd with SIGCHLD
+// ignored does not start with it ignored (pgpvIgnoreChldWrapper).
 func TestPgpverifySigchldIgnored(t *testing.T) {
 	wrapper := pgpvIgnoreChldWrapper(t)
 	pgpverify := filepath.Join(bin(t), "pgpverify")
@@ -236,7 +275,9 @@ func TestPgpverifySigchldIgnored(t *testing.T) {
 // e2e-key and exits 0 (the newgroup is verified, e2e.new made) or 3 (not verified: "pgp
 // signature bad", e2e.new not made).
 //
-// The exit 3 subtest fails on 9d6959ef (e2e.new is made); the exit 0 subtest passes there too.
+// The exit 3 subtest fails on 9d6959ef on Linux (e2e.new is made); the exit 0 subtest passes there
+// too. Skipped where a program exec'd with SIGCHLD ignored does not start with it ignored
+// (pgpvIgnoreChldWrapper).
 func TestPgpverifyReaderSigchldIgnored(t *testing.T) {
 	wrapper := pgpvIgnoreChldWrapper(t)
 	for _, tc := range []struct {
@@ -328,9 +369,12 @@ var pgpvBuiltinsOnly = []string{"while IFS= read -r l; do :; done", "echo e2e-ke
 //     a checkgroups verify-e2e-key line leaves its groups alone ("cannot verify, groups left
 //     alone").
 //
-// Skipped where LD_PRELOAD shims do not run. All three fail on 9d6959ef (pgpverify prints
-// e2e-key and exits 0; e2e.new is made).
+// Linux only. All three fail on 9d6959ef (pgpverify prints e2e-key and exits 0; e2e.new is
+// made).
 func TestPgpverifyWaitStatusUnreadable(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the preloaded waitpid() of this test is checked on Linux only")
+	}
 	const why = "cannot get the exit status of the pgp verification program"
 
 	t.Run("pgpverify", func(t *testing.T) {
@@ -390,7 +434,8 @@ func TestPgpverifyWaitStatusUnreadable(t *testing.T) {
 // wrapper) reaps its forks: a reader killed with SIGKILL is logged as "Lost reader process <pid>"
 // and replaced by a new fork, as when dreaderd is started with the default handling.
 //
-// Fails on 9d6959ef (no "Lost reader process" line, no new fork).
+// Fails on 9d6959ef on Linux (no "Lost reader process" line, no new fork). Skipped where a
+// program exec'd with SIGCHLD ignored does not start with it ignored (pgpvIgnoreChldWrapper).
 func TestReaderSigchldIgnoredWorkerReplaced(t *testing.T) {
 	wrapper := pgpvIgnoreChldWrapper(t)
 	_, spool := spoolStore(t)
