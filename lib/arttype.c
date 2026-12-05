@@ -145,10 +145,10 @@ static int PieceMore = 0;	/* the last call was a piece: the line goes on */
  * without the option.  A binary of another kind (yEnc, an encoded
  * application/octet-stream part, base64 or quoted-printable text that
  * decodes to binary data, an octet-stream part with bytes that are not
- * text, X-Bommanews, X-UnidataEncoding) is not measured
- * (TBOther), and neither is one whose encoded data is over the limit: such
- * an article is not read on.  An article that ends with no text at all is
- * not within the limit.
+ * text, X-Bommanews, X-UnidataEncoding, a multipart nested deeper than
+ * BND_NUM) is not measured (TBOther), and neither is one whose encoded
+ * data is over the limit: such an article is not read on.  An article
+ * that ends with no text at all is not within the limit.
  */
 static int TextBinMax = 0;	/* the limit in bytes, 0 = off */
 static int TBFrozen = 0;	/* the type the article had when it became a binary */
@@ -175,7 +175,7 @@ static int TBDelim = 0;		/* the line being read is a MIME delimiter */
  * delimiter forgets all of it (partReset).
  */
 #define	BND_MAX		70	/* the longest boundary (RFC 2046) */
-#define	BND_NUM		4	/* multiparts nested deeper are not followed */
+#define	BND_NUM		64	/* multiparts nested deeper make the article a binary */
 
 static int HdrBlock = 1;	/* in a header block */
 
@@ -209,9 +209,10 @@ static int CTECont = 0;	/* gathering a Content-Transfer-Encoding header */
 /*
  * The boundaries of the multiparts we are in, innermost on top.  A
  * closing "--boundary--" line pops its multipart (and any left open
- * inside it).  A multipart nested deeper than BND_NUM is not pushed: the
- * headers of its parts are not a header block and nothing in them is
- * decoded, as on main.
+ * inside it).  MIME multiparts are followed through BND_NUM levels, far
+ * more than mail and news clients nest, and an article with a multipart
+ * nested deeper is classified as a binary (bndPush), so the table, and
+ * the memory per article, has a fixed size.
  */
 static char Bnd[BND_NUM][BND_MAX];
 static int BndLen[BND_NUM];
@@ -978,13 +979,21 @@ linePrefix(const char *s, int len, const char *lit)
 }
 
 /*
- * Push the boundary of a multipart.  Past BND_NUM it is not pushed.
+ * Push the boundary of a multipart.  One nested deeper than BND_NUM makes
+ * the article a binary of its own kind (TBOther, not measured), as an
+ * encoded application/octet-stream part does.
  */
 static void
 bndPush(const char *b, int n)
 {
-    if (BndTop >= BND_NUM || n < 1 || n > BND_MAX)
+    if (n < 1 || n > BND_MAX)
 	return;
+    if (BndTop >= BND_NUM) {
+	Type |= ARTTYPE_BINARY;
+	Type &= ~ARTTYPE_DEFAULT;
+	TBOther = 1;
+	return;
+    }
     memcpy(Bnd[BndTop], b, n);
     BndLen[BndTop] = n;
     ++BndTop;

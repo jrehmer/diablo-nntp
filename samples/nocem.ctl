@@ -11,7 +11,8 @@
 ##  A notice is acted on only when its issuer and type are listed here AND
 ##  the issuer's public key is in the keyring (default /news/pgp/ncmring.gpg,
 ##  dnocem -k), and gpgv finds the notice's signature good, made by a key
-##  whose user id holds the issuer's address.  Import a key with:
+##  whose user id's address is the issuer's address (ignoring case).
+##  Import a key with:
 ##	gpg --no-default-keyring --keyring /news/pgp/ncmring.gpg --import key.asc
 ##
 ##  Nothing is trusted until you enable it: review the issuers below, remove

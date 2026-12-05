@@ -166,9 +166,12 @@ feed, this is the name of the realtime queue file... usually just 'label'.
 This option turns on realtime operation, indicating that the batchfile is
 being actively appended to by another program (aka the diablo server).  This
 option enables a number of optimizations including detecting when dspoolout
-flushes/renames the active file.  When this occurs, DNewslink will attempt
-to reopen/lock the new realtime queue file and, when this succeeds, will
-delete the renamed file.  However, if deferals had to be made, DNewslink will
+flushes/renames the active file.  When this occurs, DNewslink sends the
+entries the peer deferred again, deletes the renamed file at the end of that
+pass, and then reopens/locks the new realtime queue file (unless -N ends the
+run).  However, if some of its entries were not sent (the
+peer deferred them with 431 and the session ended before they were sent again,
+or deferred them a second time), DNewslink will
 not remove the renamed file which usually results in dspoolout rerunning the 
 file as a normal spool file.
 

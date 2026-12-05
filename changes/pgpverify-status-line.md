@@ -1,0 +1,1 @@
+- On the gpgv path, `pgpverify` reads each status record before extracting the first word of the signer's user ID. It accepts up to 4095 bytes before the newline and rejects overlong or NUL-containing records.

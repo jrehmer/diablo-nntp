@@ -115,20 +115,41 @@ makes the notice malformed.
 .IR gpgv (1)
 reports a good signature
 .RB ( GOODSIG )
-whose user id holds the Issuer's address as a whole address (ignoring case:
-.B <nocem@example.org>
-holds
+whose user id has the Issuer's address as its address (ignoring case), and
+no bad, unverifiable, expired or revoked signature, and it exits 0.
+The address of a user id is the text inside its
+.BR < ... >
+(a user id written as
+.BR "Name (Comment) <address>" ),
+else the whole user id without the blanks around it.  A user id with more
+than one
+.B <
+or
+.BR > ,
+or whose address is empty or has a blank, a control character or DEL in
+it, has no address.  So
+.B "Name <nocem@example.org>"
+and
+.B nocem@example.org
+have the address
 .BR nocem@example.org ,
-.B xnocem@example.org
-does not), and no bad, unverifiable, expired or revoked signature, and it
-exits 0.
+.B "Name (nocem@example.org) <other@example.net>"
+and
+.B "Name <xnocem@example.org>"
+do not.
+A gpgv run whose exit status dnocem cannot get counts as not verified.
 .PP
 Only the signed text is read for the pseudo headers and the Message-IDs:
 lines before the block or after the signature never count.  An article with
 a NUL byte, or larger than
 .B feedermaxartsize
 of diablo.config (256 MB when that is 0), is refused; CR LF line ends are
-taken as LF.
+taken as LF.  dnocem ignores spaces, tabs and CRs at the end of each line of
+the signed text and of the armor lines, so it reads the text the signature
+check verified: OpenPGP ignores trailing spaces and tabs (RFC 4880 section
+7.1), and
+.IR gpgv (1)
+also drops a CR left at the end of such a line.
 .PP
 The body, from
 .B "@@BEGIN NCM BODY"
@@ -138,7 +159,8 @@ to
 the groups, separated by blanks or commas.  A line that starts with a blank
 adds groups to the Message-ID before it, and a line that starts with
 .B #
-is a comment.  A Message-ID must be one word that starts with
+is a comment.  A line with a Message-ID and no group is skipped, and so are
+the continuation lines after it.  A Message-ID must be one word that starts with
 .B <
 and ends with
 .BR > ,
@@ -344,7 +366,8 @@ second pass; Message-IDs not found in a group named; records left alone
 for another Message-ID of the same hash or a header that cannot be read;
 groups named and other groups not in the active file; records found
 cancelled by an earlier run; history: expired,
-not in the history, refused ahead; spool: handed to dcancel); for a
+not in the history, refused ahead; spool: handed to dcancel, and, when
+dcancel failed, its exit status if there is one); for a
 refused notice the reason.  A dry run's lines
 start with "dry run:".
 .SH "EXIT STATUS"
@@ -353,11 +376,13 @@ refused (a notice larger than feedermaxartsize or with a NUL byte counts as
 refused);
 1 for a usage error, a missing or unreadable nocem.ctl or keyring, no gpgv,
 an input file that cannot be opened or read, and for an error while acting:
-gpgv (not runnable, killed by a signal, or exiting with another status than
+gpgv (not runnable, killed by a signal, without an exit status dnocem can
+get, or exiting with another status than
 0 or 1 without a signature status line) or its temporary file, no history for a feeder action, the history,
 the reader's active file, an overview index that cannot be opened or
 updated, or an overview data file that cannot be opened or read, or
-dcancel exiting with another status than 0.  With
+dcancel exiting with another status than 0 or without an exit status
+dnocem can get.  With
 .B \-Q
 also 1 when the queue or its lock file cannot be opened, and when a
 notice was left in the queue; 0 when another dnocem holds the lock.  A

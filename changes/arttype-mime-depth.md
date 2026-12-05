@@ -1,0 +1,1 @@
+- `diablo`: article type classification (`lib/arttype.c`; `arttypes` and `textbinary` of the `IFILTER` label and of the feeds in `dnewsfeeds`, `dfeedtest -a`) follows MIME multiparts through 64 levels and classifies an article with a multipart nested deeper as a binary, which `textbinary` does not measure.
