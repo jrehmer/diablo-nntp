@@ -567,12 +567,15 @@
 #	there is at least one guarenteed way out for an article).
 #	On a realtime feed, dspoolout starts the realtime dnewslink
 #	however many queue files are waiting, and keeps only the newest
-#	2 queue files unless maxqueue is set; the older ones are removed
-#	with their articles (see dspoolout(8)).
+#	2 queue files unless maxqueue is set (maxqueue 0 keeps them all);
+#	the older ones are removed with their articles (see dspoolout(8)).
 #
 #  maxqueue		200
 #	Set the maximum number of queue files to maintain for this label
 #	DEFAULT: unlimited (2 for a realtime feed with nobatch)
+#	The default applies when neither the label nor GLOBAL sets
+#	maxqueue.  0 is unlimited, on a realtime feed with nobatch too,
+#	and a maxqueue 0 in a label overrides one in GLOBAL.
 #	Each time dspoolout runs, it moves the current active diablo queue
 #	file to a backlog file. This option limits the number of backlog
 #	files that are maintained and removes older files when this

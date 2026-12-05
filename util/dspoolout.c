@@ -364,6 +364,7 @@ processDspoolout(const char *fname, char *qFile)
 		    (qFile == NULL || strcmp(spoolFile, qFile) == 0)
 		) {
 		    int maxq = -1;
+		    int maxqSet = 0;
 		    int port = -1;
 		    int maxr = MaxRun;
 		    int delay = 0;
@@ -384,6 +385,11 @@ processDspoolout(const char *fname, char *qFile)
 			while ((maxqStr = strtok(NULL, " \t\n")) != NULL) {
 			    if (strtol(maxqStr, NULL, 0) > 0) {
 				maxq = strtol(maxqStr, NULL, 0);
+				maxqSet = 1;
+			    } else if (strspn(maxqStr, "0") == strlen(maxqStr)) {
+				/* maxqueue 0: keep every queue file */
+				maxq = 0;
+				maxqSet = 1;
 			    } else if (strcmp(maxqStr, "xreplic") == 0) {
 				/* Legacy keyword, intentionally accepted as a no-op.
 				 * XREPLIC has not been supported since Diablo 1.08.
@@ -495,6 +501,7 @@ processDspoolout(const char *fname, char *qFile)
 			li.li_LogAfter = -1;
 			li.li_HostName = hostName;
 			li.li_MaxQueueFile = maxq;
+			li.li_MaxQueueSet = maxqSet;
 			li.li_MaxParallel = maxr;
 			li.li_Port = port;
 			li.li_StartDelay = delay;
@@ -707,9 +714,11 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
      * A realtime-only feed (realtime and nobatch) runs no batch dnewslink,
      * so nothing sends a queue file that the realtime dnewslink did not
      * finish: without a maxqueue they would pile up for good.  Keep the
-     * newest RTONLY_MAXQUEUE of them; a maxqueue set for the label wins.
+     * newest RTONLY_MAXQUEUE of them.  A maxqueue that is set (in the
+     * label or GLOBAL, or the dnntpspool.ctl field) is used as it is, and
+     * 0 there keeps every queue file.
      */
-    if (maxQueue <= 0 && (flags & SF_RTONLY)) {
+    if (!li->li_MaxQueueSet && (flags & SF_RTONLY)) {
 	maxQueue = RTONLY_MAXQUEUE;
 	keepLocked = 1;
     }
