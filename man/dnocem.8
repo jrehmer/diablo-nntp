@@ -137,6 +137,7 @@ have the address
 and
 .B "Name <xnocem@example.org>"
 do not.
+A gpgv run whose exit status dnocem cannot get counts as not verified.
 .PP
 Only the signed text is read for the pseudo headers and the Message-IDs:
 lines before the block or after the signature never count.  An article with
@@ -375,12 +376,13 @@ refused (a notice larger than feedermaxartsize or with a NUL byte counts as
 refused);
 1 for a usage error, a missing or unreadable nocem.ctl or keyring, no gpgv,
 an input file that cannot be opened or read, and for an error while acting:
-gpgv (not runnable, killed by a signal, or exiting with another status than
+gpgv (not runnable, killed by a signal, without an exit status dnocem can
+get, or exiting with another status than
 0 or 1 without a signature status line) or its temporary file, no history for a feeder action, the history,
 the reader's active file, an overview index that cannot be opened or
 updated, or an overview data file that cannot be opened or read, or
 dcancel exiting with another status than 0 or without an exit status
-dnocem can get (as when dnocem runs with SIGCHLD ignored).  With
+dnocem can get.  With
 .B \-Q
 also 1 when the queue or its lock file cannot be opened, and when a
 notice was left in the queue; 0 when another dnocem holds the lock.  A
