@@ -7,12 +7,16 @@ package e2e
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	testkit "github.com/go-while/nntp-testkit"
 	"github.com/go-while/nntp-testkit/fakeserver"
 )
 
@@ -161,5 +165,98 @@ func TestD426CanLockLongUser(t *testing.T) {
 	want := sorted(wantLocks(genAdminSecret, "", mid, true), wantLocks(genUserSecret, user, mid, true))
 	if got := elements(unfolded(head, "Cancel-Lock")); !slices.Equal(got, want) {
 		t.Errorf("Cancel-Lock elements %q, want %q (admin and user locks)", got, want)
+	}
+}
+
+// TestD426RadiusLongPassword: with RADIUS, the longest password the library sends whole in
+// User-Password (radcli: AUTH_PASS_LEN, 112 octets; libradius: 128, RFC 2865 5.2) logs in, and
+// the server gets all of it. A longer password whose first 112 (128) characters are the stored
+// password is refused (481) and not sent: radcli would cut it, and the server would accept the
+// cut password. Skipped without RADIUS. Fails on e58dade1 (a password of 64 or more characters
+// got 501).
+func TestD426RadiusLongPassword(t *testing.T) {
+	ok, radcli := radiusBuild(t)
+	if !ok {
+		t.Skip("dreaderd is built without RADIUS support (RADIUS_ENABLED)")
+	}
+	if !radcli && radiusNoMsgAuth(t) {
+		t.Skip("this libradius cannot add a Message-Authenticator: every RADIUS login is refused")
+	}
+	max := 128
+	if radcli {
+		max = 112
+	}
+	whole := longAuthName("rp", max)
+	srv := startFakeRadius(t, "testing123", map[string]radiusUser{"whole": {pass: whole}, "prefix": {pass: whole}})
+	conf := filepath.Join(t.TempDir(), "radius.conf")
+	if err := os.WriteFile(conf, []byte(fmt.Sprintf("auth 127.0.0.1:%d testing123 2 1\n", srv.port())), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := radiusSite(t, conf)
+	login := func(user, pass string) int {
+		c := s.Reader(t)
+		defer c.Close()
+		c.ExpectCmd(381, "AUTHINFO USER %s", user)
+		code, _ := c.Cmd("AUTHINFO PASS %s", pass)
+		return code
+	}
+	if code := login("whole", whole); code != 281 {
+		t.Errorf("a password of %d characters: %d, want 281", max, code)
+	}
+	if code := login("prefix", whole+"-too-long"); code != 481 {
+		t.Errorf("a password of %d characters whose first %d are right: %d, want 481", max+9, max, code)
+	}
+	for _, r := range srv.requests() {
+		if r.user == "whole" && r.pass != whole {
+			t.Errorf("the server got a password of %d characters for whole, want %d", len(r.pass), max)
+		}
+		if r.user == "prefix" {
+			t.Errorf("the password of %d characters was sent (%d characters arrived)", max+9, len(r.pass))
+		}
+	}
+	line := fmt.Sprintf("radius: the password of prefix has more than %d characters, which RADIUS cannot send whole, login refused", max)
+	if !strings.Contains(generalLog(s), line) {
+		t.Errorf("no %q in the log", line)
+	}
+}
+
+// TestD426ServerLoginLength: dreaderd's own login to a spool server (dserver.hosts login= and
+// password=) of 100 characters each is sent whole: the server (which wants that login) serves
+// the article. A password of 255 characters is not used, with a log line, and no AUTHINFO PASS
+// is sent. Fails on e58dade1: both were cut to 63 characters and sent cut (481).
+func TestD426ServerLoginLength(t *testing.T) {
+	user, pass := longAuthName("su", 100), longAuthName("sp", 100)
+	for _, c := range []struct {
+		name, pass string
+		used       bool
+	}{{"100", pass, true}, {"255", longAuthName("sp", 255), false}} {
+		t.Run(c.name, func(t *testing.T) {
+			st := fakeserver.NewStore()
+			st.AddGroup("e2e.test", "e2e test group")
+			srv := fakeserver.New(t, fakeserver.Options{Store: st,
+				StoreOpts: fakeserver.StoreOptions{User: user, Pass: c.pass}})
+			hosts := "127.0.0.1\ts1p" + strconv.Itoa(srv.Port()) + "\tlogin=" + user + " password=" + c.pass + "\n"
+			s := NewReaderSite(t, ReaderOptions{Spool: srv, Files: map[string]string{"dserver.hosts": hosts}})
+			if !c.used {
+				line := "dserver.hosts: login or password for 127.0.0.1 has more than 254 characters, not used"
+				testkit.WaitFor(t, 10*time.Second, "the refusal in the log", func() bool {
+					return strings.Contains(generalLog(s), line)
+				})
+				for _, l := range srv.Lines() {
+					if strings.HasPrefix(strings.ToLower(l), "authinfo pass") {
+						t.Errorf("dreaderd sent AUTHINFO PASS with a password it does not use (%d characters)", len(l)-len("authinfo pass "))
+					}
+				}
+				return
+			}
+			id := msgID(t)
+			feedReader(t, s, st, "e2e.test", newArticle(id, "e2e.test", "server login", "body"))
+			r := s.Reader(t)
+			defer r.Close()
+			r.Deadline = 20 * time.Second
+			r.ExpectCmd(211, "GROUP e2e.test")
+			r.ExpectCmd(220, "ARTICLE %s", id)
+			r.ReadDotLines()
+		})
 	}
 }
