@@ -549,7 +549,7 @@ TestDspaminfoClearNeedsCache 0.00
 TestDspoolHashfeedSelectsSpoolByMessageID 0.31
 TestDspooloutLegacyConnTimers 0.01
 TestDspooloutLongLabel 0.00
-TestDspooloutNobatchKeepsNewestFiles 6.63
+TestDspooloutNobatchKeepsLastSlots 7.64
 TestDspooloutNobatchMaxQueue 9.69
 TestDspooloutNobatchMaxQueueControls 10.03
 TestDspooloutNobatchMaxQueueZero 13.28
