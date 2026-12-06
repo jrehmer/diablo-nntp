@@ -549,10 +549,13 @@ TestDspaminfoClearNeedsCache 0.00
 TestDspoolHashfeedSelectsSpoolByMessageID 0.31
 TestDspooloutLegacyConnTimers 0.01
 TestDspooloutLongLabel 0.00
+TestDspooloutNobatchKeepsNewestFiles 6.63
 TestDspooloutNobatchMaxQueue 9.69
 TestDspooloutNobatchMaxQueueControls 10.03
 TestDspooloutNobatchMaxQueueZero 13.28
+TestDspooloutNobatchMaxQueueZeroSent 5.72
 TestDspooloutNobatchRealtimeRestart 13.30
+TestDspooloutNobatchUnsetOptions 3.37
 TestDspooloutSeqLockFailure 0.14
 TestDspoolrefeed 0.53
 TestDsyncgroupsAuthinfoUser281 0.01
