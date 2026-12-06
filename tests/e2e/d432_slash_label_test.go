@@ -48,7 +48,8 @@ func noDir(t *testing.T, s *Site, rel string) {
 // dqueue/.west are not created; dfeedtest matches good and good2 only; 127.0.0.3, the inhost
 // of west/peer, is refused like a host no label lists ("502 ... permission denied"); further
 // peer connections, which load only their own label, log the error no more; dspoolout -n -v
-// rotates good and good2 and has no west/peer; doutq lists good and good2 and not west/peer.
+// rotates good and good2 and would start their dnewslinks, and has no west/peer; doutq lists
+// good and good2 and not west/peer.
 // Fails before the change: no error is logged, diablo queues the article in dqueue/west/peer,
 // dfeedtest matches west/peer, 127.0.0.3 is let in, dspoolout adds west/peer.S00000 and
 // doutq lists west/peer.
@@ -73,7 +74,8 @@ func TestDnewsfeedsLabelWithSlashRejected(t *testing.T) {
 		}
 	}
 
-	if got, want := matched(t, s, "e2e.test", 100, "x"), []string{"good", "good2"}; !slices.Equal(got, want) {
+	// from the peer (its alias e2e.peer keeps the article off its own label)
+	if got, want := matched(t, s, "e2e.test", 100, "e2e.peer"), []string{"good", "good2"}; !slices.Equal(got, want) {
 		t.Errorf("dfeedtest matched %v, want %v", got, want)
 	}
 
@@ -98,7 +100,7 @@ func TestDnewsfeedsLabelWithSlashRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dspoolout -n -v: %v\n%.800s", err, out)
 	}
-	for _, want := range []string{"add good.S00000", "add good2.S00000"} {
+	for _, want := range []string{"add good.S00000", "add good2.S00000", "run good.S00000", "run good2.S00000"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in the dspoolout output:\n%.1500s", want, out)
 		}
@@ -168,7 +170,8 @@ func TestDnewsfeedsLabelWithSlashBlockSkipped(t *testing.T) {
 // TestDspooloutLegacyLabelWithSlash: the legacy dnntpspool.ctl (used when that file exists)
 // with the lines good, west/peer and good2, and an entry in the queue file of each
 // (dqueue/west/peer for west/peer). Expected from dspoolout -n: good and good2 are rotated
-// (add good.S00000, add good2.S00000), the line of west/peer is skipped with
+// (add good.S00000, add good2.S00000) and their dnewslinks would be started in pass 2 (run
+// good.S00000, run good2.S00000), the line of west/peer is skipped with
 // "<path>/dnntpspool.ctl line 2: label west/peer contains '/', ignored (feed labels may not
 // contain a slash)" in its output and in the general log, and dqueue/west/peer stays as it
 // was; doutq, which reads dnntpspool.ctl too, does not list west/peer. Fails before the
@@ -188,13 +191,15 @@ func TestDspooloutLegacyLabelWithSlash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dspoolout -n: %v\n%.800s", err, out)
 	}
-	for _, want := range []string{"add good.S00000", "add good2.S00000"} {
+	// pass 1 rotates the queue files (add), pass 2 reads dnntpspool.ctl again and starts
+	// the dnewslinks (run; with -n it does not start them)
+	for _, want := range []string{"add good.S00000", "add good2.S00000", "run good.S00000", "run good2.S00000"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in the dspoolout output:\n%.1500s", want, out)
 		}
 	}
-	if strings.Contains(out, "add west") {
-		t.Errorf("dspoolout rotated the queue of west/peer:\n%.1500s", out)
+	if strings.Contains(out, "add west") || strings.Contains(out, "run west") {
+		t.Errorf("dspoolout worked on west/peer:\n%.1500s", out)
 	}
 	rejected := "dnntpspool.ctl line 2: label west/peer contains '/', ignored (feed labels may not contain a slash)"
 	if !strings.Contains(out, rejected) {
