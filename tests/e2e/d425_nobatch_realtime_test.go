@@ -571,6 +571,77 @@ end
 	}
 }
 
+// TestDspooloutNobatchQueueDirReadError (D-425 r6): when the realtime dnewslink cannot read the
+// queue directory, it still removes the rotated file it has sent, through the sequence file
+// (the end down to 3 below it, then the first four from the start). The setup of
+// TestDspooloutNobatchMaxQueueZeroSent with one rotation: realtime, rtflush, nobatch, maxqueue 0,
+// S00000-S00003 unsent from a downtime; the dnewslink sends an article, dspoolout rotates its
+// file to S00004 (sequence file 0 5), and once the next article has reached the peer from the
+// new active file, S00004 must be gone and S00000-S00003 left. The dirFailSource shim, preloaded
+// into dspoolout and the dnewslink it starts, makes the first readdir() of dqueue fail with EIO
+// ("readdir fails") or opendir() of dqueue fail ("opendir fails"); its mark file shows the fault
+// was hit. "readdir fails" fails on 08783571, which took the error for the end of the directory
+// and returned, so S00004 stayed; "opendir fails" passes there too (it went to the fallback).
+// Skipped where LD_PRELOAD shims do not run.
+func TestDspooloutNobatchQueueDirReadError(t *testing.T) {
+	so := preloadShim(t, "dirfail", dirFailSource)
+	for _, c := range []struct{ name, mode string }{
+		{"readdir fails", "read"},
+		{"opendir fails", "open"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			peer, got := newPeer(t, &fakeserver.PeerOptions{})
+			feeds := d425Feeds(peer.Port(), "", "    realtime on\n    rtflush\n    nobatch on\n    maxqueue 0\n") + `label peer
+    inhost ` + PeerIP + `
+    alias e2e.peer
+    addgroup *
+end
+`
+			s, q := d425SiteFeeds(t, peer, feeds, "")
+			for i := 0; i < 4; i++ {
+				if err := os.WriteFile(filepath.Join(q, fmt.Sprintf("%s.S%05d", OutLabel, i)), d425Entry(i), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d425Seq(t, q, 0, 4)
+			mark := filepath.Join(t.TempDir(), "dirfail")
+			s.Env = dirFailEnv(s.Env, so, mark, c.mode, "dqueue")
+			accepted := func(id string) {
+				t.Helper()
+				testkit.WaitFor(t, 20*time.Second, "the peer to accept "+id, func() bool { return slices.Contains(got.list(), id) })
+			}
+
+			out := s.Run(t, "dspoolout")
+			if !strings.Contains(out, d425RunRealtime) {
+				t.Fatalf("dspoolout did not start the realtime dnewslink; output:\n%s", out)
+			}
+			first := s.Inject(t, "e2e.test", 1)[0]
+			accepted(first)
+
+			out = s.Run(t, "dspoolout") // rotates the active file, read by the dnewslink
+			s4 := filepath.Join(q, OutLabel+".S00004")
+			if _, err := os.Stat(s4); err != nil {
+				t.Fatalf("dspoolout did not rotate the active file to S00004: %v; output:\n%s", err, out)
+			}
+			next := s.Inject(t, "e2e.test", 1)[0]
+			accepted(next) // sent from the new active file: the dnewslink is done with S00004
+
+			if b, err := os.ReadFile(mark); err != nil || !strings.Contains(string(b), "/dqueue") {
+				t.Fatalf("the fault was never hit (%v): mark %q", err, b)
+			}
+			if _, err := os.Stat(s4); err == nil {
+				t.Errorf("S00004 is still there after the realtime dnewslink sent it and moved on; queue files %v", d425Queue(t, q))
+			}
+			if left, want := d425Queue(t, q), d425Span(0, 3); !slices.Equal(left, want) {
+				t.Errorf("queue files %v at the end, want %v", left, want)
+			}
+			if want := []string{first, next}; !slices.Equal(got.list(), want) {
+				t.Errorf("peer accepted %q, want %q (each once)", got.list(), want)
+			}
+		})
+	}
+}
+
 // TestDspooloutNobatchKeepsLastSlots (D-425 r4): the default of a realtime label with nobatch
 // and no maxqueue keeps the queue files with the last two sequence numbers (the last two
 // rotations), also when the realtime dnewslink has sent and removed one of them; an older file
