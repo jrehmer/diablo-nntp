@@ -1353,6 +1353,7 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 #endif  /* USE_OFFER_FILTER */
 		int lineNo = 0;
 		int inGroupDef = 0;
+		int skipLabel = 0;	/* in the block of a rejected label */
 		FILE *altFi = NULL;
 
 		while (fi && igets(buf, sizeof(buf), fi) != NULL) {
@@ -1369,6 +1370,22 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 		    }
 		    if (s1 == NULL || *s1 == '#')
 			continue;
+
+		    /*
+		     * The rest of a rejected label's block (D-432): its lines
+		     * up to its end are skipped.  A label or groupdef before
+		     * that end starts a new block as usual.
+		     */
+		    if (skipLabel) {
+			if (strcmp(s1, "end") == 0) {
+			    skipLabel = 0;
+			    continue;
+			}
+			if (strcmp(s1, "label") != 0 &&
+			    strcmp(s1, "groupdef") != 0)
+			    continue;
+			skipLabel = 0;
+		    }
 
 		    if (strcmp(s1, "label") == 0) {
 			if (nf) {
@@ -1415,10 +1432,24 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			inGroupDef = 0;
 
 			/*
+			 * A label names its queue files (dqueue/<label>,
+			 * <label>.S<seq> and .<label>.seq) and its peer feed
+			 * table (feeds/<label>).  With a '/' in it they would
+			 * be in a subdirectory, which the programs that read
+			 * the queue directory do not expect, so such a label
+			 * is rejected and its block skipped (D-432).  Logged
+			 * by a load of every label, or of this one.
+			 *
 			 * If we are loading a particular label, it must exist.
 			 */
-
-			if (s2 &&
+			if (s2 && strchr(s2, '/') != NULL) {
+			    if (SaveHLabel == NULL || strcmp(s2, SaveHLabel) == 0)
+				logit(LOG_ERR,
+				    "Newsfeed config line %d, label %s contains '/', ignored (feed labels may not contain a slash)",
+				    lineNo, s2);
+			    skipLabel = 1;
+			    err = 0;
+			} else if (s2 &&
 				(SaveHLabel == NULL ||
 				strcmp(s2, SaveHLabel) == 0 ||
 				strcmp(s2, "GLOBAL") == 0 ||
