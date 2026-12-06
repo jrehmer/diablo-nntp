@@ -7,7 +7,10 @@ package e2e
 // realtime dnewslink was never started again and the feed stopped for good. Now dspoolout
 // starts it whatever the number of queue files, and without a maxqueue (none in the label or
 // GLOBAL) keeps only the newest two queue files (never one a dnewslink has locked); a maxqueue
-// that is set wins, and maxqueue 0 keeps every queue file.
+// that is set wins, and maxqueue 0 keeps every queue file. Only realtime and nobatch that are
+// set on count (without GLOBAL an unset option stays -1), the newest two are the files that
+// are there (not sequence numbers), and the realtime dnewslink finds the rotated file it sent
+// anywhere in the sequence, so it is removed also behind kept older files.
 
 import (
 	"fmt"
@@ -53,7 +56,13 @@ func d425Site(t *testing.T, peer *fakeserver.Server, opts, legacy string) (*Site
 // d425SiteGlobal is d425Site with the lines global in the GLOBAL label.
 func d425SiteGlobal(t *testing.T, peer *fakeserver.Server, global, opts, legacy string) (*Site, string) {
 	t.Helper()
-	o := SiteOptions{Newsfeeds: d425Feeds(peer.Port(), global, opts), Setup: linkBin}
+	return d425SiteFeeds(t, peer, d425Feeds(peer.Port(), global, opts), legacy)
+}
+
+// d425SiteFeeds is d425Site with the whole dnewsfeeds file feeds.
+func d425SiteFeeds(t *testing.T, peer *fakeserver.Server, feeds, legacy string) (*Site, string) {
+	t.Helper()
+	o := SiteOptions{Newsfeeds: feeds, Setup: linkBin}
 	if legacy != "" {
 		o.Files = map[string]string{"dnntpspool.ctl": OutLabel + " 127.0.0.1 " + legacy + " p" + strconv.Itoa(peer.Port()) + "\n"}
 	}
@@ -358,6 +367,147 @@ func TestDspooloutNobatchMaxQueueControls(t *testing.T) {
 			}
 			if !strings.Contains(c.name, "maxqueue 3") && strings.Contains(out, d425RunRealtime) {
 				t.Errorf("dspoolout started the realtime dnewslink with six queue files waiting; output:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestDspooloutNobatchUnsetOptions (D-425 r3): without a GLOBAL label, an option a label does
+// not set stays unset (-1), and only realtime and nobatch that are set on make a realtime-only
+// feed. The dnewsfeeds has no GLOBAL, only the label (hostname, port, alias, addgroup); five
+// old queue files and an entry in the active file, one dspoolout run. "hostname only" (none
+// of realtime, nobatch, maxqueue): all six queue files stay, as before D-425 (an unset
+// maxqueue removes nothing), and no realtime dnewslink is started with six queue files
+// waiting. "realtime and nobatch on" (control): the realtime-only default applies, S00004
+// and S00005 are left and the realtime dnewslink is started. "hostname only" fails on
+// 2c7cce0a, which took the unset values for realtime and nobatch: S00004 S00005 left and a
+// realtime dnewslink started.
+func TestDspooloutNobatchUnsetOptions(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		opts     string
+		want     []int
+		realtime bool
+	}{
+		{"hostname only", "", d425Span(0, 5), false},
+		{"realtime and nobatch on", "    realtime on\n    nobatch on\n", []int{4, 5}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			peer := newHoldPeer(t)
+			feeds := `label ` + OutLabel + `
+    hostname 127.0.0.1
+    port ` + strconv.Itoa(peer.Port()) + `
+    alias e2e.fake
+    addgroup *
+` + c.opts + `end
+`
+			s, q := d425SiteFeeds(t, peer, feeds, "")
+			d425Backlog(t, q, 5)
+			out := s.Run(t, "dspoolout")
+			if got := d425Queue(t, q); !slices.Equal(got, c.want) {
+				t.Errorf("queue files %v after dspoolout, want %v; output:\n%s", got, c.want, out)
+			}
+			if got := strings.Contains(out, d425RunRealtime); got != c.realtime {
+				t.Errorf("realtime dnewslink started: %v, want %v; output:\n%s", got, c.realtime, out)
+			}
+		})
+	}
+}
+
+// TestDspooloutNobatchMaxQueueZeroSent (D-425 r3): with realtime, nobatch and maxqueue 0, the
+// realtime dnewslink removes each queue file it has sent, also when older queue files that
+// nothing sends are kept before it. Four queue files S00000 to S00003 are left from a
+// downtime (the sequence file names them; their entries are never sent: nobatch, and maxqueue
+// 0 keeps them). dspoolout has nothing to rotate and starts the realtime dnewslink, which
+// sends an injected article to the peer. The next dspoolout rotates the active file, still
+// read by that dnewslink, to S00004; once diablo has made the new active file with the next
+// article and the peer has taken that article, S00004 must be gone (the dnewslink removes a
+// rotated file it sent before it moves on to the new one). The same once more for S00005
+// (dspoolout a second later). At the end S00000 to S00003 are left, and the peer took each of
+// the three articles once. Fails on 2c7cce0a: the dnewslink looked for its file only at the
+// first four sequence numbers (S00000 to S00003), so S00004 and S00005 stayed.
+func TestDspooloutNobatchMaxQueueZeroSent(t *testing.T) {
+	peer, got := newPeer(t, &fakeserver.PeerOptions{})
+	feeds := d425Feeds(peer.Port(), "", "    realtime on\n    rtflush\n    nobatch on\n    maxqueue 0\n") + `label peer
+    inhost ` + PeerIP + `
+    alias e2e.peer
+    addgroup *
+end
+`
+	s, q := d425SiteFeeds(t, peer, feeds, "")
+	for i := 0; i < 4; i++ {
+		if err := os.WriteFile(filepath.Join(q, fmt.Sprintf("%s.S%05d", OutLabel, i)), d425Entry(i), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d425Seq(t, q, 0, 4)
+	accepted := func(id string) {
+		t.Helper()
+		testkit.WaitFor(t, 20*time.Second, "the peer to accept "+id, func() bool { return slices.Contains(got.list(), id) })
+	}
+
+	out := s.Run(t, "dspoolout")
+	if !strings.Contains(out, d425RunRealtime) {
+		t.Fatalf("dspoolout did not start the realtime dnewslink; output:\n%s", out)
+	}
+	sent := s.Inject(t, "e2e.test", 1)
+	accepted(sent[0])
+
+	for _, seq := range []int{4, 5} {
+		if seq > 4 {
+			time.Sleep(1100 * time.Millisecond) // dspoolout rotates again a second after the last rotation
+		}
+		out = s.Run(t, "dspoolout")
+		name := filepath.Join(q, fmt.Sprintf("%s.S%05d", OutLabel, seq))
+		if _, err := os.Stat(name); err != nil {
+			t.Fatalf("dspoolout did not rotate the active file to %s: %v; output:\n%s", filepath.Base(name), err, out)
+		}
+		id := s.Inject(t, "e2e.test", 1)[0]
+		accepted(id) // sent from the new active file: the dnewslink is done with the rotated one
+		sent = append(sent, id)
+		if _, err := os.Stat(name); err == nil {
+			t.Errorf("%s is still there after the realtime dnewslink sent it and moved on; queue files %v", filepath.Base(name), d425Queue(t, q))
+		}
+	}
+
+	if left, want := d425Queue(t, q), d425Span(0, 3); !slices.Equal(left, want) {
+		t.Errorf("queue files %v at the end, want %v (the unsent ones, kept by maxqueue 0)", left, want)
+	}
+	if !slices.Equal(got.list(), sent) {
+		t.Errorf("peer accepted %q, want %q (each once)", got.list(), sent)
+	}
+}
+
+// TestDspooloutNobatchKeepsNewestFiles (D-425 r3): the default of a realtime label with nobatch
+// and no maxqueue keeps the newest two queue files that are there, not the last two sequence
+// numbers: the realtime dnewslink removes the files it sent and leaves gaps. One dspoolout run
+// with nothing to rotate (no active file). "only S00000 left": S00000, the sequence file at 0
+// 3 (S00001 and S00002 sent and removed); S00000 must stay. "gaps": S00000, S00002 and S00004,
+// the sequence file at 0 5; S00000 is removed, S00002 and S00004 stay. Fails on 2c7cce0a (both):
+// it removed every file below the last two sequence numbers, so S00000 went, and in "gaps"
+// S00002 too.
+func TestDspooloutNobatchKeepsNewestFiles(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		files []int
+		end   int
+		want  []int
+	}{
+		{"only S00000 left", []int{0}, 3, []int{0}},
+		{"gaps", []int{0, 2, 4}, 5, []int{2, 4}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			peer := newHoldPeer(t)
+			s, q := d425Site(t, peer, "    realtime on\n    nobatch on\n", "")
+			for _, i := range c.files {
+				if err := os.WriteFile(filepath.Join(q, fmt.Sprintf("%s.S%05d", OutLabel, i)), d425Entry(i), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d425Seq(t, q, 0, c.end)
+			out := s.Run(t, "dspoolout")
+			if got := d425Queue(t, q); !slices.Equal(got, c.want) {
+				t.Errorf("queue files %v after dspoolout, want %v (the newest two there); output:\n%s", got, c.want, out)
 			}
 		})
 	}
