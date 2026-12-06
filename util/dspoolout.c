@@ -50,6 +50,25 @@ NewsPath(char *buf, size_t size, const char *rel)
     return((n < 0 || (size_t)n >= size) ? -1 : 0);
 }
 
+/*
+ * A label with a '/' in line lineNo of the legacy control file fname: it
+ * is skipped, as dnewsfeeds rejects such a label (D-432).  Reported once,
+ * in pass 1.
+ */
+static int
+SlashLabel(const char *label, const char *fname, int lineNo, int pass)
+{
+    if (strchr(label, '/') == NULL)
+	return(0);
+    if (pass == 1) {
+	logit(LOG_ERR, "%s line %d: label %s contains '/', ignored (feed labels may not contain a slash)",
+	    fname, lineNo, label);
+	fprintf(stderr, "%s line %d: label %s contains '/', ignored (feed labels may not contain a slash)\n",
+	    fname, lineNo, label);
+    }
+    return(1);
+}
+
 int VerboseOpt;
 int ForReal = 1;
 int Quiet;
@@ -344,16 +363,24 @@ processDspoolout(const char *fname, char *qFile)
     for (pass = 1; pass <= 2; ++pass) {
 	if ((fi = fopen(fname, "r")) != NULL) {
 	    int count = 0;
+	    int lineNo = 0;
+	    int lineStart = 1;
 
 	    while (fgets(buf, sizeof(buf), fi) != NULL) {
 		char *spoolFile;
 		char *hostName;
 
+		/* a line longer than buf comes in pieces: count it once */
+		if (lineStart)
+		    ++lineNo;
+		lineStart = (strchr(buf, '\n') != NULL);
+
 		if (buf[0] == '\n' || buf[0] == '#')
 		    continue;
 		if ((spoolFile = strtok(buf, " \t\n")) != NULL &&
 		    (hostName = strtok(NULL, " \t\n")) != NULL &&
-		    (qFile == NULL || strcmp(spoolFile, qFile) == 0)
+		    (qFile == NULL || strcmp(spoolFile, qFile) == 0) &&
+		    !SlashLabel(spoolFile, fname, lineNo, pass)
 		) {
 		    int maxq = -1;
 		    int port = -1;

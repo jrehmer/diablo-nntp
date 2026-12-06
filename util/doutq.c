@@ -73,6 +73,9 @@ main(int ac, char **av)
 		continue;
 	    if (sscanf(buf, "%s %s %d", name, host, &m) != 3)
 		continue;
+	    /* dspoolout skips (and logs) a label with a '/' (D-432) */
+	    if (strchr(name, '/') != NULL)
+		continue;
 	    if (cmp == NULL || strcmp(name, cmp) == 0 || strcmp(host, cmp) ==0)
 		    ScanSeq(name, host, m);
 	}
