@@ -63,15 +63,23 @@ main(int ac, char **av)
     }
     if ((fi = fopen(PatLibExpand(DNNTPSpoolCtlPat), "r")) != NULL) {
 	char buf[256];
+	int tooLong;
 
-	while (fgets(buf, sizeof(buf), fi) != NULL) {
+	/*
+	 * A line longer than buf is read to its end and skipped, as
+	 * dspoolout does (and reports): its rest is no line of its own
+	 */
+	while (ConfigGets(buf, sizeof(buf), fi, &tooLong) != NULL) {
 	    char name[256];
 	    char host[256];
 	    int m;
 
-	    if (buf[0] == '\n' || buf[0] == '#')
+	    if (buf[0] == '\n' || buf[0] == '#' || tooLong)
 		continue;
 	    if (sscanf(buf, "%s %s %d", name, host, &m) != 3)
+		continue;
+	    /* dspoolout skips (and logs) a label with a '/' (D-432) */
+	    if (strchr(name, '/') != NULL)
 		continue;
 	    if (cmp == NULL || strcmp(name, cmp) == 0 || strcmp(host, cmp) ==0)
 		    ScanSeq(name, host, m);

@@ -1821,26 +1821,10 @@ writeFeedOut(const char *label, const char *file, const char *msgid, const char 
 	fe = zalloc(&ParProcMemPool, sizeof(Feed) + strlen(label) + 1);
 	fe->fe_Label = (char *)(fe + 1);
 	strcpy(fe->fe_Label, label);
-	if (strchr(label, '/') != NULL) {
-	    char buf[PATH_MAX];
-	    char *p;
-	    snprintf(buf, sizeof(buf), "%s/%s", PatExpand(DQueueHomePat), label);
-	    if ((p = strrchr(buf, '/')) != NULL) {
-		struct stat st;
-		*p = 0;
-		if (stat(buf, &st) != 0 && mkdir(buf, 0755) != 0)
-		    logit(LOG_ERR, "Unable to create dqueue path for %s (%s)",
-							label, strerror(errno));
-	    }
-	    snprintf(buf, sizeof(buf), "%s/.%s", PatExpand(DQueueHomePat), label);
-	    if ((p = strrchr(buf, '/')) != NULL) {
-		struct stat st;
-		*p = 0;
-		if (stat(buf, &st) != 0 && mkdir(buf, 0755) != 0)
-		    logit(LOG_ERR, "Unable to create dqueue path for %s (%s)",
-							label, strerror(errno));
-	    }
-	}
+	/*
+	 * label is a dnewsfeeds label, which has no '/' (LoadNewsFeed()
+	 * rejects it, D-432): the queue file is right in the queue directory
+	 */
 	fe->fe_Fd = xopen(O_APPEND|O_RDWR|O_CREAT, 0644, "%s/%s",
 					PatExpand(DQueueHomePat), label);
 	if (fe->fe_Fd >= 0) {

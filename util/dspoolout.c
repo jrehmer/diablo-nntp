@@ -50,6 +50,25 @@ NewsPath(char *buf, size_t size, const char *rel)
     return((n < 0 || (size_t)n >= size) ? -1 : 0);
 }
 
+/*
+ * A label with a '/' in line lineNo of the legacy control file fname: it
+ * is skipped, as dnewsfeeds rejects such a label (D-432).  Reported once,
+ * in pass 1.
+ */
+static int
+SlashLabel(const char *label, const char *fname, int lineNo, int pass)
+{
+    if (strchr(label, '/') == NULL)
+	return(0);
+    if (pass == 1) {
+	logit(LOG_ERR, "%s line %d: label %s contains '/', ignored (feed labels may not contain a slash)",
+	    fname, lineNo, label);
+	fprintf(stderr, "%s line %d: label %s contains '/', ignored (feed labels may not contain a slash)\n",
+	    fname, lineNo, label);
+    }
+    return(1);
+}
+
 int VerboseOpt;
 int ForReal = 1;
 int Quiet;
@@ -332,6 +351,16 @@ processDspoolout(const char *fname, char *qFile)
 	char *p = malloc(strlen(fname) + strlen(NewsHome) + 3);
 	sprintf(p, "%s/%s", NewsHome, fname);
 	fname = p;
+    } else {
+	/*
+	 * fname is PatLibExpand()'s buffer, which the next expansion
+	 * overwrites (logit() opening the general log in SlashLabel(),
+	 * for one): pass 2 must open the same file, so keep a copy
+	 */
+	char *p = strdup(fname);
+
+	if (p != NULL)
+	    fname = p;
     }
 
     printf("Using legacy dnntpspool.ctl format from %s\n", fname);
@@ -344,16 +373,35 @@ processDspoolout(const char *fname, char *qFile)
     for (pass = 1; pass <= 2; ++pass) {
 	if ((fi = fopen(fname, "r")) != NULL) {
 	    int count = 0;
+	    int lineNo = 0;
+	    int tooLong;
 
-	    while (fgets(buf, sizeof(buf), fi) != NULL) {
+	    /*
+	     * ConfigGets() reads a line longer than buf to its end: the rest
+	     * is not taken for a line of its own, which could name another
+	     * queue.  Such a line is skipped whole, as in dnewsfeeds (D-94),
+	     * and reported in pass 1.
+	     */
+	    while (ConfigGets(buf, sizeof(buf), fi, &tooLong) != NULL) {
 		char *spoolFile;
 		char *hostName;
 
+		++lineNo;
 		if (buf[0] == '\n' || buf[0] == '#')
 		    continue;
+		if (tooLong) {
+		    if (pass == 1) {
+			logit(LOG_ERR, "%s line %d too long (at most %d characters), ignored",
+			    fname, lineNo, (int)sizeof(buf) - 1);
+			fprintf(stderr, "%s line %d too long (at most %d characters), ignored\n",
+			    fname, lineNo, (int)sizeof(buf) - 1);
+		    }
+		    continue;
+		}
 		if ((spoolFile = strtok(buf, " \t\n")) != NULL &&
 		    (hostName = strtok(NULL, " \t\n")) != NULL &&
-		    (qFile == NULL || strcmp(spoolFile, qFile) == 0)
+		    (qFile == NULL || strcmp(spoolFile, qFile) == 0) &&
+		    !SlashLabel(spoolFile, fname, lineNo, pass)
 		) {
 		    int maxq = -1;
 		    int port = -1;
