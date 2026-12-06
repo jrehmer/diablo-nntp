@@ -374,19 +374,30 @@ processDspoolout(const char *fname, char *qFile)
 	if ((fi = fopen(fname, "r")) != NULL) {
 	    int count = 0;
 	    int lineNo = 0;
-	    int lineStart = 1;
+	    int tooLong;
 
-	    while (fgets(buf, sizeof(buf), fi) != NULL) {
+	    /*
+	     * ConfigGets() reads a line longer than buf to its end: the rest
+	     * is not taken for a line of its own, which could name another
+	     * queue.  Such a line is skipped whole, as in dnewsfeeds (D-94),
+	     * and reported in pass 1.
+	     */
+	    while (ConfigGets(buf, sizeof(buf), fi, &tooLong) != NULL) {
 		char *spoolFile;
 		char *hostName;
 
-		/* a line longer than buf comes in pieces: count it once */
-		if (lineStart)
-		    ++lineNo;
-		lineStart = (strchr(buf, '\n') != NULL);
-
+		++lineNo;
 		if (buf[0] == '\n' || buf[0] == '#')
 		    continue;
+		if (tooLong) {
+		    if (pass == 1) {
+			logit(LOG_ERR, "%s line %d too long (at most %d characters), ignored",
+			    fname, lineNo, (int)sizeof(buf) - 1);
+			fprintf(stderr, "%s line %d too long (at most %d characters), ignored\n",
+			    fname, lineNo, (int)sizeof(buf) - 1);
+		    }
+		    continue;
+		}
 		if ((spoolFile = strtok(buf, " \t\n")) != NULL &&
 		    (hostName = strtok(NULL, " \t\n")) != NULL &&
 		    (qFile == NULL || strcmp(spoolFile, qFile) == 0) &&
