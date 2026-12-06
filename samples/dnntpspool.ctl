@@ -14,6 +14,7 @@
 #	label	domainname	maxqueue	options
 #
 #	label:		specify the label to match the one in dnewsfeeds
+#			(no '/' in it: a line with one is ignored and logged)
 #	domainname:	remote host to push the articles to (to connect to)
 #	maxqueue:	maximum number of queue files to keep for this feed
 #			(optional; 0 keeps them all, and without one a

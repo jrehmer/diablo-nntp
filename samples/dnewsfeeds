@@ -707,6 +707,7 @@
 #  label/end
 #
 #	Label a feed.   See the examples below.
+#	Labels may not contain '/': such a label is ignored and logged.
 #
 #  groupdef/end
 #
