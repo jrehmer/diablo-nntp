@@ -1,0 +1,1 @@
+- `dreaderd`: with `readerxrefslavehost`, an `Xref` article number is used only when it is a positive decimal that fits an article number. A space, tab or the end of the header may follow the number. A missing or unusable number leaves that group's numbering and overview unchanged.
