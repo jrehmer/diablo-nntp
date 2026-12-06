@@ -366,7 +366,8 @@ fi
 # reports (tests/e2e/sanitize_test.go).  Run this in a fresh copy of the tree: the
 # objects do not depend on the flags, so make would keep old ones; the check after the
 # build stops when the programs lack the sanitizer, or carry it without E2E_SANITIZE.
-rm -f e2e-sanitize
+# An earlier build's marker is removed only right before make, so a request refused
+# before the build leaves that build and its marker as they were.
 san=${E2E_SANITIZE:-}
 [ "$san" != 0 ] || san=
 if [ -n "$san" ]; then
@@ -448,6 +449,8 @@ PROBE
     export CFLAGS LDFLAGS
     echo "build-on-host: sanitizers: $san ($sancc $sanflags)"
 fi
+
+rm -f e2e-sanitize
 
 # Shared build.  -k: one program that fails to build doesn't stop the others.
 jobs=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || getconf NPROCESSORS_ONLN 2>/dev/null || echo 1)

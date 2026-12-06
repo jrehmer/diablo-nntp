@@ -820,7 +820,7 @@ must exist: `diablo` looks them up at startup and exits without them.
 ```sh
 make                      # with RADIUS_ENABLED off in lib/vendor.h on Linux
 cd tests/e2e
-DIABLO_BIN=$PWD/../../dbin go test ./...
+DIABLO_BIN=$PWD/../../dbin go test -count=1 ./...
 ```
 
 Without `DIABLO_BIN` every test is skipped. `NNTP_TEST_DEADLINE` (default
@@ -913,7 +913,10 @@ build's compiler and flags (after `-fwrapv`), runs it like the daemons, and
 wants its reports in the directory (then removes them).
 
 Leak reports are off (`detect_leaks=0`); options already set in the
-environment are added after these and win. The programs run slower, so a test
+environment are added after these and win, except `log_path`, which stays the
+run's directory. Use `-count=1` (as above): the programs and the marker are
+outside the Go module, so `go test` could otherwise replay a cached result of
+an earlier plain build at the same `DIABLO_BIN`. The programs run slower, so a test
 that measures time can fail where the plain build passes. ASan keeps freed
 memory in quarantine instead of reusing it, so on an `address` build the checks
 that want a resident size to stay flat are left out (`asanBuild`); the rest of

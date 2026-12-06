@@ -76,8 +76,8 @@ type sanitizeRun struct {
 
 // sanitizeSetup returns nil when DIABLO_BIN is unset or is no sanitizer build. Else it
 // makes the report directory and sets ASAN_OPTIONS and UBSAN_OPTIONS for every program
-// the tests start (they pass os.Environ on). Options already in the environment come
-// last, so they win; one that moves log_path takes the reports out of the check.
+// the tests start (they pass os.Environ on; the ones that set their own environment add
+// sanitizeEnv()). Options already in the environment are kept, except log_path.
 func sanitizeSetup() (*sanitizeRun, error) {
 	bin := os.Getenv(EnvBin)
 	if bin == "" {
@@ -106,21 +106,25 @@ func sanitizeSetup() (*sanitizeRun, error) {
 			return nil, fmt.Errorf("sanitizer report directory: %w", err)
 		}
 	}
-	set := func(name, ours string) {
-		if v := os.Getenv(name); v != "" {
-			ours += ":" + v
+	// Options already in the environment go between our defaults and our log_path, so
+	// they can change the defaults but not where the reports go: a later option wins,
+	// and log_path must stay this run's directory or the reports would go unseen.
+	set := func(name, defaults, last string) {
+		v := defaults
+		if e := os.Getenv(name); e != "" {
+			v += ":" + e
 		}
-		os.Setenv(name, ours)
+		os.Setenv(name, v+":"+last)
 	}
 	// One log_path for both: in a build with both runtimes they share the setting, and
 	// with two different paths gcc's build sent the ASan report to the UBSan file and the
-	// UBSan report to stderr. The reports are san.<pid>. detect_leaks=0: LeakSanitizer
-	// reports what a short-lived program does not free before it exits, which is not a
-	// bug here. verify_asan_link_order=0: the fault injection tests preload shims
-	// (preloadShim) ahead of the ASan runtime.
+	// UBSan report to stderr. The reports are san.<pid> (plus a log_suffix, if one is
+	// set). detect_leaks=0: LeakSanitizer reports what a short-lived program does not
+	// free before it exits, which is not a bug here. verify_asan_link_order=0: the fault
+	// injection tests preload shims (preloadShim) ahead of the ASan runtime.
 	logPath := "log_path=" + filepath.Join(dir, "san")
-	set("ASAN_OPTIONS", logPath+":detect_leaks=0:verify_asan_link_order=0")
-	set("UBSAN_OPTIONS", logPath+":print_stacktrace=1:halt_on_error=0")
+	set("ASAN_OPTIONS", "detect_leaks=0:verify_asan_link_order=0", logPath)
+	set("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=0", logPath)
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	r := &sanitizeRun{dir: dir, list: strings.TrimSpace(lines[0])}
 	if len(lines) > 1 {
@@ -131,6 +135,19 @@ func sanitizeSetup() (*sanitizeRun, error) {
 	}
 	fmt.Fprintf(os.Stderr, "e2e: sanitizer build (%s): reports go to %s\n", r.list, dir)
 	return r, nil
+}
+
+// sanitizeEnv returns ASAN_OPTIONS and UBSAN_OPTIONS as TestMain set them, for a program a
+// test starts with an environment of its own (cmd.Env without os.Environ()); empty on a
+// plain build.
+func sanitizeEnv() []string {
+	var env []string
+	for _, k := range []string{"ASAN_OPTIONS", "UBSAN_OPTIONS"} {
+		if v, ok := os.LookupEnv(k); ok && sanRun != nil {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
 }
 
 // Limits for the reports that report prints; the rest stay in the directory.
@@ -235,7 +252,7 @@ func TestSanitizeCatches(t *testing.T) {
 	if sanRun == nil {
 		t.Skip("DIABLO_BIN is no sanitizer build")
 	}
-	if sanRun.cc == "" || len(sanRun.flags) == 0 {
+	if len(strings.Fields(sanRun.cc)) == 0 || len(sanRun.flags) == 0 {
 		t.Fatalf("the marker names no compiler or flags (a build from before they were recorded?)")
 	}
 	dir := t.TempDir()
@@ -259,8 +276,10 @@ int main(int argc, char **argv) {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(dir, "catch")
-	args := append([]string{"-g", "-O0", "-fwrapv"}, sanRun.flags...)
-	cc := exec.Command(sanRun.cc, append(args, src, "-o", exe)...)
+	// the compiler may be more than one word (CC='ccache gcc')
+	ccw := strings.Fields(sanRun.cc)
+	args := append(append(ccw[1:], "-g", "-O0", "-fwrapv"), sanRun.flags...)
+	cc := exec.Command(ccw[0], append(args, src, "-o", exe)...)
 	if out, err := cc.CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v\n%s", strings.Join(cc.Args, " "), err, out)
 	}
@@ -288,10 +307,14 @@ int main(int argc, char **argv) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	suffix := fmt.Sprintf(".%d", pid)
+	// san.<pid>, or san.<pid><log_suffix> when ASAN_OPTIONS or UBSAN_OPTIONS set one
+	mineName := func(name string) bool {
+		rest, ok := strings.CutPrefix(name, fmt.Sprintf("san.%d", pid))
+		return ok && (rest == "" || rest[0] < '0' || rest[0] > '9')
+	}
 	var mine []string
 	for _, e := range ents {
-		if strings.HasSuffix(e.Name(), suffix) {
+		if mineName(e.Name()) {
 			f := filepath.Join(sanRun.dir, e.Name())
 			b, err := os.ReadFile(f)
 			if err != nil {

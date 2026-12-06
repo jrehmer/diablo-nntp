@@ -100,6 +100,11 @@ func libdiabloDriver(t *testing.T, src, name, what string) string {
 			}
 		}
 	}
+	// On a sanitizer build (E2E_SANITIZE) obj/libdiablo.a is instrumented: the driver is
+	// built with the same sanitizer flags, or its link misses the runtime.
+	if sanRun != nil {
+		cflags = append(cflags, sanRun.flags...)
+	}
 	args := append(append(cflags, "-I"+filepath.Join(root, "lib"), "-I"+root,
 		"-o", exe, c, "-L"+filepath.Join(root, "obj"), "-ldiablo"), libs...)
 	if out, err := exec.Command(cc, args...).CombinedOutput(); err != nil {
