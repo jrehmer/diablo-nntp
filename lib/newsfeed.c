@@ -1363,20 +1363,16 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 
 		    ++lineNo;
 
-		    if (IgetsTooLong) {	/* skipped whole (D-94) */
-			logit(LOG_ERR, "Newsfeed config line %d too long (at most %d characters), ignored",
-			    lineNo, (int)sizeof(buf) - 2);
-			continue;
-		    }
-		    if (s1 == NULL || *s1 == '#')
-			continue;
-
 		    /*
 		     * The rest of a rejected label's block (D-432): its lines
-		     * up to its end are skipped.  A label or groupdef before
-		     * that end starts a new block as usual.
+		     * up to its end are skipped without a diagnostic, a line
+		     * too long for buf too (igets() has read its rest; it is
+		     * ignored whole and does not end the block).  A label or
+		     * groupdef before that end starts a new block as usual.
 		     */
 		    if (skipLabel) {
+			if (IgetsTooLong || s1 == NULL || *s1 == '#')
+			    continue;
 			if (strcmp(s1, "end") == 0) {
 			    skipLabel = 0;
 			    continue;
@@ -1386,6 +1382,14 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			    continue;
 			skipLabel = 0;
 		    }
+
+		    if (IgetsTooLong) {	/* skipped whole (D-94) */
+			logit(LOG_ERR, "Newsfeed config line %d too long (at most %d characters), ignored",
+			    lineNo, (int)sizeof(buf) - 2);
+			continue;
+		    }
+		    if (s1 == NULL || *s1 == '#')
+			continue;
 
 		    if (strcmp(s1, "label") == 0) {
 			if (nf) {
