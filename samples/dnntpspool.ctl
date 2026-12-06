@@ -103,8 +103,9 @@
 #			  always make sure there is at least one guarenteed way
 #			  out for an article).  On a realtime feed, dspoolout
 #			  starts the realtime dnewslink however many queue
-#			  files are waiting, and keeps only the newest 2 queue
-#			  files unless maxqueue is given (0 keeps them all);
+#			  files are waiting, and keeps only the queue files of
+#			  the last 2 sequence numbers (the last 2 rotations)
+#			  unless maxqueue is given (0 keeps them all);
 #			  the older ones are removed with their articles (see
 #			  dspoolout(8)).
 #

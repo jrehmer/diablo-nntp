@@ -177,8 +177,11 @@ running, or one that the realtime dnewslink kept with entries not sent
 (see the \-r option in dnewslink(8)), is never sent.  For such a feed,
 dspoolout starts the realtime dnewslink however many queue files are
 waiting.  Unless a maxqueue is set for the feed or in GLOBAL (the maxqueue
-field in dnntpspool.ctl), dspoolout also keeps only the newest 2 queue
-files and removes the older ones, with the articles in them; a queue file
+field in dnntpspool.ctl), dspoolout also keeps only the queue files with
+the last 2 sequence numbers (each rotation gives the queue file it makes
+the next number: label.S00000, label.S00001 and so on; the last 2 numbers
+count even when their files were sent and removed) and removes the older
+ones, with the articles in them; a queue file
 that a dnewslink still has locked is left for a later run, and the other
 files past the limit are removed all the same.  A maxqueue of 0 keeps
 every queue file, and a maxqueue 0 in the feed's label overrides one in
