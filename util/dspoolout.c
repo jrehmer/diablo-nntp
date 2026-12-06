@@ -351,6 +351,16 @@ processDspoolout(const char *fname, char *qFile)
 	char *p = malloc(strlen(fname) + strlen(NewsHome) + 3);
 	sprintf(p, "%s/%s", NewsHome, fname);
 	fname = p;
+    } else {
+	/*
+	 * fname is PatLibExpand()'s buffer, which the next expansion
+	 * overwrites (logit() opening the general log in SlashLabel(),
+	 * for one): pass 2 must open the same file, so keep a copy
+	 */
+	char *p = strdup(fname);
+
+	if (p != NULL)
+	    fname = p;
     }
 
     printf("Using legacy dnntpspool.ctl format from %s\n", fname);
