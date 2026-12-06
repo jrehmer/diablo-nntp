@@ -6,11 +6,11 @@ package e2e
 // up (the peer down for a few dspoolout runs, or files dnewslink keeps since #570), the
 // realtime dnewslink was never started again and the feed stopped for good. Now dspoolout
 // starts it whatever the number of queue files, and without a maxqueue (none in the label or
-// GLOBAL) keeps only the newest two queue files (never one a dnewslink has locked); a maxqueue
-// that is set wins, and maxqueue 0 keeps every queue file. Only realtime and nobatch that are
-// set on count (without GLOBAL an unset option stays -1), the newest two are the files that
-// are there (not sequence numbers), and the realtime dnewslink finds the rotated file it sent
-// anywhere in the sequence, so it is removed also behind kept older files.
+// GLOBAL) keeps only the queue files of the last two sequence numbers, the last two
+// rotations (never removing one a dnewslink has locked); a maxqueue that is set wins, and
+// maxqueue 0 keeps every queue file. Only realtime and nobatch that are set on count (without
+// GLOBAL an unset option stays -1), and the realtime dnewslink looks for the rotated file it
+// sent at the end of the sequence too, so it is removed also behind kept older files.
 
 import (
 	"fmt"
@@ -478,23 +478,33 @@ end
 	}
 }
 
-// TestDspooloutNobatchKeepsNewestFiles (D-425 r3): the default of a realtime label with nobatch
-// and no maxqueue keeps the newest two queue files that are there, not the last two sequence
-// numbers: the realtime dnewslink removes the files it sent and leaves gaps. One dspoolout run
-// with nothing to rotate (no active file). "only S00000 left": S00000, the sequence file at 0
-// 3 (S00001 and S00002 sent and removed); S00000 must stay. "gaps": S00000, S00002 and S00004,
-// the sequence file at 0 5; S00000 is removed, S00002 and S00004 stay. Fails on 2c7cce0a (both):
-// it removed every file below the last two sequence numbers, so S00000 went, and in "gaps"
-// S00002 too.
-func TestDspooloutNobatchKeepsNewestFiles(t *testing.T) {
+// TestDspooloutNobatchKeepsLastSlots (D-425 r4): the default of a realtime label with nobatch
+// and no maxqueue keeps the queue files with the last two sequence numbers (the last two
+// rotations), also when the realtime dnewslink has sent and removed one of them; an older file
+// that no dnewslink has locked is never sent on a nobatch feed and is removed. One dspoolout run
+// with nothing to rotate (no active file); queue files and sequence file -> files left and the
+// sequence start written afterwards:
+//   - "only S00000 left": S00000, 0 3 (S00001 and S00002 sent and removed) -> none, start 3
+//   - "gaps": S00000 S00002 S00004, 0 5 -> S00004 (the S00003 slot is empty), start 4
+//   - "gap 100000, one old file": S00000, 0 100000 -> none, start 100000
+//   - "gap 100000, two new files": S00000 S99998 S99999, 0 100000 -> S99998 S99999, start 99998
+//
+// The sequence start moves up to the first file kept, so the next run starts there and does
+// not go over the gap again. The first three fail on 4a8b2722, which kept the newest two files
+// that were there (S00000; S00002 and S00004; S00000 with the start left at 0); the last one
+// passes there too.
+func TestDspooloutNobatchKeepsLastSlots(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		files []int
 		end   int
 		want  []int
+		start int
 	}{
-		{"only S00000 left", []int{0}, 3, []int{0}},
-		{"gaps", []int{0, 2, 4}, 5, []int{2, 4}},
+		{"only S00000 left", []int{0}, 3, nil, 3},
+		{"gaps", []int{0, 2, 4}, 5, []int{4}, 4},
+		{"gap 100000, one old file", []int{0}, 100000, nil, 100000},
+		{"gap 100000, two new files", []int{0, 99998, 99999}, 100000, []int{99998, 99999}, 99998},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			peer := newHoldPeer(t)
@@ -507,7 +517,10 @@ func TestDspooloutNobatchKeepsNewestFiles(t *testing.T) {
 			d425Seq(t, q, 0, c.end)
 			out := s.Run(t, "dspoolout")
 			if got := d425Queue(t, q); !slices.Equal(got, c.want) {
-				t.Errorf("queue files %v after dspoolout, want %v (the newest two there); output:\n%s", got, c.want, out)
+				t.Errorf("queue files %v after dspoolout, want %v (the last two sequence numbers); output:\n%s", got, c.want, out)
+			}
+			if beg := d425SeqStart(t, q); beg != c.start {
+				t.Errorf("sequence start %d after dspoolout, want %d", beg, c.start)
 			}
 		})
 	}
