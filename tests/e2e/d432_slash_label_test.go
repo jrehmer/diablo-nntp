@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // slashLabelBlock is an outgoing label named name whose block has a line of each kind the
@@ -46,12 +47,14 @@ func noDir(t *testing.T, s *Site, rel string) {
 // west/peer contains '/', ignored (feed labels may not contain a slash)" and no other parser
 // error; an article from the peer is queued for good and good2, and dqueue/west and
 // dqueue/.west are not created; dfeedtest matches good and good2 only; 127.0.0.3, the inhost
-// of west/peer, is refused like a host no label lists ("502 ... permission denied"); further
-// peer connections, which load only their own label, log the error no more; dspoolout -n -v
+// of west/peer, gets diablo's reply for a label that is not loaded ("502 e2e.test DIABLO
+// misconfiguration, label missing in dnewsfeeds") and the log says "label west/peer not found
+// in dnewsfeeds"; further peer connections, which load only their own label, log the error no
+// more; dspoolout -n -v
 // rotates good and good2 and would start their dnewslinks, and has no west/peer; doutq lists
 // good and good2 and not west/peer.
 // Fails before the change: no error is logged, diablo queues the article in dqueue/west/peer,
-// dfeedtest matches west/peer, 127.0.0.3 is let in, dspoolout adds west/peer.S00000 and
+// dfeedtest matches west/peer, 127.0.0.3 is let in (200), dspoolout adds west/peer.S00000 and
 // doutq lists west/peer.
 func TestDnewsfeedsLabelWithSlashRejected(t *testing.T) {
 	before := GlobalLabel + peerLabel + outLabel("good", "    addgroup *\n")
@@ -79,9 +82,20 @@ func TestDnewsfeedsLabelWithSlashRejected(t *testing.T) {
 		t.Errorf("dfeedtest matched %v, want %v", got, want)
 	}
 
+	// the host cache still maps 127.0.0.3 to west/peer, which is not loaded
 	c := s.dialFrom(t, "127.0.0.3")
-	if !strings.HasPrefix(c.Greeting, "502 ") || !strings.Contains(c.Greeting, "permission denied") {
-		t.Errorf("greeting to 127.0.0.3 (inhost of west/peer) %q, want 502 ... Transfer permission denied", c.Greeting)
+	const missing = "DIABLO misconfiguration, label missing in dnewsfeeds"
+	if !strings.HasPrefix(c.Greeting, "502 ") || !strings.Contains(c.Greeting, missing) {
+		t.Errorf("greeting to 127.0.0.3 (inhost of west/peer) %q, want 502 ... %s", c.Greeting, missing)
+	} else {
+		const notFound = "Diablo misconfiguration, label west/peer not found in dnewsfeeds"
+		deadline := time.Now().Add(5 * time.Second)
+		for !strings.Contains(generalLog(s), notFound) && time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if g := generalLog(s); !strings.Contains(g, notFound) {
+			t.Errorf("no %q in the general log:\n%s", notFound, g)
+		}
 	}
 	c.Close()
 
