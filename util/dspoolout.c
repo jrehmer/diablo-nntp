@@ -19,6 +19,12 @@
 #define SF_PRESBYTES	0x0040
 #define SF_ARTSTAT	0x0080
 #define SF_NOTIFY	0x0100
+#define SF_RTONLY	0x0200	/* realtime and nobatch: a realtime-only feed */
+
+/*
+ * Queue files kept for a realtime-only feed without a maxqueue (D-425).
+ */
+#define RTONLY_MAXQUEUE	2
 
 #define MAXLOGARTS      80   /* maximal length of the logarts string */
 
@@ -272,6 +278,8 @@ processDnewsfeeds(const char *qFile)
 	    flags = flags | (li->li_PreserveBytes ? SF_PRESBYTES : 0);
 	    flags = flags | (li->li_ArticleStat ? SF_ARTSTAT : 0);
 	    flags = flags | (li->li_NoBatch ? SF_NOBATCH : 0);
+	    if ((flags & SF_REALTIME) && (flags & SF_NOBATCH))
+		flags |= SF_RTONLY;	/* as configured, not -J's nobatch */
 	    if (RestartRealTime)
 		flags |= SF_NOBATCH; /* normal cron handles batch backlog */
 
@@ -356,6 +364,7 @@ processDspoolout(const char *fname, char *qFile)
 		    (qFile == NULL || strcmp(spoolFile, qFile) == 0)
 		) {
 		    int maxq = -1;
+		    int maxqSet = 0;
 		    int port = -1;
 		    int maxr = MaxRun;
 		    int delay = 0;
@@ -376,6 +385,11 @@ processDspoolout(const char *fname, char *qFile)
 			while ((maxqStr = strtok(NULL, " \t\n")) != NULL) {
 			    if (strtol(maxqStr, NULL, 0) > 0) {
 				maxq = strtol(maxqStr, NULL, 0);
+				maxqSet = 1;
+			    } else if (strspn(maxqStr, "0") == strlen(maxqStr)) {
+				/* maxqueue 0: keep every queue file */
+				maxq = 0;
+				maxqSet = 1;
 			    } else if (strcmp(maxqStr, "xreplic") == 0) {
 				/* Legacy keyword, intentionally accepted as a no-op.
 				 * XREPLIC has not been supported since Diablo 1.08.
@@ -460,6 +474,9 @@ processDspoolout(const char *fname, char *qFile)
 			    continue;
 		    }
 			
+		    if ((flags & SF_REALTIME) && (flags & SF_NOBATCH))
+			flags |= SF_RTONLY;
+
 		    /*
 		     * run spool file, with flags modifier from pass 1.  Pass1
 		     * may clear the SF_REALTIME flag.
@@ -484,6 +501,7 @@ processDspoolout(const char *fname, char *qFile)
 			li.li_LogAfter = -1;
 			li.li_HostName = hostName;
 			li.li_MaxQueueFile = maxq;
+			li.li_MaxQueueSet = maxqSet;
 			li.li_MaxParallel = maxr;
 			li.li_Port = port;
 			li.li_StartDelay = delay;
@@ -540,6 +558,28 @@ processDspoolout(const char *fname, char *qFile)
 }
 
 /*
+ * Remove a queue file past the queue limit.  With keepLocked, a file
+ * that a dnewslink has locked (a realtime dnewslink still reading the
+ * file dspoolout rotated away from it) is left for a later run; the
+ * lock is held across the remove.
+ */
+static void
+RemoveQueueFile(const char *path, int keepLocked)
+{
+    int fd;
+
+    if (!keepLocked) {
+	remove(path);
+	return;
+    }
+    if ((fd = open(path, O_RDWR)) < 0)
+	return;
+    if (xflock(fd, XLOCK_EX|XLOCK_NB) == 0)
+	remove(path);
+    close(fd);
+}
+
+/*
  * SPOOL_FILE() - pass 1 - rename spool files
  *
  *		  pass 2 - start dnewslink processes
@@ -569,6 +609,8 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
     char logafterStr[32];
     char greetStr[32];
     char reconnectStr[32];
+    int maxQueue = li->li_MaxQueueFile;
+    int keepLocked = 0;
 
     if (VerboseOpt)
 	printf("spool_file(%s, %d, %s, %d)\n",
@@ -669,17 +711,44 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
     }
 
     /*
+     * A realtime-only feed (realtime and nobatch) runs no batch dnewslink,
+     * so nothing sends a queue file that the realtime dnewslink did not
+     * finish: without a maxqueue they would pile up for good.  Keep the
+     * newest RTONLY_MAXQUEUE of them.  A maxqueue that is set (in the
+     * label or GLOBAL, or the dnntpspool.ctl field) is used as it is, and
+     * 0 there keeps every queue file.
+     */
+    if (!li->li_MaxQueueSet && (flags & SF_RTONLY)) {
+	maxQueue = RTONLY_MAXQUEUE;
+	keepLocked = 1;
+    }
+
+    /*
      * Discard beginning sequence numbers that are now deleted, or
      * delete queue files that are too old.
      */
 
     while (begSeq < endSeq) {
 	snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, begSeq);
-	if (li->li_MaxQueueFile > 0 && begSeq < endSeq - li->li_MaxQueueFile)
-	    remove(newFile);
+	if (maxQueue > 0 && begSeq < endSeq - maxQueue)
+	    RemoveQueueFile(newFile, keepLocked);
 	if (stat(newFile, &st) == 0)
 	    break;
 	++begSeq;
+    }
+
+    /*
+     * A locked file left above keeps the sequence start (begSeq), but the
+     * other files past the limit behind it go all the same: a slow
+     * dnewslink must not keep the rotations after its file.
+     */
+    if (keepLocked) {
+	int seq;
+
+	for (seq = begSeq + 1; seq < endSeq - maxQueue; ++seq) {
+	    snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, seq);
+	    RemoveQueueFile(newFile, 1);
+	}
     }
 
     /*
@@ -791,6 +860,14 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
     if (pass == 2 && FindNode(spoolFile) == NULL) {
 	int tries = li->li_MaxParallel;
 	int look;
+	/*
+	 * The realtime dnewslink is started only while the feed keeps up
+	 * (two or fewer queue files), or with -r.  A realtime-only feed
+	 * has no batch dnewslink to catch up with: start it whatever the
+	 * number of queue files, or the feed stops for good (D-425).
+	 */
+	int rtRun = ForceRealTime || (flags & SF_RTONLY) ||
+			(endSeq - begSeq <= 2);
 
 	/*
 	 * Start up to MaxParallel dnewslinks.  If the nobatch
@@ -808,8 +885,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	 * maxparallel 1 a realtime label still has two connections.
 	 */
 	if (tries > 1 && li->li_RealTime) {
-	    int rt = (flags & SF_REALTIME) &&
-			(ForceRealTime || (endSeq - begSeq <= 2));
+	    int rt = (flags & SF_REALTIME) && rtRun;
 
 	    if (!rt) {
 		int tfd;
@@ -964,15 +1040,14 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	/*
 	 * Deal with the realtime dnewslink, but only if:
 	 *	The realtime flag is set
-	 *	We have not gotten behind
+	 *	We have not gotten behind (rtRun above)
 	 *	We did not detect another realtime process
 	 */
 
 	if (VerboseOpt)
 	    printf("%s: flags %02x nseq %d\n", spoolFile, flags & SF_REALTIME, endSeq-begSeq);
 
-	if ((flags & SF_REALTIME) &&
-				(ForceRealTime || (endSeq - begSeq <= 2))) {
+	if ((flags & SF_REALTIME) && rtRun) {
 	    int fd;
 
 	    if ((fd = open(spoolFile, O_RDWR|O_CREAT, 0600)) >= 0) {

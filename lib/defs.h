@@ -578,6 +578,7 @@ typedef struct NewslinkInfo {
     int			li_ReconnectDelay;	/* reconnectdelay: dnewslink -w (seconds), -1: dnewslink default */
     int			li_Notify;
     int			li_MaxQueueFile;
+    int			li_MaxQueueSet;	/* a maxqueue line set li_MaxQueueFile (0 included) */
     int			li_HeadFeed;
     int			li_PreserveBytes;
     int			li_GenLines;

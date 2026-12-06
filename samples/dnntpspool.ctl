@@ -16,6 +16,8 @@
 #	label:		specify the label to match the one in dnewsfeeds
 #	domainname:	remote host to push the articles to (to connect to)
 #	maxqueue:	maximum number of queue files to keep for this feed
+#			(optional; 0 keeps them all, and without one a
+#			realtime feed with nobatch keeps 2)
 #	options:	other options (see below)
 #
 # OPTIONS:
@@ -99,7 +101,12 @@
 #			  the number of queue files to 1 when using this 
 #			  option. (do not use this option on critical feeds!,
 #			  always make sure there is at least one guarenteed way
-#			  out for an article).
+#			  out for an article).  On a realtime feed, dspoolout
+#			  starts the realtime dnewslink however many queue
+#			  files are waiting, and keeps only the newest 2 queue
+#			  files unless maxqueue is given (0 keeps them all);
+#			  the older ones are removed with their articles (see
+#			  dspoolout(8)).
 #
 #	headfeed	- dspoolout passes -H option to dnewslink to dump a
 #			  header-only feed, used by caching diablo newsreader

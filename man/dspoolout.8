@@ -108,7 +108,8 @@ Read the old dnntpspool.ctl format, whatever the file is called.
 .PP
 .B \-r
 Start realtime workers for every realtime feed, also when its queue is
-long (normally only when two or fewer queue files are waiting).
+long (normally only when two or fewer queue files are waiting, or for a
+feed with nobatch, see REALTIME FEEDS).
 .PP
 .B \-Q tos
 Default IP type-of-service value for the dnewslink connections.
@@ -168,6 +169,20 @@ The dnewslink -r sitting on the active file will get it renamed out from under.
 It detects this condition and closes/reopens the new active file as well as 
 aattempts to remove the old one if it has finished processing it and no errors
 occured.
+.PP
+A realtime feed with the nobatch option runs no batch dnewslink: a queue
+file is sent only by the realtime dnewslink that was reading it when
+dspoolout rotated it.  A queue file rotated while no realtime dnewslink was
+running, or one that the realtime dnewslink kept with entries not sent
+(see the \-r option in dnewslink(8)), is never sent.  For such a feed,
+dspoolout starts the realtime dnewslink however many queue files are
+waiting.  Unless a maxqueue is set for the feed or in GLOBAL (the maxqueue
+field in dnntpspool.ctl), dspoolout also keeps only the newest 2 queue
+files and removes the older ones, with the articles in them; a queue file
+that a dnewslink still has locked is left for a later run, and the other
+files past the limit are removed all the same.  A maxqueue of 0 keeps
+every queue file, and a maxqueue 0 in the feed's label overrides one in
+GLOBAL.
 
 .SH "SEE ALSO"
 dcancel(8),
