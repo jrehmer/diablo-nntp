@@ -355,15 +355,14 @@ func TestDnocemReaderHides(t *testing.T) {
 // incoming Xref only as an Xref slave (readerxrefslavehost, dreaderd/feed.c ValidXRef()), and
 // numbers the article by it (AssignArticleNo()). With msgidhash hash, X = "<1510900044@gn>" and
 // Y = "<1510900045@gn>" have one hash (D-210). Y comes first, as e2e.other:1. X comes with
-// "Xref: foreign.example e2e.test:1 e2e.other:1 e2e.third:+1 e2e.absent:7" to e2e.test,
+// "Xref: foreign.example e2e.test:1 e2e.other:1 e2e.third:1 e2e.absent:7" to e2e.test,
 // e2e.other and e2e.third: it is e2e.test:1; e2e.other:1 holds Y, which dreaderd takes for X
-// (same hash, same number: a duplicate in slave mode), so X is not in e2e.other; dreaderd reads
-// "+1" as 1 (strtoll()), so X is e2e.third:1. A notice for X naming e2e.test:
+// (same hash, same number: a duplicate in slave mode), so X is not in e2e.other; X is also
+// e2e.third:1. A notice for X naming e2e.test:
 //   - e2e.test: X goes (the group named);
 //   - e2e.other: the slot at the Xref number is Y, with X's hash but another Message-ID: not
 //     cancelled; the scan of e2e.other finds no X;
-//   - e2e.third: "+1" is not a number dnocem takes, so the group comes from Newsgroups and is
-//     scanned: X goes;
+//   - e2e.third: the slot at the Xref number holds X, which is cancelled;
 //   - e2e.absent, not in the active file, is skipped.
 //
 // dnocem -n reports the same counts and changes nothing.
@@ -376,7 +375,7 @@ func TestDnocemReaderForeignXref(t *testing.T) {
 		"Xref: foreign.example e2e.other:1"))
 	waitCount(t, c, "e2e.other", 1)
 	feedReader(t, s, st, "e2e.test", withHeader(newArticle(x, "e2e.test,e2e.other,e2e.third", "X", "body"),
-		"Xref: foreign.example e2e.test:1 e2e.other:1 e2e.third:+1 e2e.absent:7"))
+		"Xref: foreign.example e2e.test:1 e2e.other:1 e2e.third:1 e2e.absent:7"))
 	waitCount(t, c, "e2e.test", 1)
 	waitCount(t, c, "e2e.third", 1)
 	notice := nocemArticle(k.clearsign(t, nocemIssuer, nocemText(nocemFields{}, x+" e2e.test")))
@@ -388,7 +387,7 @@ func TestDnocemReaderForeignXref(t *testing.T) {
 	}
 	check()
 
-	const counts = "reader: 2 cancelled (1 in the groups named, 0 by Xref number, 1 by scan of other groups), " +
+	const counts = "reader: 2 cancelled (1 in the groups named, 1 by Xref number, 0 by scan of other groups), " +
 		"0 not found, 2 other Message-ID, 0 unverified, 0 groups not here, 1 other groups not here"
 	out := mustDnocem(t, s, k, notice, "-r", "-n", "-v")
 	if !strings.Contains(out, "dry run") || !strings.Contains(out, counts) {

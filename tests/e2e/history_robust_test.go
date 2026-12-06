@@ -51,6 +51,14 @@ func flagsOf(s string, prefixes ...string) []string {
 func libdiabloDriver(t *testing.T, src, name, what string) string {
 	t.Helper()
 	cc := wmCC(t)
+	var ccArgs []string
+	if sanRun != nil {
+		// the instrumented library wants the sanitizer build's compiler and runtime; only
+		// the marker names it then (config.mk's CC below is left out: make may have been
+		// given another CC, e.g. CC='ccache gcc' in MAKEFLAGS with CC = gcc in config.mk)
+		w := sanCompiler(t)
+		cc, ccArgs = w[0], w[1:]
+	}
 	root := wildmatSource(t)
 	if _, err := os.Stat(filepath.Join(root, "obj", "libdiablo.a")); err != nil {
 		t.Skipf("no built library in %s: %v", root, err)
@@ -87,7 +95,7 @@ func libdiabloDriver(t *testing.T, src, name, what string) string {
 			// -specs= to LDFLAGS today; that entry matches nothing. A value with shell
 			// quoting (-DRADCLI_DICTIONARY=\"...\") is left out. The rest of the Makefile's
 			// flags (-DVERS, DEBUG_ALLOC, CFLAGS, the other ccopts) are not passed.
-			if v, ok := strings.CutPrefix(l, "CC ="); ok {
+			if v, ok := strings.CutPrefix(l, "CC ="); ok && sanRun == nil {
 				if p, err := exec.LookPath(strings.TrimSpace(v)); err == nil {
 					cc = p
 				}
@@ -99,6 +107,11 @@ func libdiabloDriver(t *testing.T, src, name, what string) string {
 				libs = append(libs, flagsOf(v, "-specs=", "-L", "-Wl,")...)
 			}
 		}
+	}
+	// On a sanitizer build (E2E_SANITIZE) obj/libdiablo.a is instrumented: the driver is
+	// built with the same sanitizer flags, or its link misses the runtime.
+	if sanRun != nil {
+		cflags = append(append(ccArgs, cflags...), sanRun.flags...)
 	}
 	args := append(append(cflags, "-I"+filepath.Join(root, "lib"), "-I"+root,
 		"-o", exe, c, "-L"+filepath.Join(root, "obj"), "-ldiablo"), libs...)

@@ -421,6 +421,10 @@ sharing: they contain system/process names and test-site log contents.
 | `TestDistributionFoldedTabRefused` | diablo | D-392: a TAB the syntax does not allow on a continuation line of `Distribution:` refuses the article as on the first line, `437 Rejected ... DistributionTab` and `439 <id> ... DistributionTab`, and it is not queued: inside a name (`world,` CRLF ` wor<TAB>ld`), between two names (` local<TAB>other`), on a third line, and next to a bare CR (` local<TAB><CR>e2e.fake`, and the fold's own TAB in `<TAB><CR>local`). **Fails** on 5c613306: 235 and 239 (continuation lines were not looked at) |
 | `TestDistributionFoldedWholeNames` | diablo, dicmd | D-392: the 79 bytes diablo keeps of a folded `Distribution:` list. The lists begin `world,` CRLF ` other,` (the feed with `adddist other` gets them only if the continuation lines are read) and fold before ` local` at 73 bytes (`,local` fits: `adddist local` matches), at 74 (the comma fits, `local` not) and at 79 (not even the comma); a list whose limit falls right after `local` of `localx` leaves that name and its comma out (not matched as `local`), and `loc` on the next line, which would fit, is not added (`adddist loc` does not match). **Fails** on 5c613306: `adddist other` never matches and `local` after 73 bytes is not seen; a build that goes on adding after the cut queues the last case for `adddist loc` |
 | `TestDistributionFoldedLongLine` | diablo, dicmd | D-392: with `feedermaxheadersize 1m`, by IHAVE and TAKETHIS, `Distribution:` lines of twice the page size, which come to the feeder in pieces: `local` after the first piece of a continuation line or of the `Distribution:` line itself, also after the fold's own TABs over the piece end, is matched by `adddist local`; a TAB inside a name in a later piece and TABs between two names over the piece end are refused with `437`/`439 ... DistributionTab`; trailing TABs over the piece end stay accepted (the control, passes on 5c613306 too). **Fails** on 5c613306: only the first piece was read (`local` not matched, the TAB cases 235/239); a build that checks each piece's TABs from its own start accepts the TABs between two names |
+| `TestPathFoldedFeedChecks` | diablo, dicmd, dnewslink | D-405: with `wireformat` off and on, by IHAVE and TAKETHIS: a folded `Path:` header (RFC 5536 3.1.5 allows FWS between path elements, and FWS includes a fold) is accepted (235, 239), and the elements on its continuation lines take part in the feed checks: `e2e.peer!one.example!` CRLF ` e2e.loop!not-for-mail`, the same with a TAB fold, with the fold before the `!` (`one.example` CRLF ` !e2e.loop`), with no `!` at the fold (it stands for one, as for `Newsgroups:`, D-208) and over three lines are not queued for the label with `alias e2e.loop` nor for the one with `maxpath 3`, as the unfolded control; `e2e.peer!h1!` CRLF ` h2!not-for-mail` (4 elements) is not queued for `maxpath 3`, and `e2e.peer!h1` CRLF ` !not-for-mail` (3) is; white space next to a `!` on a continuation line (` e2e.loop<TAB>!not-for-mail`, `<TAB>e2e.loop <TAB>! not-for-mail`) is FWS and keeps the article from the alias label, and so is `e2e.peer<TAB>!e2e.loop <TAB>!not-for-mail` on the `Path:` line, whose first element still matches the peer's alias (no `.MISMATCH!` in the spool; 437/439 PathTab on 54d92d9c); the path log has each path unfolded; the spool holds the lines as they came with the site's name in front, and dnewslink sends them so; every queue line is `<file> <id> <offset>,<size> L1`. **Fails** on 1ba00238: the alias label gets the folded articles, `maxpath 3` gets those with at most three elements on the first line, and the path log has only the first line |
+| `TestPathFoldedTabRefused` | diablo, dicmd | D-405: one TAB rule for the `Path:` line and its continuation lines. A TAB the syntax does not allow refuses the article, `437 Rejected ... PathTab` and `439 <id> ... PathTab`, and it is not queued: inside a name (` one<TAB>.example`, on either line), next to a bare CR inside a continuation line (` e2e<TAB><CR>loop`), and in a run with a bare CR before a `!` (` one.example<TAB><CR>!`, on either line). The fold's own TABs, trailing white space, and a TAB or a space right before or after a `!` (FWS, RFC 5536 3.1.5) are accepted and queued, on a continuation line (passes on 1ba00238 too) and on the `Path:` line. **Fails** on 1ba00238: 235 and 239 for the continuation-line refusals; on 54d92d9c: 437/439 PathTab for the `Path:` line cases with a TAB next to a `!` or trailing `<TAB> <TAB>` |
+| `TestPathFoldedLongLine` | diablo, dicmd | D-405: with `feedermaxheadersize 1m`, by IHAVE and TAKETHIS, `Path:` lines of more than a page, which come to the feeder in pieces: `e2e.loop` after a fold of twice the page size of spaces or TABs, and after about a page of elements on the `Path:` line itself (skipped where a page is more than 8 KiB), keeps the article from the label with `alias e2e.loop`; a TAB inside a name after a long fold is refused with `437`/`439 ... PathTab`; a run of twice the page size of TABs before a `!` (FWS over the piece end), on a continuation line or on the `Path:` line, is accepted and keeps `e2e.loop` from the alias label; trailing TABs of twice the page size at the end of a continuation line stay accepted (the control, passes on 1ba00238 too). **Fails** on 1ba00238: only the first piece of the first line was read (the alias label gets the articles, the TAB case 235/239) |
+| `TestPathFirstElementAlias` | diablo, dicmd | D-405: the first `Path:` element and the sending peer's aliases (`PathElmMatches()`): white space between it and its `!` is FWS, not part of it, so `e2e.peer !one.example!not-for-mail`, `e2e.peer<TAB>!...`, `e2e.peer` CRLF ` !...` and `e2e.peer ` CRLF ` !...` match the alias `e2e.peer` and are stored as `Path: e2e.test!` + the value as it came; white space inside it is part of it, so `e2e.peer extra!...` and `e2e.peer extra` CRLF ` !...` match no alias and get `<peer>.MISMATCH!` in front. All accepted by IHAVE and TAKETHIS. **Fails** on 6a3f635b: the `e2e.peer extra` cases got no `.MISMATCH!` (the element ended at the first white space) |
 | `TestPEMArticleNotRejectedAsBinary` | diablo | an article with a PEM certificate, private key or public key (14 to 25 lines) passes the sample `IFILTER`; a 120-line block is beyond the armor limit and still refused |
 | `TestBase64TextNotRejectedAsBinary` | diablo | a `text/plain` article with a base64 `Content-Transfer-Encoding` passes the sample `IFILTER` (76 or 73 characters a line, one long line that diablo reads in pieces, no Content-Type, a text part in a multipart article); a base64 image, random data in `text/plain` (also as one long line), a uuencoded file under a base64 text header and base64 of a uuencoded file whose last line has no newline are refused; a text article that quotes a `Content-Transfer-Encoding: base64` header in its body passes, and so does a base64 text part under `boundary = "XX"`, under a boundary with a quoted pair or folded inside its quoted value, after a quoted name holding `boundary=`, after four nested multipart siblings and after a line starting with the closing delimiter; a text with a quoted name holding `boundary=` and a part after one that quotes an encoding header pass too |
 | `TestQuotedPrintableNotRejectedAsBinary` | diablo | quoted-printable Chinese text passes the sample `IFILTER` with and without its MIME headers, and so does a quoted-printable text with a `---` line; base64 data with a stray `=` in each line, quoted-printable lines in an image part, five binary samples of the review of #246 and a long quoted-printable line with `=00` where diablo's buffer cuts it are refused, while a long line of escaped text passes |
@@ -825,7 +829,7 @@ must exist: `diablo` looks them up at startup and exits without them.
 ```sh
 make                      # with RADIUS_ENABLED off in lib/vendor.h on Linux
 cd tests/e2e
-DIABLO_BIN=$PWD/../../dbin go test ./...
+DIABLO_BIN=$PWD/../../dbin go test -count=1 ./...
 ```
 
 Without `DIABLO_BIN` every test is skipped. `NNTP_TEST_DEADLINE` (default
@@ -886,6 +890,49 @@ containers, FreeBSD, and best effort illumos and NetBSD; OpenBSD is built but
 not tested, see ISSUES.md D-171). That full matrix runs once a day on main, on
 a manual run, and on a pull request labelled `full-ci`; other pull requests and
 pushes to main run only the hosted ubuntu-24.04 job.
+
+### Sanitizer builds
+
+`E2E_SANITIZE=address tests/e2e/ci/build-on-host` (or `E2E_SANITIZE=1`) builds
+the programs with AddressSanitizer, `E2E_SANITIZE=undefined` with
+UndefinedBehaviorSanitizer. Run it in a fresh copy of the tree: the objects do
+not depend on the flags, so the script checks afterwards that the main objects
+of diablo and dreaderd refer to the sanitizers asked for and to no others (a
+plain build over an instrumented tree stops too). It looks at the objects, not
+the programs: clang links its ASan runtime, which includes the UBSan handlers,
+into every program.
+With `undefined`, `-fno-wrapv` comes last: `./configure` adds Perl's compiler
+options, and Perl's `-fwrapv` would make gcc drop the signed overflow check.
+Before the build, a probe with a signed overflow and a heap overflow, built
+with the Makefile's `CPPFLAGS` and `-fwrapv` ahead of the sanitizer flags, must
+leave its reports in a file, as the tests collect them: a compiler without the
+runtime (gcc on musl) stops the build there, and so does gcc (13 and 14
+seen) with `address,undefined`, whose UBSan then writes to stderr, which the detached
+daemons do not have; build `address` and `undefined` one after the other.
+
+A good build leaves the file `e2e-sanitize` at the top of the tree (the
+sanitizers, the compiler and the flags). Run the tests as usual: when that
+file is next to `DIABLO_BIN`, the test binary sends every report of the
+programs it starts to a directory of its own (`ASAN_OPTIONS` and
+`UBSAN_OPTIONS` `log_path`, under `TMPDIR`, named on stderr at the start),
+prints the reports at the end and fails when there is one, even if every test
+passed. The directory is kept when it stays empty, so a daemon child that reports after the tests still has a place for it. `TestSanitizeCatches`
+checks that path on every such run: it builds the probe's faults with the
+build's compiler and flags (after `-fwrapv`), runs it with the options the
+daemons get plus one more `log_path` (a directory of its own, so its reports
+are told apart from others' without reading file names), and wants both
+reports there.
+
+Leak reports are off (`detect_leaks=0`); options already set in the
+environment are added after these and win, except `log_path`, which stays the
+run's directory. Use `-count=1` (as above): the programs and the marker are
+outside the Go module, so `go test` could otherwise replay a cached result of
+an earlier plain build at the same `DIABLO_BIN`. The programs run slower, so a test
+that measures time can fail where the plain build passes. ASan keeps freed
+memory in quarantine instead of reusing it, so on an `address` build the checks
+that want a resident size to stay flat are left out (`asanBuild`); the rest of
+those tests runs. ASan sees overflows between allocations, not inside one of
+Diablo's own memory pools (`lib/zalloc.c`).
 
 ### One distro container, locally
 
