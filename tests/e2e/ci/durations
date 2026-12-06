@@ -551,6 +551,7 @@ TestDspaminfoClearNeedsCache 0.00
 TestDspoolHashfeedSelectsSpoolByMessageID 0.31
 TestDspooloutLegacyConnTimers 0.01
 TestDspooloutLegacyLabelWithSlash 0.01
+TestDspooloutLegacyLongRow 0.05
 TestDspooloutLongLabel 0.00
 TestDspooloutSeqLockFailure 0.14
 TestDspoolrefeed 0.53

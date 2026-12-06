@@ -139,10 +139,12 @@ func TestDnewsfeedsLabelWithSlashRejected(t *testing.T) {
 // TestDnewsfeedsLabelWithSlashBlockSkipped: where the block of a rejected label ends. Input:
 // dnewsfeeds with good, a label with a '/' and good2, its block closed by end, left open
 // before the next label, or left open at the end of the file (good2 then comes first), and
-// the names west/peer, /peer, peer/ and a/b/c. Expected (dfeedtest, which loads dnewsfeeds
-// the way diablo does): an article goes to good and good2 only, the error names the label
-// and its line, and nothing else in the block is reported. Fails before the change: the
-// label is matched too, and no error is logged.
+// the names west/peer, /peer, peer/ and a/b/c; and a block with a line longer than the
+// parser's buffer (600 characters; at most 511 fit). Expected (dfeedtest, which loads
+// dnewsfeeds the way diablo does): an article goes to good and good2 only, the error names
+// the label and its line, and nothing else in the block is reported (not even "too long").
+// Fails before the change: the label is matched too, and no error is logged. The long line
+// fails on 8c473bb2 too, which logged "too long" for it.
 func TestDnewsfeedsLabelWithSlashBlockSkipped(t *testing.T) {
 	good := outLabel("good", "    addgroup *\n")
 	good2 := outLabel("good2", "    addgroup *\n")
@@ -162,6 +164,9 @@ func TestDnewsfeedsLabelWithSlashBlockSkipped(t *testing.T) {
 		{"leading slash", GlobalLabel + good, "/peer", slashLabelBlock("/peer"), good2},
 		{"trailing slash", GlobalLabel + good, "peer/", slashLabelBlock("peer/"), good2},
 		{"two slashes", GlobalLabel + good, "a/b/c", slashLabelBlock("a/b/c"), good2},
+		{"over-long line in the block", GlobalLabel + good, "west/peer",
+			strings.Replace(slashLabelBlock("west/peer"), "    alias e2e.west\n",
+				"    addgroup "+strings.Repeat("x", 600)+"\n    alias e2e.west\n", 1), good2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{Newsfeeds: c.before + c.block + c.after, NoStart: true})
@@ -172,7 +177,7 @@ func TestDnewsfeedsLabelWithSlashBlockSkipped(t *testing.T) {
 			if want := slashRejected(lineOf(c.before), c.label); !strings.Contains(g, want) {
 				t.Errorf("no %q in the general log:\n%s", want, g)
 			}
-			for _, bad := range []string{"command in unexpected position", "unknown command", "no end before"} {
+			for _, bad := range []string{"command in unexpected position", "unknown command", "no end before", "too long"} {
 				if strings.Contains(g, bad) {
 					t.Errorf("%q in the general log:\n%s", bad, g)
 				}
@@ -236,5 +241,104 @@ func TestDspooloutLegacyLabelWithSlash(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("doutq does not list %s:\n%s", strings.TrimSpace(want), out)
 		}
+	}
+}
+
+// legacyLongRow is a dnntpspool.ctl row for label whose first 255 bytes (the reader's
+// buffer holds 255 characters) end in blanks, followed by rest and a newline.
+func legacyLongRow(label, rest string) string {
+	row := label + " 127.0.0.1 5"
+	return row + strings.Repeat(" ", 255-len(row)) + rest + "\n"
+}
+
+// TestDspooloutLegacyLongRow: a dnntpspool.ctl row longer than the reader's buffer, whose part
+// after the first 255 bytes begins with "realtime nobatch 5", between the rows of good and
+// good2, each with an entry in its queue file, and an entry in dqueue/realtime. The long row's
+// label is west/peer, or the plain label long. Expected from dspoolout -n: the long row is
+// skipped whole, with "<path>/dnntpspool.ctl line 2 too long (at most 255 characters),
+// ignored" in the output and the general log; its rest is not read as a row of its own, so
+// there is no .realtime.seq, dqueue/realtime stays as it was and nothing named realtime is
+// added or run; good and good2 are rotated as before, and the long row's own queue is not;
+// doutq lists good and good2 only. When the rest is only a comment, the row is not too long
+// and is used. Fails on 8c473bb2: the rest was parsed as the row "realtime nobatch 5", so
+// dspoolout rotated dqueue/realtime (add realtime.S00000) and doutq listed realtime; with
+// the plain label it fails on main 244cc0a6 too, which split any long row the same way.
+func TestDspooloutLegacyLongRow(t *testing.T) {
+	for _, c := range []struct {
+		name, label, rest string
+		used              bool // the long row is used (its rest is a comment)
+	}{
+		{"label with a slash", "west/peer", "realtime nobatch 5", false},
+		{"plain label", "long", "realtime nobatch 5", false},
+		{"rest is a comment", "long", "# realtime nobatch 5", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, Files: map[string]string{
+				"dnntpspool.ctl": "good 127.0.0.1 5\n" + legacyLongRow(c.label, c.rest) + "good2 127.0.0.1 5\n"}})
+			if dir := filepath.Dir(c.label); dir != "." {
+				if err := os.Mkdir(filepath.Join(s.Dir, "dqueue", dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, q := range []string{"good", "good2", "realtime", c.label} {
+				s.WriteFile(t, "dqueue/"+q, timerQueue)
+			}
+
+			out, err := s.TryRun("dspoolout", "-n")
+			noSanitizerReport(t, out)
+			if err != nil {
+				t.Fatalf("dspoolout -n: %v\n%.800s", err, out)
+			}
+			want := []string{"add good.S00000", "add good2.S00000", "run good.S00000", "run good2.S00000"}
+			if c.used {
+				want = append(want, "add "+c.label+".S00000")
+			}
+			for _, w := range want {
+				if !strings.Contains(out, w) {
+					t.Errorf("no %q in the dspoolout output:\n%.1500s", w, out)
+				}
+			}
+			if strings.Contains(out, "realtime.S") {
+				t.Errorf("dspoolout worked on a queue named realtime:\n%.1500s", out)
+			}
+			tooLong := "dnntpspool.ctl line 2 too long (at most 255 characters), ignored"
+			if c.used {
+				if strings.Contains(out, "too long") {
+					t.Errorf("the row whose rest is a comment was reported too long:\n%.1500s", out)
+				}
+			} else {
+				if !strings.Contains(out, tooLong) {
+					t.Errorf("no %q in the dspoolout output:\n%.1500s", tooLong, out)
+				}
+				if g := generalLog(s); !strings.Contains(g, tooLong) {
+					t.Errorf("no %q in the general log:\n%s", tooLong, g)
+				}
+				if strings.Contains(out, "add "+c.label) {
+					t.Errorf("dspoolout rotated the queue of the long row:\n%.1500s", out)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(s.Dir, "dqueue", ".realtime.seq")); err == nil {
+				t.Errorf("dqueue/.realtime.seq exists: the rest of the long row was read as a row")
+			}
+			if got, err := os.ReadFile(filepath.Join(s.Dir, "dqueue", "realtime")); err != nil || string(got) != timerQueue {
+				t.Errorf("dqueue/realtime: %q (%v), want it unchanged (%q)", got, err, timerQueue)
+			}
+
+			out = s.Run(t, "doutq")
+			var labels []string
+			for _, l := range strings.Split(out, "\n") {
+				if f := strings.Fields(l); len(f) > 0 {
+					labels = append(labels, f[0])
+				}
+			}
+			slices.Sort(labels)
+			wantLabels := []string{"good", "good2"}
+			if c.used {
+				wantLabels = []string{"good", "good2", c.label}
+			}
+			if !slices.Equal(labels, wantLabels) {
+				t.Errorf("doutq lists %v, want %v:\n%s", labels, wantLabels, out)
+			}
+		})
 	}
 }
