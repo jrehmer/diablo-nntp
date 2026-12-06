@@ -554,6 +554,7 @@ TestDspooloutNobatchMaxQueue 9.69
 TestDspooloutNobatchMaxQueueControls 10.03
 TestDspooloutNobatchMaxQueueZero 13.28
 TestDspooloutNobatchMaxQueueZeroSent 5.72
+TestDspooloutNobatchMaxQueueZeroSlowSend 3.92
 TestDspooloutNobatchRealtimeRestart 13.30
 TestDspooloutNobatchUnsetOptions 3.37
 TestDspooloutSeqLockFailure 0.14
