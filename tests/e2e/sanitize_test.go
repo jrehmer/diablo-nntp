@@ -137,6 +137,18 @@ func sanitizeSetup() (*sanitizeRun, error) {
 	return r, nil
 }
 
+// sanCompiler returns the sanitizer build's compiler as words (it may be more than one:
+// CC='ccache gcc'), from the marker; the test fails when the marker names no compiler or
+// no flags (a marker from before they were recorded), so nothing indexes an empty list.
+func sanCompiler(t *testing.T) []string {
+	t.Helper()
+	w := strings.Fields(sanRun.cc)
+	if len(w) == 0 || len(sanRun.flags) == 0 {
+		t.Fatalf("the sanitizer marker names no compiler or flags (a build from before they were recorded? rebuild)")
+	}
+	return w
+}
+
 // sanitizeEnv returns ASAN_OPTIONS and UBSAN_OPTIONS as TestMain set them, for a program a
 // test starts with an environment of its own (cmd.Env without os.Environ()); empty on a
 // plain build.
@@ -251,9 +263,7 @@ func TestSanitizeCatches(t *testing.T) {
 	if sanRun == nil {
 		t.Skip("DIABLO_BIN is no sanitizer build")
 	}
-	if len(strings.Fields(sanRun.cc)) == 0 || len(sanRun.flags) == 0 {
-		t.Fatalf("the marker names no compiler or flags (a build from before they were recorded?)")
-	}
+	ccw := sanCompiler(t)
 	dir := t.TempDir()
 	src := filepath.Join(dir, "catch.c")
 	// argc is 1: the index and the sum are not constants, so the compiler keeps both faults
@@ -275,8 +285,6 @@ int main(int argc, char **argv) {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(dir, "catch")
-	// the compiler may be more than one word (CC='ccache gcc')
-	ccw := strings.Fields(sanRun.cc)
 	args := append(append(ccw[1:], "-g", "-O0", "-fwrapv"), sanRun.flags...)
 	cc := exec.Command(ccw[0], append(args, src, "-o", exe)...)
 	if out, err := cc.CombinedOutput(); err != nil {

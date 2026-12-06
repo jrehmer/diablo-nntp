@@ -53,8 +53,10 @@ func libdiabloDriver(t *testing.T, src, name, what string) string {
 	cc := wmCC(t)
 	var ccArgs []string
 	if sanRun != nil {
-		// the instrumented library wants the sanitizer build's compiler and runtime
-		w := strings.Fields(sanRun.cc)
+		// the instrumented library wants the sanitizer build's compiler and runtime; only
+		// the marker names it then (config.mk's CC below is left out: make may have been
+		// given another CC, e.g. CC='ccache gcc' in MAKEFLAGS with CC = gcc in config.mk)
+		w := sanCompiler(t)
 		cc, ccArgs = w[0], w[1:]
 	}
 	root := wildmatSource(t)
@@ -93,7 +95,7 @@ func libdiabloDriver(t *testing.T, src, name, what string) string {
 			// -specs= to LDFLAGS today; that entry matches nothing. A value with shell
 			// quoting (-DRADCLI_DICTIONARY=\"...\") is left out. The rest of the Makefile's
 			// flags (-DVERS, DEBUG_ALLOC, CFLAGS, the other ccopts) are not passed.
-			if v, ok := strings.CutPrefix(l, "CC ="); ok {
+			if v, ok := strings.CutPrefix(l, "CC ="); ok && sanRun == nil {
 				if p, err := exec.LookPath(strings.TrimSpace(v)); err == nil {
 					cc = p
 				}
