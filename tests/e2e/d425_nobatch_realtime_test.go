@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -475,6 +476,98 @@ end
 	}
 	if !slices.Equal(got.list(), sent) {
 		t.Errorf("peer accepted %q, want %q (each once)", got.list(), sent)
+	}
+}
+
+// TestDspooloutNobatchMaxQueueZeroSlowSend (D-425 r5): a slow realtime dnewslink removes the
+// rotated file it has sent also when later rotations have moved the end of the sequence on, so
+// the file is more than 3 numbers below the end and more than 3 above the start. realtime,
+// rtflush, nobatch and maxqueue 0; four unsent queue files S00000-S00003 from a downtime keep
+// the sequence start at 0. dspoolout starts the realtime dnewslink; the peer holds its reply to
+// the first article (the dnewslink waits, as with a slow peer or delayfeed). The next dspoolout
+// rotates the active file, still read by that dnewslink, to S00004. Four later rotations are
+// written as dspoolout leaves them (S00005-S00008, the sequence file at 0 9), and the new active
+// file is there. Then the peer takes the article, and once the next injected article has reached
+// it from the new active file (the dnewslink is done with S00004), S00004 must be gone and
+// S00000-S00003 and S00005-S00008 left. Fails on eccefdc5: the dnewslink looked only at S00009
+// down to S00006 and at S00000-S00003, so S00004 stayed.
+func TestDspooloutNobatchMaxQueueZeroSlowSend(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		holdNext bool
+		once     sync.Once
+		held     = make(chan struct{}) // closed when the held article came in
+		release  = make(chan struct{})
+		got      = &collector{}
+	)
+	peer := fakeserver.New(t, fakeserver.Options{Handler: fakeserver.PeerHandler(&fakeserver.PeerOptions{
+		OnArticle: func(id string, wire []string) {
+			mu.Lock()
+			hold := holdNext
+			holdNext = false
+			mu.Unlock()
+			if hold {
+				close(held)
+				<-release // no reply until the test lets it go
+			}
+			got.add(id, wire)
+		},
+	})})
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	feeds := d425Feeds(peer.Port(), "", "    realtime on\n    rtflush\n    nobatch on\n    maxqueue 0\n") + `label peer
+    inhost ` + PeerIP + `
+    alias e2e.peer
+    addgroup *
+end
+`
+	s, q := d425SiteFeeds(t, peer, feeds, "")
+	for i := 0; i < 4; i++ {
+		if err := os.WriteFile(filepath.Join(q, fmt.Sprintf("%s.S%05d", OutLabel, i)), d425Entry(i), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d425Seq(t, q, 0, 4)
+
+	out := s.Run(t, "dspoolout")
+	if !strings.Contains(out, d425RunRealtime) {
+		t.Fatalf("dspoolout did not start the realtime dnewslink; output:\n%s", out)
+	}
+	mu.Lock()
+	holdNext = true
+	mu.Unlock()
+	slow := s.Inject(t, "e2e.test", 1)[0]
+	select {
+	case <-held:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("the realtime dnewslink did not send %s within 20 s", slow)
+	}
+
+	out = s.Run(t, "dspoolout") // rotates the active file, read by the waiting dnewslink
+	s4 := filepath.Join(q, OutLabel+".S00004")
+	if _, err := os.Stat(s4); err != nil {
+		t.Fatalf("dspoolout did not rotate the active file to S00004: %v; output:\n%s", err, out)
+	}
+	for i := 5; i <= 8; i++ { // four later rotations, as dspoolout leaves them
+		if err := os.WriteFile(filepath.Join(q, fmt.Sprintf("%s.S%05d", OutLabel, i)), d425Entry(i), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d425Seq(t, q, 0, 9)
+	if err := os.WriteFile(filepath.Join(q, OutLabel), nil, 0o644); err != nil { // the new active file
+		t.Fatal(err)
+	}
+
+	once.Do(func() { close(release) })
+	next := s.Inject(t, "e2e.test", 1)[0]
+	testkit.WaitFor(t, 20*time.Second, "the peer to accept "+next, func() bool { return slices.Contains(got.list(), next) })
+	if _, err := os.Stat(s4); err == nil {
+		t.Errorf("S00004 is still there after the slow realtime dnewslink sent it and moved on; queue files %v", d425Queue(t, q))
+	}
+	if left, want := d425Queue(t, q), []int{0, 1, 2, 3, 5, 6, 7, 8}; !slices.Equal(left, want) {
+		t.Errorf("queue files %v at the end, want %v", left, want)
+	}
+	if want := []string{slow, next}; !slices.Equal(got.list(), want) {
+		t.Errorf("peer accepted %q, want %q (each once)", got.list(), want)
 	}
 }
 
