@@ -33,7 +33,11 @@ keyword, followed by various other keywords and ending with an
 keyword.
 A label may not contain a slash (/): such a label is logged as an error
 and ignored, up to its
-.BR end .
+.B end
+(or the next
+.B label
+or
+.BR groupdef ).
 .PP
 .B alias
 specifies an outbound newspath alias, which may contain '*' and '?' wildcards.

@@ -143,7 +143,8 @@ func TestDnewsfeedsLabelWithSlashRejected(t *testing.T) {
 // parser's buffer (600 characters; at most 511 fit). Expected (dfeedtest, which loads
 // dnewsfeeds the way diablo does): an article goes to good and good2 only, the error names
 // the label and its line, and nothing else in the block is reported (not even "too long").
-// Fails before the change: the label is matched too, and no error is logged. The long line
+// Fails before the change: the label is matched too, and the rejection is not logged (main
+// logs only its own "no end before" or "too long" errors in some cases). The long line
 // fails on 8c473bb2 too, which logged "too long" for it.
 func TestDnewsfeedsLabelWithSlashBlockSkipped(t *testing.T) {
 	good := outLabel("good", "    addgroup *\n")
