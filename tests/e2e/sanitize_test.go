@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -172,7 +173,8 @@ func (r *sanitizeRun) report(w io.Writer) int {
 		}
 	}
 	if len(names) == 0 {
-		_ = os.RemoveAll(r.dir)
+		// kept even when empty: a forked daemon child that outlives the tests and reports
+		// later still has a place for its report (it is then not counted)
 		return 0
 	}
 	sort.Strings(names)
@@ -197,7 +199,7 @@ func (r *sanitizeRun) report(w io.Writer) int {
 }
 
 // TestSanitizeReport checks report on its own (no sanitizer build needed): an empty
-// directory counts nothing and is removed; empty files are skipped; each other file is
+// directory counts nothing and is kept; empty files are skipped; each other file is
 // counted and printed, and the directory is kept.
 func TestSanitizeReport(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "san")
@@ -209,11 +211,8 @@ func TestSanitizeReport(t *testing.T) {
 	if n := r.report(&out); n != 0 || out.Len() != 0 {
 		t.Fatalf("empty directory: %d reports, output %q", n, out.String())
 	}
-	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("empty directory not removed: %v", err)
-	}
-	if err := os.Mkdir(dir, 0o755); err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("empty directory not kept: %v", err)
 	}
 	files := map[string]string{
 		"asan.101":  "==101==ERROR: AddressSanitizer: heap-buffer-overflow\n",
@@ -243,9 +242,9 @@ func TestSanitizeReport(t *testing.T) {
 }
 
 // TestSanitizeCatches checks the report path end to end on a sanitizer build: a small C
-// program, built with the build's compiler and sanitizer flags and started the way the
-// tests start the daemons (the environment passed on), must leave its reports in this
-// run's directory. -fwrapv comes before the build's flags, as Perl's compiler options do
+// program, built with the build's compiler and sanitizer flags and started with the
+// environment the tests pass on to the daemons (as the test's own user, not news), must
+// leave its reports in this run's directory. -fwrapv comes before the build's flags, as Perl's compiler options do
 // in a build with Perl: with it gcc drops the signed overflow check unless the flags undo
 // it. Its own reports are removed afterwards, so that they do not fail the run.
 func TestSanitizeCatches(t *testing.T) {
@@ -308,9 +307,18 @@ int main(int argc, char **argv) {
 		t.Fatal(err)
 	}
 	// san.<pid>, or san.<pid><log_suffix> when ASAN_OPTIONS or UBSAN_OPTIONS set one
+	// san.<pid>, with log_exe_name=1 san.<exe>.<pid>, either with a log_suffix after it
 	mineName := func(name string) bool {
-		rest, ok := strings.CutPrefix(name, fmt.Sprintf("san.%d", pid))
-		return ok && (rest == "" || rest[0] < '0' || rest[0] > '9')
+		rest, ok := strings.CutPrefix(name, "san.")
+		if !ok {
+			return false
+		}
+		for _, f := range strings.Split(rest, ".") {
+			if f == strconv.Itoa(pid) {
+				return true
+			}
+		}
+		return false
 	}
 	var mine []string
 	for _, e := range ents {

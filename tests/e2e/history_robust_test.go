@@ -51,6 +51,12 @@ func flagsOf(s string, prefixes ...string) []string {
 func libdiabloDriver(t *testing.T, src, name, what string) string {
 	t.Helper()
 	cc := wmCC(t)
+	var ccArgs []string
+	if sanRun != nil {
+		// the instrumented library wants the sanitizer build's compiler and runtime
+		w := strings.Fields(sanRun.cc)
+		cc, ccArgs = w[0], w[1:]
+	}
 	root := wildmatSource(t)
 	if _, err := os.Stat(filepath.Join(root, "obj", "libdiablo.a")); err != nil {
 		t.Skipf("no built library in %s: %v", root, err)
@@ -103,7 +109,7 @@ func libdiabloDriver(t *testing.T, src, name, what string) string {
 	// On a sanitizer build (E2E_SANITIZE) obj/libdiablo.a is instrumented: the driver is
 	// built with the same sanitizer flags, or its link misses the runtime.
 	if sanRun != nil {
-		cflags = append(cflags, sanRun.flags...)
+		cflags = append(append(ccArgs, cflags...), sanRun.flags...)
 	}
 	args := append(append(cflags, "-I"+filepath.Join(root, "lib"), "-I"+root,
 		"-o", exe, c, "-L"+filepath.Join(root, "obj"), "-ldiablo"), libs...)

@@ -907,7 +907,7 @@ file is next to `DIABLO_BIN`, the test binary sends every report of the
 programs it starts to a directory of its own (`ASAN_OPTIONS` and
 `UBSAN_OPTIONS` `log_path`, under `TMPDIR`, named on stderr at the start),
 prints the reports at the end and fails when there is one, even if every test
-passed. The directory is removed when it stays empty. `TestSanitizeCatches`
+passed. The directory is kept when it stays empty, so a daemon child that reports after the tests still has a place for it. `TestSanitizeCatches`
 checks that path on every such run: it builds the probe's faults with the
 build's compiler and flags (after `-fwrapv`), runs it like the daemons, and
 wants its reports in the directory (then removes them).

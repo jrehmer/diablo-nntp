@@ -365,7 +365,7 @@ fi
 # the top of the tree, written after a good build, tells the e2e run to collect the
 # reports (tests/e2e/sanitize_test.go).  Run this in a fresh copy of the tree: the
 # objects do not depend on the flags, so make would keep old ones; the check after the
-# build stops when the programs lack the sanitizer, or carry it without E2E_SANITIZE.
+# build stops when the objects lack the sanitizer, or carry it without E2E_SANITIZE.
 # An earlier build's marker is removed only right before make, so a request refused
 # before the build leaves that build and its marker as they were.
 san=${E2E_SANITIZE:-}
@@ -472,8 +472,10 @@ fi
 # main objects of diablo and dreaderd stand for the rest.  Then the marker: the
 # sanitizer list, the compiler and the sanitizer flags (TestSanitizeCatches uses all
 # three).
+checked=0
 for obj in obj/util_diablo.o obj/dr_main.o; do
     [ -f "$obj" ] || continue
+    checked=$((checked + 1))
     for s in address undefined; do
         case $s in address) sym=__asan_ ;; *) sym=__ubsan_handle_ ;; esac
         case ,$san, in *,$s,*) want=1 ;; *) want=0 ;; esac
@@ -488,4 +490,8 @@ for obj in obj/util_diablo.o obj/dr_main.o; do
         fi
     done
 done
+if [ -n "$san" ] && [ "$checked" = 0 ]; then
+    echo "build-on-host: E2E_SANITIZE: neither obj/util_diablo.o nor obj/dr_main.o is there to check; not writing the marker" >&2
+    exit 1
+fi
 [ -z "$san" ] || printf '%s\n%s\n%s\n' "$san" "$sancc" "$sanflags" > e2e-sanitize
