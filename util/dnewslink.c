@@ -434,6 +434,7 @@ void sigTerm(int sigNo);
 static time_t monotonicSeconds(void);
 static int FeedLabelGone(void);
 static void closeOutboundSession(int cfd);
+static int removeSameFile(int dfd, const char *name, const struct stat *st);
 
 /* Expand only the batch-template syntax used by dspoolout.  A literal percent
  * is written as %% and a sequence template has exactly one %d conversion,
@@ -4640,6 +4641,24 @@ ValidMsgId(char *msgid)
     return(0);
 }
 
+/*
+ * removeSameFile() - remove name, relative to the open directory dfd (or
+ * a path, with AT_FDCWD), if it is the file st describes: the same device
+ * and inode.  A symbolic link is not followed.  Returns 1 if it was that
+ * file, 0 if not.
+ */
+static int
+removeSameFile(int dfd, const char *name, const struct stat *st)
+{
+    struct stat nst;
+
+    if (fstatat(dfd, name, &nst, AT_SYMLINK_NOFOLLOW) != 0 ||
+	nst.st_dev != st->st_dev || nst.st_ino != st->st_ino)
+	return(0);
+    unlinkat(dfd, name, 0);
+    return(1);
+}
+
 void
 AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile)
 {
@@ -4660,17 +4679,29 @@ AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile)
      * keep the start far below it.  Only names dspoolout makes count:
      * the label, ".S" and the sequence number, five digits (more past
      * 99999), nothing after them.  We still have our lock on the file,
-     * so we can safely remove it.
+     * so we can safely remove it.  Feed labels have no '/' (dnewsfeeds
+     * and dnntpspool.ctl reject one), so their queue files are in this
+     * directory; should a label with one get here, the sequence-file
+     * search below goes by the path.
      */
-    if ((dir = opendir(PatExpand(DQueueHomePat))) != NULL) {
+    if (strchr(spoolFile, '/') == NULL &&
+	(dir = opendir(PatExpand(DQueueHomePat))) != NULL) {
 	size_t len = strlen(spoolFile);
+	int found = 0;
+	int readErr = 0;
 	den_t *den;
 
-	while ((den = readdir(dir)) != NULL) {
-	    const char *p = den->d_name;
+	for (;;) {
+	    const char *p;
 	    size_t digits = 0;
-	    struct stat nst;
 
+	    /* readdir() returns NULL at the end and on an error */
+	    errno = 0;
+	    if ((den = readdir(dir)) == NULL) {
+		readErr = errno;
+		break;
+	    }
+	    p = den->d_name;
 	    if (strncmp(p, spoolFile, len) != 0 || p[len] != '.' ||
 		p[len + 1] != 'S')
 		continue;
@@ -4678,21 +4709,19 @@ AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile)
 		++digits;
 	    if (*p != 0 || digits < 5)
 		continue;
-	    if (snprintf(buf, sizeof(buf), "%s/%s", PatExpand(DQueueHomePat),
-		den->d_name) >= (int)sizeof(buf))
-		continue;
-	    if (stat(buf, &nst) == 0 && nst.st_dev == st->st_dev &&
-		nst.st_ino == st->st_ino) {
-		remove(buf);
+	    if (removeSameFile(dirfd(dir), den->d_name, st)) {
+		found = 1;
 		break;
 	    }
 	}
 	closedir(dir);
-	return;
+	if (found || readErr == 0)
+	    return;
     }
 
     /*
-     * The queue directory cannot be read: look at the likely numbers
+     * The queue directory cannot be read, reading it failed before the
+     * file was found, or the label has a '/': look at the likely numbers
      * from the sequence file instead.
      */
     if (snprintf(buf, sizeof(buf), "%s/.%s.seq", PatExpand(DQueueHomePat),
@@ -4737,15 +4766,11 @@ AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile)
 		cand[nc++] = seq;
 	}
 	for (i = 0; i < nc; ++i) {
-	    struct stat nst;
-
 	    if (snprintf(buf, sizeof(buf), "%s/%s.S%05d", PatExpand(DQueueHomePat),
 		spoolFile, cand[i]) >= (int)sizeof(buf))
 		break;
-	    if (stat(buf, &nst) == 0 && st->st_ino == nst.st_ino) {
-		remove(buf);
+	    if (removeSameFile(AT_FDCWD, buf, st))
 		break;
-	    }
 	}
     }
 }
