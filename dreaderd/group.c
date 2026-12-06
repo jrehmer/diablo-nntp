@@ -29,6 +29,7 @@
 
 #include "defs.h"
 #include "overstore.h"
+#include <limits.h>
 #include <sys/resource.h>	/* getrlimit() in OverCacheLimit(); defs.h has it only with USE_PRCTL */
 
 #define OVHSIZE		1024
@@ -931,7 +932,7 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
     activeArtEnd = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL,10);
     activeArtBeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL,10);
     ts = (int)strtoul(KPDBGetField(rec, recLen, "LMTS", NULL, "0"), NULL, 16);
-    artNo = activeArtEnd + 1;
+    artNo = 0;
 
     if (xref) {
 	const char *test;
@@ -939,26 +940,46 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
 	for (test = strchr(xref, ' '); test; test = strchr(test, ' ')) {
 	    ++test;
 	    if (strncmp(test, group, groupLen) == 0 && test[groupLen] == ':') {
-		artNo = strtoll(test + groupLen + 1, NULL, 10);
-		foundXRef = 1;
+		const char *number = test + groupLen + 1;
+		char *end;
+		artno_t parsed;
+
+		/* A locator is one positive decimal article number, not a prefix. */
+		if (*number >= '0' && *number <= '9') {
+		    errno = 0;
+		    parsed = strtoll(number, &end, 10);
+		    if (errno != ERANGE && parsed > 0 &&
+			    (*end == ' ' || *end == '\t' || *end == 0)) {
+			artNo = parsed;
+			foundXRef = 1;
+		    }
+		}
 		break;
 	    }
 	}
     }
 
     /*
-     * If we did not find an XRef entry and we are in xref-slave mode,
-     * drop the newsgroup on the floor.
+     * In xref-slave mode, a missing or invalid locator must not assign a
+     * number.  Without a locator, no number follows the largest artno_t.
      */
 
-    if (foundXRef == 0 && DOpts.ReaderXRefSlaveHost != NULL) {
+    if (foundXRef == 0 &&
+	(DOpts.ReaderXRefSlaveHost != NULL || activeArtEnd == LLONG_MAX)) {
+	const char *reason = (DOpts.ReaderXRefSlaveHost != NULL) ?
+	    "missing or invalid Xref locator in slave mode" :
+	    "local article numbering exhausted";
+
 	KPDBUnlock(KDBActive, rec);
-	snprintf(logbuf, sizeof(logbuf), "%s %s no valid xref present in slave mode", msgid, group);
+	snprintf(logbuf, sizeof(logbuf), "%s %s %s", msgid, group, reason);
 	LogCmd(conn, '-', logbuf);
 	if (DRIncomingLogPat != NULL)
 	    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
 	return(0);
     }
+
+    if (foundXRef == 0)
+	artNo = activeArtEnd + 1;
 
     /*
      * D-334: a group whose over file name is too long for the reader
