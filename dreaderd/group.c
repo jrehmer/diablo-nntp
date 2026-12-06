@@ -966,8 +966,12 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
 
     if (foundXRef == 0 &&
 	(DOpts.ReaderXRefSlaveHost != NULL || activeArtEnd == LLONG_MAX)) {
+	const char *reason = (DOpts.ReaderXRefSlaveHost != NULL) ?
+	    "missing or invalid Xref locator in slave mode" :
+	    "local article numbering exhausted";
+
 	KPDBUnlock(KDBActive, rec);
-	snprintf(logbuf, sizeof(logbuf), "%s %s no valid xref or article number available", msgid, group);
+	snprintf(logbuf, sizeof(logbuf), "%s %s %s", msgid, group, reason);
 	LogCmd(conn, '-', logbuf);
 	if (DRIncomingLogPat != NULL)
 	    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);

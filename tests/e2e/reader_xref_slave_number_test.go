@@ -1,6 +1,8 @@
 package e2e
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -101,4 +103,36 @@ func TestReaderXrefSlaveNumberTabSeparator(t *testing.T) {
 		t.Errorf("OVER 7: %q, want article 7 with %s", rows, id)
 	}
 	r.ExpectCmd(205, "QUIT")
+}
+
+// An exhausted group keeps its active record and gets no overview index
+// when an ordinary article arrives with local numbering enabled.
+func TestReaderLocalArticleNumberExhausted(t *testing.T) {
+	const group = "e2e.test"
+	const largest = "9223372036854775807"
+	st, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true})
+	s.Run(t, "dgrpctl", "adjust", group, "NE", "="+largest)
+	db := filepath.Join(s.Dir, "dactive.kp")
+	before := s.Run(t, "dkp", "-r", db, group)
+	if !strings.Contains(before, "NE="+largest) {
+		t.Fatalf("active record for %s: %q, want NE=%s", group, before, largest)
+	}
+	files := strings.Fields(s.Run(t, "dgrpctl", "listgrouphashfile", group))
+	if len(files) != 2 || !strings.HasPrefix(filepath.Base(files[0]), "over.0.") {
+		t.Fatalf("dgrpctl listgrouphashfile %s: %q", group, files)
+	}
+	home := strings.TrimSpace(s.Run(t, "dpath", "group"))
+	index := filepath.Join(home, files[0])
+	_, port, _ := strings.Cut(s.Addr, ":")
+	startReader(t, s, "[127.0.0.1]:"+port)
+
+	id := msgID(t)
+	feedReader(t, s, st, group, newArticle(id, group, "local numbering exhausted", "body"))
+	if after := s.Run(t, "dkp", "-r", db, group); after != before {
+		t.Errorf("active record for %s changed from %q to %q", group, before, after)
+	}
+	if _, err := os.Stat(index); !os.IsNotExist(err) {
+		t.Errorf("overview index %s should remain absent, stat error: %v", index, err)
+	}
 }
