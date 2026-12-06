@@ -4665,24 +4665,36 @@ AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile)
      * find it.  We still have our lock on the file, so we can safely remove
      * it.
      *
-     * dspoolout renamed it to the end of the sequence, which is far
-     * from the start when older queue files are kept (maxqueue 0 on a
-     * nobatch feed keeps the ones nothing sends): look from the end
-     * (endSeq itself too, in case the sequence file was read just before
-     * dspoolout updated it) down to the start, not only at the first
-     * four.  Without an end, look at the first four as before.
+     * dspoolout renamed it to the end of the sequence (endSeq - 1, or
+     * endSeq when the sequence file was read just before dspoolout
+     * updated it), which is far from the start when older queue files
+     * are kept (maxqueue 0 on a nobatch feed keeps the ones nothing
+     * sends).  Look at endSeq down to endSeq - 3 (not below the start),
+     * then at the first four from the start as before, each number
+     * once; without an end, only at the first four.
      */
 
     if (begSeq >= 0) {
+	int cand[8];
+	int nc = 0;
 	int seq;
+	int i;
 
-	if (endSeq < begSeq)
-	    endSeq = begSeq + 3;
-	for (seq = endSeq; seq >= begSeq; --seq) {
+	if (endSeq >= begSeq) {
+	    for (seq = endSeq; seq >= begSeq && seq >= endSeq - 3; --seq)
+		cand[nc++] = seq;
+	}
+	for (seq = begSeq; seq <= begSeq + 3; ++seq) {
+	    for (i = 0; i < nc && cand[i] != seq; ++i)
+		;
+	    if (i == nc)
+		cand[nc++] = seq;
+	}
+	for (i = 0; i < nc; ++i) {
 	    struct stat nst;
 
 	    if (snprintf(buf, sizeof(buf), "%s/%s.S%05d", PatExpand(DQueueHomePat),
-		spoolFile, seq) >= (int)sizeof(buf))
+		spoolFile, cand[i]) >= (int)sizeof(buf))
 		break;
 	    if (stat(buf, &nst) == 0 && st->st_ino == nst.st_ino) {
 		remove(buf);
