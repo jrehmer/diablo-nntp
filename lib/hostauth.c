@@ -528,14 +528,6 @@ loadDnewsFeeds(FILE *fo, int t, int *count)
 		label[0] = 0;
 		continue;
 	    }
-	    if (strchr(p, '/') != NULL) {
-		/*
-		 * LoadNewsFeed() rejects a label with a '/' and logs it
-		 * (D-432): its hosts are not entered either
-		 */
-		label[0] = 0;
-		continue;
-	    }
 	    strcpy(label, p);
 	    continue;
 	}
