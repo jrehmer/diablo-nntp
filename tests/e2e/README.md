@@ -909,8 +909,10 @@ programs it starts to a directory of its own (`ASAN_OPTIONS` and
 prints the reports at the end and fails when there is one, even if every test
 passed. The directory is kept when it stays empty, so a daemon child that reports after the tests still has a place for it. `TestSanitizeCatches`
 checks that path on every such run: it builds the probe's faults with the
-build's compiler and flags (after `-fwrapv`), runs it like the daemons, and
-wants its reports in the directory (then removes them).
+build's compiler and flags (after `-fwrapv`), runs it with the options the
+daemons get plus one more `log_path` (a directory of its own, so its reports
+are told apart from others' without reading file names), and wants both
+reports there.
 
 Leak reports are off (`detect_leaks=0`); options already set in the
 environment are added after these and win, except `log_path`, which stays the

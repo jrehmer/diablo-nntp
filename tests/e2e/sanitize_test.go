@@ -243,10 +243,11 @@ func TestSanitizeReport(t *testing.T) {
 
 // TestSanitizeCatches checks the report path end to end on a sanitizer build: a small C
 // program, built with the build's compiler and sanitizer flags and started with the
-// environment the tests pass on to the daemons (as the test's own user, not news), must
-// leave its reports in this run's directory. -fwrapv comes before the build's flags, as Perl's compiler options do
+// options the tests pass on to the daemons (as the test's own user, not news) plus one
+// more log_path, must leave its reports there: a log_path that comes last wins, as
+// TestMain's does. -fwrapv comes before the build's flags, as Perl's compiler options do
 // in a build with Perl: with it gcc drops the signed overflow check unless the flags undo
-// it. Its own reports are removed afterwards, so that they do not fail the run.
+// it. Its reports stay in its own temporary directory, so they do not fail the run.
 func TestSanitizeCatches(t *testing.T) {
 	if sanRun == nil {
 		t.Skip("DIABLO_BIN is no sanitizer build")
@@ -282,8 +283,24 @@ int main(int argc, char **argv) {
 	if out, err := cc.CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v\n%s", strings.Join(cc.Args, " "), err, out)
 	}
+	// Its reports go to a directory of its own, so that nothing has to be told apart by
+	// file name (log_exe_name, log_suffix) and no report of another process is touched: the
+	// options TestMain set, with one more log_path after them, which wins as TestMain's own
+	// does over the options it inherited.
+	probe := filepath.Join(dir, "reports")
+	if err := os.Mkdir(probe, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(exe)
-	cmd.Env = os.Environ()
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		if k != "ASAN_OPTIONS" && k != "UBSAN_OPTIONS" {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	for _, k := range []string{"ASAN_OPTIONS", "UBSAN_OPTIONS"} {
+		cmd.Env = append(cmd.Env, k+"="+os.Getenv(k)+":log_path="+filepath.Join(probe, "san"))
+	}
 	out, err := cmd.CombinedOutput()
 	if cmd.ProcessState == nil {
 		t.Fatalf("%s did not run: %v", exe, err)
@@ -300,45 +317,25 @@ int main(int argc, char **argv) {
 			want = append(want, "runtime error: signed integer overflow")
 		}
 	}
-	// the reports of this pid, whatever the runtime named the file: <prefix>.<pid>
 	var got strings.Builder
-	ents, err := os.ReadDir(sanRun.dir)
+	ents, err := os.ReadDir(probe)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// san.<pid>, or san.<pid><log_suffix> when ASAN_OPTIONS or UBSAN_OPTIONS set one
-	// san.<pid>, with log_exe_name=1 san.<exe>.<pid>, either with a log_suffix after it
-	mineName := func(name string) bool {
-		rest, ok := strings.CutPrefix(name, "san.")
-		if !ok {
-			return false
-		}
-		for _, f := range strings.Split(rest, ".") {
-			if f == strconv.Itoa(pid) {
-				return true
-			}
-		}
-		return false
-	}
 	var mine []string
 	for _, e := range ents {
-		if mineName(e.Name()) {
-			f := filepath.Join(sanRun.dir, e.Name())
-			b, err := os.ReadFile(f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got.Write(b)
-			mine = append(mine, f)
+		f := filepath.Join(probe, e.Name())
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
 		}
+		got.Write(b)
+		mine = append(mine, f)
 	}
 	t.Logf("reports of pid %d: %v\n%s", pid, mine, got.String())
 	for _, w := range want {
 		if !strings.Contains(got.String(), w) {
-			t.Errorf("no %q in the reports of pid %d in %s: the reports of the daemons would be lost too", w, pid, sanRun.dir)
+			t.Errorf("no %q in the reports of pid %d in %s: with the options the daemons get, their reports would be lost too", w, pid, probe)
 		}
-	}
-	for _, f := range mine {
-		_ = os.Remove(f)
 	}
 }
