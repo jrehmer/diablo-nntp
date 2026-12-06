@@ -278,8 +278,13 @@ processDnewsfeeds(const char *qFile)
 	    flags = flags | (li->li_PreserveBytes ? SF_PRESBYTES : 0);
 	    flags = flags | (li->li_ArticleStat ? SF_ARTSTAT : 0);
 	    flags = flags | (li->li_NoBatch ? SF_NOBATCH : 0);
-	    if ((flags & SF_REALTIME) && (flags & SF_NOBATCH))
-		flags |= SF_RTONLY;	/* as configured, not -J's nobatch */
+	    /*
+	     * As configured, not -J's nobatch, and only when the label (or
+	     * GLOBAL) turns both on: without a GLOBAL label an option that
+	     * is not set stays -1, which the tests above take as on.
+	     */
+	    if (li->li_RealTime > 0 && li->li_NoBatch > 0)
+		flags |= SF_RTONLY;
 	    if (RestartRealTime)
 		flags |= SF_NOBATCH; /* normal cron handles batch backlog */
 
