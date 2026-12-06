@@ -4644,10 +4644,57 @@ void
 AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile)
 {
     char buf[PATH_MAX];
+    DIR *dir;
     int fd;
     int begSeq = -1;
     int endSeq = -1;
 
+    /*
+     * Find the renamed file among the queue files there are: read the
+     * queue directory once and compare the inode of each queue file of
+     * this label with the file we hold.  dspoolout renamed it to the
+     * end of the sequence when it rotated it, but later rotations move
+     * the end on while a slow dnewslink (delayfeed, a slow peer) still
+     * sends it, so its number can be anywhere between the start and the
+     * end, and older files nothing sends (maxqueue 0 on a nobatch feed)
+     * keep the start far below it.  Only names dspoolout makes count:
+     * the label, ".S" and the sequence number, five digits (more past
+     * 99999), nothing after them.  We still have our lock on the file,
+     * so we can safely remove it.
+     */
+    if ((dir = opendir(PatExpand(DQueueHomePat))) != NULL) {
+	size_t len = strlen(spoolFile);
+	den_t *den;
+
+	while ((den = readdir(dir)) != NULL) {
+	    const char *p = den->d_name;
+	    size_t digits = 0;
+	    struct stat nst;
+
+	    if (strncmp(p, spoolFile, len) != 0 || p[len] != '.' ||
+		p[len + 1] != 'S')
+		continue;
+	    for (p += len + 2; *p >= '0' && *p <= '9'; ++p)
+		++digits;
+	    if (*p != 0 || digits < 5)
+		continue;
+	    if (snprintf(buf, sizeof(buf), "%s/%s", PatExpand(DQueueHomePat),
+		den->d_name) >= (int)sizeof(buf))
+		continue;
+	    if (stat(buf, &nst) == 0 && nst.st_dev == st->st_dev &&
+		nst.st_ino == st->st_ino) {
+		remove(buf);
+		break;
+	    }
+	}
+	closedir(dir);
+	return;
+    }
+
+    /*
+     * The queue directory cannot be read: look at the likely numbers
+     * from the sequence file instead.
+     */
     if (snprintf(buf, sizeof(buf), "%s/.%s.seq", PatExpand(DQueueHomePat),
 	spoolFile) >= (int)sizeof(buf))
 	return;
@@ -4667,11 +4714,10 @@ AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile)
      *
      * dspoolout renamed it to the end of the sequence (endSeq - 1, or
      * endSeq when the sequence file was read just before dspoolout
-     * updated it), which is far from the start when older queue files
-     * are kept (maxqueue 0 on a nobatch feed keeps the ones nothing
-     * sends).  Look at endSeq down to endSeq - 3 (not below the start),
-     * then at the first four from the start as before, each number
-     * once; without an end, only at the first four.
+     * updated it), unless later rotations moved the end on.  Look at
+     * endSeq down to endSeq - 3 (not below the start), then at the first
+     * four from the start as before, each number once; without an end,
+     * only at the first four.
      */
 
     if (begSeq >= 0) {
