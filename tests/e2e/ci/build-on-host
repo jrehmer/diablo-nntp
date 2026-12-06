@@ -16,7 +16,10 @@
 ##  where no sendmail exists (on FreeBSD and NetBSD in place of the base one, which
 ##  is kept as sendmail.real; throw-away VMs only; see ci/fake-sendmail).  With
 ##  E2E_NO_CANLOCK=1 Cancel-Lock (CANLOCK_ENABLED) is built out even if
-##  libcanlock is installed, to test the build without it.
+##  libcanlock is installed, to test the build without it.  With
+##  E2E_SANITIZE=address (or 1) or undefined the programs are built
+##  with the compiler's sanitizers, and the e2e run then fails on any report
+##  (see "Sanitizer builds" in tests/e2e/README.md).
 
 set -eu
 
@@ -353,6 +356,99 @@ if [ "${E2E_NO_CANLOCK:-}" != 1 ] && grep -q '^#undef[[:space:]]*CANLOCK_ENABLED
     echo "build-on-host: WARNING: libcanlock is missing: CANLOCK_ENABLED is off, so the Cancel-Lock tests skip and, with the default readercanlock require-auth, this build refuses every cancel (install libcanlock-dev to test the feature)"
 fi
 
+# E2E_SANITIZE=LIST: build with the compiler's sanitizers.  LIST is address, undefined
+# or both as a comma list (1 means address, 0 or empty none).  The flags go in through
+# the environment: the Makefile takes CFLAGS from it in place of its default (so the
+# default's warnings are repeated here) and adds to LDFLAGS.  With undefined,
+# -fno-wrapv comes last: ./configure adds Perl's compiler options to CPPFLAGS, and
+# Perl's -fwrapv makes gcc drop the signed overflow check.  The file e2e-sanitize at
+# the top of the tree, written after a good build, tells the e2e run to collect the
+# reports (tests/e2e/sanitize_test.go).  Run this in a fresh copy of the tree: the
+# objects do not depend on the flags, so make would keep old ones; the check after the
+# build stops when the programs lack the sanitizer, or carry it without E2E_SANITIZE.
+rm -f e2e-sanitize
+san=${E2E_SANITIZE:-}
+[ "$san" != 0 ] || san=
+if [ -n "$san" ]; then
+    [ "$san" != 1 ] || san=address
+    case $san in
+    *[!a-z,]*|,*|*,|*,,*)
+        echo "build-on-host: E2E_SANITIZE=$E2E_SANITIZE: not a comma list of address, undefined" >&2
+        exit 1 ;;
+    esac
+    for s in $(echo "$san" | tr ',' ' '); do
+        case $s in
+        address|undefined) ;;
+        *) echo "build-on-host: E2E_SANITIZE=$E2E_SANITIZE: unknown sanitizer '$s' (address, undefined)" >&2
+           exit 1 ;;
+        esac
+    done
+    # The compiler and preprocessor flags the Makefile uses (gcc; clang on FreeBSD;
+    # CC= from MAKEARGS; CPPFLAGS with ./configure's additions).
+    makevar() { printf 'include Makefile\ne2e-print-var:\n\t@echo $(%s)\n' "$1" | $MAKE -s $MAKEARGS -f - e2e-print-var 2>/dev/null; }
+    sancc=$(makevar CC) || sancc=
+    sancpp=$(makevar CPPFLAGS) || sancpp=
+    if [ -z "$sancc" ]; then
+        echo "build-on-host: E2E_SANITIZE: cannot tell the compiler from the Makefile" >&2
+        exit 1
+    fi
+    sanflags="-fsanitize=$san -fno-omit-frame-pointer"
+    case ,$san, in *,undefined,*) sanflags="$sanflags -fno-wrapv" ;; esac
+    # Build and run a probe first, with a signed overflow and then a heap overflow, built
+    # with the Makefile's CPPFLAGS and -fwrapv before the sanitizer flags (as a build
+    # with Perl gets them) and run with the report path set as the e2e run sets it.  A
+    # compiler without the sanitizer runtime (gcc on musl), a kernel the runtime cannot
+    # map its shadow memory on, or a runtime whose reports miss the log file stops here
+    # with its own message.  The last happens with gcc and address,undefined: its UBSan
+    # then writes to stderr, which the detached daemons do not have.
+    probe=$(mktemp -d "${TMPDIR:-/tmp}/e2e-san.XXXXXX")
+    cat > "$probe/p.c" <<'PROBE'
+#include <limits.h>
+#include <stdlib.h>
+int main(int argc, char **argv) {
+    volatile int i = INT_MAX;
+    char *p = malloc(8);
+    volatile char c;
+    (void)argv;
+    i += argc;          /* signed overflow, for undefined */
+    c = p[7 + argc];    /* heap overflow, for address */
+    (void)c;
+    free(p);
+    return i == 0;
+}
+PROBE
+    # shellcheck disable=SC2086
+    if ! $sancc -g -O0 $sancpp -fwrapv $sanflags "$probe/p.c" -o "$probe/p" > "$probe/log" 2>&1; then
+        echo "build-on-host: E2E_SANITIZE: $sancc cannot build a program with $sanflags here:" >&2
+        head -10 "$probe/log" >&2
+        rm -rf "$probe"
+        exit 1
+    fi
+    ASAN_OPTIONS="log_path=$probe/r:detect_leaks=0" UBSAN_OPTIONS="log_path=$probe/r:halt_on_error=0" \
+        "$probe/p" > "$probe/out" 2>&1 || true
+    for s in $(echo "$san" | tr ',' ' '); do
+        case $s in
+        address) want='ERROR: AddressSanitizer' ;;
+        *) want='runtime error:' ;;
+        esac
+        if ! cat "$probe"/r.* 2>/dev/null | grep -q "$want"; then
+            hint=
+            case ,$san, in *,address,*undefined,*|*,undefined,*address,*)
+                hint=" With both in one build gcc's UBSan writes to stderr (seen with gcc 13 and 14): build them separately (E2E_SANITIZE=address, then undefined)." ;;
+            esac
+            echo "build-on-host: E2E_SANITIZE: the $s report of a probe built by $sancc with $sanflags did not reach its log file.$hint The probe printed:" >&2
+            head -10 "$probe/out" >&2
+            rm -rf "$probe"
+            exit 1
+        fi
+    done
+    rm -rf "$probe"
+    CFLAGS="-O1 -g -Wall -Wstrict-prototypes -fno-common $sanflags"
+    LDFLAGS=$sanflags
+    export CFLAGS LDFLAGS
+    echo "build-on-host: sanitizers: $san ($sancc $sanflags)"
+fi
+
 # Shared build.  -k: one program that fails to build doesn't stop the others.
 jobs=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || getconf NPROCESSORS_ONLN 2>/dev/null || echo 1)
 echo "cc: $($CCBIN --version 2>/dev/null | head -1)"
@@ -365,3 +461,28 @@ if [ $status -ne 0 ]; then
     grep -m 20 -E 'error:|Error [0-9]' build.log || tail -20 build.log
     exit 1
 fi
+# The objects must carry the sanitizers asked for and no others: in a tree built before
+# with other flags make keeps the old objects.  Objects, not the linked programs: an
+# instrumented object refers to the runtime's __asan_*/__ubsan_handle_* functions, a
+# plain one does not, and an object never contains a runtime itself, while clang links
+# its static ASan runtime, which includes the UBSan handlers, into every program.  The
+# main objects of diablo and dreaderd stand for the rest.  Then the marker: the
+# sanitizer list, the compiler and the sanitizer flags (TestSanitizeCatches uses all
+# three).
+for obj in obj/util_diablo.o obj/dr_main.o; do
+    [ -f "$obj" ] || continue
+    for s in address undefined; do
+        case $s in address) sym=__asan_ ;; *) sym=__ubsan_handle_ ;; esac
+        case ,$san, in *,$s,*) want=1 ;; *) want=0 ;; esac
+        if grep -q "$sym" "$obj"; then has=1; else has=0; fi
+        if [ "$want" = 1 ] && [ "$has" = 0 ]; then
+            echo "build-on-host: E2E_SANITIZE: $obj has no $sym references: it was not rebuilt with $sanflags; build in a fresh copy of the tree" >&2
+            exit 1
+        fi
+        if [ "$want" = 0 ] && [ "$has" = 1 ]; then
+            echo "build-on-host: $obj has $s sanitizer references from an earlier build (E2E_SANITIZE=${san:-none} now); build in a fresh copy of the tree" >&2
+            exit 1
+        fi
+    done
+done
+[ -z "$san" ] || printf '%s\n%s\n%s\n' "$san" "$sancc" "$sanflags" > e2e-sanitize

@@ -1,0 +1,313 @@
+package e2e
+
+// Sanitizer builds. ci/build-on-host with E2E_SANITIZE builds the programs with the
+// compiler's sanitizers (ASan, UBSan) and leaves the file e2e-sanitize at the top of the
+// tree, next to DIABLO_BIN. Then TestMain points the sanitizers' reports into a directory
+// of this run, and after the tests prints every report and fails the run when there is
+// one. The daemons run detached, with their stderr closed or sent elsewhere, so a report
+// on stderr would be lost; and a UBSan report does not stop the program, so no test
+// would notice it.
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// runSanitized runs the tests and returns the exit status: m.Run's, or 1 when the tests
+// passed but a sanitizer reported something, or 2 when the report directory cannot be
+// set up.
+func runSanitized(m *testing.M) int {
+	san, err := sanitizeSetup()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "e2e:", err)
+		return 2
+	}
+	sanRun = san
+	code := m.Run()
+	if san != nil && san.report(os.Stderr) > 0 && code == 0 {
+		code = 1
+	}
+	return code
+}
+
+// sanitizeMarker is the file at the top of the tree that build-on-host writes for a
+// sanitizer build: the sanitizer list, the compiler and the sanitizer flags, one a line.
+const sanitizeMarker = "e2e-sanitize"
+
+// sanRun is this run's report directory, nil when DIABLO_BIN is no sanitizer build.
+var sanRun *sanitizeRun
+
+// asanBuild reports whether DIABLO_BIN is an AddressSanitizer build. Resident sizes say
+// little there: ASan keeps freed memory in quarantine instead of reusing it, so a check
+// that wants the resident size flat is left out (the rest of its test still runs).
+func asanBuild() bool {
+	bin := os.Getenv(EnvBin)
+	if bin == "" {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(bin, "..", sanitizeMarker))
+	if err != nil {
+		return false
+	}
+	first, _, _ := strings.Cut(string(b), "\n")
+	for _, s := range strings.Split(strings.TrimSpace(first), ",") {
+		if s == "address" {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizeRun is the report directory of a run against a sanitizer build.
+type sanitizeRun struct {
+	dir   string   // the reports: san.<pid>
+	list  string   // the sanitizers, from the marker
+	cc    string   // the compiler of the build, from the marker
+	flags []string // the build's sanitizer flags, from the marker
+}
+
+// sanitizeSetup returns nil when DIABLO_BIN is unset or is no sanitizer build. Else it
+// makes the report directory and sets ASAN_OPTIONS and UBSAN_OPTIONS for every program
+// the tests start (they pass os.Environ on). Options already in the environment come
+// last, so they win; one that moves log_path takes the reports out of the check.
+func sanitizeSetup() (*sanitizeRun, error) {
+	bin := os.Getenv(EnvBin)
+	if bin == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(filepath.Join(bin, "..", sanitizeMarker))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("sanitizer marker: %w", err)
+	}
+	dir, err := os.MkdirTemp("", "e2e-san-")
+	if err != nil {
+		return nil, fmt.Errorf("sanitizer report directory: %w", err)
+	}
+	// The options are a colon list, split on white space too.
+	if strings.ContainsAny(dir, ": \t\n") {
+		_ = os.Remove(dir)
+		return nil, fmt.Errorf("sanitizer report directory %q: has a colon or white space (set TMPDIR)", dir)
+	}
+	// Run as root, the daemons switch to news, which must be able to write here.
+	if os.Geteuid() == 0 {
+		if err := os.Chmod(dir, 0o1777); err != nil {
+			_ = os.Remove(dir)
+			return nil, fmt.Errorf("sanitizer report directory: %w", err)
+		}
+	}
+	set := func(name, ours string) {
+		if v := os.Getenv(name); v != "" {
+			ours += ":" + v
+		}
+		os.Setenv(name, ours)
+	}
+	// One log_path for both: in a build with both runtimes they share the setting, and
+	// with two different paths gcc's build sent the ASan report to the UBSan file and the
+	// UBSan report to stderr. The reports are san.<pid>. detect_leaks=0: LeakSanitizer
+	// reports what a short-lived program does not free before it exits, which is not a
+	// bug here. verify_asan_link_order=0: the fault injection tests preload shims
+	// (preloadShim) ahead of the ASan runtime.
+	logPath := "log_path=" + filepath.Join(dir, "san")
+	set("ASAN_OPTIONS", logPath+":detect_leaks=0:verify_asan_link_order=0")
+	set("UBSAN_OPTIONS", logPath+":print_stacktrace=1:halt_on_error=0")
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	r := &sanitizeRun{dir: dir, list: strings.TrimSpace(lines[0])}
+	if len(lines) > 1 {
+		r.cc = strings.TrimSpace(lines[1])
+	}
+	if len(lines) > 2 {
+		r.flags = strings.Fields(lines[2])
+	}
+	fmt.Fprintf(os.Stderr, "e2e: sanitizer build (%s): reports go to %s\n", r.list, dir)
+	return r, nil
+}
+
+// Limits for the reports that report prints; the rest stay in the directory.
+const (
+	sanitizeShowFiles = 20
+	sanitizeShowBytes = 16 << 10
+)
+
+// report prints the reports to w and returns how many there are; a directory it
+// cannot read counts as one. The directory is removed when it holds none, and kept
+// (and named) otherwise.
+func (r *sanitizeRun) report(w io.Writer) int {
+	ents, err := os.ReadDir(r.dir)
+	if err != nil {
+		fmt.Fprintf(w, "e2e: sanitizer reports: %v\n", err)
+		return 1
+	}
+	var names []string
+	for _, e := range ents {
+		if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) == 0 {
+		_ = os.RemoveAll(r.dir)
+		return 0
+	}
+	sort.Strings(names)
+	fmt.Fprintf(w, "e2e: FAIL: %d sanitizer report(s) (%s build) in %s\n", len(names), r.list, r.dir)
+	for i, n := range names {
+		if i == sanitizeShowFiles {
+			fmt.Fprintf(w, "e2e: ... %d more in %s\n", len(names)-i, r.dir)
+			break
+		}
+		b, err := os.ReadFile(filepath.Join(r.dir, n))
+		if err != nil {
+			fmt.Fprintf(w, "=== %s: %v\n", n, err)
+			continue
+		}
+		cut := ""
+		if len(b) > sanitizeShowBytes {
+			b, cut = b[:sanitizeShowBytes], fmt.Sprintf("\n... (cut at %d bytes)", sanitizeShowBytes)
+		}
+		fmt.Fprintf(w, "=== %s\n%s%s\n", n, b, cut)
+	}
+	return len(names)
+}
+
+// TestSanitizeReport checks report on its own (no sanitizer build needed): an empty
+// directory counts nothing and is removed; empty files are skipped; each other file is
+// counted and printed, and the directory is kept.
+func TestSanitizeReport(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "san")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := &sanitizeRun{dir: dir, list: "address,undefined"}
+	var out strings.Builder
+	if n := r.report(&out); n != 0 || out.Len() != 0 {
+		t.Fatalf("empty directory: %d reports, output %q", n, out.String())
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("empty directory not removed: %v", err)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"asan.101":  "==101==ERROR: AddressSanitizer: heap-buffer-overflow\n",
+		"ubsan.202": "lib/x.c:7:3: runtime error: signed integer overflow\n",
+		"ubsan.303": "",
+	}
+	for n, c := range files {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out.Reset()
+	if n := r.report(&out); n != 2 {
+		t.Fatalf("got %d reports, want 2:\n%s", n, out.String())
+	}
+	for _, want := range []string{"=== asan.101", "heap-buffer-overflow", "=== ubsan.202", "signed integer overflow", dir} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "ubsan.303") {
+		t.Errorf("empty file printed:\n%s", out.String())
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("directory with reports not kept: %v", err)
+	}
+}
+
+// TestSanitizeCatches checks the report path end to end on a sanitizer build: a small C
+// program, built with the build's compiler and sanitizer flags and started the way the
+// tests start the daemons (the environment passed on), must leave its reports in this
+// run's directory. -fwrapv comes before the build's flags, as Perl's compiler options do
+// in a build with Perl: with it gcc drops the signed overflow check unless the flags undo
+// it. Its own reports are removed afterwards, so that they do not fail the run.
+func TestSanitizeCatches(t *testing.T) {
+	if sanRun == nil {
+		t.Skip("DIABLO_BIN is no sanitizer build")
+	}
+	if sanRun.cc == "" || len(sanRun.flags) == 0 {
+		t.Fatalf("the marker names no compiler or flags (a build from before they were recorded?)")
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "catch.c")
+	// argc is 1: the index and the sum are not constants, so the compiler keeps both faults
+	prog := `#include <limits.h>
+#include <stdlib.h>
+int main(int argc, char **argv) {
+	volatile int i = INT_MAX;
+	char *p = malloc(8);
+	volatile char c;
+	(void)argv;
+	i += argc;		/* UBSan: signed integer overflow */
+	c = p[7 + argc];	/* ASan: heap-buffer-overflow, one past the end */
+	(void)c;
+	free(p);
+	return i == 0;
+}
+`
+	if err := os.WriteFile(src, []byte(prog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "catch")
+	args := append([]string{"-g", "-O0", "-fwrapv"}, sanRun.flags...)
+	cc := exec.Command(sanRun.cc, append(args, src, "-o", exe)...)
+	if out, err := cc.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", strings.Join(cc.Args, " "), err, out)
+	}
+	cmd := exec.Command(exe)
+	cmd.Env = os.Environ()
+	out, err := cmd.CombinedOutput()
+	if cmd.ProcessState == nil {
+		t.Fatalf("%s did not run: %v", exe, err)
+	}
+	pid := cmd.ProcessState.Pid()
+	t.Logf("%s: %v, output %q", exe, err, out)
+	// what each sanitizer writes at the start of its report
+	var want []string
+	for _, s := range strings.Split(sanRun.list, ",") {
+		switch s {
+		case "address":
+			want = append(want, "ERROR: AddressSanitizer: heap-buffer-overflow")
+		case "undefined":
+			want = append(want, "runtime error: signed integer overflow")
+		}
+	}
+	// the reports of this pid, whatever the runtime named the file: <prefix>.<pid>
+	var got strings.Builder
+	ents, err := os.ReadDir(sanRun.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix := fmt.Sprintf(".%d", pid)
+	var mine []string
+	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), suffix) {
+			f := filepath.Join(sanRun.dir, e.Name())
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got.Write(b)
+			mine = append(mine, f)
+		}
+	}
+	t.Logf("reports of pid %d: %v\n%s", pid, mine, got.String())
+	for _, w := range want {
+		if !strings.Contains(got.String(), w) {
+			t.Errorf("no %q in the reports of pid %d in %s: the reports of the daemons would be lost too", w, pid, sanRun.dir)
+		}
+	}
+	for _, f := range mine {
+		_ = os.Remove(f)
+	}
+}
