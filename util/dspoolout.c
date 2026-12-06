@@ -616,7 +616,6 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
     char reconnectStr[32];
     int maxQueue = li->li_MaxQueueFile;
     int keepLocked = 0;
-    int keepSeq;
 
     if (VerboseOpt)
 	printf("spool_file(%s, %d, %s, %d)\n",
@@ -730,36 +729,13 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
     }
 
     /*
-     * keepSeq is the first sequence number kept (begSeq: none removed).
-     * A set maxqueue keeps the last maxqueue sequence numbers, as
-     * before.  The default keeps the newest RTONLY_MAXQUEUE files that
-     * are there: the realtime dnewslink removes the files it sent, and
-     * the gaps they leave must not count, or the last file left would go.
-     */
-    keepSeq = begSeq;
-    if (keepLocked) {
-	int seq;
-	int found = 0;
-
-	for (seq = endSeq - 1; seq >= begSeq; --seq) {
-	    snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, seq);
-	    if (stat(newFile, &st) == 0 && ++found == maxQueue) {
-		keepSeq = seq;
-		break;
-	    }
-	}
-    } else if (maxQueue > 0) {
-	keepSeq = endSeq - maxQueue;
-    }
-
-    /*
      * Discard beginning sequence numbers that are now deleted, or
      * delete queue files that are too old.
      */
 
     while (begSeq < endSeq) {
 	snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, begSeq);
-	if (maxQueue > 0 && begSeq < keepSeq)
+	if (maxQueue > 0 && begSeq < endSeq - maxQueue)
 	    RemoveQueueFile(newFile, keepLocked);
 	if (stat(newFile, &st) == 0)
 	    break;
@@ -774,7 +750,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
     if (keepLocked) {
 	int seq;
 
-	for (seq = begSeq + 1; seq < keepSeq; ++seq) {
+	for (seq = begSeq + 1; seq < endSeq - maxQueue; ++seq) {
 	    snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, seq);
 	    RemoveQueueFile(newFile, 1);
 	}
