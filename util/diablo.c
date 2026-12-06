@@ -63,6 +63,23 @@ typedef struct Track {
     char	addr[64];
 } Track;
 
+/*
+ * What pathAdd() keeps from one call to the next while it copies the Path:
+ * header into diablo's own copy (D-405).
+ */
+typedef struct PathScan {
+    int		ps_n;		/* bytes in the copy */
+    int		ps_ws;		/* spaces and TABs held back, not yet in the copy */
+    int		ps_wsTab;	/* one of them is a TAB */
+    int		ps_cr;		/* a bare CR since the last byte of the path */
+    int		ps_fold;	/* reading the white space of a fold */
+    int		ps_full;	/* the copy is full, or a NUL ended it */
+} PathScan;
+
+#define PATH_LINE	0	/* the value of the Path: line */
+#define PATH_FOLD	1	/* a continuation line of the header */
+#define PATH_PIECE	2	/* a further piece of either */
+
 #define RET_CLOSE	1
 #define RET_PAUSE	2
 #define RET_LOCK	3
@@ -96,6 +113,7 @@ void ngAddControl(char *nglist, int ngSize, const char *ctl);
 int ngAdd(char *nglist, int ngSize, const char *s, int n, int sep, int lineEnd);
 void ngAddFolded(char *nglist, int ngSize, const char *s, int n, int lineEnd);
 int xrefAdd(char *xref, int *xrefLen, int xrefSize, const char *s, int n, int sep);
+int pathAdd(PathScan *ps, char *d, int dsize, const char *s, int n, int how);
 void writePath(time_t t, char *path);
 
 void writeFeedOut(const char *label, const char *file, const char *msgid, const char *offSize, int rt, int headOnly, const char *artType, int lines, const char *cSize);
@@ -3342,6 +3360,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	int xrefFolded = 0;	/* xrefdata takes the rest of Xref: (a piece of its line or a continuation line) */
 	int distFolded = 0;	/* the header line before was Distribution: or its continuation (D-392) */
 	DistScan distScan;	/* what DistributionAdd() keeps from line to line */
+	int pathFolded = 0;	/* the header line before was Path: or its continuation (D-405) */
+	PathScan pathScan;	/* what pathAdd() keeps from line to line */
 	int xrefLen = 0;	/* strlen(xrefdata) */
 	int bytes;
 	int compressedSize = -1;
@@ -3607,6 +3627,10 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    if (distFolded && DistributionAdd(&distScan, dist,
 				sizeof(dist), p, bytes, DIST_PIECE))
 			artError |= LAERR_DISTTAB;
+		    /* the rest of a Path: line or its continuation (D-405) */
+		    if (pathFolded && pathAdd(&pathScan, npath, sizeof(npath),
+						p, bytes, PATH_PIECE))
+			artError |= LAERR_PATHTAB;
 		    bwrite(buffer, p, bytes);
 		    /* the rest of a Newsgroups: line, or of its continuation */
 		    if (ngPiece)
@@ -3630,9 +3654,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		 * before it.  When that is Newsgroups:, its names are part
 		 * of the list (D-208), when that is Distribution:, they are
 		 * part of its list (RFC 5536 3.2.4 allows FWS, a fold, around
-		 * the commas; D-392), and when that is Xref:, its entries
-		 * are part of the value that syncs NX.  The line itself is
-		 * written thru: it matches none of the headers below.
+		 * the commas; D-392), when that is Path:, its path elements
+		 * are part of the path (RFC 5536 3.1.5 allows FWS between
+		 * them; D-405), and when that is Xref:, its entries are part
+		 * of the value that syncs NX.  The line itself is written
+		 * thru: it matches none of the headers below.
 		 */
 		if (bytes && (p[0] == ' ' || p[0] == '\t')) {
 		    if (ngFolded && !thisNl)
@@ -3646,10 +3672,14 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    if (distFolded && DistributionAdd(&distScan, dist,
 				sizeof(dist), p, bytes, DIST_FOLD))
 			artError |= LAERR_DISTTAB;
+		    if (pathFolded && pathAdd(&pathScan, npath, sizeof(npath),
+						p, bytes, PATH_FOLD))
+			artError |= LAERR_PATHTAB;
 		} else {
 		    ngFolded = 0;
 		    xrefFolded = 0;
 		    distFolded = 0;
+		    pathFolded = 0;
 		}
 
 		hch = tolower((unsigned char)*p);
@@ -3755,22 +3785,6 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 			--bytes;
 		    }
 		    /*
-		     * FeedAdd breaks if Path: header contains a tab.  Drop
-		     * the article (the idiots who put the tab in there have
-		     * to fix their news system).
-		     */
-		    {
-			int i;
-
-			for (i = 0; i < bytes; ++i) {
-			    if (p[i] == '\t' &&
-					p[i+1] != '\r' && p[i+1] != '\n') {
-				artError |= LAERR_PATHTAB;
-			    }
-			}
-		    }
-
-		    /*
 		     * check first path element against aliases
 		     * in dnewsfeeds file.
 		     */
@@ -3805,13 +3819,28 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 			}
 		    }
 		    bwrite(buffer, ipfail, strlen(ipfail));
-		    diablo_strlcpynl(npath, p, bytes - aflen, sizeof(npath));
 		    /*
-		     * The check above lets a TAB pass when a CR or LF
-		     * follows it, and the copy drops CR and LF: test what
-		     * goes into the SOUT line (trailing TABs are trimmed).
+		     * Our copy of the value, for the feed checks, the path
+		     * log and the SOUT line.  The path may go on over
+		     * continuation lines: they are added to it as they come
+		     * (above, D-405), and so are the further pieces of a
+		     * line longer than the input buffer.  The check of the
+		     * first element against the peer's aliases and whether a
+		     * commonpath name is there already are decided by this
+		     * line alone, before it is written; the article keeps
+		     * the line and its continuation lines as they came.
+		     *
+		     * FeedAdd() separates the fields of the SOUT line with
+		     * TABs, so a TAB must not go into the copy.  pathAdd()
+		     * applies one rule to this line and its continuation
+		     * lines: white space next to a "!" (FWS, RFC 5536 3.1.5)
+		     * and at the end of a line is left out and allowed; a TAB
+		     * inside a path element, or next to a bare CR, refuses
+		     * the article (PathTab).
 		     */
-		    if (strchr(npath, '\t') != NULL)
+		    pathFolded = 1;
+		    if (pathAdd(&pathScan, npath, sizeof(npath), p, bytes,
+								PATH_LINE))
 			artError |= LAERR_PATHTAB;
 		    /*
 		     * An empty Path: value is an empty field of the SOUT
@@ -4852,6 +4881,136 @@ xrefAdd(char *xref, int *xrefLen, int xrefSize, const char *s, int n, int sep)
     xref[l] = 0;
     *xrefLen = l;
     return(0);
+}
+
+/*
+ * pathPut() - write c to the copy of the Path: value for pathAdd().
+ * Returns -1 when it does not fit: the copy is full.
+ */
+static int
+pathPut(PathScan *ps, char *d, int dsize, int c)
+{
+    if (ps->ps_n + 1 > dsize - 1) {
+	ps->ps_full = 1;
+	return(-1);
+    }
+    d[ps->ps_n++] = c;
+    return(0);
+}
+
+/*
+ * pathAdd() - read n bytes at s of a Path: header into diablo's own copy of
+ * its value, d (dsize bytes with its NUL), which the feed checks (a label's
+ * aliases, maxpath, minpath, spamalias), the path log and the SOUT line use.
+ * how is PATH_LINE for the value of the Path: line (after the colon and the
+ * white space after it), PATH_FOLD for a continuation line of the header,
+ * and PATH_PIECE for a further piece of either when the line is longer than
+ * the input buffer; ps keeps what is needed from one call to the next.  RFC
+ * 5536 3.1.5:
+ *
+ *	path      = "Path:" SP *WSP path-list tail-entry *WSP CRLF
+ *	path-list = *( path-identity [FWS] [path-diagnostic] "!" )
+ *
+ * FWS includes a fold (CRLF and white space), so the path may go on over
+ * continuation lines (D-405).  CR and LF are dropped, and so is the white
+ * space at the start of a continuation line, the fold: "a!b" CRLF " !c"
+ * becomes "a!b!c".  A fold right after a "!" ("a!b!" CRLF " c"), which the
+ * syntax does not allow but other software writes, is read the same way, and
+ * one with no "!" on either side ("a!b" CRLF " c") stands for one, so that
+ * both names are path elements ("a!b!c"), as a fold separates two names in
+ * Newsgroups: (D-208).  Spaces and TABs at the end of a line are dropped, as
+ * diablo_strlcpynl() dropped them, and so are those right before or after a
+ * "!", on the Path: line as on its continuation lines ("a<TAB>!" CRLF
+ * " b ! c" is "a!b!c", and is accepted): that is the FWS the syntax allows
+ * between a path-identity and the "!" after it, and the copy keeps none of
+ * it.  A run of them between two other bytes ("a b") is copied as spaces.
+ * A run is held back until the next byte of the path on the same line,
+ * wherever a piece ends.  The copy stops when d is full (the name the limit
+ * cuts keeps its first bytes, as before) or at a NUL byte.  The article keeps
+ * its own bytes.
+ *
+ * Returns 1 for a TAB that the syntax does not allow inside the line: in a
+ * run between two bytes of the path neither of which is a "!" (inside a
+ * path-identity, or between two with no "!"), or in a run with a bare CR
+ * (a CR not before the LF: not FWS, and the copy drops it, so the TAB would
+ * get other neighbours).  The SOUT line separates its fields with TABs, so
+ * the caller refuses the article (PathTab): "a<TAB>b!c", and "a<TAB><CR>!b"
+ * on any line.  The white space of a fold, at the end of a line and next to
+ * a "!" is allowed.
+ */
+int
+pathAdd(PathScan *ps, char *d, int dsize, const char *s, int n, int how)
+{
+    int bad = 0;
+    int i;
+
+    if (how == PATH_LINE) {
+	ps->ps_n = 0;
+	ps->ps_full = 0;
+    }
+    if (how != PATH_PIECE) {
+	/* a new line: the white space held at the end of the last is dropped */
+	ps->ps_ws = 0;
+	ps->ps_wsTab = 0;
+	ps->ps_cr = 0;
+	ps->ps_fold = (how == PATH_FOLD);
+    }
+    for (i = 0; i < n && !ps->ps_full; ++i) {
+	int c = (unsigned char)s[i];
+
+	if (c == '\r') {
+	    /*
+	     * a bare CR is not FWS; the CR before the LF only ends the line
+	     * (the next one starts afresh)
+	     */
+	    ps->ps_cr = 1;
+	    continue;
+	}
+	if (c == '\n')
+	    continue;
+	if (c == ' ' || c == '\t') {
+	    if (ps->ps_fold)
+		continue;
+	    /* at most dsize: a run over many pieces must not wrap the count */
+	    if (ps->ps_ws < dsize)
+		++ps->ps_ws;
+	    if (c == '\t')
+		ps->ps_wsTab = 1;
+	    continue;
+	}
+	if (c == 0) {
+	    ps->ps_full = 1;
+	    break;
+	}
+	/* the first byte after a fold: the fold separates two path elements */
+	if (ps->ps_fold) {
+	    ps->ps_fold = 0;
+	    if (c != '!' && ps->ps_n > 0 && d[ps->ps_n - 1] != '!' &&
+				pathPut(ps, d, dsize, '!') < 0)
+		break;
+	}
+	/*
+	 * white space inside the line, before this byte: next to a "!" (or
+	 * at the start of the copy) it is the FWS around the delimiter and
+	 * is dropped, unless a bare CR is in the run
+	 */
+	if (ps->ps_ws > 0 && (ps->ps_cr || (c != '!' && ps->ps_n > 0 &&
+					d[ps->ps_n - 1] != '!'))) {
+	    if (ps->ps_wsTab)
+		bad = 1;
+	    for (; ps->ps_ws > 0; --ps->ps_ws) {
+		if (pathPut(ps, d, dsize, ' ') < 0)
+		    break;
+	    }
+	}
+	ps->ps_ws = 0;
+	ps->ps_wsTab = 0;
+	ps->ps_cr = 0;
+	(void)pathPut(ps, d, dsize, c);
+    }
+    if (dsize > 0)
+	d[ps->ps_n] = 0;
+    return(bad);
 }
 
 /*
