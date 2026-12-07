@@ -439,7 +439,8 @@ func TestReaderInitialTimeoutBlankLine(t *testing.T) {
 }
 
 // TestReaderInitialTimeoutRateLimitedGreeting: the 400 of readerinitialtimeout goes out after
-// the output still queued, as at any other end of a session. With "ratelimit 100 other" (100
+// the output still queued, as at any other end of a session (the time starts once the greeting
+// is out, so here the 400 comes a second after it). With "ratelimit 100 other" (100
 // bytes a second) for 127.0.0.3, a welcome text of 250 characters (a greeting of 269 bytes:
 // three seconds of output) and readerinitialtimeout 1, a client from 127.0.0.3 that sends
 // nothing gets the whole greeting, then "400 <host>: No command within 1 seconds", then the
@@ -471,14 +472,13 @@ func TestReaderInitialTimeoutRateLimitedGreeting(t *testing.T) {
 }
 
 // TestReaderInitialTimeoutLateCommand: a first command that comes after the deadline is not
-// taken. With readerinitialtimeout 1 the deadline is over two whole seconds after the second
-// the session started in; the client sends DATE 30 ms after that and gets the 400 and the
-// close, not 111. The client connects 200 ms into a second, and the greeting must come 100 to
-// 900 ms into it (else the client tries again), so that the reader process, which wakes a whole
-// number of seconds after the greeting when nothing else happens, has not woken in the second
-// of the DATE before it.
-// Fails on 4468310d: the check ran after the commands read in the same pass of the select
-// loop, so the DATE that woke the reader process was answered 111 first.
+// taken. With readerinitialtimeout 1 the client sends DATE 1.3 s after it got the greeting and
+// gets the 400 and the close, not 111, whether the once-a-second check or the DATE comes first
+// to the reader process. The client connects 200 ms into a second and wants the greeting 100 to
+// 600 ms into it (else it tries again), so the DATE comes in the next second.
+// Fails on 95f6140c: 111 (the deadline was the end of the second after the one the session
+// started in); on 4468310d: 111 (the check ran after the commands read in the same pass of the
+// select loop).
 func TestReaderInitialTimeoutLateCommand(t *testing.T) {
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool,
@@ -495,16 +495,16 @@ func TestReaderInitialTimeoutLateCommand(t *testing.T) {
 			t.Fatalf("greeting %q %v", g, err)
 		}
 		now := time.Now()
-		if f := now.Sub(now.Truncate(time.Second)); f >= 100*time.Millisecond && f < 900*time.Millisecond {
+		if f := now.Sub(now.Truncate(time.Second)); f >= 100*time.Millisecond && f < 600*time.Millisecond {
 			nc, br, at = c, r, now
 			break
 		}
 		c.Close()
 		if try == 5 {
-			t.Fatalf("5 greetings outside 100 to 900 ms into their second")
+			t.Fatalf("5 greetings outside 100 to 600 ms into their second")
 		}
 	}
-	time.Sleep(time.Until(at.Truncate(time.Second).Add(2*time.Second + 30*time.Millisecond)))
+	time.Sleep(time.Until(at.Add(1300 * time.Millisecond)))
 	io.WriteString(nc, "DATE\r\n") // the server may have closed already: an error is no failure
 	sent := time.Since(at)
 
@@ -530,51 +530,76 @@ func TestReaderInitialTimeoutLateCommand(t *testing.T) {
 	})
 }
 
+// rateLimited100: dreader.access with vsline (if any) in the vserver and "ratelimit 100 other"
+// (100 bytes a second, the least) for 127.0.0.3. 127.0.0.1, which the site's start-up check
+// uses, has no ratelimit.
+func rateLimited100(vsline string) string {
+	access := DefaultReaderAccess
+	if vsline != "" {
+		access = vserverWith(vsline)
+	}
+	return strings.Replace(access, "access 127.0.0.1 rp\n",
+		"readerdef rpslow\n    read yes\n    post yes\n    ratelimit 100 other\nend\n"+
+			"access 127.0.0.1 rp\naccess 127.0.0.3 rpslow\n", 1)
+}
+
 // TestReaderInitialTimeoutDrainNoSpin: once the readerinitialtimeout 400 is queued nothing
 // more is read from the client, so a line it sends then must not keep the reader process busy
-// while the ratelimit holds the rest of the output. With "ratelimit 100 other" for 127.0.0.3, a
-// greeting of 402 bytes (the welcome text "%o%o%o" with an organization of 127 characters) and
-// readerinitialtimeout 1, the client connects 200 ms into a second and sends DATE 2.3 s after
-// that second began, when the 400 is queued and about 250 bytes are still to go (about two
-// seconds). It gets the whole greeting and the 400 (then the close, which may come as a reset:
-// the DATE was not read), and the reader processes use under half a second of CPU time over
-// that time (Linux only). Before the read bit was cleared, select() returned at once for the
-// unread DATE, pass after pass, until the output was out.
+// while the ratelimit holds the output still to go. With "ratelimit 100 other" for 127.0.0.3 and
+// readerinitialtimeout 1, the client sends 40 lines of only spaces and tabs right after the
+// greeting (no command: 40 replies "500 What?", 440 bytes, more than four seconds of output),
+// then DATE 2.4 s after the greeting, when the 400 is queued behind about 200 bytes. It gets the
+// greeting, the 40 replies and the 400 (then the close, which may come as a reset: the DATE was
+// not read), and the dreaderd processes use under half a second of CPU time over that time
+// (Linux only; the test fails if it cannot read the CPU time of the same dreaderd processes
+// before and after). Fails without the read bit cleared at the timeout: select() returned at
+// once for the unread DATE, pass after pass, until the output was out.
 func TestReaderInitialTimeoutDrainNoSpin(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("reads the CPU time of the reader processes from /proc (Linux only)")
 	}
 	_, spool := spoolStore(t)
-	org := strings.Repeat("o", 127)
-	access := strings.Replace(vserverWith("welcome %o%o%o\n    organization "+org), "access 127.0.0.1 rp\n",
-		"readerdef rpslow\n    read yes\n    post yes\n    ratelimit 100 other\nend\n"+
-			"access 127.0.0.1 rp\naccess 127.0.0.3 rpslow\n", 1)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access,
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: rateLimited100(""),
 		Config: map[string]string{"readerinitialtimeout": "1"}})
-	ticks := func() (n int) {
+	// the CPU time of each dreaderd process of the site; false if there is none or one
+	// could not be read
+	sample := func() (map[int]int, bool) {
+		m := map[int]int{}
 		for _, pid := range sitePids(t, s, "dreaderd") {
-			if c := cpuTicks(pid); c >= 0 {
-				n += c
+			c := cpuTicks(pid)
+			if c < 0 {
+				return m, false
 			}
+			m[pid] = c
 		}
-		return n
+		return m, len(m) > 0
 	}
 
-	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(1200 * time.Millisecond)))
 	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.3")}, Timeout: testkit.Deadline()}
 	nc, err := d.Dial("tcp", s.Addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer nc.Close()
-	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(2300 * time.Millisecond)))
-	before := ticks()
+	br := bufio.NewReader(nc)
+	nc.SetReadDeadline(time.Now().Add(15 * time.Second))
+	g, err := br.ReadString('\n')
+	if err != nil || !strings.HasPrefix(g, "200 ") {
+		t.Fatalf("greeting %q %v", g, err)
+	}
+	at := time.Now()
+	if _, err := io.WriteString(nc, strings.Repeat(" \t \r\n", 40)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Until(at.Add(2400 * time.Millisecond)))
+	before, ok := sample()
+	if !ok {
+		t.Fatalf("no CPU time of the dreaderd processes to start from: %v", before)
+	}
 	start := time.Now()
 	io.WriteString(nc, "DATE\r\n")
 
 	var lines []string
-	br := bufio.NewReader(nc)
-	nc.SetReadDeadline(time.Now().Add(15 * time.Second))
 	for err == nil {
 		var line string
 		if line, err = br.ReadString('\n'); line != "" {
@@ -582,20 +607,93 @@ func TestReaderInitialTimeoutDrainNoSpin(t *testing.T) {
 		}
 	}
 	took := time.Since(start)
-	used := ticks() - before
-	t.Logf("closed %v after the DATE (%v); reader processes used %d clock ticks of CPU time", took.Round(10*time.Millisecond), err, used)
+	after, ok := sample()
+	used := 0
+	for pid, b := range before {
+		a, found := after[pid]
+		if !ok || !found {
+			t.Fatalf("the CPU time of the dreaderd processes %v could not be read again: %v", before, after)
+		}
+		used += a - b
+	}
+	t.Logf("closed %v after the DATE (%v); %d dreaderd processes used %d clock ticks of CPU time",
+		took.Round(10*time.Millisecond), err, len(before), used)
 
-	want := []string{"200 " + org + org + org + " (posting ok)", "400 " + PathHost + ": No command within 1 seconds"}
+	want := append(slices.Repeat([]string{"500 What?"}, 40), "400 "+PathHost+": No command within 1 seconds")
 	if !slices.Equal(lines, want) || !(errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
-		t.Fatalf("lines %q, end %v; want %q, then the close", lines, err, want)
+		t.Fatalf("lines after the greeting %q, end %v; want %q, then the close", lines, err, want)
 	}
 	if took < time.Second {
 		t.Fatalf("the output was out %v after the DATE: the ratelimit did not hold it, the test has lost its trigger", took)
 	}
 	// USER_HZ is 100 on Linux: 100 ticks are one second
 	if used > 50 {
-		t.Errorf("the reader processes used %d clock ticks (%.2f s) of CPU time in the %v the queued output took: a busy loop",
+		t.Errorf("the dreaderd processes used %d clock ticks (%.2f s) of CPU time in the %v the queued output took: a busy loop",
 			used, float64(used)/100, took.Round(10*time.Millisecond))
+	}
+}
+
+// TestReaderInitialTimeoutAfterSlowGreeting: the time for the first command starts when the
+// greeting has gone out (RFC 3977 3.5: the client waits for it). With "ratelimit 100 other" for
+// 127.0.0.3, a greeting of about 400 bytes (the welcome text "%o%o%o" with an organization of
+// 127 characters: four seconds of output) and readerinitialtimeout 1, a client that sends DATE
+// as soon as it has the whole greeting gets 111, and QUIT 205. Fails on 95f6140c: the time
+// started at the connect, and the 400 came right after the greeting.
+func TestReaderInitialTimeoutAfterSlowGreeting(t *testing.T) {
+	_, spool := spoolStore(t)
+	org := strings.Repeat("o", 127)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool,
+		Access: rateLimited100("welcome %o%o%o\n    organization " + org),
+		Config: map[string]string{"readerinitialtimeout": "1"}})
+
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.3")}, Timeout: testkit.Deadline()}
+	nc, err := d.Dial("tcp", s.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	start := time.Now()
+	br := bufio.NewReader(nc)
+	nc.SetReadDeadline(time.Now().Add(15 * time.Second))
+	g, err := br.ReadString('\n')
+	took := time.Since(start)
+	if want := "200 " + org + org + org + " (posting ok)\r\n"; g != want || err != nil {
+		t.Fatalf("greeting %q %v, want %q", g, err, want)
+	}
+	if took < 2*time.Second {
+		t.Fatalf("the greeting came in %v: the ratelimit did not hold it, the test has lost its trigger", took)
+	}
+	for _, c := range []struct{ cmd, code string }{{"DATE", "111 "}, {"QUIT", "205 "}} {
+		io.WriteString(nc, c.cmd+"\r\n")
+		line, err := br.ReadString('\n')
+		if !strings.HasPrefix(line, c.code) {
+			t.Fatalf("%s %v after a greeting of %v: %q %v, want %s", c.cmd, time.Since(start).Round(time.Millisecond),
+				took.Round(time.Millisecond), line, err, c.code)
+		}
+	}
+}
+
+// TestReaderInitialTimeoutSessionTimeout: once readerinitialtimeout has ended a session, the
+// session timeout adds no second 400. With readerinitialtimeout 1 and "sessiontimeout 2" in
+// the readerdef of 127.0.0.3, a client that sends nothing gets "400 <host>: No command within
+// 1 seconds" alone, then the close. Fails on 95f6140c: both came due in the same second, and
+// "400 <host>: Session timeout." followed the first 400.
+func TestReaderInitialTimeoutSessionTimeout(t *testing.T) {
+	_, spool := spoolStore(t)
+	access := strings.Replace(DefaultReaderAccess, "access 127.0.0.1 rp\n",
+		"readerdef rpsession\n    read yes\n    sessiontimeout 2\nend\n"+
+			"access 127.0.0.1 rp\naccess 127.0.0.3 rpsession\n", 1)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access,
+		Config: map[string]string{"readerinitialtimeout": "1"}})
+
+	nc, br, g, err := rawDialFrom(t, s.Addr, "127.0.0.3", testkit.Deadline())
+	if err != nil || !strings.HasPrefix(g, "201 ") {
+		t.Fatalf("greeting %q %v", g, err)
+	}
+	lines, closed := readToClose(nc, br, 10*time.Second)
+	want := []string{"400 " + PathHost + ": No command within 1 seconds"}
+	if !slices.Equal(lines, want) || !closed {
+		t.Fatalf("lines %q, closed %v; want %q, then the close", lines, closed, want)
 	}
 }
 
