@@ -543,6 +543,10 @@ ReaderTask(int fd, const char *id)
  * readerinitialtimeout: end a reader client that sent no command within the
  * time, with a 400 (RFC 3977 3.2.1), as INN's nnrpd does with its
  * initialtimeout.  Called once a second for each client connection.
+ *
+ * NNTerminate() only ends the session: the main loop closes the connection
+ * once the output still queued (the rest of a rate-limited greeting, then
+ * the 400) has gone out, as for any other end of a session.
  */
 static void
 InitialTimeoutCheck(ForkDesc *desc)
@@ -559,8 +563,6 @@ InitialTimeoutCheck(ForkDesc *desc)
     MBLogPrintf(conn, &conn->co_TMBuf, "400 %s: No command within %d seconds\r\n",
 	conn->co_Auth.dr_VServerDef->vs_HostName, DOpts.ReaderInitialTimeout);
     NNTerminate(conn);
-    DeleteConnection(conn);
-    DelThread(desc);
 }
 
 void
@@ -827,6 +829,8 @@ NNTerminate(Connection *conn)
     conn->co_State = "term";
     conn->co_RMBuf.mh_REof = 1;
     conn->co_TMBuf.mh_WEof = 1;
+    /* a session that ends gets no readerinitialtimeout 400 any more */
+    conn->co_InitialDeadline = 0;
 
     /*
      * conn->co_SReq is only non-NULL for a client
