@@ -338,7 +338,8 @@ GenerateMessageID(Connection *conn)
  * newsadmin of up to 255 characters each do not fit in one together: admin
  * is left out when the line would be longer with it, and a text that is
  * too long even without it (a long welcome text) is cut so that tail and
- * CRLF still fit.
+ * CRLF still fit, before a UTF-8 character that would not fit whole (RFC
+ * 3977 10.2: the text is UTF-8).
  */
 void
 ReplyLine(char *buf, size_t size, const char *admin, const char *tail, const char *ctl, ...)
@@ -355,8 +356,14 @@ ReplyLine(char *buf, size_t size, const char *admin, const char *tail, const cha
     va_end(va);
     if (n < 0)
 	n = 0;
-    if (n > max)
+    if (n > max) {
+	int k;
+
+	/* buf[max] is the first octet cut off: not inside a character */
 	n = max;
+	for (k = 0; k < 3 && n > 0 && ((unsigned char)buf[n] & 0xC0) == 0x80; k++)
+	    n--;
+    }
     buf[n] = 0;
     if (admin != NULL && *admin && n + 3 + (int)strlen(admin) <= max)
 	n += snprintf(buf + n, size - n, " - %s", admin);
