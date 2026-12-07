@@ -2055,11 +2055,9 @@ OverStoreReadPoint(const char *group, artno_t number, OverStorePoint *point)
  *	The callers keep the hash match for -1: dreaderd starts with
  *	readerxover trackonly only under readercanlock all or none, a cancel
  *	is not checked under all, and under the checking modes
- *	canLockDecide() refuses a target whose header it cannot read for the
- *	group that decides (CtlCancel() asks it only while no earlier group
- *	has decided; once the deciding group's check has passed, the
- *	candidates of later groups are cancelled without a check, and after
- *	a refusal no later group is cancelled).
+ *	canLockDecide() refuses a target whose header it cannot read
+ *	(CtlCancel() asks it for the candidate of each group, so such a
+ *	candidate is not cancelled, whatever the other groups decided).
  */
 
 #define OMC_MATCH	1
