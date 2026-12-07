@@ -57,9 +57,6 @@
 #include <sys/socket.h>		/* internet sockets	*/
 #include <sys/un.h>		/* unix domain sockets	*/
 #include <sys/mman.h>		/* mmap()		*/
-#ifdef _AIX
-#include <sys/select.h>
-#endif
 #if USE_SYSV_DIR
 #include <dirent.h>
 typedef struct dirent den_t;
@@ -137,7 +134,6 @@ typedef struct direct den_t;
 #endif
 #include	<radlib.h>
 #endif
-#ifdef	USE_ZLIB
 #if _FILE_OFFSET_BITS == 64 && !defined(_LARGEFILE64_SOURCE)
 /* work around 64 bit confusion in zlib.h */
 #define _LARGEFILE64_SOURCE
@@ -147,7 +143,6 @@ typedef struct direct den_t;
 #undef off64_t
 #else
 #include	<zlib.h>
-#endif
 #endif
 
 /* For libfarse compatibility */
@@ -173,7 +168,6 @@ typedef	long long	artno_t;
 
 #define HASH_PRIME	0
 #define HASH_CRC	1
-#define HASH_OCRC	2
 
 /* msgidhash: the hash of Message-IDs (msgidhash(), lib/hash.c; D-210) */
 #define MSGIDHASH_HASH		0	/* hhash(), the "hash" method (default) */
@@ -265,7 +259,6 @@ typedef struct BindList {
 struct DiabloOpts {
     int HashMethod;
     uint32 HashSize;
-    int CompatHashMethod;
     int FeederXRefSlave;
     int FeederXRefSync;
     int FeederActiveEnabled;
@@ -587,7 +580,6 @@ typedef struct NewslinkInfo {
     int			li_Priority;
     int			li_Compress;
     int			li_QueueSkip;
-    int			li_ArticleStat;
     int			li_NoBatch;
     char		*li_LogArts;
     char		*li_Hours;
@@ -903,8 +895,6 @@ typedef struct FeedStats {
  * cmsedore@maxwell.syr.edu 12/4/97
  */
 
-#ifdef USE_ZLIB
-
 #define COMPRESS_BUFFER_LENGTH 8192
 
 typedef struct compressBuffer {
@@ -915,8 +905,6 @@ typedef struct compressBuffer {
   z_stream		z_str;
 } CompressBuffer;
 
-#endif
-
 typedef struct Buffer {
     int			bu_Beg;
     int			bu_NLScan;
@@ -924,14 +912,9 @@ typedef struct Buffer {
     int			bu_BufMax;	/* normal maximum	*/
     int			bu_DataMax;	/* extended maximum	*/
     int			bu_Fd;
-#ifdef USE_ZLIB
     gzFile		bu_gzFile;
     int			bu_gzWrote;
     CompressBuffer	*bu_CBuf;
-#else
-    char		*bu_CBuf;
-    char		*bu_gzFile;
-#endif
     int			bu_BufSize;
     int			bu_Error;
     char		*bu_Data;	/* included/extended buffer	*/

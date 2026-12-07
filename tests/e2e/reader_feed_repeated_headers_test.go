@@ -127,7 +127,8 @@ func (m *feedMemSite) part(t *testing.T, what string, count, limitKB int, number
 	m.feed(t, count, numbered, extra)
 	r1 := feedTreeAnonKB(t, m.s.Proc.Pid())
 	t.Logf("RssAnon of dreaderd and its forks: %d kB before, %d kB after %d articles with %s (%+d kB)", r0, r1, count, what, r1-r0)
-	if d := r1 - r0; d > int64(limitKB) {
+	// ASan keeps freed memory in quarantine: the size says nothing there (asanBuild)
+	if d := r1 - r0; d > int64(limitKB) && !asanBuild() {
 		t.Errorf("the feed's memory grew by %d kB over %d articles with %s (limit %d kB, about %d bytes per article)", d, count, what, limitKB, d*1024/int64(count))
 	}
 }

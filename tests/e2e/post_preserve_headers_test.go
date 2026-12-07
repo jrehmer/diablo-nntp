@@ -73,7 +73,6 @@ func TestReaderPostLinesSyntax(t *testing.T) {
 		strict   bool
 	}{
 		{"default", "", true}, {"rfc5537 no", "    rfc5537 no\n", false},
-		{"legacytrace yes", "    legacytrace yes\n", false},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			d := newDatePoster(t, plainAccess(mode.vs), nil)
@@ -136,7 +135,6 @@ func TestReaderPostEmptyDistribution(t *testing.T) {
 		strict   bool
 	}{
 		{"default", "", true}, {"rfc5537 no", "    rfc5537 no\n", false},
-		{"legacytrace yes", "    legacytrace yes\n", false},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			d := newDatePoster(t, plainAccess(mode.vs), nil)

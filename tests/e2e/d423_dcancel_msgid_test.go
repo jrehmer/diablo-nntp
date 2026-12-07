@@ -128,15 +128,14 @@ func msgIDLastArticle(id, subject string) []string {
 // compressed spool object (LF lines).
 func TestDcancelSpoolMessageIDPlace(t *testing.T) {
 	for _, f := range []struct {
-		name    string
-		conf    map[string]string
-		ctl     string
-		eol     string
-		needZip bool
+		name string
+		conf map[string]string
+		ctl  string
+		eol  string
 	}{
-		{"lf", nil, "", "\n", false},
-		{"crlf", map[string]string{"wireformat": "on"}, "", "\r\n", false},
-		{"gzip", nil, compressedSpoolCtl, "\n", true},
+		{"lf", nil, "", "\n"},
+		{"crlf", map[string]string{"wireformat": "on"}, "", "\r\n"},
+		{"gzip", nil, compressedSpoolCtl, "\n"},
 	} {
 		// the longest id the old scan missed with the Message-ID header last: its line
 		// (12 + n + EOL bytes) had to be at least 38 bytes long
@@ -161,9 +160,6 @@ func TestDcancelSpoolMessageIDPlace(t *testing.T) {
 			}},
 		} {
 			t.Run(f.name+"/"+c.name, func(t *testing.T) {
-				if f.needZip {
-					skipWithoutZlib(t)
-				}
 				s := NewSite(t, SiteOptions{Config: f.conf, SpoolCtl: f.ctl})
 				id := msgID(t)
 				if c.idLen > 0 {

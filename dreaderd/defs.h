@@ -148,7 +148,6 @@ typedef struct Vserver {		/* Define a virtual server	*/
     int vs_NoReadPath;
     char vs_Welcome[256];
     char vs_Comments[256];
-    char vs_PostTrailer[256];	/* unused; keep the access-cache layout */
     char vs_CanLockAdmin[CANLOCK_MAXSECRETS][CANLOCK_SECRETLEN];	/* every one makes locks */
     char vs_CanLockUser[CANLOCK_MAXSECRETS][CANLOCK_SECRETLEN];
     int vs_NoCanLockSha1;		/* canlocksha1 no: sha256 only */
@@ -209,7 +208,6 @@ typedef struct ReaderDef {		/* Define a reader group	*/
     int rd_MaxConnPerHost;		/* -1: not set, READER_MAXCONNPERHOST */
     int rd_MaxConnPerUser;
     int rd_MaxConnPerGroup;
-    int rd_MaxConnUniqueHostLimit;
     int rd_MaxConnPerVs;
     int rd_RateLimit[DRBC_XXXX];
     int rd_RateLimitTax;
@@ -222,7 +220,6 @@ typedef struct ReaderDef {		/* Define a reader group	*/
     int rd_DenyMismatchedDns;
     int rd_DenyNoDns;
     int rd_AllowNewnews;
-    int rd_SpoolHeaders;
     int rd_IgnoreAuthInfo;
     int rd_CheckPostGroups;
     int rd_AllowApprove;	/* may post with Approved: (approve moderated) */
@@ -530,13 +527,6 @@ typedef struct TimeRestrict {
 #define BLOCK_ERROR	1
 #define BLOCK_END	2
 
-#ifdef __linux__
-#define USE_AIO		0
-#define USE_LINUX_KAIO	0
-#else
-#define USE_AIO		0
-#endif
-
 /*
  * Spool read buffer for local article fetches.  NNSLA_Loop reads an article
  * through it in one blocking loop, so a larger buffer only means fewer read()
@@ -553,12 +543,7 @@ typedef struct TimeRestrict {
 #define DFA_PATHBUF	(DFA_PATHWS + 66)
 
 typedef struct DirectFileAccess {
-#if USE_AIO
-    struct aiocb *dfa_AIOcb;
-    int		lock;
-#else
     int		dfa_Fd;
-#endif
     int		dfa_Size;
     char	dfa_Buffer[DFA_BUFSIZE];
     char	dfa_Field[MAX_HDR_CC];
@@ -602,11 +587,7 @@ typedef struct Connection {
     MemPool	*co_BufPool;
     MBufHead	co_TMBuf;
     MBufHead	co_RMBuf;
-#ifdef USE_ZLIB
     z_streamp	co_ZStream;
-#else
-    void	*co_ZStream;	/* unused without zlib (no XZVER) */
-#endif
     MBufHead	*co_TMZBufP;
     time_t	co_SessionStartTime;
     time_t	co_LastActiveTime;

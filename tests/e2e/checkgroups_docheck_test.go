@@ -99,10 +99,10 @@ func TestCheckgroupsChanges(t *testing.T) {
 	}
 }
 
-// TestCheckgroupsLimit: as INN, more than "maxcheckgroups" (default 10) additions, status
+// TestCheckgroupsLimit: as INN, more than "maxdocheckgroups" (default 10) additions, status
 // (moderated flag) changes and removals are not made but written to the control log as the
 // commands that make them; the descriptions of the groups that exist are updated all the same. A
-// maxcheckgroups line in dcontrol.ctl sets the limit, for the sender and the group it matches; the
+// /maxdocheckgroups/ line in dcontrol.ctl sets the limit, for the sender and the group it matches; the
 // last matching line is used.
 func TestCheckgroupsLimit(t *testing.T) {
 	lines := []string{"e2e.test\tDescribed."}
@@ -129,7 +129,7 @@ func TestCheckgroupsLimit(t *testing.T) {
 		}
 	})
 	t.Run("raised", func(t *testing.T) {
-		s := cgSite(t, []string{"e2e.test", "e2e.obsolete"}, "maxcheckgroups:*:*:12\ncheckgroups:*:*:doit\n", lines...)
+		s := cgSite(t, []string{"e2e.test", "e2e.obsolete"}, "/maxdocheckgroups/:*:*:12\ncheckgroups:*:*:doit\n", lines...)
 		testkit.WaitFor(t, 10*time.Second, "e2e.newa in LIST ACTIVE", func() bool { _, ok := cgActive(t, s)["e2e.newa"]; return ok })
 		act := cgActive(t, s)
 		if _, ok := act["e2e.newk"]; !ok {
@@ -156,20 +156,20 @@ func TestCheckgroupsLimitLines(t *testing.T) {
 		return ok
 	}
 	t.Run("last line that matches wins", func(t *testing.T) {
-		if !made(t, "maxcheckgroups:*:*:1\nmaxcheckgroups:*:e2e.*:20\ncheckgroups:*:*:doit\n") {
+		if !made(t, "/maxdocheckgroups/:*:*:1\n/maxdocheckgroups/:*:e2e.*:20\ncheckgroups:*:*:doit\n") {
 			t.Error("the later line for e2e.* did not win over the earlier one for *")
 		}
-		if made(t, "maxcheckgroups:*:e2e.*:20\nmaxcheckgroups:*:*:1\ncheckgroups:*:*:doit\n") {
+		if made(t, "/maxdocheckgroups/:*:e2e.*:20\n/maxdocheckgroups/:*:*:1\ncheckgroups:*:*:doit\n") {
 			t.Error("the later line for * did not win over the earlier one for e2e.*")
 		}
 	})
 	t.Run("other hierarchy", func(t *testing.T) {
-		if made(t, "maxcheckgroups:*:fr.*:20\ncheckgroups:*:*:doit\n") {
+		if made(t, "/maxdocheckgroups/:*:fr.*:20\ncheckgroups:*:*:doit\n") {
 			t.Error("a limit for fr.* was used for e2e.*")
 		}
 	})
 	t.Run("other sender", func(t *testing.T) {
-		if made(t, "maxcheckgroups:nobody@example.invalid:*:20\ncheckgroups:*:*:doit\n") {
+		if made(t, "/maxdocheckgroups/:nobody@example.invalid:*:20\ncheckgroups:*:*:doit\n") {
 			t.Error("a limit for another sender was used")
 		}
 	})
@@ -195,7 +195,7 @@ func TestCheckgroupsLimitLines(t *testing.T) {
 			t.Errorf("control log:\n%s", log)
 		}
 		// and with the limit raised they are changed
-		s = cgSite(t, groups, "maxcheckgroups:*:*:12\ncheckgroups:*:*:doit\n", lines...)
+		s = cgSite(t, groups, "/maxdocheckgroups/:*:*:12\ncheckgroups:*:*:doit\n", lines...)
 		testkit.WaitFor(t, 10*time.Second, "the flags", func() bool { return cgActive(t, s)["e2e.flagl"] == "m" })
 	})
 }

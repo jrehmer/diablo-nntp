@@ -68,7 +68,6 @@ func TestReaderPostLines(t *testing.T) {
 	for _, mode := range []struct{ name, vs string }{
 		{"default", ""},
 		{"rfc5537 no", "    rfc5537 no\n"},
-		{"legacytrace yes", "    legacytrace yes\n"},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			_, post := contentPoster(t, plainAccess(mode.vs))
@@ -108,7 +107,6 @@ func TestReaderPostTrailerIgnored(t *testing.T) {
 	for _, mode := range []struct{ name, vs string }{
 		{"default", ""},
 		{"rfc5537 no", "    rfc5537 no\n"},
-		{"legacytrace yes", "    legacytrace yes\n"},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			access := plainAccess(mode.vs+"    posttrailer first\\nsecond\n    posttrailer last\\nfooter\n") +

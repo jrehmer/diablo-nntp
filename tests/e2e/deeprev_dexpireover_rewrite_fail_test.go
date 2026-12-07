@@ -288,7 +288,7 @@ mmap64(void *addr, size_t len, int prot, int flags, int fd, off64_t off)
 //
 // A preloaded library makes each fail:
 //   - data_write: the write of the new data file; the group is left as it was;
-//   - source_mmap, source_mmap_gz: mmap() of the source data file (plain, or .gz with zlib);
+//   - source_mmap, source_mmap_gz: mmap() of the source data file (plain, or .gz);
 //     the group is left as it was;
 //   - index_rename: the rename of the new index; dexpireover writes the new index into the
 //     old file in place, so it fits the packed data;
@@ -298,7 +298,6 @@ mmap64(void *addr, size_t len, int prot, int flags, int fd, off64_t off)
 // All must exit 1 and leave no temporary files.
 func TestDeepRevDexpireoverRewriteFault(t *testing.T) {
 	so := preloadShim(t, "rewritefault", rewriteFaultSource)
-	zlib := builtWithZlib(t)
 	for _, c := range []struct {
 		name, env, msg string
 		gz             bool
@@ -311,9 +310,6 @@ func TestDeepRevDexpireoverRewriteFault(t *testing.T) {
 		{"temp_gone", "REWRITEFAULT_VANISH=/.d.0.e2e.test", "is gone, its records are lost", false, "lost"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if c.gz && !zlib {
-				t.Skip("built without zlib")
-			}
 			s, home, rec, found := rewriteFixtureGz(t, c.gz)
 			data := filepath.Join(home, "e2e", "d.0.e2e.test")
 			if c.gz {

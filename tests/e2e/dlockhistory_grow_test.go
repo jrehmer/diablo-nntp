@@ -45,7 +45,7 @@ func TestDlockhistoryAllGrows(t *testing.T) {
 	}
 	out := &outBuffer{}
 	cmd := exec.Command(filepath.Join(s.Bin, "dlockhistory"), "-a", "-f", "-s", "1", hist)
-	cmd.Env = s.Env
+	cmd.Env = append(s.Env, sanitizeEnv()...)
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

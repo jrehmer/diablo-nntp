@@ -138,28 +138,6 @@ func TestDnewsfeedsConnTimers(t *testing.T) {
 	})
 }
 
-// TestDspooloutLegacyConnTimers: the legacy dnntpspool.ctl format (used when that file exists,
-// or with dspoolout -p) has no greettimeout or reconnectdelay. Input: dnntpspool.ctl with the
-// realtime entry "leg 127.0.0.1 realtime", one queued entry, then dspoolout -n -v. Expected:
-// neither the batch nor the realtime dnewslink gets -t or -w (dnewslink keeps its 600 and 10).
-// Fails on 96f53fe1: the zeroed NewslinkInfo of the legacy path gave both -w0, so a realtime
-// dnewslink to a down peer made its five passes over the addresses back to back.
-func TestDspooloutLegacyConnTimers(t *testing.T) {
-	s := NewSite(t, SiteOptions{NoStart: true,
-		Files: map[string]string{"dnntpspool.ctl": "leg 127.0.0.1 realtime\n"}})
-	s.WriteFile(t, "dqueue/leg", timerQueue)
-	batch, realtime := dspooloutKinds(t, s)
-	checkTimers(t, "legacy", batch, realtime, map[string][2]string{"leg": {"", ""}})
-	// Nor logafter (pre-existing): fails on 96f53fe1, which passed -l0 (no mark lines at all).
-	for kind, links := range map[string]map[string][]string{"batch": batch, "realtime": realtime} {
-		for _, a := range links["leg"] {
-			if strings.HasPrefix(a, "-l") {
-				t.Errorf("legacy %s dnewslink gets %s, want dnewslink's default (no -l)", kind, a)
-			}
-		}
-	}
-}
-
 // TestDnewsfeedsConnTimersEdited: one site, dnewsfeeds edited between dspoolout -n -v runs.
 // Input and expected, step by step: label a without the options (no -t, no -w); greettimeout 7
 // and reconnectdelay 3 added (-t7 -w3); changed to 9 and 0 (-t9 -w0); both removed again (no

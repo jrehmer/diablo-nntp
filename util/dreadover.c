@@ -12,17 +12,6 @@
 
 #include <dreaderd/defs.h>
 
-#ifndef USE_ZLIB
-/*
- * Built without zlib: read the data file with stdio (gzopen reads a plain
- * file the same way); a .gz data file cannot be read.
- */
-#define gzopen(path, mode)	((gzFile)fopen(path, mode))
-#define gzclose(f)		fclose((FILE *)(f))
-#define gzseek(f, pos, whence)	fseeko((FILE *)(f), pos, whence)
-#define gzread(f, buf, n)	((int)fread(buf, 1, n, (FILE *)(f)))
-#endif
-
 char * allocTmpCopy(const char *buf, int bufLen);
 int GroupIter(const char *group);
 int OtherGroup(const OverHead *oh, const char *group);
@@ -335,7 +324,6 @@ DReadOver(char *data)
 	printf("\t%s", gfname);
 	if (! ((zfd2 = gzopen(path, "r")))) {
 
-#ifdef USE_ZLIB
 	    snprintf(path, sizeof(path), "%s/%s.gz",
 				    PatExpand(GroupHomePat), gfname);
 	    /*
@@ -344,7 +332,6 @@ DReadOver(char *data)
 	     * empty file (D-347); older zlibs ignore the letter.
 	     */
 	    zfd2 = gzopen(path, "rG");
-#endif
 	    if (! (zfd2)) {
 		printf("\t(data open fail)\n");
 	        close(fd1);
@@ -392,7 +379,6 @@ DReadOver(char *data)
 		n -= r;
 	    }
 	    /* a read error, or the data file ends inside the record */
-#ifdef USE_ZLIB
 	    {
 		const char *zmsg;
 		/*
@@ -408,16 +394,6 @@ DReadOver(char *data)
 		    fprintf(stderr, "\nCannot read overview data: %s: "
 					"%d bytes missing\n", path, n);
 	    }
-#else
-	    if (n > 0) {
-		if (ferror((FILE *)zfd2))
-		    fprintf(stderr, "\nCannot read overview data: %s: %s\n",
-						path, strerror(errno));
-		else
-		    fprintf(stderr, "\nCannot read overview data: %s: "
-					"%d bytes missing\n", path, n);
-	    }
-#endif
 	}
 	close(fd1);
 	gzclose(zfd2);

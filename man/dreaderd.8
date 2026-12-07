@@ -15,10 +15,10 @@ dreaderd \- NNTP reader daemon for reader support
 .BI \-s\  argv-buffer-space-for-ps-status
 ]
 [
-.BI \-T\  txbufsize
+.BI \-ST\  txbufsize
 ]
 [
-.BI \-R\  rxbufsize
+.BI \-SR\  rxbufsize
 ]
 [
 .BI \-F\  maxfeedforks
@@ -142,8 +142,7 @@ information is stored in /news/log/dreaderd.status as well as on
 the process command line (i.e. via 'ps' on many systems).  See the
 sample files for more information.  The most critical configuration
 for dreaderd is dserver.hosts and the command line arguments given
-to dreaderd when it is run.  See the sample rc.news file for more
-information.
+to dreaderd when it is run.
 
 .PP
 The dreaderd cache is optional but usually used, even if only a
@@ -180,16 +179,6 @@ specify host name for Path: header, '-p 0' for none. See also the
 .B \-s argv-buffer-space-for-ps-status
 specify an argv buffer area that status can be stored into to show
 up in a ps.
-
-.PP
-.B \-T txbufsize
-specify the size of the transmit buffer for NNTP connections.  The
-default is 4K.
-
-.PP
-.B \-R rxbufsize
-specify the size of the receive buffer for NNTP connections.  The
-default is 2K.
 
 .PP
 .B \-F maxfeedforks
@@ -396,6 +385,8 @@ the news administrator address shown in the banner.
 .B \-S[T|R]size
 set the TCP buffer sizes: \-ST the send buffer, \-SR the receive
 buffer, \-S with only a number both.
+The default is 0, which keeps the size the operating system gives the
+sockets.
 
 .PP
 .B \-r rtstatusfile
@@ -558,7 +549,6 @@ dhisctl(8),
 dhisexpire(8),
 diablo(8),
 dicmd(8),
-diconvhist(8),
 didate(8),
 didump(8),
 diload(8),
