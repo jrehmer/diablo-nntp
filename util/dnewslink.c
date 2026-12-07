@@ -434,6 +434,7 @@ void sigTerm(int sigNo);
 static time_t monotonicSeconds(void);
 static int FeedLabelGone(void);
 static void closeOutboundSession(int cfd);
+static int removeSameFile(int dfd, const char *name, const struct stat *st);
 
 /* Expand only the batch-template syntax used by dspoolout.  A literal percent
  * is written as %% and a sequence template has exactly one %d conversion,
@@ -4640,13 +4641,89 @@ ValidMsgId(char *msgid)
     return(0);
 }
 
+/*
+ * removeSameFile() - remove name, relative to the open directory dfd (or
+ * a path, with AT_FDCWD), if it is the file st describes: the same device
+ * and inode.  A symbolic link is not followed.  Returns 1 if it was that
+ * file, 0 if not.
+ */
+static int
+removeSameFile(int dfd, const char *name, const struct stat *st)
+{
+    struct stat nst;
+
+    if (fstatat(dfd, name, &nst, AT_SYMLINK_NOFOLLOW) != 0 ||
+	nst.st_dev != st->st_dev || nst.st_ino != st->st_ino)
+	return(0);
+    unlinkat(dfd, name, 0);
+    return(1);
+}
+
 void
 AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile)
 {
     char buf[PATH_MAX];
+    DIR *dir;
     int fd;
     int begSeq = -1;
+    int endSeq = -1;
 
+    /*
+     * Find the renamed file among the queue files there are: read the
+     * queue directory once and compare the inode of each queue file of
+     * this label with the file we hold.  dspoolout renamed it to the
+     * end of the sequence when it rotated it, but later rotations move
+     * the end on while a slow dnewslink (delayfeed, a slow peer) still
+     * sends it, so its number can be anywhere between the start and the
+     * end, and older files nothing sends (maxqueue 0 on a nobatch feed)
+     * keep the start far below it.  Only names dspoolout makes count:
+     * the label, ".S" and the sequence number, five digits (more past
+     * 99999), nothing after them.  We still have our lock on the file,
+     * so we can safely remove it.  Feed labels have no '/' (dnewsfeeds
+     * and dnntpspool.ctl reject one), so their queue files are in this
+     * directory; should a label with one get here, the sequence-file
+     * search below goes by the path.
+     */
+    if (strchr(spoolFile, '/') == NULL &&
+	(dir = opendir(PatExpand(DQueueHomePat))) != NULL) {
+	size_t len = strlen(spoolFile);
+	int found = 0;
+	int readErr = 0;
+	den_t *den;
+
+	for (;;) {
+	    const char *p;
+	    size_t digits = 0;
+
+	    /* readdir() returns NULL at the end and on an error */
+	    errno = 0;
+	    if ((den = readdir(dir)) == NULL) {
+		readErr = errno;
+		break;
+	    }
+	    p = den->d_name;
+	    if (strncmp(p, spoolFile, len) != 0 || p[len] != '.' ||
+		p[len + 1] != 'S')
+		continue;
+	    for (p += len + 2; *p >= '0' && *p <= '9'; ++p)
+		++digits;
+	    if (*p != 0 || digits < 5)
+		continue;
+	    if (removeSameFile(dirfd(dir), den->d_name, st)) {
+		found = 1;
+		break;
+	    }
+	}
+	closedir(dir);
+	if (found || readErr == 0)
+	    return;
+    }
+
+    /*
+     * The queue directory cannot be read, reading it failed before the
+     * file was found, or the label has a '/': look at the likely numbers
+     * from the sequence file instead.
+     */
     if (snprintf(buf, sizeof(buf), "%s/.%s.seq", PatExpand(DQueueHomePat),
 	spoolFile) >= (int)sizeof(buf))
 	return;
@@ -4654,7 +4731,7 @@ AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile)
 	int n;
 	if ((n = read(fd, buf, sizeof(buf) - 1)) > 0) {
 	    buf[n] = 0;
-	    sscanf(buf, "%d", &begSeq);
+	    sscanf(buf, "%d %d", &begSeq, &endSeq);
 	}
 	close(fd);
     }
@@ -4663,21 +4740,37 @@ AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile)
      * Attempt to locate the renamed file.  It is no big deal if we can't
      * find it.  We still have our lock on the file, so we can safely remove
      * it.
+     *
+     * dspoolout renamed it to the end of the sequence (endSeq - 1, or
+     * endSeq when the sequence file was read just before dspoolout
+     * updated it), unless later rotations moved the end on.  Look at
+     * endSeq down to endSeq - 3 (not below the start), then at the first
+     * four from the start as before, each number once; without an end,
+     * only at the first four.
      */
 
     if (begSeq >= 0) {
-	int n;
+	int cand[8];
+	int nc = 0;
+	int seq;
+	int i;
 
-	for (n = 3; n >= 0; --n, ++begSeq) {
-	    struct stat nst;
-
+	if (endSeq >= begSeq) {
+	    for (seq = endSeq; seq >= begSeq && seq >= endSeq - 3; --seq)
+		cand[nc++] = seq;
+	}
+	for (seq = begSeq; seq <= begSeq + 3; ++seq) {
+	    for (i = 0; i < nc && cand[i] != seq; ++i)
+		;
+	    if (i == nc)
+		cand[nc++] = seq;
+	}
+	for (i = 0; i < nc; ++i) {
 	    if (snprintf(buf, sizeof(buf), "%s/%s.S%05d", PatExpand(DQueueHomePat),
-		spoolFile, begSeq) >= (int)sizeof(buf))
+		spoolFile, cand[i]) >= (int)sizeof(buf))
 		break;
-	    if (stat(buf, &nst) == 0 && st->st_ino == nst.st_ino) {
-		remove(buf);
+	    if (removeSameFile(AT_FDCWD, buf, st))
 		break;
-	    }
 	}
     }
 }

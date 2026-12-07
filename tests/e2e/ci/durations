@@ -553,6 +553,16 @@ TestDspooloutLegacyConnTimers 0.01
 TestDspooloutLegacyLabelWithSlash 0.01
 TestDspooloutLegacyLongRow 0.05
 TestDspooloutLongLabel 0.00
+TestDspooloutNobatchFlushBeforeCreate 0.11
+TestDspooloutNobatchKeepsAllFiles 16.62
+TestDspooloutNobatchMaxQueueControls 10.03
+TestDspooloutNobatchMaxQueueZeroSent 5.72
+TestDspooloutNobatchMaxQueueZeroSlowSend 3.92
+TestDspooloutNobatchQueueDirReadError 8.02
+TestDspooloutNobatchQueueLockOpenError 0.18
+TestDspooloutNobatchRealtimeRestart 13.30
+TestDspooloutNobatchSlowWorkerKeepsActive 16.15
+TestDspooloutNobatchUnsetOptions 3.37
 TestDspooloutSeqLockFailure 0.14
 TestDspoolrefeed 0.53
 TestDsyncgroupsAuthinfoUser281 0.01

@@ -19,6 +19,7 @@
 #define SF_PRESBYTES	0x0040
 #define SF_ARTSTAT	0x0080
 #define SF_NOTIFY	0x0100
+#define SF_RTONLY	0x0200	/* realtime and nobatch: a realtime-only feed */
 
 #define MAXLOGARTS      80   /* maximal length of the logarts string */
 
@@ -28,6 +29,7 @@ int MinFlushSecs = 0;	/* minimum time between flshs if queue not caught up */
 typedef struct DNode {
     struct DNode *no_Next;
     char	*no_SpoolFile;
+    int		no_HeldSeq;	/* numbered queue waiting for an active file, or -1 */
 } DNode;
 
 DNode *Base;
@@ -36,7 +38,8 @@ void processDnewsfeeds(const char *qFile);
 void processDspoolout(const char *fname, char *qFile);
 int spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags);
 DNode *FindNode(char *name);
-void AddNode(char *name);
+DNode *AddNode(char *name);
+static void FlushQueues(int doFlush);
 
 /*
  * NewsHome plus a relative name ("dbin/dnewslink"); -1 if it does not fit,
@@ -291,6 +294,13 @@ processDnewsfeeds(const char *qFile)
 	    flags = flags | (li->li_PreserveBytes ? SF_PRESBYTES : 0);
 	    flags = flags | (li->li_ArticleStat ? SF_ARTSTAT : 0);
 	    flags = flags | (li->li_NoBatch ? SF_NOBATCH : 0);
+	    /*
+	     * As configured, not -J's nobatch, and only when the label (or
+	     * GLOBAL) turns both on: without a GLOBAL label an option that
+	     * is not set stays -1, which the tests above take as on.
+	     */
+	    if (li->li_RealTime > 0 && li->li_NoBatch > 0)
+		flags |= SF_RTONLY;
 	    if (RestartRealTime)
 		flags |= SF_NOBATCH; /* normal cron handles batch backlog */
 
@@ -317,14 +327,8 @@ processDnewsfeeds(const char *qFile)
 		sfAry[count] = flags;
 	    ++count;
 	}
-	if (pass == 1) {
-	    char sysline[PATH_MAX];
-
-	    if (NewsPath(sysline, sizeof(sysline), "dbin/dicmd flush") < 0)
-		printf("dicmd flush skipped: path_home too long\n");
-	    else if (ForReal && system(sysline) != 0)
-		printf("%s failed\n", sysline);
-	}
+	if (pass == 1)
+	    FlushQueues(ForReal);
     }
 }
 
@@ -508,6 +512,9 @@ processDspoolout(const char *fname, char *qFile)
 			    continue;
 		    }
 			
+		    if ((flags & SF_REALTIME) && (flags & SF_NOBATCH))
+			flags |= SF_RTONLY;
+
 		    /*
 		     * run spool file, with flags modifier from pass 1.  Pass1
 		     * may clear the SF_REALTIME flag.
@@ -576,14 +583,108 @@ processDspoolout(const char *fname, char *qFile)
 	} else if (pass == 1) {
 	    fprintf(stderr, "Unable to open %s\n", fname);
 	}
-	if (pass == 1) {
-	    char sysline[PATH_MAX];
+	if (pass == 1)
+	    FlushQueues(1);
+    }
+}
 
-	    if (NewsPath(sysline, sizeof(sysline), "dbin/dicmd flush") < 0)
-		printf("dicmd flush skipped: path_home too long\n");
-	    else if (system(sysline) != 0)
-		printf("%s failed\n", sysline);
-	}
+enum {
+    QUEUE_LOCK_UNKNOWN = -1,
+    QUEUE_UNLOCKED,
+    QUEUE_LOCKED
+};
+
+/*
+ * Test the lock on spoolFile.S<seq>.  A missing file is unlocked.  If the
+ * lock cannot be tested, hold rotation and startup as for a busy worker,
+ * but leave the decision to create a replacement for a confirmed lock.
+ */
+static int
+QueueFileLocked(const char *spoolFile, int seq)
+{
+    char path[PATH_MAX];
+    int fd;
+    int locked;
+
+    if (snprintf(path, sizeof(path), "%s.S%05d", spoolFile, seq) >= (int)sizeof(path))
+	return(QUEUE_LOCK_UNKNOWN);
+    if ((fd = open(path, O_RDWR)) < 0) {
+	if (errno == ENOENT)
+	    return(QUEUE_UNLOCKED);
+	logit(LOG_ERR, "label %s: cannot open queue file %s to test its lock: %s; the active file is not rotated in this run",
+	    spoolFile, path, strerror(errno));
+	return(QUEUE_LOCK_UNKNOWN);
+    }
+    if (xflock(fd, XLOCK_EX|XLOCK_NB) == 0)
+	locked = QUEUE_UNLOCKED;
+    else if (errno == EACCES || errno == EAGAIN)
+	locked = QUEUE_LOCKED;
+    else {
+	logit(LOG_ERR, "label %s: cannot test queue file %s lock: %s; the active file is not rotated in this run",
+	    spoolFile, path, strerror(errno));
+	locked = QUEUE_LOCK_UNKNOWN;
+    }
+    close(fd);
+    return(locked);
+}
+
+/*
+ * The worker can switch queues as soon as the active name appears.  Wait
+ * until this run's dicmd flush succeeds before publishing that name.
+ * A rotation after the flush needs its own flush, so check the saved
+ * sequence again while holding the sequence file lock.
+ */
+static void
+ReplaceActiveFile(const DNode *node)
+{
+    const char *spoolFile = node->no_SpoolFile;
+    char seqFile[PATH_MAX];
+    char buf[64] = { 0 };
+    int begSeq;
+    int endSeq;
+    int fd;
+
+    snprintf(seqFile, sizeof(seqFile), ".%s.seq", spoolFile);
+    if ((fd = open(seqFile, O_RDWR)) < 0)
+	return;
+    if (xflock(fd, XLOCK_EX) < 0) {
+	fprintf(stderr, "dspoolout: unable to lock %s: %s\n", seqFile, strerror(errno));
+    } else if (read(fd, buf, sizeof(buf) - 1) > 0 &&
+	sscanf(buf, "%d %d", &begSeq, &endSeq) == 2 &&
+	endSeq > begSeq && endSeq - 1 == node->no_HeldSeq &&
+	QueueFileLocked(spoolFile, node->no_HeldSeq) == QUEUE_LOCKED
+    ) {
+	int activeFd = open(spoolFile, O_RDWR|O_CREAT|O_EXCL, 0644);
+
+	if (activeFd >= 0)
+	    close(activeFd);
+	else if (errno != EEXIST)
+	    logit(LOG_ERR, "label %s: cannot create active queue file: %s",
+		spoolFile, strerror(errno));
+    }
+    close(fd);
+}
+
+static void
+FlushQueues(int doFlush)
+{
+    char sysline[PATH_MAX];
+    DNode *node;
+
+    if (NewsPath(sysline, sizeof(sysline), "dbin/dicmd flush") < 0) {
+	printf("dicmd flush skipped: path_home too long\n");
+	return;
+    }
+    if (!doFlush)
+	return;
+    if (system(sysline) != 0) {
+	printf("%s failed\n", sysline);
+	return;
+    }
+
+    for (node = Base; node; node = node->no_Next) {
+	if (node->no_HeldSeq >= 0)
+	    ReplaceActiveFile(node);
     }
 }
 
@@ -763,7 +864,30 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 		printf("PASS %d: dt=%d tries=%d begSeq=%d endSeq=%d\n",
 			pass, dt, tries, begSeq, endSeq);
 
-	    if (endSeq <= begSeq + 4 || dt > 0 || dt < -MinFlushSecs) {
+	    if ((flags & SF_RTONLY) && endSeq > begSeq &&
+				QueueFileLocked(spoolFile, endSeq - 1) != QUEUE_UNLOCKED) {
+		DNode *node;
+
+		/*
+		 * A realtime-only feed whose realtime dnewslink still has the
+		 * queue file rotated last locked: it is still sending it
+		 * (delayfeed, a slow peer) and goes on with the active file
+		 * once it is done.  Renamed now, the active file would be a
+		 * queue file that nothing sends (no batch dnewslink), and a
+		 * new realtime dnewslink on the next one would make the busy
+		 * one exit.  Skip rotation and startup this run.  If the
+		 * active file is missing, queue its creation after the flush
+		 * so the worker can detect rotation even on a quiet feed.
+		 */
+		node = AddNode(spoolFile);
+		if (fd >= 0 && (flags & SF_REALTIME) &&
+		    lstat(spoolFile, &st) < 0 && errno == ENOENT)
+		    node->no_HeldSeq = endSeq - 1;
+		flags &= ~SF_REALTIME;
+		if (VerboseOpt && !Quiet)
+		    printf("dspoolout: wait %s (%s.S%05d locked)\n",
+			spoolFile, spoolFile, endSeq - 1);
+	    } else if (endSeq <= begSeq + 4 || dt > 0 || dt < -MinFlushSecs) {
 		/*
 		 * If a dnewslink has a lock on the unsequenced spool file,
 		 * clear the SF_REALTIME flag... a realtime dnewslink is
@@ -839,6 +963,14 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
     if (pass == 2 && FindNode(spoolFile) == NULL) {
 	int tries = li->li_MaxParallel;
 	int look;
+	/*
+	 * The realtime dnewslink is started only while the feed keeps up
+	 * (two or fewer queue files), or with -r.  A realtime-only feed
+	 * has no batch dnewslink to catch up with: start it whatever the
+	 * number of queue files, or the feed stops for good (D-425).
+	 */
+	int rtRun = ForceRealTime || (flags & SF_RTONLY) ||
+			(endSeq - begSeq <= 2);
 
 	/*
 	 * Start up to MaxParallel dnewslinks.  If the nobatch
@@ -856,8 +988,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	 * maxparallel 1 a realtime label still has two connections.
 	 */
 	if (tries > 1 && li->li_RealTime) {
-	    int rt = (flags & SF_REALTIME) &&
-			(ForceRealTime || (endSeq - begSeq <= 2));
+	    int rt = (flags & SF_REALTIME) && rtRun;
 
 	    if (!rt) {
 		int tfd;
@@ -1012,15 +1143,14 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	/*
 	 * Deal with the realtime dnewslink, but only if:
 	 *	The realtime flag is set
-	 *	We have not gotten behind
+	 *	We have not gotten behind (rtRun above)
 	 *	We did not detect another realtime process
 	 */
 
 	if (VerboseOpt)
 	    printf("%s: flags %02x nseq %d\n", spoolFile, flags & SF_REALTIME, endSeq-begSeq);
 
-	if ((flags & SF_REALTIME) &&
-				(ForceRealTime || (endSeq - begSeq <= 2))) {
+	if ((flags & SF_REALTIME) && rtRun) {
 	    int fd;
 
 	    if ((fd = open(spoolFile, O_RDWR|O_CREAT, 0600)) >= 0) {
@@ -1132,10 +1262,10 @@ FindNode(char *name)
     return(node);
 }
 
-void
+DNode *
 AddNode(char *name)
 {
-    DNode *node = malloc(sizeof(Node) + strlen(name) + 1);
+    DNode *node = malloc(sizeof(*node) + strlen(name) + 1);
 
     if (!node) {
       fprintf(stderr, "unable to malloc in AddNode\n");
@@ -1143,7 +1273,9 @@ AddNode(char *name)
     }
     node->no_Next = Base;
     node->no_SpoolFile = (char *)(node + 1);
+    node->no_HeldSeq = -1;
     Base = node;
     strcpy(node->no_SpoolFile, name);
+    return(node);
 }
 

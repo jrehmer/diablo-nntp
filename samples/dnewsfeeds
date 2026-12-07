@@ -565,6 +565,15 @@
 #	reduces the number of queue files to 1 when using this option. 
 #	(do not use this option on critical feeds!, always make sure 
 #	there is at least one guarenteed way out for an article).
+#	On a realtime feed, dspoolout starts the realtime dnewslink
+#	however many queue files are waiting; queue files that no
+#	dnewslink sends are kept unless maxqueue is positive (see dspoolout(8)).
+#	maxqueue 0 keeps the files even if GLOBAL sets a positive limit.
+#	While the realtime dnewslink still holds the last rotated queue file
+#	locked, dspoolout skips rotation and startup for the feed. After this
+#	run's dicmd flush succeeds, dspoolout creates an empty active queue file
+#	if the last rotated queue file is still locked and the active file
+#	is still missing.
 #
 #  maxqueue		200
 #	Set the maximum number of queue files to maintain for this label
