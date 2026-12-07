@@ -132,8 +132,9 @@ func procChildren(t *testing.T, pid int) []int {
 	t.Helper()
 	var kids []int
 	if runtime.GOOS != "linux" {
-		// no /proc here: ask ps (pid and parent pid of every process)
-		out, err := exec.Command("ps", "-ax", "-o", "pid=", "-o", "ppid=").Output()
+		// no /proc here: ask ps (pid and parent pid of every process). -A selects every
+		// process on the BSDs and on illumos alike; illumos ps has no -x and fails on -ax.
+		out, err := exec.Command("ps", "-A", "-o", "pid=", "-o", "ppid=").Output()
 		if err != nil {
 			t.Fatalf("ps: %v", err)
 		}
