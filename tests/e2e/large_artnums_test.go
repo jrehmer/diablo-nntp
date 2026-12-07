@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"os"
@@ -397,6 +398,56 @@ func TestFeederXrefNumberWraps(t *testing.T) {
 		}
 	}
 	p.ExpectCmd(205, "QUIT")
+}
+
+// cheNewArt is the offset of che_NewArt in a cache.hits entry (after che_LastHi; see cheSize).
+const cheNewArt = 48
+
+// TestReaderLargeArtnumsScoreboard: with the cache scoreboard (cache=scoring) a read that misses
+// the article cache weighs the group's new articles, che_NewArt + NE - che_LastHi, where
+// che_LastHi keeps 32 bits of NE. A group with the articles 2^63-2 and 2^63-1: the first is
+// read (its miss makes the group's entry), che_NewArt is set to 1000 in the shared file (as
+// dexpirescoring leaves a count after NE moved), and the second is read. Both are served. Only
+// a sanitizer build can tell the base revision apart: **fails** on a3f3aba8 under
+// E2E_SANITIZE=undefined, a "signed integer overflow" report at dreaderd/cache.c
+// (che_NewArt + NE in long long; NE came from the 32-bit ov_endNo before D-344). A normal
+// build passes on both.
+func TestReaderLargeArtnumsScoreboard(t *testing.T) {
+	s, feed := scoringReaderSite(t, nil)
+	path := filepath.Join(s.Dir, "cache.hits")
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "="+strconv.FormatInt(math.MaxInt64-2, 10))
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "="+strconv.FormatInt(math.MaxInt64-1, 10))
+	ids := []string{msgID(t), msgID(t)}
+	feed("e2e.test", newArticle(ids[0], "e2e.test", "subject 0", "body 0"),
+		newArticle(ids[1], "e2e.test", "subject 1", "body 1"))
+	largeGroupHigh(t, s, math.MaxInt64)
+	ls := &largeSite{s: s, first: math.MaxInt64 - 1, ids: ids}
+	read := func(i int) {
+		t.Helper()
+		c := ls.conn(t)
+		c.ExpectCmd(220, "ARTICLE %d", ls.no(i))
+		if art := c.ReadDotLines(); !containsLine(art, "Message-ID: "+ids[i]) {
+			t.Errorf("ARTICLE %d: %q, want %s", ls.no(i), art, ids[i])
+		}
+		c.ExpectCmd(205, "QUIT")
+	}
+	read(0)
+	var es []cacheHitsEntry
+	testkit.WaitFor(t, 10*time.Second, "a scoreboard entry", func() bool {
+		es = cacheHitsEntries(t, path)
+		return len(es) > 0
+	})
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b [4]byte
+	binary.LittleEndian.PutUint32(b[:], 1000)
+	if _, err := f.WriteAt(b[:], es[0].off+cheNewArt); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	read(1)
 }
 
 // TestReaderLargeArtnumsUnwrittenSlot: NB = NE = 2^31 (and 2^32), then one article is fed and
