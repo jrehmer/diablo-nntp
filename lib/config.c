@@ -199,6 +199,7 @@ LoadDiabloConfig(int ac, char **av)
     int exitMe = 0;
     int ignoredSpoolPath = 0;	/* a path_dnntpspool line (D-435) */
     int hashOcrc = 0;		/* a hash ocrc line (D-437) */
+    char hashTwo[2][17] = { "", "" };	/* hash A/B: A and B (D-437) */
     int i;
     const char *diabloConfig;
     char configPath[PATH_MAX];
@@ -318,17 +319,9 @@ LoadDiabloConfig(int ac, char **av)
 			hashOcrc = 1;	/* said after the last line */
 		    } else if ((optErr = SetHashMethod(opt, &DOpts.HashMethod)) == 0 &&
 								p2 != NULL) {
-			/* only a different second method found entries */
-			int m2 = -1;
-			char lost[96] = "";
-
-			exitMe = 1;
-			if (SetHashMethod(p2, &m2) != 0 || m2 != DOpts.HashMethod)
-			    snprintf(lost, sizeof(lost), " (history entries written with %.16s are no longer found)", p2);
-			fprintf(stderr, "diablo.config: hash %s/%s: a second method after \"/\" is no longer supported: use \"hash %s\"%s\n",
-							opt, p2, opt, lost);
-			logit(LOG_CRIT, "diablo.config: hash %s/%s: a second method after \"/\" is no longer supported: use \"hash %s\"%s",
-							opt, p2, opt, lost);
+			exitMe = 1;	/* said after the last line */
+			snprintf(hashTwo[0], sizeof(hashTwo[0]), "%s", opt);
+			snprintf(hashTwo[1], sizeof(hashTwo[1]), "%s", p2);
 		    }
 		} else if (strcasecmp(cmd, "msgidhash") == 0) {
 		    optErr = 0;
@@ -636,6 +629,24 @@ LoadDiabloConfig(int ac, char **av)
 
 	    fprintf(stderr, "diablo.config: hash ocrc is no longer supported: %s\n", todo);
 	    logit(LOG_CRIT, "diablo.config: hash ocrc is no longer supported: %s", todo);
+	}
+	/*
+	 * hash A/B (D-437): the second method was tried only with msgidhash
+	 * hash, and found only what the first missed if it is another one.
+	 */
+	if (hashTwo[0][0]) {
+	    int m1 = -1;
+	    int m2 = -1;
+	    char lost[96] = "";
+
+	    (void)SetHashMethod(hashTwo[0], &m1);
+	    if (DOpts.MsgIdHashMethod == MSGIDHASH_HASH &&
+		(SetHashMethod(hashTwo[1], &m2) != 0 || m2 != m1))
+		snprintf(lost, sizeof(lost), " (history entries written with %s are no longer found)", hashTwo[1]);
+	    fprintf(stderr, "diablo.config: hash %s/%s: a second method after \"/\" is no longer supported: use \"hash %s\"%s\n",
+					hashTwo[0], hashTwo[1], hashTwo[0], lost);
+	    logit(LOG_CRIT, "diablo.config: hash %s/%s: a second method after \"/\" is no longer supported: use \"hash %s\"%s",
+					hashTwo[0], hashTwo[1], hashTwo[0], lost);
 	}
 	CheckConfigOptions(0);
     } else {

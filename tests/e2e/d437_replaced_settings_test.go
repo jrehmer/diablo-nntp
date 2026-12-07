@@ -24,13 +24,14 @@ import (
 )
 
 // What diablo.config with "hash ocrc" (with msgidhash hash, the default, or siphash), "hash
-// crc/prime" or "hash crc/crc" makes every program say (on standard error and at LOG_CRIT)
-// before "critical error parsing diablo.config, exiting.".
+// crc/prime" (with msgidhash hash, or siphash) or "hash crc/crc" makes every program say (on
+// standard error and at LOG_CRIT) before "critical error parsing diablo.config, exiting.".
 const (
 	ocrcRefused        = "diablo.config: hash ocrc is no longer supported: with msgidhash hash the history was written with it, so do not only change the line: set hash crc, build a new history with it into a new file and keep the old one, and give a reader a new overview (see the release notes)"
 	ocrcRefusedSiphash = "diablo.config: hash ocrc is no longer supported: set hash crc; with msgidhash siphash the history does not use it, but with readergrouphash crc or md5 with /N the reader's overview file names do: give such a reader a new overview"
 	secondHashRefused  = `diablo.config: hash crc/prime: a second method after "/" is no longer supported: use "hash crc" (history entries written with prime are no longer found)`
 	sameSecondRefused  = `diablo.config: hash crc/crc: a second method after "/" is no longer supported: use "hash crc"`
+	sipSecondRefused   = `diablo.config: hash crc/prime: a second method after "/" is no longer supported: use "hash crc"`
 	configParseRefused = "critical error parsing diablo.config, exiting."
 )
 
@@ -94,7 +95,9 @@ func diabloStartRefused(t *testing.T, s *Site) string {
 // active on with path_server_dactive naming that file) start, and dpath server_dactive names
 // the file. "hash crc/crc" (the same method twice) is refused too, but without the note that
 // entries of the second method are no longer found: the second lookup could find nothing the
-// first missed. Fails on 9b74c4d8: the removed keywords were taken and diablo started.
+// first missed; so is "hash crc/prime" with msgidhash siphash, as the second method was tried
+// only with msgidhash hash. msgidhash comes after hash in the file, and the message is in the
+// general log too. Fails on 9b74c4d8: the removed keywords were taken and diablo started.
 func TestReplacedConfigKeywordsRefused(t *testing.T) {
 	for _, c := range []struct{ name, key, value string }{
 		{"expire", "expire", "feeder"},
@@ -113,15 +116,27 @@ func TestReplacedConfigKeywordsRefused(t *testing.T) {
 			}
 		})
 	}
-	t.Run("same second hash method", func(t *testing.T) {
-		s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"hash": "crc/crc"}})
-		out := diabloStartRefused(t, s)
-		for _, want := range []string{sameSecondRefused + "\n", configParseRefused} {
-			if !strings.Contains(out, want) {
-				t.Errorf("diablo with hash crc/crc: no %q in its output:\n%s", want, out)
+	for _, c := range []struct {
+		name    string
+		config  map[string]string
+		refused string
+	}{
+		{"same second hash method", map[string]string{"hash": "crc/crc"}, sameSecondRefused},
+		{"second hash method with siphash", map[string]string{"hash": "crc/prime", "msgidhash": "siphash"}, sipSecondRefused},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, Config: c.config})
+			out := diabloStartRefused(t, s)
+			for _, want := range []string{c.refused + "\n", configParseRefused} {
+				if !strings.Contains(out, want) {
+					t.Errorf("diablo with %v: no %q in its output:\n%s", c.config, want, out)
+				}
 			}
-		}
-	})
+			if g := generalLog(s); !strings.Contains(g, c.refused) {
+				t.Errorf("no %q in the general log:\n%s", c.refused, g)
+			}
+		})
+	}
 	t.Run("replacements", func(t *testing.T) {
 		s := NewSite(t, SiteOptions{
 			Config: map[string]string{"feederxrefslave": "on", "active": "on", "path_server_dactive": "%s/elsewhere.kp"},
