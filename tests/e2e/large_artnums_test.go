@@ -1148,6 +1148,67 @@ func TestReaderLargeArtnumsSlaveOrder(t *testing.T) {
 	}
 }
 
+// TestReaderLargeArtnumsGzLateWrite: a reader process that read a block whose data file
+// dexpireover -z compressed keeps the inflated temporary copy (unlinked) as that block's open
+// data file; since od_ArtBase is an artno_t it does so for a block above 2^31-1 too. A feed
+// write into that block in the same process must go to the data file, not to that copy. Xref
+// slave mode (a late article can be numbered into an old block), and PeerIP may read as well,
+// so its feed goes to the one reader process (readerforks 1). C = 2^31+1 is fed (its header
+// padded: a .gz of under 256 bytes is refused), dreaderd is stopped, C's data file is gzipped
+// in place of the plain one, and dreaderd started again; STAT C reads the block, then
+// D = C+1 is fed into it. After another restart STAT D answers 223 with D's Message-ID.
+// **Fails** on a3f3aba8: D's header went to the temporary copy and was gone with the process,
+// while its index record stayed: STAT D answered 423. (Open, as on main: the write makes a
+// new plain data file, which then hides the .gz and with it C.)
+func TestReaderLargeArtnumsGzLateWrite(t *testing.T) {
+	const c int64 = 1<<31 + 1
+	const d = c + 1
+	access := strings.Replace(DefaultReaderAccess, "readerdef feed\n    feed yes\n",
+		"readerdef feed\n    feed yes\n    read yes\n", 1)
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access,
+		Config: map[string]string{"readerxrefslavehost": PathHost}})
+	id := msgID(t)
+	idC, idD := strings.Replace(id, "@", ".c@", 1), strings.Replace(id, "@", ".d@", 1)
+	artC := append([]string{fmt.Sprintf("Xref: %s e2e.test:%d", PathHost, c), "X-Pad: " + strings.Repeat("x", 400)},
+		newArticle(idC, "e2e.test", "subject c", "body C")...)
+	artD := append([]string{fmt.Sprintf("Xref: %s e2e.test:%d", PathHost, d)},
+		newArticle(idD, "e2e.test", "subject d", "body D")...)
+	feedRaw(t, s, []string{idC}, [][]string{artC}, false)
+	largeGroupHigh(t, s, c)
+
+	s.Proc.Stop()
+	p := largeDataFile(t, s, c)
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	w.Write(data)
+	w.Close()
+	if err := os.WriteFile(p+".gz", gz.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	restartReader(t, s)
+
+	ls := &largeSite{s: s, first: c, ids: []string{idC, idD}}
+	cc := ls.conn(t)
+	ls.wantStat(t, cc, fmt.Sprintf("STAT %d", c), 0) // the reader process inflates the .gz
+	cc.ExpectCmd(205, "QUIT")
+	feedRaw(t, s, []string{idD}, [][]string{artD}, false)
+	largeGroupHigh(t, s, d)
+
+	s.Proc.Stop()
+	restartReader(t, s)
+	cc = ls.conn(t)
+	ls.wantStat(t, cc, fmt.Sprintf("STAT %d", d), 1)
+	cc.ExpectCmd(205, "QUIT")
+}
+
 // TestReaderLargeArtnumsMessageIDForms: three articles from 2^31+1 in control.cancel, control
 // messages with a bare-LF blank line (the reader's Xref: then goes after the body, and
 // OverHeaderIsArticle() reads it there): a plain Message-ID: header; the header name spelled

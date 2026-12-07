@@ -2378,16 +2378,36 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
     unsigned long zlen;
     z_stream z;
     int code;
+    int gzTemp = 0;
 
     if (create)
 	create = O_CREAT;
 
-    if (ov->ov_HCache && artBase == ov->ov_HCache->od_ArtBase)
+    if (ov->ov_HCache && artBase == ov->ov_HCache->od_ArtBase &&
+	!(create && ov->ov_HCache->od_GzTemp))
 	return(ov->ov_HCache);
     for (pod = &ov->ov_HData; (od = *pod) != NULL; pod = &od->od_Next) {
 	if (artBase == od->od_ArtBase)
 	    break;
 	++count;
+    }
+    /*
+     * The feed (create) writes to the data file, never to the temporary
+     * copy of a .gz one that a read in this process left here: what it
+     * appended there went with the process, while the index record
+     * written for it stayed.  Since od_ArtBase is an artno_t this cache
+     * holds the blocks above 2^31-1 too (D-344).  The copy is dropped,
+     * and the data file is opened as by a process that never read it.
+     */
+    if (od != NULL && create && od->od_GzTemp) {
+	*pod = od->od_Next;
+	if (ov->ov_HCache == od)
+	    ov->ov_HCache = NULL;
+	FreeOverData(od);
+	while ((od = *pod) != NULL) {
+	    pod = &od->od_Next;
+	    ++count;
+	}
     }
     if (od == NULL) {
 	const char *gfname = GFName(ov->ov_Group, GRPFTYPE_DATA, artBase, 1,
@@ -2499,6 +2519,7 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 			        } else {
 			            xunmap((void *)zmap, st.st_size);
 		                    hfd = tmpfd;
+				    gzTemp = 1;
 
 //				    od->od_HMapBase = tmpmap;
 //				    od->od_HMapBytes = zlen;
@@ -2540,6 +2561,7 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 	} else {
 	    OvFdNote(od->od_HFd);
 	    od->od_ArtBase = artBase;
+	    od->od_GzTemp = gzTemp;
 	    if (count > DOpts.ReaderThreads) {
 		OverData *t = ov->ov_HData;
 		ov->ov_HData = t->od_Next;

@@ -827,6 +827,7 @@ typedef struct OverData {
     int		od_HMapPos;
     int		od_HMapBytes;
     const char *od_HMapBase;
+    int		od_GzTemp;	/* od_HFd is a temporary copy of a .gz data file, for reads */
 } OverData;
 
 typedef struct OverInfo {
