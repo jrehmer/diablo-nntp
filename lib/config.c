@@ -198,6 +198,7 @@ LoadDiabloConfig(int ac, char **av)
     char buf[256];
     int versOk = 0;
     int exitMe = 0;
+    int ignoredSpoolPath = 0;	/* a path_dnntpspool line (D-435) */
     int i;
     const char *diabloConfig;
     char configPath[PATH_MAX];
@@ -480,15 +481,13 @@ LoadDiabloConfig(int ac, char **av)
 			pptr = &DHostsCachePat;
 		    else if (strcasecmp(cmd + 5, "dnewsfeeds") == 0) 
 			pptr = &DNewsfeedsPat;
-		    else if (strcasecmp(cmd + 5, "dnntpspool") == 0) {
+		    else if (strcasecmp(cmd + 5, "dnntpspool") == 0)
 			/*
 			 * dnntpspool.ctl is no longer read (D-435): accept
-			 * the line so the programs still start, and say it
-			 * is ignored.
+			 * the line so the programs still start; it is
+			 * reported as ignored after the whole file is read.
 			 */
-			fprintf(stderr, "diablo.config: path_dnntpspool is no longer used, ignored (dnntpspool.ctl is not read: its feeds go in dnewsfeeds)\n");
-			logit(LOG_WARNING, "diablo.config: path_dnntpspool is no longer used, ignored (dnntpspool.ctl is not read: its feeds go in dnewsfeeds)");
-		    }
+			ignoredSpoolPath = 1;
 		    else if (strcasecmp(cmd + 5, "distrib_pats") == 0) 
 			pptr = &DistribDotPatsPat;
 		    else if (strcasecmp(cmd + 5, "distributions") == 0) 
@@ -598,6 +597,14 @@ LoadDiabloConfig(int ac, char **av)
 	    }
 	}
 	fclose(fi);
+	/*
+	 * Only now: logged while the lines are read, it would go to syslog
+	 * when path_generallog comes after it, and the log stays there.
+	 */
+	if (ignoredSpoolPath) {
+	    fprintf(stderr, "diablo.config: path_dnntpspool is no longer used, ignored (dnntpspool.ctl is not read: its feeds go in dnewsfeeds)\n");
+	    logit(LOG_WARNING, "diablo.config: path_dnntpspool is no longer used, ignored (dnntpspool.ctl is not read: its feeds go in dnewsfeeds)");
+	}
 	CheckConfigOptions(0);
     } else {
 	fprintf(stderr, "Unable to open diablo.config using pattern %s\n",
