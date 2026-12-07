@@ -159,6 +159,14 @@ cacheStampSame(const CacheStamp *a, const CacheStamp *b)
 		a->cs_Dev == b->cs_Dev);
 }
 
+/* is the time of stamp a later than that of b? */
+static int
+cacheStampLater(const CacheStamp *a, const CacheStamp *b)
+{
+    return(a->cs_Sec > b->cs_Sec ||
+		(a->cs_Sec == b->cs_Sec && a->cs_Nsec > b->cs_Nsec));
+}
+
 AccessMap accessmap;
 AccessMap oldaccessmap;
 
@@ -3348,6 +3356,81 @@ failed:
     return(-1);
 }
 
+/*
+ * The lock file's time after the last stamp this process wrote
+ * (AccessStampAdvance()); AccessStampKept: there is one.
+ */
+static int AccessStampKept = 0;
+static CacheStamp AccessStampLast;
+
+/*
+ * AccessStampAdvance() - after the stamp write of RenameAccessCache(): make
+ * the time of the lock file tfp later than that of every stamp this process
+ * wrote before.  The running processes load a new set only when the lock
+ * file's stamp (time, size, inode) changed (ReadAccessCache()), and the
+ * write changes only its time.  The kernel takes that time from a clock
+ * that moves in ticks of a few milliseconds (later under load), so a second
+ * install within the same tick left the stamp as it was, and the running
+ * processes kept the set before it until a later install.
+ *
+ * A time that is not later than the last one (the same tick, or a clock
+ * that has not caught up with a time set here) is set to the last one plus
+ * 1 ms with futimens(), or plus 1 s or 2 s where the file system keeps
+ * coarser times; each try is checked with fstat().  Later, not only
+ * different: a process that missed installs may still hold any earlier
+ * stamp.  After the clock stepped back, the times stay ahead of it until it
+ * catches up, which the readers do not mind (any change is a new set).  A
+ * failure is logged and the install stands: the set is whole, a process
+ * that loads for the first time gets it, the others with the next install.
+ * Without futimens() (POSIX.1-2008, with UTIME_OMIT) the time is left as
+ * the write made it.
+ */
+static void
+AccessStampAdvance(int tfp)
+{
+#ifdef UTIME_OMIT
+    static const long step[3] = { 1000000L, 1000000000L, 2000000000L };	/* ns */
+    char path[PATH_MAX];
+    struct stat st;
+    CacheStamp cs;
+    int i;
+
+    /* a copy: logit() may expand the log file's name into the same buffer */
+    snprintf(path, sizeof(path), "%s", PatDbExpand(DRAccessLockPat));
+    if (fstat(tfp, &st) < 0) {
+	logit(LOG_ERR, "Unable to stat %s after writing its stamp (%s)",
+	    path, strerror(errno));
+	return;
+    }
+    cacheStampOf(&st, &cs);
+    for (i = 0; AccessStampKept && !cacheStampLater(&cs, &AccessStampLast); ++i) {
+	struct timespec ts[2];
+	long long ns;
+
+	if (i == 3) {
+	    logit(LOG_ERR, "Unable to move the time of %s past its last stamp: running processes may keep the access cache before this one",
+		path);
+	    return;
+	}
+	ns = (long long)AccessStampLast.cs_Nsec + step[i];
+	ts[0].tv_sec = 0;
+	ts[0].tv_nsec = UTIME_OMIT;
+	ts[1].tv_sec = AccessStampLast.cs_Sec + (time_t)(ns / 1000000000LL);
+	ts[1].tv_nsec = (long)(ns % 1000000000LL);
+	if (futimens(tfp, ts) < 0 || fstat(tfp, &st) < 0) {
+	    logit(LOG_ERR, "Unable to set the time of %s (%s): running processes may keep the access cache before this one",
+		path, strerror(errno));
+	    return;
+	}
+	cacheStampOf(&st, &cs);
+    }
+    AccessStampLast = cs;
+    AccessStampKept = 1;
+#else
+    (void)tfp;
+#endif
+}
+
 static int
 RenameAccessCache(void)
 {
@@ -3515,13 +3598,16 @@ RenameAccessCache(void)
      * Meanwhile: after an empty first stamp nothing is loaded; after a
      * failed later stamp the running processes keep the old set (the
      * stamp did not change), but a process that loads for the first time
-     * can load the new files, which are a whole set.
+     * can load the new files, which are a whole set.  A written stamp is
+     * made later than the one before (AccessStampAdvance()), under the lock.
      */
     if (r > 0 && WriteAll(tfp, &tfp, 1) < 0) {
 	logit(LOG_CRIT, "Unable to write %s (%s), access cache not announced",
 	    PatDbExpand(DRAccessLockPat), strerror(errno));
 	r = -1;
     }
+    if (r > 0)
+	AccessStampAdvance(tfp);
     xflock(tfp, XLOCK_UN);
     if (close(tfp) < 0 && r > 0) {
 	/*
