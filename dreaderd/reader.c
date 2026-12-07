@@ -260,13 +260,7 @@ ReaderTask(int fd, const char *id)
 	    check_disconn_counter = 0;
 	}
 
-#if USE_AIO
-	AIOUnblockSignal();
-#endif
 	sel_r = select(MaxFds, &rfds, &wfds, NULL, &tv);
-#if USE_AIO
-	AIOBlockSignal();
-#endif
 
 	gettimeofday(&CurTime, NULL);
 

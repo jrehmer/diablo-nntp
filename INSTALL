@@ -6,13 +6,15 @@ OpenBSD builds with gmake but is not supported: the readers' MAP_SHARED
 maps do not see pwrite() there (ISSUES.md D-171).
 README.md lists the build requirements and the packages to install.
 Run ./configure first, then make (gmake on illumos and on FreeBSD with GNU
-Make).  ./configure looks for the optional libraries (zlib, libcanlock for
+Make).  ./configure looks for the optional libraries (libcanlock for
 Cancel-Lock, Berkeley DB, cdb, PAM, Perl, and the RADIUS libraries
 libradius or radcli), sets the matching options in lib/vendor.h, which are
 all #undef as shipped, and writes config.mk with the compiler and linker
 flags.  Install the libraries you want first; ./configure --help lists the
 options (--without-NAME, --with-NAME).  README.md has the table of options
 and packages.
+zlib (its development package) is required: ./configure stops with an
+error when it is not found.
 ./configure owns these options in lib/vendor.h and sets them on every run, so
 choose them with --with-NAME/--without-NAME rather than by editing the file.
 make stops with an error until ./configure has been run.

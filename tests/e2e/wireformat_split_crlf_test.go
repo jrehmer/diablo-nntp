@@ -16,9 +16,9 @@ import (
 // splitDataMaxes returns the candidate sizes of the feeder's input-buffer pieces. The feeder
 // reads an article in pieces of at most bu_DataMax octets (lib/buffer.c bopen: one page, as
 // feederbuffersize is 1, less offsetof(Buffer, bu_Buf) and an int); a line longer than that
-// comes in pieces of exactly bu_DataMax octets from its start. offsetof(Buffer, bu_Buf) is 44
-// on a 32-bit build without zlib and 64 on a 64-bit build with zlib, and lies between them with
-// 4- or 8-byte pointers (six ints, three or four pointers, two more ints). The candidates cover
+// comes in pieces of exactly bu_DataMax octets from its start. offsetof(Buffer, bu_Buf) is 48
+// on a 32-bit build and 64 on a 64-bit build (six ints, then three pointers and three more ints,
+// with padding on a 64-bit build). The candidates cover
 // 40..72 in steps of 4, so for these layouts one of them is the real bu_DataMax and the
 // cases built from it put a CR at the end of a full piece: the test cannot pass without
 // hitting the boundary (on main it fails there, see the README).

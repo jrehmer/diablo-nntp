@@ -15,7 +15,7 @@ import (
 // program that loads the file.
 var noArgDirectives = []string{
 	"feedertxbuf", "feederrxbuf", "startdelay", "delayfeed", "delayinfeed",
-	"transmitbuf", "receivebuf", "setqos", "settos", "maxparallel", "maxqueue",
+	"transmitbuf", "receivebuf", "settos", "maxparallel", "maxqueue",
 	"compress", "maxstream", "queueskip", "priority", "port",
 }
 

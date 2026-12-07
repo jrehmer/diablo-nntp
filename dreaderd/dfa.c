@@ -10,15 +10,6 @@
 
 #include "defs.h"
 
-#if USE_AIO
-    #if USE_LINUX_KAIO
-      #include <linux/aio.h>
-    #else
-      #include <aio.h>
-    #endif
-#include <signal.h>
-#endif
-
 Prototype DirectFileAccess* NewDFA(Connection *conn, int lf, int offset, int size);
 Prototype void DelDFA(Connection *conn);
 Prototype void NNSendLocalArticle(Connection *conn);
@@ -27,21 +18,6 @@ int NNCopyLocalArticle(Connection *conn, int rs);
 void DFADataWrite(ServReq *sreq, const void *data, int len);
 void DFAPathDecide(ServReq *sreq, DirectFileAccess *dfa, const char *vs);
 void NNSLA_Loop(Connection *conn);
-
-#if USE_AIO
-Prototype void AIOBlockSignal(void);
-Prototype void AIOUnblockSignal(void);
-
-int AIOBlockedSignal = 0;
-
-void AIORDataRead(Connection *conn);
-void Sig_AIO(int signo, siginfo_t *info, void *context);
-
-struct sigaction* sig_aio = NULL;
-
-#define AIOSIG        SIGUSR1
-
-#endif
 
 /* We are using a fifo to store unused DFA structure */
 DirectFileAccess* dfa_Trash = NULL;
@@ -54,21 +30,6 @@ NewDFA(Connection *conn, int lf, int offset, int size)
     DirectFileAccess* el=NULL;
     struct stat st;
 
-#if USE_AIO
-    if (!sig_aio) {
-      sig_aio = (struct sigaction*) malloc(sizeof(struct sigaction)) ;
-      sigemptyset(&sig_aio->sa_mask);
-      sigaddset(&sig_aio->sa_mask, AIOSIG);
-      sig_aio->sa_flags = SA_SIGINFO;
-      sig_aio->sa_sigaction = Sig_AIO;
-      if (sigaction(AIOSIG, sig_aio, NULL)) {
-          logit(LOG_ERR, "NewDFA : cannot sigaction");
-          exit(1);
-      }
-      AIOBlockSignal();
-    }
-#endif
-
     if (lf==-1) {
       logit(LOG_ERR, "NewDFA : fd is -1");
       return NULL;
@@ -79,9 +40,6 @@ NewDFA(Connection *conn, int lf, int offset, int size)
       dfa_Trash = el->dfa_Next ;
     } else {
       el = (DirectFileAccess*) malloc(sizeof(DirectFileAccess));
-#if USE_AIO
-      el->dfa_AIOcb = (struct aiocb*) malloc(sizeof(struct aiocb)) ;
-#endif
     }
 
     if (!el) return NULL ;
@@ -103,16 +61,6 @@ NewDFA(Connection *conn, int lf, int offset, int size)
       return NULL ;
     }
 
-#if USE_AIO
-    el->dfa_AIOcb->aio_fildes = lf ;
-    el->dfa_AIOcb->aio_offset = offset ;
-    el->dfa_AIOcb->aio_nbytes = 0 ;
-    el->dfa_AIOcb->aio_reqprio = 0 ;
-    el->dfa_AIOcb->aio_buf = el->dfa_Buffer ;
-    el->dfa_AIOcb->aio_sigevent.sigev_notify = SIGEV_SIGNAL ;
-    el->dfa_AIOcb->aio_sigevent.sigev_signo = AIOSIG;
-    el->dfa_AIOcb->aio_sigevent.sigev_value.sival_ptr = conn ;
-#else
     if (lseek(lf, offset, SEEK_SET)!=offset) { /* bring it back home */
       logit(LOG_ERR, "NewDFA : cannot seek to the beginning of article");
       el->dfa_Next = dfa_Trash;
@@ -120,7 +68,6 @@ NewDFA(Connection *conn, int lf, int offset, int size)
       return NULL ;
     }
     el->dfa_Fd     = lf ;
-#endif
 
     conn->co_DirectFA = el ;
 
@@ -164,83 +111,13 @@ DelDFA(Connection *conn)
 {
     DirectFileAccess* el=conn->co_DirectFA ;
     conn->co_DirectFA = NULL ;
-#if USE_AIO
-    if (el->dfa_AIOcb->aio_fildes!=-1) {
-      close(el->dfa_AIOcb->aio_fildes) ;
-      el->dfa_AIOcb->aio_fildes = -1 ;
-    }
-#else
     if (el->dfa_Fd!=-1) {
       close(el->dfa_Fd) ;
       el->dfa_Fd = -1 ;
     }
-#endif
     el->dfa_Next = dfa_Trash;
     dfa_Trash = el;
 }
-
-#if USE_AIO
-/* Get a signal, read data */
-void Sig_AIO(int signo, siginfo_t *info, void *context)
-{
-    Connection *conn = (Connection*) info->si_value.sival_ptr ;
-    DirectFileAccess *dfa = conn->co_DirectFA;
-    struct aiocb *aio=dfa->dfa_AIOcb;
-    const struct aiocb *aiolist[1];
-    int ret;
-
-    /* check IO */
-    aiolist[0] = aio;
-    if ((ret = aio_error(aio))) {
-      if (ret==EINPROGRESS) {
-          logit(LOG_ERR, "SigAIOPoll : EINPROGRESS", errno);
-          if (aio_suspend(aiolist,1,NULL)) {
-              logit(LOG_ERR, "SigAIOPoll : aio_suspend failed (errno=%i)", errno);
-              DelDFA(conn);
-              NNServerTerminate(conn);
-              return;
-          } else {
-              logit(LOG_NOTICE, "SigAIOPoll : aio_suspend on %i", aio->aio_fildes) ;
-          }
-      } else {
-          logit(LOG_ERR, "SigAIOPoll : IO error %i", ret);
-          DelDFA(conn);
-          NNServerTerminate(conn);
-      }
-    }
-    /* we can read the buffer */
-    NNSLA_Loop(conn);
-}
-
-void
-AIODataRead(Connection *conn)
-{
-    DirectFileAccess *dfa = conn->co_DirectFA;
-
-    dfa->dfa_AIOcb->aio_nbytes = (dfa->dfa_Size>sizeof(dfa->dfa_Buffer)) ? sizeof(dfa->dfa_Buffer) : dfa->dfa_Size ;
-    if (DebugOpt)
-      printf("AIODataRead : fd %i sz %i of %i", dfa->dfa_AIOcb->aio_fildes, dfa->dfa_AIOcb->aio_nbytes, (int)dfa->dfa_AIOcb->aio_offset);
-
-    if (aio_read(dfa->dfa_AIOcb)) {
-      logit(LOG_ERR, "AIODataRead : error on reading (errno=%i)", errno);
-      DelDFA(conn);
-      NNServerTerminate(conn);
-    }
-}
-
-void AIOBlockSignal(void)
-{
-    if (sig_aio)
-      sigprocmask(SIG_BLOCK, &sig_aio->sa_mask, NULL) ;
-}
-
-void AIOUnblockSignal(void)
-{
-    if (sig_aio)
-      sigprocmask(SIG_UNBLOCK, &sig_aio->sa_mask, NULL) ;
-}
-
-#endif
 
 void
 DFADataWrite(ServReq *sreq, const void *data, int len)
@@ -292,9 +169,6 @@ NNSLA_Loop(Connection *conn)
     conn->co_Func = NNSendLocalArticle;
     conn->co_State = "getlclart";
 
-#if USE_AIO
-      rs = aio_return(dfa->dfa_AIOcb);        
-#else
     do {
       int sizofbuf = sizeof(dfa->dfa_Buffer) ;
       rs = read(dfa->dfa_Fd, dfa->dfa_Buffer, (dfa->dfa_Size>sizofbuf) ? sizofbuf : dfa->dfa_Size) ;
@@ -311,7 +185,6 @@ NNSLA_Loop(Connection *conn)
               return;
           }
       }
-#endif
 
       switch (NNCopyLocalArticle(conn, rs)) {
           case BLOCK_OK :
@@ -360,25 +233,15 @@ NNSLA_Loop(Connection *conn)
               NNServerTerminate(conn);
               return;
       }
-#if USE_AIO
-    dfa->dfa_AIOcb->aio_offset += rs;
-    AIODataRead(conn);
-#else
     } while (rs) ;
-#endif
 }
 
 /* Reading buffer */
 void
 NNSendLocalArticle(Connection *conn)
 {
-#if USE_AIO
-    /* let's start the pump */
-    AIODataRead(conn);
-#else
     /* blocking loop */
     NNSLA_Loop(conn);
-#endif
 }
 
 /* Copying article... Return 1 when an error occurred */

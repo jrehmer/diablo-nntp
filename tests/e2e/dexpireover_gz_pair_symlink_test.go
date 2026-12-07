@@ -118,7 +118,7 @@ func newPsLoopSite(t *testing.T, ctl string) *hfxSite {
 //     unchanged, as do the data files of x.gz and o.1.2.gz; nothing else reported; after a restart
 //     OVER 1-12 of every group as before. Fails on main 40d63ede: "Unable to compress" for d.0
 //     and d.4 of x and o.1.2 (their compressed names exist: x.gz's and o.1.2.gz's plain data),
-//     "Compression failed for 4 files", exit 1. Skipped without zlib.
+//     "Compression failed for 4 files", exit 1.
 //
 // Input, switch/rewrite (the m[1] reading of gzPairShared(): the other hierarchy layout): fed with
 // plain `hierarchy` (a.bc at the top, a.bc.gz in a.bc/), dreaderd stopped; a.bc/ renamed to a/
@@ -159,7 +159,7 @@ func newPsLoopSite(t *testing.T, ctl string) *hfxSite {
 //     `dexpireover -a -w o.1.2 -z -v`. Expected: "Overview <path> not compressed: cannot check
 //     whether <path>.gz is also the data file name of the group o.1.2.gz (<strerror>)" for d.0 and d.4
 //     of o.1.2, the data unchanged, exit 0, then OVER as before. Fails on 360e38c0: "Unable to
-//     compress" for both, "Compression failed for 2 files", exit 1. Skipped without zlib.
+//     compress" for both, "Compression failed for 2 files", exit 1.
 //
 // Input, switch/unsearchable (r2, the m[1] reading cannot be told; #531 review F4): the
 // switch/rewrite site, but a.bc links to a through the directory psUnsearchable without search
@@ -215,7 +215,6 @@ func TestDexpireoverGzPairSymlink(t *testing.T) {
 	})
 
 	t.Run("loop/compress", func(t *testing.T) {
-		skipWithoutZlib(t)
 		h := newPsLoopSite(t, "*:x30:e4:F1:Z1\n")
 		old := time.Now().Add(-2 * time.Hour)
 		var all []string
@@ -309,7 +308,6 @@ func TestDexpireoverGzPairSymlink(t *testing.T) {
 	})
 
 	t.Run("unsearchable/compress", func(t *testing.T) {
-		skipWithoutZlib(t)
 		h := newPsLoopSite(t, "*:x30:e4:F1:Z1\n")
 		restore := psUnsearchable(t, h)
 		old := time.Now().Add(-2 * time.Hour)

@@ -25,7 +25,7 @@
 # start a daemon (exit status 1, every reason printed) when one fails:
 #	- a mount point listed in DIABLO_MOUNTS is not mounted;
 #	- the active file the daemon uses (dreaderd: always; diablo: only when
-#	  diablo.config has "active" on or names the file) does not exist, or is older than
+#	  diablo.config has "active" on) does not exist, or is older than
 #	  DIABLO_ACTIVE_MAXAGE hours when that is set;
 #	- unclean shutdown: the pid file is left, no process is running, and the
 #	  activity log has not changed for DIABLO_MAX_DOWNTIME minutes (off
@@ -191,7 +191,7 @@ if [ -z "$daemons" ]; then
 fi
 
 # The status area for ps: "-s" plus DIABLO_PS_PAD spaces as one argument;
-# diablo and dreaderd overwrite it with their status (as rc.news does it).
+# diablo and dreaderd overwrite it with their status.
 # Empty or 0: no status area.
 pspad=""
 case $DIABLO_PS_PAD in
@@ -298,7 +298,7 @@ ismount() {
 }
 
 # activeneeded <daemon>: the daemon uses an active file: dreaderd always, diablo
-# only when diablo.config turns "active" on (or names the file).  Like
+# only when diablo.config turns "active" on.  Like
 # diablo, the word and its value are case blind, a "#" starts a comment and
 # trailing white space (a CR) is not part of the value.
 activeneeded() {
@@ -308,7 +308,7 @@ activeneeded() {
 	    cfg=${DIABLO_CONFIG_PATH:-$home/diablo.config}
 	    v=$(awk '{ sub(/#.*/, ""); sub(/[ \t\r]+$/, "") } tolower($1) == "active" { v = $2 } END { print v }' "$cfg" 2>/dev/null | tr 'A-Z' 'a-z')
 	    case $v in
-		on|/*) return 0 ;;
+		on) return 0 ;;
 	    esac ;;
     esac
     return 1
@@ -408,7 +408,7 @@ start_one() {
     fi
     dkptrim "$d"
     [ -n "${DIABLO_NOFILE:-}" ] && ulimit -n "$DIABLO_NOFILE"
-    # Start in path_home, as rc.news does (dreaderd keeps its cwd).
+    # Start in path_home (dreaderd keeps its cwd).
     cd "$home" || { say "cannot cd to $home"; return 1; }
     case $d in
 	# Both detach themselves (they fork and the parent exits).

@@ -111,9 +111,6 @@ func TestDsyncgroupsLongCredentialsRefused(t *testing.T) {
 // the file made dreaderd and dexpireover step past the end of the mapping. dexpireover -R
 // now reports the header as bad and does not crash.
 func TestOverGzipTruncatedHeader(t *testing.T) {
-	if !builtWithZlib(t) {
-		t.Skip("no zlib")
-	}
 	s, home := overSite(t, map[string]string{"readergrouphash": "hierarchy"})
 	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "=1")
 	head := overHead("e2e.test")

@@ -17,12 +17,9 @@ import (
 )
 
 // TestDexpireoverRewriteGzipData: dexpireover -R on a group whose overview data file exists only
-// as .gz (made by dexpireover -z). With zlib the data is unpacked into a plain file, bytes
-// unchanged. A build with ./configure --without-zlib cannot read it: it used to delete the .gz
-// and leave an empty data file with exit 0. Now it leaves the group's files alone, says that a
-// zlib build is needed, and exits non-zero. Plain data is rewritten by both builds.
+// as .gz (made by dexpireover -z). The data is unpacked into a plain file, bytes unchanged.
+// Plain data is rewritten too.
 func TestDexpireoverRewriteGzipData(t *testing.T) {
-	zlib := builtWithZlib(t)
 	for _, compressed := range []bool{true, false} {
 		name := "plain"
 		if compressed {
@@ -66,24 +63,6 @@ func TestDexpireoverRewriteGzipData(t *testing.T) {
 
 			out, err := s.TryRun("dexpireover", "-R", "-v")
 			plain, plainErr := os.ReadFile(data)
-			if compressed && !zlib {
-				if err == nil {
-					t.Errorf("dexpireover -R exits 0 on .gz data without zlib:\n%s", out)
-				}
-				if !strings.Contains(out, "needs a zlib build") {
-					t.Errorf("no message that a zlib build is needed:\n%s", out)
-				}
-				if b, err := os.ReadFile(data + ".gz"); err != nil || !bytes.Equal(b, gz.Bytes()) {
-					t.Errorf("the .gz data file changed or is gone (%v):\n%s", err, out)
-				}
-				if plainErr == nil {
-					t.Errorf("a plain data file of %d bytes was made:\n%s", len(plain), out)
-				}
-				if b, err := os.ReadFile(over); err != nil || !bytes.Equal(b, index) {
-					t.Errorf("the over file changed (%v):\n%s", err, out)
-				}
-				return
-			}
 			if err != nil {
 				t.Errorf("dexpireover -R: %v\n%s", err, out)
 			}
@@ -107,7 +86,6 @@ func TestDexpireoverRewriteGzipData(t *testing.T) {
 // file is cached), the answers are the same as before, a header that is not an overview field
 // included, and a new article still goes into a plain data file.
 func TestReaderReadsGzipData(t *testing.T) {
-	skipWithoutZlib(t)
 	st, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool,
 		Files: map[string]string{"dexpire.ctl": "e2e.*:x30:e4:F1:Z1\n"}})

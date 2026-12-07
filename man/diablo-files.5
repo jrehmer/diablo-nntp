@@ -31,6 +31,13 @@ with a
 keyword, followed by various other keywords and ending with an 
 .B end
 keyword.
+A label may not contain a slash (/): such a label is logged as an error
+and ignored, up to its
+.B end
+(or the next
+.B label
+or
+.BR groupdef ).
 .PP
 .B alias
 specifies an outbound newspath alias, which may contain '*' and '?' wildcards.
@@ -114,8 +121,7 @@ given with 'k', 'm' and 'g' as for maxsize.
 .PP
 .B rtflush
 (1.12 or higher) also affects OUTBOUND feeds: Diablo will write the queue
-file for this feed unbuffered.  Generally used along with 'realtime' in
-dnntpspool.ctl.
+file for this feed unbuffered.  Generally used along with 'realtime'.
 .PP
 .B spamalias
 affects OUTBOUND feeds.  Any originating server or Path: username that
@@ -228,8 +234,6 @@ A block starts at a multiple of that number, and its data file is
 named after that first article number.
 dexpireover \-z compresses data files with gzip and adds .gz to their
 names; dreaderd reads the .gz file when there is no plain one.
-Both need a build with zlib; without it, dexpireover \-z exits with an
-error.
 \-z works only together with \-a, \-e, \-O, \-o, \-R, \-s or \-y; on its
 own, dexpireover prints its usage and exits.
 .TP
@@ -308,29 +312,16 @@ hierarchy-full):
 doverctl(8) and dexpireover(8) read an over file's header to tell
 which group a file belongs to and how many articles its data files hold.
 
-.SH DEXPIRE.FACTOR
-
-The
-.IR dexpire.factor
-file is no longer used by Diablo and can be deleted.  It may be used again
-in the future.
-
 .SH DNNTPSPOOL.CTL
 
 The
 .IR dnntpspool.ctl
-file is used by the
-.B dspoolout
-program to manage the outbound queues.  Diablo will maintain a single
-outbound queue file for each feed.  dspoolout renames this file to a
-proper sequenced queue file, properly flushes Diablo's file descriptors,
-starts up dnewslink programs, and removes any sequenced queue files 
-backlogged beyond the specified limit.
-.PP
-This file allows you to specify the remote host, maximum number of 
-queue files, and maximum number of dnewslink processes to run for
-each outbound feed, and other options.  Please refer to the
-samples/dnntpspool.ctl file.
+file is no longer read by Diablo.  The outgoing feeds are configured in
+dnewsfeeds: move the remote host, maximum number of queue files and other
+options of each of its lines to the label of the feed (hostname, maxqueue,
+maxparallel and so on), then remove the file.  While it is in the path_lib
+directory, dspoolout logs an error on every run.  A path_dnntpspool line in
+diablo.config is ignored, with a warning.
 
 .SH DISTRIB.PATS
 
@@ -522,7 +513,6 @@ dhisctl(8),
 dhisexpire(8),
 diablo(8),
 dicmd(8),
-diconvhist(8),
 didate(8),
 didump(8),
 diload(8),

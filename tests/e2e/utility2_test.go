@@ -17,7 +17,7 @@ func TestDlockhistorySleepOption(t *testing.T) {
 	s.Run(t, "dhisbench", "-af", "1", "-ac", "1", "-f", filepath.Join(s.Dir, "dhistory"),
 		"-m", filepath.Join(s.Dir, "bench.map"))
 	cmd := exec.Command(filepath.Join(s.Bin, "dlockhistory"), "-f", "-s", "1", filepath.Join(s.Dir, "dhistory"))
-	cmd.Env = s.Env
+	cmd.Env = append(s.Env, sanitizeEnv()...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

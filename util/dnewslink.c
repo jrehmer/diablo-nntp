@@ -342,7 +342,6 @@ int BytesPend = 0;
 int PipeOpt = 0;
 int RealTimeOpt = 0;
 char *NotifyOpt = NULL;
-int ArticleStatOpt = 0;
 int SpoolFault = SPOOL_OK;	/* why the last article could not be read */
 int SpoolErrno = 0;		/* and the errno, for SPOOL_ERR */
 /*
@@ -370,8 +369,6 @@ int TimeCounter = 100000;
 int CompressMode = COMPRESS_OFF;
 int CompressOn = 0;
 
-#ifdef	USE_ZLIB
-
 int32 CompressedBytes = 0;
 int32 RawBytes = 0;
 int32 CompressedBytesTotal = 0;
@@ -381,8 +378,6 @@ int CompressBufInPos = 0;
 char CompressBufIn[8192]; 
 char CompressBufOut[8192]; 
 int CompressNextFlush = 0;
-
-#endif	/* USE_ZLIB */
 
 char *HostName = NULL;
 char *OutboundIpName = NULL;
@@ -434,6 +429,7 @@ void sigTerm(int sigNo);
 static time_t monotonicSeconds(void);
 static int FeedLabelGone(void);
 static void closeOutboundSession(int cfd);
+static int removeSameFile(int dfd, const char *name, const struct stat *st);
 
 /* Expand only the batch-template syntax used by dspoolout.  A literal percent
  * is written as %% and a sequence template has exactly one %d conversion,
@@ -687,9 +683,6 @@ main(int ac, char **av)
 	case 'w':
 	    WaitTime = strtol(((*ptr) ? ptr : av[++i]), NULL, 0);
 	    break;
-	case 'x':
-	    ArticleStatOpt = 1;
-	    break;
         case 'Z':
             CompressMode = strtol(((*ptr) ? ptr : av[++i]), NULL, 0);
             break;
@@ -796,12 +789,10 @@ main(int ac, char **av)
 	Stats->SentStats.AcceptedBytes = 0.0;
 	GoneCnt = BadCnt = SpoolErrCnt = 0;
 
-#ifdef	USE_ZLIB
 	CompressedBytes = 0;
 	RawBytes = 0;
 	CompressedBytesTotal = 0;
 	RawBytesTotal = 0;
-#endif
 
 	OurMs = 0;
 	TheirMs = 0;
@@ -1636,10 +1627,8 @@ main(int ac, char **av)
 	    TheirMs += TheirMsTotal;
 	    MsCount += MsCountTotal;
 
-#ifdef	USE_ZLIB
             RawBytes += RawBytesTotal;
             CompressedBytes += CompressedBytesTotal;
-#endif
 
 	    /*
 	     * be nice
@@ -1846,14 +1835,12 @@ closeOutboundSession(int cfd)
     close(cfd);
     clearCommandBuffer();
     KillFd = -1;
-#ifdef USE_ZLIB
     if (CompressOn > 0) {
 	int r = deflateEnd(&Z_Strm);
 	if (r != Z_OK)
 	    logit(LOG_ERR, "deflateEnd error: %s", Z_Strm.msg);
 	CompressOn = 0;
     }
-#endif
 }
 
 void
@@ -2301,13 +2288,11 @@ connectTo(const char *hostName, const char *serviceName, int defPort)
 
     stprintf("%s %s connect: %d", HostName, CurrentBatchFile + CBFIndex, ConnectCount);
 
-#ifdef	USE_ZLIB
     if (CompressOn > 0) {
 	int r;
 	if ((r = deflateEnd(&Z_Strm)) != Z_OK)
 	    logit(LOG_ERR, "deflateEnd error: %s (at connect)", Z_Strm.msg);
     }
-#endif
     CompressOn = 0;
 
     ++Stats->SentStats.ConnectCnt;
@@ -2523,7 +2508,6 @@ connectTo(const char *hostName, const char *serviceName, int defPort)
 	/*
 	 * added to support compression, cmsedore@maxwell.syr.edu 12/4/97
 	 */
-#ifdef	USE_ZLIB
 	if (cfd >= 0 && CompressMode > 0) {
 	    int deflateOk;
 	    int code;
@@ -2577,7 +2561,6 @@ connectTo(const char *hostName, const char *serviceName, int defPort)
 	    CompressMode = COMPRESS_OFF;
 	    CompressOn = 0;
 	}
-#endif
 
 	if (cfd >= 0)
 	    stprintf("%s %s connect: %s", HostName, CurrentBatchFile + CBFIndex,
@@ -2899,24 +2882,17 @@ spoolArtPath(const char *relPath)
  * ArticleCheck() - can the spool file of a queue entry be opened?
  * SPOOL_OK, or why not (SpoolFault).  Looked up in the open-file cache
  * that the article is mapped from later, so an article whose file is
- * still open (or opens now) can be sent.  With -x the file must also
- * still exist by name.
+ * still open (or opens now) can be sent.
  */
 int
 ArticleCheck(const char *relPath)
 {
     const char *path = spoolArtPath(relPath);
-    struct stat st;
 
     SpoolFault = SPOOL_OK;
     SpoolErrno = 0;
     if (path == NULL) {
 	SpoolFault = SPOOL_BAD;
-	return(SpoolFault);
-    }
-    if (ArticleStatOpt && stat(path, &st) == -1) {
-	SpoolErrno = errno;
-	SpoolFault = (errno == ENOENT || errno == ENOTDIR) ? SPOOL_GONE : SPOOL_ERR;
 	return(SpoolFault);
     }
     return(cdcheck(path));
@@ -3059,9 +3035,7 @@ DumpArticle(int cfd, ArtMap *am)
 	 * below (see WireBareLF()).
 	 */
 	if (wireFormat && !HeaderOnlyFeed && !GenLinesHeader &&
-#ifdef USE_ZLIB
 			!CompressOn &&
-#endif
 			artSize > CMDBUFFSIZE &&
 			WireBareLF(ptr, 0, artSize, 0) < 0) {
 	    if (writeLarge(cfd, ptr, artSize) < 0)
@@ -3209,10 +3183,8 @@ DumpArticle(int cfd, ArtMap *am)
 		    goto failed;
 	    }
 	}
-#ifdef	USE_ZLIB
 	if (CompressOn > 0)
 	    flushCompressBuffer(cfd);
-#endif
 	credtime(THEIR_DELAY);
     }
     UnmapArticle(am);
@@ -3779,7 +3751,6 @@ logStats(const char *description)
 	    BadCnt,
 	    SpoolErrCnt
 	);
-#ifdef	USE_ZLIB
     if (CompressOn > 0)
 	dl_logit("%s compbytes=%lld decompbytes=%lld (%.2f%% compression)\n",
 	    description,
@@ -3787,7 +3758,6 @@ logStats(const char *description)
 	    (long long)RawBytes,
 	    RawBytes ? 100 - (((double)CompressedBytes / (double)RawBytes) * 100) : 0.0
 	);
-#endif
 
     Stats->SentStats.DeltaStart = t;
     Stats->SentStats.OfferedCnt = 0;
@@ -3800,12 +3770,10 @@ logStats(const char *description)
     Stats->SentStats.AcceptedBytes = 0.0;
     GoneCnt = BadCnt = SpoolErrCnt = 0;
 
-#ifdef	USE_ZLIB
     RawBytesTotal+=RawBytes;
     CompressedBytesTotal+=CompressedBytes;
     RawBytes=0;
     CompressedBytes=0;
-#endif
 
     MsCountTotal += MsCount;
     OurMsTotal += OurMs;
@@ -3854,7 +3822,6 @@ copyCommandBuffer(FILE *fo)
 void
 flushCompressBuffer(int cfd)
 {
-#ifdef	USE_ZLIB
     if (CompressBufInPos > 0) {
 	Z_Strm.next_in = (Bytef *)CompressBufIn;
 	Z_Strm.avail_in = CompressBufInPos;
@@ -3870,7 +3837,6 @@ flushCompressBuffer(int cfd)
 	}
 	CompressBufInPos = 0;
     }   
-#endif
 }
 
 int
@@ -4026,7 +3992,6 @@ int
 commandWrite(int cfd, const void *buf, int bytes, int artdata)
 {
     if (CompressOn > 0 && artdata != 2) {
-#ifdef	USE_ZLIB
 	while (bytes > 0) {
 	    CompressBufIn[CompressBufInPos++] = *(char *)buf++;
 	    bytes--;
@@ -4035,7 +4000,6 @@ commandWrite(int cfd, const void *buf, int bytes, int artdata)
 	}   
 	if (!artdata)
 	    flushCompressBuffer(cfd);
-#endif
     } else {
 	while (bytes > 0) {
 	    int n = sizeof(Cmd) - Cmde;
@@ -4640,13 +4604,89 @@ ValidMsgId(char *msgid)
     return(0);
 }
 
+/*
+ * removeSameFile() - remove name, relative to the open directory dfd (or
+ * a path, with AT_FDCWD), if it is the file st describes: the same device
+ * and inode.  A symbolic link is not followed.  Returns 1 if it was that
+ * file, 0 if not.
+ */
+static int
+removeSameFile(int dfd, const char *name, const struct stat *st)
+{
+    struct stat nst;
+
+    if (fstatat(dfd, name, &nst, AT_SYMLINK_NOFOLLOW) != 0 ||
+	nst.st_dev != st->st_dev || nst.st_ino != st->st_ino)
+	return(0);
+    unlinkat(dfd, name, 0);
+    return(1);
+}
+
 void
 AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile)
 {
     char buf[PATH_MAX];
+    DIR *dir;
     int fd;
     int begSeq = -1;
+    int endSeq = -1;
 
+    /*
+     * Find the renamed file among the queue files there are: read the
+     * queue directory once and compare the inode of each queue file of
+     * this label with the file we hold.  dspoolout renamed it to the
+     * end of the sequence when it rotated it, but later rotations move
+     * the end on while a slow dnewslink (delayfeed, a slow peer) still
+     * sends it, so its number can be anywhere between the start and the
+     * end, and older files nothing sends (maxqueue 0 on a nobatch feed)
+     * keep the start far below it.  Only names dspoolout makes count:
+     * the label, ".S" and the sequence number, five digits (more past
+     * 99999), nothing after them.  We still have our lock on the file,
+     * so we can safely remove it.  Feed labels have no '/' (dnewsfeeds
+     * rejects one), so their queue files are in this
+     * directory; should a label with one get here, the sequence-file
+     * search below goes by the path.
+     */
+    if (strchr(spoolFile, '/') == NULL &&
+	(dir = opendir(PatExpand(DQueueHomePat))) != NULL) {
+	size_t len = strlen(spoolFile);
+	int found = 0;
+	int readErr = 0;
+	den_t *den;
+
+	for (;;) {
+	    const char *p;
+	    size_t digits = 0;
+
+	    /* readdir() returns NULL at the end and on an error */
+	    errno = 0;
+	    if ((den = readdir(dir)) == NULL) {
+		readErr = errno;
+		break;
+	    }
+	    p = den->d_name;
+	    if (strncmp(p, spoolFile, len) != 0 || p[len] != '.' ||
+		p[len + 1] != 'S')
+		continue;
+	    for (p += len + 2; *p >= '0' && *p <= '9'; ++p)
+		++digits;
+	    if (*p != 0 || digits < 5)
+		continue;
+	    if (removeSameFile(dirfd(dir), den->d_name, st)) {
+		found = 1;
+		break;
+	    }
+	}
+	closedir(dir);
+	if (found || readErr == 0)
+	    return;
+    }
+
+    /*
+     * The queue directory cannot be read, reading it failed before the
+     * file was found, or the label has a '/': look at the likely numbers
+     * from the sequence file instead.
+     */
     if (snprintf(buf, sizeof(buf), "%s/.%s.seq", PatExpand(DQueueHomePat),
 	spoolFile) >= (int)sizeof(buf))
 	return;
@@ -4654,7 +4694,7 @@ AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile)
 	int n;
 	if ((n = read(fd, buf, sizeof(buf) - 1)) > 0) {
 	    buf[n] = 0;
-	    sscanf(buf, "%d", &begSeq);
+	    sscanf(buf, "%d %d", &begSeq, &endSeq);
 	}
 	close(fd);
     }
@@ -4663,21 +4703,37 @@ AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile)
      * Attempt to locate the renamed file.  It is no big deal if we can't
      * find it.  We still have our lock on the file, so we can safely remove
      * it.
+     *
+     * dspoolout renamed it to the end of the sequence (endSeq - 1, or
+     * endSeq when the sequence file was read just before dspoolout
+     * updated it), unless later rotations moved the end on.  Look at
+     * endSeq down to endSeq - 3 (not below the start), then at the first
+     * four from the start as before, each number once; without an end,
+     * only at the first four.
      */
 
     if (begSeq >= 0) {
-	int n;
+	int cand[8];
+	int nc = 0;
+	int seq;
+	int i;
 
-	for (n = 3; n >= 0; --n, ++begSeq) {
-	    struct stat nst;
-
+	if (endSeq >= begSeq) {
+	    for (seq = endSeq; seq >= begSeq && seq >= endSeq - 3; --seq)
+		cand[nc++] = seq;
+	}
+	for (seq = begSeq; seq <= begSeq + 3; ++seq) {
+	    for (i = 0; i < nc && cand[i] != seq; ++i)
+		;
+	    if (i == nc)
+		cand[nc++] = seq;
+	}
+	for (i = 0; i < nc; ++i) {
 	    if (snprintf(buf, sizeof(buf), "%s/%s.S%05d", PatExpand(DQueueHomePat),
-		spoolFile, begSeq) >= (int)sizeof(buf))
+		spoolFile, cand[i]) >= (int)sizeof(buf))
 		break;
-	    if (stat(buf, &nst) == 0 && st->st_ino == nst.st_ino) {
-		remove(buf);
+	    if (removeSameFile(AT_FDCWD, buf, st))
 		break;
-	    }
 	}
     }
 }
@@ -4841,7 +4897,6 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int *multiArtFile)
 	*psize = mc->mc_Size;
 
     if (cSize > 0) {
-#ifdef USE_ZLIB
 	char *p;
 	gzFile gzf;
 	int dfd;
@@ -4945,10 +5000,6 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int *multiArtFile)
 	p[tah.ArtLen] = 0;
 	*psize = tah.ArtLen + tah.HeadLen;
 	gzclose(gzf);
-#else
-	logit(LOG_CRIT, "Queue batch file indicates compressed file and compression not enabled");
-	cdfault(SPOOL_ERR, EOPNOTSUPP);
-#endif
     } else {
 	/*
 	 * An entry past the end of the file (truncated, or a bad queue
