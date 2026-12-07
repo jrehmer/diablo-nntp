@@ -287,6 +287,8 @@ the clock, also where dreader.access needs AUTHINFO: the login itself is
 not timed.  A client that sends no command in time gets "400 <host>: No
 command within N seconds", dreaderd closes it and logs "timeout initial".
 Feed connections have no such limit.
+The time starts once dreaderd has sent the greeting, which a ratelimit
+can hold back for some seconds.
 .PP
 A readerdef without
 .B maxconnperhost
