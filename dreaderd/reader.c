@@ -1415,9 +1415,6 @@ NNCommand2(Connection *conn)
     ++conn->co_CommandCount;
     LogCmd(conn, '<', MaskAuthInfo(ptr));
 
-    /* the first command stops readerinitialtimeout, login or not */
-    conn->co_InitialDeadline = 0;
-
     if ((conn->co_Auth.dr_Flags & (DF_HAPROXY|DF_USEPROXIED)) &&
 	!ProxyFromOk(conn->co_Auth.dr_ReaderDef, &conn->co_Auth.dr_Addr)) {
       /* the peer is not one of the readerdef's proxyfrom addresses */
@@ -1553,6 +1550,15 @@ NNCommand2(Connection *conn)
 	NNCommand(conn);
 	return;
     }
+
+    /*
+     * The first command stops readerinitialtimeout, login or not.  A blank
+     * line (no word, above) or one that starts with a space or tab, such as
+     * a line of only spaces and tabs (an empty word, answered 500 below), is
+     * no command and does not.
+     */
+    if (*cmd != '\0')
+	conn->co_InitialDeadline = 0;
     {
 	int i;
 
