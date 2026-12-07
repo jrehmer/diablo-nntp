@@ -230,6 +230,65 @@ func TestPgpverifySigchldIgnored(t *testing.T) {
 	}
 }
 
+// pgpvPgp2 writes a stand-in PGP 2.x into dir/pgp (pgpverify runs a verifier named pgp as
+// "pgp -f") that reads the message, says it has a good signature from e2e-key on standard
+// error, as PGP 2.x does, then runs last, and returns its path.
+func pgpvPgp2(t *testing.T, dir, last string) string {
+	t.Helper()
+	return pgpvScript(t, dir, "pgp", "cat > /dev/null",
+		`echo 'Good signature from user "e2e-key <e2e@example.invalid>".' >&2`, last)
+}
+
+// TestPgpverifyPgp2ExitStatus: with PGP 2.x (a verifier named pgp) pgpverify uses the
+// verifier's exit status, as it does with gpgv. A stand-in pgp (pgpvPgp2) says "Good signature
+// from user" for e2e-key and then exits 0, exits 1 or is killed (SIGKILL).
+//   - pgpverify run on testdata/pgp/good.art: with exit 0 it prints e2e-key and exits 0; with
+//     exit 1 or killed it prints nothing and exits 3.
+//   - dreaderd runs the real pgpverify with the stand-in that exits 1 (pgpverifyargs): the
+//     newgroup is not acted on ("pgp signature bad"), e2e.new is not made.
+//
+// The exit 1, killed and dreaderd subtests fail on 2bd31622 (pgpverify prints e2e-key and
+// exits 0; e2e.new is made); the exit 0 subtest passes there too.
+func TestPgpverifyPgp2ExitStatus(t *testing.T) {
+	pgpverify := filepath.Join(bin(t), "pgpverify")
+
+	for _, tc := range []struct {
+		name, last string
+		code       int
+		out        string
+	}{
+		{"exit 0", "exit 0", 0, "e2e-key\n"},
+		{"exit 1", "exit 1", 3, ""},
+		{"killed", "kill -KILL $$", 3, ""},
+	} {
+		t.Run("pgpverify, pgp "+tc.name, func(t *testing.T) {
+			cmd := exec.Command(pgpverify, pgpvPgp2(t, t.TempDir(), tc.last))
+			cmd.Stdin = bytes.NewReader(pgpGoodArt)
+			var out, errb bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &errb
+			err := cmd.Run()
+			got := 0
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				got = ee.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.code || out.String() != tc.out {
+				t.Errorf("exit status %d, stdout %q, want %d and %q (stderr %q)", got, out.String(), tc.code, tc.out, errb.String())
+			}
+		})
+	}
+
+	t.Run("dreaderd, pgp exit 1", func(t *testing.T) {
+		pgp := pgpvPgp2(t, t.TempDir(), "exit 1")
+		s, st := pgpvSite(t, pgpvNewgroupCtl, map[string]string{"pgpverifyargs": pgp},
+			fmt.Sprintf("exec %s \"$@\"", pgpverify))
+		pgpvStartReader(t, s)
+		pgpvWant(t, s, pgpvFeed(t, s, st, pgpvNewgroup(t)), false, "pgp signature bad, or signer key not in keyring")
+	})
+}
+
 // TestPgpverifyReaderSigchldIgnored: dreaderd started with SIGCHLD ignored (through the C
 // wrapper) uses the default SIGCHLD handling, so it reads the exit status of the pgpverify it
 // runs, as when it is started with the default handling. The stand-in dbin/pgpverify prints
