@@ -611,13 +611,14 @@ processDspoolout(const char *fname, char *qFile)
 }
 
 /*
- * Remove a queue file past the queue limit.  With keepLocked, a file
- * that a dnewslink has locked (a realtime dnewslink still reading the
- * file dspoolout rotated away from it) is left for a later run; the
- * lock is held across the remove.
+ * Remove a queue file of the label spoolFile past the queue limit.  With
+ * keepLocked (the default limit of a realtime-only feed), a file that a
+ * dnewslink has locked (a realtime dnewslink still reading the file
+ * dspoolout rotated away from it) is left for a later run, the lock is
+ * held across the remove, and each file removed is logged.
  */
 static void
-RemoveQueueFile(const char *path, int keepLocked)
+RemoveQueueFile(const char *spoolFile, const char *path, int keepLocked)
 {
     int fd;
 
@@ -627,9 +628,33 @@ RemoveQueueFile(const char *path, int keepLocked)
     }
     if ((fd = open(path, O_RDWR)) < 0)
 	return;
-    if (xflock(fd, XLOCK_EX|XLOCK_NB) == 0)
-	remove(path);
+    if (xflock(fd, XLOCK_EX|XLOCK_NB) == 0 && remove(path) == 0)
+	logit(LOG_NOTICE, "label %s: removed queue file %s, older than the last %d sequence numbers kept on a realtime nobatch feed without maxqueue; its articles are not sent",
+	    spoolFile, path, RTONLY_MAXQUEUE);
     close(fd);
+}
+
+/*
+ * Whether a dnewslink has the queue file spoolFile.S<seq> locked.  A file
+ * that is not there, or cannot be opened, is not locked.
+ */
+static int
+QueueFileLocked(const char *spoolFile, int seq)
+{
+    char path[PATH_MAX];
+    int fd;
+    int locked = 0;
+
+    if (snprintf(path, sizeof(path), "%s.S%05d", spoolFile, seq) >= (int)sizeof(path))
+	return(0);
+    if ((fd = open(path, O_RDWR)) < 0)
+	return(0);
+    if (xflock(fd, XLOCK_EX|XLOCK_NB) < 0)
+	locked = 1;
+    else
+	xflock(fd, XLOCK_UN);
+    close(fd);
+    return(locked);
 }
 
 /*
@@ -767,9 +792,10 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
      * A realtime-only feed (realtime and nobatch) runs no batch dnewslink,
      * so nothing sends a queue file that the realtime dnewslink did not
      * finish: without a maxqueue they would pile up for good.  Keep the
-     * newest RTONLY_MAXQUEUE of them.  A maxqueue that is set (in the
-     * label or GLOBAL, or the dnntpspool.ctl field) is used as it is, and
-     * 0 there keeps every queue file.
+     * queue files of the last RTONLY_MAXQUEUE sequence numbers (the last
+     * rotations, also when their files were sent and removed).  A
+     * maxqueue that is set (in the label or GLOBAL, or the dnntpspool.ctl
+     * field) is used as it is, and 0 there keeps every queue file.
      */
     if (!li->li_MaxQueueSet && (flags & SF_RTONLY)) {
 	maxQueue = RTONLY_MAXQUEUE;
@@ -784,7 +810,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
     while (begSeq < endSeq) {
 	snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, begSeq);
 	if (maxQueue > 0 && begSeq < endSeq - maxQueue)
-	    RemoveQueueFile(newFile, keepLocked);
+	    RemoveQueueFile(spoolFile, newFile, keepLocked);
 	if (stat(newFile, &st) == 0)
 	    break;
 	++begSeq;
@@ -800,7 +826,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 
 	for (seq = begSeq + 1; seq < endSeq - maxQueue; ++seq) {
 	    snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, seq);
-	    RemoveQueueFile(newFile, 1);
+	    RemoveQueueFile(spoolFile, newFile, 1);
 	}
     }
 
@@ -837,7 +863,24 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 		printf("PASS %d: dt=%d tries=%d begSeq=%d endSeq=%d\n",
 			pass, dt, tries, begSeq, endSeq);
 
-	    if (endSeq <= begSeq + 4 || dt > 0 || dt < -MinFlushSecs) {
+	    if ((flags & SF_RTONLY) && endSeq > begSeq &&
+				QueueFileLocked(spoolFile, endSeq - 1)) {
+		/*
+		 * A realtime-only feed whose realtime dnewslink still has the
+		 * queue file rotated last locked: it is still sending it
+		 * (delayfeed, a slow peer) and goes on with the active file
+		 * once it is done.  Renamed now, the active file would be a
+		 * queue file that nothing sends (no batch dnewslink), and a
+		 * new realtime dnewslink on the next one would make the busy
+		 * one exit.  Leave the active file and start no realtime
+		 * dnewslink this run.
+		 */
+		flags &= ~SF_REALTIME;
+		AddNode(spoolFile);
+		if (VerboseOpt && !Quiet)
+		    printf("dspoolout: wait %s (%s.S%05d locked)\n",
+			spoolFile, spoolFile, endSeq - 1);
+	    } else if (endSeq <= begSeq + 4 || dt > 0 || dt < -MinFlushSecs) {
 		/*
 		 * If a dnewslink has a lock on the unsequenced spool file,
 		 * clear the SF_REALTIME flag... a realtime dnewslink is
