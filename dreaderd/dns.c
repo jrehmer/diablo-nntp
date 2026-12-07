@@ -96,6 +96,7 @@ int DFd = -1;
 MemPool	*DnsMemPool;
 
 time_t Access_LastUpdate = 0;
+static long Access_LastNsec = 0;	/* the nanoseconds of that mtime */
 static off_t Access_LastSize = -1;	/* with the mtime: which dreader.access */
 static ino_t Access_LastIno = 0;	/* the cache was built from */
 
@@ -3734,10 +3735,16 @@ InstallAccessCache(void) {
     /*
      * Rebuild when dreader.access changed in any way, not only when it got
      * newer: restoring an older copy (cp -p, a backup) must take effect.
+     * The mtime is compared with its nanoseconds where struct stat has
+     * them: in whole seconds, an edit in place that kept the size, within
+     * the second of the last read, was not rebuilt.  (Within one tick of
+     * the kernel's file time clock, or where the file system keeps whole
+     * seconds, such an edit still looks unchanged.)
      */
     if ((stat(PatLibExpand(DReaderAccessPat), &st) == 0) &&
 		Access_LastUpdate != 0 &&
 		st.st_mtime == Access_LastUpdate &&
+		ST_MTIME_NSEC(&st) == Access_LastNsec &&
 		st.st_size == Access_LastSize &&
 		st.st_ino == Access_LastIno)
 	return;
@@ -3759,6 +3766,7 @@ InstallAccessCache(void) {
 	return;
     }
     Access_LastUpdate = st.st_mtime;
+    Access_LastNsec = ST_MTIME_NSEC(&st);
     Access_LastSize = st.st_size;
     Access_LastIno = st.st_ino;
 
@@ -4781,8 +4789,10 @@ InstallAccessCache(void) {
 	logit(LOG_ERR, "Errors in dreader.access file - not updating");
 	/*
 	 * The file is settled only if it was already older than the moment we
-	 * read it (seen); a same-second in-place fix reuses its mtime/size/inode,
-	 * so a not-yet-settled file must be read again, but not on every pass:
+	 * read it (seen); a same-second in-place fix can reuse its
+	 * mtime/size/inode (within one tick of the file time clock, or where
+	 * the file system keeps whole seconds), so a not-yet-settled file must
+	 * be read again, but not on every pass:
 	 * after the wait of AccessInstallFailed(), which also forgets the file.
 	 */
 	if (st.st_mtime >= seen - 1)
