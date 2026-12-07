@@ -408,7 +408,3 @@
 #undef USE_PCOMMIT_RW_MAP
 #define USE_PCOMMIT_RW_MAP	1
 #endif
-
-#ifndef USE_ZLIB
-#define	gzFile	void *
-#endif

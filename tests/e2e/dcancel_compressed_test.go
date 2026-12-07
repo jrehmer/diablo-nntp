@@ -13,7 +13,6 @@ import (
 // are currently not supported" and left every article in place; its code for compressed
 // articles was compiled out (X_USE_ZLIB) and could not have built.
 func TestDcancelCompressedSpool(t *testing.T) {
-	skipWithoutZlib(t)
 	for _, mode := range []string{"-a", "-s"} {
 		t.Run(mode, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{SpoolCtl: compressedSpoolCtl})

@@ -20,7 +20,6 @@ import (
 // A group whose data file is replaced by an empty .gz: 60 OVER requests must not raise the
 // reader's descriptor count.
 func TestDeepRevEmptyGzDataFileLeaksDescriptor(t *testing.T) {
-	skipWithoutZlib(t)
 	requireProcessInspection(t, true)
 	st, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool})

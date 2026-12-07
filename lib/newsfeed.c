@@ -1950,10 +1950,6 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			}
 		    } else if (strcmp(s1, "compress") == 0) {
 			if (nf && s2) {
-#ifndef	USE_ZLIB
-			    logit(LOG_NOTICE, "%s: compression not enabled - ignoring compress option",
-						PatLibExpand(DNewsfeedsPat));
-#endif
 			    nf->nf_LinkInfo.li_Compress = atoi(s2);
 			    err = 0;
 			}

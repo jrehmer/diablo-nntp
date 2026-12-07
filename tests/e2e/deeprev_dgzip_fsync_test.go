@@ -22,7 +22,6 @@ import (
 // sync dexpireover never sees that and compresses; with it both data files stay plain, and
 // dreaderd still serves every article.
 func TestDeepRevDgzipSyncBeforeRemove(t *testing.T) {
-	skipWithoutZlib(t)
 	so := preloadShim(t, "fsyncfail", fsyncFailSource)
 	for _, dirOnly := range []bool{false, true} {
 		name := "file"

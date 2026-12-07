@@ -125,9 +125,7 @@ typedef struct NcmOver {
     int		ov_DataMask;
     artno_t	ov_DBase;	/* the data file open now		*/
     int		ov_DFd;
-#ifdef USE_ZLIB
     gzFile	ov_DGz;
-#endif
     int		ov_DOpen;	/* 1 open, -1 not there, -2 error	*/
     int		ov_DErrno;	/* the error, for -2			*/
     int		ov_DLogged;	/* an error of this data file was logged */
@@ -311,11 +309,7 @@ main(int ac, char **av)
 	    }
 	}
     }
-#ifdef USE_ZLIB
     ncmDebug("built with zlib %s (header %s)", zlibVersion(), ZLIB_VERSION);
-#else
-    ncmDebug("built without zlib");
-#endif
     if (!ReaderOpt && !HistoryOpt && !RefuseOpt && !SpoolOpt) {
 	fprintf(stderr, "dnocem: no action given (-r, -h, -p or -s)\n");
 	Usage();
@@ -2423,11 +2417,9 @@ OverDataClose(NcmOver *ov)
     if (ov->ov_DOpen == 1) {
 	if (ov->ov_DFd >= 0)
 	    close(ov->ov_DFd);
-#ifdef USE_ZLIB
 	if (ov->ov_DGz != NULL)
 	    gzclose(ov->ov_DGz);
 	ov->ov_DGz = NULL;
-#endif
     }
     ov->ov_DFd = -1;
     ov->ov_DOpen = 0;
@@ -2448,7 +2440,6 @@ OverClose(NcmOver *ov)
     ov->ov_Fd = -1;
 }
 
-#ifdef USE_ZLIB
 /*
  * gzFailed() - a gzseek() or gzread() of a .gz data file came short: -2
  *		(its text in ov_DErrMsg) when zlib has an error state (a
@@ -2470,7 +2461,6 @@ gzFailed(NcmOver *ov)
 	(zerr == Z_ERRNO) ? strerror(errno) : (m ? m : "zlib error"));
     return(-2);
 }
-#endif
 
 /*
  * read exactly len bytes at off of the open data file: 0 if done, -1 at
@@ -2480,7 +2470,6 @@ gzFailed(NcmOver *ov)
 static int
 overDataRead(NcmOver *ov, char *buf, size_t len, off_t off)
 {
-#ifdef USE_ZLIB
     if (ov->ov_DGz != NULL) {
 	size_t got = 0;
 
@@ -2515,7 +2504,6 @@ overDataRead(NcmOver *ov, char *buf, size_t len, off_t off)
 	}
 	return(0);
     }
-#endif
     while (len > 0) {
 	ssize_t r = pread(ov->ov_DFd, buf, len, off);
 
@@ -2627,7 +2615,6 @@ OverMsgIdCheck(NcmOver *ov, artno_t artNo, int seekPos, int bytes, const char *m
 		ov->ov_DOpen = -2;
 		ov->ov_DErrno = oerr;
 	    }
-#ifdef USE_ZLIB
 	    else {
 		strcat(path, ".gz");
 		errno = 0;
@@ -2647,7 +2634,6 @@ OverMsgIdCheck(NcmOver *ov, artno_t artNo, int seekPos, int bytes, const char *m
 		    ov->ov_DErrno = oerr;
 		}
 	    }
-#endif
 	}
     }
     if (ov->ov_DOpen == -2) {

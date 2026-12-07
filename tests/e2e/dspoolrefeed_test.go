@@ -29,9 +29,6 @@ func refeedLines(t *testing.T, s *Site, rel string) []string {
 func TestDspoolrefeed(t *testing.T) {
 	for _, tc := range []struct{ name, ctl string }{{"plain", ""}, {"compressed", compressedSpoolCtl}} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.ctl != "" {
-				skipWithoutZlib(t)
-			}
 			s := NewSite(t, SiteOptions{Newsfeeds: OutNewsfeeds, SpoolCtl: tc.ctl})
 			ids := append(s.Inject(t, "e2e.test", 2), s.Inject(t, "e2e.other", 1)...)
 			// a Message-ID header with a comment after the <...>: the history hashes the

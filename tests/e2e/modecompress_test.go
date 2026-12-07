@@ -3,7 +3,6 @@ package e2e
 import (
 	"bytes"
 	"compress/zlib"
-	"strings"
 	"testing"
 )
 
@@ -14,7 +13,6 @@ import (
 // state is set up (each one used to be allocated and never freed), so the following commands
 // on the stream still work.
 func TestFeederModeCompressTwiceRefused(t *testing.T) {
-	skipWithoutZlib(t)
 	s := NewSite(t, SiteOptions{})
 	p := s.Peer(t)
 	p.ExpectCmd(207, "MODE COMPRESS")
@@ -48,23 +46,4 @@ func TestFeederModeCompressTwiceRefused(t *testing.T) {
 	p.ExpectStatus(203, "MODE STREAM after the refused MODE COMPRESS")
 	zsend("QUIT")
 	p.ExpectStatus(205, "QUIT (compressed)")
-}
-
-// TestNoZlibCompressionOff: a build with ./configure --without-zlib has no compression. MODE
-// COMPRESS gets 500 and the session goes on uncompressed, and dexpireover -z stops with a
-// message instead of leaving the data files as they are. Skipped on a build with zlib.
-func TestNoZlibCompressionOff(t *testing.T) {
-	if builtWithZlib(t) {
-		t.Skip("built with zlib")
-	}
-	s := NewSite(t, SiteOptions{})
-	p := s.Peer(t)
-	p.ExpectCmd(500, "MODE COMPRESS")
-	p.ExpectCmd(203, "MODE STREAM")
-	p.ExpectCmd(205, "QUIT")
-
-	out, err := s.TryRun("dexpireover", "-z")
-	if err == nil || !strings.Contains(out, "built without zlib") {
-		t.Errorf("dexpireover -z without zlib: err=%v\n%s", err, out)
-	}
 }

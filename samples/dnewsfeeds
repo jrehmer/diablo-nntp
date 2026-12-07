@@ -639,8 +639,8 @@
 #
 # compress		lvl
 #	Attempt to negotiate a compressed newsfeed and set the compression
-#	level for articles sent on this newsfeed if compression support
-#	is enabled at compile-time. The entire forward stream is compressed
+#	level for articles sent on this newsfeed.
+#	The entire forward stream is compressed
 #	(including commands), although the responses from remote sites are
 #	sent back uncompressed. You can expect compression ranging from
 #	about 27-32% on full feeds.  Feeds excluding binaries should see
