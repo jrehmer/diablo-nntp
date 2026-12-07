@@ -514,10 +514,11 @@ ReaderTask(int fd, const char *id)
 			     * timeout stays, for a client that stops reading:
 			     * the connection is closed now when none of the
 			     * output has gone out for idletimeout seconds
-			     * (sessiontimeout without an idletimeout) since
-			     * the end of the session or the last write
-			     * (co_LastActiveTime).  Ended otherwise (QUIT, a
-			     * byte limit): by the idle or the session timeout.
+			     * (sessiontimeout without an idletimeout), counted
+			     * from co_LastActiveTime: the last write, or the end
+			     * of the session by TimeoutEnd().  Ended otherwise
+			     * (QUIT, a byte limit): by the idle or the session
+			     * timeout.
 			     */
 			    time_t idle = rd->rd_IdleTimeout;
 			    time_t session = rd->rd_SessionTimeout;

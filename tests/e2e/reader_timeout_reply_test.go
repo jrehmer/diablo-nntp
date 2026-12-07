@@ -46,10 +46,9 @@ func timeoutAccess(defs ...[3]string) string {
 
 // dialSmall dials addr from ip with a fixed socket receive buffer of 16 KB (set before the
 // connect, so the kernel does not grow it; Linux doubles it), so that most of a long reply to a
-// client that does not read stays queued in dreaderd. (With 1 KB the reader could still write
-// a few bytes at its first pass over all connections, which counts as activity, and the idle
-// timeout came at the second pass, 30 s later.) It returns the connection, a reader on it and
-// the greeting (without its CRLF).
+// client that does not read stays queued in dreaderd. (With 1 KB the idle timeout came only at
+// the reader's second pass over all connections, 30 s later, in our runs; with 16 KB and 64 KB
+// at the first.) It returns the connection, a reader on it and the greeting (without its CRLF).
 func dialSmall(t *testing.T, addr, ip string) (net.Conn, *bufio.Reader, string) {
 	t.Helper()
 	d := net.Dialer{Timeout: testkit.Deadline(), LocalAddr: &net.TCPAddr{IP: net.ParseIP(ip)},
