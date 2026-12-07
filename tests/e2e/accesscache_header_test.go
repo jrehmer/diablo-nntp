@@ -285,8 +285,9 @@ var otherBuilds = []plantOtherBuild{
 		return "cache.readerdef", fmt.Sprintf("kind 4, 64-byte header, %d-byte records, %d-byte parts; this build 4, 64, %d, %d",
 			rec-8, proxyFromSize, rec, proxyFromSize)
 	}},
-	// the files of the build before D-427 (e58dade1): format 1, a Vserver whose cluster name,
-	// host name, postpath and newsadmin had 64 bytes each (768 bytes less), the rest as now
+	// the files of the build before D-427 (main 96b09602): format 1, a Vserver whose cluster
+	// name, host name, postpath and newsadmin had 64 bytes each (768 bytes less), the rest as
+	// now (format 1 files of builds before D-436 also have other record sizes)
 	{"format 1, Vserver with 64-byte host names", func(t *testing.T, dir string) (string, string) {
 		plantFormat1(t, dir)
 		return "cache.vserverdef", fmt.Sprintf("format 1, this build %d", accessCacheVersion)
