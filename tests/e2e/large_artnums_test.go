@@ -1237,9 +1237,8 @@ func newGzBlockSite(t *testing.T, access string) (*largeSite, []string) {
 // so its feed goes to the one reader process (readerforks 1). The site of newGzBlockSite();
 // STAT C reads the block, then D = C+1 is fed into it. After another restart STAT D answers
 // 223 with D's Message-ID.
-// **Fails** on a3f3aba8: D's header went to the temporary copy and was gone with the process,
-// while its index record stayed: STAT D answered 423. (Open, as on main: the write makes a
-// new plain data file, which then hides the .gz and with it C.)
+// C also remains readable after the restart. On a3f3aba8, D's header went to a temporary copy
+// and was lost on restart. On fb29bf6e, the new plain data file hid C's header in the .gz.
 func TestReaderLargeArtnumsGzLateWrite(t *testing.T) {
 	access := strings.Replace(DefaultReaderAccess, "readerdef feed\n    feed yes\n",
 		"readerdef feed\n    feed yes\n    read yes\n", 1)
@@ -1256,6 +1255,7 @@ func TestReaderLargeArtnumsGzLateWrite(t *testing.T) {
 	restartReader(t, s)
 	cc = ls.conn(t)
 	ls.wantStat(t, cc, fmt.Sprintf("STAT %d", d), 1)
+	ls.wantStat(t, cc, fmt.Sprintf("STAT %d", c), 0)
 	cc.ExpectCmd(205, "QUIT")
 }
 
@@ -1277,6 +1277,125 @@ func TestReaderLargeArtnumsGzReadLate(t *testing.T) {
 	largeGroupHigh(t, s, d)
 	ls.wantStat(t, cc, fmt.Sprintf("STAT %d", d), 1)
 	cc.ExpectCmd(205, "QUIT")
+}
+
+// xrefOverviewArticle makes an article numbered by the site's Xref master. Its padding
+// makes the uncompressed overview block long enough for the reader's gzip loader.
+func xrefOverviewArticle(id string, no int64) []string {
+	return append([]string{fmt.Sprintf("Xref: %s e2e.test:%d", PathHost, no),
+		"X-Pad: " + strings.Repeat("x", 400)},
+		newArticle(id, "e2e.test", "overview compression", "body")...)
+}
+
+// newCompressibleOverviewSite feeds an article at first and one a block later. With F1 in
+// dexpire.ctl only the old block is eligible for compression. The caller chooses whether reading and feeding share the worker's
+// open overview files.
+func newCompressibleOverviewSite(t *testing.T, first int64, mixed bool) (*largeSite, []string, string) {
+	t.Helper()
+	_, spool := spoolStore(t)
+	access := DefaultReaderAccess
+	if mixed {
+		access = strings.Replace(access, "readerdef feed\n    feed yes\n",
+			"readerdef feed\n    feed yes\n    read yes\n", 1)
+	}
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access,
+		Config: map[string]string{"readerxrefslavehost": PathHost},
+		Files:  map[string]string{"dexpire.ctl": "e2e.test:x30:Z0:F1\n"}})
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "="+strconv.FormatInt(first-1, 10))
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "="+strconv.FormatInt(first, 10))
+	ls := &largeSite{s: s, first: first, ids: []string{msgID(t), msgID(t)}}
+	a := xrefOverviewArticle(ls.ids[0], first)
+	newest := first + 256
+	newestID := msgID(t)
+	feedRaw(t, s, []string{ls.ids[0], newestID}, [][]string{a, xrefOverviewArticle(newestID, newest)}, false)
+	largeGroupHigh(t, s, newest)
+	path := largeDataFile(t, s, first)
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	return ls, a, path
+}
+
+func compressOverviewBlock(t *testing.T, s *Site, path string) {
+	t.Helper()
+	out := s.Run(t, "dexpireover", "-y", "-z", "-v", "-w", "e2e.test")
+	if !strings.Contains(out, "Compressed 1 files") {
+		t.Fatalf("dexpireover did not compress one block:\n%s", out)
+	}
+	if _, err := os.Stat(path + ".gz"); err != nil {
+		t.Fatalf("compressed block: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("plain block after compression: stat error %v, want missing file", err)
+	}
+}
+
+// TestReaderOverviewCompressedDuplicate: the same article and Xref number offered to a
+// worker that has read the compressed block must leave the article readable after restart.
+func TestReaderOverviewCompressedDuplicate(t *testing.T) {
+	ls, original, path := newCompressibleOverviewSite(t, 1, true)
+	ls.s.Proc.Stop()
+	compressOverviewBlock(t, ls.s, path)
+	restartReader(t, ls.s)
+
+	c := ls.conn(t)
+	ls.wantStat(t, c, "STAT 1", 0) // inflate the block in the mixed reader/feed worker
+	feedRaw(t, ls.s, []string{ls.ids[0]}, [][]string{original}, false)
+	c.ExpectCmd(205, "QUIT")
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("plain block after duplicate: stat error %v, want missing file", err)
+	}
+	ls.s.Proc.Stop()
+	restartReader(t, ls.s)
+	c = ls.conn(t)
+	ls.wantStat(t, c, "STAT 1", 0)
+	c.ExpectCmd(205, "QUIT")
+}
+
+// TestReaderLargeArtnumsCompressWithOpenBlock: while the reader still has a plain overview
+// block open, dexpireover replaces it with gzip. A late feed into a hole in that block must
+// preserve both articles on disk, including above 2^31-1 where the open file is cached.
+func TestReaderLargeArtnumsCompressWithOpenBlock(t *testing.T) {
+	ls, _, path := newCompressibleOverviewSite(t, 1<<31+1, true)
+	firstCmd, lateCmd := fmt.Sprintf("STAT %d", ls.no(0)), fmt.Sprintf("STAT %d", ls.no(1))
+	c := ls.conn(t)
+	ls.wantStat(t, c, firstCmd, 0)
+	c.ExpectCmd(423, "%s", lateCmd)
+	compressOverviewBlock(t, ls.s, path) // the worker keeps the old descriptor
+
+	late := xrefOverviewArticle(ls.ids[1], ls.no(1))
+	feedRaw(t, ls.s, []string{ls.ids[1]}, [][]string{late}, false)
+	c.ExpectCmd(205, "QUIT")
+
+	ls.s.Proc.Stop()
+	restartReader(t, ls.s)
+	c = ls.conn(t)
+	ls.wantStat(t, c, lateCmd, 1)
+	ls.wantStat(t, c, firstCmd, 0)
+	c.ExpectCmd(205, "QUIT")
+}
+
+// A reader that misses the interval when the block is plain must still see a
+// late article after expiry compresses the updated block again.
+func TestReaderLargeArtnumsReadsRecompressedBlock(t *testing.T) {
+	ls, _, path := newCompressibleOverviewSite(t, 1<<31+1, false)
+	compressOverviewBlock(t, ls.s, path)
+	c := ls.conn(t)
+	ls.wantStat(t, c, fmt.Sprintf("STAT %d", ls.no(0)), 0)
+
+	late := xrefOverviewArticle(ls.ids[1], ls.no(1))
+	feedRaw(t, ls.s, []string{ls.ids[1]}, [][]string{late}, false)
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	compressOverviewBlock(t, ls.s, path)
+
+	ls.wantStat(t, c, fmt.Sprintf("STAT %d", ls.no(1)), 1)
+	ls.wantStat(t, c, fmt.Sprintf("STAT %d", ls.no(0)), 0)
+	c.ExpectCmd(205, "QUIT")
 }
 
 // TestReaderLargeArtnumsMessageIDForms: three articles from 2^31+1 in control.cancel, control
