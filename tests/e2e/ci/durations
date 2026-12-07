@@ -223,7 +223,7 @@ TestDeepRevForkPipeMaxFds 0.68
 TestDeepRevGroupMapEnd 0.58
 TestDeepRevHashfeedBadOffset 5.29
 TestDeepRevHashfeedBadValue 40.65
-TestDeepRevHistoryCompatHashLookup 0.06
+TestDeepRevHistoryCompatHashRefused 0.06
 TestDeepRevIncomingPriority 0.34
 TestDeepRevListCacheUnlockOnce 7.21
 TestDeepRevLogProgNoPipe 0.01
@@ -423,7 +423,6 @@ TestDnewslinkFresh431DuringReplay 0.06
 TestDnewslinkFullDiskKeepsQueue 0.00
 TestDnewslinkGoneIHAVE 0.04
 TestDnewslinkGoneNoCheck 0.04
-TestDnewslinkGoneStat 0.04
 TestDnewslinkGoneStreaming 0.04
 TestDnewslinkGreetingRefusedFallback 3.64
 TestDnewslinkGreetingWaitTerminated 0.16

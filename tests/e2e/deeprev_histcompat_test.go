@@ -10,22 +10,22 @@ import (
 	"github.com/go-while/nntp-testkit/proc"
 )
 
-// TestDeepRevHistoryCompatHashLookup (NEW-1): "hash crc/prime" (the setting
-// samples/diablo.config recommends when moving from the old hash method) makes
-// HistoryLookup() try the second method when the first finds nothing. The retry is a
-// recursive call that fills the caller's record, and the outer call then copied its own
-// local record over it: the last record of the chain it had walked with the first method (some
-// other article), or zeros when that chain was empty. The message-id was "found", but with
-// another article's file, offset and size: STAT, HEAD, BODY and ARTICLE on the feeder (which
-// is how a reader fetches articles) answered "not found" or with a different article.
+// TestDeepRevHistoryCompatHashRefused (D-437): "hash crc/prime", a second method after "/" that
+// HistoryLookup() tried when the first found nothing (samples/diablo.config recommended it when
+// moving from the hash method of Diablo 1.13 and older), is no longer supported. Before, this
+// test (NEW-1) checked that the article the second lookup found was the one given to STAT and
+// HEAD.
 //
-// A site stores three articles with "hash prime", then runs with "hash crc/prime": IHAVE
-// still knows them (435), and STAT and HEAD must give the article.
-func TestDeepRevHistoryCompatHashLookup(t *testing.T) {
+// A site stores three articles with "hash prime" and stops. Started with "hash crc/prime",
+// diablo exits with status 1 and says `diablo.config: hash crc/prime: a second method after "/"
+// is no longer supported: use "hash crc" (history entries written with prime are no longer
+// found)`. Started again with "hash prime" on the same history and spool, IHAVE of the three
+// gets 435 and STAT 223: prime itself stays. Fails on 9b74c4d8: diablo started with "hash
+// crc/prime".
+func TestDeepRevHistoryCompatHashRefused(t *testing.T) {
 	s := NewSite(t, SiteOptions{Config: map[string]string{"hash": "prime"}})
 	ids := s.Inject(t, "e2e.test", 3)
 
-	// Stop diablo, switch the hash method, start it again on the same history and spool.
 	s.Dicmd(t, "exit")
 	select {
 	case <-s.Proc.Done():
@@ -37,6 +37,14 @@ func TestDeepRevHistoryCompatHashLookup(t *testing.T) {
 		t.Fatalf("diablo.config has no \"hash prime\" line:\n%s", conf)
 	}
 	s.WriteFile(t, "diablo.config", strings.Replace(conf, "hash\tprime\n", "hash\tcrc/prime\n", 1))
+	out := diabloStartRefused(t, s)
+	for _, want := range []string{secondHashRefused + "\n", configParseRefused} {
+		if !strings.Contains(out, want) {
+			t.Errorf("diablo with hash crc/prime: no %q in its output:\n%s", want, out)
+		}
+	}
+
+	s.WriteFile(t, "diablo.config", conf)
 	l := listenFree(t)
 	s.Addr = l.Addr().String()
 	s.Proc = startOnListener(t, l, proc.Options{
@@ -49,18 +57,9 @@ func TestDeepRevHistoryCompatHashLookup(t *testing.T) {
 
 	p := s.Peer(t)
 	for _, id := range ids {
-		// found through the second method: a duplicate
 		p.ExpectCmd(435, "IHAVE %s", id)
 		if code, line := p.Cmd("STAT %s", id); code != 223 {
 			t.Errorf("STAT %s: %q, want 223 (IHAVE says the article is known)", id, line)
-		}
-		code, line := p.Cmd("HEAD %s", id)
-		if code != 221 {
-			t.Errorf("HEAD %s: %q, want 221", id, line)
-			continue
-		}
-		if head := p.ReadDotLines(); !containsLine(head, "Message-ID: "+id) {
-			t.Errorf("HEAD %s returned another article: %q", id, head)
 		}
 	}
 	p.ExpectCmd(205, "QUIT")
