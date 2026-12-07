@@ -57,9 +57,6 @@
 #include <sys/socket.h>		/* internet sockets	*/
 #include <sys/un.h>		/* unix domain sockets	*/
 #include <sys/mman.h>		/* mmap()		*/
-#ifdef _AIX
-#include <sys/select.h>
-#endif
 #if USE_SYSV_DIR
 #include <dirent.h>
 typedef struct dirent den_t;
