@@ -350,8 +350,6 @@ LoadDiabloConfig(int ac, char **av)
 			DOpts.FeederActiveEnabled = 1;
 			ServerDActivePat = strdup(opt);
 		    }
-		} else if (strcasecmp(cmd, "maxspool") == 0) {
-		    /* No longer used */
 		} else if (strcasecmp(cmd, "hiscachesize") == 0) {
 		    int hsize = atoi(opt);
 
@@ -526,8 +524,6 @@ LoadDiabloConfig(int ac, char **av)
 			    *pptr = strdup(opt);
 			optErr = 0;
 		    }
-		} else if (strcasecmp(cmd, "spooldirs") == 0) {
-		    /* No longer used */
 		} else if (strcasecmp(cmd, "port") == 0) {
 		    strdupfree(&DOpts.FeederPort, opt, "nntp");
 		    strdupfree(&DOpts.ReaderPort, opt, "nntp");
@@ -905,11 +901,6 @@ SetCommand(FILE *fo, char *cmd, char *opt, int *cmdErr)
 	} else if (strcasecmp(cmd, "newsadmin") == 0) {
 	    if (opt) {
 		strdupfree(&DOpts.NewsAdmin, opt, "");
-		optErr = 0;
-	    }
-	} else if (strcasecmp(cmd, "newsmaster") == 0) {
-	    if (opt) {
-		strdupfree(&DOpts.NewsMaster, opt, NULL);
 		optErr = 0;
 	    }
 	} else if (strcasecmp(cmd, "hostname") == 0) {
