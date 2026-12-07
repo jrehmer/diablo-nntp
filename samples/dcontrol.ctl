@@ -65,9 +65,6 @@
 ##  such line that matches the sender and the group:
 ##	/maxdocheckgroups/:*:*:10
 ##	/maxdocheckgroups/:group-admin@isc.org:comp.*|humanities.*|misc.*|news.*|rec.*|sci.*|soc.*|talk.*:2000
-##  Older maxcheckgroups:<from>:<newsgroups>:<number> lines keep their meaning
-##  when no /maxdocheckgroups/ line matches the sender: the last one that matches
-##  the first group of the message limits all its changes.
 ##  Beyond a limit the changes of that line are written to the control log as
 ##  the dgrpctl commands that make them (log=xxx, mail), and not made.  A line's
 ##  own =xxx log gets what that line does.  A site where every checkgroups line

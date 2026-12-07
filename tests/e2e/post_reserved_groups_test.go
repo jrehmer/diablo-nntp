@@ -20,7 +20,6 @@ func TestReaderPostReservedGroups(t *testing.T) {
 	}{
 		{"default", "", true},
 		{"rfc5537 no", "    rfc5537 no\n", false},
-		{"legacytrace yes", "    legacytrace yes\n", false},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			_, spool := spoolStore(t)

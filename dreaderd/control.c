@@ -1178,10 +1178,9 @@ CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, i
  *	made.  A limit is a line of INN's
  *		/maxdocheckgroups/:<from>:<newsgroups>:<number>
  *	each change of a group counts for the last such line that matches the sender
- *	and the group; the default is 10.  When no such line matches the sender, the
- *	older "maxcheckgroups:<from>:<newsgroups>:<number>" lines keep their meaning:
- *	the last one that matches the sender and the first group of the message
- *	limits all its changes.
+ *	and the group; the default is 10.  A leftover "maxcheckgroups:" line, the
+ *	spelling main had before /maxdocheckgroups/ (never in a release), is logged
+ *	and not used (D-438).
  *
  *	A group that matches a line of the file "localgroups" (path_lib, one group or
  *	wildcard per line, '#' comments) is left alone: its description and flag are
@@ -1207,7 +1206,6 @@ typedef struct CgRule {
 typedef struct CgLimit {
     char *cl_Groups;
     int   cl_Max;
-    int   cl_Legacy;		/* a maxcheckgroups: line */
 } CgLimit;
 
 typedef struct CgEnt {
@@ -1356,8 +1354,13 @@ CgReadRules(const char *addr, CgRule **prules, int *pnRules, CgLimit **plimits, 
 	) {
 	    continue;
 	}
-	isLimit = (strcasecmp(smsg, "/maxdocheckgroups/") == 0 ||
-		   strcasecmp(smsg, "maxcheckgroups") == 0);
+	if (strcasecmp(smsg, "maxcheckgroups") == 0) {
+	    /* removed before 7.0 (D-438): the default or a /maxdocheckgroups/ limit applies */
+	    logit(LOG_ERR, "dcontrol.ctl: maxcheckgroups: lines are no longer read, the line for %s is ignored: use /maxdocheckgroups/",
+		sgroups);
+	    continue;
+	}
+	isLimit = (strcasecmp(smsg, "/maxdocheckgroups/") == 0);
 	if (!isLimit && strcmp(smsg, "all") != 0 && strcasecmp(smsg, "checkgroups") != 0)
 	    continue;
 	if (!CgSenderMatches(sfrom, addr))
@@ -1379,7 +1382,6 @@ CgReadRules(const char *addr, CgRule **prules, int *pnRules, CgLimit **plimits, 
 		break;
 	    }
 	    limits[nLimits].cl_Max = (int)v;
-	    limits[nLimits].cl_Legacy = (strcasecmp(smsg, "maxcheckgroups") == 0);
 	    ++nLimits;
 	} else {
 	    CgRule r;
@@ -1627,7 +1629,7 @@ CgLimitFor(const CgLimit *limits, int nLimits, const char *group)
     int i;
 
     for (i = nLimits - 1; i >= 0; --i) {
-	if (!limits[i].cl_Legacy && WildOrCmp(limits[i].cl_Groups, group) == 0)
+	if (WildOrCmp(limits[i].cl_Groups, group) == 0)
 	    return(i);
     }
     return(nLimits);
@@ -1794,9 +1796,7 @@ CgCreate(const char *group, char flags, const char *description)
  * that CgActsOn() takes.  Returns the number of those groups, or -1 when memory
  * runs out (the check stops there).
  *
- * A change counts for its /maxdocheckgroups/ line.  When no such line matches
- * the sender, maxcheckgroups: lines keep their earlier meaning: the last one that
- * matches the first group of the message limits all its changes.
+ * A change counts for its /maxdocheckgroups/ line.
  */
 static int
 CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const char *exclude, const char *drop, const CgLimit *limits, int nLimits, const CgRule *rule, const CgGrpRule *grules, int nGrules)
@@ -1825,12 +1825,8 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
     int recOff;
     int recLen;
     int failed = 1;		/* until the end */
-    int nNew = 0;		/* /maxdocheckgroups/ lines */
-    int legacy = -1;		/* the maxcheckgroups: line for the message */
-    char first[MAXGNAME];	/* the first group of the message */
     char *local;
 
-    first[0] = 0;
     if (CgLocalGroups(&local) < 0)
 	return(-1);
 
@@ -1867,8 +1863,6 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	    ++nEnts;			/* freed at out */
 	    goto out;
 	}
-	if (nEnts == 0)
-	    strcpy(first, newsgroup);
 	++nEnts;
     }
     if (nEnts == 0) {
@@ -1877,12 +1871,6 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
     }
     if ((counts = calloc(nLimits + 1, sizeof(int))) == NULL)
 	goto out;
-    for (i = 0; i < nLimits; ++i) {
-	if (!limits[i].cl_Legacy)
-	    ++nNew;
-	else if (WildOrCmp(limits[i].cl_Groups, first) == 0)
-	    legacy = i;
-    }
 
     /*
      * Sorted by name, a name twice in the list counts once (the first).
@@ -2026,22 +2014,15 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
      */
     doit = 1;
     shown = nLimits;
-    if (nNew == 0 && legacy >= 0) {
-	shown = legacy;
-	doit = (nAdd + nFlags + nGone <= limits[legacy].cl_Max);
-    } else {
-	for (i = 0; i <= nLimits; ++i) {
-	    int max = (i < nLimits) ? limits[i].cl_Max : CG_MAXDOCHECKGROUPS;
+    for (i = 0; i <= nLimits; ++i) {
+	int max = (i < nLimits) ? limits[i].cl_Max : CG_MAXDOCHECKGROUPS;
 
-	    if (i < nLimits && limits[i].cl_Legacy)
-		continue;
-	    if (counts[i] > max) {
-		if (doit)
-		    shown = i;
-		doit = 0;
-	    } else if (doit && counts[i] > counts[shown]) {
+	if (counts[i] > max) {
+	    if (doit)
 		shown = i;
-	    }
+	    doit = 0;
+	} else if (doit && counts[i] > counts[shown]) {
+	    shown = i;
 	}
     }
     if (ctl->ct_LogFo && (nAdd + nFlags + nGone)) {
