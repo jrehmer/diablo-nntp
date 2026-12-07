@@ -824,7 +824,10 @@ const char *
 CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, const char *body, int bodyLen, char *groups)
 {
     char *ptr;
-    int isValidCancel = 0;
+    int executed = 0;		/* copies found and cancelled */
+    int refused = 0;		/* copies found whose check failed */
+    const char *whyExec = NULL;	/* why the first executed copy passed */
+    const char *whyRefused = NULL; /* why the first refused copy failed */
     int validGroups = 0;
     int count = 0;
     char ckeyBuf[1024];
@@ -834,7 +837,7 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
     const char *kind = (SupersedeBy != NULL) ? "supersede" : "cancel";
     const char *opt;
     int mode = canLockMode(&opt);
-    char whyBuf[96];
+    char whyBuf[256];
 
     /*
      * readercanlock none (readersupersedelock none for a supersede) executes no cancel or supersede (as INN's docancels
@@ -862,8 +865,10 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 	ckey = ckeyBuf;
 
     /*
-     * Find a valid overview record; decide on the first one found (against
-     * its Cancel-Lock, see readercanlock), then cancel in every group.
+     * Find the target in each group; check each copy found against its own
+     * Cancel-Lock (see readercanlock) and cancel only the copies that pass.
+     * A copy in another group with the same Message-ID may carry another
+     * Cancel-Lock, or none, so one copy's result does not decide another's.
      */
 
     /*
@@ -888,12 +893,21 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 	ov = FindCanceledMsg(ptr, cmd[1], &artNo, &validGroups);
 
 	if (ov != NULL) {
+	    const char *w;
+
 	    ++count;
 
-	    if (isValidCancel == 0)
-		isValidCancel = canLockDecide(ov, artNo, ckey, &why);
-	    if (isValidCancel > 0)
+	    /*
+	     * canLockDecide()'s own buffer, which w may point to, gets the
+	     * same text for every copy of one request (the mode is the same).
+	     */
+	    if (canLockDecide(ov, artNo, ckey, &w) > 0) {
 		CancelOverArt(ov, artNo);
+		if (executed++ == 0)
+		    whyExec = w;
+	    } else if (refused++ == 0) {
+		whyRefused = w;
+	    }
 	    PutOverInfo(ov);
 	}
 	ptr += l;
@@ -909,7 +923,7 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
      * the other modes such early cancels are dropped, as INN does.
      */
 
-    if (isValidCancel == 0) {
+    if (count == 0) {
 	if (validGroups && mode == CANLOCK_ALL) {
 	    EnterCancelCache(cmd[1]);
 	    why = "target not here yet, pre-cancel cached";
@@ -920,11 +934,20 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 	} else {
 	    why = "no valid groups, nothing canceled";
 	}
+    } else if (refused == 0) {
+	why = whyExec;
+    } else if (executed == 0) {
+	why = whyRefused;
+    } else {
+	/* some copies passed their check and some did not */
+	snprintf(whyBuf, sizeof(whyBuf), "partly executed (%s; %d of %d %s)",
+	    whyExec, refused, count, whyRefused);
+	why = whyBuf;
     }
     if (mode != CANLOCK_ALL)
-	logit((isValidCancel > 0) ? LOG_INFO : LOG_NOTICE,
+	logit((executed > 0 && refused == 0) ? LOG_INFO : LOG_NOTICE,
 	    "%s: %s, %d item(s)", cancelWhat(what, sizeof(what), cmd[1]), why,
-	    (isValidCancel > 0) ? count : 0);
+	    executed);
     if (DebugOpt)
 	printf("CtlCancel %s: %s, %d items found: %s\n", cmd[1], why, count, safestr(groups, ""));
     if (ctl->ct_LogFo) {
