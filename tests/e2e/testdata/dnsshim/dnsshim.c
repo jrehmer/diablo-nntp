@@ -14,6 +14,9 @@
  *              127.66.66.66 (forward mismatch)
  *   127.6.b.c: name "t-6-b-c.bench.test", whose forward lookup fails with
  *              EAI_AGAIN
+ *   127.4.b.c: a long name of b * 100 + c characters, "l-4-b-c.", labels of
+ *              up to 63 characters and ".bench.test" (longName()); its
+ *              forward lookup gives 127.4.b.c
  *   ::1: getnameinfo -> "v6-1.bench.test", getaddrinfo("v6-1.bench.test") -> ::1
  * Everything else goes to libc.  Forward results are built by the real
  * getaddrinfo from the numeric address, so libc's freeaddrinfo can free them
@@ -36,6 +39,10 @@
 #include <unistd.h>
 #include <sys/socket.h>
 
+#ifndef EAI_OVERFLOW
+#define EAI_OVERFLOW EAI_FAIL
+#endif
+
 static void slow(void) {
     const char *e = getenv("DSHIM_DELAY_MS");
     int ms = e ? atoi(e) : 0;
@@ -55,6 +62,32 @@ static void count(const char *what, const char *arg) {
         if (write(fd, line, n) < 0) {}
         close(fd);
     }
+}
+
+/*
+ * longName: the name of 127.4.b.c, b * 100 + c characters (at least 21),
+ * into buf of size bytes: "l-4-b-c.", labels of a's of up to 63 characters
+ * between dots, ".bench.test".
+ */
+static void longName(unsigned b, unsigned c, char *buf, size_t size) {
+    int n = (int)(b * 100 + c), l, left;
+    char *p = buf, *end = buf + size - 1;
+
+    p += snprintf(buf, size, "l-4-%u-%u.", b, c);
+    left = n - (int)(p - buf) - 11;	/* ".bench.test" */
+    while (left > 0 && p < end) {
+        l = left > 63 ? 63 : left;
+        if (left - l == 1)
+            l--;			/* no empty label after the dot */
+        left -= l;
+        while (l-- > 0 && p < end)
+            *p++ = 'a';
+        if (left > 0 && p < end) {
+            *p++ = '.';
+            left--;
+        }
+    }
+    snprintf(p, (size_t)(end - p) + 1, ".bench.test");
 }
 
 /* the type of the length arguments of getnameinfo(): size_t on FreeBSD */
@@ -93,6 +126,15 @@ int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, ni_len_t
                         return EAI_AGAIN;
                     }
                 }
+                if (net == 4) {
+                    char name[1100];
+
+                    longName((a >> 8) & 255, a & 255, name, sizeof(name));
+                    if (strlen(name) >= hostlen)
+                        return EAI_OVERFLOW;
+                    snprintf(host, hostlen, "%s", name);
+                    return 0;
+                }
                 if (net == 7)
                     pfx = 'x';
                 if (net == 6)
@@ -125,6 +167,18 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
         slow();
         nh.ai_family = AF_INET6;
         return real("::1", service, &nh, res);
+    }
+    if (node && sscanf(node, "l-4-%u-%u.", &b, &c) == 2) {
+        char name[1100];
+
+        longName(b, c, name, sizeof(name));
+        if (strcmp(node, name) == 0) {
+            count("fwd", node);
+            slow();
+            snprintf(num, sizeof(num), "127.4.%u.%u", b, c);
+            nh.ai_family = AF_INET;
+            return real(num, service, &nh, res);
+        }
     }
     char pfx;
     if (node && sscanf(node, "%c-%u-%u-%u.%63s", &pfx, &a, &b, &c, tail) == 5 &&

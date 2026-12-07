@@ -790,11 +790,13 @@ NNSpoolResponse2(Connection *conn)
 		l = (buf + l) - ptr + 1;
 		if (l < 0)
 		    l = 0;
-		sprintf(line, "Xref: %s ", vserver);
-		e = strlen(line);
-		/* the header comes from the spool server: cut it to the buffer, as cache.c does */
-		if (l > (int)sizeof(line) - 100)
-		    l = (int)sizeof(line) - 100;
+		e = snprintf(line, sizeof(line), "Xref: %s ", vserver);
+		/*
+		 * the header comes from the spool server: cut it to what fits
+		 * after the cluster name, with CRLF and NUL, as cache.c does
+		 */
+		if (l > (int)sizeof(line) - e - 3)
+		    l = (int)sizeof(line) - e - 3;
 		memcpy(&line[e], ptr, l);
 		line[e + l] = '\0';
 		strcat(line, "\r\n");
@@ -834,11 +836,13 @@ NNSpoolResponse2(Connection *conn)
 		l = (buf + l) - ptr + 1;
 		if (l < 0)
 		    l = 0;
-		sprintf(line, "Path: %s!", vserver);
-		e = strlen(line);
-		/* the header comes from the spool server: cut it to the buffer, as cache.c does */
-		if (l > (int)sizeof(line) - 100)
-		    l = (int)sizeof(line) - 100;
+		e = snprintf(line, sizeof(line), "Path: %s!", vserver);
+		/*
+		 * the header comes from the spool server: cut it to what fits
+		 * after the cluster name, with CRLF and NUL, as cache.c does
+		 */
+		if (l > (int)sizeof(line) - e - 3)
+		    l = (int)sizeof(line) - e - 3;
 		memcpy(&line[e], ptr, l);
 		line[e + l] = '\0';
 		strcat(line, "\r\n");

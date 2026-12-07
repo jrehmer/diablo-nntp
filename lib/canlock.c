@@ -203,7 +203,7 @@ static int
 makeElement(int lock, const char *scheme, const char *secret, const char *uid, const char *mid, char *buf, int bufLen)
 {
     cl_hash_version which = schemeId(scheme);
-    char data[MAXMSGIDLEN + 128];
+    char data[MAXMSGIDLEN + 256];	/* a user-id of up to 255 characters (dreaderd: AUTHINFO user, 254) and the Message-ID */
     int dataLen;
     char *r;
     int n;
