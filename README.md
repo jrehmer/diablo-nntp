@@ -95,7 +95,7 @@ Run `./configure` first, then `make` (`gmake` on FreeBSD with GNU Make and on il
 - sets the matching option in `lib/vendor.h` to `#define` where the library works and to `#undef` where it does not, and
 - writes `config.mk` with the compiler and linker flags that the makefiles need (package prefixes such as `/usr/local` and `/opt/local`, the libraries, Perl's embedding flags). `Makefile` and `BSDmakefile` include it; it is not committed.
 
-All of these options are `#undef` in `lib/vendor.h` as shipped, so a build without `./configure` is the minimal one. Run `./configure` again after installing or removing a library, and `make clean` before the next `make`. `lib/vendor.h` is changed by it; keep your own edits of the other options, which it does not touch.
+All of these options are `#undef` in `lib/vendor.h` as shipped, and `make` stops with an error until `./configure` has written `config.mk`. Run `./configure` again after installing or removing a library, and `make clean` before the next `make`. `lib/vendor.h` is changed by it; keep your own edits of the other options, which it does not touch.
 
 | Option in `lib/vendor.h` | `./configure` name | Needs | Used for |
 |---|---|---|---|
