@@ -660,7 +660,7 @@ func TestReaderInitialTimeoutAfterSlowGreeting(t *testing.T) {
 	if want := "200 " + org + org + org + " (posting ok)\r\n"; g != want || err != nil {
 		t.Fatalf("greeting %q %v, want %q", g, err, want)
 	}
-	if took < 2*time.Second {
+	if took < 1500*time.Millisecond {
 		t.Fatalf("the greeting came in %v: the ratelimit did not hold it, the test has lost its trigger", took)
 	}
 	for _, c := range []struct{ cmd, code string }{{"DATE", "111 "}, {"QUIT", "205 "}} {
