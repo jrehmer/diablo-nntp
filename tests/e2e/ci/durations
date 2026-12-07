@@ -553,6 +553,7 @@ TestDspooloutLegacyConnTimers 0.01
 TestDspooloutLegacyLabelWithSlash 0.01
 TestDspooloutLegacyLongRow 0.05
 TestDspooloutLongLabel 0.00
+TestDspooloutNobatchFlushBeforeCreate 0.11
 TestDspooloutNobatchKeepsAllFiles 16.62
 TestDspooloutNobatchMaxQueueControls 10.03
 TestDspooloutNobatchMaxQueueZeroSent 5.72
