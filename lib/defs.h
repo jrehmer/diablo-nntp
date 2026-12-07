@@ -584,7 +584,6 @@ typedef struct NewslinkInfo {
     int			li_Priority;
     int			li_Compress;
     int			li_QueueSkip;
-    int			li_ArticleStat;
     int			li_NoBatch;
     char		*li_LogArts;
     char		*li_Hours;

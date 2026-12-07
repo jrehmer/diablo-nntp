@@ -54,7 +54,6 @@ tos
 level
 .B \-o
 label
-.B \-x
 .B \-C
 diablo.config
 .B \-V
@@ -354,16 +353,6 @@ this zlib level (1 to 9).  Only with zlib support.
 .PP
 Take new-article notifications from diablo for this label instead of
 only polling the queue file (realtime feeds).
-.PP
-.B \-x
-.PP
-Also check with stat(2) that each queued article's spool file still exists
-before offering it.  Without
-.BR \-x ,
-dnewslink already skips an article whose spool file it cannot open
-(see above), so this option is redundant: it only also skips an article
-whose file was removed while dnewslink still has it open and could
-still send it.  Kept for compatibility.
 .PP
 .B \-C diablo.config
 .PP

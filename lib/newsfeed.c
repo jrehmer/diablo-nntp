@@ -1823,9 +1823,7 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			    nf->nf_LinkInfo.li_ReceiveBuf = atoi(s2);
 			    err = 0;
 			}
-		    /* setqos is now deprecated */
-		    } else if ((strcmp(s1, "setqos") == 0) ||
-			       (strcmp(s1, "settos") == 0)) {
+		    } else if (strcmp(s1, "settos") == 0) {
 			if (nf && s2) {
 			    nf->nf_LinkInfo.li_TOS = strtol(s2,NULL,0); /* both hex & decimal */
 			    err = 0;
@@ -1917,8 +1915,7 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			    nf->nf_LinkInfo.li_Notify = enabled(s2);
 			    err = 0;
 			}
-		    } else if ((strcmp(s1, "maxqueuefile") == 0) ||
-			       (strcmp(s1, "maxqueue") == 0)) {
+		    } else if (strcmp(s1, "maxqueue") == 0) {
 			if (nf && s2) {
 			    nf->nf_LinkInfo.li_MaxQueueFile = atoi(s2);
 			    err = 0;
@@ -1928,8 +1925,7 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			    nf->nf_LinkInfo.li_HeadFeed = enabled(s2);
 			    err = 0;
 			}
-		    } else if (strcmp(s1, "preservebytes") == 0 ||
-		    		strcmp(s1, "ignorebytes") == 0) {
+		    } else if (strcmp(s1, "preservebytes") == 0) {
 			if (nf) {
 			    nf->nf_LinkInfo.li_PreserveBytes = enabled(s2);
 			    err = 0;
@@ -1965,11 +1961,6 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 		    } else if (strcmp(s1, "queueskip") == 0) {
 			if (nf && s2) {
 			    nf->nf_LinkInfo.li_QueueSkip = atoi(s2);
-			    err = 0;
-			}
-		    } else if (strcmp(s1, "articlestat") == 0) {
-			if (nf) {
-			    nf->nf_LinkInfo.li_ArticleStat = enabled(s2);
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "nobatch") == 0) {
@@ -2401,7 +2392,6 @@ setLinkGLOBAL(NewslinkInfo *nf)
     nf->li_Check = 1;
     nf->li_Compress = 0;
     nf->li_QueueSkip = 0;
-    nf->li_ArticleStat = 0;
     nf->li_NoBatch = 0;
     nf->li_MaxStream = MAXSTREAM;
     nf->li_Priority = 0;
@@ -2441,7 +2431,6 @@ setLinkStart(NewslinkInfo *nf)
     nf->li_Check = -1;
     nf->li_Compress = -1;
     nf->li_QueueSkip = -1;
-    nf->li_ArticleStat = -1;
     nf->li_NoBatch = -1;
     nf->li_MaxStream = -1;
     nf->li_Priority = -1;
@@ -2498,8 +2487,6 @@ setLinkDefaults(NewslinkInfo *nf, NewslinkInfo *gl)
 	nf->li_Compress = gl->li_Compress;
     if (nf->li_QueueSkip < 0 && gl->li_QueueSkip >= 0)
 	nf->li_QueueSkip = gl->li_QueueSkip;
-    if (nf->li_ArticleStat < 0 && gl->li_ArticleStat >= 0)
-	nf->li_ArticleStat = gl->li_ArticleStat;
     if (nf->li_NoBatch < 0 && gl->li_NoBatch >= 0)
 	nf->li_NoBatch = gl->li_NoBatch;
     if (nf->li_MaxStream < 0 && gl->li_MaxStream >= 0)
@@ -3100,7 +3087,6 @@ DumpFeedInfo(FILE *fo, char *label)
     fprintf(fo, "  Priority       : %d\n", nf->nf_LinkInfo.li_Priority);
     fprintf(fo, "  Compress       : %d\n", nf->nf_LinkInfo.li_Compress);
     fprintf(fo, "  QueueSkip      : %d\n", nf->nf_LinkInfo.li_QueueSkip);
-    fprintf(fo, "  ArticleStat    : %d\n", nf->nf_LinkInfo.li_ArticleStat);
     fprintf(fo, "  NoBatch        : %d\n", nf->nf_LinkInfo.li_NoBatch);
     fprintf(fo, "  Logarts        : %s\n", nf->nf_LinkInfo.li_LogArts ?
 					nf->nf_LinkInfo.li_LogArts : "NONE");

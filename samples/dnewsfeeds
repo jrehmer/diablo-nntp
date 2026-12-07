@@ -657,14 +657,6 @@
 #	processing old files, so this delay is not guaranteed.
 #	Default is 0.
 #
-# articlestat		on/off
-#	Before offering an article to a peer, check that the spool
-#	file containing the article exists before doing the offer.
-#	This can be a performance hit and should probably not be
-#	used for fast feeds. It could be useful for feeds during
-#	limited hours that could have many expired articles.
-#	Default is off.
-#
 # notify		on/off
 #	If this option and 'realtime' are enabled, dnewslink will contact
 #	the master diablo process and request it to notify dnewslink when

@@ -17,7 +17,6 @@
 #define SF_NOCHECK	0x0010
 #define SF_GENLINES	0x0020
 #define SF_PRESBYTES	0x0040
-#define SF_ARTSTAT	0x0080
 #define SF_NOTIFY	0x0100
 #define SF_RTONLY	0x0200	/* realtime and nobatch: a realtime-only feed */
 
@@ -285,7 +284,6 @@ processDnewsfeeds(const char *qFile)
 	    flags = flags | (li->li_Check ? 0 : SF_NOCHECK);
 	    flags = flags | (li->li_GenLines ? SF_GENLINES : 0);
 	    flags = flags | (li->li_PreserveBytes ? SF_PRESBYTES : 0);
-	    flags = flags | (li->li_ArticleStat ? SF_ARTSTAT : 0);
 	    flags = flags | (li->li_NoBatch ? SF_NOBATCH : 0);
 	    /*
 	     * As configured, not -J's nobatch, and only when the label (or
@@ -789,7 +787,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 		    }
 		    sprintf(seqName, "%d", use);
 		    if (VerboseOpt)
-			    printf("%s %s%s %s%s %s%s %s%s %s%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n",
+			    printf("%s %s%s %s%s %s%s %s%s %s%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n",
 				"dnewslink",
 				"-h", li->li_HostName,
 				"-b", templateFile,
@@ -803,7 +801,6 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 				    "-nop"),
 				((flags & SF_NOCHECK) ? "-I" : "-nop"),
 				((flags & SF_GENLINES) ? "-L" : "-nop"),
-				((flags & SF_ARTSTAT) ? "-x" : "-nop"),
 				compressStr,
 				logartsStr,
 				outboundIpStr,
@@ -855,7 +852,6 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 				    "-nop"),
 				((flags & SF_NOCHECK) ? "-I" : "-nop"),
 				((flags & SF_GENLINES) ? "-L" : "-nop"),
-				((flags & SF_ARTSTAT) ? "-x" : "-nop"),
 				compressStr,
 				logartsStr,
 				outboundIpStr,
@@ -898,7 +894,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 			printf("dspoolout: run realtime %s\n", spoolFile);
 
 		    if (VerboseOpt)
-			printf("%s %s%s %s%s %s%s %s%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n",
+			printf("%s %s%s %s%s %s%s %s%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n",
 				"dnewslink",
 				"-h", li->li_HostName,
 				"-b", spoolFile,
@@ -913,7 +909,6 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 				    "-nop"),
 				(((flags & SF_NOCHECK)||(li->li_Check==2)) ? "-I" : "-nop"),
 				((flags & SF_GENLINES) ? "-L" : "-nop"),
-				((flags & SF_ARTSTAT) ? "-x" : "-nop"),
 				compressStr,
 				logartsStr,
 				outboundIpStr,
@@ -963,7 +958,6 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 				    "-nop"),
 				(((flags & SF_NOCHECK)||(li->li_Check==2)) ? "-I" : "-nop"),
 				((flags & SF_GENLINES) ? "-L" : "-nop"),
-				((flags & SF_ARTSTAT) ? "-x" : "-nop"),
 				compressStr,
 				logartsStr,
 				outboundIpStr,
