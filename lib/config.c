@@ -116,7 +116,6 @@ initDOpts(void)
      */
     memset(&DOpts, 0, sizeof(DOpts));
     DOpts.HashMethod = HASH_CRC;
-    DOpts.CompatHashMethod = HASH_CRC;
     DOpts.MsgIdHashMethod = MSGIDHASH_HASH;
     DOpts.ReaderGroupHashMethod.gh_type = HASHGRP_CRC;
     DOpts.ReaderGroupHashMethod.gh_sigbytes = 20;
@@ -301,12 +300,30 @@ LoadDiabloConfig(int ac, char **av)
 		} else if (versOk == 0) {
 		    optErr = 0;
 		} else if (strcasecmp(cmd, "hash") == 0) {
+		    /*
+		     * The ocrc method and a second method after "/" (tried
+		     * when the first misses, for a history from Diablo 1.13)
+		     * are no longer supported.  The history does not record
+		     * its method, so this line is all that tells of a history
+		     * written with them: stop with what to do, instead of
+		     * reading it with another method.
+		     */
 		    char *p2;
 		    if ((p2 = strchr(opt, '/')) != NULL)
 			*p2++ = 0;
-		    optErr = SetHashMethod(opt, &DOpts.HashMethod);
-		    if (p2)
-			optErr = SetHashMethod(p2, &DOpts.CompatHashMethod);
+		    if (strcasecmp(opt, "ocrc") == 0) {
+			exitMe = 1;
+			optErr = 0;
+			fprintf(stderr, "diablo.config: hash ocrc is no longer supported: rebuild the history (and a reader's overview) with hash crc or prime; with only this line removed, nothing written with ocrc is found\n");
+			logit(LOG_CRIT, "diablo.config: hash ocrc is no longer supported: rebuild the history (and a reader's overview) with hash crc or prime; with only this line removed, nothing written with ocrc is found");
+		    } else if ((optErr = SetHashMethod(opt, &DOpts.HashMethod)) == 0 &&
+								p2 != NULL) {
+			exitMe = 1;
+			fprintf(stderr, "diablo.config: hash %s/%s: a second method after \"/\" is no longer supported: use \"hash %s\" (history entries written with %s are no longer found)\n",
+							opt, p2, opt, p2);
+			logit(LOG_CRIT, "diablo.config: hash %s/%s: a second method after \"/\" is no longer supported: use \"hash %s\" (history entries written with %s are no longer found)",
+							opt, p2, opt, p2);
+		    }
 		} else if (strcasecmp(cmd, "msgidhash") == 0) {
 		    optErr = 0;
 		    if (strcasecmp(opt, "hash") == 0)
@@ -1022,8 +1039,6 @@ dumpConfigFeeder(FILE *fo, char *cmd)
 			     break;
 	    case HASH_CRC: fprintf(fo, "crc");
 			     break;
-	    case HASH_OCRC: fprintf(fo, "ocrc");
-			     break;
 	    default: fprintf(fo, "UNKNOWN");
 			break;
 	}
@@ -1303,8 +1318,6 @@ SetHashMethod(const char *opt, int *pmethod)
 	*pmethod = HASH_PRIME;
     } else if (strcasecmp(opt, "crc") == 0) {
 	*pmethod = HASH_CRC;
-    } else if (strcasecmp(opt, "ocrc") == 0) {
-	*pmethod = HASH_OCRC;
     } else {
 	optErr = 1;
     }
