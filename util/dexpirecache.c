@@ -9,11 +9,8 @@
 
 #include "defs.h"
 #include <sys/param.h>
-#if !defined(_AIX) && !USE_SYS_VFS
+#if !USE_SYS_VFS
 #include <sys/mount.h>
-#endif
-#ifdef _AIX
-#include <sys/statfs.h>
 #endif
 
 #if USE_SYSV_STATFS
