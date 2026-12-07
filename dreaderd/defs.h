@@ -522,13 +522,6 @@ typedef struct TimeRestrict {
 #define BLOCK_ERROR	1
 #define BLOCK_END	2
 
-#ifdef __linux__
-#define USE_AIO		0
-#define USE_LINUX_KAIO	0
-#else
-#define USE_AIO		0
-#endif
-
 /*
  * Spool read buffer for local article fetches.  NNSLA_Loop reads an article
  * through it in one blocking loop, so a larger buffer only means fewer read()
@@ -545,12 +538,7 @@ typedef struct TimeRestrict {
 #define DFA_PATHBUF	(DFA_PATHWS + 66)
 
 typedef struct DirectFileAccess {
-#if USE_AIO
-    struct aiocb *dfa_AIOcb;
-    int		lock;
-#else
     int		dfa_Fd;
-#endif
     int		dfa_Size;
     char	dfa_Buffer[DFA_BUFSIZE];
     char	dfa_Field[MAX_HDR_CC];
