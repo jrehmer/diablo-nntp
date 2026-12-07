@@ -676,7 +676,7 @@ type staleOpts struct {
 	bareLF bool // control messages (group control.cancel) whose headers end with a bare LF: the
 	// Xref: goes after the body
 	emptyLine  bool // with bareLF: an empty body line, before which the Xref: goes
-	msgidForms bool // another Message-ID: header first, and the article's own folded
+	msgidForms bool // the article's Message-ID: folded onto a second line
 	emptyHost  bool // dreaderd -X '': the reader writes "Xref:  e2e.test:<n>" (no host)
 }
 
@@ -689,16 +689,16 @@ func startReaderExtra(t *testing.T, s *Site, extra ...string) {
 	s.Proc = startOnListener(t, listenOn(t, s.Addr), o, s.Addr)
 }
 
-// withMsgIDForms puts the Message-ID: header of a (id) on two lines and another Message-ID:
-// header, other, before it: the feed hashes the last one, joined.
-func withMsgIDForms(a []string, id, other string) []string {
+// withMsgIDForms puts the Message-ID: header of a (id) on two lines: the feed hashes the value
+// joined. (A second Message-ID: header is no longer fed: the feed refuses it since D-402.)
+func withMsgIDForms(a []string, id string) []string {
 	for k, l := range a {
 		if l == "Message-ID: "+id {
 			a = append(a[:k:k], append([]string{"Message-ID:", "\t" + id}, a[k+1:]...)...)
 			break
 		}
 	}
-	return append([]string{"Message-ID: " + other}, a...)
+	return a
 }
 
 // asControlLF makes a an article the reader keeps with its body (a control message: a cancel of
@@ -774,8 +774,7 @@ func newStaleSite(t *testing.T, o staleOpts) (*Site, string, string, string) {
 		a, n = append(a, "", "end"), append(n, "", "end")
 	}
 	if o.msgidForms {
-		other := strings.Replace(id, "@", ".x@", 1)
-		a, n = withMsgIDForms(a, idA, other), withMsgIDForms(n, idN, other)
+		a, n = withMsgIDForms(a, idA), withMsgIDForms(n, idN)
 	}
 	if o.bareLF {
 		// the same target for both: the two headers stay the same length
@@ -882,8 +881,7 @@ func TestReaderLargeArtnumsStaleRecord(t *testing.T) {
 }
 
 // TestDgrpctlMasscancelStaleRecord: in the fixture of newStaleSite (distinct Message-IDs, each
-// article with another Message-ID: header first and its own folded: the record's hash is that
-// of the last, joined),
+// article's Message-ID: folded: the record's hash is that of the value, joined),
 // "dgrpctl masscancel" of 1's Message-ID cancels 1's record, met on the slot of S, and reports
 // it as e2e.test:1, the number the record belongs to (its header is in 1's data file, not S's);
 // masscancel of N's Message-ID reports e2e.test:N. Afterwards N is gone (STAT 423). **Fails**
@@ -1051,14 +1049,14 @@ func TestDgrpctlMasscancelSlaveOrder(t *testing.T) {
 
 // TestReaderLargeArtnumsMessageIDForms: three articles from 2^31+1 in control.cancel, control
 // messages with a bare-LF blank line (the reader's Xref: then goes after the body, and
-// OverHeaderIsArticle() reads it there): a plain Message-ID: header; another Message-ID: header
-// before the article's own (the feed indexes the last one); and the Message-ID folded onto the
-// next line. LISTGROUP and XOVER of the three list all three, and STAT of the first two answers
+// OverHeaderIsArticle() reads it there): a plain Message-ID: header; the header name spelled
+// "Message-Id:"; and the Message-ID folded onto the next line. (Another Message-ID: header
+// before the article's own is no longer fed: the feed refuses it since D-402.) LISTGROUP and XOVER of the three list all three, and STAT of the first two answers
 // 223. Passes on 6e7519f0 too (coverage: no form of header hides the article; the Message-ID
 // forms in the hash check are covered by TestDgrpctlMasscancelStaleRecord).
 func TestReaderLargeArtnumsMessageIDForms(t *testing.T) {
 	const first = 1<<31 + 1
-	_, spool := spoolStore(t) // no body is read: the spool's Message-ID check would refuse two
+	_, spool := spoolStore(t) // no body is read
 	const g = "control.cancel"
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", "e2e.other", g}})
 	s.Run(t, "dgrpctl", "adjust", g, "NE", "="+strconv.FormatInt(first-1, 10))
@@ -1068,7 +1066,12 @@ func TestReaderLargeArtnumsMessageIDForms(t *testing.T) {
 	for i, id := range ids {
 		arts[i] = newArticle(id, "e2e.test", subjectOf(i), fmt.Sprintf("body %d", i))
 	}
-	arts[1] = append([]string{"Message-ID: " + msgID(t)}, arts[1]...)
+	for k, l := range arts[1] {
+		if l == "Message-ID: "+ids[1] {
+			arts[1][k] = "Message-Id: " + ids[1]
+			break
+		}
+	}
 	for i := range arts {
 		arts[i] = asControlLF(arts[i], strings.Replace(ids[i], "@", ".c@", 1))
 	}

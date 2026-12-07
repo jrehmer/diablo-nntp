@@ -225,6 +225,9 @@ headerValue(const char *v, int vlen, int sep, char *sbuf, int sbufLen)
  *		      (NNFeedOverview()): logical lines before the blank line
  *		      (CR LF or a bare LF).  The values (after the colon) go
  *		      to *pmv, *pmlen and *pxv, *pxlen, NULL if absent.
+ *		      Since D-402 the feed refuses an article with more than
+ *		      one Message-ID:, but overview data written before can
+ *		      hold one.
  */
 static void
 overHeaderScan(const char *r, int len, const char **pmv, int *pmlen,
