@@ -169,11 +169,15 @@ func TestD426CanLockLongUser(t *testing.T) {
 }
 
 // TestD426RadiusLongPassword: with RADIUS, the longest password the library sends whole in
-// User-Password (radcli: AUTH_PASS_LEN, 112 octets; libradius: 128, RFC 2865 5.2) logs in, and
-// the server gets all of it. A longer password whose first 112 (128) characters are the stored
-// password is refused (481) and not sent: radcli would cut it, and the server would accept the
-// cut password. Skipped without RADIUS. Fails on e58dade1 (a password of 64 or more characters
-// got 501).
+// User-Password logs in, and the server gets all of it: 128 octets (RFC 2865 5.2) with
+// libradius and with a radcli that sends that many, 112 with a radcli whose AUTH_PASS_LEN is
+// 112 (Debian 13's; the radcli of the Fedora, openSUSE, Arch and Alpine CI jobs sent a
+// password of 121 octets whole). The test learns which from a password of 128 octets: it
+// logs in and arrives whole, or (radcli only) it is refused with the log line for 112 and
+// not sent. A longer password whose first 112 (128) octets are the stored password is
+// refused (481) and not sent: the library would cut it, and the server would accept the cut
+// password. Skipped without RADIUS. Fails on e58dade1 (a password of 64 or more characters
+// got 501); on 53d432c9 it failed where radcli sends 128 (it expected 112 of every radcli).
 func TestD426RadiusLongPassword(t *testing.T) {
 	ok, radcli := radiusBuild(t)
 	if !ok {
@@ -182,12 +186,11 @@ func TestD426RadiusLongPassword(t *testing.T) {
 	if !radcli && radiusNoMsgAuth(t) {
 		t.Skip("this libradius cannot add a Message-Authenticator: every RADIUS login is refused")
 	}
-	max := 128
-	if radcli {
-		max = 112
-	}
-	whole := longAuthName("rp", max)
-	srv := startFakeRadius(t, "testing123", map[string]radiusUser{"whole": {pass: whole}, "prefix": {pass: whole}})
+	pass128 := longAuthName("rp", 128)
+	pass112 := pass128[:112]
+	srv := startFakeRadius(t, "testing123", map[string]radiusUser{
+		"whole128": {pass: pass128}, "whole112": {pass: pass112},
+		"prefix128": {pass: pass128}, "prefix112": {pass: pass112}})
 	conf := filepath.Join(t.TempDir(), "radius.conf")
 	if err := os.WriteFile(conf, []byte(fmt.Sprintf("auth 127.0.0.1:%d testing123 2 1\n", srv.port())), 0o644); err != nil {
 		t.Fatal(err)
@@ -200,22 +203,39 @@ func TestD426RadiusLongPassword(t *testing.T) {
 		code, _ := c.Cmd("AUTHINFO PASS %s", pass)
 		return code
 	}
-	if code := login("whole", whole); code != 281 {
-		t.Errorf("a password of %d characters: %d, want 281", max, code)
+	refused := func(user string, max int) string {
+		return fmt.Sprintf("radius: the password of %s has more than %d octets, which RADIUS cannot send whole, login refused", user, max)
 	}
-	if code := login("prefix", whole+"-too-long"); code != 481 {
-		t.Errorf("a password of %d characters whose first %d are right: %d, want 481", max+9, max, code)
+	max := 128
+	switch code := login("whole128", pass128); {
+	case code == 281:
+	case code == 481 && radcli && strings.Contains(generalLog(s), refused("whole128", 112)):
+		max = 112
+	default:
+		t.Fatalf("a password of 128 octets: %d, want 281, or 481 and %q (a radcli that sends 112)", code, refused("whole128", 112))
+	}
+	t.Logf("this build sends a password of up to %d octets whole", max)
+	whole, user, prefix := pass128, "whole128", "prefix128"
+	if max == 112 {
+		whole, user, prefix = pass112, "whole112", "prefix112"
+		if code := login(user, whole); code != 281 {
+			t.Errorf("a password of 112 octets: %d, want 281", code)
+		}
+	}
+	if code := login(prefix, whole+"-too-long"); code != 481 {
+		t.Errorf("a password of %d octets whose first %d are right: %d, want 481", max+9, max, code)
 	}
 	for _, r := range srv.requests() {
-		if r.user == "whole" && r.pass != whole {
-			t.Errorf("the server got a password of %d characters for whole, want %d", len(r.pass), max)
-		}
-		if r.user == "prefix" {
-			t.Errorf("the password of %d characters was sent (%d characters arrived)", max+9, len(r.pass))
+		switch r.user {
+		case user:
+			if r.pass != whole {
+				t.Errorf("the server got a password of %d octets for %s, want %d", len(r.pass), user, max)
+			}
+		case "whole128", "prefix112", "prefix128":
+			t.Errorf("the password of %s was sent (%d octets arrived)", r.user, len(r.pass))
 		}
 	}
-	line := fmt.Sprintf("radius: the password of prefix has more than %d characters, which RADIUS cannot send whole, login refused", max)
-	if !strings.Contains(generalLog(s), line) {
+	if line := refused(prefix, max); !strings.Contains(generalLog(s), line) {
 		t.Errorf("no %q in the log", line)
 	}
 }
@@ -290,7 +310,7 @@ func TestD426ServerLoginLength(t *testing.T) {
 			hosts := "127.0.0.1\ts1p" + strconv.Itoa(srv.Port()) + "\tlogin=" + user + " password=" + c.pass + "\n"
 			s := NewReaderSite(t, ReaderOptions{Spool: srv, Files: map[string]string{"dserver.hosts": hosts}})
 			if !c.used {
-				line := "dserver.hosts: login or password for 127.0.0.1 has more than 254 characters, not used"
+				line := "dserver.hosts: login or password for 127.0.0.1 has more than 254 octets, not used"
 				testkit.WaitFor(t, 10*time.Second, "the refusal in the log", func() bool {
 					return strings.Contains(generalLog(s), line)
 				})
