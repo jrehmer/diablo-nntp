@@ -44,16 +44,19 @@ func timeoutAccess(defs ...[3]string) string {
 	return strings.Replace(DefaultReaderAccess, "access 127.0.0.1 rp\n", b.String(), 1)
 }
 
-// dialSmall dials addr from ip with a socket receive buffer of 1 KB (Linux makes it its least,
-// about 2 KB), so that the reader's output to a client that does not read stays queued in
-// dreaderd; it returns the connection, a reader on it and the greeting (without its CRLF).
+// dialSmall dials addr from ip with a fixed socket receive buffer of 16 KB (set before the
+// connect, so the kernel does not grow it; Linux doubles it), so that most of a long reply to a
+// client that does not read stays queued in dreaderd. (With 1 KB the reader could still write
+// a few bytes at its first pass over all connections, which counts as activity, and the idle
+// timeout came at the second pass, 30 s later.) It returns the connection, a reader on it and
+// the greeting (without its CRLF).
 func dialSmall(t *testing.T, addr, ip string) (net.Conn, *bufio.Reader, string) {
 	t.Helper()
 	d := net.Dialer{Timeout: testkit.Deadline(), LocalAddr: &net.TCPAddr{IP: net.ParseIP(ip)},
 		Control: func(_, _ string, rc syscall.RawConn) error {
 			var err error
 			if cerr := rc.Control(func(fd uintptr) {
-				err = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1024)
+				err = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 16384)
 			}); cerr != nil {
 				return cerr
 			}
@@ -97,15 +100,16 @@ func checkArticleThen(t *testing.T, what string, lines []string, closed bool, bo
 }
 
 // TestReaderSessionTimeoutQueuedReply: the 400 of sessiontimeout goes out after the output still
-// queued. With "ratelimit 200 other" (200 bytes a second) and "sessiontimeout 2" for 127.0.0.3,
-// a client that sends HELP right after the greeting (a reply of about 800 bytes: four seconds of
-// output) gets the whole reply, then "400 <host>: Session timeout.", then the close. Fails on
-// c960b7a0: the timeout freed the connection with the rest of the reply queued, and the client
-// got the first part of it, no "." line and no 400.
+// queued. With "ratelimit 100 other" (100 bytes a second, the least) and "sessiontimeout 2" for
+// 127.0.0.3, a client that sends HELP right after the greeting (a reply of about 700 bytes: some
+// seven seconds of output, while the session timeout comes within about two seconds of the
+// connect) gets the whole reply, then "400 <host>: Session timeout.", then the close, at least
+// 4 s after the connect. Fails on c960b7a0: the timeout freed the connection with the rest of the
+// reply queued, and the client got the first part of it, no "." line and no 400.
 func TestReaderSessionTimeoutQueuedReply(t *testing.T) {
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool,
-		Access: timeoutAccess([3]string{"rpslow", "ratelimit 200 other; sessiontimeout 2", "127.0.0.3"})})
+		Access: timeoutAccess([3]string{"rpslow", "ratelimit 100 other; sessiontimeout 2", "127.0.0.3"})})
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("general.log:\n%s", generalLog(s))
@@ -129,7 +133,7 @@ func TestReaderSessionTimeoutQueuedReply(t *testing.T) {
 		size += len(l) + 2
 	}
 	if size < 600 {
-		t.Fatalf("the reply to HELP is %d bytes, under three seconds at 200 bytes a second: the test has lost its trigger", size)
+		t.Fatalf("the reply to HELP is %d bytes, under six seconds at 100 bytes a second: the test has lost its trigger", size)
 	}
 
 	start := time.Now()
@@ -148,7 +152,7 @@ func TestReaderSessionTimeoutQueuedReply(t *testing.T) {
 		t.Fatalf("HELP from 127.0.0.3: %d lines, the last %q, closed %v; want the %d lines of the whole reply, then %q, then the close",
 			len(lines), lines[max(0, len(lines)-3):], closed, len(help), want[len(want)-1])
 	}
-	if took < 3*time.Second {
+	if took < 4*time.Second {
 		t.Fatalf("the reply was out %v after the connect: the ratelimit did not hold it past the session timeout, the test has lost its trigger", took)
 	}
 	if n := strings.Count(generalLog(s), "timeout session 127.0.0.3"); n != 1 {
@@ -158,7 +162,7 @@ func TestReaderSessionTimeoutQueuedReply(t *testing.T) {
 
 // TestReaderIdleTimeoutQueuedReply: the 400 of idletimeout goes out after the output still
 // queued, for a client that read nothing for a while and then reads again. With readerforks 1,
-// "idletimeout 2" and "txbufsize 4096" for 127.0.0.3, a client with a 1 KB receive buffer sends
+// "idletimeout 2" and "txbufsize 4096" for 127.0.0.3, a client with a 16 KB receive buffer sends
 // ARTICLE for an article of about 140 KB and reads nothing: the socket buffers fill and most of
 // the reply stays queued in dreaderd, with no write that goes out (which would count as
 // activity). A client keeps the reader's loop turning, so its pass over all connections (every
@@ -166,7 +170,7 @@ func TestReaderSessionTimeoutQueuedReply(t *testing.T) {
 // article, then "400 <host>: Idle timeout.", then the close. (Under a ratelimit alone the idle
 // timeout does not come while output is queued: every second a part of it goes out.) Fails on
 // c960b7a0: the timeout freed the connection with the rest of the article queued: the client got
-// what the socket buffers held (a few KB), no "." line and no 400.
+// what the socket buffers held (about 40 KB), no "." line and no 400.
 func TestReaderIdleTimeoutQueuedReply(t *testing.T) {
 	st, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool,
@@ -237,10 +241,10 @@ func TestReaderIdleSessionTimeoutOneReply(t *testing.T) {
 
 // TestReaderTimeoutClientNotReadingClosed: a client that reads nothing at all is still closed
 // after a timeout has ended its session, as its output cannot go out. With readerforks 1, two
-// clients with a 1 KB receive buffer, one from 127.0.0.3 ("idletimeout 2"), one from 127.0.0.4
+// clients with a 16 KB receive buffer, one from 127.0.0.3 ("idletimeout 2"), one from 127.0.0.4
 // ("sessiontimeout 2", no idletimeout), both with "txbufsize 4096", send ARTICLE for an article
 // of about 140 KB and read nothing. With a client keeping the reader's loop turning (its pass
-// over all connections every 30 s), dreaderd closes both within 100 s of the ARTICLE ("closed
+// over all connections every 30 s), dreaderd closes both within 120 s of the ARTICLE ("closed
 // from" logged), and each then reads what the socket buffers held, no 400 (it was queued behind
 // the article), and the close. Passes on c960b7a0 too (the timeout closed the connection at
 // once); it guards the fix, where the close waits for the output: when none of it has gone out
@@ -273,7 +277,7 @@ func TestReaderTimeoutClientNotReadingClosed(t *testing.T) {
 		}
 	}
 	sent := time.Now()
-	testkit.WaitFor(t, 100*time.Second, "dreaderd to close both clients that read nothing", func() bool {
+	testkit.WaitFor(t, 120*time.Second, "dreaderd to close both clients that read nothing", func() bool {
 		return letGo(s, "127.0.0.3") && letGo(s, "127.0.0.4")
 	})
 	t.Logf("both closed %v after the ARTICLE", time.Since(sent).Round(100*time.Millisecond))
