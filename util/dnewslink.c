@@ -342,7 +342,6 @@ int BytesPend = 0;
 int PipeOpt = 0;
 int RealTimeOpt = 0;
 char *NotifyOpt = NULL;
-int ArticleStatOpt = 0;
 int SpoolFault = SPOOL_OK;	/* why the last article could not be read */
 int SpoolErrno = 0;		/* and the errno, for SPOOL_ERR */
 /*
@@ -683,9 +682,6 @@ main(int ac, char **av)
 	    break;
 	case 'w':
 	    WaitTime = strtol(((*ptr) ? ptr : av[++i]), NULL, 0);
-	    break;
-	case 'x':
-	    ArticleStatOpt = 1;
 	    break;
         case 'Z':
             CompressMode = strtol(((*ptr) ? ptr : av[++i]), NULL, 0);
@@ -2886,24 +2882,17 @@ spoolArtPath(const char *relPath)
  * ArticleCheck() - can the spool file of a queue entry be opened?
  * SPOOL_OK, or why not (SpoolFault).  Looked up in the open-file cache
  * that the article is mapped from later, so an article whose file is
- * still open (or opens now) can be sent.  With -x the file must also
- * still exist by name.
+ * still open (or opens now) can be sent.
  */
 int
 ArticleCheck(const char *relPath)
 {
     const char *path = spoolArtPath(relPath);
-    struct stat st;
 
     SpoolFault = SPOOL_OK;
     SpoolErrno = 0;
     if (path == NULL) {
 	SpoolFault = SPOOL_BAD;
-	return(SpoolFault);
-    }
-    if (ArticleStatOpt && stat(path, &st) == -1) {
-	SpoolErrno = errno;
-	SpoolFault = (errno == ENOENT || errno == ENOTDIR) ? SPOOL_GONE : SPOOL_ERR;
 	return(SpoolFault);
     }
     return(cdcheck(path));

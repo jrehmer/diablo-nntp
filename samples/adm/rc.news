@@ -118,8 +118,8 @@ cd /news
 # override the diablo.config options):
 #
 #	-f0	turn off fast-copy (default: on)
-#	-T n	set n byte transmit buffer
-#	-R n	set n byte receive buffer
+#	-ST n	set n byte transmit buffer
+#	-SR n	set n byte receive buffer
 #	-F n	set maximum number of feed-only forks
 #	-D n	set number of DNS/auth resolver procs (use diablo.config
 #		instead)
@@ -133,7 +133,7 @@ cd /news
 #	-x str	set the name of the master we are slaved to
 #
 # setenv HOME ~news
-# dbin/dreaderd -T 8192 -R 4096 -F 4 -P 119 -P 434 -p DIFFNEWSPATHNAME "-s                                                          "
+# dbin/dreaderd -ST 8192 -SR 4096 -F 4 -P 119 -P 434 -p DIFFNEWSPATHNAME "-s                                                          "
 #
 # --------------------------------------------------------------------
 # Feeder only stuff

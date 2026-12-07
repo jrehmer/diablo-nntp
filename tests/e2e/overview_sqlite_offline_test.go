@@ -63,7 +63,6 @@ func TestOfflineOverviewSQLite(t *testing.T) {
 	}
 	for _, fixture := range []struct{ name, layout, hash string }{
 		{"crc", "crc", "crc"},
-		{"crc_with_ocrc", "crc", "ocrc"},
 		{"hierarchy", "hierarchy", "crc"},
 		{"md5_32_with_prime", "md5-32/32/32", "prime"},
 		{"md5_32_at_group_root", `md5-32:1\1`, "crc"},

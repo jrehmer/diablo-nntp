@@ -168,7 +168,6 @@ typedef	long long	artno_t;
 
 #define HASH_PRIME	0
 #define HASH_CRC	1
-#define HASH_OCRC	2
 
 /* msgidhash: the hash of Message-IDs (msgidhash(), lib/hash.c; D-210) */
 #define MSGIDHASH_HASH		0	/* hhash(), the "hash" method (default) */
@@ -260,7 +259,6 @@ typedef struct BindList {
 struct DiabloOpts {
     int HashMethod;
     uint32 HashSize;
-    int CompatHashMethod;
     int FeederXRefSlave;
     int FeederXRefSync;
     int FeederActiveEnabled;
@@ -581,7 +579,6 @@ typedef struct NewslinkInfo {
     int			li_Priority;
     int			li_Compress;
     int			li_QueueSkip;
-    int			li_ArticleStat;
     int			li_NoBatch;
     char		*li_LogArts;
     char		*li_Hours;

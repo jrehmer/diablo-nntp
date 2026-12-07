@@ -116,7 +116,6 @@ initDOpts(void)
      */
     memset(&DOpts, 0, sizeof(DOpts));
     DOpts.HashMethod = HASH_CRC;
-    DOpts.CompatHashMethod = HASH_CRC;
     DOpts.MsgIdHashMethod = MSGIDHASH_HASH;
     DOpts.ReaderGroupHashMethod.gh_type = HASHGRP_CRC;
     DOpts.ReaderGroupHashMethod.gh_sigbytes = 20;
@@ -300,16 +299,29 @@ LoadDiabloConfig(int ac, char **av)
 			versOk = 1;
 		} else if (versOk == 0) {
 		    optErr = 0;
-		} else if (strcasecmp(cmd, "expire") == 0) {
-			/* Now unused */
-		    optErr = 0;
 		} else if (strcasecmp(cmd, "hash") == 0) {
+		    /*
+		     * The ocrc method and a second lookup method after "/"
+		     * (tried when the first misses, for a history from
+		     * Diablo 1.13) are no longer supported: stop, saying what
+		     * to use, rather than go on with another method.
+		     */
 		    char *p2;
 		    if ((p2 = strchr(opt, '/')) != NULL)
 			*p2++ = 0;
-		    optErr = SetHashMethod(opt, &DOpts.HashMethod);
-		    if (p2)
-			optErr = SetHashMethod(p2, &DOpts.CompatHashMethod);
+		    if (strcasecmp(opt, "ocrc") == 0) {
+			exitMe = 1;
+			optErr = 0;
+			fprintf(stderr, "diablo.config: hash ocrc is no longer supported: use hash crc (or prime)\n");
+			logit(LOG_CRIT, "diablo.config: hash ocrc is no longer supported: use hash crc (or prime)");
+		    } else if ((optErr = SetHashMethod(opt, &DOpts.HashMethod)) == 0 &&
+								p2 != NULL) {
+			exitMe = 1;
+			fprintf(stderr, "diablo.config: hash %s/%s: a second lookup method after \"/\" is no longer supported: use \"hash %s\"\n",
+							opt, p2, opt);
+			logit(LOG_CRIT, "diablo.config: hash %s/%s: a second lookup method after \"/\" is no longer supported: use \"hash %s\"",
+							opt, p2, opt);
+		    }
 		} else if (strcasecmp(cmd, "msgidhash") == 0) {
 		    optErr = 0;
 		    if (strcasecmp(opt, "hash") == 0)
@@ -345,10 +357,6 @@ LoadDiabloConfig(int ac, char **av)
 		    } else if (strcasecmp(opt, "off") == 0) {
 			optErr = 0;
 			DOpts.FeederActiveEnabled = 0;
-		    } else if (opt[0] == '/') {
-			optErr = 0;
-			DOpts.FeederActiveEnabled = 1;
-			ServerDActivePat = strdup(opt);
 		    }
 		} else if (strcasecmp(cmd, "hiscachesize") == 0) {
 		    int hsize = atoi(opt);
@@ -688,8 +696,7 @@ SetCommand(FILE *fo, char *cmd, char *opt, int *cmdErr)
 		SetPCommitExpire(-1, atoi(opt), -1);
 		optErr = 0;
 	    }
-	} else if (strcasecmp(cmd, "slave") == 0 ||
-			strcasecmp(cmd, "feederxrefslave") == 0) {
+	} else if (strcasecmp(cmd, "feederxrefslave") == 0) {
 	    if (opt) {
 		DOpts.FeederXRefSlave = enabled(opt);
 		optErr = 0;
@@ -1021,8 +1028,6 @@ dumpConfigFeeder(FILE *fo, char *cmd)
 			     break;
 	    case HASH_CRC: fprintf(fo, "crc");
 			     break;
-	    case HASH_OCRC: fprintf(fo, "ocrc");
-			     break;
 	    default: fprintf(fo, "UNKNOWN");
 			break;
 	}
@@ -1302,8 +1307,6 @@ SetHashMethod(const char *opt, int *pmethod)
 	*pmethod = HASH_PRIME;
     } else if (strcasecmp(opt, "crc") == 0) {
 	*pmethod = HASH_CRC;
-    } else if (strcasecmp(opt, "ocrc") == 0) {
-	*pmethod = HASH_OCRC;
     } else {
 	optErr = 1;
     }
