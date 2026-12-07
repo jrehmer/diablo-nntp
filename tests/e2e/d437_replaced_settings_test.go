@@ -14,18 +14,23 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
 
-// What diablo.config with "hash ocrc" or "hash crc/prime" makes every program say (on
-// standard error and at LOG_CRIT) before "critical error parsing diablo.config, exiting.".
+// What diablo.config with "hash ocrc" (with msgidhash hash, the default, or siphash), "hash
+// crc/prime" or "hash crc/crc" makes every program say (on standard error and at LOG_CRIT)
+// before "critical error parsing diablo.config, exiting.".
 const (
-	ocrcRefused        = "diablo.config: hash ocrc is no longer supported: rebuild the history (and a reader's overview) with hash crc or prime; with only this line removed, nothing written with ocrc is found"
+	ocrcRefused        = "diablo.config: hash ocrc is no longer supported: with msgidhash hash the history was written with it, so do not only change the line: set hash crc, build a new history with it into a new file and keep the old one, and give a reader a new overview (see the release notes)"
+	ocrcRefusedSiphash = "diablo.config: hash ocrc is no longer supported: set hash crc; with msgidhash siphash the history does not use it, but with readergrouphash crc or md5 with /N the reader's overview file names do: give such a reader a new overview"
 	secondHashRefused  = `diablo.config: hash crc/prime: a second method after "/" is no longer supported: use "hash crc" (history entries written with prime are no longer found)`
+	sameSecondRefused  = `diablo.config: hash crc/crc: a second method after "/" is no longer supported: use "hash crc"`
 	configParseRefused = "critical error parsing diablo.config, exiting."
 )
 
@@ -87,7 +92,9 @@ func diabloStartRefused(t *testing.T, s *Site) string {
 // with status 1 at start, saying "Unknown diablo.config command: <keyword> <value>" and
 // "critical error parsing diablo.config, exiting.". The replacements (feederxrefslave on,
 // active on with path_server_dactive naming that file) start, and dpath server_dactive names
-// the file. Fails on 9b74c4d8: the removed keywords were taken and diablo started.
+// the file. "hash crc/crc" (the same method twice) is refused too, but without the note that
+// entries of the second method are no longer found: the second lookup could find nothing the
+// first missed. Fails on 9b74c4d8: the removed keywords were taken and diablo started.
 func TestReplacedConfigKeywordsRefused(t *testing.T) {
 	for _, c := range []struct{ name, key, value string }{
 		{"expire", "expire", "feeder"},
@@ -106,6 +113,15 @@ func TestReplacedConfigKeywordsRefused(t *testing.T) {
 			}
 		})
 	}
+	t.Run("same second hash method", func(t *testing.T) {
+		s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"hash": "crc/crc"}})
+		out := diabloStartRefused(t, s)
+		for _, want := range []string{sameSecondRefused + "\n", configParseRefused} {
+			if !strings.Contains(out, want) {
+				t.Errorf("diablo with hash crc/crc: no %q in its output:\n%s", want, out)
+			}
+		}
+	})
 	t.Run("replacements", func(t *testing.T) {
 		s := NewSite(t, SiteOptions{
 			Config: map[string]string{"feederxrefslave": "on", "active": "on", "path_server_dactive": "%s/elsewhere.kp"},
@@ -224,5 +240,80 @@ func TestDreaderdBufferOptionsUnknown(t *testing.T) {
 	}
 	if out, err := s.TryRun("dreaderd", "-SR", "4096", "-ST", "8192", "-V"); err != nil || !strings.Contains(out, "DIABLO Version") {
 		t.Errorf("dreaderd -SR 4096 -ST 8192 -V: %v\n%s\nwant the version and exit status 0", err, out)
+	}
+}
+
+// dstartReaderRefused runs "dstart dreaderd args..." for a reader site and returns its output
+// once it has exited with status 1. A dreaderd that greets on the site's port, or still runs
+// after 15 s, took the options: its process group is killed and the test fails.
+func dstartReaderRefused(t *testing.T, s *Site, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(filepath.Join(s.Bin, "dstart"), append([]string{"dreaderd"}, args...)...)
+	cmd.Dir = s.Dir
+	cmd.Env = append(os.Environ(), s.Env...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.WaitDelay = 3 * time.Second
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
+		select {
+		case err := <-done:
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+				t.Errorf("dstart dreaderd %s: exited (%v), want exit status 1:\n%s", strings.Join(args, " "), err, out.String())
+			}
+			return out.String()
+		case <-time.After(200 * time.Millisecond):
+		}
+		if readerGreeting(s.Addr) != "" {
+			break
+		}
+	}
+	syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	<-done
+	t.Errorf("dstart dreaderd %s: dreaderd started, the options were taken\n%s", strings.Join(args, " "), out.String())
+	return out.String()
+}
+
+// TestDstartReaderBufferOptions: dstart opens the listening socket and runs path_home/dbin/
+// dreaderd with -b and the options it was given. dreaderd's buffer sizes are -SR and -ST:
+// dstart passes them on, and dreaderd sets them on the socket it is handed before it listens;
+// "dstart dreaderd ... -SR 65536 -ST 65536" gives a reader that greets on the port. -R and -T,
+// which man/dstart.8 listed for both daemons, now stop dreaderd: "dstart dreaderd ... -R 65536"
+// prints "unknown option: -R" and exits with status 1 (the same for -T). Fails on 9b74c4d8:
+// dreaderd took -R and -T and started.
+func TestDstartReaderBufferOptions(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("run as root, dstart switches to news, which cannot read the test's directory")
+	}
+	if _, err := user.Lookup("news"); err != nil {
+		t.Skip("dstart needs a user news:", err)
+	}
+	if _, err := user.LookupGroup("news"); err != nil {
+		t.Skip("dstart needs a group news:", err)
+	}
+	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Groups: []string{"e2e.test"}, NoStart: true})
+	if err := os.Mkdir(filepath.Join(s.Dir, "dbin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(s.Bin, "dreaderd"), filepath.Join(s.Dir, "dbin", "dreaderd")); err != nil {
+		t.Fatal(err)
+	}
+	// dstart runs dreaderd with an empty environment: -C names the site's diablo.config.
+	args := []string{"-C", filepath.Join(s.Dir, "diablo.config"), "-P", s.Addr, "-d", "-p", PathHost, "-h", PathHost}
+	for _, opt := range []string{"-R", "-T"} {
+		out := dstartReaderRefused(t, s, append(slices.Clone(args), opt, "65536")...)
+		if !strings.Contains(out, "unknown option: "+opt+"\n") {
+			t.Errorf("dstart dreaderd %s 65536: no \"unknown option: %s\" in its output:\n%s", opt, opt, out)
+		}
+	}
+	runDetached(t, s, exec.Command(filepath.Join(s.Bin, "dstart"), append([]string{"dreaderd"}, append(slices.Clone(args), "-SR", "65536", "-ST", "65536")...)...))
+	if g := waitGreeting(s.Addr, 15*time.Second); !strings.HasPrefix(g, "200") && !strings.HasPrefix(g, "201") {
+		t.Errorf("dreaderd started by dstart with -SR 65536 -ST 65536: greeting %q, want 200 or 201", g)
 	}
 }

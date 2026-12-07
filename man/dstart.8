@@ -27,12 +27,26 @@ Bind to this port (and host).
 .TP
 .BI \-R " size" " \fR,\fP \-T " size
 Set the receive and send buffer sizes of the socket.
+For diablo only: dreaderd no longer takes
+.B \-R
+and
+.BR \-T ;
+with them it prints "unknown option" and exits.
 .TP
 .BI \-C " diablo.config"
 Use this diablo.config.
 .TP
 .B \-V
 Print the version and exit.
+.PP
+For dreaderd, give the buffer sizes as
+.BI \-SR " size"
+and
+.BI \-ST " size"
+(or
+.BI \-S " size"
+for both): dstart passes them on, and dreaderd sets them on the socket
+it is given before it listens.
 .PP
 Only one IPv4 address can be bound; start dreaderd as root to listen on
 several addresses or on IPv6.
