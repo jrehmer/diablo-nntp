@@ -39,6 +39,7 @@ void sigUsr1(int SigNo);
 void sigSegVReader(int sigNo);
 static char *MaskAuthInfo(char *line);
 static void InitialTimeoutCheck(ForkDesc *desc);
+static void TimeoutEnd(Connection *conn, int idle);
 
 KPDB *KDBActive;
 int   TFd = -1;		/* thread's return fd to the parent */
@@ -486,43 +487,53 @@ ReaderTask(int fd, const char *id)
 		     */
 
 		    if (conn) {
-			int idleTimeout = 0;
-			if (conn->co_Auth.dr_ReaderDef) {
-			    if (conn->co_Auth.dr_ReaderDef->rd_IdleTimeout &&
-				    conn->co_LastActiveTime +
-				    conn->co_Auth.dr_ReaderDef->rd_IdleTimeout <=
-				    CurTime.tv_sec) {
-				logit(LOG_INFO, "timeout idle %s",
-				    conn->co_Auth.dr_Host);
-				MBLogPrintf(conn,
-				    &conn->co_TMBuf,
-				    "400 %s: Idle timeout.\r\n",
-				    conn->co_Auth.dr_VServerDef->vs_HostName
-				);
-				idleTimeout = 1;
-				NNTerminate(conn);
-			    }
+			int idleTimeout = 0;	/* close the connection now */
+			ReaderDef *rd = conn->co_Auth.dr_ReaderDef;
+
+			if (rd && conn->co_Func != NNTerminate) {
 			    /*
-			     * Not once readerinitialtimeout has ended the
-			     * session (COF_INITIALEND): its 400 is the last
-			     * line, and the close waits for the output still
-			     * queued.  The idle timeout above stays, for a
-			     * client that stops reading.
+			     * idletimeout, sessiontimeout: a session past
+			     * either gets one 400 and ends (TimeoutEnd());
+			     * the connection is closed below once the output
+			     * still queued, then the 400, has gone out.
 			     */
-			    if (conn->co_Auth.dr_ReaderDef->rd_SessionTimeout &&
-				    (conn->co_Flags & COF_INITIALEND) == 0 &&
+			    int idle = rd->rd_IdleTimeout &&
+				conn->co_LastActiveTime + rd->rd_IdleTimeout <=
+				CurTime.tv_sec;
+
+			    if (idle || (rd->rd_SessionTimeout &&
 				    conn->co_SessionStartTime +
-				    conn->co_Auth.dr_ReaderDef->rd_SessionTimeout <=
-				    CurTime.tv_sec) {
-				logit(LOG_INFO, "timeout session %s",
+				    rd->rd_SessionTimeout <= CurTime.tv_sec))
+				TimeoutEnd(conn, idle);
+			} else if (rd) {
+			    /*
+			     * The session has ended, the connection waits for
+			     * its output to go out; no more 400.  Ended by a
+			     * timeout (COF_INITIALEND, COF_TIMEOUTEND): the
+			     * session timeout no longer applies, and the idle
+			     * timeout stays, for a client that stops reading:
+			     * the connection is closed now when none of the
+			     * output has gone out for idletimeout seconds
+			     * (sessiontimeout without an idletimeout) since
+			     * the end of the session or the last write
+			     * (co_LastActiveTime).  Ended otherwise (QUIT, a
+			     * byte limit): by the idle or the session timeout.
+			     */
+			    time_t idle = rd->rd_IdleTimeout;
+			    time_t session = rd->rd_SessionTimeout;
+
+			    if (conn->co_Flags & (COF_INITIALEND|COF_TIMEOUTEND)) {
+				if (idle == 0)
+				    idle = session;
+				session = 0;
+			    }
+			    if ((idle && conn->co_LastActiveTime + idle <=
+				    CurTime.tv_sec) ||
+				(session && conn->co_SessionStartTime +
+				    session <= CurTime.tv_sec)) {
+				logit(LOG_INFO, "timeout output %s (the session had ended, its output was not taken)",
 				    conn->co_Auth.dr_Host);
-				MBLogPrintf(conn,
-				    &conn->co_TMBuf,
-				    "400 %s: Session timeout.\r\n",
-				    conn->co_Auth.dr_VServerDef->vs_HostName
-				);
 				idleTimeout = 1;
-				NNTerminate(conn);
 			    }
 			}
 			if ((!conn->co_Auth.dr_Code &&
@@ -578,6 +589,37 @@ InitialTimeoutEnd(Connection *conn)
     LogCmd(conn, '$', "initial timeout: no command");
     MBLogPrintf(conn, &conn->co_TMBuf, "400 %s: No command within %d seconds\r\n",
 	conn->co_Auth.dr_VServerDef->vs_HostName, DOpts.ReaderInitialTimeout);
+    NNTerminate(conn);
+    /*
+     * Nothing more is read from this client: a line it sends now must not
+     * wake select() pass after pass while a ratelimit timer holds the
+     * output still to go.
+     */
+    FD_CLR(conn->co_Desc->d_Fd, &RFds);
+}
+
+/*
+ * idletimeout and sessiontimeout (dreader.access): end a session past either
+ * limit with one 400, the idle one when both have passed.  As for
+ * readerinitialtimeout (InitialTimeoutEnd()), NNTerminate() only ends the
+ * session: the main loop closes the connection once the output still queued
+ * (a reply held back by a ratelimit or a full socket buffer), then the 400,
+ * has gone out.
+ *
+ * COF_TIMEOUTEND keeps the main loop from a second 400.  The time the client
+ * has for that output starts now (co_LastActiveTime), and each write that
+ * goes out starts it again: one that takes none of it for idletimeout seconds
+ * (sessiontimeout without an idletimeout) is closed without it.
+ */
+static void
+TimeoutEnd(Connection *conn, int idle)
+{
+    conn->co_Flags |= COF_TIMEOUTEND;
+    logit(LOG_INFO, "timeout %s %s", idle ? "idle" : "session",
+	conn->co_Auth.dr_Host);
+    MBLogPrintf(conn, &conn->co_TMBuf, "400 %s: %s timeout.\r\n",
+	conn->co_Auth.dr_VServerDef->vs_HostName, idle ? "Idle" : "Session");
+    conn->co_LastActiveTime = CurTime.tv_sec;
     NNTerminate(conn);
     /*
      * Nothing more is read from this client: a line it sends now must not
@@ -910,8 +952,9 @@ NNTerminate(Connection *conn)
 	ActiveCacheWriteUnlock();
     }
     /*
-     * The idle and the session timeout can both end the same connection
-     * in one pass; the lock must be given back only once.
+     * NNTerminate() runs again for a session that has ended (it is its
+     * co_Func, called on each pass until the connection is closed); the
+     * lock must be given back only once.
      */
     conn->co_ListCacheMode = ACMODE_NONE;
     MBFlush(conn, &conn->co_TMBuf);

@@ -101,8 +101,10 @@ GTOD(struct timeval *tv, void *tz)
 // stay the same for 600 ms (the reader can write no more: a write would refresh the idle
 // time). Then a preloaded gettimeofday()
 // moves the reader's clock an hour on, past both limits, the reader's next check of all
-// descriptors must end the client by both timeouts in one pass, and the client must see the
-// connection closed (not a read timeout) before the end of the answer. Then a new group: the
+// descriptors must end the client in one pass, by one timeout (since D-443 a session past both
+// limits gets one 400, the idle one, and the connection is closed once its output is out;
+// NNTerminate() runs again on each pass until then), and the client, reading again, must see
+// the connection closed (not a read timeout) before the end of the answer. Then a new group: the
 // second NEWGROUPS after it must come from the rebuilt cache again.
 //
 // The test needs LD_PRELOAD (it is skipped where preloadShim cannot build or load the
@@ -250,8 +252,8 @@ access 127.0.0.6 rp
 	if len(shimMarked(mark, "gettimeofday shifted by 3600")) == 0 {
 		t.Fatalf("no process saw the clock moved on through the injector")
 	}
-	if count("idle") != 1 || count("session") != 1 {
-		t.Fatalf("the scenario did not develop: the idle timeout fired %d and the session timeout %d times for the client, want both once in one pass",
+	if count("idle") != 1 || count("session") != 0 {
+		t.Fatalf("the scenario did not develop: the idle timeout fired %d and the session timeout %d times for the client, want the idle one once (one 400 for both)",
 			count("idle"), count("session"))
 	}
 	// the client is closed (EOF, not a read timeout), in the middle of the answer
@@ -274,7 +276,7 @@ access 127.0.0.6 rp
 	if got >= len(groups) {
 		t.Fatalf("the scenario did not develop: the client that did not read got all %d groups", got)
 	}
-	t.Logf("idle and session timeout in one pass after %d of %d groups", got, len(groups))
+	t.Logf("idle timeout (both limits past) after %d of %d groups", got, len(groups))
 
 	const added = "e2e.lcnew"
 	s.Run(t, "dgrpctl", "newgroup", added, "y")
