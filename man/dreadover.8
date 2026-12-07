@@ -22,6 +22,8 @@ will attempt to retrieve the overview information relating to an article
 in a specific group.  It will print out various technical information such
 as the files, data offsets, and sizes used to access the information.  This
 command is typically used to debug Diablo.
+The over file (a group's overview index) and the data files (its overview
+lines) are described in diablo-files(5), OVERVIEW FILES.
 The article number may be anything up to 9223372036854775807.
 The overview record keeps only the low 31 bits of the number: a slot that
 holds another article is reported as artNoMismatch (\fB\-f\fP shows it
@@ -75,7 +77,6 @@ dhisctl(8),
 dhisexpire(8),
 diablo(8),
 dicmd(8),
-diconvhist(8),
 didate(8),
 didump(8),
 diload(8),

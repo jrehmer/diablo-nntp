@@ -54,7 +54,6 @@ tos
 level
 .B \-o
 label
-.B \-x
 .B \-C
 diablo.config
 .B \-V
@@ -81,9 +80,9 @@ On any other error (permission, I/O, too many open files) the error is
 logged, the entry stays in the queue and is counted as
 .IR spoolerr .
 An article is read only when it is to be sent.  If it cannot be read then
-(a corrupt queue entry, counted as
+(a corrupt queue entry or a damaged compressed article, counted as
 .IR bad ,
-or a read error, kept as above),
+or a read error or zlib running out of memory, kept as above),
 a streaming feed sends no TAKETHIS after the 238; in IHAVE mode the peer,
 which has answered 335, gets an empty article and rejects it.  The counts
 are logged with the statistics as
@@ -166,9 +165,12 @@ feed, this is the name of the realtime queue file... usually just 'label'.
 This option turns on realtime operation, indicating that the batchfile is
 being actively appended to by another program (aka the diablo server).  This
 option enables a number of optimizations including detecting when dspoolout
-flushes/renames the active file.  When this occurs, DNewslink will attempt
-to reopen/lock the new realtime queue file and, when this succeeds, will
-delete the renamed file.  However, if deferals had to be made, DNewslink will
+flushes/renames the active file.  When this occurs, DNewslink sends the
+entries the peer deferred again, deletes the renamed file at the end of that
+pass, and then reopens/locks the new realtime queue file (unless -N ends the
+run).  However, if some of its entries were not sent (the
+peer deferred them with 431 and the session ended before they were sent again,
+or deferred them a second time), DNewslink will
 not remove the renamed file which usually results in dspoolout rerunning the 
 file as a normal spool file.
 
@@ -188,8 +190,8 @@ to feed out.  DSpoolout usually specifies 32 here.  If there are more then
 32 batch files or if dnewslink gets interrupted before completion, dspoolout
 will simply start another one.  For realtime batches dspoolout specifies a
 higher number which reflects the number of new queue files it is allowed to
-rotate through before exiting.  For queue-delayed batches (qNNNN option in
-dnntpspool.ctl), dspoolout will specify an appropriate number based on the
+rotate through before exiting.  For queue-delayed batches (queueskip option in
+dnewsfeeds), dspoolout will specify an appropriate number based on the
 number of queue files.
 
 .PP
@@ -224,24 +226,50 @@ This option will enable generation of Lines: headers in headfeed mode
 entry (the body is read and counted only for an entry without one).
 dreaderd does not need it: it takes the line count from the Bytes: line.  The Lines: header is obsolete
 (RFC 5536 3.3.1); use this only for another header-only server that wants
-one.  Specifying the 'genlines' option in dnntpspool.ctl will make dspoolout
+one.  Specifying the 'genlines' option in dnewsfeeds will make dspoolout
 pass \-L to dnewslink.
 
 .PP
 .B \-h remote-host
 .PP
 This option specifies the remote system to connect to.  See also: -P option.
+If the name has several addresses (IPv6 and IPv4), dnewslink tries each
+in the order the resolver returns them. After a connection that worked,
+the next connection tries that address first if the resolver still
+returns it. It looks the name up
+again for every connection; if that lookup fails after a connection that
+worked, it tries the address of that connection.  A resolver that does
+not answer (rather than fail) delays every connection, and every
+realtime pass, by its own timeouts (resolv.conf).  An address that does not answer, refuses the connection, or
+answers with a greeting other than 200 or 201 (for example 502 from a
+peer that lets in only the feeder's other address) is given up and the
+next one is tried.
 
 .PP
 .B \-w delay
 .PP
 This option specifies the connection fail / reconnection delay in seconds.
 The default is 10 seconds.
+In realtime mode (-r) dnewslink goes over the addresses up to five
+times, this many seconds apart, before it gives up (see -t for fewer).
+After a connection that failed it waits a third of this before it exits.
+Set per label with reconnectdelay in dnewsfeeds; dspoolout passes it.
 
 .PP
 .B \-t timeout
 .PP
 This option specifies the inactivity timeout.  The default is 10 minutes.
+It also caps the wait for one connect: dnewslink waits at most 10
+seconds, or this timeout if it is shorter, for each address of the
+remote host before it tries the next one.  It is also the inactivity
+timeout of each read of the greeting of a connected address, not a limit
+on the whole greeting: a peer that accepts the connection but sends no
+greeting costs up to this many seconds before the next address is tried.
+In realtime mode no further pass over the addresses starts once the
+greetings waited for in vain add up to this timeout.  Connect waits are
+not counted: a pass over n addresses that do not answer costs n times
+10 seconds (or this timeout if shorter), up to five times.
+Set per label with greettimeout in dnewsfeeds; dspoolout passes it.
 
 .PP
 .B \-l logFrequency
@@ -289,6 +317,12 @@ option is not given.
 This option sets the source ip address for outbound connections. It
 can be either an ip address or a hostname which will be resolved by
 DNS.
+If the name resolves to addresses of both families, the one of each
+remote address's family is used; a remote address of a family the -B
+name has no address of is skipped (logged as "no local bind address of
+family inet6").  The name is looked up again for every connection; if
+that lookup fails after a connection that worked, the addresses it had
+then are used.
 .PP
 .B \-K seconds
 .PP
@@ -313,22 +347,12 @@ Set this IP type-of-service value on the connection.
 .B \-Z level
 .PP
 Ask the peer for MODE COMPRESS and, if it agrees, compress the feed with
-this zlib level (1 to 9).  Only with zlib support.
+this zlib level (1 to 9).
 .PP
 .B \-o label
 .PP
 Take new-article notifications from diablo for this label instead of
 only polling the queue file (realtime feeds).
-.PP
-.B \-x
-.PP
-Also check with stat(2) that each queued article's spool file still exists
-before offering it.  Without
-.BR \-x ,
-dnewslink already skips an article whose spool file it cannot open
-(see above), so this option is redundant: it only also skips an article
-whose file was removed while dnewslink still has it open and could
-still send it.  Kept for compatibility.
 .PP
 .B \-C diablo.config
 .PP
@@ -359,7 +383,6 @@ dhisctl(8),
 dhisexpire(8),
 diablo(8),
 dicmd(8),
-diconvhist(8),
 didate(8),
 didump(8),
 diload(8),

@@ -35,7 +35,14 @@ Prototype void bhash(hash_t *h, const char *p, int len);
 Prototype int GFIndex(char c);
 Prototype const char *GFHash(const char *group, GroupHashType *method);
 Prototype const char *GFName(const char *group, int ftype, artno_t artBase, int wantdir, int iter, GroupHashType *method);
+Prototype const char *HierGroupNameTooLong(const char *group, const GroupHashType *method);
+Prototype void HierLongGroupNote(const char *group, const char *what, const char *why);
 static void FindGroupDir(const char *group, char *path, size_t pathsize, int full);
+Prototype int HierTopDirName(const char *name);
+Prototype void HierTopDirAdd(const char *group);
+Prototype int HierTopDirKnown(const char *name);
+static int hierComponentChar(int c);
+static int hierTopCmp(const void *a, const void *b);
 Prototype int ExtractGroupHashInfo(const char *name, int layout, char *Hash, artno_t *artBase, int *iter);
 Prototype int ExtractGroupHashInfoGz(const char *name, int layout, char *Hash, char *HashZ, artno_t *artBase, int *iter);
 static int extractMD5(const char *name, char *Hash, artno_t *artBase, int *iter);
@@ -54,13 +61,12 @@ Prototype int CacheHitsUsable(int fd, const struct CacheHitHead *chh, int r);
 
 #define POLY1   0x00600340UL
 #define POLY2   0x00F0D50BUL
-#define OPOLY2  0x00F0D50AUL
 
 #ifdef TEST
 int DOpts.HashMethod = HASH_CRC;
 #endif
 
-hash_t CrcXor[3][256];
+hash_t CrcXor[2][256];	/* by hash method: only HASH_CRC is filled */
 int    DidCrcInit;
 
 struct diablo_MD5Context HMD5ctx;
@@ -99,7 +105,7 @@ crcinit(int method)
         for (j = 0; j < 8; ++j, (v <<= 1)) {
             if (v & 0x80) {
                 h1 ^= POLY1;
-                h2 ^= (method == HASH_CRC) ? POLY2 : OPOLY2;
+                h2 ^= POLY2;
             }
             h2 = (h2 << 1);
             if (h1 & 0x80000000)
@@ -117,17 +123,15 @@ hhash(const char *msgid)
 {
     hash_t t;
 
-    if (DOpts.HashMethod == HASH_CRC || DOpts.HashMethod == HASH_OCRC) {
+    if (DOpts.HashMethod == HASH_CRC) {
 	/*
 	 * HASH_CRC  - CRC64
 	 */
 	uint32 h1 = HINIT1;
 	uint32 h2 = HINIT2;
 
-	if (DidCrcInit == 0) {
+	if (DidCrcInit == 0)
 	    crcinit(HASH_CRC);
-	    crcinit(HASH_OCRC);
-	}
 	while (*msgid) {
 	    int i = (h1 >> 24) & 255;
 	    h1 = (h1 << 8) ^ (h2 >> 24) ^ (uint32)CrcXor[DOpts.HashMethod][i].h1;
@@ -393,10 +397,23 @@ int base_encode(const void *data, int size, char **str, char *base)
   return strlen(s);
 }
 
+/*
+ * GFIndex() - the index of c in the base64 alphabet of the md5-64 hash (0 to
+ * 63), used by dexpireover -p to give each top-level directory to one worker
+ * by its first character.  A character not in the alphabet ('_', which
+ * starts a hierarchy directory of a group like "_x.y", D-330; or NUL) gets
+ * the fixed index 64, one past the alphabet (index() gives the NUL itself
+ * that index too): for '_' index() returns NULL, and NULL - base64 is no
+ * index (undefined; in practice negative or not depending on where base64
+ * is loaded, so with -p no worker, or one picked by chance, would take the
+ * directory).
+ */
 int
 GFIndex(char c)
 {
-    return(index(base64, c) - base64);
+    const char *p = (c != 0) ? index(base64, c) : NULL;
+
+    return((p != NULL) ? (int)(p - base64) : (int)sizeof(base64) - 1);
 }
 
 /*
@@ -660,6 +677,117 @@ GFName(const char *group, int gftype, artno_t artBase, int wantdir, int iter, Gr
     return(GFBuf);
 }
 
+/*
+ * HierGroupNameTooLong() - D-334: NULL when the files of group fit the file
+ *		name limit in the layout method at every article number, else
+ *		a message (static) saying why not, for the callers that create
+ *		a group in the reader's active file.  Only the hierarchy
+ *		layouts put the group name in the file names; for crc and md5
+ *		every name fits (NULL).  The limit, HIER_GROUP_NAME_MAX
+ *		characters, is worked out in lib/defs.h.  RFC 5536 section
+ *		3.1.4 sets no length limit on a newsgroup name; RFC 5537
+ *		section 5.1 lets an agent decline any control message.
+ */
+const char *
+HierGroupNameTooLong(const char *group, const GroupHashType *method)
+{
+    static char why[128];
+    size_t len = strlen(group);
+
+    if (method->gh_type != HASHGRP_HIER || len <= (size_t)HIER_GROUP_NAME_MAX)
+	return(NULL);
+    snprintf(why, sizeof(why),
+	"name of %lu characters, readergrouphash %s allows at most %d",
+	(unsigned long)len, method->gh_hierfull ? "hierarchy-full" : "hierarchy",
+	HIER_GROUP_NAME_MAX);
+    return(why);
+}
+
+/*
+ * HierLongGroupNote() - D-334: log "group <g>: <what>: <why>" (LOG_NOTICE)
+ *		for a group that is not made or not written because of the
+ *		length of its name.  A feed of crossposts names the same groups
+ *		again and again, also several in turn, so a note (the group and
+ *		what) is logged once per process (dreaderd: per feed process;
+ *		diablo: per incoming connection) while it is one of the last
+ *		HIER_NOTE_GROUPS notes logged.  So that more long groups than
+ *		the ring holds, named in turn, do not log every article, each
+ *		kind of note (what) logs at most HIER_NOTE_GROUPS notes in a
+ *		window of HIER_NOTE_WINDOW seconds counted from its first note
+ *		(a fixed window: up to twice that across a window's end), with
+ *		one line saying so when that is reached; the windows run on a
+ *		clock a wall-clock step does not move.  A note held back is not
+ *		remembered: it is logged when its group comes again after the
+ *		window, and never if the group does not come again.  what is
+ *		copied (up to HIER_NOTE_WHAT - 1 characters tell kinds apart);
+ *		more than HIER_NOTE_KINDS kinds share the last window.
+ */
+#define HIER_NOTE_GROUPS	32
+#define HIER_NOTE_WINDOW	60
+#define HIER_NOTE_KINDS		4
+#define HIER_NOTE_WHAT		64
+
+static time_t
+hierNoteNow(void)
+{
+#ifdef CLOCK_MONOTONIC
+    struct timespec ts;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+	return(ts.tv_sec);
+#endif
+    return(time(NULL));
+}
+
+void
+HierLongGroupNote(const char *group, const char *what, const char *why)
+{
+    static struct {
+	char what[HIER_NOTE_WHAT];
+	time_t winStart;
+	int winNotes;
+    } kinds[HIER_NOTE_KINDS];
+    static struct {
+	int kind;			/* index into kinds[] + 1, 0: empty */
+	char group[MAXGNAME + 1];
+    } seen[HIER_NOTE_GROUPS];
+    static int next;
+    time_t now = hierNoteNow();
+    int k;
+    int i;
+
+    for (k = 0; k < HIER_NOTE_KINDS - 1 && kinds[k].what[0] &&
+	strncmp(kinds[k].what, what, HIER_NOTE_WHAT - 1) != 0; ++k)
+	;
+    if (kinds[k].what[0] == 0) {
+	snprintf(kinds[k].what, sizeof(kinds[k].what), "%s", what);
+	kinds[k].winStart = now;
+    }
+    for (i = 0; i < HIER_NOTE_GROUPS; ++i) {
+	if (seen[i].kind == k + 1 && strcmp(seen[i].group, group) == 0)
+	    return;
+    }
+    if (now < kinds[k].winStart || now - kinds[k].winStart >= HIER_NOTE_WINDOW) {
+	kinds[k].winStart = now;
+	kinds[k].winNotes = 0;
+    }
+    if (kinds[k].winNotes >= HIER_NOTE_GROUPS) {
+	if (kinds[k].winNotes == HIER_NOTE_GROUPS) {
+	    ++kinds[k].winNotes;
+	    logit(LOG_NOTICE, "more than %d \"%s\" notes of groups with long "
+		"names in %d seconds: no more for %d seconds",
+		HIER_NOTE_GROUPS, what, HIER_NOTE_WINDOW,
+		(int)(kinds[k].winStart + HIER_NOTE_WINDOW - now));
+	}
+	return;
+    }
+    ++kinds[k].winNotes;
+    seen[next].kind = k + 1;
+    snprintf(seen[next].group, sizeof(seen[next].group), "%s", group);
+    next = (next + 1) % HIER_NOTE_GROUPS;
+    logit(LOG_NOTICE, "group %s: %s: %s", group, what, why);
+}
+
 void
 SetCacheHash(struct CacheHash_t* ch, const char *group, int iter, GroupHashType *method)
 {
@@ -755,6 +883,150 @@ FindGroupDir(const char *group, char *path, size_t pathsize, int full)
 	p++;
 	q = p;
     }
+}
+
+/*
+ * HierTopDirName() - name is a top-level directory of the group home that
+ * FindGroupDir() makes, in either hierarchy layout, for a group name of RFC
+ * 5536 section 3.1.4: its components are made of ALPHA, DIGIT, '+', '-'
+ * and '_' and are joined by single dots (D-330).  The first directory of
+ * such a name is:
+ *	hierarchy	the name up to its first '.' at index 2 or later: a
+ *			component of two or more characters ("e2e", "_x"),
+ *			or one of one character, a '.' and one more
+ *			component ("a.b", "a.bcd")
+ *	hierarchy-full	the first component ("a", "e2e")
+ * Both are accepted whichever layout is configured: doverctl clean and
+ * dexpireover also deal with the files of the other hierarchy layout that
+ * a change of readergrouphash left (D-336, D-337), "x/" or "a.b/".
+ * Every character is checked, not only the first: both tools remove the
+ * files of a directory they enter that are no group's, so a directory an
+ * administrator made ("backup 2026", "_old notes", "save.2026",
+ * "backup~") is not entered.  A dot name (".hidden", the temporary files
+ * of dexpireover -R) is none either, and "lost+found" is left alone though
+ * its characters fit.  lib ValidGroupName() accepts more (any printable
+ * character but space and '/'): the tools also enter a directory of the
+ * active file's groups (HierTopDirKnown()), so "lost+found/" of a group
+ * "lost+found.x" or "foo~bar/" of "foo~bar.x".
+ */
+int
+HierTopDirName(const char *name)
+{
+    size_t len = strlen(name);
+    size_t i;
+
+    if (len == 0 || len >= MAXGNAME || strcmp(name, "lost+found") == 0)
+	return(0);
+    for (i = 0; i < len; ++i) {
+	if (hierComponentChar((unsigned char)name[i]))
+	    continue;
+	/* hierarchy: the one '.' after a first component of one character */
+	if (i == 1 && name[i] == '.' && len > 2)
+	    continue;
+	return(0);
+    }
+    return(1);
+}
+
+/*
+ * The top-level directories that FindGroupDir() makes for the groups of
+ * the active file in either hierarchy layout (HierTopDirAdd()): a sorted
+ * array, sorted again on the first look after an add.
+ */
+static char **HierTops;
+static size_t HierTopCount;
+static size_t HierTopMax;
+static int HierTopSorted = 1;
+
+/*
+ * HierTopDirAdd() - note the top-level directory of group in both
+ * hierarchy layouts (none when its files are at the top of the group
+ * home), for HierTopDirKnown().  doverctl clean and dexpireover call it
+ * for every group of the active file when they load it.  Until the first
+ * HierTopDirKnown() drops the duplicates it keeps a copy per group (two
+ * when the layouts differ), in each dexpireover -p worker: a few MB for
+ * 100k groups.
+ */
+void
+HierTopDirAdd(const char *group)
+{
+    char path[PATH_MAX];
+    int full;
+
+    for (full = 0; full < 2; ++full) {
+	char *slash;
+
+	FindGroupDir(group, path, sizeof(path), full);
+	/* never a dot name: "." or ".." would be the home or its parent */
+	if ((slash = strchr(path, '/')) == NULL || path[0] == '.')
+	    continue;
+	*slash = 0;
+	/* hierarchy and hierarchy-full mostly agree ("e2e" for e2e.x.y) */
+	if (full && HierTopCount > 0 && !HierTopSorted &&
+	    strcmp(HierTops[HierTopCount - 1], path) == 0)
+	    continue;
+	if (HierTopCount == HierTopMax) {
+	    size_t max = HierTopMax ? HierTopMax * 2 : 256;
+	    char **p = realloc(HierTops, max * sizeof(*HierTops));
+
+	    if (p == NULL)
+		fatal("HierTopDirAdd: out of memory");
+	    HierTops = p;
+	    HierTopMax = max;
+	}
+	if ((HierTops[HierTopCount] = strdup(path)) == NULL)
+	    fatal("HierTopDirAdd: out of memory");
+	++HierTopCount;
+	HierTopSorted = 0;
+    }
+}
+
+/*
+ * HierTopDirKnown() - name is the top-level directory of a group passed to
+ * HierTopDirAdd() in one of the hierarchy layouts.  HierTopDirName()
+ * refuses "lost+found" and every name with a character RFC 5536 does not
+ * allow in a group name, but lib ValidGroupName() accepts more, and a
+ * group "lost+found.x" or "foo~bar.x" (in "lost+found/", "foo~bar/") must
+ * still be expired: the tools enter such a directory when an active group
+ * lives in it (D-330), and an administrator's directory of that kind only
+ * then.
+ */
+int
+HierTopDirKnown(const char *name)
+{
+    if (!HierTopSorted) {
+	size_t i;
+	size_t n = 0;
+
+	qsort(HierTops, HierTopCount, sizeof(*HierTops), hierTopCmp);
+	for (i = 0; i < HierTopCount; ++i) {
+	    if (n > 0 && strcmp(HierTops[n - 1], HierTops[i]) == 0)
+		free(HierTops[i]);
+	    else
+		HierTops[n++] = HierTops[i];
+	}
+	HierTopCount = n;
+	HierTopSorted = 1;
+    }
+    return(HierTopCount > 0 && bsearch(&name, HierTops, HierTopCount,
+				sizeof(*HierTops), hierTopCmp) != NULL);
+}
+
+static int
+hierTopCmp(const void *a, const void *b)
+{
+    return(strcmp(*(char * const *)a, *(char * const *)b));
+}
+
+/*
+ * hierComponentChar() - c is a component-char of RFC 5536 section 3.1.4:
+ * ALPHA / DIGIT / "+" / "-" / "_" (ASCII, whatever the locale).
+ */
+static int
+hierComponentChar(int c)
+{
+    return((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+	(c >= '0' && c <= '9') || c == '+' || c == '-' || c == '_');
 }
 
 /*

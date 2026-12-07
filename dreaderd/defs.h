@@ -1,5 +1,6 @@
 
 #include <lib/defs.h>
+#include <stdint.h>		/* uint32_t (AccessCacheHeader) */
 #include <sys/times.h>
 #include <sys/uio.h>
 #ifdef	USE_PRCTL
@@ -102,6 +103,11 @@ typedef struct ForkDesc {
 
 /*
  * Authentication structures
+ *
+ * Vserver, AuthDef, ReaderDef (with its ProxyFrom entries) and AccessDef are
+ * written as they are into the access cache files (see AccessCacheHeader
+ * below): a change of their fields that keeps their size must raise
+ * ACCESS_CACHE_VERSION.
  */
 
 /*
@@ -142,7 +148,6 @@ typedef struct Vserver {		/* Define a virtual server	*/
     int vs_NoReadPath;
     char vs_Welcome[256];
     char vs_Comments[256];
-    char vs_PostTrailer[256];	/* unused; keep the access-cache layout */
     char vs_CanLockAdmin[CANLOCK_MAXSECRETS][CANLOCK_SECRETLEN];	/* every one makes locks */
     char vs_CanLockUser[CANLOCK_MAXSECRETS][CANLOCK_SECRETLEN];
     int vs_NoCanLockSha1;		/* canlocksha1 no: sha256 only */
@@ -203,7 +208,6 @@ typedef struct ReaderDef {		/* Define a reader group	*/
     int rd_MaxConnPerHost;
     int rd_MaxConnPerUser;
     int rd_MaxConnPerGroup;
-    int rd_MaxConnUniqueHostLimit;
     int rd_MaxConnPerVs;
     int rd_RateLimit[DRBC_XXXX];
     int rd_RateLimitTax;
@@ -216,7 +220,6 @@ typedef struct ReaderDef {		/* Define a reader group	*/
     int rd_DenyMismatchedDns;
     int rd_DenyNoDns;
     int rd_AllowNewnews;
-    int rd_SpoolHeaders;
     int rd_IgnoreAuthInfo;
     int rd_CheckPostGroups;
     int rd_AllowApprove;	/* may post with Approved: (approve moderated) */
@@ -247,6 +250,47 @@ typedef struct AccessDef {		/* Define the access list	*/
     char ad_Reader[DEFNAMELEN];
     int ad_MatchExit;
 } AccessDef;
+
+/*
+ * AccessCacheHeader - the start of each access cache file (cache.vserverdef,
+ * cache.groupdef, cache.authdef, cache.readerdef, cache.readeraccess),
+ * written by CreateAccessCache() and checked by ReadAccessCache().
+ *
+ * The files hold the records in the memory layout of the build that wrote
+ * them.  Older builds wrote no header, and when the rebuild from
+ * dreader.access failed after an upgrade, the new dreaderd read their files
+ * with its own record sizes: wrong flags, groups and names.  A file whose
+ * header is missing or differs from the one this build writes is not used.
+ *
+ * A change of record size is caught by the sizes in the header; any other
+ * change of the layout of Vserver, AuthDef, ReaderDef, ProxyFrom, AccessDef
+ * or of the strings in cache.groupdef (two fields swapped, one replaced by
+ * another of the same size) must raise ACCESS_CACHE_VERSION.
+ *
+ * ACCESS_CACHE_HDRSIZE is a multiple of the alignment of every record (the
+ * records are read in place from the mapped file), and the fields are in
+ * host byte order: a file from a host of the other byte order has another
+ * version number.
+ */
+#define ACCESS_CACHE_MAGIC	"\211DRACC\r\n"	/* 8 bytes, without the NUL */
+#define ACCESS_CACHE_VERSION	1
+#define ACCESS_CACHE_HDRSIZE	64
+
+#define ACCESS_CACHE_VSERVER	1	/* ah_Kind: cache.vserverdef */
+#define ACCESS_CACHE_GROUPS	2	/* cache.groupdef */
+#define ACCESS_CACHE_AUTH	3	/* cache.authdef */
+#define ACCESS_CACHE_READER	4	/* cache.readerdef */
+#define ACCESS_CACHE_ACCESS	5	/* cache.readeraccess */
+
+typedef struct AccessCacheHeader {
+    char ah_Magic[8];		/* ACCESS_CACHE_MAGIC */
+    uint32_t ah_Version;	/* ACCESS_CACHE_VERSION */
+    uint32_t ah_HeaderSize;	/* ACCESS_CACHE_HDRSIZE: the records start there */
+    uint32_t ah_Kind;		/* ACCESS_CACHE_*: which of the five files */
+    uint32_t ah_RecordSize;	/* sizeof() of its records; 0 for cache.groupdef (strings) */
+    uint32_t ah_PartSize;	/* sizeof(ProxyFrom) in cache.readerdef, else 0 */
+    uint32_t ah_Spare[9];	/* 0 */
+} AccessCacheHeader;
 
 typedef struct AccessMap {		/* Define an access mapping	*/
     Vserver *VServerList;
@@ -424,6 +468,15 @@ typedef struct MBufHead {
     char	mh_LongCR;	/* the dropped long line ended with CR LF */
     char	mh_NoNL;	/* its last line ended at EOF, not with a newline */
     int		mh_RErrno;	/* errno of a read() error taken as EOF, 0 = none */
+    /*
+     * Where MBReadLine() stopped when it last returned without a line:
+     * the last mbuf of the list, and the bytes of the unfinished line in
+     * the mbufs before it (scanned, no newline).  NULL = scan the list
+     * from its head.  Every other function that changes the list resets
+     * mh_LineTail to NULL.
+     */
+    MBuf	*mh_LineTail;
+    int		mh_LineBytes;
 } MBufHead;
 
 /*
@@ -466,13 +519,6 @@ typedef struct TimeRestrict {
 #define BLOCK_ERROR	1
 #define BLOCK_END	2
 
-#ifdef __linux__
-#define USE_AIO		0
-#define USE_LINUX_KAIO	0
-#else
-#define USE_AIO		0
-#endif
-
 /*
  * Spool read buffer for local article fetches.  NNSLA_Loop reads an article
  * through it in one blocking loop, so a larger buffer only means fewer read()
@@ -489,12 +535,7 @@ typedef struct TimeRestrict {
 #define DFA_PATHBUF	(DFA_PATHWS + 66)
 
 typedef struct DirectFileAccess {
-#if USE_AIO
-    struct aiocb *dfa_AIOcb;
-    int		lock;
-#else
     int		dfa_Fd;
-#endif
     int		dfa_Size;
     char	dfa_Buffer[DFA_BUFSIZE];
     char	dfa_Field[MAX_HDR_CC];
@@ -538,11 +579,7 @@ typedef struct Connection {
     MemPool	*co_BufPool;
     MBufHead	co_TMBuf;
     MBufHead	co_RMBuf;
-#ifdef USE_ZLIB
     z_streamp	co_ZStream;
-#else
-    void	*co_ZStream;	/* unused without zlib (no XZVER) */
-#endif
     MBufHead	*co_TMZBufP;
     time_t	co_SessionStartTime;
     time_t	co_LastActiveTime;
@@ -605,7 +642,23 @@ typedef struct Connection {
     int 		co_ByteCountType; /* Temp for by-type byte count */
 
     MBufHead	co_ArtBuf;	/* article buffer		*/
+
+    /* readernocem (F-04): a fed article that may be a NoCeM notice */
+    int		co_NcmState;	/* NCMS_* of the article coming in	*/
+    FILE	*co_NcmFo;	/* its copy in the queue (temporary name) */
+    char	*co_NcmTmp;	/* that name (malloc)			*/
+    long	co_NcmBytes;	/* bytes written to it			*/
+    long	co_NcmHead;	/* of them its header (a blank line follows) */
+    time_t	co_NcmFetchTime; /* readernocemfetch: its body asked for then */
 } Connection;
+
+#define NCMS_GROUP	0x01	/* a group nocemgroups matches		*/
+#define NCMS_SUBJ	0x02	/* Subject: "@@" and a word character	*/
+#define NCMS_SUBJSEEN	0x04	/* the first Subject: was read		*/
+#define NCMS_REFS	0x08	/* a References: header			*/
+#define NCMS_INNG	0x10	/* the header line is Newsgroups: (folded) */
+#define NCMS_MARK	0x20	/* "@@BEGIN NCM HEADERS" in the body	*/
+#define NCMS_FETCHED	0x40	/* readernocemfetch: a spool server sent the body */
 
 #define COF_SERVER	0x00000001
 #define COF_HEADFEED	0x00000002
@@ -671,6 +724,7 @@ typedef struct Connection {
 
 #define	COM_XZVER	15
 #define	COM_ACTIVETIMES	16		/* list active.times		*/
+#define	COM_NOCEMFETCH	17		/* a feed's NoCeM notice body, to its copy only */
 
 #define	ARTFETCH_MSGID	0x01		/* Request was by Message-ID */
 #define	ARTFETCH_ARTNO	0x02		/* Request was by article number */

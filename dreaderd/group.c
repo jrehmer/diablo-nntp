@@ -29,6 +29,7 @@
 
 #include "defs.h"
 #include "overstore.h"
+#include <limits.h>
 #include <sys/resource.h>	/* getrlimit() in OverCacheLimit(); defs.h has it only with USE_PRCTL */
 
 #define OVHSIZE		1024
@@ -43,7 +44,6 @@
 #define	GZ_COMMENT	0x10
 #define	GZ_HEADCRC	0x02
 
-#ifdef USE_ZLIB
 /*
  * gzHeaderLen() - length of the gzip header at p (n bytes in the file), or 0
  * if it is not a deflate-compressed gzip header or runs past the end of the
@@ -79,7 +79,6 @@ gzHeaderLen(const unsigned char *p, size_t n)
 	return(0);
     return(o);
 }
-#endif
 
 Prototype void NNFeedOverview(Connection *conn);
 Prototype void FlushOverCache(void);
@@ -95,9 +94,22 @@ Prototype int NNTestOverview(Connection *conn);
 Prototype const char *NNRetrieveHead(Connection *conn, int *povlen, const char **pmsgid, int *TimeRcvd, int *grpIter, artno_t *endNo);
 
 const OverArt *GetOverArt(OverInfo *ov, artno_t artNo, off_t *ppos);
-void AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char *xref, int approved, const char *art, int artLen, const char *msgid);
+int AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char *xref, int approved, const char *art, int artLen, const char *msgid);
 static int ArtNumAssigned(const ArtNumAss *an, const char *group);
+static int OverNameTooLong(const char *group, int gftype, artno_t artBase, int iter);
+static void SkipLongGroup(Connection *conn, const char *group, char *logbuf);
 int WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xref, const char *art, int artLen, const char *msgid);
+/*
+ * WriteOverview() returns 0 (the record is written; or the group has no
+ * number for the article; or no record is written on purpose: a duplicate
+ * in xref-slave mode, readerxovermode 0), 1 (an error, answered 400), or
+ * OVER_SKIPPED_LONG
+ * (D-334: no record, the group's over or data file name would be too long).
+ * AssignArticleNo() returns 0, or OVER_SKIPPED_LONG when the group gets no
+ * number because its over file name would be too long, or because
+ * readerautoaddtoactive does not make it for its long name.
+ */
+#define OVER_SKIPPED_LONG	2
 OverData *MakeOverHFile(OverInfo *ov, artno_t artNo, int create);
 void FreeOverInfo(OverInfo *ov);
 void FreeOverData(OverData *od);
@@ -377,6 +389,8 @@ NNFeedOverview(Connection *conn)
     int appr = 0;
     char ch;
     int err = 0;
+    int ncmAccepted = 0;	/* readernocem: the article was taken */
+    int ncmFetching;		/* readernocemfetch: its body is fetched */
 
     char *newsgroups = NULL;
     char *msgid = NULL;
@@ -385,6 +399,7 @@ NNFeedOverview(Connection *conn)
     char *xref = NULL;
     char *control = NULL;
     char *supers = NULL;	/* Supersedes */
+    int msgidCount = 0;		/* Message-ID: headers seen (D-402) */
 
     /*
      * Scan headers, look for Newsgroups: line, Subject:, Date:, From:, and
@@ -432,6 +447,7 @@ NNFeedOverview(Connection *conn)
 		newsgroups = t;
 	    }
 	} else if (ch == 'm' && strncasecmp(line, "Message-ID:", 11) == 0) {
+	    ++msgidCount;
 	    zfreeStr(&conn->co_MemPool, &msgid);
 	    msgid = zallocStrTrim2(&conn->co_MemPool, 0, line + 11, l - 11);
 	} else if (ch == 's' && strncasecmp(line, "Subject:", 8) == 0) {
@@ -482,6 +498,34 @@ NNFeedOverview(Connection *conn)
 	} else {
 	    MBLogPrintf(conn, &conn->co_TMBuf, "439 %s\r\n",  conn->co_IHaveMsgId);
 	}
+    } else if (msgidCount != 1 || conn->co_IHaveMsgId == NULL ||
+	strcmp(msgid, conn->co_IHaveMsgId) != 0
+    ) {
+	/*
+	 * D-402: the article must have one Message-ID: header (RFC 5536
+	 * 3.1.3), and it must be the Message-ID of the IHAVE or TAKETHIS
+	 * (RFC 3977 3.6).  Else the overview would list the article under
+	 * another Message-ID than the one the peer offered, which is the
+	 * one a feeder keeps it under in its history.  The feeder's
+	 * LoadArticle() refuses such an article too (MissingHeader,
+	 * MsgIdMismatch).
+	 */
+	const char *why = (msgidCount != 1) ?
+	    "more than one Message-ID header" : "Message-ID mismatch";
+	char logbuf[1024];
+
+	conn->co_Auth.dr_PostFailCount++;
+	snprintf(logbuf, sizeof(logbuf), "%s rejected: %s (header %.100s)",
+	    conn->co_IHaveMsgId ? conn->co_IHaveMsgId : "<>", why, msgid);
+	LogCmd(conn, '-', logbuf);
+	if (DRIncomingLogPat != NULL)
+	    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
+	if (conn->co_Flags & COF_IHAVE) {
+	    MBLogPrintf(conn, &conn->co_TMBuf, "437 Rejected, %s\r\n", why);
+	} else {
+	    MBLogPrintf(conn, &conn->co_TMBuf, "439 %s %s\r\n",
+		conn->co_IHaveMsgId ? conn->co_IHaveMsgId : "<>", why);
+	}
     } else if (conn->co_ByteCounter == 0.0 && conn->co_BytesHeader == 0) {
 	conn->co_Auth.dr_PostFailCount++;
 	if (conn->co_Flags & COF_IHAVE) {
@@ -508,6 +552,11 @@ NNFeedOverview(Connection *conn)
 	char *group;
 	char *ngroup = NULL;
 	ArtNumAss	*ANABase = NULL;
+	ArtNumAss	*LongBase = NULL;	/* groups skipped in pass 1 */
+	int r;
+	int skipped = 0;	/* groups skipped for a long name (D-334) */
+	int numbered = 0;	/* groups that gave the article a number,
+				   or would but for a long name */
 
 
 	/*
@@ -575,10 +624,21 @@ NNFeedOverview(Connection *conn)
 	    /*
 	     * A group listed more than once gets one number and one
 	     * overview record: the repeats are skipped here, and pass 2
-	     * finds no number for them (it matches by pointer).
+	     * finds no number for them (it matches by pointer).  So does
+	     * a repeat of a group skipped for its long name (LongBase).
 	     */
-	    if (!ArtNumAssigned(ANABase, group))
-		AssignArticleNo(conn, &ANABase, group, xref, appr, art, artLen, msgid);
+	    if (!ArtNumAssigned(ANABase, group) && !ArtNumAssigned(LongBase, group) &&
+		AssignArticleNo(conn, &ANABase, group, xref, appr, art, artLen, msgid) == OVER_SKIPPED_LONG) {
+		ArtNumAss *an = zalloc(&conn->co_MemPool, sizeof(ArtNumAss));
+
+		an->an_Next = LongBase;
+		an->an_GroupName = group;
+		an->an_GroupLen = strlen(group);
+		an->an_ArtNo = 0;
+		LongBase = an;
+		++skipped;
+		++numbered;
+	    }
 
 	    /* Repair string back to its former state */
 	    if (whspptr) {
@@ -589,18 +649,6 @@ NNFeedOverview(Connection *conn)
 
 	    if (*ngroup == ',')
 		++ngroup;
-	}
-
-	/*
-	 * Supersedes is allowed on non-control messages.  We execute the
-	 * cancel AND post the article.  Note: we do not allow supersedes
-	 * on Control: messages. (XXX is this still true with the new logic? JG)
-	 */
-
-	if (supers) {
-	    if (DebugOpt)
-		printf("has Supersedes: %s %s\n", msgid, newsgroups);
-	    ExecuteSupersedes(conn, supers, msgid, art, artLen);
 	}
 
 	err = 0;
@@ -631,7 +679,11 @@ NNFeedOverview(Connection *conn)
 		*whspptr = 0;
 	    }
 
-	    err += WriteOverview(conn, ANABase, group, xref, art, artLen, msgid);
+	    r = WriteOverview(conn, ANABase, group, xref, art, artLen, msgid);
+	    if (r == OVER_SKIPPED_LONG)
+		++skipped;
+	    else
+		err += r;
 
 	    /* Repair string back to its former state */
 	    if (whspptr) {
@@ -646,6 +698,45 @@ NNFeedOverview(Connection *conn)
 	    ArtNumAss *an = ANABase;
 	    ANABase = an->an_Next;
 	    zfree(&conn->co_MemPool, an, sizeof(ArtNumAss));
+	    ++numbered;
+	}
+	while (LongBase) {
+	    ArtNumAss *an = LongBase;
+	    LongBase = an->an_Next;
+	    zfree(&conn->co_MemPool, an, sizeof(ArtNumAss));
+	}
+
+	/*
+	 * Supersedes: we execute the cancel AND post the article.  A control
+	 * message runs its Supersedes too when its control.<type> group got
+	 * a number (carried, or made by readerautoaddtoactive).  It runs once
+	 * the article is written, and only when a group numbered it and was
+	 * not skipped, with no error (numbered > skipped, !err; a duplicate
+	 * in xref-slave mode and readerxovermode 0, which write no record on
+	 * purpose, count as written, as before): an article refused below
+	 * (437/439, D-334: also for a data file name found too long in pass
+	 * 2), answered 400, or stored in no group (all its groups not
+	 * carried, unapproved for a moderated group) cancels nothing.  An
+	 * article naming itself is not superseded: written first, it would
+	 * cancel itself.
+	 */
+
+	if (supers && !err && numbered > skipped) {
+	    size_t ml = msgid ? strlen(msgid) : 0;
+
+	    if (ml > 0 && strncmp(supers, msgid, ml) == 0 &&
+		(supers[ml] == 0 || supers[ml] == ' ' || supers[ml] == '\t')) {
+		char logbuf[1024];
+
+		snprintf(logbuf, sizeof(logbuf), "%s supersedes itself, not run", msgid);
+		LogCmd(conn, '-', logbuf);
+		if (DRIncomingLogPat != NULL)
+		    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
+	    } else {
+		if (DebugOpt)
+		    printf("has Supersedes: %s %s\n", msgid, newsgroups);
+		ExecuteSupersedes(conn, supers, msgid, art, artLen);
+	    }
 	}
 	if (conn->co_Flags & COF_WASCONTROL) {
 	    if (DebugOpt)
@@ -657,7 +748,33 @@ NNFeedOverview(Connection *conn)
 	    ExecuteControl(conn, control, art, artLen);
 	}
 
-	if (!err) {
+	if (!err && skipped > 0 && skipped == numbered) {
+	    /*
+	     * D-334: every group that numbered the article has a name too
+	     * long for its overview files, so no record of it was written:
+	     * not wanted, do not offer it again (RFC 3977 section 6.3.2, 437;
+	     * RFC 4644 section 2.5, 439).  A crosspost with a group written
+	     * is taken (235/239).  A group whose over file name is too long
+	     * got no number in pass 1; the numbers given to groups whose data
+	     * file name was too long in pass 2 stay used.
+	     */
+	    char logbuf[1024];
+
+	    conn->co_Auth.dr_PostFailCount++;
+	    /* as the other 437/439 refusals: in the detail log (readerdetaillog) */
+	    snprintf(logbuf, sizeof(logbuf), "%s rejected: no overview record "
+		"written, every group's file name would be longer than %d "
+		"characters", msgid, HIER_FILE_NAME_MAX);
+	    LogCmd(conn, '-', logbuf);
+	    if (DRIncomingLogPat != NULL)
+		LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
+	    if (conn->co_Flags & COF_IHAVE) {
+		MBLogPrintf(conn, &conn->co_TMBuf, "437 Rejected, group name too long for overview\r\n");
+	    } else {
+		MBLogPrintf(conn, &conn->co_TMBuf, "439 %s group name too long for overview\r\n",  conn->co_IHaveMsgId);
+	    }
+	} else if (!err) {
+	    ncmAccepted = 1;
 	    conn->co_Auth.dr_PostCount++;
 	    if (conn->co_Flags & COF_IHAVE) {
 		MBLogPrintf(conn, &conn->co_TMBuf, "235\r\n");
@@ -668,16 +785,24 @@ NNFeedOverview(Connection *conn)
     }
 
     zfreeStr(&conn->co_MemPool, &newsgroups);
-    zfreeStr(&conn->co_MemPool, &msgid);
     zfreeStr(&conn->co_MemPool, &subject);
     zfreeStr(&conn->co_MemPool, &date);
     zfreeStr(&conn->co_MemPool, &xref);
     zfreeStr(&conn->co_MemPool, &control);
     zfreeStr(&conn->co_MemPool, &supers);
     zfreeStr(&conn->co_MemPool, &conn->co_IHaveMsgId);
-
     MBFree(&conn->co_ArtBuf);
-    NNCommand(conn);
+
+    /*
+     * a NoCeM notice (readernocem): to dnocem once the overview is written;
+     * its Message-ID names it in the log when it is dropped.  While its
+     * body is fetched from a spool server (readernocemfetch, a header-only
+     * feed) the next command waits: NocemFetchDone() reads it.
+     */
+    ncmFetching = NocemFeedEnd(conn, ncmAccepted, msgid);
+    zfreeStr(&conn->co_MemPool, &msgid);
+    if (!ncmFetching)
+	NNCommand(conn);
 }
 
 /* group already has a number in the list (an earlier name in Newsgroups) */
@@ -693,7 +818,7 @@ ArtNumAssigned(const ArtNumAss *an, const char *group)
     return(0);
 }
 
-void
+int
 AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char *xref, int approved, const char *art, int artLen, const char *msgid)
 {
     const char *rec;
@@ -716,8 +841,24 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
 	 * through some external process, if you use this.
 	 */
 	if ((rec = KPDBReadRecord(KDBActive, group, KP_LOCK, &recLen)) == NULL) {
+	    const char *why;
+
 	    if (ValidGroupName(group) < 0) {
 		/* logit(LOG_ERR, "group %s illegal", group); */
+	    } else if ((why = HierGroupNameTooLong(group,
+				&DOpts.ReaderGroupHashMethod)) != NULL) {
+		/*
+		 * not made: the reader layout cannot name its files (D-334);
+		 * counted as skipped, as a group with a long over file name,
+		 * so an article to such groups alone gets 437/439
+		 */
+		HierLongGroupNote(group, "not added to the active file", why);
+		snprintf(logbuf, sizeof(logbuf), "%s %s not added, name too long",
+								msgid, group);
+		LogCmd(conn, '-', logbuf);
+		if (DRIncomingLogPat != NULL)
+		    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
+		return(OVER_SKIPPED_LONG);
 	    } else {
 		char tsBuf[64];
 
@@ -741,7 +882,7 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
 		if (DRIncomingLogPat != NULL)
 		    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host,
 							"", logbuf);
-		return;
+		return(0);
 	    }
 	}
     } else {
@@ -753,7 +894,7 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
 	    LogCmd(conn, '-', logbuf);
 	    if (DRIncomingLogPat != NULL)
 		LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
-	    return;
+	    return(0);
 	}
     }
 
@@ -777,7 +918,7 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
 		if (DRIncomingLogPat != NULL)
 		    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host,
 							"", logbuf);
-		return;
+		return(0);
 	    }
 	    --flagsLen;
 	    ++flags;
@@ -791,7 +932,7 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
     activeArtEnd = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL,10);
     activeArtBeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL,10);
     ts = (int)strtoul(KPDBGetField(rec, recLen, "LMTS", NULL, "0"), NULL, 16);
-    artNo = activeArtEnd + 1;
+    artNo = 0;
 
     if (xref) {
 	const char *test;
@@ -799,25 +940,57 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
 	for (test = strchr(xref, ' '); test; test = strchr(test, ' ')) {
 	    ++test;
 	    if (strncmp(test, group, groupLen) == 0 && test[groupLen] == ':') {
-		artNo = strtoll(test + groupLen + 1, NULL, 10);
-		foundXRef = 1;
+		const char *number = test + groupLen + 1;
+		char *end;
+		artno_t parsed;
+
+		/* A locator is one positive decimal article number, not a prefix. */
+		if (*number >= '0' && *number <= '9') {
+		    errno = 0;
+		    parsed = strtoll(number, &end, 10);
+		    if (errno != ERANGE && parsed > 0 &&
+			    (*end == ' ' || *end == '\t' || *end == 0)) {
+			artNo = parsed;
+			foundXRef = 1;
+		    }
+		}
 		break;
 	    }
 	}
     }
 
     /*
-     * If we did not find an XRef entry and we are in xref-slave mode,
-     * drop the newsgroup on the floor.
+     * In xref-slave mode, a missing or invalid locator must not assign a
+     * number.  Without a locator, no number follows the largest artno_t.
      */
 
-    if (foundXRef == 0 && DOpts.ReaderXRefSlaveHost != NULL) {
+    if (foundXRef == 0 &&
+	(DOpts.ReaderXRefSlaveHost != NULL || activeArtEnd == LLONG_MAX)) {
+	const char *reason = (DOpts.ReaderXRefSlaveHost != NULL) ?
+	    "missing or invalid Xref locator in slave mode" :
+	    "local article numbering exhausted";
+
 	KPDBUnlock(KDBActive, rec);
-	snprintf(logbuf, sizeof(logbuf), "%s %s no valid xref present in slave mode", msgid, group);
+	snprintf(logbuf, sizeof(logbuf), "%s %s %s", msgid, group, reason);
 	LogCmd(conn, '-', logbuf);
 	if (DRIncomingLogPat != NULL)
 	    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
-	return;
+	return(0);
+    }
+
+    if (foundXRef == 0)
+	artNo = activeArtEnd + 1;
+
+    /*
+     * D-334: a group whose over file name is too long for the reader
+     * layout (made before the limit, or under another layout) gets no
+     * number: pass 2 could write no record of it in that group.
+     */
+    if (OverNameTooLong(group, GRPFTYPE_OVER, 0, 0)) {
+	KPDBUnlock(KDBActive, rec);
+	snprintf(logbuf, sizeof(logbuf), "%s %s", msgid, group);
+	SkipLongGroup(conn, group, logbuf);
+	return(OVER_SKIPPED_LONG);
     }
 
     if (artNo < 1)
@@ -863,6 +1036,41 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
 	an->an_GroupLen = strlen(group);
 	an->an_ArtNo = artNo;
     }
+    return(0);
+}
+
+/*
+ * OverNameTooLong() - D-334: the file name GFName() gives group (gftype,
+ *		       artBase, iter; no directory) is longer than a file
+ *		       name can be (HIER_FILE_NAME_MAX).  Only a hierarchy
+ *		       name holds the group name; crc and md5 names are short
+ *		       (0, without making the name).
+ */
+static int
+OverNameTooLong(const char *group, int gftype, artno_t artBase, int iter)
+{
+    if (DOpts.ReaderGroupHashMethod.gh_type != HASHGRP_HIER)
+	return(0);
+    return(strlen(GFName(group, gftype, artBase, 0, iter,
+		&DOpts.ReaderGroupHashMethod)) > HIER_FILE_NAME_MAX);
+}
+
+/*
+ * SkipLongGroup() - the feed writes no overview record of group for this
+ *		     article (logbuf: "<msgid> <group>:<artno>", in pass 1
+ *		     "<msgid> <group>"), and goes on.
+ */
+static void
+SkipLongGroup(Connection *conn, const char *group, char *logbuf)
+{
+    char why[128];
+
+    snprintf(why, sizeof(why), "a file name would be longer than %d characters",
+							HIER_FILE_NAME_MAX);
+    HierLongGroupNote(group, "no overview", why);
+    LogCmd(conn, '-', logbuf);
+    if (DRIncomingLogPat != NULL)
+	LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
 }
 
 int
@@ -937,6 +1145,20 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	int prealloc_ov, prealloc_oh;
 	struct iovec iov[3];
 
+	/*
+	 * D-334: a group whose over file or data file name for this article
+	 * is longer than a file name can be (hierarchy layouts, a group made
+	 * before the limit or under another layout) gets no overview record,
+	 * and the article is taken as for the other groups of the crosspost:
+	 * a 400 made the peer offer it again, and every offer wrote it again
+	 * to the groups before this one.  (The over file name check cannot
+	 * fire while pass 1, AssignArticleNo(), gives such a group no
+	 * number; it is kept as a guard.)
+	 */
+	if (OverNameTooLong(group, GRPFTYPE_OVER, 0, 0)) {
+	    SkipLongGroup(conn, group, logbuf);
+	    return(OVER_SKIPPED_LONG);
+	}
 	if ((ov = OpenOverInfo(group, 1)) == NULL) {
 	    logit(LOG_ERR, "Error in GetOverInfo(%s) msgid=%s", group, msgid);
 	    LogCmd(conn, '-', logbuf);
@@ -949,6 +1171,12 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	prealloc_ov = (ov->ov_MaxArts * sizeof(OverArt)) / 8;
 	prealloc_oh = (1024 * ov->ov_Head->oh_DataEntries) / 8;
 
+	if (OverNameTooLong(group, GRPFTYPE_DATA, artNo & ~ov->ov_DataEntryMask,
+							ov->ov_Iter)) {
+	    SkipLongGroup(conn, group, logbuf);
+	    PutOverInfo(ov);
+	    return(OVER_SKIPPED_LONG);
+	}
 	if (MakeOverHFile(ov, artNo, 1) == NULL) {
 	    logit(LOG_ERR, "Error in MakeOverHFile() msgid=%s", msgid);
 	    LogCmd(conn, '-', logbuf);
@@ -1187,6 +1415,7 @@ OpenOverInfo(const char *group, int create)
 	size_t pathSize;
 	int iter = 0;
 	artno_t endNo = 0;
+	int dirTries = 0;
 
 	bzero(&st, sizeof(st));
 
@@ -1231,15 +1460,30 @@ again:
 
 	    snprintf(path, pathSize, "%s/%s", MyGroupHome, gfname);
 	    ov->ov_OFd = -1;
-	    if (create && MakeGroupDirectory(path) == -1)
+	    if (create && MakeGroupDirectory(path) == -1) {
+		int e = errno;
+
+		/* a directory above was removed meanwhile: see below */
+		if (e == ENOENT && ++dirTries <= 3)
+		    goto again;
 		logit(LOG_ERR, "Error on overview dir open/create: %s (%s)",
-						path, strerror(errno));
-	    else if ((ov->ov_OFd = xopen(oflags, 0644, "%s", path)) < 0 &&
+						path, strerror(e));
+		errno = e;
+	    } else if ((ov->ov_OFd = xopen(oflags, 0644, "%s", path)) < 0 &&
 		     OvCacheReclaim(errno))
 		ov->ov_OFd = xopen(oflags, 0644, "%s", path);
 	    if (ov->ov_OFd >= 0)
 		OvFdNote(ov->ov_OFd);
 	}
+	/*
+	 * doverctl clean removes a group directory it finds empty: the one
+	 * MakeGroupDirectory() just made or found may be gone again before
+	 * the xopen() that creates the over file in it, or (two levels and
+	 * more) the one above before the mkdir() below it.  Make it again,
+	 * three times at most, before an error is logged.
+	 */
+	if (ov->ov_OFd < 0 && create && errno == ENOENT && ++dirTries <= 3)
+	    goto again;
 	if (ov->ov_OFd < 0 && !create && errno == ENOENT) {
 	    /* no index yet: a group without articles, not an error */
 	    FreeOverInfo(ov);
@@ -1901,11 +2145,9 @@ OverStoreReadPoint(const char *group, artno_t number, OverStorePoint *point)
  *	The callers keep the hash match for -1: dreaderd starts with
  *	readerxover trackonly only under readercanlock all or none, a cancel
  *	is not checked under all, and under the checking modes
- *	canLockDecide() refuses a target whose header it cannot read for the
- *	group that decides (CtlCancel() asks it only while no earlier group
- *	has decided; once the deciding group's check has passed, the
- *	candidates of later groups are cancelled without a check, and after
- *	a refusal no later group is cancelled).
+ *	canLockDecide() refuses a target whose header it cannot read
+ *	(CtlCancel() asks it for the candidate of each group, so such a
+ *	candidate is not cancelled, whatever the other groups decided).
  */
 
 #define OMC_MATCH	1
@@ -1931,8 +2173,8 @@ OverMsgIdCheck(OverInfo *ov, artno_t artNo, const char *msgid)
      * the compare then matches the index, and a first header that equals
      * the Message-ID of another article does not make this one match.
      * CacheMsgIdMatches() reads the first header it is given, so it gets
-     * the last one.  POST refuses such an article (post.c), a feed does
-     * not.
+     * the last one.  POST refuses such an article (post.c), and so does
+     * a feed since D-402, but overview data written before can hold one.
      */
     for (off = 0; off < hlen; off = nl + 1) {
 	for (nl = off; nl < hlen && data[nl] != '\n'; ++nl)
@@ -2037,8 +2279,9 @@ FindCanceledMsg(const char *group, const char *msgid, artno_t *partNo, int *pval
  *		      its header has msgid (OverMsgIdCheck()); a collision
  *		      is skipped and the scan goes on, and an entry whose
  *		      header cannot be read counts as not found (D-211).  It
- *		      looks at no more than maxScan articles,
- *		      newest first, so a reader cannot make a reader process walk
+ *		      looks at no more than maxScan article numbers, from
+ *		      the group's highest article number down, so a reader
+ *		      cannot make a reader process walk
  *		      a whole big group, or hold the record the feed side needs,
  *		      with an unknown message-id.
  */
@@ -2127,7 +2370,6 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
     OverData *od;
     int count = 0;
     int hfd;
-#ifdef USE_ZLIB
     int tmpfd, zfd;
     unsigned char *zmap, *tmpmap, *zpos;
     size_t hl;
@@ -2136,7 +2378,6 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
     unsigned long zlen;
     z_stream z;
     int code;
-#endif
 
     if (create)
 	create = O_CREAT;
@@ -2162,8 +2403,7 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 	 */
 	if (hfd < 0 && create && OvCacheReclaim(errno))
 	    hfd = xopen(O_RDWR|create, 0644, "%s/%s", MyGroupHome, gfname);
-#ifdef USE_ZLIB
-	/* a data file dexpireover -z compressed (not without zlib) */
+	/* a data file dexpireover -z compressed */
 	if (hfd < 0 && ! create) {
 	    zfd = xopen(O_RDONLY, 0644, "%s/%s.gz", MyGroupHome, gfname);
 	    if (! (zfd < 0)) {
@@ -2284,7 +2524,6 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 		}
 	    }
 	}
-#endif
 
 	od->od_HFd = hfd;
 

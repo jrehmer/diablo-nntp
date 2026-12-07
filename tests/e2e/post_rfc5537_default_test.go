@@ -7,7 +7,7 @@ import (
 
 // TestReaderPostRFC5537Default checks the v7 default for the implicit DEFAULT,
 // an explicit DEFAULT and a named vserver after an opt-out definition. RFC 5537
-// 3.5 steps 2, 3 and 9-11 apply unless rfc5537 no or legacytrace yes opts out.
+// 3.5 steps 2, 3 and 9-11 apply unless rfc5537 no opts out.
 func TestReaderPostRFC5537Default(t *testing.T) {
 	implicit := DefaultReaderAccess[strings.Index(DefaultReaderAccess, "readerdef rp\n"):]
 	named := "vserverdef old\n    rfc5537 no\nend\n" + strings.ReplaceAll(DefaultReaderAccess, "vserverdef DEFAULT\n", "vserverdef posting\n")
@@ -21,8 +21,6 @@ func TestReaderPostRFC5537Default(t *testing.T) {
 		{"named after opt-out", named, true},
 		{"rfc5537 yes", plainAccess("    rfc5537 yes\n"), true},
 		{"rfc5537 no", plainAccess("    rfc5537 no\n"), false},
-		{"legacytrace no", plainAccess("    legacytrace no\n"), true},
-		{"legacytrace yes", plainAccess("    legacytrace yes\n"), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			access := strings.Replace(c.access, "    hostname "+PathHost+"\n", "    hostname "+PathHost+"\n    postpath "+PathHost+"\n", 1)

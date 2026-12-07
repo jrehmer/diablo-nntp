@@ -77,6 +77,12 @@ address when the \fInewsgroups\fR field is being specified.  The content of
 the \fImoderator\fR field is not currently used and is reserved for future
 use.  if provided, the \fInewsgroups\fR text is shown when the NNTP/NNRP
 client issues a "LIST NEWSGROUPS" command.
+With \fBreadergrouphash hierarchy\fR or \fBhierarchy-full\fR a new group
+whose name is longer than 229 characters is not created in the reader's
+active file, as its overview file names would be longer than 255
+characters; an existing group is still updated.  \fBcheckgroups\fR does
+not add such a group either.  With \fB\-s\fR and a server active file
+other than the reader's, the limit does not apply.
 
 .B rmgroup
 removes the specified \fInewsgroup\fR from the specified active file.
@@ -228,7 +234,6 @@ dhisctl(8),
 dhisexpire(8),
 diablo(8),
 dicmd(8),
-diconvhist(8),
 didate(8),
 didump(8),
 diload(8),

@@ -910,8 +910,8 @@ func appendConfig(t *testing.T, s *Site, lines string) {
 }
 
 // TestDiabloCtlActiveFileReading: the "active" line is read as diablo reads it: a comment after the
-// value and a CR at the end of the line are not part of it, and a path names the file; and a dpath
-// that cannot say where the active file is makes check fail instead of skipping the check.
+// value and a CR at the end of the line are not part of it; and a dpath that cannot say where the
+// active file is makes check fail instead of skipping the check.
 func TestDiabloCtlActiveFileReading(t *testing.T) {
 	for _, c := range []struct{ name, add, want string }{
 		{"comment", "active\ton#note\n", "not found"},
@@ -930,20 +930,6 @@ func TestDiabloCtlActiveFileReading(t *testing.T) {
 			}
 		})
 	}
-	t.Run("absolute path", func(t *testing.T) {
-		s, run := ctlSite(t, nil, "")
-		skipWithoutPreflight(t, s, run)
-		other := filepath.Join(s.Dir, "elsewhere.kp")
-		appendConfig(t, s, "active\t"+other+"\n")
-		out, code := run("check")
-		wantCtl(t, out, code, 1, "check with active naming a file that is not there")
-		if !strings.Contains(out, other) {
-			t.Errorf("check: %q does not name %s", out, other)
-		}
-		s.WriteFile(t, "elsewhere.kp", "")
-		out, code = run("check")
-		wantCtl(t, out, code, 0, "check with the named file there")
-	})
 	t.Run("dpath fails", func(t *testing.T) {
 		alt := fakeBin(t, &Site{Bin: bin(t)}, map[string]string{"dpath": "[ \"$1\" = server_dactive ] && exit 1\nexec '" + filepath.Join(bin(t), "dpath") + "' \"$@\"\n"})
 		s, run := ctlSite(t, map[string]string{"active": "on"}, "DIABLO_BIN='"+alt+"'\n")

@@ -188,9 +188,12 @@ ReaderTask(int fd, const char *id)
     LoadExpireCtl(1);
 
     /*
-     * Only startup connections to backend spools for reader threads
+     * Only startup connections to backend spools for reader threads, and
+     * for a feed-only fork with readernocemfetch (the bodies of NoCeM
+     * notices of a header-only feed; spool servers only, see
+     * CheckServerConfig())
      */
-    if (!FeedOnlyServer)
+    if (!FeedOnlyServer || (DOpts.ReaderNocem && DOpts.ReaderNocemFetch))
 	CheckServerConfig(time(NULL), 1);
 
     /*
@@ -257,13 +260,7 @@ ReaderTask(int fd, const char *id)
 	    check_disconn_counter = 0;
 	}
 
-#if USE_AIO
-	AIOUnblockSignal();
-#endif
 	sel_r = select(MaxFds, &rfds, &wfds, NULL, &tv);
-#if USE_AIO
-	AIOBlockSignal();
-#endif
 
 	gettimeofday(&CurTime, NULL);
 
@@ -345,11 +342,31 @@ ReaderTask(int fd, const char *id)
 		time_t t = CurTime.tv_sec;
 		if (ltime) {
 		    ftime += t - ltime;
+		    dtime += t - ltime;
+		    atime += t - ltime;
 		}
 
 		if (ftime < -5 || ftime >= 300) {
 		    FlushOverCache();
 		    ftime = 0;
+		}
+
+		/*
+		 * readernocemfetch: the spool servers of this fork are kept
+		 * up as a reader fork's are, and the pass over all
+		 * descriptors times out their requests and the feed's wait
+		 * for a notice's body (NocemFetchWait())
+		 */
+		if (DOpts.ReaderNocem && DOpts.ReaderNocemFetch) {
+		    if (dtime < -5 || dtime >= 5) {
+			if (!TerminatePending)
+			    CheckServerConfig(t, ServersTerminated);
+			dtime = 0;
+		    }
+		    if (atime < -5 || atime >= 30) {
+			forceallcheck = 1;
+			atime = 0;
+		    }
 		}
 		ltime = t;
 		counter = 0;
@@ -680,6 +697,8 @@ void
 DeleteConnection(Connection *conn)
 {
     MemPool *mpool = conn->co_MemPool;
+
+    NocemFeedEnd(conn, 0, NULL);	/* a NoCeM copy of an article cut off */
 
     if (conn->co_Desc->d_Type == THREAD_SPOOL) {
 	conn->co_LastServerLog = 1;

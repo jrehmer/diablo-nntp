@@ -15,14 +15,14 @@ import (
 // (one of them the unused au_LDAP slot) and an int, aligned to 4.
 const authDefSize = 128 + 13*255 + 1 + 4
 
-// TestAccessCacheAuthDefLayout: cache.authdef is an array of AuthDef records, read back with
-// the size of the running binary and no format check. A cache that an older dreaderd wrote
-// is read when the start-up rebuild fails (an option in dreader.access that is no longer
-// valid, an I/O error): with a smaller record the names are read at the wrong offsets, a
-// readerdef's authdef is not found, and DEFAULT (no authentication) is used, so a reader
-// that had to log in gets read access without AUTHINFO. Removing au_LDAP (#402) shrank the
-// record from 3448 to 3192 bytes; the slot stays as padding. The file holds the implicit
-// DEFAULT and the one authdef of this dreader.access.
+// TestAccessCacheAuthDefLayout: cache.authdef is the access cache header (D-393) and an array
+// of AuthDef records. Before the header, the records were read back with the size of the
+// running binary and no format check, so the size had to stay: removing au_LDAP (#402)
+// shrank the record from 3448 to 3192 bytes, and a cache of an older dreaderd, read when the
+// start-up rebuild failed, gave read access without AUTHINFO. The slot stays as padding. Now
+// such a cache is refused (TestAccessCacheOtherBuildRefused); the size is still pinned here
+// for the offsets TestAccessCacheOldLDAPAuthdefRefused writes at. The file holds the header,
+// the implicit DEFAULT and the one authdef of this dreader.access.
 func TestAccessCacheAuthDefLayout(t *testing.T) {
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true,
@@ -42,13 +42,10 @@ access 127.0.0.1 userfile
 	_, port, _ := net.SplitHostPort(s.Addr)
 	startReader(t, s, "[127.0.0.1]:"+port)
 
-	st, err := os.Stat(filepath.Join(s.Dir, "cache.authdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Size() != 2*authDefSize {
-		t.Errorf("cache.authdef is %d bytes, want %d (2 AuthDef records of %d bytes): the AuthDef layout changed, so a cache from an older dreaderd would be misread",
-			st.Size(), 2*authDefSize, authDefSize)
+	h, body, ok := readAccessCache(t, filepath.Join(s.Dir, "cache.authdef"))
+	if !ok || h.Kind != 3 || h.RecordSize != authDefSize || len(body) != 2*authDefSize {
+		t.Errorf("cache.authdef: header %v %+v and %d bytes of records, want kind 3 and 2 AuthDef records of %d bytes: the AuthDef layout changed (update authDefSize, the offsets in TestAccessCacheOldLDAPAuthdefRefused, and ACCESS_CACHE_VERSION when the size stays)",
+			ok, h, len(body), authDefSize)
 	}
 
 	// the authdef is still in force: GROUP needs a login first, which works
@@ -59,13 +56,14 @@ access 127.0.0.1 userfile
 	c.ExpectCmd(281, "AUTHINFO PASS fredspass")
 }
 
-// TestAccessCacheOldLDAPAuthdefRefused: an AuthDef that an older dreaderd cached with only
-// au_LDAP set (an authdef "ldap <url>") must still need a login, and the login must be refused:
-// LDAP is gone. With nothing reading au_LDAP, AuthNeeded stayed 0 and such a reader got read
-// access without AUTHINFO. The test writes that record into the running site's cache.authdef
-// (the file backend's path cleared, au_LDAP set), makes the processes load the caches again
-// (a newer .accesslock, as an install by another process would), and checks 480 before the
-// login and a refusal for the login.
+// TestAccessCacheOldLDAPAuthdefRefused: an AuthDef with only au_LDAP set (an authdef "ldap
+// <url>", which an older dreaderd cached) must still need a login, and the login must be
+// refused: LDAP is gone. With nothing reading au_LDAP, AuthNeeded stayed 0 and such a reader
+// got read access without AUTHINFO. A cache of an older dreaderd is no longer loaded at all
+// (it has no header, D-393); the check stays, and the test writes that record into the
+// running site's cache.authdef after the header (the file backend's path cleared, au_LDAP
+// set), makes the processes load the caches again (a newer .accesslock, as an install by
+// another process would), and checks 480 before the login and a refusal for the login.
 func TestAccessCacheOldLDAPAuthdefRefused(t *testing.T) {
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true,
@@ -92,10 +90,10 @@ access 127.0.0.1 userfile
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(b) != 2*authDefSize {
-		t.Fatalf("cache.authdef is %d bytes, want %d", len(b), 2*authDefSize)
+	if len(b) != accessCacheHeaderSize+2*authDefSize {
+		t.Fatalf("cache.authdef is %d bytes, want %d (the header and 2 AuthDefs)", len(b), accessCacheHeaderSize+2*authDefSize)
 	}
-	rec := b[authDefSize : 2*authDefSize]
+	rec := b[accessCacheHeaderSize+authDefSize : accessCacheHeaderSize+2*authDefSize]
 	if name := string(rec[nameOff : nameOff+6]); name != "byfile" {
 		t.Fatalf("record 1 of cache.authdef is %q, want byfile", name)
 	}

@@ -6,22 +6,50 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	testkit "github.com/go-while/nntp-testkit"
+	"github.com/go-while/nntp-testkit/fakeserver"
 )
 
-// cleanDirsOver returns the path of the over file of group below the group home, as
-// `dgrpctl listgrouphashfile` gives it for the site's readergrouphash.
+// cleanDirsOver returns the path of the over file of group below the group home at iteration
+// 0, from `dgrpctl listgrouphashfile` for the site's readergrouphash. Since D-371 dgrpctl gives
+// the name of the group's ITER; the tests build on the name of iteration 0 (iterName gives the
+// others), so iter0Name takes the iteration out again.
 func cleanDirsOver(t *testing.T, s *Site, group string) string {
 	t.Helper()
 	f := strings.Fields(s.Run(t, "dgrpctl", "listgrouphashfile", group))
 	if len(f) != 2 || f[1] != group {
 		t.Fatalf("dgrpctl listgrouphashfile %s: %q", group, f)
 	}
-	return f[0]
+	return iter0Name(t, s, group, f[0])
+}
+
+// iter0Name turns over, a crc or md5 over file name of group at an iteration above 0 (crc
+// <dir>/over.0.<hash>.<iter>, md5 <dir>/<hash>.<iter>.o.<bits>.0), into the name of iteration 0
+// (<dir>/over.0.<hash>, <dir>/<hash>.0.o.<bits>.0), with <hash> as `dgrpctl listgrouphash`
+// gives it. Other names (iteration 0, the hierarchy layouts) are returned as they are.
+func iter0Name(t *testing.T, s *Site, group, over string) string {
+	t.Helper()
+	f := strings.Fields(s.Run(t, "dgrpctl", "listgrouphash", group))
+	if len(f) != 2 || f[1] != group {
+		t.Fatalf("dgrpctl listgrouphash %s: %q", group, f)
+	}
+	hash := f[0]
+	number := func(n string) bool { _, err := strconv.Atoi(n); return err == nil }
+	dir, base := filepath.Split(over)
+	if n, ok := strings.CutPrefix(base, "over.0."+hash+"."); ok && number(n) {
+		return dir + "over.0." + hash
+	}
+	if rest, ok := strings.CutPrefix(base, hash+"."); ok {
+		if n, tail, ok := strings.Cut(rest, ".o."); ok && number(n) {
+			return dir + hash + ".0.o." + tail
+		}
+	}
+	return over
 }
 
 // cleanDirsMD5Data turns the md5 over file name "<hash>.0.o.<bits>.0" into the name of the data
@@ -830,7 +858,8 @@ func TestOverToolsMd564SignDirFileSymlink(t *testing.T) {
 // the over link is kept; dexpireover expires article 1 in the outside over file through the link
 // (the file changes), doverctl only reads it (unchanged); the out-of-range data link is removed
 // (the link, not the outside file, which is unchanged); the dangling link is removed by
-// dexpireover (stale by its name) and kept by doverctl ("Unable to stat(<dir>/<name>)"); the data
+// dexpireover (stale by its name) and kept by doverctl ("Unable to stat(<home>/<dir>/<name>)",
+// the full path since D-340); the data
 // file of no group is removed; the tool exits 0.
 func TestOverToolsOldNameDirFileSymlink(t *testing.T) {
 	for _, tool := range cleanDirsTools {
@@ -871,7 +900,7 @@ func TestOverToolsOldNameDirFileSymlink(t *testing.T) {
 			if kept := err == nil; kept == dexpire {
 				t.Errorf("the dangling link %s kept: %v, want %v", strings.TrimPrefix(links[2][0], home), kept, !dexpire)
 			}
-			if !dexpire && !strings.Contains(out, "Unable to stat("+dir+"/"+filepath.Base(links[2][0])+")") {
+			if !dexpire && !strings.Contains(out, "Unable to stat("+filepath.Join(home, dir)+"/"+filepath.Base(links[2][0])+")\n") {
 				t.Errorf("doverctl did not report the dangling link as not stat-able")
 			}
 			hierCheckGone(t, home, out, []string{stale}, true)
@@ -1117,5 +1146,117 @@ func TestDexpireoverRewriteTempSymlink(t *testing.T) {
 				t.Logf("dexpireover -a -R -v:\n%s", out)
 			}
 		})
+	}
+}
+
+// TestDoverctlCleanNestedPaths (D-340): doverctl clean names what it finds in a directory two
+// or more levels below the group home by its full path. scanDirectory() printed "Removed empty
+// directory" and "Unable to remove directory" with the parent's parent (<home>/x for
+// <home>/e2e/x), and "Unable to stat" and "Removing unknown file" relative to the parent (z/fifo).
+//
+// Input: readergrouphash hierarchy-full, groups e2e.test (e2e/) and e2e.x.gz (e2e/x/), 3
+// articles crossposted to both, dreaderd stopped, `dgrpctl rmgroup e2e.x.gz`; a directory e2e/z/
+// with a FIFO fifo and a dangling symlink dangling. Steps and expected results:
+//   - `doverctl -v clean`: exit 0; e2e.x.gz's files removed and e2e/x/ with them, reported as
+//     "Removed empty directory: <home>/e2e/x" (no "<home>/x"); "Removing unknown file:
+//     <home>/e2e/z/fifo" (the FIFO removed); "Unable to stat(<home>/e2e/z/dangling)" (the link
+//     kept);
+//   - not as root: an empty e2e/y/ and e2e/ made read-only (0555): `doverctl -v clean` exits 1
+//     with "Unable to remove directory <home>/e2e/y: Permission denied" (e2e/y/ stays); in the
+//     same run an unsearchable e2e/w/ (0000) gives "Unable to chdir(<home>/e2e/w)" (#530 r1 N1).
+//
+// On 40d63ede: "Removed empty directory: <home>/x", "Removing unknown file: z/fifo", "Unable to
+// stat(z/dangling)", "Unable to remove directory <home>/y: Permission denied"; on afe1724c
+// "Unable to chdir(w)".
+func TestDoverctlCleanNestedPaths(t *testing.T) {
+	groups := []string{"e2e.test", "e2e.x.gz"}
+	st := fakeserver.NewStore()
+	for _, g := range groups {
+		st.AddGroup(g, "nested path test group")
+	}
+	spool := fakeserver.New(t, fakeserver.Options{Store: st})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: groups,
+		Config: map[string]string{"readergrouphash": "hierarchy-full"}})
+	home := strings.TrimSpace(s.Run(t, "dpath", "group"))
+	if rel := hierListPath(t, s, "e2e.x.gz"); rel != "e2e/x/o.0.e2e.x.gz" {
+		t.Fatalf("listgrouphashfile e2e.x.gz = %q, want e2e/x/o.0.e2e.x.gz", rel)
+	}
+	swFeed(t, s, st, groups, 3, "nested")
+	for _, g := range groups {
+		readOver(t, s, g, 3)
+	}
+	s.Proc.Stop()
+	s.Run(t, "dgrpctl", "rmgroup", "e2e.x.gz")
+	gzDir := filepath.Join(home, "e2e", "x")
+	if !hfxExists(filepath.Join(gzDir, "o.0.e2e.x.gz")) {
+		t.Fatalf("no over file of e2e.x.gz in %s", gzDir)
+	}
+	z := filepath.Join(home, "e2e", "z")
+	if err := os.MkdirAll(z, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tlMkfifo(t, filepath.Join(z, "fifo"))
+	if err := os.Symlink("nowhere", filepath.Join(z, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := s.TryRun("doverctl", "-v", "clean")
+	t.Logf("doverctl -v clean: %v\n%s", err, out)
+	if err != nil {
+		t.Errorf("doverctl -v clean: %v", err)
+	}
+	for _, l := range []string{
+		"Removed empty directory: " + gzDir,
+		"Removing unknown file: " + filepath.Join(z, "fifo"),
+		"Unable to stat(" + filepath.Join(z, "dangling") + ")",
+	} {
+		if n := strings.Count(out, l+"\n"); n != 1 {
+			t.Errorf("doverctl -v clean: %d times %q, want once", n, l)
+		}
+	}
+	if l := "Removed empty directory: " + filepath.Join(home, "x") + "\n"; strings.Contains(out, l) {
+		t.Errorf("doverctl -v clean: %q, the directory level e2e missing", strings.TrimSpace(l))
+	}
+	if hfxExists(gzDir) {
+		t.Errorf("%s is still there", gzDir)
+	}
+	if hfxExists(filepath.Join(z, "fifo")) {
+		t.Errorf("the FIFO %s is still there", filepath.Join(z, "fifo"))
+	}
+	if _, err := os.Lstat(filepath.Join(z, "dangling")); err != nil {
+		t.Errorf("the dangling link is gone: %v", err)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Log("root removes a directory in a read-only parent and enters an unsearchable one: the \"Unable to remove directory\" and \"Unable to chdir\" steps are skipped")
+		return
+	}
+	y := filepath.Join(home, "e2e", "y")
+	if err := os.Mkdir(y, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w := filepath.Join(home, "e2e", "w")
+	if err := os.Mkdir(w, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(w, 0o755) })
+	e2e := filepath.Join(home, "e2e")
+	if err := os.Chmod(e2e, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(e2e, 0o755) })
+	out, err = s.TryRun("doverctl", "-v", "clean")
+	t.Logf("doverctl -v clean, %s read-only: %v\n%s", e2e, err, out)
+	if err == nil {
+		t.Errorf("doverctl -v clean with a directory it cannot remove: exit 0, want 1")
+	}
+	if l := "Unable to remove directory " + y + ": Permission denied\n"; strings.Count(out, l) != 1 {
+		t.Errorf("doverctl -v clean: not once %q", strings.TrimSpace(l))
+	}
+	if l := "Unable to chdir(" + w + ")\n"; strings.Count(out, l) != 1 {
+		t.Errorf("doverctl -v clean: not once %q", strings.TrimSpace(l))
+	}
+	if !hfxExists(y) {
+		t.Errorf("%s is gone", y)
 	}
 }

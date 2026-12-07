@@ -11,6 +11,7 @@
 #include "defs.h"
 
 Prototype void LoadDiabloConfig(int ac, char **av);
+Prototype const char *DiabloConfigFile;
 Prototype void PrintVersion(void);
 Prototype void SetMyHostName(char **hostname);
 Prototype void SetNewsAdmin(char **admin, char *host);
@@ -115,7 +116,6 @@ initDOpts(void)
      */
     memset(&DOpts, 0, sizeof(DOpts));
     DOpts.HashMethod = HASH_CRC;
-    DOpts.CompatHashMethod = HASH_CRC;
     DOpts.MsgIdHashMethod = MSGIDHASH_HASH;
     DOpts.ReaderGroupHashMethod.gh_type = HASHGRP_CRC;
     DOpts.ReaderGroupHashMethod.gh_sigbytes = 20;
@@ -159,6 +159,11 @@ initDOpts(void)
     DOpts.DisplayAdminVersion = 1;
     DOpts.FeederRTStats = RTSTATS_NONE;
     DOpts.SpamFilterOpt = NULL;
+    DOpts.FeederNocem = 0;
+    DOpts.FeederNocemSpool = 0;
+    DOpts.ReaderNocem = 0;
+    DOpts.ReaderNocemFetch = 0;
+    strdupfree(&DOpts.NocemGroups, NOCEM_GROUPS, NULL);
     DOpts.FeederXRefHost = NULL;
     DOpts.ReaderXRefHost = NULL;
     DOpts.ReaderXRefSlaveHost = NULL;
@@ -183,6 +188,8 @@ initDOpts(void)
     DOpts.PostXFilter = NULL;
 }
 
+const char *DiabloConfigFile = NULL;
+
 void
 LoadDiabloConfig(int ac, char **av)
 {
@@ -190,6 +197,7 @@ LoadDiabloConfig(int ac, char **av)
     char buf[256];
     int versOk = 0;
     int exitMe = 0;
+    int ignoredSpoolPath = 0;	/* a path_dnntpspool line (D-435) */
     int i;
     const char *diabloConfig;
     char configPath[PATH_MAX];
@@ -228,6 +236,20 @@ LoadDiabloConfig(int ac, char **av)
 	errno = ENAMETOOLONG;
     } else
 	fi = xfopen("r", "%s", configPath);
+    if (fi != NULL) {
+	/* the file read, for the programs started with it (dnocem -C) */
+	char cwd[PATH_MAX];
+	char *abs = NULL;
+	size_t absLen;
+
+	if (configPath[0] != '/' && getcwd(cwd, sizeof(cwd)) != NULL) {
+	    absLen = strlen(cwd) + strlen(configPath) + 2;
+	    if ((abs = malloc(absLen)) != NULL)
+		snprintf(abs, absLen, "%s/%s", cwd, configPath);
+	}
+	free((char *)DiabloConfigFile);
+	DiabloConfigFile = abs ? abs : strdup(configPath);
+    }
     if (fi != NULL) {
 	int tooLong;
 
@@ -277,16 +299,29 @@ LoadDiabloConfig(int ac, char **av)
 			versOk = 1;
 		} else if (versOk == 0) {
 		    optErr = 0;
-		} else if (strcasecmp(cmd, "expire") == 0) {
-			/* Now unused */
-		    optErr = 0;
 		} else if (strcasecmp(cmd, "hash") == 0) {
+		    /*
+		     * The ocrc method and a second lookup method after "/"
+		     * (tried when the first misses, for a history from
+		     * Diablo 1.13) are no longer supported: stop, saying what
+		     * to use, rather than go on with another method.
+		     */
 		    char *p2;
 		    if ((p2 = strchr(opt, '/')) != NULL)
 			*p2++ = 0;
-		    optErr = SetHashMethod(opt, &DOpts.HashMethod);
-		    if (p2)
-			optErr = SetHashMethod(p2, &DOpts.CompatHashMethod);
+		    if (strcasecmp(opt, "ocrc") == 0) {
+			exitMe = 1;
+			optErr = 0;
+			fprintf(stderr, "diablo.config: hash ocrc is no longer supported: use hash crc (or prime)\n");
+			logit(LOG_CRIT, "diablo.config: hash ocrc is no longer supported: use hash crc (or prime)");
+		    } else if ((optErr = SetHashMethod(opt, &DOpts.HashMethod)) == 0 &&
+								p2 != NULL) {
+			exitMe = 1;
+			fprintf(stderr, "diablo.config: hash %s/%s: a second lookup method after \"/\" is no longer supported: use \"hash %s\"\n",
+							opt, p2, opt);
+			logit(LOG_CRIT, "diablo.config: hash %s/%s: a second lookup method after \"/\" is no longer supported: use \"hash %s\"",
+							opt, p2, opt);
+		    }
 		} else if (strcasecmp(cmd, "msgidhash") == 0) {
 		    optErr = 0;
 		    if (strcasecmp(opt, "hash") == 0)
@@ -322,13 +357,7 @@ LoadDiabloConfig(int ac, char **av)
 		    } else if (strcasecmp(opt, "off") == 0) {
 			optErr = 0;
 			DOpts.FeederActiveEnabled = 0;
-		    } else if (opt[0] == '/') {
-			optErr = 0;
-			DOpts.FeederActiveEnabled = 1;
-			ServerDActivePat = strdup(opt);
 		    }
-		} else if (strcasecmp(cmd, "maxspool") == 0) {
-		    /* No longer used */
 		} else if (strcasecmp(cmd, "hiscachesize") == 0) {
 		    int hsize = atoi(opt);
 
@@ -458,8 +487,13 @@ LoadDiabloConfig(int ac, char **av)
 			pptr = &DHostsCachePat;
 		    else if (strcasecmp(cmd + 5, "dnewsfeeds") == 0) 
 			pptr = &DNewsfeedsPat;
-		    else if (strcasecmp(cmd + 5, "dnntpspool") == 0) 
-			pptr = &DNNTPSpoolCtlPat;
+		    else if (strcasecmp(cmd + 5, "dnntpspool") == 0)
+			/*
+			 * dnntpspool.ctl is no longer read (D-435): accept
+			 * the line so the programs still start; it is
+			 * reported as ignored after the whole file is read.
+			 */
+			ignoredSpoolPath = 1;
 		    else if (strcasecmp(cmd + 5, "distrib_pats") == 0) 
 			pptr = &DistribDotPatsPat;
 		    else if (strcasecmp(cmd + 5, "distributions") == 0) 
@@ -482,6 +516,8 @@ LoadDiabloConfig(int ac, char **av)
 			pptr = &FArtLogPat;
 		    else if (strcasecmp(cmd + 5, "shutdown_cleanup") == 0) 
 			pptr = &ShutdownCleanup;
+		    else if (strcasecmp(cmd + 5, "nocem") == 0)
+			pptr = &NocemHomePat;
 		    else if (strcasecmp(cmd + 5, "cachehits") == 0) 
 			pptr = &CacheHitsPat;
 		    else
@@ -491,11 +527,11 @@ LoadDiabloConfig(int ac, char **av)
 		     * XXX check for zero or one '%s' in opt.
 		     */
 		    if (cmdErr == 0) {
-			*pptr = strdup(opt);
+			/* pptr stays NULL for a path that is ignored */
+			if (pptr != NULL)
+			    *pptr = strdup(opt);
 			optErr = 0;
 		    }
-		} else if (strcasecmp(cmd, "spooldirs") == 0) {
-		    /* No longer used */
 		} else if (strcasecmp(cmd, "port") == 0) {
 		    strdupfree(&DOpts.FeederPort, opt, "nntp");
 		    strdupfree(&DOpts.ReaderPort, opt, "nntp");
@@ -565,6 +601,14 @@ LoadDiabloConfig(int ac, char **av)
 	    }
 	}
 	fclose(fi);
+	/*
+	 * Only now: logged while the lines are read, it would go to syslog
+	 * when path_generallog comes after it, and the log stays there.
+	 */
+	if (ignoredSpoolPath) {
+	    fprintf(stderr, "diablo.config: path_dnntpspool is no longer used, ignored (dnntpspool.ctl is not read: its feeds go in dnewsfeeds)\n");
+	    logit(LOG_WARNING, "diablo.config: path_dnntpspool is no longer used, ignored (dnntpspool.ctl is not read: its feeds go in dnewsfeeds)");
+	}
 	CheckConfigOptions(0);
     } else {
 	fprintf(stderr, "Unable to open diablo.config using pattern %s\n",
@@ -652,8 +696,7 @@ SetCommand(FILE *fo, char *cmd, char *opt, int *cmdErr)
 		SetPCommitExpire(-1, atoi(opt), -1);
 		optErr = 0;
 	    }
-	} else if (strcasecmp(cmd, "slave") == 0 ||
-			strcasecmp(cmd, "feederxrefslave") == 0) {
+	} else if (strcasecmp(cmd, "feederxrefslave") == 0) {
 	    if (opt) {
 		DOpts.FeederXRefSlave = enabled(opt);
 		optErr = 0;
@@ -867,11 +910,6 @@ SetCommand(FILE *fo, char *cmd, char *opt, int *cmdErr)
 		strdupfree(&DOpts.NewsAdmin, opt, "");
 		optErr = 0;
 	    }
-	} else if (strcasecmp(cmd, "newsmaster") == 0) {
-	    if (opt) {
-		strdupfree(&DOpts.NewsMaster, opt, NULL);
-		optErr = 0;
-	    }
 	} else if (strcasecmp(cmd, "hostname") == 0) {
 	    if (opt) {
 		strdupfree(&DOpts.FeederHostName, opt, "");
@@ -909,6 +947,31 @@ SetCommand(FILE *fo, char *cmd, char *opt, int *cmdErr)
 	} else if (strcasecmp(cmd, "readermaxartsize") == 0) {
 	    if (opt) {
 		DOpts.ReaderMaxArtSize = bsizetol(opt);
+		optErr = 0;
+	    }
+	} else if (strcasecmp(cmd, "feedernocem") == 0) {
+	    if (opt) {
+		DOpts.FeederNocem = enabled(opt);
+		optErr = 0;
+	    }
+	} else if (strcasecmp(cmd, "feedernocemspool") == 0) {
+	    if (opt) {
+		DOpts.FeederNocemSpool = enabled(opt);
+		optErr = 0;
+	    }
+	} else if (strcasecmp(cmd, "readernocem") == 0) {
+	    if (opt) {
+		DOpts.ReaderNocem = enabled(opt);
+		optErr = 0;
+	    }
+	} else if (strcasecmp(cmd, "readernocemfetch") == 0) {
+	    if (opt) {
+		DOpts.ReaderNocemFetch = enabled(opt);
+		optErr = 0;
+	    }
+	} else if (strcasecmp(cmd, "nocemgroups") == 0) {
+	    if (opt) {
+		strdupfree(&DOpts.NocemGroups, opt, NOCEM_GROUPS);
 		optErr = 0;
 	    }
 	} else if (strcasecmp(cmd, "feederarttypes") == 0) {
@@ -964,8 +1027,6 @@ dumpConfigFeeder(FILE *fo, char *cmd)
 	    case HASH_PRIME: fprintf(fo, "prime");
 			     break;
 	    case HASH_CRC: fprintf(fo, "crc");
-			     break;
-	    case HASH_OCRC: fprintf(fo, "ocrc");
 			     break;
 	    default: fprintf(fo, "UNKNOWN");
 			break;
@@ -1051,6 +1112,12 @@ dumpConfigFeeder(FILE *fo, char *cmd)
 	fprintf(fo, "feedermaxartsize: %d\n", DOpts.FeederMaxArtSize);
     if (cmd == NULL || strcasecmp(cmd, "feederarttypes") == 0)
 	fprintf(fo, "feederarttypes: %d\n", DOpts.FeederArtTypes);
+    if (cmd == NULL || strcasecmp(cmd, "feedernocem") == 0)
+	fprintf(fo, "feedernocem: %d\n", DOpts.FeederNocem);
+    if (cmd == NULL || strcasecmp(cmd, "feedernocemspool") == 0)
+	fprintf(fo, "feedernocemspool: %d\n", DOpts.FeederNocemSpool);
+    if (cmd == NULL || strcasecmp(cmd, "nocemgroups") == 0)
+	fprintf(fo, "nocemgroups: %s\n", safestr(DOpts.NocemGroups, ""));
 }
 
 void
@@ -1106,6 +1173,10 @@ dumpConfigReader(FILE *fo, char *cmd)
     }
     if (cmd == NULL || strcasecmp(cmd, "readerautoaddtoactive") == 0)
 	fprintf(fo, "readerautoaddtoactive: %d\n", DOpts.ReaderAutoAddToActive);
+    if (cmd == NULL || strcasecmp(cmd, "readernocem") == 0)
+	fprintf(fo, "readernocem: %d\n", DOpts.ReaderNocem);
+    if (cmd == NULL || strcasecmp(cmd, "readernocemfetch") == 0)
+	fprintf(fo, "readernocemfetch: %d\n", DOpts.ReaderNocemFetch);
     if (cmd == NULL || strcasecmp(cmd, "readerdetaillog") == 0)
 	fprintf(fo, "readerdetaillog: %d\n", DOpts.ReaderDetailLog);
     if (cmd == NULL || strcasecmp(cmd, "readerthreads") == 0)
@@ -1236,8 +1307,6 @@ SetHashMethod(const char *opt, int *pmethod)
 	*pmethod = HASH_PRIME;
     } else if (strcasecmp(opt, "crc") == 0) {
 	*pmethod = HASH_CRC;
-    } else if (strcasecmp(opt, "ocrc") == 0) {
-	*pmethod = HASH_OCRC;
     } else {
 	optErr = 1;
     }

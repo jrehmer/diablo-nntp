@@ -71,6 +71,8 @@ files and matches them up against information in the active file database
 (defaults to dactive.kp).  If you do not give it the group wildcard option,
 it can detect and remove over. and data. files associated with non-existant
 (i.e. deleted) groups.
+The over file (a group's overview index) and the data files (its overview
+lines) are described in diablo-files(5), OVERVIEW FILES.
 .PP
 dexpireover will expire articles in the overview based on the 'x' option
 in the dexpire.ctl file.  If the -a or -NB options are given, it will update
@@ -180,6 +182,16 @@ if none of the articles residing in them are referenced any longer.  This
 suffices for a daily expiration, but 'dexpireover -R -a' should be used once
 a week to clean up the tailings.   See samples/adm/weekly.reader
 .PP
+With readergrouphash hierarchy or hierarchy-full, a group X and the group
+X.gz are not rewritten when the compressed data name of X, d.<n>.X.gz, is
+also the plain data file of X.gz, by name or through a directory symlink
+below the group home ("not rewritten: the group ... has its files in the
+same directory (D-325)", or "... same directory, the top of the group home
+(D-325)" at the top), or when that cannot be checked because a stat() of
+one of the two directories fails for another reason than that it is not
+there, or the path of one of the two directories is too long ("not
+rewritten: cannot check whether ...").
+.PP
 .B \-s
 .PP
 This options is like -R but only resizes the over.* files in /news/spool/group.
@@ -203,6 +215,12 @@ records.
 .B \-v
 .PP
 This option turns on verbose output.
+.BI \-v N
+sets the level (higher is more); without
+.B \-v
+some lines are printed anyway (level \-1), and
+.B \-v0
+turns them off.
 .PP
 .B \-w wildcard
 .PP
@@ -245,6 +263,11 @@ Part of \-a.
 .PP
 Compress overview data files with gzip, as the Z option in dexpire.ctl
 allows.
+With readergrouphash hierarchy or hierarchy-full, a data file of
+a group X stays plain when its compressed name is also the data file name
+of a group X.gz, whether or not that group exists, by name or through a
+directory symlink, or when that
+cannot be checked ("not compressed: ...", with \-v or \-n).
 
 .SH INTERRUPTING
 Generally speaking, you should not interrupt a running dexpireover.  Doing
@@ -264,7 +287,6 @@ dhisctl(8),
 dhisexpire(8),
 diablo(8),
 dicmd(8),
-diconvhist(8),
 didate(8),
 didump(8),
 diload(8),

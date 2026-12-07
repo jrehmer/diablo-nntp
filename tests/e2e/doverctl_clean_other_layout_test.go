@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -863,31 +865,788 @@ func TestDoverctlCleanOtherLayoutRemoveFails(t *testing.T) {
 	})
 	t.Run("works", func(t *testing.T) {
 		s, home, over, _, stale := coPairSite(t)
-		snap := swFiles(t, home)
-		want := []string{"Removing file of e2e.x.gz" + coRemoveLine + over}
-		for _, f := range stale {
-			want = append(want, "Deleting stale overview data e2e.x.gz: "+f)
+		coCheckPairWorks(t, s, home, over, stale)
+	})
+}
+
+// coCheckPairWorks runs `doverctl -v -n clean -o` and then `doverctl -v clean -o` on the
+// coPairSite s (with s.Env as given) and fails unless both exit 0 with "Removing file of e2e.x.gz
+// ..." for the old over file and "Deleting stale overview data e2e.x.gz: <path>" for each file
+// of stale, -n changes nothing, and the run removes exactly those.
+func coCheckPairWorks(t *testing.T, s *Site, home, over string, stale []string) {
+	t.Helper()
+	snap := swFiles(t, home)
+	want := []string{"Removing file of e2e.x.gz" + coRemoveLine + over}
+	for _, f := range stale {
+		want = append(want, "Deleting stale overview data e2e.x.gz: "+f)
+	}
+	for _, args := range [][]string{{"-v", "-n", "clean", "-o"}, {"-v", "clean", "-o"}} {
+		what := "doverctl " + strings.Join(args, " ")
+		out, err := s.TryRun("doverctl", args...)
+		if err != nil {
+			t.Errorf("%s: %v", what, err)
 		}
-		for _, args := range [][]string{{"-v", "-n", "clean", "-o"}, {"-v", "clean", "-o"}} {
-			what := "doverctl " + strings.Join(args, " ")
-			out, err := s.TryRun("doverctl", args...)
-			if err != nil {
-				t.Errorf("%s: %v", what, err)
+		missing := 0
+		for _, l := range want {
+			if n := strings.Count(out, l+"\n"); n != 1 {
+				t.Errorf("%s: %d times %q, want once", what, n, l)
+				missing++
 			}
-			missing := 0
-			for _, l := range want {
-				if n := strings.Count(out, l+"\n"); n != 1 {
-					t.Errorf("%s: %d times %q, want once", what, n, l)
-					missing++
+		}
+		if missing > 0 || t.Failed() {
+			t.Logf("%s:\n%s", what, out)
+		}
+		if args[1] == "-n" {
+			coCheckFiles(t, what, home, snap, nil)
+		} else {
+			coCheckFiles(t, what, home, snap, append([]string{over}, stale...))
+		}
+	}
+}
+
+// coKeptLine is what doverctl clean -o -v prints for a data file in the directory of the other
+// hierarchy layout that it keeps because the over file there of its group was not removed.
+const coKeptLine = " in the directory of the other hierarchy layout kept: its over file there was not removed: "
+
+// coSingleSite is a reader site with the group a.b.c only (a.b/ in plain hierarchy, a/b/ in
+// hierarchy-full: every file name of it has one reading, D-318 does not apply), readergrouphash
+// from, dexpire.ctl "*:x30:e4", 6 articles to a.b.c (bases 0 and 4), dreaderd stopped, and
+// readergrouphash changed to to without a restart. Returns the site, the group home and the old
+// files (over file, d.0, d.4) in a.b.c's directory of from.
+func coSingleSite(t *testing.T, from, to string) (*Site, string, []string) {
+	t.Helper()
+	groups := []string{"a.b.c"}
+	st := fakeserver.NewStore()
+	st.AddGroup("a.b.c", "clean -o single test group")
+	spool := fakeserver.New(t, fakeserver.Options{Store: st})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: groups,
+		Config: map[string]string{"readergrouphash": from},
+		Files:  map[string]string{"dexpire.ctl": "*:x30:e4\n"}})
+	home := strings.TrimSpace(s.Run(t, "dpath", "group"))
+	swFeed(t, s, st, groups, swArts, "single")
+	readOver(t, s, "a.b.c", swArts)
+	s.Proc.Stop()
+	old := swOldFiles(home, "a.b.c", from)
+	for _, f := range old {
+		if !hfxExists(f) {
+			t.Fatalf("after the feed: %s is missing", f)
+		}
+	}
+	swSwitch(t, s, from, to, groups)
+	return s, home, old
+}
+
+// coCheckSingleWorks runs `doverctl -v -n clean -o` and then `doverctl -v clean -o` on the
+// coSingleSite s (with s.Env as given) and fails unless both exit 0 with the same "Removing
+// file of a.b.c ..." lines, one for each of the old files, and no "kept" line; -n changes
+// nothing, the run removes exactly the old files.
+func coCheckSingleWorks(t *testing.T, s *Site, home string, old []string) {
+	t.Helper()
+	snap := swFiles(t, home)
+	var said [2][]string
+	for i, args := range [][]string{{"-v", "-n", "clean", "-o"}, {"-v", "clean", "-o"}} {
+		what := "doverctl " + strings.Join(args, " ")
+		out, err := s.TryRun("doverctl", args...)
+		if err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+		coCheckRemoved(t, what, out, old, nil, true)
+		if strings.Contains(out, coKeptLine) {
+			t.Errorf("%s keeps a data file", what)
+		}
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(l, "Removing file of ") {
+				said[i] = append(said[i], l)
+			}
+		}
+		sort.Strings(said[i])
+		if i == 0 {
+			coCheckFiles(t, what, home, snap, nil)
+		} else {
+			coCheckFiles(t, what, home, snap, old)
+		}
+		if t.Failed() {
+			t.Logf("%s:\n%s", what, out)
+		}
+	}
+	if !slices.Equal(said[0], said[1]) {
+		t.Errorf("-n reports %q, the run %q", said[0], said[1])
+	}
+}
+
+// TestDoverctlCleanOtherLayoutSingle: go-while's N1 on 82011236 (#527 r3). With -o
+// the data files of a group whose every name has one reading (no X/X.gz pair) in its directory
+// of the other hierarchy layout were removed also when the removal of its old over file there
+// failed, so the kept old index lost its data. Now a data file there goes only when this run
+// removed (-n: would remove) the group's old over file there, or there is none.
+//
+// Input: coSingleSite (a.b.c, 6 articles), subtests to_full (hierarchy to hierarchy-full, old
+// files in a.b/) and to_hier (the other way, old files in a/b/), each with:
+//   - fails: a preloaded library makes remove() and unlink() of o.0.a.b.c fail with EPERM;
+//     `doverctl -v clean -o` exits 1 with "Unable to remove <old over file>: "; the old over
+//     file, d.0 and d.4 are there unchanged, d.0 and d.4 each with "data file of a.b.c in the
+//     directory of the other hierarchy layout kept: its over file there was not removed: <path>"
+//     and no "Removing file of" line for them;
+//   - works (no library, a spool of its own): `doverctl -v -n clean -o` and `doverctl -v clean
+//     -o` exit 0 with the same three "Removing file of a.b.c ..." lines and no "kept" line; -n
+//     changes nothing, the run removes the three old files;
+//   - linked (chatgpt-1's M on 995905de, #530 r2): as fails, but the old over file is also the
+//     configured over file (o.0.a.b.c in a.b.c's directory of the new layout) by a hard link,
+//     made before the run; the same result, and the configured over file is there unchanged.
+//
+// On 40d63ede `fails` removes d.0 and d.4 ("Removing file of a.b.c ..." for both) and keeps only
+// the over file; on 995905de `linked` does so (the hold-back asked whether a writer of the old
+// layout is left, and a linked old over file is the configured one: none). Skipped (fails,
+// linked) where LD_PRELOAD shims do not run.
+func TestDoverctlCleanOtherLayoutSingle(t *testing.T) {
+	for _, sw := range []struct{ name, from, to string }{
+		{"to_full", "hierarchy", "hierarchy-full"},
+		{"to_hier", "hierarchy-full", "hierarchy"},
+	} {
+		t.Run(sw.name, func(t *testing.T) {
+			fails := func(t *testing.T, link bool) {
+				so := preloadShim(t, "removefail", tlRemoveFailSource)
+				s, home, old := coSingleSite(t, sw.from, sw.to)
+				if link {
+					cur := swOldFiles(home, "a.b.c", sw.to)[0]
+					if err := os.MkdirAll(filepath.Dir(cur), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Remove(cur); err != nil && !os.IsNotExist(err) {
+						t.Fatal(err)
+					}
+					if err := os.Link(old[0], cur); err != nil {
+						t.Fatalf("link %s to %s: %v", old[0], cur, err)
+					}
+				}
+				snap := swFiles(t, home)
+				base := s.Env
+				s.Env = append(slices.Clone(base), lockFaultEnv(so), "REMOVEFAIL_NAME=o.0.a.b.c")
+				out, hung, err := tlRunLimit(s, 30*time.Second, "doverctl", "-v", "clean", "-o")
+				s.Env = base
+				t.Logf("doverctl -v clean -o, the removal of %s failing: %v\n%s", old[0], err, out)
+				if hung {
+					t.Fatalf("doverctl -v clean -o did not finish in 30s")
+				}
+				if err == nil {
+					t.Errorf("doverctl -v clean -o: exit 0, want 1")
+				}
+				if !hfxExists(old[0]) || !strings.Contains(out, "Unable to remove "+old[0]+": ") {
+					t.Fatalf("the removal of %s did not fail: the shim did not work", old[0])
+				}
+				for _, f := range old[1:] {
+					if l := "data file of a.b.c" + coKeptLine + f + "\n"; !strings.Contains(out, l) {
+						t.Errorf("no %q", strings.TrimSpace(l))
+					}
+					if l := "Removing file of a.b.c" + coRemoveLine + f + "\n"; strings.Contains(out, l) {
+						t.Errorf("%q although the over file stays", strings.TrimSpace(l))
+					}
+				}
+				coCheckFiles(t, "doverctl -v clean -o", home, snap, nil)
+			}
+			t.Run("fails", func(t *testing.T) { fails(t, false) })
+			t.Run("linked", func(t *testing.T) { fails(t, true) })
+			t.Run("works", func(t *testing.T) {
+				s, home, old := coSingleSite(t, sw.from, sw.to)
+				coCheckSingleWorks(t, s, home, old)
+			})
+		})
+	}
+}
+
+// TestDoverctlCleanOtherLayoutWildSecond: with hierarchy-full configured, the groups a.bc.z and
+// a.bc.z.gz share a.bc/ in plain hierarchy (a.bc.z: a/bc/ in hierarchy-full, a.bc.z.gz: a/bc/z/),
+// so an old a.bc/d.<n>.a.bc.z.gz has two readings that are both of the other layout there: the
+// plain data of a.bc.z.gz and the name of the compressed data of a.bc.z. With -w leaving a.bc.z
+// out, a.bc.z's old over file there stays, and such a file is kept as for the first reading
+// (the same evidence, #527 r3 N1).
+//
+// Input: readergrouphash hierarchy, groups a.bc.z and a.bc.z.gz, dexpire.ctl "*:x30:e4", 6
+// articles crossposted to both, dreaderd stopped, readergrouphash changed to hierarchy-full.
+// Expected:
+//   - `doverctl -v -w a.bc.z.gz clean -o`: exit 0; a.bc/o.0.a.bc.z.gz removed ("Removing file
+//     of a.bc.z.gz ..."); a.bc/d.0.a.bc.z.gz and d.4.a.bc.z.gz kept, each with "data file of
+//     a.bc.z in the directory of the other hierarchy layout kept: its over file there was not
+//     removed: <path>"; a.bc.z's three old files kept with the "left alone" line;
+//   - `doverctl -v clean -o`: exit 0, the five old files left removed, a.bc/ with them.
+//
+// On 40d63ede the first run removes d.0.a.bc.z.gz and d.4.a.bc.z.gz.
+func TestDoverctlCleanOtherLayoutWildSecond(t *testing.T) {
+	groups := []string{"a.bc.z", "a.bc.z.gz"}
+	st := fakeserver.NewStore()
+	for _, g := range groups {
+		st.AddGroup(g, "clean -o shared directory test group")
+	}
+	spool := fakeserver.New(t, fakeserver.Options{Store: st})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: groups,
+		Config: map[string]string{"readergrouphash": "hierarchy"},
+		Files:  map[string]string{"dexpire.ctl": "*:x30:e4\n"}})
+	home := strings.TrimSpace(s.Run(t, "dpath", "group"))
+	for _, g := range groups {
+		if rel := hierListPath(t, s, g); rel != "a.bc/o.0."+g {
+			t.Fatalf("listgrouphashfile %s with hierarchy = %q, want a.bc/o.0.%s", g, rel, g)
+		}
+	}
+	swFeed(t, s, st, groups, swArts, "shared")
+	for _, g := range groups {
+		readOver(t, s, g, swArts)
+	}
+	s.Proc.Stop()
+	dir := filepath.Join(home, "a.bc")
+	var z, gz []string
+	for _, f := range []string{"o.0.", "d.0.", "d.4."} {
+		z = append(z, filepath.Join(dir, f+"a.bc.z"))
+		gz = append(gz, filepath.Join(dir, f+"a.bc.z.gz"))
+	}
+	for _, f := range append(slices.Clone(z), gz...) {
+		if !hfxExists(f) {
+			t.Fatalf("after the feed: %s is missing", f)
+		}
+	}
+	conf := s.ReadFile(t, "diablo.config")
+	s.WriteFile(t, "diablo.config", strings.Replace(conf, "readergrouphash\thierarchy\n", "readergrouphash\thierarchy-full\n", 1))
+	for g, want := range map[string]string{"a.bc.z": "a/bc/o.0.a.bc.z", "a.bc.z.gz": "a/bc/z/o.0.a.bc.z.gz"} {
+		if rel := hierListPath(t, s, g); rel != want {
+			t.Fatalf("listgrouphashfile %s with hierarchy-full = %q, want %q", g, rel, want)
+		}
+	}
+	snap := swFiles(t, home)
+
+	out, err := s.TryRun("doverctl", "-v", "-w", "a.bc.z.gz", "clean", "-o")
+	t.Logf("doverctl -v -w a.bc.z.gz clean -o: %v\n%s", err, out)
+	if err != nil {
+		t.Errorf("doverctl -v -w a.bc.z.gz clean -o: %v", err)
+	}
+	if l := "Removing file of a.bc.z.gz" + coRemoveLine + gz[0] + "\n"; strings.Count(out, l) != 1 {
+		t.Errorf("not once: %q", strings.TrimSpace(l))
+	}
+	for _, f := range gz[1:] {
+		if l := "data file of a.bc.z" + coKeptLine + f + "\n"; strings.Count(out, l) != 1 {
+			t.Errorf("not once: %q", strings.TrimSpace(l))
+		}
+		if strings.Contains(out, coRemoveLine+f+"\n") {
+			t.Errorf("%s removed although a.bc.z's old over file stays", f)
+		}
+	}
+	for _, f := range z {
+		if l := "file of a.bc.z" + swAloneLine + f + "\n"; strings.Count(out, l) != 1 {
+			t.Errorf("not once: %q", strings.TrimSpace(l))
+		}
+	}
+	coCheckFiles(t, "doverctl -v -w a.bc.z.gz clean -o", home, snap, gz[:1])
+
+	out, err = s.TryRun("doverctl", "-v", "clean", "-o")
+	t.Logf("doverctl -v clean -o: %v\n%s", err, out)
+	if err != nil {
+		t.Errorf("doverctl -v clean -o: %v", err)
+	}
+	coCheckRemoved(t, "doverctl -v clean -o", out, append(slices.Clone(z), gz[1:]...), nil, true)
+	coCheckFiles(t, "doverctl -v clean -o", home, snap, append(slices.Clone(z), gz...))
+}
+
+// coReaddirLastSource is a preloaded library that makes readdir() (readdir64() on glibc) return
+// the names that start with $READDIRORDER_LAST after all the others of the directory, in the
+// order the system gave, so that a test does not depend on the order of the file system (ext4
+// and xfs differ). The listing is read in full at the first readdir() after opendir() or
+// rewinddir() (seekdir(), which the rewinddir() macro of illumos calls) and copied (each entry by the length of its name, as struct dirent of illumos
+// has a d_name of one byte). With $READDIRORDER_LOG each listing is appended to that file as one
+// line "order: <name> <name> ...", so the test can see that the library ran.
+const coReaddirLastSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#include <dirent.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#ifdef __NetBSD__
+#define REAL_READDIR "__readdir30"	/* <dirent.h> renames readdir() */
+#else
+#define REAL_READDIR "readdir"
+#endif
+
+struct order {
+    DIR *dir;
+    char **ent;
+    size_t n;
+    size_t next;
+    int filled;
+};
+static struct order orders[64];
+
+static struct order *
+find(DIR *d, int make)
+{
+    int i;
+
+    for (i = 0; i < 64; ++i) {
+	if (orders[i].dir == d)
+	    return &orders[i];
+    }
+    if (!make)
+	return NULL;
+    for (i = 0; i < 64; ++i) {
+	if (orders[i].dir == NULL) {
+	    orders[i].dir = d;
+	    return &orders[i];
+	}
+    }
+    return NULL;
+}
+
+static void
+drop(struct order *o)
+{
+    size_t i;
+
+    for (i = 0; i < o->n; ++i)
+	free(o->ent[i]);
+    free(o->ent);
+    o->ent = NULL;
+    o->n = o->next = 0;
+    o->filled = 0;
+}
+
+static int
+last(const char *name)
+{
+    const char *p = getenv("READDIRORDER_LAST");
+
+    return p != NULL && *p && strncmp(name, p, strlen(p)) == 0;
+}
+
+static void
+logorder(struct order *o, size_t nameoff)
+{
+    const char *f = getenv("READDIRORDER_LOG");
+    size_t len = sizeof("order:\n");
+    size_t i;
+    char *line;
+    int fd;
+
+    if (f == NULL)
+	return;
+    for (i = 0; i < o->n; ++i)
+	len += 1 + strlen(o->ent[i] + nameoff);
+    if ((line = malloc(len)) == NULL)
+	return;
+    strcpy(line, "order:");
+    for (i = 0; i < o->n; ++i) {
+	strcat(line, " ");
+	strcat(line, o->ent[i] + nameoff);
+    }
+    strcat(line, "\n");
+    if ((fd = open(f, O_WRONLY | O_CREAT | O_APPEND, 0644)) >= 0) {
+	if (write(fd, line, strlen(line)) < 0)
+	    line[0] = 0;
+	close(fd);
+    }
+    free(line);
+}
+
+static void
+fill(struct order *o, void *(*next)(DIR *), size_t nameoff, size_t size)
+{
+    char **all = NULL;
+    char **out;
+    size_t n = 0;
+    size_t cap = 0;
+    size_t i;
+    size_t k = 0;
+    void *e;
+
+    while ((e = next(o->dir)) != NULL) {
+	const char *name = (const char *)e + nameoff;
+	size_t len = nameoff + strlen(name) + 1;
+	char *c;
+
+	if (n == cap) {
+	    char **m = realloc(all, (cap ? 2 * cap : 64) * sizeof(*all));
+
+	    if (m == NULL)
+		break;
+	    all = m;
+	    cap = cap ? 2 * cap : 64;
+	}
+	if ((c = calloc(1, len > size ? len : size)) == NULL)
+	    break;
+	memcpy(c, e, nameoff);
+	strcpy(c + nameoff, name);
+	all[n++] = c;
+    }
+    if ((out = malloc((n ? n : 1) * sizeof(*out))) == NULL) {
+	out = all;
+	k = n;
+    } else {
+	for (i = 0; i < n; ++i) {
+	    if (!last(all[i] + nameoff))
+		out[k++] = all[i];
+	}
+	for (i = 0; i < n; ++i) {
+	    if (last(all[i] + nameoff))
+		out[k++] = all[i];
+	}
+	free(all);
+    }
+    o->ent = out;
+    o->n = k;
+    o->next = 0;
+    o->filled = 1;
+    logorder(o, nameoff);
+}
+
+static struct dirent *(*real_readdir)(DIR *);
+
+static void *
+next_dirent(DIR *d)
+{
+    return real_readdir(d);
+}
+
+struct dirent *
+readdir(DIR *d)
+{
+    struct order *o;
+
+    if (real_readdir == NULL)
+	real_readdir = (struct dirent *(*)(DIR *))dlsym(RTLD_NEXT, REAL_READDIR);
+    if ((o = find(d, 1)) == NULL)
+	return real_readdir(d);
+    if (!o->filled)
+	fill(o, next_dirent, offsetof(struct dirent, d_name), sizeof(struct dirent));
+    return o->next < o->n ? (struct dirent *)o->ent[o->next++] : NULL;
+}
+
+#ifdef __GLIBC__	/* _FILE_OFFSET_BITS=64 makes readdir() readdir64() */
+static struct dirent64 *(*real_readdir64)(DIR *);
+
+static void *
+next_dirent64(DIR *d)
+{
+    return real_readdir64(d);
+}
+
+struct dirent64 *
+readdir64(DIR *d)
+{
+    struct order *o;
+
+    if (real_readdir64 == NULL)
+	real_readdir64 = (struct dirent64 *(*)(DIR *))dlsym(RTLD_NEXT, "readdir64");
+    if ((o = find(d, 1)) == NULL)
+	return real_readdir64(d);
+    if (!o->filled)
+	fill(o, next_dirent64, offsetof(struct dirent64, d_name), sizeof(struct dirent64));
+    return o->next < o->n ? (struct dirent64 *)o->ent[o->next++] : NULL;
+}
+#endif
+
+#ifdef rewinddir	/* illumos <dirent.h>: rewinddir(d) is seekdir(d, 0L) */
+#undef rewinddir
+#endif
+
+void
+rewinddir(DIR *d)
+{
+    static void (*real)(DIR *);
+    struct order *o;
+
+    if (real == NULL)
+	real = (void (*)(DIR *))dlsym(RTLD_NEXT, "rewinddir");
+    if ((o = find(d, 0)) != NULL)
+	drop(o);	/* read again: the first pass may have removed files */
+    real(d);
+}
+
+void
+seekdir(DIR *d, long loc)
+{
+    static void (*real)(DIR *, long);
+    struct order *o;
+
+    if (real == NULL)
+	real = (void (*)(DIR *, long))dlsym(RTLD_NEXT, "seekdir");
+    if ((o = find(d, 0)) != NULL)
+	drop(o);	/* the rewinddir() of illumos */
+    real(d, loc);
+}
+
+int
+closedir(DIR *d)
+{
+    static int (*real)(DIR *);
+    struct order *o;
+
+    if (real == NULL)
+	real = (int (*)(DIR *))dlsym(RTLD_NEXT, "closedir");
+    if ((o = find(d, 0)) != NULL) {
+	drop(o);
+	o->dir = NULL;
+    }
+    return real(d);
+}
+`
+
+// coReaddirShim builds coReaddirLastSource and gives the environment that makes the over files
+// ("o.") come last in every listing of doverctl, with the log file of the listings.
+func coReaddirShim(t *testing.T) (env []string, log string) {
+	t.Helper()
+	so := preloadShim(t, "readdirlast", coReaddirLastSource)
+	log = filepath.Join(t.TempDir(), "readdir.log")
+	return []string{lockFaultEnv(so), "READDIRORDER_LAST=o.", "READDIRORDER_LOG=" + log}, log
+}
+
+// coCheckOrder fails unless the log of coReaddirShim has a listing that holds name and, in it,
+// name comes after every name that starts with "d." (the library ran and put the over file
+// last).
+func coCheckOrder(t *testing.T, log, name string) {
+	t.Helper()
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("no listing logged by the readdir library: %v", err)
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Fields(strings.TrimPrefix(l, "order:"))
+		i := slices.Index(f, name)
+		if i < 0 {
+			continue
+		}
+		for _, x := range f[i+1:] {
+			if strings.HasPrefix(x, "d.") {
+				t.Fatalf("listing with %s after %s: %s", x, name, l)
+			}
+		}
+		t.Logf("listing: %s", l)
+		return
+	}
+	t.Fatalf("no listing with %s logged by the readdir library:\n%s", name, b)
+}
+
+// TestDoverctlCleanOtherLayoutReaddirOrder: go-while's N2 on 82011236 (#527 r3). scanDirectory()
+// judges the over files of a directory before its data files (two passes), so that a data file
+// in a directory of the other hierarchy layout sees whether this run removed its group's over
+// file there. With one pass the result depended on readdir() order: on ext4 the copies that came
+// before the over file were kept, on xfs the over file came first and nothing showed. A
+// preloaded library (coReaddirLastSource) now returns every name starting with "o." after all
+// the others, the order in which one pass gives a different result.
+//
+// Input and expected results: the subtest pair is TestDoverctlCleanOtherLayoutRemoveFails/works
+// (coPairSite, coCheckPairWorks) and single is TestDoverctlCleanOtherLayoutSingle/
+// to_full/works (coSingleSite, coCheckSingleWorks), each with the library; and the
+// log of the library shows a listing with the old over file after every data file of its
+// directory. A doverctl with one pass keeps every data file there (pair: the 39 "Deleting stale
+// overview data" lines missing; single: d.0 and d.4 kept). Skipped where LD_PRELOAD shims do not
+// run.
+func TestDoverctlCleanOtherLayoutReaddirOrder(t *testing.T) {
+	t.Run("pair", func(t *testing.T) {
+		env, log := coReaddirShim(t)
+		s, home, over, _, stale := coPairSite(t)
+		s.Env = append(slices.Clone(s.Env), env...)
+		coCheckPairWorks(t, s, home, over, stale)
+		coCheckOrder(t, log, filepath.Base(over))
+	})
+	t.Run("single", func(t *testing.T) {
+		env, log := coReaddirShim(t)
+		s, home, old := coSingleSite(t, "hierarchy", "hierarchy-full")
+		s.Env = append(slices.Clone(s.Env), env...)
+		coCheckSingleWorks(t, s, home, old)
+		coCheckOrder(t, log, filepath.Base(old[0]))
+	})
+}
+
+// coFullBacklog listens on the AF_UNIX stream socket path with a backlog of 0, never accepts,
+// and connects to it (non-blocking) until a connection is no longer queued: on Linux connect()
+// then fails with EAGAIN, elsewhere it may stay pending (EINPROGRESS). A blocking connect() to
+// it then waits. Skips where such a connect() is refused at once (FreeBSD, NetBSD:
+// ECONNREFUSED for a full backlog), as there is no wait to bound. Everything is closed and the
+// path removed at the end of the test.
+func coFullBacklog(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var fds []int
+	t.Cleanup(func() {
+		for _, fd := range fds {
+			syscall.Close(fd)
+		}
+		os.Remove(path)
+	})
+	lfd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fds = append(fds, lfd)
+	if err := syscall.Bind(lfd, &syscall.SockaddrUnix{Name: path}); err != nil {
+		t.Fatalf("bind %s: %v", path, err)
+	}
+	if err := syscall.Listen(lfd, 0); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 128; i++ {
+		cfd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fds = append(fds, cfd)
+		if err := syscall.SetNonblock(cfd, true); err != nil {
+			t.Fatal(err)
+		}
+		err = syscall.Connect(cfd, &syscall.SockaddrUnix{Name: path})
+		switch {
+		case err == nil:
+			continue // queued
+		case errors.Is(err, syscall.EAGAIN), errors.Is(err, syscall.EINPROGRESS):
+			t.Logf("connection %d to the backlog of 0: %v", i+1, err)
+			return
+		default:
+			t.Skipf("connection %d to the full AF_UNIX backlog: %v at once, no wait to bound here", i+1, err)
+		}
+	}
+	t.Skip("128 connections queued on a backlog of 0: it does not fill up here")
+}
+
+// TestDoverctlCleanOtherLayoutBacklog: go-while's N2 on 7a1547d4 (#527 r2). clean -o asks
+// dreaderd's control socket whether it runs; connect() had no time limit, so on a dreaderd that
+// does not accept (wedged, its listen backlog full) doverctl waited for ever. The connect() is
+// now non-blocking, waited for at most 3 s, and a socket that takes no connection counts as
+// "cannot tell", which refuses as any other unknown answer does.
+//
+// Input: coSingleSite (hierarchy to hierarchy-full, dreaderd stopped: its pid file names the
+// dead process); at run/.dreadersock a socket of the test with a backlog of 0, filled
+// (coFullBacklog). `doverctl -v clean -o` and `doverctl -v -n clean -o` each within 15 s: exit 1
+// with "clean -o: dreaderd may be running (... its control socket <path> ...): stop it first,
+// nothing done", no "Removing" line, nothing changed. On 40d63ede (blocking connect()) doverctl
+// does not finish (killed after 15 s). Skipped where a connect() to a full backlog is refused at
+// once (no wait).
+func TestDoverctlCleanOtherLayoutBacklog(t *testing.T) {
+	s, home, _ := coSingleSite(t, "hierarchy", "hierarchy-full")
+	sock := filepath.Join(s.Dir, "run", ".dreadersock")
+	coFullBacklog(t, sock)
+	snap := swFiles(t, home)
+	for _, args := range [][]string{{"-v", "clean", "-o"}, {"-v", "-n", "clean", "-o"}} {
+		what := "doverctl " + strings.Join(args, " ")
+		start := time.Now()
+		out, hung, err := tlRunLimit(s, 15*time.Second, "doverctl", args...)
+		t.Logf("%s (%.1fs): hung %v, %v\n%s", what, time.Since(start).Seconds(), hung, err, out)
+		if hung {
+			t.Errorf("%s did not finish in 15s: connect() to the full backlog waits", what)
+			continue
+		}
+		if err == nil {
+			t.Errorf("%s: exit 0, want 1", what)
+		}
+		if !strings.Contains(out, "clean -o: dreaderd may be running (") ||
+			!strings.Contains(out, "its control socket "+sock) ||
+			!strings.Contains(out, "): stop it first, nothing done\n") {
+			t.Errorf("%s: no refusal by the control socket %s", what, sock)
+		}
+		if strings.Contains(out, "Removing") || strings.Contains(out, "Deleting") {
+			t.Errorf("%s removes files", what)
+		}
+		coCheckFiles(t, what, home, snap, nil)
+	}
+}
+
+// TestDoverctlCleanOtherLayoutStrayOver: #530 r3. A hierarchy over file name parses as
+// "o.<number>.<group>", so o.00.<g> and o.1.<g> read as group g's over file too, but dreaderd
+// writes only o.0.<g>. clean -o took the removal of any such name in g's directory of the other
+// layout as the removal of g's old over file (OtherGone) and then removed g's data files there,
+// also when the real o.0.<g> stayed because its removal failed. Now only the removal of o.0.<g>
+// itself counts, and in a run that is not -n the file system decides (lstat() / stat() of the
+// old over file), not that record.
+//
+// Input: copies of the old over file as o.00.<g> and o.1.<g> beside it, and a preloaded library
+// that makes remove() and unlink() of o.0.<g> fail with EPERM; `doverctl -v clean -o`. Subtests:
+//   - single/to_full, single/to_hier: coSingleSite (a.b.c). Expected: exit 1 with "Unable to
+//     remove <old over file>: ", the two copies removed ("Removing file of a.b.c ..."), the old
+//     over file, d.0 and d.4 there unchanged, the data files each with "data file of a.b.c in
+//     the directory of the other hierarchy layout kept: its over file there was not removed:
+//     <path>" and no "Removing file of" line;
+//   - pair: coPairSite (e2e.x and e2e.x.gz, the D-318 pair bypass). Expected: exit 1, the two
+//     copies removed, the old over file, d.0, d.4 and the 38 copies of d.4 there unchanged, each
+//     data file with "file of e2e.x.gz ... left alone" and no "Deleting" line.
+//
+// On 542c5038 single/* removes d.0 and d.4 and pair removes d.4 and the 38 copies. Skipped
+// where LD_PRELOAD shims do not run.
+func TestDoverctlCleanOtherLayoutStrayOver(t *testing.T) {
+	// strays copies over (the old o.0.<g>) as o.00.<g> and o.1.<g> and returns their paths.
+	strays := func(t *testing.T, over, g string) []string {
+		t.Helper()
+		b, err := os.ReadFile(over)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, p := range []string{"o.00.", "o.1."} {
+			f := filepath.Join(filepath.Dir(over), p+g)
+			if err := os.WriteFile(f, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, f)
+		}
+		return out
+	}
+	// run runs `doverctl -v clean -o` with the removal of o.0.<g> failing and checks what is
+	// common to the subtests: exit 1, the over file there, the copies removed, no data file
+	// removed, every other file unchanged.
+	run := func(t *testing.T, so string, s *Site, home, g, over string, stray []string) string {
+		t.Helper()
+		snap := swFiles(t, home)
+		base := s.Env
+		s.Env = append(slices.Clone(base), lockFaultEnv(so), "REMOVEFAIL_NAME=o.0."+g)
+		out, hung, err := tlRunLimit(s, 30*time.Second, "doverctl", "-v", "clean", "-o")
+		s.Env = base
+		t.Logf("doverctl -v clean -o, the removal of %s failing: %v\n%s", over, err, out)
+		if hung {
+			t.Fatalf("doverctl -v clean -o did not finish in 30s")
+		}
+		if err == nil {
+			t.Errorf("doverctl -v clean -o: exit 0, want 1")
+		}
+		if !hfxExists(over) || !strings.Contains(out, "Unable to remove "+over+": ") {
+			t.Fatalf("the removal of %s did not fail: the shim did not work", over)
+		}
+		for _, f := range stray {
+			if l := "Removing file of " + g + coRemoveLine + f + "\n"; strings.Count(out, l) != 1 {
+				t.Errorf("not once: %q", strings.TrimSpace(l))
+			}
+		}
+		if strings.Contains(out, "Deleting") {
+			t.Errorf("doverctl -v clean -o removes data files although %s stays", over)
+		}
+		coCheckFiles(t, "doverctl -v clean -o", home, snap, stray)
+		return out
+	}
+	for _, sw := range []struct{ name, from, to string }{
+		{"to_full", "hierarchy", "hierarchy-full"},
+		{"to_hier", "hierarchy-full", "hierarchy"},
+	} {
+		t.Run("single/"+sw.name, func(t *testing.T) {
+			so := preloadShim(t, "removefail", tlRemoveFailSource)
+			s, home, old := coSingleSite(t, sw.from, sw.to)
+			stray := strays(t, old[0], "a.b.c")
+			out := run(t, so, s, home, "a.b.c", old[0], stray)
+			for _, f := range old[1:] {
+				if l := "data file of a.b.c" + coKeptLine + f + "\n"; !strings.Contains(out, l) {
+					t.Errorf("no %q", strings.TrimSpace(l))
+				}
+				if l := "Removing file of a.b.c" + coRemoveLine + f + "\n"; strings.Contains(out, l) {
+					t.Errorf("%q although the over file stays", strings.TrimSpace(l))
 				}
 			}
-			if missing > 0 || t.Failed() {
-				t.Logf("%s:\n%s", what, out)
-			}
-			if args[1] == "-n" {
-				coCheckFiles(t, what, home, snap, nil)
-			} else {
-				coCheckFiles(t, what, home, snap, append([]string{over}, stale...))
+		})
+	}
+	t.Run("pair", func(t *testing.T) {
+		so := preloadShim(t, "removefail", tlRemoveFailSource)
+		s, home, over, d0, stale := coPairSite(t)
+		stray := strays(t, over, "e2e.x.gz")
+		out := run(t, so, s, home, "e2e.x.gz", over, stray)
+		for _, f := range append([]string{d0}, stale...) {
+			if l := "file of e2e.x.gz" + swAloneLine + f + "\n"; !strings.Contains(out, l) {
+				t.Errorf("no %q", strings.TrimSpace(l))
 			}
 		}
 	})

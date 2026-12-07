@@ -256,12 +256,12 @@ var injDateRe = regexp.MustCompile(`^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-3][0-9] (
 // "showposthost no" leaves posting-host out, and with a cryptpw posting-host, posting-account
 // and X-Trace decrypt with it (also with contrib/xtrace/decrypt-aes.sh).
 // Injection-Date is added only where dreaderd supplied the Message-ID or Date, and a poster's
-// own is kept. With "rfc5537 no" and with "legacytrace yes", the old trace headers
+// own is kept. With "rfc5537 no", the old trace headers
 // are written and no Injection-* header.
 func TestReaderPostInjectionInfo(t *testing.T) {
 	access := injAccess("    postpath " + PathHost + "\n    abuseto abuse@example.invalid\n")
 
-	for _, mode := range []string{"rfc5537 yes", "default", "legacytrace no"} {
+	for _, mode := range []string{"rfc5537 yes", "default"} {
 		t.Run(mode, func(t *testing.T) {
 			access := strings.Replace(access, "    rfc5537 yes\n", "", 1)
 			if mode != "default" {
@@ -425,7 +425,6 @@ func TestReaderPostInjectionInfo(t *testing.T) {
 
 	for _, c := range []struct{ name, vs string }{
 		{"rfc5537 no", "    rfc5537 no\n"},
-		{"legacytrace yes", "    rfc5537 yes\n    legacytrace yes\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			head := postHead(t, plainAccess("    postpath "+PathHost+"\n    abuseto abuse@example.invalid\n"+c.vs))

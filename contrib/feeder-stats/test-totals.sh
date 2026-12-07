@@ -23,15 +23,17 @@ printf 'label GLOBAL\nend\n' > "$T/cfg/dnewsfeeds"
 : > "$T/cfg/diablo.hosts"
 D=$(date +%Y%m%d)
 TS=$(date '+%b %e %H:%M:%S')
-line() {	# line NAME CHK ACC
-	echo "$TS news diablo[100]: $1 secs=60 ihave=0 chk=$2 takethis=$3 rec=$3 acc=$3 ref=0 precom=0 postcom=0 his=0 badmsgid=0 ifilthash=0 rej=0 ctl=0 spam=0 err=0 recbytes=1000 accbytes=1000 rejbytes=0 (1/sec)"
+line() {	# line NAME CHK ACC [TAIL]
+	echo "$TS news diablo[100]: $1 secs=60 ihave=0 chk=$2 takethis=$3 rec=$3 acc=$3 ref=0 precom=0 postcom=0 his=0 badmsgid=0 ifilthash=0 rej=0 ctl=0 spam=0 err=0 recbytes=1000 accbytes=1000 rejbytes=0 (1/sec)$4"
 }
 out() {		# out HOST ACC DUP REJ
 	echo "$TS news newslink[200]: $1:/news/dqueue/q.S00001 final secs=60 acc=$2 dup=$3 rej=$4 tot=9 bytes=7000 (1/min) avpend=1.0 x"
 }
 {
 	line peera 100 80	# 80% of what was offered
-	line peerb 100 20	# 20%
+	line peerb 100 20 ' addr=192.0.2.7'	# 20%; diablo ends the line with the peer's address
+	echo "$TS news diablo[100]: peerb spoolstats secs=60 stat=0 head=0 body=0 article=1 bytes=900 addr=192.0.2.7"
+	echo "$TS news diablo[100]: peerb rejstats rej=1 failsafe=0 misshdrs=1 tooold=0 grpfilt=0 intspamfilt=0 extspamfilt=0 incfilter=0 nospool=0 ioerr=0 notinactv=0 pathtab=0 ngtab=0 posdup=0 hdrerr=0 toosmall=0 incompl=0 nul=0 nobytes=0 proto=0 msgidmis=0 nohdrend=0 bighdr=0 barecr=0 err=0 addr=192.0.2.7"
 	line peerc 100 101	# one more than was offered: shown as 100, not 101
 	out feeda.example.org 7 2 1		# 7 of 10
 	out feedb.example.org 3 0 0		# 3 of 3
@@ -48,6 +50,7 @@ check() {	# check PATTERN DESCRIPTION
 }
 # incoming, by article: 201 accepted of 300 offered; peerc is capped at 100.00
 check '^ *peerc  *101 100.00 ' 'row above 100 is capped'
+check '^ *peerb  *20 20.00 ' 'a line that ends with addr= is read'
 check '^  *201 67.00 ' 'incoming Total %Acc'
 # outgoing: 10 accepted of 13
 check '^feeda.example.org  *7 70.00 ' 'outgoing row %Acc'

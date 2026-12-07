@@ -134,7 +134,9 @@
 /*
  * Set a path to a Berkeley DB that includes a list of users that
  * should be rejected before auth methods are consulted.  Needs the same
- * library as DB_ENABLED; ./configure defines it as "/news/db/reject.db".
+ * library as DB_ENABLED; ./configure defines it as "%s/db/reject.db", where
+ * %s is path_home of diablo.config (<path_home>/db/reject.db).  A full path
+ * set here (one that starts with /) is used as it is.
  */
 
 #undef	REJECT_DB
@@ -165,22 +167,6 @@
  */
 
 #undef	POST_CFILTERHOOK
-
-/*
- * Experimental compression. This option requires zlib (zlib.h and -lz;
- * ./configure turns it on) and if set, enables an option 'compresslvl'
- * in dspool.ctl that allows you to set spool objects as compressed. The
- * number refers to the zlib level, which is lower (min 1) for faster
- * compression and higher (max 9) for slower, but better compression. All
- * article files written to the spool object(s) are compressed, with multiple
- * articles per file as normal. Each article is compressed separately so
- * that spool recovery is possible using diloadfromspool.
- * Example entry in dspool.ctl.
- *	compresslvl	5
- * This option also enables compressed newsfeeds. See the sample dnewsfeeds
- * entry for a description.
- */
-#undef	USE_ZLIB
 
 /*
  * Add CPU timing to dreaderd clients. Enabling this option causes an

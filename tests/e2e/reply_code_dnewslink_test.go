@@ -285,7 +285,6 @@ func TestDnewslinkModeReplyOutOfStep(t *testing.T) {
 		}
 	})
 	t.Run("MODE COMPRESS", func(t *testing.T) {
-		skipWithoutZlib(t)
 		s := NewSite(t, SiteOptions{NoStart: true})
 		dnlSpool(t, s)
 		srv := fakeserver.New(t, fakeserver.Options{Greeting: "200 fake", Handler: fakeserver.LineHandler(func(_ *fakeserver.Conn, line string) ([]string, bool) {
@@ -316,7 +315,6 @@ func TestDnewslinkModeReplyOutOfStep(t *testing.T) {
 		// Diablo's feeder answers "403 Compression not available" when it cannot set up
 		// compression: a one-line refusal, dnewslink goes on without compression on the same
 		// connection (a compressed CHECK would not be read here).
-		skipWithoutZlib(t)
 		s := NewSite(t, SiteOptions{NoStart: true})
 		dnlSpool(t, s)
 		srv := fakeserver.New(t, fakeserver.Options{Greeting: "200 fake", Handler: fakeserver.LineHandler(func(_ *fakeserver.Conn, line string) ([]string, bool) {

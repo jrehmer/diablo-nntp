@@ -1,0 +1,1 @@
+- Release identifiers no longer carry the `-BWH` site suffix. `6-CUR-20261024-BWH` was the last release with it; later releases report their identifier without it. A site can still add its own mark at build time with `SUBREV=...` (a clean build is needed when only the command-line value changes, as README.md says).

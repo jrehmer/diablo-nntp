@@ -465,6 +465,13 @@ func TestDeepRevAccessCacheCopyPutBack(t *testing.T) {
 			strings.Contains(generalLog(s), "Unable to rename ")
 	})
 	time.Sleep(time.Second)
+	// Look at the files under the shared lock the readers take (ReadAccessCache()): while the
+	// rename is refused, the install is tried again every 5 s, and each try renames B's files
+	// in and puts A's back, under the exclusive lock. A look without the lock that falls into
+	// a try sees B's files, as on CI: "cache.groupdef after the put-back does not hold A's
+	// cache (54 bytes, was 32)". The look comes about 1 s after the first try, so on CI it
+	// must have come some 4 s late.
+	release := readLockHolder(t, filepath.Join(s.Dir, ".accesslock"))
 	log := generalLog(s)
 	if !strings.Contains(log, "Copied ") {
 		t.Errorf("the copies in the place of the links are not logged")
@@ -494,6 +501,7 @@ func TestDeepRevAccessCacheCopyPutBack(t *testing.T) {
 	if after[".accesslock"] != before[".accesslock"] {
 		t.Errorf("the lock file's stamp changed in a failed install: %s, was %s", after[".accesslock"], before[".accesslock"])
 	}
+	release()
 	for i := 0; i < 3; i++ { // the reader and the DNS worker both load the cache
 		if got := list(); !slices.Equal(got, []string{"e2e.test"}) {
 			t.Fatalf("after the put-back from the copies: groups %q, want A's [e2e.test]", got)

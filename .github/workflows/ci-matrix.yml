@@ -21,35 +21,66 @@ name: ci-matrix
 # Actions are pinned to a full commit SHA (the tag is in the comment) so a moved
 # tag cannot change what runs. checkout uses persist-credentials: false so the
 # token is never written into .git.
+#
+# Quick and full runs: a pull request or a push to main runs only the quick set
+# (hosted ubuntu-24.04). The full matrix runs once a day on main (schedule), on
+# a manual run (workflow_dispatch), and on a pull request that carries the label
+# "full-ci" (adding the label starts it; while it is set, every push to the pull
+# request runs the full matrix, so remove it after the full run you need; a
+# re-run of a job uses the labels of the original event). The job "ci mode"
+# decides; every other job reads its answer. The maintainers' own test hosts
+# cover the rest. Adding any other label also restarts the pull request's run.
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
+  schedule:
+    - cron: '17 3 * * *'   # daily full matrix on main, 03:17 UTC
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-matrix-${{ github.ref }}
+  group: ci-matrix-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
+  # Quick or full: full for schedule and workflow_dispatch, and for a pull
+  # request labelled "full-ci"; quick otherwise.
+  mode:
+    name: ci mode
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      full: ${{ steps.m.outputs.full }}
+    steps:
+      - id: m
+        env:
+          EVENT: ${{ github.event_name }}
+          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: |
+          case "$EVENT" in
+            schedule|workflow_dispatch) full=true ;;
+            *) full="$FULL_LABEL" ;;
+          esac
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "ci-matrix: full=$full (event $EVENT)"
+
   # Native build + test on GitHub-hosted runners (the two ubuntu jobs folded in
   # from the former e2e.yml), plus arm64 and a second ubuntu-24.04 build with
   # libcanlock off (E2E_NO_CANLOCK=1) so TestCancelLockWithoutLibcanlock runs
-  # instead of skipping.
+  # instead of skipping. A quick run has the ubuntu-24.04 row only; keep that
+  # row equal to the first row of the full list below.
   hosted:
     name: hosted (${{ matrix.name }})
+    needs: mode
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: ubuntu-24.04,            os: ubuntu-24.04,     no_canlock: "0" }
-          - { name: ubuntu-22.04,            os: ubuntu-22.04,     no_canlock: "0", netremote: "1" }
-          - { name: ubuntu-24.04-arm,        os: ubuntu-24.04-arm, no_canlock: "0" }
-          - { name: ubuntu-24.04-no-canlock, os: ubuntu-24.04,     no_canlock: "1" }
+        include: ${{ fromJSON(needs.mode.outputs.full == 'true' && '[{"name":"ubuntu-24.04","os":"ubuntu-24.04","no_canlock":"0"},{"name":"ubuntu-22.04","os":"ubuntu-22.04","no_canlock":"0","netremote":"1"},{"name":"ubuntu-24.04-arm","os":"ubuntu-24.04-arm","no_canlock":"0"},{"name":"ubuntu-24.04-no-canlock","os":"ubuntu-24.04","no_canlock":"1"}]' || '[{"name":"ubuntu-24.04","os":"ubuntu-24.04","no_canlock":"0"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -110,6 +141,8 @@ jobs:
   # compiles cleanly.
   build-test-binary:
     name: build e2e test binary
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -150,7 +183,8 @@ jobs:
   # digest, the kernel and the fd limits.
   containers:
     name: container (${{ matrix.name }})
-    needs: build-test-binary
+    needs: [mode, build-test-binary]
+    if: needs.mode.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -212,7 +246,8 @@ jobs:
   # peer host names; the build itself goes through the shared build-on-host.
   freebsd:
     name: freebsd
-    needs: build-test-binary
+    needs: [mode, build-test-binary]
+    if: needs.mode.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -270,7 +305,8 @@ jobs:
   # CC=gcc). Does not fail the workflow; reported either way.
   illumos:
     name: illumos
-    needs: build-test-binary
+    needs: [mode, build-test-binary]
+    if: needs.mode.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     continue-on-error: true
@@ -341,6 +377,8 @@ jobs:
   # release is pinned so an action update cannot change the OS under test.
   openbsd:
     name: openbsd (build only)
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -369,7 +407,8 @@ jobs:
   # Does not fail the workflow until it is green; reported either way.
   netbsd:
     name: netbsd
-    needs: build-test-binary
+    needs: [mode, build-test-binary]
+    if: needs.mode.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     continue-on-error: true

@@ -40,14 +40,15 @@ func activeOrder(t *testing.T, db string) []string {
 }
 
 // groupFiles returns the directory (relative to the group home) and the hash part of the crc file
-// names ("<hash>" of over.0.<hash>) of a group, as dgrpctl lists them.
+// names ("<hash>" of over.0.<hash>) of a group, as dgrpctl lists them (at iteration 0:
+// cleanDirsOver).
 func groupFiles(t *testing.T, s *Site, group string) (dir, hash string) {
 	t.Helper()
-	f := strings.Fields(s.Run(t, "dgrpctl", "listgrouphashfile", group))
-	if len(f) != 2 || !strings.HasPrefix(filepath.Base(f[0]), "over.0.") {
-		t.Fatalf("dgrpctl listgrouphashfile %s: %q", group, f)
+	over := cleanDirsOver(t, s, group)
+	if !strings.HasPrefix(filepath.Base(over), "over.0.") {
+		t.Fatalf("dgrpctl listgrouphashfile %s: %q", group, over)
 	}
-	return filepath.Dir(f[0]), strings.TrimPrefix(filepath.Base(f[0]), "over.0.")
+	return filepath.Dir(over), strings.TrimPrefix(filepath.Base(over), "over.0.")
 }
 
 // TestDoverctlCleanCrcHashCollision (D-313): with the crc hash, two groups can have the same file

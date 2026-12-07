@@ -88,10 +88,11 @@ func TestDeepRevGroupMapEnd(t *testing.T) {
 	mark := filepath.Join(t.TempDir(), "mark")
 	page := os.Getpagesize()
 
-	// cache.groupdef: "DEFAULT\0" "1\0" "*\0", then the name, the count and the groups of each
-	// groupdef, every one with its NUL. One groupdef "pad" with 20 groups fills the rest.
+	// cache.groupdef: the access cache header (D-393), "DEFAULT\0" "1\0" "*\0", then the name,
+	// the count and the groups of each groupdef, every one with its NUL. One groupdef "pad"
+	// with 20 groups fills the rest.
 	const n = 20
-	rest := page - len("DEFAULT\x001\x00*\x00") - len("pad\x00") - len(fmt.Sprint(n)) - 1
+	rest := page - accessCacheHeaderSize - len("DEFAULT\x001\x00*\x00") - len("pad\x00") - len(fmt.Sprint(n)) - 1
 	var groups strings.Builder
 	for i := 0; i < n; i++ {
 		l := rest/n - 1 // without the NUL

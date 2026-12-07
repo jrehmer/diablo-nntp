@@ -104,6 +104,9 @@ values in the local database.
 .B \-g
 Causes groups on the remote NNTP host which do not exist in the local database
 to be added to the local database.
+In the hierarchy layouts a group whose name is longer than 229 characters is
+not created in the reader's active file ("Not creating <group>: ...");
+with \-f or \-F naming another file, the limit does not apply.
 .PP
 .B \-i
 Sync the newsgroup descriptions.
@@ -238,7 +241,6 @@ dhisctl(8),
 dhisexpire(8),
 diablo(8),
 dicmd(8),
-diconvhist(8),
 didate(8),
 didump(8),
 diload(8),

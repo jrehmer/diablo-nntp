@@ -24,13 +24,82 @@ doverctl \- Perform functions on the overview directory and file structure
 .SH DESCRIPTION
 .IR DOverCtl
 will perform function on the overview directory and file structure as
-used by dreaderd. The functions it performs are:
+used by dreaderd.
+The over file (a group's overview index), the data files (its overview
+lines) and the iteration number (ITER) are described in
+diablo-files(5), OVERVIEW FILES.
+The functions it performs are:
 .PP
 .B clean
 .PP
 cleans up the directory structure by removing empty directories and
 invalid or old files that are not used by the current overview hash
-method. This option can be used at any time.
+method. It can be run at any time, except on its own after a
+.BR convert :
+see the conditions below.
+An over file with a bad header that another process has open (dreaderd
+creating it) is left alone.
+So is one that has another name (a hard link, or a symbolic link as
+its name).
+A lock or stat error on an over file with a bad header keeps it too;
+it is reported also without \-v and makes the exit status 1.
+A signal while the active file is being read stops doverctl with status 1
+before it removes any further files.
+.PP
+.B clean
+enters only the top-level directories of the group home whose names the
+configured readergrouphash can make: for crc two lowercase hex digits;
+for md5-32\\N and md5-64\\N the first N characters of the hash (at most
+22, and at most :B minus 1); for md5 /N a bucket number below N in
+lowercase hex, zero-padded to 1 digit for N up to 10, 2 digits for N
+from 11 to 110, 3 from 111 to 1110, and so on (md5-32/16 makes 00 to
+0f); for hierarchy and hierarchy-full a name of
+letters, digits, +, \- and _ only, with one dot allowed after a
+one-character first component (as in
+.IR a.bcd ),
+and also the directory of any group in the active file.
+.I lost+found
+is never entered.
+After a
+.B convert
+to another hash method, a directory of the old method is entered only
+when its name also fits the new one.
+After crc to md5-32\\1, none of the two-digit crc directories is
+entered; after hierarchy to crc, directories such as
+.I e2e
+and
+.I a.bcd
+are not.
+Before removing old directories by hand, or running
+.B clean
+on its own after a
+.BR convert ,
+complete a
+.B convert
+of every group (without
+.B \-n
+or
+.BR \-w )
+that exited 0, and set readergrouphash in diablo.config to the new
+method.
+A failed
+.BR convert ,
+or one run with
+.B \-n
+or limited by
+.BR \-w ,
+leaves the groups it did not move in the old directories, where their
+files are the only copy; and
+.BR clean ,
+which judges files by the configured method, removes the files it does
+not recognize in every directory whose name fits both methods.
+In the top-level directory scan, a symlink whose name passes the
+directory-name filter can be followed only if its first two characters
+are letters or digits. With
+.BR \-v ,
+.B clean
+reports a symlink it skips for this reason. The directory scan ignores
+names that fail the filter.
 .PP
 .B convert
 srchash dsthash
@@ -40,7 +109,118 @@ a long time (depending on the size of the overview database and number
 of groups) and
 .B must not be run whilst other programs are accessing the overview database.
 Do not forget to set the new hash method in diablo.config. This change
-can be made before or after doverctl is run.
+can be made before or after doverctl is run, but dreaderd must not run
+with the new method before the conversion: the over files it makes name
+their groups, and doverctl refuses a group whose new over file name holds
+such a file (see below).
+When the destination is crc or md5 and a group's over file name in the
+new layout is already taken (by a group with the same hash, or by another
+file), the group gets the next free iteration, as dreaderd gives it: its
+files are moved to the names of that iteration, its iteration number
+(ITER in \fIdactive.kp\fR, see diablo-files(5)) is raised, and doverctl
+prints the change.
+A file at that name whose header names the group itself (a copy left by
+a
+.B convert \-m
+that was stopped, or an over file that dreaderd made with the new
+method) is not passed: nothing of the group is moved, doverctl exits 1,
+and the file that is not wanted is removed by hand before the next run.
+doverctl never replaces a file at a new name; a symlink at a name it
+moves a file onto is replaced, and its target is left alone. It checks all new names
+of a group (the over file, and the plain and .gz name of each data file)
+before it moves the first one; if another file is at one of them,
+nothing of the group is moved, doverctl names the file and exits 1, also
+with
+.BR \-n .
+doverctl reads the header of each group's over file before it moves
+anything; if it cannot be read (the file cannot be opened, is shorter
+than a header, or has an unknown version or byte order), nothing of the
+group is moved, doverctl names the file and exits 1.
+An empty or zero-filled over file, left by a set-up that dreaderd did not
+finish, holds no overview and is moved as the group's; dreaderd sets it
+up again.
+A data block with both a plain and a .gz file moves whole; if doverctl
+is stopped part way (killed, or a fourth signal), a file of the group can
+be left at a new name: without
+.B \-m
+the plain file, between the two renames; with
+.B \-m
+a complete copy, while the .gz file is copied or before a source is
+removed.  A later run refuses the group there, says that the file may be
+the group's own, and names what to do: move it back to its old name, or
+remove the copy, or remove the source that was copied; then run convert
+again.
+With plain hierarchy, a group X whose last name component has one
+character and the group X.gz have their files in one directory, and
+d.<n>.X.gz is the name of X's compressed data and of X.gz's plain data
+at once.
+From hierarchy, such a file moves with X.gz, as its plain data, when
+X.gz is in the active file; it moves with X, as its compressed data,
+only for a block of X's article range where the file holds gzip data
+and X.gz has no article in that block (beside X's plain data file of the
+block, if X has one).
+Such a file that neither group reads (no gzip data, in a block where
+X.gz has no article) is not moved: doverctl names it, and it stays in
+the old directory; check it before removing the old directories or
+running
+.BR clean ,
+which
+.B convert
+with
+.B clean
+then skips.
+When the block is in the article ranges of both groups, X has no plain
+data file of it and the file holds gzip data, it can be the data of
+either, and neither group is moved, whichever the active file lists
+first: doverctl names the file and exits 1; if the file is X's,
+decompress it to X's plain data file name, remove it, and run convert
+again.
+Into hierarchy, a compressed data block of X cannot be moved while X.gz
+is in the active file: X is not converted, also with
+.BR \-n ,
+and doverctl says how to keep the block plain; when X has both a plain
+and a compressed file of the block, dreaderd reads the plain one and the
+two may differ, so doverctl says to compare them before moving the
+compressed one out of the group home.
+When another file is already at X.gz's new plain data name, doverctl
+says what it is when it can tell (a copy of X.gz's own file, or of X's
+compressed file still at its old name, left by a convert
+.B \-m
+that was stopped, or gzip data that may be X's), and otherwise not to
+remove it.
+A group whose name is longer than the hierarchy layouts allow (229
+characters) is not converted to hierarchy or hierarchy-full: nothing of
+it is moved, and doverctl exits 1.
+With a crc or md5 source, when the header names another group with the
+same hash (the group was never fed, or a second run looks for it under
+an iteration number that the first run raised), doverctl goes up to the next
+iteration, as dreaderd does, and converts the over file that names the
+group (one without a name, of version 1, is taken as the group's); a
+group with no such file has nothing to convert and is skipped.
+A signal while the active file is being read stops the conversion with
+status 1; the groups before the cut were handled, and a second run
+converts the rest.
+.B convert
+with
+.B clean
+skips the clean when a group was not converted, the run was
+interrupted, the conversion left a file that no group reads in the old
+layout (see above), or
+.B \-w
+limited the conversion to some groups, says so and exits 1: the files
+of the other groups are still in the old layout, and clean would remove
+them.
+A group without an over file at its iteration number but with one that
+names it a few iterations higher (left by a dreaderd killed before it
+wrote the iteration number, behind a colliding group that an earlier,
+stopped run moved), or with a file there whose header cannot tell whose
+it is, is not converted: doverctl names the file, exits 1 and skips the
+clean; if the file is the group's, set the group's iteration number to
+the six digits that doverctl prints, with
+dkp \-w \fIactivefile\fR \fIgroup\fR ITER=\fInnnnnn\fR
+on the same active file that doverctl used (the one given with \-f,
+or else path_reader_dactive; see diablo-files(5)),
+else move the file away, and run convert again.
 The currently supported hash methods are:
 .PP
 .B crc
@@ -98,6 +278,10 @@ By default, doverctl uses the rename() library call for speed, but this
 is unlikely to work across filesystem boundaries. If your spool is split
 across filesystems, you will need to use this option to to force a
 file copy, instead of a rename.
+The copy is written to a temporary name (a "." before the file name) and
+renamed to the new name when it is complete, so a copy cut short leaves
+no partial file at the new name; the copy and its directory are synced
+before the source is removed.
 .PP
 .B \-o
 With
@@ -113,6 +297,8 @@ write them, and dexpireover does not move the first article number of
 such a group while it has an over file there.  A data file whose name is
 also that of a file of the configured layout (with hierarchy, X and X.gz
 share a directory: d.<n>.X.gz) is not removed but judged by both groups.
+A data file there is removed only when the group's over file there was
+removed in the same run, or there is none.
 Nothing else changes; with
 .B \-w
 only the files of the matching groups are removed, and
@@ -120,7 +306,9 @@ only the files of the matching groups are removed, and
 lists them.  dreaderd must be stopped, and must stay stopped until doverctl
 has finished: doverctl refuses (exit 1, nothing done) while dreaderd's pid
 file (dreaderd.pid in path_log) names a live process or its control socket
-(dreader_socket) accepts a connection, and when readergrouphash is not
+(dreader_socket) accepts a connection, or (on Linux) takes none because
+its backlog is full, or gives no answer within 3 seconds, and when
+readergrouphash is not
 hierarchy or hierarchy-full.  This check is no lock: it is made again
 before each removal, and a dreaderd started during the run stops doverctl
 (exit 1) with the files not yet removed left in place.  It cannot see a
@@ -166,7 +354,6 @@ dhisctl(8),
 dhisexpire(8),
 diablo(8),
 dicmd(8),
-diconvhist(8),
 didate(8),
 didump(8),
 diload(8),

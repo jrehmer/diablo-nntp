@@ -824,7 +824,10 @@ const char *
 CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, const char *body, int bodyLen, char *groups)
 {
     char *ptr;
-    int isValidCancel = 0;
+    int executed = 0;		/* copies found and cancelled */
+    int refused = 0;		/* copies found whose check failed */
+    const char *whyExec = NULL;	/* why the first executed copy passed */
+    const char *whyRefused = NULL; /* why the first refused copy failed */
     int validGroups = 0;
     int count = 0;
     char ckeyBuf[1024];
@@ -834,7 +837,7 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
     const char *kind = (SupersedeBy != NULL) ? "supersede" : "cancel";
     const char *opt;
     int mode = canLockMode(&opt);
-    char whyBuf[96];
+    char whyBuf[256];
 
     /*
      * readercanlock none (readersupersedelock none for a supersede) executes no cancel or supersede (as INN's docancels
@@ -862,8 +865,10 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 	ckey = ckeyBuf;
 
     /*
-     * Find a valid overview record; decide on the first one found (against
-     * its Cancel-Lock, see readercanlock), then cancel in every group.
+     * Find the target in each group; check each copy found against its own
+     * Cancel-Lock (see readercanlock) and cancel only the copies that pass.
+     * A copy in another group with the same Message-ID may carry another
+     * Cancel-Lock, or none, so one copy's result does not decide another's.
      */
 
     /*
@@ -888,12 +893,21 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 	ov = FindCanceledMsg(ptr, cmd[1], &artNo, &validGroups);
 
 	if (ov != NULL) {
+	    const char *w;
+
 	    ++count;
 
-	    if (isValidCancel == 0)
-		isValidCancel = canLockDecide(ov, artNo, ckey, &why);
-	    if (isValidCancel > 0)
+	    /*
+	     * canLockDecide()'s own buffer, which w may point to, gets the
+	     * same text for every copy of one request (the mode is the same).
+	     */
+	    if (canLockDecide(ov, artNo, ckey, &w) > 0) {
 		CancelOverArt(ov, artNo);
+		if (executed++ == 0)
+		    whyExec = w;
+	    } else if (refused++ == 0) {
+		whyRefused = w;
+	    }
 	    PutOverInfo(ov);
 	}
 	ptr += l;
@@ -909,7 +923,7 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
      * the other modes such early cancels are dropped, as INN does.
      */
 
-    if (isValidCancel == 0) {
+    if (count == 0) {
 	if (validGroups && mode == CANLOCK_ALL) {
 	    EnterCancelCache(cmd[1]);
 	    why = "target not here yet, pre-cancel cached";
@@ -920,11 +934,20 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 	} else {
 	    why = "no valid groups, nothing canceled";
 	}
+    } else if (refused == 0) {
+	why = whyExec;
+    } else if (executed == 0) {
+	why = whyRefused;
+    } else {
+	/* some copies passed their check and some did not */
+	snprintf(whyBuf, sizeof(whyBuf), "partly executed (%s; %d of %d %s)",
+	    whyExec, refused, count, whyRefused);
+	why = whyBuf;
     }
     if (mode != CANLOCK_ALL)
-	logit((isValidCancel > 0) ? LOG_INFO : LOG_NOTICE,
+	logit((executed > 0 && refused == 0) ? LOG_INFO : LOG_NOTICE,
 	    "%s: %s, %d item(s)", cancelWhat(what, sizeof(what), cmd[1]), why,
-	    (isValidCancel > 0) ? count : 0);
+	    executed);
     if (DebugOpt)
 	printf("CtlCancel %s: %s, %d items found: %s\n", cmd[1], why, count, safestr(groups, ""));
     if (ctl->ct_LogFo) {
@@ -968,6 +991,19 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
 
     rec = KPDBReadRecord(KDBActive, cmd[1], KP_LOCK, &recLen);
     if (rec == NULL) {
+	const char *why;
+
+	/*
+	 * A group whose files the reader layout cannot name is not made
+	 * (D-334; RFC 5537 section 5.1: an agent may decline any control
+	 * message).  An existing one is still changed below.
+	 */
+	if ((why = HierGroupNameTooLong(cmd[1], &DOpts.ReaderGroupHashMethod)) != NULL) {
+	    logit(LOG_NOTICE, "newgroup %s not made: %s", cmd[1], why);
+	    if (ctl->ct_LogFo)
+		fprintf(ctl->ct_LogFo, ">> Newgroup: group %s not created: %s\n", cmd[1], why);
+	    return(NULL);
+	}
 	/*
 	 * Create if absent (D-254): the group may have been made, and
 	 * numbered, since the read above.  Then it is the existing group
@@ -1142,10 +1178,9 @@ CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, i
  *	made.  A limit is a line of INN's
  *		/maxdocheckgroups/:<from>:<newsgroups>:<number>
  *	each change of a group counts for the last such line that matches the sender
- *	and the group; the default is 10.  When no such line matches the sender, the
- *	older "maxcheckgroups:<from>:<newsgroups>:<number>" lines keep their meaning:
- *	the last one that matches the sender and the first group of the message
- *	limits all its changes.
+ *	and the group; the default is 10.  A leftover "maxcheckgroups:" line, the
+ *	spelling main had before /maxdocheckgroups/ (never in a release), is logged
+ *	and not used (D-438).
  *
  *	A group that matches a line of the file "localgroups" (path_lib, one group or
  *	wildcard per line, '#' comments) is left alone: its description and flag are
@@ -1171,7 +1206,6 @@ typedef struct CgRule {
 typedef struct CgLimit {
     char *cl_Groups;
     int   cl_Max;
-    int   cl_Legacy;		/* a maxcheckgroups: line */
 } CgLimit;
 
 typedef struct CgEnt {
@@ -1320,8 +1354,13 @@ CgReadRules(const char *addr, CgRule **prules, int *pnRules, CgLimit **plimits, 
 	) {
 	    continue;
 	}
-	isLimit = (strcasecmp(smsg, "/maxdocheckgroups/") == 0 ||
-		   strcasecmp(smsg, "maxcheckgroups") == 0);
+	if (strcasecmp(smsg, "maxcheckgroups") == 0) {
+	    /* removed before 7.0 (D-438): the default or a /maxdocheckgroups/ limit applies */
+	    logit(LOG_ERR, "dcontrol.ctl: maxcheckgroups: lines are no longer read, the line for %s is ignored: use /maxdocheckgroups/",
+		sgroups);
+	    continue;
+	}
+	isLimit = (strcasecmp(smsg, "/maxdocheckgroups/") == 0);
 	if (!isLimit && strcmp(smsg, "all") != 0 && strcasecmp(smsg, "checkgroups") != 0)
 	    continue;
 	if (!CgSenderMatches(sfrom, addr))
@@ -1343,7 +1382,6 @@ CgReadRules(const char *addr, CgRule **prules, int *pnRules, CgLimit **plimits, 
 		break;
 	    }
 	    limits[nLimits].cl_Max = (int)v;
-	    limits[nLimits].cl_Legacy = (strcasecmp(smsg, "maxcheckgroups") == 0);
 	    ++nLimits;
 	} else {
 	    CgRule r;
@@ -1591,7 +1629,7 @@ CgLimitFor(const CgLimit *limits, int nLimits, const char *group)
     int i;
 
     for (i = nLimits - 1; i >= 0; --i) {
-	if (!limits[i].cl_Legacy && WildOrCmp(limits[i].cl_Groups, group) == 0)
+	if (WildOrCmp(limits[i].cl_Groups, group) == 0)
 	    return(i);
     }
     return(nLimits);
@@ -1758,9 +1796,7 @@ CgCreate(const char *group, char flags, const char *description)
  * that CgActsOn() takes.  Returns the number of those groups, or -1 when memory
  * runs out (the check stops there).
  *
- * A change counts for its /maxdocheckgroups/ line.  When no such line matches
- * the sender, maxcheckgroups: lines keep their earlier meaning: the last one that
- * matches the first group of the message limits all its changes.
+ * A change counts for its /maxdocheckgroups/ line.
  */
 static int
 CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const char *exclude, const char *drop, const CgLimit *limits, int nLimits, const CgRule *rule, const CgGrpRule *grules, int nGrules)
@@ -1789,12 +1825,8 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
     int recOff;
     int recLen;
     int failed = 1;		/* until the end */
-    int nNew = 0;		/* /maxdocheckgroups/ lines */
-    int legacy = -1;		/* the maxcheckgroups: line for the message */
-    char first[MAXGNAME];	/* the first group of the message */
     char *local;
 
-    first[0] = 0;
     if (CgLocalGroups(&local) < 0)
 	return(-1);
 
@@ -1831,8 +1863,6 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	    ++nEnts;			/* freed at out */
 	    goto out;
 	}
-	if (nEnts == 0)
-	    strcpy(first, newsgroup);
 	++nEnts;
     }
     if (nEnts == 0) {
@@ -1841,12 +1871,6 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
     }
     if ((counts = calloc(nLimits + 1, sizeof(int))) == NULL)
 	goto out;
-    for (i = 0; i < nLimits; ++i) {
-	if (!limits[i].cl_Legacy)
-	    ++nNew;
-	else if (WildOrCmp(limits[i].cl_Groups, first) == 0)
-	    legacy = i;
-    }
 
     /*
      * Sorted by name, a name twice in the list counts once (the first).
@@ -1900,6 +1924,9 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 
 	ents[i].ce_Ok = CgGrpAllowed(grules, nGrules, CGG_NEWGROUP, ents[i].ce_Group, rule);
 	if (rec == NULL) {
+	    /* never added (D-334): logged below, not counted */
+	    if (HierGroupNameTooLong(ents[i].ce_Group, &DOpts.ReaderGroupHashMethod) != NULL)
+		continue;
 	    if (!ents[i].ce_Ok) {
 		++noAdd;
 		continue;
@@ -1987,22 +2014,15 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
      */
     doit = 1;
     shown = nLimits;
-    if (nNew == 0 && legacy >= 0) {
-	shown = legacy;
-	doit = (nAdd + nFlags + nGone <= limits[legacy].cl_Max);
-    } else {
-	for (i = 0; i <= nLimits; ++i) {
-	    int max = (i < nLimits) ? limits[i].cl_Max : CG_MAXDOCHECKGROUPS;
+    for (i = 0; i <= nLimits; ++i) {
+	int max = (i < nLimits) ? limits[i].cl_Max : CG_MAXDOCHECKGROUPS;
 
-	    if (i < nLimits && limits[i].cl_Legacy)
-		continue;
-	    if (counts[i] > max) {
-		if (doit)
-		    shown = i;
-		doit = 0;
-	    } else if (doit && counts[i] > counts[shown]) {
+	if (counts[i] > max) {
+	    if (doit)
 		shown = i;
-	    }
+	    doit = 0;
+	} else if (doit && counts[i] > counts[shown]) {
+	    shown = i;
 	}
     }
     if (ctl->ct_LogFo && (nAdd + nFlags + nGone)) {
@@ -2018,8 +2038,15 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
     for (i = 0; i < nEnts; ++i) {
 	const char *g = ents[i].ce_Group;
 	const char *rec = KPDBReadRecord(KDBActive, g, KP_LOCK, &recLen);
+	const char *why;
 
-	if (rec == NULL && !ents[i].ce_Ok) {
+	if (rec == NULL &&
+	    (why = HierGroupNameTooLong(g, &DOpts.ReaderGroupHashMethod)) != NULL) {
+	    /* the reader layout cannot name its files (D-334) */
+	    if (ctl->ct_LogFo)
+		fprintf(ctl->ct_LogFo, ">> Checkgroups: Group %s not added: %s\n", g, why);
+	    continue;
+	} else if (rec == NULL && !ents[i].ce_Ok) {
 	    continue;			/* logged below */
 	} else if (rec == NULL) {
 	    if (doit) {
@@ -2107,6 +2134,8 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	    if (ents[i].ce_Ok)
 		continue;
 	    if ((rec = KPDBReadRecord(KDBActive, g, 0, &recLen)) == NULL) {
+		if (HierGroupNameTooLong(g, &DOpts.ReaderGroupHashMethod) != NULL)
+		    continue;		/* "not added" above (D-334) */
 		fprintf(ctl->ct_LogFo, "dgrpctl newgroup %s %c \"\" \"%s\"\n", g, ents[i].ce_Flags, ents[i].ce_Desc);
 		continue;
 	    }

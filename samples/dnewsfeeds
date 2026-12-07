@@ -483,6 +483,10 @@
 #	Specify the local interface IP address to bind to when creating
 #	the outgoing NNTP session for this label. DEFAULT: kernel
 #	specified IP address.
+#	When the remote host has IPv4 and IPv6 addresses, give a name
+#	with an address of each family: dnewslink binds the one of the
+#	remote address's family and skips remote addresses of a family
+#	the bindaddress has none of.
 #
 #  port			119
 #	Specify the specified destination port when making the connection
@@ -540,6 +544,20 @@
 #	when it reconnects and its final totals when it exits.
 #	Passed to dnewslink as -l N.  DEFAULT: 1000.
 #
+#  greettimeout		N
+#	Seconds dnewslink waits for the peer: for its greeting, and for
+#	every reply during the connection (no reply for N seconds closes
+#	it).  When smaller than 10, it also shortens the wait for each
+#	address of the peer to accept the connection.  1 or more.
+#	Passed to dnewslink as -t N.  DEFAULT: 600.
+#
+#  reconnectdelay	N
+#	Seconds a realtime dnewslink waits between its passes over the
+#	addresses of the peer, when every address failed; after a
+#	connection that failed dnewslink waits a third of it and exits.
+#	0 or more.
+#	Passed to dnewslink as -w N.  DEFAULT: 10.
+#
 #  nobatch		on|off
 #	Tell dspoolout NOT to run any batch dnewslink's for this feed. 
 #	Nominally used for realtime-only feeds where the loss of an
@@ -547,6 +565,15 @@
 #	reduces the number of queue files to 1 when using this option. 
 #	(do not use this option on critical feeds!, always make sure 
 #	there is at least one guarenteed way out for an article).
+#	On a realtime feed, dspoolout starts the realtime dnewslink
+#	however many queue files are waiting; queue files that no
+#	dnewslink sends are kept unless maxqueue is positive (see dspoolout(8)).
+#	maxqueue 0 keeps the files even if GLOBAL sets a positive limit.
+#	While the realtime dnewslink still holds the last rotated queue file
+#	locked, dspoolout skips rotation and startup for the feed. After this
+#	run's dicmd flush succeeds, dspoolout creates an empty active queue file
+#	if the last rotated queue file is still locked and the active file
+#	is still missing.
 #
 #  maxqueue		200
 #	Set the maximum number of queue files to maintain for this label
@@ -612,8 +639,8 @@
 #
 # compress		lvl
 #	Attempt to negotiate a compressed newsfeed and set the compression
-#	level for articles sent on this newsfeed if compression support
-#	is enabled at compile-time. The entire forward stream is compressed
+#	level for articles sent on this newsfeed.
+#	The entire forward stream is compressed
 #	(including commands), although the responses from remote sites are
 #	sent back uncompressed. You can expect compression ranging from
 #	about 27-32% on full feeds.  Feeds excluding binaries should see
@@ -629,14 +656,6 @@
 #	still process some/all skipped files when it has finished
 #	processing old files, so this delay is not guaranteed.
 #	Default is 0.
-#
-# articlestat		on/off
-#	Before offering an article to a peer, check that the spool
-#	file containing the article exists before doing the offer.
-#	This can be a performance hit and should probably not be
-#	used for fast feeds. It could be useful for feeds during
-#	limited hours that could have many expired articles.
-#	Default is off.
 #
 # notify		on/off
 #	If this option and 'realtime' are enabled, dnewslink will contact
@@ -681,6 +700,7 @@
 #  label/end
 #
 #	Label a feed.   See the examples below.
+#	Labels may not contain '/': such a label is ignored and logged.
 #
 #  groupdef/end
 #
@@ -812,7 +832,7 @@ end
 #               group.
 #
 #		For the hell of it, we flush the queue file on a per-line 
-#		basis (rtflush) to make the realtime option in dnntpspool.ctl
+#		basis (rtflush) to make the realtime option
 #		even faster.  rtflush is especially useful for partial feeds
 #		that would otherwise not get flushed all that often due to
 #		the buffering.

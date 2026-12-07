@@ -63,6 +63,23 @@ typedef struct Track {
     char	addr[64];
 } Track;
 
+/*
+ * What pathAdd() keeps from one call to the next while it copies the Path:
+ * header into diablo's own copy (D-405).
+ */
+typedef struct PathScan {
+    int		ps_n;		/* bytes in the copy */
+    int		ps_ws;		/* spaces and TABs held back, not yet in the copy */
+    int		ps_wsTab;	/* one of them is a TAB */
+    int		ps_cr;		/* a bare CR since the last byte of the path */
+    int		ps_fold;	/* reading the white space of a fold */
+    int		ps_full;	/* the copy is full, or a NUL ended it */
+} PathScan;
+
+#define PATH_LINE	0	/* the value of the Path: line */
+#define PATH_FOLD	1	/* a continuation line of the header */
+#define PATH_PIECE	2	/* a further piece of either */
+
 #define RET_CLOSE	1
 #define RET_PAUSE	2
 #define RET_LOCK	3
@@ -83,6 +100,7 @@ void DoListNotify(FILE *fo, char *l);
 void DoStats(FILE *fo, int dt, int raw);
 int LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *refBuf, char *artType);
 int SendArticle(const char *data, int fsize, FILE *fo, int doHead, int doBody);
+static int SendWireArticle(const char *art, int size, uint32 artHdrLen, FILE *fo, int doHead, int doBody);
 void ArticleFileInit(void);
 int ArticleFile(History *h, off_t *pbpos);
 void ArticleFileCloseAll(void);
@@ -95,6 +113,7 @@ void ngAddControl(char *nglist, int ngSize, const char *ctl);
 int ngAdd(char *nglist, int ngSize, const char *s, int n, int sep, int lineEnd);
 void ngAddFolded(char *nglist, int ngSize, const char *s, int n, int lineEnd);
 int xrefAdd(char *xref, int *xrefLen, int xrefSize, const char *s, int n, int sep);
+int pathAdd(PathScan *ps, char *d, int dsize, const char *s, int n, int how);
 void writePath(time_t t, char *path);
 
 void writeFeedOut(const char *label, const char *file, const char *msgid, const char *offSize, int rt, int headOnly, const char *artType, int lines, const char *cSize);
@@ -136,6 +155,7 @@ TotalStatsType	TtlStats;
 StoreStatsType	StoreStats;
 
 char	*HName;
+char	HAddr[64] = "-";	/* the peer's address, for the session's log lines */
 char	HLabel[256];
 int	MaxFds = 0;
 char	PipeMore[MAXFDS];	/* DoPipe() left lines in this pipe's buffer */
@@ -956,6 +976,10 @@ DiabloServer(int lfd)
 	}
     }
 
+    /* NoCeM notices left queued (after an error or a stop): to dnocem */
+    if (DOpts.FeederNocem)
+	(void)NocemQueueKick("feeder");
+
     logit(LOG_INFO, "Waiting for connections");
     /*
      * Main Loop
@@ -1183,6 +1207,39 @@ DoXClient(FILE *fp, struct sockaddr *res, char *ipst)
 	stprintf("%s", ipst);
 }
 
+
+/*
+ * NOSESSIONREPLY() - the master could not start a session process for a
+ *		new connection (fork failed).  Answer 400 like a session
+ *		does during the startup delay, so the client comes back
+ *		later instead of seeing the connection closed without a
+ *		reply.  The master must not wait for a client: the socket
+ *		is made non-blocking first, and when that fails nothing is
+ *		written.  A new connection's send buffer is empty and takes
+ *		the line at once; if it ever did not, the line is lost and
+ *		the client only sees the close.
+ */
+
+static void
+NoSessionReply(int fd)
+{
+    char buf[1024];
+    int n = -1;
+
+    if (DOpts.DisplayAdminVersion && DOpts.NewsAdmin != NULL)
+	n = snprintf(buf, sizeof(buf),
+	    "400 %s: Service temporarily unavailable - Try again later - %s (DIABLO %s-%s)\r\n",
+	    DOpts.FeederHostName, DOpts.NewsAdmin, VERS, SUBREV);
+    if (n < 0 || n >= (int)sizeof(buf))
+	n = snprintf(buf, sizeof(buf),
+	    "400 %s: Service temporarily unavailable - Try again later\r\n",
+	    DOpts.FeederHostName);
+    if (n < 0 || n >= (int)sizeof(buf))
+	return;
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
+	return;
+    WriteBestEffort(fd, buf, n);
+}
 
 /*
  * DOACCEPT()	- accept and deal with a new connection
@@ -1421,6 +1478,12 @@ authenticate:
 		    goto authenticate;
 		}
 
+		/*
+		 * The address the last Authenticate() used: since D-242 several
+		 * servers of one peer can share HName (a dnewsfeeds name entry).
+		 */
+		snprintf(HAddr, sizeof(HAddr), "%s", addrst[0] ? addrst : "-");
+
 		if (HLabel[0] == 0) {
 		    FILE *fo = fdopen(fd, "w");
 
@@ -1435,7 +1498,7 @@ authenticate:
 		    else
 			xfprintf(fo, "502 %s DIABLO Misconfiguration, label missing in dnewsfeeds\r\n",
 						DOpts.FeederHostName);
-		    logit(LOG_CRIT, "Diablo misconfiguration, label for %s not found in dnewsfeeds", HName);
+		    logit(LOG_CRIT, "Diablo misconfiguration, label for %s not found in dnewsfeeds addr=%s", HName, HAddr);
 		    exit(0);
 		}
 
@@ -1529,6 +1592,8 @@ authenticate:
 	    }
 	    if (pid < 0) {
 		logit(LOG_EMERG, "fork failed: %s", strerror(errno));
+		NoSessionReply(fd);
+		ok = -1;	/* the pipe was fine: no descriptor message */
 	    } else {
 		ok = 1;
 		++NumForks;
@@ -1556,7 +1621,9 @@ authenticate:
 		MaxFds = fds[0] + 1;
 	} else {
 	    if (fds[0] >= 0) {
-		logit(LOG_WARNING, "Maximum file descriptors exceeded");
+		/* ok is still 0 only when the read end is at MAXFDS or above */
+		if (ok == 0)
+		    logit(LOG_WARNING, "Maximum file descriptors exceeded");
 		close(fds[0]);
 	    } else if (ok == 0 && fds[0] < 0) {
 		logit(LOG_EMERG, "pipe() failed: %s", strerror(errno));
@@ -1754,26 +1821,10 @@ writeFeedOut(const char *label, const char *file, const char *msgid, const char 
 	fe = zalloc(&ParProcMemPool, sizeof(Feed) + strlen(label) + 1);
 	fe->fe_Label = (char *)(fe + 1);
 	strcpy(fe->fe_Label, label);
-	if (strchr(label, '/') != NULL) {
-	    char buf[PATH_MAX];
-	    char *p;
-	    snprintf(buf, sizeof(buf), "%s/%s", PatExpand(DQueueHomePat), label);
-	    if ((p = strrchr(buf, '/')) != NULL) {
-		struct stat st;
-		*p = 0;
-		if (stat(buf, &st) != 0 && mkdir(buf, 0755) != 0)
-		    logit(LOG_ERR, "Unable to create dqueue path for %s (%s)",
-							label, strerror(errno));
-	    }
-	    snprintf(buf, sizeof(buf), "%s/.%s", PatExpand(DQueueHomePat), label);
-	    if ((p = strrchr(buf, '/')) != NULL) {
-		struct stat st;
-		*p = 0;
-		if (stat(buf, &st) != 0 && mkdir(buf, 0755) != 0)
-		    logit(LOG_ERR, "Unable to create dqueue path for %s (%s)",
-							label, strerror(errno));
-	    }
-	}
+	/*
+	 * label is a dnewsfeeds label, which has no '/' (LoadNewsFeed()
+	 * rejects it, D-432): the queue file is right in the queue directory
+	 */
 	fe->fe_Fd = xopen(O_APPEND|O_RDWR|O_CREAT, 0644, "%s/%s",
 					PatExpand(DQueueHomePat), label);
 	if (fe->fe_Fd >= 0) {
@@ -2117,7 +2168,7 @@ DoSession(int fd, int count)
 	);
 	logit(
 	    LOG_WARNING, 
-	    "Connect Limit exceeded (from dnewsfeeds) for %s", HName
+	    "Connect Limit exceeded (from dnewsfeeds) for %s addr=%s", HName, HAddr
 	);
 	fflush(fo);
 	exit(0);
@@ -2189,8 +2240,8 @@ DoSession(int fd, int count)
 	char *cmd;
 
 	if (SpoolFailRun >= SPOOL_FAIL_BACKOFF) {
-	    logit(LOG_NOTICE, "%s: %d spool files in a row could not be created, asking the peer to back off",
-		HName, SpoolFailRun);
+	    logit(LOG_NOTICE, "%s: %d spool files in a row could not be created, asking the peer to back off addr=%s",
+		HName, SpoolFailRun, HAddr);
 	    xfprintf(fo, "400 %s: no space in the spool, try again later\r\n",
 		DOpts.FeederHostName);
 	    fflush(fo);
@@ -2352,10 +2403,11 @@ DoSession(int fd, int count)
 		     * An I/O error of some sort (e.g. disk full).
 		     */
 		    LogIncoming("%s - %s %s", HLabel, msgid, strerror(-r));
-                    logit(LOG_ERR, "%-20s %s code 400 File Error: %s",
+                    logit(LOG_ERR, "%-20s %s code 400 File Error: %s addr=%s",
                         HName,
                         msgid,
-                        strerror(-r)
+                        strerror(-r),
+                        HAddr
                     ); 
 		    LogSession();
 		    sleep(30);	/* reduce remote reconnection rate */
@@ -2515,10 +2567,11 @@ DoSession(int fd, int count)
 		    strcat(rejMsg, ", ");
 		    strcat(rejMsg, strerror(-r));
 		    LogIncoming("%s - %s %s", HLabel, msgid, rejMsg);
-		    logit(LOG_ERR, "%-20s %s code 400 File Error: %s",
+		    logit(LOG_ERR, "%-20s %s code 400 File Error: %s addr=%s",
 			HName,
 			msgid,
-			strerror(-r)
+			strerror(-r),
+			HAddr
 		    ); 
 		    LogSession();
 		    sleep(30);	/* reduce remote reconnection rate */
@@ -2877,7 +2930,6 @@ DoSession(int fd, int count)
 	    } else if (p && strcasecmp(p, "reader") == 0) {
 		/* a transit-only server (RFC 3977 5.3) */
 		xfprintf(fo, "502 Transit service only\r\n");
-#ifdef	USE_ZLIB
 	    } else if (p && strcasecmp(p, "compress") == 0) {
 		/* added for compression support */
 		if (bi->bu_CBuf != NULL) {
@@ -2895,7 +2947,6 @@ DoSession(int fd, int count)
 			xfprintf(fo, "207 Compression enabled\r\n");
 		    }
 		}
-#endif
 	    } else {
 		syntax = 1;
 	    }
@@ -2993,26 +3044,116 @@ DoSession(int fd, int count)
 	}
     }
 
-#ifdef	USE_ZLIB
     if (bi->bu_CBuf) {
-	logit(LOG_INFO, "%-20s compbytes=%.0f decompbytes=%.0f (%.2f%% compression)",
+	logit(LOG_INFO, "%-20s compbytes=%.0f decompbytes=%.0f (%.2f%% compression) addr=%s",
 			HName,
 			bi->bu_CBuf->orig,
 			bi->bu_CBuf->decomp,
-			100 - ((bi->bu_CBuf->orig/bi->bu_CBuf->decomp)*100)
+			100 - ((bi->bu_CBuf->orig/bi->bu_CBuf->decomp)*100),
+			HAddr
 	);
     }
-#endif
 
     if (SessionExitReq)
-	logit(LOG_INFO, "%s: session ended by the master (exit or pause)", HName);
+	logit(LOG_INFO, "%s: session ended by the master (exit or pause) addr=%s", HName, HAddr);
     if (ReadOnlyNotifyErr)
-	logit(LOG_ERR, "%s: unable to tell the master about read-only mode: %s",
-	    HName, strerror(ReadOnlyNotifyErr));
+	logit(LOG_ERR, "%s: unable to tell the master about read-only mode: %s addr=%s",
+	    HName, strerror(ReadOnlyNotifyErr), HAddr);
     SessionFd = -1;		/* before the descriptor is closed */
     bclose(bi, 1);
     fclose(fo);
     ArticleFileCloseAll();
+}
+
+/*
+ * SendWireArticle() - send what ARTICLE (doHead and doBody), HEAD or BODY
+ * asks for of an article stored in wire format, and the terminator.  art
+ * is the article (size bytes, the peer's "." CRLF at its end); its header
+ * is the first artHdrLen bytes, the empty line after it follows.  Returns
+ * the number of bytes sent.
+ *
+ * The article goes out as the peer sent it, dot-stuffed already, except
+ * as follows, so that a receiver that ends lines only at CRLF (RFC 3977
+ * 3.1.1) and one that ends them at any LF read the same lines (see
+ * WireBareLF()):
+ *  - each header line goes out ended by CRLF: the feeder read a bare LF
+ *    there as the end of a header line.  A "." that starts the line after
+ *    a bare LF was data, and is stuffed.
+ *  - the empty line after the header, CRLF or a bare LF (RFC 5322 2.1, as
+ *    the feeder takes it), goes out as CRLF for ARTICLE; HEAD and BODY
+ *    leave it out.
+ *  - in the body, a bare LF that a "." follows goes out as CRLF and the
+ *    "." is stuffed, and so is a "." that starts the body after an empty
+ *    line that was a bare LF.  The stored terminator is not stuffed, and
+ *    a bare LF just before it goes out as CRLF (WireTerminator()).
+ */
+static int
+SendWireArticle(const char *art, int size, uint32 artHdrLen, FILE *fo,
+						int doHead, int doBody)
+{
+    int hdrLen;
+    int body;		/* the start of the body */
+    int bareSep = 0;	/* the empty line after the header was a bare LF */
+    int bytes = 0;
+    int b;
+    int i;
+    int t;
+
+    if (size < 0)
+	size = 0;
+    /* a header that does not fit the article */
+    hdrLen = (artHdrLen > (uint32)size) ? size : (int)artHdrLen;
+    body = hdrLen;
+    if (body < size && art[body] == '\n') {
+	++body;
+	bareSep = 1;
+    } else if (body + 1 < size && art[body] == '\r' && art[body + 1] == '\n') {
+	body += 2;
+    }
+
+    if (doHead) {
+	for (b = 0; (i = WireBareLF(art, b, hdrLen, 0)) >= 0; b = i + 1) {
+	    bytes += fwrite(art + b, 1, i - b, fo);
+	    bytes += fwrite("\r\n", 1, 2, fo);
+	    if (i + 1 < hdrLen && art[i + 1] == '.')
+		bytes += fwrite(".", 1, 1, fo);
+	}
+	bytes += fwrite(art + b, 1, hdrLen - b, fo);
+	if (!doBody) {
+	    xfprintf(fo, ".\r\n");
+	    return(bytes + 3);
+	}
+	if (body > hdrLen)
+	    bytes += fwrite("\r\n", 1, 2, fo);
+    } else if (body >= size) {
+	/*
+	 * Nothing left to send (a header length that takes the whole
+	 * entry): the status line is out already, so end the reply
+	 * instead of leaving the client waiting.
+	 */
+	xfprintf(fo, ".\r\n");
+	return(3);
+    }
+
+    /*
+     * the body, and the terminator stored with it (WireTerminator()); a
+     * bare LF just before the terminator goes out as CRLF
+     */
+    b = body;
+    t = WireTerminator(art, b, size);
+    if (bareSep && b < t && art[b] == '.')
+	bytes += fwrite(".", 1, 1, fo);
+    for (; (i = WireBareLF(art, b, t, 1)) >= 0; b = i + 1) {
+	bytes += fwrite(art + b, 1, i - b, fo);
+	bytes += fwrite("\r\n.", 1, 3, fo);
+    }
+    if (t < size && t > b && WireBareLF(art, t - 1, t, 0) >= 0) {
+	bytes += fwrite(art + b, 1, t - 1 - b, fo);
+	bytes += fwrite("\r\n", 1, 2, fo);
+	b = t;
+    }
+    bytes += fwrite(art + b, 1, size - b, fo);
+    return(bytes);
 }
 
 /*
@@ -3034,6 +3175,8 @@ SendArticle(const char *data, int fsize, FILE *fo, int doHead, int doBody)
 				(uint8)ah.Magic2 == STORE_MAGIC2) {
 	fsize -= ah.HeadLen;
 	data += ah.HeadLen;
+	if (ah.StoreType & STORETYPE_WIRE)
+	    return(SendWireArticle(data, fsize, ah.ArtHdrLen, fo, doHead, doBody));
 	if (doHead && doBody)
 	    ;
 	else if (doHead) {
@@ -3041,32 +3184,9 @@ SendArticle(const char *data, int fsize, FILE *fo, int doHead, int doBody)
 	} else if (doBody) {
 	    data += ah.ArtHdrLen;
 	    fsize -= ah.ArtHdrLen;
-	    if (ah.StoreType & STORETYPE_WIRE) {
-		data += 2;
-		fsize -= 2;
-	    }
 	}
 	if (fsize < 0)		/* a header that does not fit the article */
 	    fsize = 0;
-	if (ah.StoreType & STORETYPE_WIRE) {
-	    if (doBody) {
-		/*
-		 * Nothing left to send (a header length that takes the
-		 * whole entry): the status line is out already, so end
-		 * the reply instead of leaving the client waiting.
-		 */
-		if (fsize == 0) {
-		    xfprintf(fo, ".\r\n");
-		    return(3);
-		}
-		return(fwrite(data, 1, fsize, fo));
-	    } else {
-		int b;
-		b = fwrite(data, 1, fsize, fo);
-		xfprintf(fo, ".\r\n");
-		return(b + 3);
-	    }
-	}
     } else if (*data == 0) {
 	data++;
     }
@@ -3156,7 +3276,7 @@ SendArticle(const char *data, int fsize, FILE *fo, int doHead, int doBody)
 #define	LAERR_NOHDREND		0x200000
 #define	LAERR_ARTHASBARECR	0x400000
 #define	LAERR_UNAPPROVED	0x800000	/* moderated group, no Approved: */
-#define	LAERR_DISTTAB		0x1000000	/* TAB in Distribution: header */
+#define	LAERR_DISTTAB		0x1000000	/* TAB in Distribution: where RFC 5536 allows none */
 #define	LAERR_BADDATE		0x2000000
 
 int
@@ -3218,6 +3338,10 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	int haveApproved = 0;
 	int ngFolded = 0;	/* the header line before was Newsgroups: or its continuation (D-208) */
 	int xrefFolded = 0;	/* xrefdata takes the rest of Xref: (a piece of its line or a continuation line) */
+	int distFolded = 0;	/* the header line before was Distribution: or its continuation (D-392) */
+	DistScan distScan;	/* what DistributionAdd() keeps from line to line */
+	int pathFolded = 0;	/* the header line before was Path: or its continuation (D-405) */
+	PathScan pathScan;	/* what pathAdd() keeps from line to line */
 	int xrefLen = 0;	/* strlen(xrefdata) */
 	int bytes;
 	int compressedSize = -1;
@@ -3230,6 +3354,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	int bodyLines = 0;
 	int artLines = 0;	/* body lines, for the queue's L<lines> */
 	int addRejectToHistory = 0;
+	int hdrReferences = 0;	/* a References: header (no NoCeM notice) */
+	char ncmTmp[PATH_MAX];	/* a NoCeM notice saved for dnocem (F-04) */
 	int arttype = ARTTYPE_DEFAULT;
 	long tbSize = -1;	/* a binary in a text article: its encoded bytes, see ArticleTypeTextBinarySize() */
 	int tbAlt = -1;		/* and the type it has without its binary types */
@@ -3477,6 +3603,14 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 			    xrefAdd(xrefdata, &xrefLen, sizeof(xrefdata),
 							p, bytes, 0) < 0)
 			xrefFolded = 0;
+		    /* the rest of a Distribution: line or its continuation */
+		    if (distFolded && DistributionAdd(&distScan, dist,
+				sizeof(dist), p, bytes, DIST_PIECE))
+			artError |= LAERR_DISTTAB;
+		    /* the rest of a Path: line or its continuation (D-405) */
+		    if (pathFolded && pathAdd(&pathScan, npath, sizeof(npath),
+						p, bytes, PATH_PIECE))
+			artError |= LAERR_PATHTAB;
 		    bwrite(buffer, p, bytes);
 		    /* the rest of a Newsgroups: line, or of its continuation */
 		    if (ngPiece)
@@ -3498,9 +3632,13 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		/*
 		 * A line that begins with white space continues the header
 		 * before it.  When that is Newsgroups:, its names are part
-		 * of the list (D-208), and when that is Xref:, its entries
-		 * are part of the value that syncs NX.  The line itself is
-		 * written thru: it matches none of the headers below.
+		 * of the list (D-208), when that is Distribution:, they are
+		 * part of its list (RFC 5536 3.2.4 allows FWS, a fold, around
+		 * the commas; D-392), when that is Path:, its path elements
+		 * are part of the path (RFC 5536 3.1.5 allows FWS between
+		 * them; D-405), and when that is Xref:, its entries are part
+		 * of the value that syncs NX.  The line itself is written
+		 * thru: it matches none of the headers below.
 		 */
 		if (bytes && (p[0] == ' ' || p[0] == '\t')) {
 		    if (ngFolded && !thisNl)
@@ -3511,9 +3649,17 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 			    xrefAdd(xrefdata, &xrefLen, sizeof(xrefdata),
 							p, bytes, 1) < 0)
 			xrefFolded = 0;
+		    if (distFolded && DistributionAdd(&distScan, dist,
+				sizeof(dist), p, bytes, DIST_FOLD))
+			artError |= LAERR_DISTTAB;
+		    if (pathFolded && pathAdd(&pathScan, npath, sizeof(npath),
+						p, bytes, PATH_FOLD))
+			artError |= LAERR_PATHTAB;
 		} else {
 		    ngFolded = 0;
 		    xrefFolded = 0;
+		    distFolded = 0;
+		    pathFolded = 0;
 		}
 
 		hch = tolower((unsigned char)*p);
@@ -3619,22 +3765,6 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 			--bytes;
 		    }
 		    /*
-		     * FeedAdd breaks if Path: header contains a tab.  Drop
-		     * the article (the idiots who put the tab in there have
-		     * to fix their news system).
-		     */
-		    {
-			int i;
-
-			for (i = 0; i < bytes; ++i) {
-			    if (p[i] == '\t' &&
-					p[i+1] != '\r' && p[i+1] != '\n') {
-				artError |= LAERR_PATHTAB;
-			    }
-			}
-		    }
-
-		    /*
 		     * check first path element against aliases
 		     * in dnewsfeeds file.
 		     */
@@ -3642,8 +3772,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 			sprintf(ipfail, "%s.MISMATCH!", PeerIpName);
 			if (ReportedNoMatch == 0) {
 			    ReportedNoMatch = 1;
-			    logit(LOG_NOTICE, "%-20s Path element fails to match aliases: %*.*s in %s",
-				    HName, idx, idx, p, msgid);
+			    logit(LOG_NOTICE, "%-20s Path element fails to match aliases: %*.*s in %s addr=%s",
+				    HName, idx, idx, p, msgid, HAddr);
 			}
 		    } else {
 			strcpy(ipfail, "");
@@ -3669,13 +3799,28 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 			}
 		    }
 		    bwrite(buffer, ipfail, strlen(ipfail));
-		    diablo_strlcpynl(npath, p, bytes - aflen, sizeof(npath));
 		    /*
-		     * The check above lets a TAB pass when a CR or LF
-		     * follows it, and the copy drops CR and LF: test what
-		     * goes into the SOUT line (trailing TABs are trimmed).
+		     * Our copy of the value, for the feed checks, the path
+		     * log and the SOUT line.  The path may go on over
+		     * continuation lines: they are added to it as they come
+		     * (above, D-405), and so are the further pieces of a
+		     * line longer than the input buffer.  The check of the
+		     * first element against the peer's aliases and whether a
+		     * commonpath name is there already are decided by this
+		     * line alone, before it is written; the article keeps
+		     * the line and its continuation lines as they came.
+		     *
+		     * FeedAdd() separates the fields of the SOUT line with
+		     * TABs, so a TAB must not go into the copy.  pathAdd()
+		     * applies one rule to this line and its continuation
+		     * lines: white space next to a "!" (FWS, RFC 5536 3.1.5)
+		     * and at the end of a line is left out and allowed; a TAB
+		     * inside a path element, or next to a bare CR, refuses
+		     * the article (PathTab).
 		     */
-		    if (strchr(npath, '\t') != NULL)
+		    pathFolded = 1;
+		    if (pathAdd(&pathScan, npath, sizeof(npath), p, bytes,
+								PATH_LINE))
 			artError |= LAERR_PATHTAB;
 		    /*
 		     * An empty Path: value is an empty field of the SOUT
@@ -3705,24 +3850,29 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    /* write thru */
 		} else if (hch == 'd' && bytes >= 13 &&
 			   strncasecmp(p, "Distribution:", 13) == 0) {
-		    int i;
-
-		    diablo_strlcpynl(dist, p + 13, bytes - 13 - aflen, sizeof(dist));
-		    /* as for Path: a TAB before a CR survives the copy */
-		    if (strchr(dist, '\t') != NULL)
-			artError |= LAERR_DISTTAB;
 		    /*
 		     * The SOUT line uses tabs as field separators and
 		     * FeedAdd() requires every string object to be free of
-		     * them.  Drop the article if the header carries one
-		     * (Path: and Newsgroups: are checked the same way above).
+		     * them.  RFC 5536 3.2.4 allows white space, a TAB too,
+		     * at either end of the list and around its commas
+		     * ("world,<TAB>local"), and it MUST be accepted: that
+		     * white space is left out of our copy, which feed
+		     * matching and the SOUT line use, while the article
+		     * keeps its bytes (RFC 5537 3.6).  The copy is made
+		     * from the whole value, so that white space takes no
+		     * room in dist.  A TAB anywhere else ("wor<TAB>ld", or
+		     * next to a CR inside the line, which the copy drops)
+		     * still drops the article, as a TAB in Path: or
+		     * Newsgroups: does.  That white space may be FWS, a
+		     * fold: the names on the continuation lines are added
+		     * above, and their TABs checked the same way (D-392),
+		     * as are those of the further pieces of a line longer
+		     * than the input buffer.
 		     */
-		    for (i = 13; i < bytes; ++i) {
-			if (p[i] == '\t' &&
-				p[i+1] != '\n' && p[i+1] != '\r') {
-			    artError |= LAERR_DISTTAB;
-			}
-		    }
+		    distFolded = 1;
+		    if (DistributionAdd(&distScan, dist, sizeof(dist),
+					p + 13, bytes - 13, DIST_LINE))
+			artError |= LAERR_DISTTAB;
 		    /* write thru */
 		} else if (hch == 'n' && bytes >= 11 &&
 			   strncasecmp(p, "Newsgroups:", 11) == 0) {
@@ -3804,10 +3954,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    if (haveMsgId == 0) {
 			int l = bytes - (ps - p);
 
-			logit(LOG_NOTICE, "%-20s message-id mismatch, command: %s, article: %*.*s",
+			logit(LOG_NOTICE, "%-20s message-id mismatch, command: %s, article: %*.*s addr=%s",
 			    HName,
 			    msgid,
-			    l, l, ps
+			    l, l, ps,
+			    HAddr
 			);
 		    }
 		} else if (hch == 'c' && bytes > 8 &&
@@ -3823,6 +3974,10 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		} else if (hch == 'a' && bytes >= 9 &&
 			   strncasecmp(p, "Approved:", 9) == 0) {
 		    haveApproved = 1;
+		    /* write thru */
+		} else if (hch == 'r' && bytes >= 11 &&
+			   strncasecmp(p, "References:", 11) == 0) {
+		    hdrReferences = 1;
 		    /* write thru */
 		}
 	    } /* inHeader */
@@ -3896,10 +4051,10 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	if (!artError && (hdrDate != 1 || hdrSubject != 1 ||
 				hdrMessageId != 1 || hdrPath != 1 ||
 				hdrXref > 1 || hdrNewsgroups != 1)) {
-	    logit(LOG_INFO, "%-20s header error in article %s: #Date=%d, #Subject=%d, #MessageId=%d, #Path=%d, #Xref=%d, #Newsgroups=%d",
+	    logit(LOG_INFO, "%-20s header error in article %s: #Date=%d, #Subject=%d, #MessageId=%d, #Path=%d, #Xref=%d, #Newsgroups=%d addr=%s",
 					HName, msgid,
 					hdrDate, hdrSubject, hdrMessageId,
-					hdrPath, hdrXref, hdrNewsgroups
+					hdrPath, hdrXref, hdrNewsgroups, HAddr
 	    );
 	    artError |= LAERR_HEADER;
 	}
@@ -4042,6 +4197,23 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	}
 
 	/*
+	 * feedernocem (F-04): a NoCeM notice for dnocem.  Only an article
+	 * of a nocemgroups group whose Subject starts with "@@" and a word
+	 * character, without References, and with "@@BEGIN NCM HEADERS" in
+	 * its body is saved, before it goes to the spool (buffer still holds
+	 * all of it: LF line ends and no dot-stuffing, or wire format); it is
+	 * queued, and dnocem started, only once it is stored (below).
+	 */
+	ncmTmp[0] = 0;
+	if (DOpts.FeederNocem && retcode == RCOK && !artError &&
+	    buffer != NULL && !headerOnly && !hdrReferences &&
+	    NocemSubjectOK(subject) && NocemGroupsMatch(nglist) &&
+	    headerLen <= bsize(buffer) &&
+	    NocemBodyHasMarker(bstart(buffer) + headerLen, bsize(buffer) - headerLen))
+	    (void)NocemQueueSave("feeder", bstart(buffer), bsize(buffer),
+				DOpts.WireFormat, ncmTmp, sizeof(ncmTmp));
+
+	/*
 	 * Find which spool the article should reside on and open up
 	 * a buffer fd - only if we want the article (noWrite == 0)
 	 *
@@ -4085,9 +4257,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		h.bsize = bsize(buffer) + sizeof(artHdr);
 		artFd = ArticleFile(&h, &bpos);
 		if (artFd >= 0) {
-#ifdef USE_ZLIB
 		    zstore = (CompressLvl >= 0 && CompressLvl <= 9);
-#endif
 		    h.bsize = bsize(buffer) + sizeof(artHdr);
 		    /* all of it goes to disk, the padding too */
 		    memset(&artHdr, 0, sizeof(artHdr));
@@ -4115,10 +4285,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		     * descriptor for the spool file may be closed while we
 		     * hold the lock on it (see ArticleOpen()).
 		     */
-#ifdef USE_ZLIB
 		    if (zstore)
 			bflushgz(buffer, CompressLvl);
-#endif
 		} else {
 		    artError |= LAERR_IO;
 		}
@@ -4138,7 +4306,6 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	     * Write out the article
 	     */
 	    h.boffset = (uint32)bpos;
-#ifdef USE_ZLIB
 	    if (zstore) {
 		off_t filePos;
 
@@ -4152,7 +4319,6 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 							strerror(errno));
 		lseek(artFd, filePos, SEEK_SET);
 	    }
-#endif
 	    bwrite(buffer, &z, 1);		/* terminator (sanity check) */
 	    bflush(buffer);
 	    if (DebugOpt > 1)
@@ -4333,8 +4499,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	    int rcode;
 	    if ((rcode = berror(buffer)) != 0) {
 		sleep(1);		/* failsafe */
-		logit(LOG_CRIT, "%s Error writing article file (%s)",
-						HName, strerror(rcode));
+		logit(LOG_CRIT, "%s Error writing article file (%s) addr=%s",
+						HName, strerror(rcode), HAddr);
 		DoArtStats(STATS_REJECTED, STATS_REJ_FAILSAFE, size);
 		DEBUGLOG(msgid, "FileWriteError");
 		SETREJECT("FileWriteError");
@@ -4409,6 +4575,16 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	    } else if (rhist == RCOK) {
 		char cSize[20];
 
+		/*
+		 * Stored and in the history: a NoCeM notice is queued now.
+		 * Nothing after this makes the article not taken, and a lost
+		 * master pipe (FeedAdd() below) ends this process: queued
+		 * later, it would be lost (#538).
+		 */
+		if (ncmTmp[0]) {
+		    (void)NocemQueueCommit("feeder", ncmTmp);
+		    ncmTmp[0] = 0;
+		}
 		SpoolFailRun = 0;	/* the spool takes articles again */
 		if (compressedSize != -1)
 		    sprintf(cSize, "%d", compressedSize);
@@ -4543,6 +4719,10 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	if (retcode != RCOK && artFd >= 0) {
 	    ArticleFileTrunc(artFd, bpos);
 	}
+
+	/* a NoCeM notice not queued above: the article was not stored */
+	if (ncmTmp[0])
+	    NocemQueueAbort(ncmTmp);
     }
     return(retcode);
 }
@@ -4678,6 +4858,136 @@ xrefAdd(char *xref, int *xrefLen, int xrefSize, const char *s, int n, int sep)
 }
 
 /*
+ * pathPut() - write c to the copy of the Path: value for pathAdd().
+ * Returns -1 when it does not fit: the copy is full.
+ */
+static int
+pathPut(PathScan *ps, char *d, int dsize, int c)
+{
+    if (ps->ps_n + 1 > dsize - 1) {
+	ps->ps_full = 1;
+	return(-1);
+    }
+    d[ps->ps_n++] = c;
+    return(0);
+}
+
+/*
+ * pathAdd() - read n bytes at s of a Path: header into diablo's own copy of
+ * its value, d (dsize bytes with its NUL), which the feed checks (a label's
+ * aliases, maxpath, minpath, spamalias), the path log and the SOUT line use.
+ * how is PATH_LINE for the value of the Path: line (after the colon and the
+ * white space after it), PATH_FOLD for a continuation line of the header,
+ * and PATH_PIECE for a further piece of either when the line is longer than
+ * the input buffer; ps keeps what is needed from one call to the next.  RFC
+ * 5536 3.1.5:
+ *
+ *	path      = "Path:" SP *WSP path-list tail-entry *WSP CRLF
+ *	path-list = *( path-identity [FWS] [path-diagnostic] "!" )
+ *
+ * FWS includes a fold (CRLF and white space), so the path may go on over
+ * continuation lines (D-405).  CR and LF are dropped, and so is the white
+ * space at the start of a continuation line, the fold: "a!b" CRLF " !c"
+ * becomes "a!b!c".  A fold right after a "!" ("a!b!" CRLF " c"), which the
+ * syntax does not allow but other software writes, is read the same way, and
+ * one with no "!" on either side ("a!b" CRLF " c") stands for one, so that
+ * both names are path elements ("a!b!c"), as a fold separates two names in
+ * Newsgroups: (D-208).  Spaces and TABs at the end of a line are dropped, as
+ * diablo_strlcpynl() dropped them, and so are those right before or after a
+ * "!", on the Path: line as on its continuation lines ("a<TAB>!" CRLF
+ * " b ! c" is "a!b!c", and is accepted): that is the FWS the syntax allows
+ * between a path-identity and the "!" after it, and the copy keeps none of
+ * it.  A run of them between two other bytes ("a b") is copied as spaces.
+ * A run is held back until the next byte of the path on the same line,
+ * wherever a piece ends.  The copy stops when d is full (the name the limit
+ * cuts keeps its first bytes, as before) or at a NUL byte.  The article keeps
+ * its own bytes.
+ *
+ * Returns 1 for a TAB that the syntax does not allow inside the line: in a
+ * run between two bytes of the path neither of which is a "!" (inside a
+ * path-identity, or between two with no "!"), or in a run with a bare CR
+ * (a CR not before the LF: not FWS, and the copy drops it, so the TAB would
+ * get other neighbours).  The SOUT line separates its fields with TABs, so
+ * the caller refuses the article (PathTab): "a<TAB>b!c", and "a<TAB><CR>!b"
+ * on any line.  The white space of a fold, at the end of a line and next to
+ * a "!" is allowed.
+ */
+int
+pathAdd(PathScan *ps, char *d, int dsize, const char *s, int n, int how)
+{
+    int bad = 0;
+    int i;
+
+    if (how == PATH_LINE) {
+	ps->ps_n = 0;
+	ps->ps_full = 0;
+    }
+    if (how != PATH_PIECE) {
+	/* a new line: the white space held at the end of the last is dropped */
+	ps->ps_ws = 0;
+	ps->ps_wsTab = 0;
+	ps->ps_cr = 0;
+	ps->ps_fold = (how == PATH_FOLD);
+    }
+    for (i = 0; i < n && !ps->ps_full; ++i) {
+	int c = (unsigned char)s[i];
+
+	if (c == '\r') {
+	    /*
+	     * a bare CR is not FWS; the CR before the LF only ends the line
+	     * (the next one starts afresh)
+	     */
+	    ps->ps_cr = 1;
+	    continue;
+	}
+	if (c == '\n')
+	    continue;
+	if (c == ' ' || c == '\t') {
+	    if (ps->ps_fold)
+		continue;
+	    /* at most dsize: a run over many pieces must not wrap the count */
+	    if (ps->ps_ws < dsize)
+		++ps->ps_ws;
+	    if (c == '\t')
+		ps->ps_wsTab = 1;
+	    continue;
+	}
+	if (c == 0) {
+	    ps->ps_full = 1;
+	    break;
+	}
+	/* the first byte after a fold: the fold separates two path elements */
+	if (ps->ps_fold) {
+	    ps->ps_fold = 0;
+	    if (c != '!' && ps->ps_n > 0 && d[ps->ps_n - 1] != '!' &&
+				pathPut(ps, d, dsize, '!') < 0)
+		break;
+	}
+	/*
+	 * white space inside the line, before this byte: next to a "!" (or
+	 * at the start of the copy) it is the FWS around the delimiter and
+	 * is dropped, unless a bare CR is in the run
+	 */
+	if (ps->ps_ws > 0 && (ps->ps_cr || (c != '!' && ps->ps_n > 0 &&
+					d[ps->ps_n - 1] != '!'))) {
+	    if (ps->ps_wsTab)
+		bad = 1;
+	    for (; ps->ps_ws > 0; --ps->ps_ws) {
+		if (pathPut(ps, d, dsize, ' ') < 0)
+		    break;
+	    }
+	}
+	ps->ps_ws = 0;
+	ps->ps_wsTab = 0;
+	ps->ps_cr = 0;
+	(void)pathPut(ps, d, dsize, c);
+    }
+    if (dsize > 0)
+	d[ps->ps_n] = 0;
+    return(bad);
+}
+
+/*
  * LOGSESSION()	- Log statistics for a session
  */
 
@@ -4702,7 +5012,7 @@ LogSession(void)
 	bzero(&StoreStats, sizeof(StoreStats));
     }
 
-    logit(LOG_NOTICE, "%-20s secs=%d ihave=%d chk=%d takethis=%d rec=%d acc=%d ref=%d precom=%d postcom=%d his=%d badmsgid=%d ifilthash=%d rej=%d ctl=%d spam=%d err=%d recbytes=%.0f accbytes=%.0f rejbytes=%.0f (%d/sec)",
+    logit(LOG_NOTICE, "%-20s secs=%d ihave=%d chk=%d takethis=%d rec=%d acc=%d ref=%d precom=%d postcom=%d his=%d badmsgid=%d ifilthash=%d rej=%d ctl=%d spam=%d err=%d recbytes=%.0f accbytes=%.0f rejbytes=%.0f (%d/sec) addr=%s",
 	HName,
 	dt,
 	Stats.RecStats.Stats[STATS_IHAVE],
@@ -4724,23 +5034,25 @@ LogSession(void)
 	Stats.RecStats.ReceivedBytes,
 	Stats.RecStats.AcceptedBytes,
 	Stats.RecStats.RejectedBytes,
-	nuse / ((dt == 0) ? 1 : dt)
+	nuse / ((dt == 0) ? 1 : dt),
+	HAddr
     );
     if (Stats.SpoolStats.Arts[STATS_S_ARTICLE] ||
 			Stats.SpoolStats.Arts[STATS_S_HEAD] ||
 			Stats.SpoolStats.Arts[STATS_S_BODY] ||
 			Stats.SpoolStats.Arts[STATS_S_STAT])
-	logit(LOG_INFO, "%-20s spoolstats secs=%d stat=%d head=%d body=%d article=%d bytes=%.0f",
+	logit(LOG_INFO, "%-20s spoolstats secs=%d stat=%d head=%d body=%d article=%d bytes=%.0f addr=%s",
 		HName,
 		dt,
 		Stats.SpoolStats.Arts[STATS_S_STAT],
 		Stats.SpoolStats.Arts[STATS_S_HEAD],
 		Stats.SpoolStats.Arts[STATS_S_BODY],
 		Stats.SpoolStats.Arts[STATS_S_ARTICLE],
-		Stats.SpoolStats.ArtsBytesSent
+		Stats.SpoolStats.ArtsBytesSent,
+		HAddr
     );
     if (Stats.RecStats.Stats[STATS_REJECTED] > 0)
-	logit(LOG_INFO, "%-20s rejstats rej=%d failsafe=%d misshdrs=%d tooold=%d grpfilt=%d intspamfilt=%d extspamfilt=%d incfilter=%d nospool=%d ioerr=%d notinactv=%d pathtab=%d ngtab=%d posdup=%d hdrerr=%d toosmall=%d incompl=%d nul=%d nobytes=%d proto=%d msgidmis=%d nohdrend=%d bighdr=%d barecr=%d err=%d",
+	logit(LOG_INFO, "%-20s rejstats rej=%d failsafe=%d misshdrs=%d tooold=%d grpfilt=%d intspamfilt=%d extspamfilt=%d incfilter=%d nospool=%d ioerr=%d notinactv=%d pathtab=%d ngtab=%d posdup=%d hdrerr=%d toosmall=%d incompl=%d nul=%d nobytes=%d proto=%d msgidmis=%d nohdrend=%d bighdr=%d barecr=%d err=%d addr=%s",
 	HName,
 	Stats.RecStats.Stats[STATS_REJECTED],
 	Stats.RecStats.Stats[STATS_REJ_FAILSAFE],
@@ -4766,7 +5078,8 @@ LogSession(void)
 	Stats.RecStats.Stats[STATS_REJ_NOHDREND],
 	Stats.RecStats.Stats[STATS_REJ_BIGHEADER],
 	Stats.RecStats.Stats[STATS_REJ_BARECR],
-	Stats.RecStats.Stats[STATS_REJ_ERR]
+	Stats.RecStats.Stats[STATS_REJ_ERR],
+	HAddr
     );
     bzero(&Stats, sizeof(Stats));
     SessionMark = t;
@@ -5705,7 +6018,6 @@ ArticleFileIdle(Buffer *bi)
 	    break;
     if (i == MAXDIABLOFDCACHE || bi->bu_Beg < bi->bu_End)
 	return;
-#ifdef	USE_ZLIB
     /*
      * Compressed input not yet inflated, or inflated output still pending
      * (bgets() sets avail_out to -1 when the last inflate filled its buffer):
@@ -5714,7 +6026,6 @@ ArticleFileIdle(Buffer *bi)
     if (bi->bu_CBuf && (bi->bu_CBuf->z_str.avail_in > 0 ||
 	bi->bu_CBuf->z_str.avail_out == (uInt)-1))
 	return;
-#endif
     pfd.fd = bi->bu_Fd;
     pfd.events = POLLIN;
     pfd.revents = 0;
@@ -5785,7 +6096,6 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
     *compressedFormat = (tah.StoreType & STORETYPE_GZIP) ? 1 : 0;
 
     if (*compressedFormat) {
-#ifdef USE_ZLIB
 	char *p;
 	off_t zoff = h->boffset + sizeof(SpoolArtHdr);
 	int hashdr = 1;
@@ -5839,9 +6149,6 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 	p[tah.ArtLen] = 0;
 	*artSize = tah.ArtLen + tah.HeadLen;
 	*compressedFormat = 1;
-#else
-        logit(LOG_ERR, "Article was stored compressed and compression support has not been enabled\n");
-#endif
     } else {
 	    /*
 	     * The spool header is data from disk: SendArticle() steps

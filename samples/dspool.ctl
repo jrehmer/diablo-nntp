@@ -69,7 +69,7 @@
 #   keeptime : The amount of time (in seconds) to keep articles on
 #	       this spool. You can use a suffix of 'd', 'h', 'm' to
 #	       specify days, hours or minutes.
-#   compresslvl: Set a compression level (if zlib use is compiled in) for
+#   compresslvl: Set a compression level for
 #		 this spool object. This option cannot be changed without
 #		 losing the contents of the spool object, although the
 #		 level can be adjusted once enabled (except to set it to 0)

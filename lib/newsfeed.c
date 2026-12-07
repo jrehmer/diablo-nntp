@@ -822,8 +822,16 @@ PathElmMatches(const char *hlabel, const char *p, int bytes, int *pidx)
 	}
 	NFCache = feed;
     }
+    /*
+     * the element ends at its "!" (or at the end of the line); the white
+     * space right before that end is not part of it: RFC 5536 3.1.5 allows
+     * FWS between a path-identity and the "!" (D-405).  White space inside
+     * is kept: "peer extra!" is compared as "peer extra", not as "peer".
+     */
     for (i = 0; i < bytes && p[i] != '!' && p[i] != '\n' && p[i] != '\r'; ++i)
 	;
+    while (i > 0 && (p[i-1] == ' ' || p[i-1] == '\t'))
+	--i;
     *pidx = i;
 
     if (feed && feed->nf_NoMisMatch <= 0) {
@@ -1345,6 +1353,7 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 #endif  /* USE_OFFER_FILTER */
 		int lineNo = 0;
 		int inGroupDef = 0;
+		int skipLabel = 0;	/* in the block of a rejected label */
 		FILE *altFi = NULL;
 
 		while (fi && igets(buf, sizeof(buf), fi) != NULL) {
@@ -1353,6 +1362,26 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 		    int err = 1;
 
 		    ++lineNo;
+
+		    /*
+		     * The rest of a rejected label's block (D-432): its lines
+		     * up to its end are skipped without a diagnostic, a line
+		     * too long for buf too (igets() has read its rest; it is
+		     * ignored whole and does not end the block).  A label or
+		     * groupdef before that end starts a new block as usual.
+		     */
+		    if (skipLabel) {
+			if (IgetsTooLong || s1 == NULL || *s1 == '#')
+			    continue;
+			if (strcmp(s1, "end") == 0) {
+			    skipLabel = 0;
+			    continue;
+			}
+			if (strcmp(s1, "label") != 0 &&
+			    strcmp(s1, "groupdef") != 0)
+			    continue;
+			skipLabel = 0;
+		    }
 
 		    if (IgetsTooLong) {	/* skipped whole (D-94) */
 			logit(LOG_ERR, "Newsfeed config line %d too long (at most %d characters), ignored",
@@ -1407,10 +1436,24 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			inGroupDef = 0;
 
 			/*
+			 * A label names its queue files (dqueue/<label>,
+			 * <label>.S<seq> and .<label>.seq) and its peer feed
+			 * table (feeds/<label>).  With a '/' in it they would
+			 * be in a subdirectory, which the programs that read
+			 * the queue directory do not expect, so such a label
+			 * is rejected and its block skipped (D-432).  Logged
+			 * by a load of every label, or of this one.
+			 *
 			 * If we are loading a particular label, it must exist.
 			 */
-
-			if (s2 &&
+			if (s2 && strchr(s2, '/') != NULL) {
+			    if (SaveHLabel == NULL || strcmp(s2, SaveHLabel) == 0)
+				logit(LOG_ERR,
+				    "Newsfeed config line %d, label %s contains '/', ignored (feed labels may not contain a slash)",
+				    lineNo, s2);
+			    skipLabel = 1;
+			    err = 0;
+			} else if (s2 &&
 				(SaveHLabel == NULL ||
 				strcmp(s2, SaveHLabel) == 0 ||
 				strcmp(s2, "GLOBAL") == 0 ||
@@ -1718,14 +1761,6 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			    nf->nf_ReadOnly = enabled(s2);
 			    err = 0;
 			}
-		    } else if (strcmp(s1, "allow_readonly") == 0) {
-			if (nf) {
-			    logit(LOG_CRIT, 
-				"Newsfeed config line %d, allow_readonly ignored, use R flag in dserver.hosts\n",
-				lineNo
-			    );
-			    err = 0;
-			}
 		    } else if (strcmp(s1, "whereis") == 0) {
 			if (nf) {
 			    nf->nf_WhereIs = enabled(s2);
@@ -1780,9 +1815,7 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			    nf->nf_LinkInfo.li_ReceiveBuf = atoi(s2);
 			    err = 0;
 			}
-		    /* setqos is now deprecated */
-		    } else if ((strcmp(s1, "setqos") == 0) ||
-			       (strcmp(s1, "settos") == 0)) {
+		    } else if (strcmp(s1, "settos") == 0) {
 			if (nf && s2) {
 			    nf->nf_LinkInfo.li_TOS = strtol(s2,NULL,0); /* both hex & decimal */
 			    err = 0;
@@ -1837,13 +1870,44 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 				err = 0;
 			    }
 			}
+		    } else if (strcmp(s1, "greettimeout") == 0) {
+			/*
+			 * dnewslink -t: 0 would mean no timeout at all (a
+			 * silent peer holds the feed for ever), and dnewslink
+			 * waits Timeout * 1000 ms in an int.
+			 */
+			if (nf && s2 != NULL) {
+			    char *end;
+			    long value;
+
+			    errno = 0;
+			    value = strtol(s2, &end, 10);
+			    if (errno == 0 && end != s2 && *end == '\0' &&
+				value >= 1 && value <= INT_MAX / 1000) {
+				nf->nf_LinkInfo.li_GreetTimeout = (int)value;
+				err = 0;
+			    }
+			}
+		    } else if (strcmp(s1, "reconnectdelay") == 0) {
+			/* dnewslink -w: 0 retries at once, a bounded number of times */
+			if (nf && s2 != NULL) {
+			    char *end;
+			    long value;
+
+			    errno = 0;
+			    value = strtol(s2, &end, 10);
+			    if (errno == 0 && end != s2 && *end == '\0' &&
+				value >= 0 && value <= INT_MAX) {
+				nf->nf_LinkInfo.li_ReconnectDelay = (int)value;
+				err = 0;
+			    }
+			}
 		    } else if (strcmp(s1, "notify") == 0) {
 			if (nf) {
 			    nf->nf_LinkInfo.li_Notify = enabled(s2);
 			    err = 0;
 			}
-		    } else if ((strcmp(s1, "maxqueuefile") == 0) ||
-			       (strcmp(s1, "maxqueue") == 0)) {
+		    } else if (strcmp(s1, "maxqueue") == 0) {
 			if (nf && s2) {
 			    nf->nf_LinkInfo.li_MaxQueueFile = atoi(s2);
 			    err = 0;
@@ -1853,8 +1917,7 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			    nf->nf_LinkInfo.li_HeadFeed = enabled(s2);
 			    err = 0;
 			}
-		    } else if (strcmp(s1, "preservebytes") == 0 ||
-		    		strcmp(s1, "ignorebytes") == 0) {
+		    } else if (strcmp(s1, "preservebytes") == 0) {
 			if (nf) {
 			    nf->nf_LinkInfo.li_PreserveBytes = enabled(s2);
 			    err = 0;
@@ -1875,10 +1938,6 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			}
 		    } else if (strcmp(s1, "compress") == 0) {
 			if (nf && s2) {
-#ifndef	USE_ZLIB
-			    logit(LOG_NOTICE, "%s: compression not enabled - ignoring compress option",
-						PatLibExpand(DNewsfeedsPat));
-#endif
 			    nf->nf_LinkInfo.li_Compress = atoi(s2);
 			    err = 0;
 			}
@@ -1890,11 +1949,6 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 		    } else if (strcmp(s1, "queueskip") == 0) {
 			if (nf && s2) {
 			    nf->nf_LinkInfo.li_QueueSkip = atoi(s2);
-			    err = 0;
-			}
-		    } else if (strcmp(s1, "articlestat") == 0) {
-			if (nf) {
-			    nf->nf_LinkInfo.li_ArticleStat = enabled(s2);
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "nobatch") == 0) {
@@ -2316,6 +2370,8 @@ setLinkGLOBAL(NewslinkInfo *nf)
     nf->li_RealTime = 0;
     nf->li_ConnLife = 0;
     nf->li_LogAfter = -1;
+    nf->li_GreetTimeout = -1;
+    nf->li_ReconnectDelay = -1;
     nf->li_Notify = 0;
     nf->li_MaxQueueFile = 0;
     nf->li_HeadFeed = 0;
@@ -2324,7 +2380,6 @@ setLinkGLOBAL(NewslinkInfo *nf)
     nf->li_Check = 1;
     nf->li_Compress = 0;
     nf->li_QueueSkip = 0;
-    nf->li_ArticleStat = 0;
     nf->li_NoBatch = 0;
     nf->li_MaxStream = MAXSTREAM;
     nf->li_Priority = 0;
@@ -2354,6 +2409,8 @@ setLinkStart(NewslinkInfo *nf)
     nf->li_RealTime = -1;
     nf->li_ConnLife = -1;
     nf->li_LogAfter = -1;
+    nf->li_GreetTimeout = -1;
+    nf->li_ReconnectDelay = -1;
     nf->li_Notify = -1;
     nf->li_MaxQueueFile = -1;
     nf->li_HeadFeed = -1;
@@ -2362,7 +2419,6 @@ setLinkStart(NewslinkInfo *nf)
     nf->li_Check = -1;
     nf->li_Compress = -1;
     nf->li_QueueSkip = -1;
-    nf->li_ArticleStat = -1;
     nf->li_NoBatch = -1;
     nf->li_MaxStream = -1;
     nf->li_Priority = -1;
@@ -2399,6 +2455,10 @@ setLinkDefaults(NewslinkInfo *nf, NewslinkInfo *gl)
 	nf->li_ConnLife = gl->li_ConnLife;
     if (nf->li_LogAfter < 0 && gl->li_LogAfter >= 0)
 	nf->li_LogAfter = gl->li_LogAfter;
+    if (nf->li_GreetTimeout < 0 && gl->li_GreetTimeout >= 0)
+	nf->li_GreetTimeout = gl->li_GreetTimeout;
+    if (nf->li_ReconnectDelay < 0 && gl->li_ReconnectDelay >= 0)
+	nf->li_ReconnectDelay = gl->li_ReconnectDelay;
     if (nf->li_Notify < 0 && gl->li_Notify >= 0)
 	nf->li_Notify = gl->li_Notify;
     if (nf->li_MaxQueueFile < 0 && gl->li_MaxQueueFile >= 0)
@@ -2415,8 +2475,6 @@ setLinkDefaults(NewslinkInfo *nf, NewslinkInfo *gl)
 	nf->li_Compress = gl->li_Compress;
     if (nf->li_QueueSkip < 0 && gl->li_QueueSkip >= 0)
 	nf->li_QueueSkip = gl->li_QueueSkip;
-    if (nf->li_ArticleStat < 0 && gl->li_ArticleStat >= 0)
-	nf->li_ArticleStat = gl->li_ArticleStat;
     if (nf->li_NoBatch < 0 && gl->li_NoBatch >= 0)
 	nf->li_NoBatch = gl->li_NoBatch;
     if (nf->li_MaxStream < 0 && gl->li_MaxStream >= 0)
@@ -3006,6 +3064,8 @@ DumpFeedInfo(FILE *fo, char *label)
     fprintf(fo, "  RealTime       : %d\n", nf->nf_LinkInfo.li_RealTime);
     fprintf(fo, "  ConnLife       : %d\n", nf->nf_LinkInfo.li_ConnLife);
     fprintf(fo, "  LogAfter       : %d\n", nf->nf_LinkInfo.li_LogAfter);
+    fprintf(fo, "  GreetTimeout   : %d\n", nf->nf_LinkInfo.li_GreetTimeout);
+    fprintf(fo, "  ReconnectDelay : %d\n", nf->nf_LinkInfo.li_ReconnectDelay);
     fprintf(fo, "  Notify         : %d\n", nf->nf_LinkInfo.li_Notify);
     fprintf(fo, "  MaxQueueFile   : %d\n", nf->nf_LinkInfo.li_MaxQueueFile);
     fprintf(fo, "  PreserveBytes  : %d\n", nf->nf_LinkInfo.li_PreserveBytes);
@@ -3015,7 +3075,6 @@ DumpFeedInfo(FILE *fo, char *label)
     fprintf(fo, "  Priority       : %d\n", nf->nf_LinkInfo.li_Priority);
     fprintf(fo, "  Compress       : %d\n", nf->nf_LinkInfo.li_Compress);
     fprintf(fo, "  QueueSkip      : %d\n", nf->nf_LinkInfo.li_QueueSkip);
-    fprintf(fo, "  ArticleStat    : %d\n", nf->nf_LinkInfo.li_ArticleStat);
     fprintf(fo, "  NoBatch        : %d\n", nf->nf_LinkInfo.li_NoBatch);
     fprintf(fo, "  Logarts        : %s\n", nf->nf_LinkInfo.li_LogArts ?
 					nf->nf_LinkInfo.li_LogArts : "NONE");

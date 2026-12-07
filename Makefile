@@ -91,7 +91,7 @@ LIB_SRCS = \
     lib/pgp.c lib/hostauth.c lib/strsep.c lib/groupfind.c \
     lib/spool.c lib/arttype.c lib/stats.c lib/dmd5.c \
     lib/notify.c lib/wildmat.c lib/include.c lib/hashfeed.c \
-    lib/dgzip.c lib/canlock.c
+    lib/dgzip.c lib/canlock.c lib/nocem.c
 
 FILTER_SRCS = \
     filter/diab-filter.c filter/diab-read.c filter/socket.c
@@ -110,12 +110,12 @@ DR_SRCS = \
 
 UTIL_PROGS = \
     dicmd drcmd didump dilookup dexpire didate \
-    diconvhist diload doutq dspaminfo dspoolout \
+    diload doutq dspaminfo dspoolout \
     diloadfromspool dreadart dkp pgpverify dsyncgroups \
     dexpireover dreadover dpath dprimehostcache dstart \
     dclient dfeedinfo dlockhistory dfeedtest doverctl \
     drequeue dhisbench dhisexpire dhisctl dexpirecache \
-    dcancel dexpirescoring diablo dnewslink dgrpctl djoblog dspoolrefeed \
+    dcancel dexpirescoring diablo dnewslink dgrpctl djoblog dspoolrefeed dnocem \
     $(OPTIONAL_PROGS)
 
 SUP_PROGS = plock showlocks
@@ -213,6 +213,19 @@ dbin/$(1): obj/util_$(1).o obj/libfilter.a obj/libdiablo.a | dbin
 endef
 
 $(foreach prog,$(UTIL_PROGS),$(eval $(call util_rule,$(prog))))
+
+# Native source reader for the opt-in offline SQLite tool.
+$(eval $(call util_rule,doverstore-export))
+
+# Test oracle using the unmodified reader code on a disposable fixture.
+obj/ovlegacy_main.o: dreaderd/main.c $(PROTOS) | obj
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Dmain=legacy_daemon_main -c $< -o $@
+
+obj/ovlegacy_test.o: tests/overview/legacy_oracle.c $(PROTOS) | obj
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+dbin/ovlegacy-test: obj/ovlegacy_test.o obj/ovlegacy_main.o $(DR_LIB_OBJS) $(ILLUMOS_COMPAT_OBJS) obj/libfilter.a obj/libdiablo.a | dbin
+	$(CC) $(LDFLAGS) obj/ovlegacy_test.o obj/ovlegacy_main.o $(DR_LIB_OBJS) $(ILLUMOS_COMPAT_OBJS) -o $@ $(LDLIBS)
 
 # Support executables
 

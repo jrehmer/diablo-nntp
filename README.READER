@@ -64,8 +64,10 @@
     particular group. This number of articles is dynamcially adjusted by
     dexpireover, depending on how many articles are in the group. The more
     articles a group has, the higher this fixed index will be. If a group
-    reaches its 'maxarts' number (the size of the index), older articles
-    will be overwritten until dexpireover adjusts the 'maxarts' value. The
+    reaches its 'maxarts' number (the size of the index), article number N
+    takes the slot of article number N - maxarts, so the articles with the
+    lowest article numbers will be overwritten until dexpireover adjusts
+    the 'maxarts' value. The
     starting, minimum and maximum values for 'maxarts' can be adjusted
     with options in dexpire.ctl (see the sample for details). dexpireover
     is only able to delete whole data.* files.

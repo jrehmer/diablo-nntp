@@ -57,9 +57,6 @@
 #include <sys/socket.h>		/* internet sockets	*/
 #include <sys/un.h>		/* unix domain sockets	*/
 #include <sys/mman.h>		/* mmap()		*/
-#ifdef _AIX
-#include <sys/select.h>
-#endif
 #if USE_SYSV_DIR
 #include <dirent.h>
 typedef struct dirent den_t;
@@ -137,7 +134,6 @@ typedef struct direct den_t;
 #endif
 #include	<radlib.h>
 #endif
-#ifdef	USE_ZLIB
 #if _FILE_OFFSET_BITS == 64 && !defined(_LARGEFILE64_SOURCE)
 /* work around 64 bit confusion in zlib.h */
 #define _LARGEFILE64_SOURCE
@@ -147,7 +143,6 @@ typedef struct direct den_t;
 #undef off64_t
 #else
 #include	<zlib.h>
-#endif
 #endif
 
 /* For libfarse compatibility */
@@ -173,7 +168,6 @@ typedef	long long	artno_t;
 
 #define HASH_PRIME	0
 #define HASH_CRC	1
-#define HASH_OCRC	2
 
 /* msgidhash: the hash of Message-IDs (msgidhash(), lib/hash.c; D-210) */
 #define MSGIDHASH_HASH		0	/* hhash(), the "hash" method (default) */
@@ -211,6 +205,33 @@ typedef struct GroupHashType {
 				 * last is a directory (hierarchy-full) */
 } GroupHashType;
 
+/*
+ * D-334: in the hierarchy layouts (readergrouphash hierarchy and
+ * hierarchy-full) every file of a group carries the whole group name, and a
+ * file name is limited to HIER_FILE_NAME_MAX characters: 255, the limit of
+ * ext4, xfs, tmpfs, UFS/FFS and ZFS (fixed, not NAME_MAX: some headers leave
+ * NAME_MAX undefined or give a POSIX minimum, which would make the limit
+ * below negative; a file system with a lower limit is not covered).  The longest
+ * name made from a group name G in its directory is the temporary file of
+ * the compressed data, ".d.<artBase>.G.gz": dexpireover -R rewrites a
+ * compressed data file to "." + its name (RewriteData(), "%s/.%s.gz"), and
+ * dexpireover -z writes "." + "d.<artBase>.G.gz" (diablo_minigzip()).  The
+ * others are shorter: "o.0.G" and ".o.0.G" (over file, -R), "d.<artBase>.G"
+ * and ".d.<artBase>.G" (data, -R), "d.<artBase>.G.gz" (-z); doverctl convert
+ * renames to these names (MoveGroupFile(), MoveGroupBlock()), and with -m
+ * copies to "." + the name and renames that (CopyFile(), MoveFile()).
+ * artBase is an article number (artno_t, long long) with its low bits
+ * cleared, at least 0 (dreaderd numbers from 1), so it prints with at most
+ * the 19 digits of LLONG_MAX (9223372036854775807).  ".d." (3) + 19 + "."
+ * (1) + ".gz" (3) = 26 characters beside the group name, so a group name of
+ * at most HIER_FILE_NAME_MAX - 26 = 229 characters has all its files at any
+ * article number.  ValidGroupName() takes up to 255 (MAXGNAME - 1).
+ */
+#define HIER_FILE_NAME_MAX	255
+#define HIER_ARTBASE_DIGITS	19	/* LLONG_MAX: 9223372036854775807 */
+#define HIER_NAME_EXTRA		(3 + HIER_ARTBASE_DIGITS + 1 + 3)
+#define HIER_GROUP_NAME_MAX	(HIER_FILE_NAME_MAX - HIER_NAME_EXTRA)
+
 #define ACTIVE_OFF	0
 #define ACTIVE_ON	1
 
@@ -238,7 +259,6 @@ typedef struct BindList {
 struct DiabloOpts {
     int HashMethod;
     uint32 HashSize;
-    int CompatHashMethod;
     int FeederXRefSlave;
     int FeederXRefSync;
     int FeederActiveEnabled;
@@ -283,6 +303,11 @@ struct DiabloOpts {
     int ReaderIdentTimeout;
     int ReaderAuthTimeout;	/* readerauthtimeout: seconds per auth backend, 0 = none */
     char *SpamFilterOpt;
+    int FeederNocem;		/* feedernocem: queue NoCeM notices, dnocem -h -p */
+    int FeederNocemSpool;	/* feedernocemspool: and -s */
+    int ReaderNocem;		/* readernocem: queue NoCeM notices, dnocem -r */
+    int ReaderNocemFetch;	/* readernocemfetch: fetch a notice's body for a header-only feed */
+    char *NocemGroups;		/* nocemgroups: where notices are looked for */
     char *FeederPathHost;
     char *FeederXRefHost;
     char *FeederHostName;
@@ -542,6 +567,8 @@ typedef struct NewslinkInfo {
     int			li_RealTime;
     int			li_ConnLife;	/* persistent realtime session lifetime (seconds) */
     int			li_LogAfter;	/* logafter: articles between dnewslink mark lines, 0: none, -1: dnewslink default */
+    int			li_GreetTimeout;	/* greettimeout: dnewslink -t (seconds), -1: dnewslink default */
+    int			li_ReconnectDelay;	/* reconnectdelay: dnewslink -w (seconds), -1: dnewslink default */
     int			li_Notify;
     int			li_MaxQueueFile;
     int			li_HeadFeed;
@@ -552,7 +579,6 @@ typedef struct NewslinkInfo {
     int			li_Priority;
     int			li_Compress;
     int			li_QueueSkip;
-    int			li_ArticleStat;
     int			li_NoBatch;
     char		*li_LogArts;
     char		*li_Hours;
@@ -602,6 +628,11 @@ typedef struct Node {
 
 #define MAXLINE		16384
 #define MAXMSGIDLEN	250
+
+/* NoCeM queues (lib/nocem.c, util/dnocem.c) */
+#define NOCEM_QUEUE_MAXFILES	1000			/* notices waiting */
+#define NOCEM_QUEUE_MAXBYTES	(256 * 1024 * 1024)	/* bytes waiting */
+#define NOCEM_GROUPS		"news.lists.filters,alt.nocem.misc"
 #define MAXGNAME	256
 #ifndef	MAXFORKS
 #define MAXFORKS	512
@@ -863,8 +894,6 @@ typedef struct FeedStats {
  * cmsedore@maxwell.syr.edu 12/4/97
  */
 
-#ifdef USE_ZLIB
-
 #define COMPRESS_BUFFER_LENGTH 8192
 
 typedef struct compressBuffer {
@@ -875,8 +904,6 @@ typedef struct compressBuffer {
   z_stream		z_str;
 } CompressBuffer;
 
-#endif
-
 typedef struct Buffer {
     int			bu_Beg;
     int			bu_NLScan;
@@ -884,14 +911,9 @@ typedef struct Buffer {
     int			bu_BufMax;	/* normal maximum	*/
     int			bu_DataMax;	/* extended maximum	*/
     int			bu_Fd;
-#ifdef USE_ZLIB
     gzFile		bu_gzFile;
     int			bu_gzWrote;
     CompressBuffer	*bu_CBuf;
-#else
-    char		*bu_CBuf;
-    char		*bu_gzFile;
-#endif
     int			bu_BufSize;
     int			bu_Error;
     char		*bu_Data;	/* included/extended buffer	*/
@@ -957,6 +979,26 @@ typedef struct IPList {
 } IPList;
 
 extern IPList *IPHash;
+
+/*
+ * What DistributionAdd() (lib/subs.c) keeps between the lines of a folded
+ * Distribution: header and the pieces of a line longer than the input
+ * buffer, while it builds diablo's own copy of the list (D-392)
+ */
+typedef struct DistScan {
+    int ds_n;		/* bytes in the list */
+    int ds_seg;		/* where the name after the last comma in it starts */
+    int ds_ws;		/* spaces and TABs after the last byte written */
+    int ds_full;	/* cut (or a NUL): nothing more is added */
+    int ds_fold;	/* a fold: a comma may go before the next name */
+    int ds_prev;	/* the last byte not space or TAB, -1 at a line's start */
+    int ds_runTab;	/* the white space after ds_prev holds a TAB */
+    int ds_pend;	/* a TAB the syntax allows only as trailing white space */
+} DistScan;
+
+#define DIST_LINE	0	/* the value of the Distribution: line */
+#define DIST_FOLD	1	/* a continuation line */
+#define DIST_PIECE	2	/* a further piece of the same line */
 
 /*
  * MISC

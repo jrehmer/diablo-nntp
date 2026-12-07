@@ -27,10 +27,19 @@
  *
  *	LOCKING INFO
  *
- *	The data file will have an advisory lock at offset 4 from dreaderd
- *	when it has the file open (can't rewrite data)
- *	The info file will have an advisory lock at offset 4 from dreaderd
- *	when it has the file open (can't resize)
+ *	dreaderd holds a shared advisory lock at offset 4 on the over.*
+ *	index while it is open. It takes an exclusive lock at offset 0 on
+ *	the index to initialize it or to write or cancel a slot.
+ *
+ *	The feed takes an exclusive lock at offset 0 on the data.* file
+ *	before appending and keeps it through the index slot write. It
+ *	takes the data lock even in index-only mode. There is no offset 4
+ *	lock on the data file.
+ *
+ *	dexpireover starts with a shared lock at offset 4 on the index.
+ *	It holds that lock exclusively for an index resize or a data
+ *	rewrite. To mark a slot expired, it takes the exclusive lock at
+ *	offset 0 on the index while still holding the lock at offset 4.
  *
  *	od_HFd = data. file
  *	ov_OFd = over. file
@@ -46,7 +55,6 @@
 #define GZ_COMMENT      0x10
 #define GZ_HEADCRC      0x02
 
-#ifdef USE_ZLIB
 /*
  * gzHeaderLen() - length of the gzip header at p (n bytes in the file), or 0
  * if it is not a deflate-compressed gzip header or runs past the end of the
@@ -109,7 +117,6 @@ gzEmpty(const unsigned char *p, size_t n)
     inflateEnd(&z);
     return(code == Z_STREAM_END && z.total_out == 0);
 }
-#endif
 
 
 typedef struct Group {
@@ -136,7 +143,6 @@ typedef struct Group {
 #define GRF_MODIFIED    0x00008000
 #define GRF_EDITEDBEG   0x00010000
 #define GRF_GONE        0x00020000	/* left dactive.kp during the run */
-#define GRF_NEEDZLIB    0x00040000	/* -R left it alone: .gz data, no zlib */
 
 #define GHSIZE		1024
 #define GHMASK		(GHSIZE-1)
@@ -188,7 +194,8 @@ static int hierName(const char *name);
 static int topRegular(const char *path, const char *name, int say);
 static void topGoneAdd(const char *name);
 static int topGone(const char *name);
-static int gzPairShared(const Group *group, char *pair, size_t size);
+static int gzPairShared(const Group *group, char *pair, size_t size, int *err);
+static int hierSamePath(const char *a, const char *b, int *err);
 static int activeHas(const char *name);
 static int dataRegular(const Group *group, const char *dirPath, artno_t startNo, artno_t endNo, int dataEntries, int top, char *bad, size_t size);
 static int dataOpen(const char *path);
@@ -207,12 +214,7 @@ int RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int old
 int rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverArt *oa, OverArt *ob, const char *dirPath, int oldDataEntriesMask, int newDataEntriesMask, artno_t artNo);
 int ResizeGroup(Group *group, int fd, OverHead *oh, int maxArts, int OldDataEntries, int *fdl);
 static int rangeHasRecords(const OverArt *oa, long long n, artno_t base, int entries, artno_t startNo, artno_t endNo);
-#ifdef USE_ZLIB
 static int rangeHasData(const OverArt *oa, long long n, artno_t base, int entries, artno_t startNo, artno_t endNo);
-#endif
-#ifndef USE_ZLIB
-static int gzipOnlyData(Group *group, const char *dirPath, artno_t startNo, artno_t endNo, int dataEntries);
-#endif
 static void groupGone(Group *group, const char *what);
 static int createTempFile(const char *path);
 static int writeActiveField(Group *group, const char *tok, const char *data);
@@ -270,7 +272,6 @@ int CompressDataOpt = 0;
 int CompressedFiles = 0;
 int CompressFailed = 0;
 int CompressEligible = 0;
-int NeedZlibGroups = 0;
 int RewriteFailed = 0;		/* groups whose -R rewrite failed */
 char *Wild;
 bucket_t *dexpover_msgid_hash;
@@ -421,12 +422,7 @@ main(int ac, char **av)
 	    UseExpireByDays = (*ptr) ? strtol(ptr, NULL, 0) : 1;
 	    break;
 	case 'z':
-#ifdef USE_ZLIB
 	    CompressDataOpt = 1;
-#else
-	    fprintf(stderr, "-z: dexpireover was built without zlib\n");
-	    exit(1);
-#endif
 	    break;
 	/* Common options */
 	case 'C':           /* parsed by LoadDiabloConfig */
@@ -698,7 +694,7 @@ main(int ac, char **av)
 
     if (RewriteFailed)
 	printf("Rewrite failed for %d group(s)\n", RewriteFailed);
-    return((CompressFailed || NeedZlibGroups || RewriteFailed) ? 1 : 0);
+    return((CompressFailed || RewriteFailed) ? 1 : 0);
 }
 
 /*
@@ -739,6 +735,13 @@ enterActiveRecord(int recOff, int recLen, int late)
 
     if (group == NULL)
 	return(0);
+    /*
+     * Every group's top-level directory, also with -w: main scanned them
+     * all (ScanDirectories(), D-330).  Not for a late group: a directory
+     * made during the run holds nothing to expire yet.
+     */
+    if (!late && DOpts.ReaderGroupHashMethod.gh_type == HASHGRP_HIER)
+	HierTopDirAdd(group);
     if (Wild && WildCmp(Wild, group) != 0)
 	return(0);
 
@@ -996,14 +999,41 @@ ScanDirectories(void)
 	    /*
 	     * The first character of a layout directory is alphanumeric,
 	     * but for md5-64 "\N" it can also be '+' or '-' (the base64
-	     * alphabet of the hash): those directories were skipped (D-326).
+	     * alphabet of the hash): those directories were skipped (D-326);
+	     * and for the hierarchy layouts '+', '-' or '_', which RFC 5536
+	     * section 3.1.4 allows anywhere in a group name component (lib
+	     * ValidGroupName() accepts them): those groups were never
+	     * expired (D-330); for the hierarchy layouts any first character
+	     * that is not alphanumeric is treated so ("~x/" of an active
+	     * group "~x.y").
 	     * Such a name must be a real directory (lstat()): a symlink of
 	     * it is not followed, so that a link out of the group home is
 	     * not scanned and its files removed as of no group.  An
 	     * alphanumeric name is followed with stat(), as before.
 	     */
-	    int signDir = DOpts.ReaderGroupHashMethod.gh_type == HASHGRP_64MD5 &&
-		(den->d_name[0] == '+' || den->d_name[0] == '-');
+	    int ght = DOpts.ReaderGroupHashMethod.gh_type;
+	    int signDir;
+
+	    /*
+	     * For the hierarchy layouts the whole name must be one that
+	     * FindGroupDir() makes in either of them (lib HierTopDirName(),
+	     * D-330), as in doverctl clean: a directory an administrator
+	     * made ("backup 2026", "_old notes") or lost+found is not
+	     * scanned, and its files named like group files are not removed
+	     * as of no group.  But the directory of a group of the active
+	     * file is always scanned (HierTopDirKnown()), also when its name
+	     * is lost+found (a group "lost+found.x") or has a character that
+	     * RFC 5536 does not allow and lib ValidGroupName() accepts
+	     * ("foo~bar/" of "foo~bar.x", D-342): main expired those groups.
+	     */
+	    if (ght == HASHGRP_HIER && !HierTopDirName(den->d_name) &&
+					!HierTopDirKnown(den->d_name))
+		continue;
+	    if (ght == HASHGRP_HIER)
+		signDir = !isalnum((unsigned char)den->d_name[0]);
+	    else
+		signDir = ght == HASHGRP_64MD5 &&
+		    (den->d_name[0] == '+' || den->d_name[0] == '-');
 
 	    if (signDir && lstat(den->d_name, &st) == 0 && S_ISLNK(st.st_mode)) {
 		if (VerboseOpt > 0)
@@ -1016,7 +1046,9 @@ ScanDirectories(void)
 		/*
 		 * We explicitly use the first char, because overview
 		 * sizes appear to be not evenly distributed wrt second
-		 * char.
+		 * char.  GFIndex() gives every character one fixed index,
+		 * also '_' (not in its alphabet, D-330), so each directory
+		 * is scanned by exactly one worker.
 		 */
 		(ParallelCount ? ((GFIndex(den->d_name[0]) % ParallelCount) ==
 				      ParallelIdx) : 1)
@@ -1079,9 +1111,6 @@ ScanDirectories(void)
     }
     if (CompressEligible) {
 	printf("%d files would be compressed\n", CompressEligible);
-    }
-    if (NeedZlibGroups) {
-	printf("%d group(s) not rewritten: compressed overview data needs a zlib build\n", NeedZlibGroups);
     }
 
 }
@@ -1287,18 +1316,28 @@ topRegular(const char *path, const char *name, int say)
  * X.gz; RewriteData() of X.gz reads "d.<n>.X.gz" as its plain data although
  * it may be X's compressed data.  So with -R neither group is rewritten.
  * The paths compared are those of GFName() below the group home, so a
- * group anywhere is judged alike.  The other group's name goes in pair.
+ * group anywhere is judged alike, by name or by the identity of their
+ * directories (hierSamePath(), D-339: a directory symlink below the group
+ * home, such as x -> . with hierarchy-full, makes "x/d.<n>.x.gz" and
+ * "d.<n>.x.gz" one file).  1: shared, the other group's name goes in
+ * pair.  -1: no reading is shared, but one cannot be checked (a stat() of
+ * a directory fails other than with ENOENT or ENOTDIR, or its path is too
+ * long), so neither group is rewritten either; the other's name goes in
+ * pair, the errno in *err.  0: not shared.  MAXGNAME keeps names in buffers.
  */
 static int
-gzPairShared(const Group *group, char *pair, size_t size)
+gzPairShared(const Group *group, char *pair, size_t size, int *err)
 {
     const char *g = group->gr_GroupName;
     size_t len = strlen(g);
     GroupHashType m[2];
     char mine[PATH_MAX];
     char other[PATH_MAX];
+    int unsure = 0;
+    int e = 0;
     int i;
     int n;
+    int r;
 
     if (DOpts.ReaderGroupHashMethod.gh_type != HASHGRP_HIER)
 	return(0);			/* crc and md5 names hold a hash */
@@ -1313,10 +1352,21 @@ gzPairShared(const Group *group, char *pair, size_t size)
 	(n = snprintf(other, sizeof(other), "%s.gz", g)) > 0 &&
 	(size_t)n < sizeof(other)) {
 	for (i = 0; i < 2; ++i) {
-	    if (strcmp(mine, GFName(other, GRPFTYPE_DATA, 0, 1, 0, &m[i])) == 0 &&
+	    char p[PATH_MAX];
+
+	    n = snprintf(p, sizeof(p), "%s",
+			GFName(other, GRPFTYPE_DATA, 0, 1, 0, &m[i]));
+	    if (n > 0 && (size_t)n < sizeof(p) &&
+		(r = hierSamePath(mine, p, &e)) != 0 &&
 		(i == 0 || hierOtherOver(other)) && activeHas(other)) {
-		snprintf(pair, size, "%s", other);
-		return(1);
+		if (r > 0) {
+		    snprintf(pair, size, "%s", other);
+		    return(1);
+		}
+		if (!unsure++) {
+		    snprintf(pair, size, "%s", other);
+		    *err = e;
+		}
 	    }
 	}
     }
@@ -1330,14 +1380,79 @@ gzPairShared(const Group *group, char *pair, size_t size)
 
 	    n = snprintf(z, sizeof(z), "%s.gz",
 			GFName(other, GRPFTYPE_DATA, 0, 1, 0, &m[i]));
-	    if (n > 0 && (size_t)n < sizeof(z) && strcmp(mine, z) == 0 &&
+	    if (n > 0 && (size_t)n < sizeof(z) &&
+		(r = hierSamePath(mine, z, &e)) != 0 &&
 		(i == 0 || hierOtherOver(other)) && activeHas(other)) {
-		snprintf(pair, size, "%s", other);
-		return(1);
+		if (r > 0) {
+		    snprintf(pair, size, "%s", other);
+		    return(1);
+		}
+		if (!unsure++) {
+		    snprintf(pair, size, "%s", other);
+		    *err = e;
+		}
 	    }
 	}
     }
-    return(0);
+    return(unsure ? -1 : 0);
+}
+
+/*
+ * hierSamePath() - whether the paths a and b below the group home name one
+ * file.  1: the same string, or the same last component in two directories
+ * that are one by stat() (st_dev and st_ino, as hierDirClass() judges a
+ * directory, D-339).  A directory symlink below the group home can make two
+ * layout directories one: with hierarchy-full and x -> . (x the group home
+ * itself), "x/d.<n>.x.gz" and "d.<n>.x.gz" are one file, and so are
+ * "o/1/2/..." and "o/1/..." with o/1/2 -> .; a file system that ignores
+ * case in a directory name does the same.  0: another last component, two
+ * directories that are not one, or a directory that is not there (stat()
+ * fails with ENOENT or ENOTDIR): no such file is shared.  -1: it cannot be
+ * told (a stat() fails otherwise, such as EACCES or EIO, or a path is too
+ * long); the errno goes in *err (ENAMETOOLONG for a path too long).  The
+ * directories are stat()ed by their path below the group home, not from the
+ * working directory of the caller (the directory being scanned).
+ */
+static int
+hierSamePath(const char *a, const char *b, int *err)
+{
+    const char *sa = strrchr(a, '/');
+    const char *sb = strrchr(b, '/');
+    char da[PATH_MAX];
+    char db[PATH_MAX];
+    struct stat sta;
+    struct stat stb;
+    int ea = 0;
+    int eb = 0;
+    int n;
+
+    if (strcmp(a, b) == 0)
+	return(1);
+    if (strcmp(sa ? sa + 1 : a, sb ? sb + 1 : b) != 0)
+	return(0);
+    n = snprintf(da, sizeof(da), "%s/%.*s", PatExpand(GroupHomePat),
+					sa ? (int)(sa - a) : 0, a);
+    if (n < 0 || (size_t)n >= sizeof(da)) {
+	*err = ENAMETOOLONG;
+	return(-1);
+    }
+    n = snprintf(db, sizeof(db), "%s/%.*s", PatExpand(GroupHomePat),
+					sb ? (int)(sb - b) : 0, b);
+    if (n < 0 || (size_t)n >= sizeof(db)) {
+	*err = ENAMETOOLONG;
+	return(-1);
+    }
+    if (stat(da, &sta) != 0)
+	ea = errno;
+    if (stat(db, &stb) != 0)
+	eb = errno;
+    if (ea == ENOENT || ea == ENOTDIR || eb == ENOENT || eb == ENOTDIR)
+	return(0);			/* no such directory: nothing shared */
+    if (ea != 0 || eb != 0) {
+	*err = ea ? ea : eb;
+	return(-1);
+    }
+    return(sta.st_dev == stb.st_dev && sta.st_ino == stb.st_ino);
 }
 
 /*
@@ -1822,8 +1937,8 @@ ProcessOverviewFile(const char *dirPath, const char *name, int type, int top)
 	printf("Maps to group: %s\n", group->gr_GroupName);
 
     /* found missing while working on another of its files */
-    if ((group->gr_State & (GRF_GONE | GRF_NEEDZLIB)) ||
-	(groupZ != NULL && (groupZ->gr_State & (GRF_GONE | GRF_NEEDZLIB))))
+    if ((group->gr_State & GRF_GONE) ||
+	(groupZ != NULL && (groupZ->gr_State & GRF_GONE)))
 	return;
 
     if (type == 1) {
@@ -1929,21 +2044,6 @@ again:
 		    group->gr_State |= GRF_EDITEDBEG | GRF_MODIFIED;
 		}
 
-#ifndef USE_ZLIB
-		/*
-		 * -R cannot read a .gz data file without zlib and would
-		 * delete it: leave all files of the group as they are.
-		 */
-		if (RewriteDataOpt > 0 &&
-		    gzipOnlyData(group, dirPath, group->gr_StartNo,
-					group->gr_EndNo, OldDataEntries)) {
-		    group->gr_State |= GRF_NEEDZLIB;
-		    group->gr_State &= ~GRF_MODIFIED;	/* no NB write-back */
-		    close(fd);
-		    return;
-		}
-#endif
-
 		/*
 		 * -R: a group is not rewritten when it shares its data file
 		 * names with X or X.gz (gzPairShared(), D-325: the rewrite of one
@@ -1959,11 +2059,22 @@ again:
 		if (rewrite) {
 		    char why[PATH_MAX];
 
-		    if (gzPairShared(group, why, sizeof(why))) {
+		    int err = 0;
+		    int shared = gzPairShared(group, why, sizeof(why), &err);
+
+		    if (shared > 0) {
 			if (VerboseOpt)
 			    printf("%s: not rewritten: the group %s has its files in the same directory%s (D-325)\n",
 						group->gr_GroupName, why,
 						top ? ", the top of the group home" : "");
+			rewrite = 0;
+		    } else if (shared < 0) {
+			/* maybe shared: the rewrite might remove the other's data */
+			if (VerboseOpt)
+			    printf("%s: not rewritten: cannot check whether the group %s has its files in the same directory%s (%s)\n",
+						group->gr_GroupName, why,
+						top ? ", the top of the group home" : "",
+						strerror(err));
 			rewrite = 0;
 		    } else if (!dataRegular(group, dirPath, group->gr_StartNo,
 				group->gr_EndNo, OldDataEntries, top, why, sizeof(why))) {
@@ -2197,10 +2308,12 @@ again:
  * that exists now, but one made later.  So in this layout the file is never
  * compressed, whether the group "<G>.gz" exists, is loaded (-w) or the
  * compressed file exists.  Only when the two names are the same path
- * (GFName() of "<G>.gz" equals the compressed name; with e2e.foo and
- * e2e.foo.gz, in e2e/ and e2e/foo/, they are not) is the file kept plain;
- * otherwise 0.  A name too long to check counts as taken.  The reason goes
- * in why.
+ * (GFName() of "<G>.gz" equals the compressed name, or names it through a
+ * directory symlink, hierSamePath(), D-339; with e2e.foo and e2e.foo.gz, in
+ * e2e/ and e2e/foo/, they are not) is the file kept plain; otherwise 0.  A
+ * name too long to check, or a directory whose stat() fails other than with
+ * ENOENT or ENOTDIR (hierSamePath() -1), counts as taken.  Only the
+ * configured layout is looked at.  The reason goes in why.
  */
 static int
 gzNameTaken(Group *group, const char *path, artno_t artBase, int hier,
@@ -2209,6 +2322,7 @@ gzNameTaken(Group *group, const char *path, artno_t artBase, int hier,
     char zname[PATH_MAX];
     char plain[PATH_MAX];
     char zplain[PATH_MAX];
+    int err = 0;
     int n;
 
     if (!hier)
@@ -2232,8 +2346,14 @@ gzNameTaken(Group *group, const char *path, artno_t artBase, int hier,
 	snprintf(why, whySize, "name too long");
 	return(1);
     }
-    if (strcmp(plain, zplain) != 0)
+    switch (hierSamePath(plain, zplain, &err)) {
+    case 0:
 	return(0);			/* a directory of its own: no collision */
+    case -1:
+	snprintf(why, whySize, "cannot check whether %s.gz is also the data file name of the group %s (%s)",
+						path, zname, strerror(err));
+	return(1);
+    }
 
     snprintf(why, whySize, "%s.gz is also the data file name of the group %s (D-325)", path, zname);
     return(1);
@@ -3126,14 +3246,12 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
     int ok = 1;
     char ovPath1[PATH_MAX];
     char ovPath2[PATH_MAX];
-#ifdef USE_ZLIB
     int tmpfd;
     unsigned char *zmap, *tmpmap, *zpos;
     size_t hl;
     unsigned long zlen;
     z_stream z;
     int code;
-#endif
 
     /*
      * If not for real, do not do anything
@@ -3224,16 +3342,6 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
     if (group->gr_State & GRF_MODIFIED)
 	startNo = group->gr_StartNo;
 
-#ifndef USE_ZLIB
-    /* the range may have moved since the check before the resize */
-    if (gzipOnlyData(group, dirPath, startNo, endNo, oldDataEntries)) {
-	group->gr_State |= GRF_NEEDZLIB;
-	xunmap((void *)oaBase, n * sizeof(OverArt));
-	free(oaBaseNew);
-	return(0);
-    }
-#endif
-
     /*
      * Scan entire overview index, building replacement data.* files on the
      * fly.  We have already cleaned it up, so there should not be any
@@ -3305,7 +3413,6 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 			}
 		    }
 		} else {
-#ifdef USE_ZLIB
 		    snprintf(path, sizeof(path), "%s/%s.gz", dirPath,
 					GFName(group->gr_GroupName,
 					GRPFTYPE_DATA, cacheArtBase, 0,
@@ -3411,7 +3518,6 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 			printf("Unable to open %s: %s\n", path, strerror(errno));
 			ok = 0;
 		    }
-#endif
 		}
 		if (cfd >= 0)
 		    close(cfd);
@@ -3658,7 +3764,6 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
     return(0);
 }
 
-#ifdef USE_ZLIB
 /*
  * rangeHasData() - the index oa (n slots) has a record with overview data
  * (a data offset, not a trackonly record) for articles base .. base +
@@ -3679,7 +3784,6 @@ rangeHasData(const OverArt *oa, long long n, artno_t base, int entries, artno_t 
     }
     return(0);
 }
-#endif
 
 /*
  * rangeHasRecords() - the new index oa (n slots) has a record in the data.
@@ -4073,42 +4177,6 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
     }
     return(0);
 }
-
-#ifndef USE_ZLIB
-/*
- * gzipOnlyData() - without zlib a .gz data file (made by dexpireover -z)
- * cannot be read.  Return 1, with a message, if a data file in the range
- * exists only as .gz.
- */
-static int
-gzipOnlyData(Group *group, const char *dirPath, artno_t startNo, artno_t endNo, int dataEntries)
-{
-    char path[PATH_MAX];
-    struct stat st;
-    artno_t artNo;
-
-    if (dataEntries <= 0 || startNo > endNo)
-	return(0);
-    for (artNo = startNo & ~((artno_t)dataEntries - 1); artNo <= endNo;
-						artNo += dataEntries) {
-	const char *name = GFName(group->gr_GroupName, GRPFTYPE_DATA, artNo,
-					0, group->gr_Iter,
-					&DOpts.ReaderGroupHashMethod);
-
-	snprintf(path, sizeof(path), "%s/%s", dirPath, name);
-	if (stat(path, &st) == 0)
-	    continue;
-	snprintf(path, sizeof(path), "%s/%s.gz", dirPath, name);
-	if (stat(path, &st) != 0)
-	    continue;
-	fprintf(stderr, "group %s not rewritten: compressed overview data %s needs a zlib build\n",
-					group->gr_GroupName, path);
-	++NeedZlibGroups;
-	return(1);
-    }
-    return(0);
-}
-#endif
 
 int
 nearestPower(int n)

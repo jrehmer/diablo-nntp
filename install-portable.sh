@@ -20,6 +20,12 @@ root="${destdir}${prefix}"
 CONFIG_FILES="dcontrol.ctl dexpire.ctl diablo.config distrib.pats dnewsfeeds \
     dreader.access dserver.hosts dspool.ctl moderators"
 
+# Programs that earlier versions built and this one no longer does.  A build
+# tree that built an earlier version still has them in dbin/ (a checkout and
+# make leave them there), so they are not installed from there, and uninstall
+# leaves a copy that an earlier install put in place.
+REMOVED_PROGS="diconvhist"
+
 if [ -z "$destdir" ] && [ "$mode" != uninstall ]; then
     [ -d "$root" ] || { echo "Create $root first (original xmake requirement)" >&2; exit 1; }
     id "$owner" >/dev/null 2>&1 || { echo "Missing installation user: $owner" >&2; exit 1; }
@@ -60,6 +66,13 @@ scan() {
     scan_out=$(find "$@" -print) || { echo "install-portable.sh: find $* failed" >&2; exit 1; }
     [ -z "$scan_out" ] || printf '%s\n' "$scan_out"
 }
+# removed_prog <dbin/name>: name is in REMOVED_PROGS.
+removed_prog() {
+    for rp in $REMOVED_PROGS; do
+        [ "${1##*/}" = "$rp" ] && return 0
+    done
+    return 1
+}
 # A subshell keeps helper variables from changing the caller's source and
 # destination (notably before printing the path of an adm replacement).
 copy_file() (
@@ -75,7 +88,7 @@ if [ "$mode" != uninstall ]; then
     # The programs must have been built (make): an empty dbin/ is no install.
     built=""
     for src in dbin/*; do
-        [ -f "$src" ] && { built=1; break; }
+        [ -f "$src" ] && ! removed_prog "$src" && { built=1; break; }
     done
     [ -n "$built" ] || { echo "No programs in dbin/: build first (make), then install" >&2; exit 1; }
     make_data_dir "$root"
@@ -116,6 +129,7 @@ if [ "$mode" != uninstall ]; then
     done
     for src in dbin/*; do
         [ -f "$src" ] || continue
+        removed_prog "$src" && continue
         copy_file "$src" "$root/$src" 755
     done
     # Reference copies, read-only; scripts keep their execute bit.
@@ -209,6 +223,7 @@ else
     # Executables are build-managed; do not remove data, logs or configuration directories.
     for src in dbin/*; do
         [ -f "$src" ] || continue
+        removed_prog "$src" && continue
         rm -f "$root/$src"
     done
     echo "Uninstalled build-managed files from $root; operational directories and modified files preserved."

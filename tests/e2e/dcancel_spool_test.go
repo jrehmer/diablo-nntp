@@ -20,6 +20,24 @@ func dcancelRun(t *testing.T, s *Site, in string, args ...string) string {
 	return string(out)
 }
 
+// dcancelStatus runs dcancel with in on its standard input and returns its output and exit
+// status.
+func dcancelStatus(t *testing.T, s *Site, in string, args ...string) (string, int) {
+	t.Helper()
+	cmd := exec.Command(filepath.Join(s.Bin, "dcancel"), args...)
+	cmd.Dir = s.Dir
+	cmd.Env = append(os.Environ(), s.Env...)
+	cmd.Stdin = strings.NewReader(in)
+	out, err := cmd.CombinedOutput()
+	if ee, ok := err.(*exec.ExitError); ok {
+		return string(out), ee.ExitCode()
+	}
+	if err != nil {
+		t.Fatalf("dcancel %v: %v\n%s", args, err, out)
+	}
+	return string(out), 0
+}
+
 // D-67: dcancel -a and -s: cancelling the first of three articles stored in one spool file must leave the
 // other two readable.
 func TestDcancelSpoolOnlyUpdatesHistory(t *testing.T) {

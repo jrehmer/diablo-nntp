@@ -24,6 +24,24 @@ const OverArt * GetOverArt(OverInfo *ov, artno_t artno, off_t *ppos);
 
 KPDB *KDBActive;
 
+/*
+ * The active file is the reader's (D-334): the default, or -s with the server
+ * active file the same file (SameFile(): also by another spelling, a
+ * symlink).  Only then is a new group checked against the reader layout
+ * (HierGroupNameTooLong()): the server's own active file has no overview
+ * files.
+ */
+static int ReaderActive = 1;
+
+/* why a new group cannot be made in the reader's active file, or NULL */
+static const char *
+NewGroupTooLong(const char *group)
+{
+    if (!ReaderActive)
+	return(NULL);
+    return(HierGroupNameTooLong(group, &DOpts.ReaderGroupHashMethod));
+}
+
 typedef struct GrpList {
     char *group;
     struct GrpList *next;
@@ -87,9 +105,14 @@ main(int ac, char **av)
 	    case 'V':
 		PrintVersion();
 		break;
-	    case 's':
+	    case 's': {
+		char rpath[PATH_MAX];
+
+		snprintf(rpath, sizeof(rpath), "%s", PatDbExpand(ReaderDActivePat));
 		activefile = PatDbExpand(ServerDActivePat);
+		ReaderActive = SameFile(rpath, activefile);
 		break;
+	    }
 	    default:
 		Usage();
 	}
@@ -567,9 +590,13 @@ GrpCtlListGroupHash(char *match, char *hash, int dir)
 	    bcopy(group, grpbuf, groupLen);
 	    grpbuf[groupLen] = 0;
 	    if (match == NULL || WildCmp(match, grpbuf) == 0) {
+		/* the iteration in the file name: ITER, as groupinfo (D-371) */
+		int iter = strtol(KPDBGetField(rec, recLen, "ITER", NULL, "0"),
+								NULL, 10);
+
 		if (dir)
 		    printf("%s %s\n",
-			GFName(grpbuf, GRPFTYPE_OVER, 0, 1, 0,
+			GFName(grpbuf, GRPFTYPE_OVER, 0, 1, iter,
 				&DOpts.ReaderGroupHashMethod),
 			grpbuf
 		    );
@@ -580,9 +607,15 @@ GrpCtlListGroupHash(char *match, char *hash, int dir)
 	}
     }
     if (!wild) {
+	const char *rec;
+	int iter = 0;
+
+	if ((rec = KPDBReadRecord(KDBActive, match, 0, &recLen)) != NULL)
+	    iter = strtol(KPDBGetField(rec, recLen, "ITER", NULL, "0"),
+								NULL, 10);
 	if (dir)
 	    printf("%s %s\n",
-			GFName(match, GRPFTYPE_OVER, 0, 1, 0,
+			GFName(match, GRPFTYPE_OVER, 0, 1, iter,
 						&DOpts.ReaderGroupHashMethod),
 			match
 	    );
@@ -674,6 +707,13 @@ GrpCtlNewGroup(int ac, char **av, int pos)
 
     rec = KPDBReadRecord(KDBActive, group, KP_LOCK, &recLen);
     if (rec == NULL) {
+	const char *why;
+
+	/* a group the reader layout cannot hold is not made (D-334) */
+	if ((why = NewGroupTooLong(group)) != NULL) {
+	    printf(">> Newgroup: group %s not created: %s\n", group, why);
+	    return(NULL);
+	}
 	/*
 	 * Create if absent (D-254): the group may have been made, and
 	 * numbered, since the read above.  Then it is the existing group
@@ -958,6 +998,15 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	}
 
 	rec = KPDBReadRecord(KDBActive, newsgroup, KP_LOCK, &recLen);
+	if (rec == NULL) {
+	    const char *why;
+
+	    /* not added, and no newgroup command for it (D-334) */
+	    if ((why = NewGroupTooLong(newsgroup)) != NULL) {
+		printf(">> Checkgroups: Group %s not added: %s\n", newsgroup, why);
+		continue;
+	    }
+	}
 	if (rec == NULL && exec) {
 	    char tsBuf[64];
 

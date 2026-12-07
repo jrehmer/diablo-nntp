@@ -374,7 +374,11 @@ CheckServerConfig(time_t t, int force)
 			++ServersTerminated;
 		    }
 		}
-		if (addAsPoster) {
+		/*
+		 * a feed-only fork has spool servers for readernocemfetch
+		 * only, and never posts
+		 */
+		if (addAsPoster && FeedOnlyServer <= 0) {
 		    if (AddServer(bindinfo, txbufsize, rxbufsize, host,
 				THREAD_POST, port, nflags, npri,
 				groups, localspool, hash, cache,
@@ -953,7 +957,14 @@ NNFinishSReq(Connection *conn, const char *ctl, int requeue)
 		if (sreq->sr_HeadOnly ||
 		    (conn->co_Desc && conn->co_Desc->d_Type == THREAD_POST))
 		    MBFree(&sreq->sr_CConn->co_ArtBuf);
-		if (ctl) {
+		if (sreq->sr_CConn->co_ArtMode == COM_NOCEMFETCH) {
+		    /*
+		     * readernocemfetch: the body of a NoCeM notice for a
+		     * feed connection; nothing goes to the feeding peer
+		     */
+		    NocemFetchDone(sreq->sr_CConn, sreq->sr_MsgId,
+			(conn->co_Desc && conn->co_Desc->d_Id) ? conn->co_Desc->d_Id : "?", ctl);
+		} else if (ctl) {
 		    if (ctl[0] == '4' || (ctl[0] != 0 && ctl[1] == '4')) {
 			/*
 			 * x4x codes are POST results of some sort -

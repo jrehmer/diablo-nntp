@@ -281,6 +281,7 @@ main(int ac, char **av)
     char *password = NULL;
     int loggedIn = 0;
     int port = 119;
+    int readerActive = 1;
 
     LoadDiabloConfig(ac, av);
 
@@ -471,6 +472,15 @@ main(int ac, char **av)
 	printf("Unable to open/create dactive.kp\n");
 	exit(1);
     }
+
+    /*
+     * Only the reader's active file has overview files, so only there is a
+     * new group checked against the reader layout (D-334): -f/-F may name
+     * another file, such as the server's (SameFile(): also by another
+     * spelling, a symlink).
+     */
+    if (dbfile)
+	readerActive = SameFile(dbfile, PatDbExpand(ReaderDActivePat));
 
     /*
      * scan dactive.kp
@@ -931,6 +941,17 @@ main(int ac, char **av)
 			KPDBDelete(KDBActive, group->gr_GroupName);
 		} else if (group->gr_State & (GRF_MODIFIED | GRF_NEW)) {
 		    if (group->gr_State & GRF_NEW) {
+			const char *why = NULL;
+
+			if (readerActive)
+			    why = HierGroupNameTooLong(group->gr_GroupName,
+					&DOpts.ReaderGroupHashMethod);
+
+			/* the reader layout cannot name its files (D-334) */
+			if (why != NULL) {
+			    printf("Not creating %s: %s\n", group->gr_GroupName, why);
+			    continue;
+			}
 			printf("Creating %s", group->gr_GroupName);
 			CreateNewGroup(group, nowt);
 			continue;

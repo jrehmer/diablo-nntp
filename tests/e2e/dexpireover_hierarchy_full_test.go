@@ -181,9 +181,9 @@ var hfxBad = []string{"bad file header", "stale overview data", "not found, remo
 	"Unable", "failed", "lost", "Error", "entry removed", "unable to rewrite", "Removing old temp file",
 	"left alone", "not compressed:", "Bad zlen", "inflate error"}
 
-// checkReports fails for every line of out that reports a problem, except the lines that end
-// in one of the paths of allowed (as said by prefix: the expected removals) and the lines that
-// contain one of skip.
+// checkReports fails for every line of out (of dexpireover or doverctl) that reports a problem,
+// except the lines that end in one of the paths of allowed (as said by prefix: the expected
+// removals) and the lines that contain one of skip.
 func (h *hfxSite) checkReports(t *testing.T, out string, allowed map[string]string, skip ...string) {
 	t.Helper()
 	for _, l := range strings.Split(out, "\n") {
@@ -204,7 +204,7 @@ func (h *hfxSite) checkReports(t *testing.T, out string, allowed map[string]stri
 			ok = ok || strings.Contains(l, s)
 		}
 		if !ok {
-			t.Errorf("dexpireover reports: %s", l)
+			t.Errorf("the tool reports: %s", l)
 		}
 	}
 }
@@ -418,7 +418,6 @@ func TestDexpireoverHierarchyFullRewrite(t *testing.T) {
 			layout := tc.layout
 			ctl := "*:x30:e4\n"
 			if tc.compressed {
-				skipWithoutZlib(t)
 				ctl = "*:x30:e4:F1:Z1\n"
 			}
 			h := newHfxSite(t, layout, ctl)
@@ -540,9 +539,8 @@ func TestDexpireoverHierarchyFullRewrite(t *testing.T) {
 // (ProcessOverviewFile(); with plain hierarchy that name could also be the plain data of a group
 // e2e.x.gz.gz), so a group whose name ends in ".gz" keeps its data uncompressed (pinned here).
 // No "not compressed", "Unable to compress" or failure line, no '.' file left, and after a
-// restart OVER 1-12 of every group as before. Skipped without zlib.
+// restart OVER 1-12 of every group as before.
 func TestDexpireoverHierarchyFullCompress(t *testing.T) {
-	skipWithoutZlib(t)
 	h := newHfxSite(t, "hierarchy-full", "*:x30:e4:F1:Z1\n")
 	old := time.Now().Add(-2 * time.Hour)
 	var all []string
@@ -622,9 +620,7 @@ func TestDexpireoverHierarchyFullCompress(t *testing.T) {
 // Fails on ce927151 (r2): "left alone" for the e2e.x gzip files, which stay, and GROUP e2e.x.gz
 // "211 12 1 12". On main c27f812d it fails on tmpfs: e2e/x/d.0.e2e.x.gz stays, judged also as
 // e2e.x's before e2e.x is expired (the readdir order, as in TestDexpireoverHierarchyFullExpire).
-// Skipped without zlib.
 func TestDexpireoverHierarchyFullGzPairCompressed(t *testing.T) {
-	skipWithoutZlib(t)
 	h := newHfxSite(t, "hierarchy-full", "*:x30:e4:F1:Z1\n")
 	two := time.Now().Add(-2 * time.Hour)
 	for _, g := range h.groups {

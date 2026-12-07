@@ -55,8 +55,12 @@ func TestDcancelFailedRewriteKeepsHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out := dcancelRun(t, s, ids[0]+"\n", "-a")
-	t.Logf("dcancel -a:\n%s", out)
+	// the failed rewrite is an error: exit 1 (#538; dnocem -s keeps its notice then)
+	out, code := dcancelStatus(t, s, ids[0]+"\n", "-a")
+	t.Logf("dcancel -a (exit %d):\n%s", code, out)
+	if code != 1 {
+		t.Errorf("dcancel -a with a failed spool rewrite: exit %d, want 1", code)
+	}
 	if !strings.Contains(out, "Invalid article header") {
 		t.Fatalf("the spool rewrite did not stop at the corrupt header:\n%s", out)
 	}
