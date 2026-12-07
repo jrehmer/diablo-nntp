@@ -245,7 +245,7 @@ main(int ac, char **av)
 
 /*
  * dumpRest() - check what follows "ex=N" in a DUMP line and take its
- * fields.  A line is old style (didump -o: nothing more) or new style:
+ * fields.  A line is old style (older didump -o: nothing more) or new style:
  * boff= and bsize=, then any of file="..." (didump -v), flags= (hand made
  * lists leave it out) and next=, as didump writes them.  Anything else,
  * a line that stops inside a field included, is a format error (-1):

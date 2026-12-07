@@ -38,7 +38,7 @@ func TestDeepRevDiloadInputError(t *testing.T) {
 		{"empty", "empty", "", true},
 		{"format_error", "broken off at a line it cannot read", entries + "this is not a dump line\n" + ".\n", false},
 		{"cut_in_line", "cut off in the middle of a line", entries + "DUMP 77777777.888", false},
-		// didump -o writes the old style, without boff=, bsize= and flags=
+		// didump -o of older releases wrote the old style, without boff=, bsize= and flags=
 		{"old_style", "complete, old style", old + ".\n", true},
 		{"old_style_no_newline", "complete, old style, without the newline at the end", strings.TrimSuffix(old, "\n"), true},
 		// a new style line cut off inside a field (Terra T5): sscanf() took a line cut after

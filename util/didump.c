@@ -9,24 +9,10 @@
 
 #include "defs.h"
 
-/*
- * OldHistory - versions <= 1.07
- *
- */
-
-typedef struct OldHistory {
-    uint32	next;   /* next link            */
-    uint32	gmt;    /* gmt time in minutes  */
-    hash_t      hv;     /* hash value           */
-    uint16	iter;   /* file id              */
-    uint16	exp;    /* hours relative to gmt minutes */
-} OldHistory;
-
 int TraceMode = 0;
 int DNPOpt = 0;
 int FOpt = 0;
 int FCount = 0;
-int OldOpt = 0;
 int StartOff = 0;
 int LineModeOpt = 0;
 int VerboseOpt = 0;
@@ -57,7 +43,7 @@ void
 Usage(void)
 {
     printf("Dump the history file entries to stdout.\n\n");
-    printf("didump [-e] [-f] [-H msgid|hash] [-h] [-l] [-n] [-o] [-p] [-r remember] [-t]\n");
+    printf("didump [-e] [-f] [-H msgid|hash] [-h] [-l] [-n] [-p] [-r remember] [-t]\n");
     printf("\t[-TN] [-v] [-x] [-C diablo.config] [-d[n]] [-V] [@offset] dhistory-file\n");
     printf("  where:\n");
     printf("\tdefault\t- quick dump\n");
@@ -68,7 +54,6 @@ Usage(void)
     printf("\t-l\t- line mode - flush output after every line\n");
     printf("\t-m\t- dump msgid hashes only\n");
     printf("\t-n\t- also dump the value of the 'next' pointer\n");
-    printf("\t-o\t- dump old-style (diablo V <= 1.07) history file\n");
     printf("\t-p\t- show progress on stderr\n");
     printf("\t-q\t- quiet - don't show stats\n");
     printf("\t-rN\t- set rememberdays\n");
@@ -136,9 +121,6 @@ main(int ac, char **av)
 	case 'n':
 	    NextOpt = 1;
 	    break;
-	case 'o':
-	    OldOpt = 1;
-	    break;
 	case 'p':
 	    ShowProgress = 1;
 	    break;
@@ -204,38 +186,9 @@ main(int ac, char **av)
      */
     if (VerifyHistory || FindHash != NULL)
 	HistoryOpen(fileName, HGF_READONLY | HGF_FILEHASH);
-    if (OldOpt)		/* no header: entries from before msgidhash */
-	DOpts.MsgIdHashMethod = MSGIDHASH_HASH;
 
     if (VerboseOpt)
 	LoadSpoolCtl(0, 1);
-
-
-    if (OldOpt) {
-	char *paramName = malloc(strlen(fileName) + 32);
-	FILE *fi;
-
-	sprintf(paramName, "%s.param", fileName);
-
-	rsize = sizeof(OldHistory);
-
-	if ((fi = fopen(paramName, "r")) != NULL) {
-	    char buf[256];
-
-	    hsize = 0;
-
-	    while (fgets(buf, sizeof(buf), fi) != NULL) {
-		if (buf[0] == 'H')
-		    hsize = strtol(buf + 1, NULL, 0);
-	    }
-	    fclose(fi);
-
-	    if (hsize == 0) {
-		fprintf(stderr, "dhistory parameter file error\n");
-		exit(1);
-	    }
-	}
-    }
 
     if (DNPOpt && TraceMode) {
 	fprintf(stderr, "-x only works for quick dumps\n");
@@ -244,43 +197,40 @@ main(int ac, char **av)
 
     if ((fd = open(fileName, O_RDONLY)) >= 0 && fstat(fd, &st) == 0) {
 	/*
-	 * new style history file has a header
+	 * the history file starts with a header
 	 */
+	HistHead hh;
 
-	if (OldOpt == 0) {
-	    HistHead hh;
-
-	    if (read(fd, &hh, sizeof(hh)) != sizeof(hh)) {
-		fprintf(stderr, "corrupted history file\n");
-		exit(1);
-	    }
-	    if (!HistHeadMagicOK(&hh)) {
-		fprintf(stderr, "corrupted history file\n");
-		exit(1);
-	    }
-	    if (hh.version > HVERSION) {
-		fprintf(stderr, "WARNING! Version mismatch file V%d, expecting V%d\n", hh.version, HVERSION);
-		fprintf(stderr, "dump may be invalid\n");
-	    }
-	    HistoryVersion = hh.version;
-	    /* -f hashes a Message-ID with the method of this file's entries */
-	    DOpts.MsgIdHashMethod = HistHeadMsgIdHash(&hh);
-	    /*
-	     * A damaged header must not make the record size 0 or smaller
-	     * than a record (pieces of records dumped as entries, a read
-	     * past the last one).
-	     */
-	    if (hh.henSize < sizeof(History) || hh.henSize > 4096) {
-		fprintf(stderr, "corrupted history file - record size %d (expected %d)\n",
-		    (int)hh.henSize, (int)sizeof(History));
-		exit(1);
-	    }
-	    rsize = hh.henSize;
-	    hsize = hh.hashSize;
-	    HOffset = hh.headSize + hsize * sizeof(HistIndex);
-
-	    lseek(fd, hh.headSize, 0);
+	if (read(fd, &hh, sizeof(hh)) != sizeof(hh)) {
+	    fprintf(stderr, "corrupted history file\n");
+	    exit(1);
 	}
+	if (!HistHeadMagicOK(&hh)) {
+	    fprintf(stderr, "corrupted history file\n");
+	    exit(1);
+	}
+	if (hh.version > HVERSION) {
+	    fprintf(stderr, "WARNING! Version mismatch file V%d, expecting V%d\n", hh.version, HVERSION);
+	    fprintf(stderr, "dump may be invalid\n");
+	}
+	HistoryVersion = hh.version;
+	/* -f hashes a Message-ID with the method of this file's entries */
+	DOpts.MsgIdHashMethod = HistHeadMsgIdHash(&hh);
+	/*
+	 * A damaged header must not make the record size 0 or smaller
+	 * than a record (pieces of records dumped as entries, a read
+	 * past the last one).
+	 */
+	if (hh.henSize < sizeof(History) || hh.henSize > 4096) {
+	    fprintf(stderr, "corrupted history file - record size %d (expected %d)\n",
+		(int)hh.henSize, (int)sizeof(History));
+	    exit(1);
+	}
+	rsize = hh.henSize;
+	hsize = hh.hashSize;
+	HOffset = hh.headSize + hsize * sizeof(HistIndex);
+
+	lseek(fd, hh.headSize, 0);
 
 	if (!QuietOpt)
 	    fprintf(stderr, "Dumping, hash table %d entries, record size %d\n",
@@ -529,19 +479,17 @@ top:
 		(int)h->gmt,
 		(int)h->exp
 	    );
-	    if (!OldOpt) {
-		printf(" boff=%-7d bsize=%-6d", (int)h->boffset, (int)h->bsize);
-		if (VerboseOpt) {
-		    char buf[1024];
-		    ArticleFileName(buf, sizeof(buf), h, ARTFILE_FILE);
-		    printf(" file=\"%s\"", buf);
-		}
-		printf(" flags=%s",
-		    ((h->exp & EXPF_HEADONLY) ? "H" : "")
-		);
-		if (NextOpt)
-		    printf(" next=%d", h->next);
+	    printf(" boff=%-7d bsize=%-6d", (int)h->boffset, (int)h->bsize);
+	    if (VerboseOpt) {
+		char buf[1024];
+		ArticleFileName(buf, sizeof(buf), h, ARTFILE_FILE);
+		printf(" file=\"%s\"", buf);
 	    }
+	    printf(" flags=%s",
+		((h->exp & EXPF_HEADONLY) ? "H" : "")
+	    );
+	    if (NextOpt)
+		printf(" next=%d", h->next);
 	    printf("\n");
 	    DumpedCount++;
 	    if (LineModeOpt)
