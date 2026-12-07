@@ -561,6 +561,7 @@ TestDspooloutNobatchMaxQueueZeroSent 5.72
 TestDspooloutNobatchMaxQueueZeroSlowSend 3.92
 TestDspooloutNobatchQueueDirReadError 8.02
 TestDspooloutNobatchRealtimeRestart 13.30
+TestDspooloutNobatchSlowWorkerKeepsActive 12.17
 TestDspooloutNobatchUnsetOptions 3.37
 TestDspooloutSeqLockFailure 0.14
 TestDspoolrefeed 0.53
