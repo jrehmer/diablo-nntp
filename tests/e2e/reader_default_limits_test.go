@@ -13,7 +13,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -382,6 +384,264 @@ func TestReaderFeedTakesNoReaderSlot(t *testing.T) {
 	nc.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if line, err := br.ReadString('\n'); err != nil || !strings.HasPrefix(line, "20") {
 		t.Fatalf("fourth client after a slot was freed: %q %v", line, err)
+	}
+	feed.ExpectCmd(205, "QUIT")
+}
+
+// TestReaderInitialTimeoutBlankLine: a blank line, or one of only spaces and tabs (answered
+// "500 What?"), is no command and does not stop readerinitialtimeout. With
+// readerinitialtimeout 2, a client that sends "\r\n" and one that sends " \t \r\n" right
+// after the greeting each get "400 <host>: No command within 2 seconds" and the close within
+// 6 s of the connect. Fails on 4468310d: such a line stopped the clock, and both clients were
+// still connected after 8 s.
+func TestReaderInitialTimeoutBlankLine(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool,
+		Config: map[string]string{"readerinitialtimeout": "2"}})
+
+	type session struct {
+		name, line string
+		lines      int // 2: a 500 reply comes before the 400
+		nc         net.Conn
+		br         *bufio.Reader
+	}
+	cs := []*session{
+		{name: "blank line", line: "\r\n", lines: 1},
+		{name: "spaces and tabs", line: " \t \r\n", lines: 2},
+	}
+	start := time.Now()
+	for _, c := range cs {
+		var g string
+		var err error
+		c.nc, c.br, g, err = rawDialFrom(t, s.Addr, "127.0.0.1", testkit.Deadline())
+		if err != nil || !strings.HasPrefix(g, "200 ") {
+			t.Fatalf("%s: greeting %q %v", c.name, g, err)
+		}
+		if _, err := io.WriteString(c.nc, c.line); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+	}
+	want := "400 " + PathHost + ": No command within 2 seconds"
+	for _, c := range cs {
+		lines, closed := readToClose(c.nc, c.br, 8*time.Second-time.Since(start))
+		el := time.Since(start)
+		if len(lines) != c.lines || lines[c.lines-1] != want || !closed ||
+			(c.lines == 2 && !strings.HasPrefix(lines[0], "500 ")) {
+			t.Errorf("%s after %v: lines %q, closed %v; want %d lines (500 first if 2), the last %q, then the close",
+				c.name, el, lines, closed, c.lines, want)
+			continue
+		}
+		if el > 6*time.Second {
+			t.Errorf("%s: closed after %v, want within 6 s", c.name, el)
+		}
+	}
+}
+
+// TestReaderInitialTimeoutRateLimitedGreeting: the 400 of readerinitialtimeout goes out after
+// the output still queued, as at any other end of a session. With "ratelimit 100 other" (100
+// bytes a second), a welcome text of 250 characters (a greeting of 269 bytes: three seconds of
+// output) and readerinitialtimeout 1, a client that sends nothing gets the whole greeting, then
+// "400 <host>: No command within 1 seconds", then the close. Fails on 4468310d: the timeout
+// freed the connection two seconds after the connect, with the rest of the greeting queued: the
+// client got 200 bytes of it, no CRLF and no 400.
+func TestReaderInitialTimeoutRateLimitedGreeting(t *testing.T) {
+	_, spool := spoolStore(t)
+	welcome := strings.Repeat("w", 250)
+	access := strings.Replace(vserverWith("welcome "+welcome), "readerdef rp\n",
+		"readerdef rp\n    ratelimit 100 other\n", 1)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access,
+		Config: map[string]string{"readerinitialtimeout": "1"}})
+
+	nc, err := net.DialTimeout("tcp", s.Addr, testkit.Deadline())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	lines, closed := readToClose(nc, bufio.NewReader(nc), 15*time.Second)
+	want := []string{"200 " + welcome + " (posting ok)", "400 " + PathHost + ": No command within 1 seconds"}
+	if !slices.Equal(lines, want) || !closed {
+		t.Fatalf("lines %q, closed %v; want %q, then the close", lines, closed, want)
+	}
+}
+
+// TestReaderInitialTimeoutLateCommand: a first command that comes after the deadline is not
+// taken. With readerinitialtimeout 1 the deadline is over two whole seconds after the second
+// the session started in; the client sends DATE 30 ms after that and gets the 400 and the
+// close, not 111. The greeting must come at least 100 ms into its second (else the client
+// tries again), so that the reader process, which wakes a whole number of seconds after the
+// greeting when nothing else happens, has not woken in the second of the DATE before it.
+// Fails on 4468310d: the check ran after the commands read in the same pass of the select
+// loop, so the DATE that woke the reader process was answered 111 first.
+func TestReaderInitialTimeoutLateCommand(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool,
+		Config: map[string]string{"readerinitialtimeout": "1"}})
+
+	var nc net.Conn
+	var br *bufio.Reader
+	var at time.Time
+	for try := 1; ; try++ {
+		c, r, g, err := rawDialFrom(t, s.Addr, "127.0.0.1", testkit.Deadline())
+		if err != nil || !strings.HasPrefix(g, "200 ") {
+			t.Fatalf("greeting %q %v", g, err)
+		}
+		now := time.Now()
+		if now.Sub(now.Truncate(time.Second)) >= 100*time.Millisecond {
+			nc, br, at = c, r, now
+			break
+		}
+		c.Close()
+		if try == 10 {
+			t.Fatalf("10 greetings within 100 ms of a second's start")
+		}
+	}
+	time.Sleep(time.Until(at.Truncate(time.Second).Add(2*time.Second + 30*time.Millisecond)))
+	io.WriteString(nc, "DATE\r\n") // the server may have closed already: an error is no failure
+
+	var lines []string
+	var err error
+	nc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for err == nil {
+		var line string
+		if line, err = br.ReadString('\n'); line != "" {
+			lines = append(lines, strings.TrimSuffix(line, "\r\n"))
+		}
+	}
+	// the DATE was not read: the close may come as a reset
+	ended := errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
+	want := "400 " + PathHost + ": No command within 1 seconds"
+	if slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "111 ") }) ||
+		len(lines) > 1 || (len(lines) == 1 && lines[0] != want) || !ended {
+		t.Fatalf("DATE %v after the greeting: lines %q, end %v; want at most %q, then the close",
+			time.Since(at).Round(time.Millisecond), lines, err, want)
+	}
+	testkit.WaitFor(t, 5*time.Second, "the timeout in general.log", func() bool {
+		return strings.Contains(generalLog(s), "timeout initial 127.0.0.1 (no command within 1 seconds)")
+	})
+}
+
+// rateTaxAccess: fred reads from 127.0.0.3 and 127.0.0.4 with "ratelimit 4000" and
+// "ratelimittax 3600" (one other connection from the same address leaves 400 bytes a second);
+// feeder logs in to feed from 127.0.0.3 (feed only). 127.0.0.1 reads and PeerIP feeds, for
+// feedReader.
+const rateTaxAccess = `vserverdef DEFAULT
+    hostname ` + PathHost + `
+end
+authdef fred
+    user fred
+    pass fredspass
+end
+authdef feeder
+    user feeder
+    pass feederpass
+end
+readerdef rp
+    read yes
+end
+readerdef userfred
+    read yes
+    auth fred
+    ratelimit 4000
+    ratelimittax 3600
+end
+readerdef feedin
+    feed yes
+    auth feeder
+end
+readerdef feed
+    feed yes
+end
+access 127.0.0.1 rp
+access 127.0.0.3 userfred
+access 127.0.0.3 feedin
+access 127.0.0.4 userfred
+access ` + PeerIP + ` feed
+`
+
+// loginFrom dials from ip, wants a greeting and logs in as user.
+func loginFrom(t *testing.T, s *Site, ip, user, pass string) *client.Conn {
+	t.Helper()
+	c, err := client.TryDialFrom(s.Addr, ip, 5*time.Second)
+	if err != nil {
+		t.Fatalf("%s from %s: %v", user, ip, err)
+	}
+	c = c.WithTB(t)
+	if !strings.HasPrefix(c.Greeting, "20") {
+		t.Fatalf("%s from %s: greeting %q", user, ip, c.Greeting)
+	}
+	c.ExpectCmd(381, "AUTHINFO USER %s", user)
+	c.ExpectCmd(281, "AUTHINFO PASS %s", pass)
+	return c
+}
+
+// TestReaderRateLimitTaxCountsFeed: ratelimittax counts every other connection from the
+// client's address (per vserver), a feed-only one too; only maxconnperhost counts the two
+// kinds apart. fred's readerdef has ratelimit 4000 and ratelimittax 3600. From 127.0.0.4, with
+// no other connection there, the ARTICLE reply (about 1.9 KB) comes at once; from 127.0.0.3,
+// where feeder is logged in to the feed-only process, the same reply comes at 400 bytes a
+// second, in more than 3 s. Fails on 4468310d: the feed was not counted and the reply came at
+// once from 127.0.0.3 too.
+func TestReaderRateLimitTaxCountsFeed(t *testing.T) {
+	st, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: rateTaxAccess})
+	id := msgID(t)
+	var body []string
+	for i := 0; i < 22; i++ {
+		body = append(body, strings.Repeat("t", 70))
+	}
+	feedReader(t, s, st, "e2e.test", newArticle(id, "e2e.test", "ratelimittax", body...))
+	testkit.WaitFor(t, testkit.Deadline(), "the article in GROUP e2e.test", func() bool {
+		return byteLimitGroupReady(s.Addr)
+	})
+	article := func(c *client.Conn) (time.Duration, int) {
+		t.Helper()
+		start := time.Now()
+		c.ExpectCmd(220, "ARTICLE %s", id)
+		n := 0
+		for _, l := range c.ReadDotLines() {
+			n += len(l) + 2
+		}
+		return time.Since(start), n
+	}
+
+	free := loginFrom(t, s, "127.0.0.4", "fred", "fredspass")
+	tookFree, n := article(free)
+	free.ExpectCmd(205, "QUIT")
+	// 400 bytes a second need more than 3 s for over 1600 bytes; 4000 send it in one go
+	if n < 1700 || n > 3800 || tookFree > 2*time.Second {
+		t.Fatalf("reply of %d bytes in %v with no other connection: want 1700 to 3800 bytes at once, the test has lost its trigger",
+			n, tookFree)
+	}
+
+	feeder := loginFrom(t, s, "127.0.0.3", "feeder", "feederpass")
+	feeder.ExpectCmd(203, "MODE STREAM")
+	taxed := loginFrom(t, s, "127.0.0.3", "fred", "fredspass")
+	if took, _ := article(taxed); took < 2500*time.Millisecond {
+		t.Fatalf("with the feed connected from the same address the reply took %v (%v with no other connection): want 400 bytes a second, over 3 s; ratelimittax did not count the feed",
+			took, tookFree)
+	}
+	taxed.ExpectCmd(205, "QUIT")
+	feeder.ExpectCmd(205, "QUIT")
+}
+
+// TestReaderStatusActFeedApart: the active count of "drcmd status" (Act=active/max) counts the
+// connections that take a reader slot, as the maximum does: with readerforks 1, readerthreads
+// 3, the header feed and three clients connected, Act=3/3. Fails on 4468310d: Act=4/3 (the
+// feed counted in active, not in the maximum).
+func TestReaderStatusActFeedApart(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: limitsAccess,
+		Config: map[string]string{"readerforks": "1", "readerthreads": "3", "readerfeedforks": "1"}})
+
+	feed := s.dialFrom(t, PeerIP)
+	feed.ExpectCmd(203, "MODE STREAM")
+	for i := 0; i < 3; i++ {
+		c := s.dialFrom(t, "127.0.0.3")
+		c.ExpectCmd(111, "DATE")
+	}
+	out := s.Run(t, "drcmd", "status")
+	if !slices.Contains(strings.Fields(out), "Act=3/3") {
+		t.Fatalf("drcmd status with the feed and three clients connected: %q, want Act=3/3", strings.TrimSpace(out))
 	}
 	feed.ExpectCmd(205, "QUIT")
 }
