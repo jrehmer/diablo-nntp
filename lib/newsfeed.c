@@ -1761,14 +1761,6 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			    nf->nf_ReadOnly = enabled(s2);
 			    err = 0;
 			}
-		    } else if (strcmp(s1, "allow_readonly") == 0) {
-			if (nf) {
-			    logit(LOG_CRIT, 
-				"Newsfeed config line %d, allow_readonly ignored, use R flag in dserver.hosts\n",
-				lineNo
-			    );
-			    err = 0;
-			}
 		    } else if (strcmp(s1, "whereis") == 0) {
 			if (nf) {
 			    nf->nf_WhereIs = enabled(s2);
