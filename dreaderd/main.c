@@ -3259,6 +3259,7 @@ HandleDnsThread(ForkDesc *desc)
 	DnsRes *dr;
 	int gcount = 0;
 	int hcount = 0;
+	int taxhcount = 0;	/* ratelimittax: all from this address */
 	int ucount = 0;
 	int icount = 0;
 	int vcount = 0;
@@ -3284,11 +3285,13 @@ HandleDnsThread(ForkDesc *desc)
 			strcmp(dres.dr_VServer, dr->dr_VServer) == 0) {
 		/*
 		 * the connections of the feed-only processes and those
-		 * of the readers are counted apart: a header feed from
-		 * this address takes nothing of its clients' share
+		 * of the readers are counted apart for maxconnperhost: a
+		 * header feed from this address takes nothing of its
+		 * clients' share.  ratelimittax counts them all.
 		 */
 		if (((dres.dr_Flags ^ dr->dr_Flags) & DF_FEEDONLY) == 0)
 		    ++hcount;
+		++taxhcount;
 		if (*dres.dr_IdentUser && *dr->dr_IdentUser &&
 			strcmp(dres.dr_IdentUser, dr->dr_IdentUser) == 0)
 		    ++icount;
@@ -3321,8 +3324,8 @@ HandleDnsThread(ForkDesc *desc)
 		count = ucount;
 	    else if (icount)
 		count = icount;
-	    else if (hcount)
-		count = hcount;
+	    else if (taxhcount)
+		count = taxhcount;
 	    dres.dr_ConnCount = count;
 	}
 
