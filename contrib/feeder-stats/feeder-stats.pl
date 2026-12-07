@@ -19,6 +19,8 @@
 #     -A mail  newsadmin mail address (specify -a as well)
 #     -c       Cyclone log file format (default: Diablo)
 #     -C dir   directory containing configuration files (default: /news)
+#              (doutq reads the default diablo.config; for another site set
+#              FEEDER_STATS_QUEUECMD to '<dbin>/doutq -C <site>/diablo.config')
 #     -d date  date to gather statistics in YYMMDD (default: 970703)
 #     -D days  number of days of statistics to display (default: all)
 #     -B date  begin time to start gathering statistics in YYMMDD
@@ -609,6 +611,8 @@ Usage: $ProgName [options]
        -A mail  newsadmin mail address (specify -a as well)
        -c       Cyclone log file format
        -C dir   directory containing configuration files (default: /news)
+                (doutq reads the default diablo.config; for another site set
+                FEEDER_STATS_QUEUECMD to '<dbin>/doutq -C <site>/diablo.config')
        -d date  date to gather statistics in YYMMDD (default: $GenDate)
        -D days  number of days of statistics to display (default: all)
        -B date  begin time to start gathering statistics in YYMMDD

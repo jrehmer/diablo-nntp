@@ -360,21 +360,17 @@ online readers or more.
     minutse), and you program the control feed as realtime.  Also, if you
     don't mind slightly longer delays, queueskip 2 may be a better choice then queueskip 1.
 
-	# dnewsfeeds, added to the two labels above
-	#
-	label   nntp2a
+	# dnewsfeeds: add these lines inside the label nntp2a above
 	    hostname    oldnntp.best.com
 	    maxqueue    500
 	    maxparallel 4
 	    queueskip   1
-	end
 
-	label   nntp2c
+	# and these inside the label nntp2c above
 	    hostname    nntp1x.ba.best.com
 	    maxqueue    500
 	    maxparallel 4
 	    realtime    on
-	end
 
 (VIII) Tuning Incoming feeds
 
