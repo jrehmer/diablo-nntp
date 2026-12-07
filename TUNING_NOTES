@@ -355,15 +355,22 @@ online readers or more.
 	    requiregroup control.*
 	end
 
-    Then, in dnntpspool.ctl you program the normal feed for queue-delayed,
+    Then, in the same labels in dnewsfeeds you program the normal feed for queue-delayed,
     to delay it by 5 minutes (assuming you run dspoolout from cron every 5
     minutse), and you program the control feed as realtime.  Also, if you
-    don't mind slightly longer delays, q2 may be a better choice then q1.
+    don't mind slightly longer delays, queueskip 2 may be a better choice then queueskip 1.
 
-	# dnntpspool.ctl
-	#
-	nntp2a          oldnntp.best.com                500     n4 q1
-	nntp2c          nntp1x.ba.best.com              500     n4 realtime
+	# dnewsfeeds: add these lines inside the label nntp2a above
+	    hostname    oldnntp.best.com
+	    maxqueue    500
+	    maxparallel 4
+	    queueskip   1
+
+	# and these inside the label nntp2c above
+	    hostname    nntp1x.ba.best.com
+	    maxqueue    500
+	    maxparallel 4
+	    realtime    on
 
 (VIII) Tuning Incoming feeds
 
@@ -388,8 +395,8 @@ online readers or more.
     It may be beneficial to purposefully lag one of your incoming full
     feeds to provide added redundancy.  This is something your peer must
     set up for you and it isn't easy unless they are running news software
-    that can do it.  Diablo 1.12 or greater can through the 'q2' or 'q3'
-    option in dnntpspool.ctl on the feeder.  While this virtually guarentees
+    that can do it.  Diablo 1.12 or greater can through the 'queueskip 2' or
+    'queueskip 3' option in dnewsfeeds on the feeder.  While this virtually guarentees
     that you will never accept an article from that particular site under
     normal conditions, it gives your system added redundancy by ensuring
     that the same message-id will be offered at two different times.  If

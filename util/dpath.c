@@ -103,7 +103,6 @@ PathList PList[] = {
     { "dserver_hosts",	&DServerHostsPat, PatLibExpand },
     { "moderators",	&ModeratorsPat, PatLibExpand },
     { "dnewsfeeds",	&DNewsfeedsPat, PatLibExpand },
-    { "dnntpspool",	&DNNTPSpoolCtlPat, PatLibExpand },
     { "distrib_pats",	&DistribDotPatsPat, PatLibExpand },
     { "distributions",	&DistributionsPat, PatLibExpand },
 

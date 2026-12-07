@@ -17,7 +17,6 @@ int HostsOpt = -1;
 int
 main(int ac, char **av)
 {
-    FILE *fi;
     char *cmp = NULL;
 
     LoadDiabloConfig(ac, av);
@@ -61,31 +60,8 @@ main(int ac, char **av)
 	perror("chdir(NewsHome)");
 	exit(1);
     }
-    if ((fi = fopen(PatLibExpand(DNNTPSpoolCtlPat), "r")) != NULL) {
-	char buf[256];
-	int tooLong;
-
-	/*
-	 * A line longer than buf is read to its end and skipped, as
-	 * dspoolout does (and reports): its rest is no line of its own
-	 */
-	while (ConfigGets(buf, sizeof(buf), fi, &tooLong) != NULL) {
-	    char name[256];
-	    char host[256];
-	    int m;
-
-	    if (buf[0] == '\n' || buf[0] == '#' || tooLong)
-		continue;
-	    if (sscanf(buf, "%s %s %d", name, host, &m) != 3)
-		continue;
-	    /* dspoolout skips (and logs) a label with a '/' (D-432) */
-	    if (strchr(name, '/') != NULL)
-		continue;
-	    if (cmp == NULL || strcmp(name, cmp) == 0 || strcmp(host, cmp) ==0)
-		    ScanSeq(name, host, m);
-	}
-	fclose(fi);
-    } else {
+    /* the queues of the dnewsfeeds labels; dnntpspool.ctl is no longer read (D-435) */
+    {
 	LabelList *ll;
 
 	LoadNewsFeed(0, 1, cmp);

@@ -4680,7 +4680,7 @@ AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile)
      * the label, ".S" and the sequence number, five digits (more past
      * 99999), nothing after them.  We still have our lock on the file,
      * so we can safely remove it.  Feed labels have no '/' (dnewsfeeds
-     * and dnntpspool.ctl reject one), so their queue files are in this
+     * rejects one), so their queue files are in this
      * directory; should a label with one get here, the sequence-file
      * search below goes by the path.
      */

@@ -840,7 +840,7 @@ end
 #               group.
 #
 #		For the hell of it, we flush the queue file on a per-line 
-#		basis (rtflush) to make the realtime option in dnntpspool.ctl
+#		basis (rtflush) to make the realtime option
 #		even faster.  rtflush is especially useful for partial feeds
 #		that would otherwise not get flushed all that often due to
 #		the buffering.
