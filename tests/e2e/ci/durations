@@ -978,6 +978,7 @@ TestReaderOverviewRangeContinuation 0.10
 TestReaderPerlAuth 0.13
 TestReaderPerlAuthFullCode 0.08
 TestReaderPidsFromLog 0.00
+TestReaderPipedGeneralLogProgramEnds 12.85
 TestReaderPost 0.05
 TestReaderPostBareLFHeaders 0.07
 TestReaderPostBytesCountedOnce 0.27
