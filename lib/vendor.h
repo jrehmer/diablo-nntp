@@ -169,22 +169,6 @@
 #undef	POST_CFILTERHOOK
 
 /*
- * Experimental compression. This option requires zlib (zlib.h and -lz;
- * ./configure turns it on) and if set, enables an option 'compresslvl'
- * in dspool.ctl that allows you to set spool objects as compressed. The
- * number refers to the zlib level, which is lower (min 1) for faster
- * compression and higher (max 9) for slower, but better compression. All
- * article files written to the spool object(s) are compressed, with multiple
- * articles per file as normal. Each article is compressed separately so
- * that spool recovery is possible using diloadfromspool.
- * Example entry in dspool.ctl.
- *	compresslvl	5
- * This option also enables compressed newsfeeds. See the sample dnewsfeeds
- * entry for a description.
- */
-#undef	USE_ZLIB
-
-/*
  * Add CPU timing to dreaderd clients. Enabling this option causes an
  * extra timing value to be added to the client closing stats.
  */

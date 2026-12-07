@@ -5,9 +5,10 @@
 #
 #   ./configure && make            (gmake on FreeBSD and illumos)
 #
+# zlib (zlib.h and -lz) is required: configure stops with an error when it is not found.
+#
 # Options and the library each one needs:
 #
-#   zlib      USE_ZLIB          zlib: compressed spool objects and feeds
 #   canlock   CANLOCK_ENABLED   libcanlock 3.3 or later: Cancel-Lock (RFC 8315)
 #   db        DB_ENABLED and REJECT_DB: Berkeley DB (1.85 API, dbopen) for DB authentication and
 #                               the reject database (<path_home>/db/reject.db)
@@ -40,7 +41,7 @@ fi
 PERL=${PERL:-perl}
 vendor=lib/vendor.h
 mk=config.mk
-features="zlib canlock db cdb pam perl radius"
+features="canlock db cdb pam perl radius"
 dry=0
 radcli_only=0
 
@@ -49,6 +50,10 @@ for f in $features; do eval "mode_$f=auto"; done
 while [ $# -gt 0 ]; do
     case $1 in
 	--with-radcli) mode_radius=on; radcli_only=1 ;;
+	--with-zlib) ;;		# zlib is always required
+	--without-zlib)
+	    echo "configure: --without-zlib is no longer supported: zlib is required" >&2
+	    exit 2 ;;
 	--with-*|--without-*)
 	    f=${1#--with-}
 	    case $1 in --without-*) f=${1#--without-}; m=off ;; *) m=on ;; esac
@@ -57,7 +62,7 @@ while [ $# -gt 0 ]; do
 		*) echo "configure: unknown option $1" >&2; exit 2 ;;
 	    esac ;;
 	-n|--dry-run) dry=1 ;;
-	-h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+	-h|--help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 	*) echo "configure: unknown option $1" >&2; exit 2 ;;
     esac
     shift
@@ -327,18 +332,14 @@ decide() {
     esac
 }
 
-# zlib is required unless --without-zlib leaves out compression (compressed spool objects,
-# MODE COMPRESS and compressed feeds, XZVER, dexpireover -z and reading its .gz overview files):
-# a site with compressed spool files cannot read them without it, so it is not turned off
-# silently when missing
-if [ "$mode_zlib" = off ]; then
-    set_option USE_ZLIB off
-    note "zlib: off (--without-zlib): no compression"
-elif probe_zlib; then
+# zlib is required (compressed spool objects, MODE COMPRESS and compressed feeds, XZVER,
+# dexpireover -z and reading its .gz overview files): a site with compressed spool files
+# cannot read them without it
+if probe_zlib; then
     note "zlib: on"
-    set_option USE_ZLIB on; add_flags zlib
+    add_flags zlib
 else
-    note "configure: zlib (zlib.h and -lz) is required and was not found" >&2
+    note "configure: zlib (zlib.h and -lz) is required and was not found: install the zlib development package (zlib1g-dev on Debian and Ubuntu, zlib-devel on Fedora, RHEL and openSUSE, zlib-dev on Alpine)" >&2
     rc=1
 fi
 
