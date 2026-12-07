@@ -585,6 +585,7 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
 /*
  * VerifyPgp2() - PGP 2.x: pipe the clear-signed message into "pgp -f"
  *		  and read the signer from its "Good signature from" line.
+ *		  As with gpgv, the line counts only when pgp exits 0.
  */
 
 static int
@@ -695,6 +696,8 @@ VerifyPgp2(char **argv, const char *version, char *sheaders,
 	fprintf(stderr, "pgpverify: cannot get the exit status of %s: %s\n",
 	    argv[0], strerror(errno));
 	r = 2;		/* not verified without pgp's exit status */
+    } else if (r == 0 && !(WIFEXITED(status) && WEXITSTATUS(status) == 0)) {
+	r = 3;		/* a good signature line, but pgp did not succeed */
     }
     if (r == 0)
 	printf("%s\n", signer);
