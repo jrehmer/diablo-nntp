@@ -415,7 +415,6 @@ $NameUrl = "";
 #
 # DIABLO
 $DiabloUrl = "http://www.openusenet.org/";
-$CtlFile = "$CfgDir/dnntpspool.ctl";
 $QueueCmd = defined($ENV{FEEDER_STATS_QUEUECMD}) ? $ENV{FEEDER_STATS_QUEUECMD} : "/news/dbin/doutq";
 $DiabloUptime = "";
 $CmdDiablo = "$CmdPs | egrep -v grep | egrep diablo | wc -l";
@@ -665,7 +664,6 @@ EOT
 	if (defined($opt_C)) {
 		$CfgDir = $opt_C ;
 		$CfgFile = "$CfgDir/feeder-stats.conf";
-		$CtlFile = "$CfgDir/dnntpspool.ctl";
 	}
 
 	if ($ByLabel && defined($opt_c)) {
@@ -3359,32 +3357,20 @@ sub GetAvgArtSize
 sub GetQueueHost
 {
 	my ($QHost) = @_;
-	my ($QLine, $First, $Second, $Rest);
+	my ($First, $Second, $Rest);
 
 	$QHost =~ s/[ \t]+//;
 
 	if ($QueueHost) {
-		if ( open (QFILE, $CtlFile) ) {
-
-			do {
-				$QLine = <QFILE>;
-				chop ($QLine);
-				($First, $Second, $Rest) = split(/[ \t]+/, $QLine, 3);
-
-			} until ($First eq $QHost || eof);
-
-			close (QFILE);
-		} else {
-			#
-			# Perhaps dnewsfeeds is being used instead of dnntpspool.ctl.
-			# Try running doutq to substitute for it.
-			#
-			if (open (FD, "$QueueCmd -h $QHost |")) {
-				while (<FD>) {
-					($First, $Second) = /^(\S+)\s+(\S+)/;
-				}
-				close (FD) ;
+		#
+		# doutq lists the label and host of the outgoing feeds of
+		# dnewsfeeds (Diablo no longer reads dnntpspool.ctl).
+		#
+		if (open (FD, "$QueueCmd -h $QHost |")) {
+			while (<FD>) {
+				($First, $Second) = /^(\S+)\s+(\S+)/;
 			}
+			close (FD) ;
 		}
 
 		if ($Second eq '') {
@@ -4203,7 +4189,7 @@ sub GetMetaExpires
 
 
 #
-# Read the dnewsfeeds, diablo.hosts and dnntpspool.ctl files.
+# Read the dnewsfeeds and diablo.hosts files, and the outgoing feeds doutq lists.
 #
 #
 # Remember that incoming connections from HOST (a host name, an IP address,
@@ -4393,31 +4379,16 @@ sub ReadDiabloConf
 	}
 
 	#
-	#	Read dnntpspool file. Save it in an array _by hostname_
+	#	The label and host of each outgoing feed, as doutq lists them
+	#	(Diablo no longer reads dnntpspool.ctl). Saved _by hostname_.
 	#
-	#	No file is not an error
-	#
-	if (open (FD, $CtlFile)) {
+	if (open (FD, "$QueueCmd -h |")) {
 		while (<FD>) {
-			next if (/^(#|$)/);
 			($label, $host) = /^(\S+)\s+(\S+)/;
-			next if ($host eq '' || $label eq '');
 			$dhosts{$host} = $label;
 		}
-		close FD;
-	} else {
-		#
-		# Perhaps dnewsfeeds is being used instead of dnntpspool.ctl.
-		# Try running doutq to substitute for it.
-		#
-		if (open (FD, "$QueueCmd -h |")) {
-			while (<FD>) {
-				($label, $host) = /^(\S+)\s+(\S+)/;
-				$dhosts{$host} = $label;
-			}
-			close FD ;
-		}
-	} 
+		close FD ;
+	}
 	#
 	# Now create the TopAliases array.
 	#
