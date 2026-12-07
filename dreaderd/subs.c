@@ -293,9 +293,12 @@ GenerateMessageID(Connection *conn)
     }
 
     /*
-     * A Message-ID has at most MAXMSGIDLEN octets (RFC 5536 3.1.3).  The
-     * cluster name may have up to 255 characters: of a long one only the
-     * last labels that fit are taken (a domain of the site still).
+     * A Message-ID has at most MAXMSGIDLEN octets (RFC 5536 3.1.3), and
+     * MsgId() (lib/msgid.c), which dreaderd and the feeder check ids
+     * with, takes one only shorter than that (D-385): the id made here has
+     * at most MAXMSGIDLEN - 1.  The cluster name may have up to 255
+     * characters: of a long one only the last labels that fit are taken (a
+     * domain of the site still).
      */
     {
 	const char *dom = conn->co_Auth.dr_VServerDef->vs_ClusterName;
@@ -304,7 +307,7 @@ GenerateMessageID(Connection *conn)
 	    MsgIdCounter,
 	    (int)getpid(),
 	    shash(conn->co_Auth.dr_VServerDef->vs_HostName));
-	int room = MAXMSGIDLEN - n;
+	int room = MAXMSGIDLEN - 1 - n;
 
 	while ((int)strlen(dom) > room) {
 	    const char *dot = strchr(dom, '.');
