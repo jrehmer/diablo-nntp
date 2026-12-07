@@ -707,9 +707,9 @@ fileAuthenticate(char *user, char *pass, char *conf)
 /*
  * RADIUS_PASSMAX - the longest password the RADIUS library sends whole in
  * User-Password: radcli cuts a longer one to AUTH_PASS_LEN (112 octets in
- * Debian 13's radcli, 128 in others), and RFC 2865 5.2 allows at most 128.  A longer AUTHINFO password is refused
- * before it is sent: cut, the password would be accepted whenever its first
- * characters are right.
+ * Debian 13's radcli, more in others), and RFC 2865 5.2 allows at most 128.
+ * A longer AUTHINFO password is refused before it is sent: cut, the
+ * password would be accepted whenever its first characters are right.
  */
 #if defined(RADIUS_RADCLI) && defined(AUTH_PASS_LEN)
 #define RADIUS_PASSMAX	AUTH_PASS_LEN
