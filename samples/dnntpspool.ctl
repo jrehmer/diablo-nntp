@@ -104,7 +104,12 @@
 #			  On a realtime feed, dspoolout starts the realtime
 #			  dnewslink however many queue files are waiting;
 #			  queue files that no dnewslink sends are kept unless
-#			  maxqueue is given (see dspoolout(8)).
+#			  a positive maxqueue is given (see dspoolout(8)).
+#			  Omit the maxqueue field for unlimited queues.
+#			  While the realtime dnewslink still holds the last
+#			  rotated queue file locked, dspoolout creates an
+#			  empty active queue file if it is missing and skips
+#			  rotation and startup for the feed.
 #
 #	headfeed	- dspoolout passes -H option to dnewslink to dump a
 #			  header-only feed, used by caching diablo newsreader

@@ -813,9 +813,19 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 		 * once it is done.  Renamed now, the active file would be a
 		 * queue file that nothing sends (no batch dnewslink), and a
 		 * new realtime dnewslink on the next one would make the busy
-		 * one exit.  Leave the active file and start no realtime
-		 * dnewslink this run.
+		 * one exit.  Create the active file if it is missing so the
+		 * worker can detect rotation even when no articles arrive.
+		 * Skip rotation and startup this run.
 		 */
+		if (flags & SF_REALTIME) {
+		    int activeFd = open(spoolFile, O_RDWR|O_CREAT|O_EXCL, 0644);
+
+		    if (activeFd >= 0)
+			close(activeFd);
+		    else if (errno != EEXIST)
+			logit(LOG_ERR, "label %s: cannot create active queue file: %s",
+			    spoolFile, strerror(errno));
+		}
 		flags &= ~SF_REALTIME;
 		AddNode(spoolFile);
 		if (VerboseOpt && !Quiet)

@@ -177,12 +177,16 @@ reading the active file, or one that the realtime dnewslink kept with entries no
 (see the \-r option in dnewslink(8)), is never sent.  For such a feed,
 dspoolout starts the realtime dnewslink however many queue files are
 waiting.
-Queue files that no dnewslink sends are kept; a maxqueue set for the
-feed or in GLOBAL (the maxqueue field in dnntpspool.ctl) removes old ones.
+Queue files that no dnewslink sends are kept. A positive maxqueue set for
+the feed or in GLOBAL (the maxqueue field in dnntpspool.ctl) removes old
+ones. In dnewsfeeds, maxqueue 0 means unlimited. For unlimited queues in
+dnntpspool.ctl, omit the maxqueue field.
 While the realtime dnewslink still has the queue file rotated last
 locked (it is still sending it: delayfeed, a slow peer), dspoolout does
 not rotate the active file and starts no other realtime dnewslink; the
 realtime dnewslink goes on with the active file once it is done.
+If the active file is missing, dspoolout creates an empty one so the
+realtime dnewslink can detect the rotation even when no articles arrive.
 
 .SH "SEE ALSO"
 dcancel(8),
