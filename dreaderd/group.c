@@ -116,6 +116,7 @@ void FreeOverData(OverData *od);
 static OverInfo *OpenOverInfo(const char *group, int create);
 static int artGap(artno_t a, artno_t b, long long n);
 static int artNext(artno_t *artNo, long long step, artno_t last);
+static int plainDataFile(OverInfo *ov, artno_t artBase);
 
 /* Overview records are fixed-size on disk.  Never publish a partial record. */
 static int
@@ -2384,7 +2385,7 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 	create = O_CREAT;
 
     if (ov->ov_HCache && artBase == ov->ov_HCache->od_ArtBase &&
-	!(create && ov->ov_HCache->od_GzTemp))
+	!ov->ov_HCache->od_GzTemp)
 	return(ov->ov_HCache);
     for (pod = &ov->ov_HData; (od = *pod) != NULL; pod = &od->od_Next) {
 	if (artBase == od->od_ArtBase)
@@ -2398,8 +2399,12 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
      * written for it stayed.  Since od_ArtBase is an artno_t this cache
      * holds the blocks above 2^31-1 too (D-344).  The copy is dropped,
      * and the data file is opened as by a process that never read it.
+     * A read drops it as well once the plain data file exists: a feed in
+     * another process wrote a late article into the block and made that
+     * file, and the copy does not have the article's header.
      */
-    if (od != NULL && create && od->od_GzTemp) {
+    if (od != NULL && od->od_GzTemp &&
+	(create || plainDataFile(ov, artBase))) {
 	*pod = od->od_Next;
 	if (ov->ov_HCache == od)
 	    ov->ov_HCache = NULL;
@@ -2572,6 +2577,23 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
     ov->ov_HCache = od;
 
     return(od);
+}
+
+/*
+ * plainDataFile() - the block at artBase has a plain (not compressed) data
+ *		     file.  Opened with xopen() as MakeOverHFile() opens it.
+ */
+static int
+plainDataFile(OverInfo *ov, artno_t artBase)
+{
+    int fd = xopen(O_RDONLY, 0, "%s/%s", MyGroupHome,
+		   GFName(ov->ov_Group, GRPFTYPE_DATA, artBase, 1,
+			  ov->ov_Iter, &DOpts.ReaderGroupHashMethod));
+
+    if (fd < 0)
+	return(0);
+    close(fd);
+    return(1);
 }
 
 /*

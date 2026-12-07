@@ -892,6 +892,7 @@ TestReaderLargeArtnums 0.30
 TestReaderLargeArtnumsAlias 0.14
 TestReaderLargeArtnumsDataFileOnce 0.42
 TestReaderLargeArtnumsGzLateWrite 0.60
+TestReaderLargeArtnumsGzReadLate 0.60
 TestReaderLargeArtnumsMessageIDForms 0.08
 TestReaderLargeArtnumsNextLastWindow 0.25
 TestReaderLargeArtnumsScoreboard 0.30
