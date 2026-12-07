@@ -578,6 +578,12 @@ InitialTimeoutCheck(ForkDesc *desc)
     MBLogPrintf(conn, &conn->co_TMBuf, "400 %s: No command within %d seconds\r\n",
 	conn->co_Auth.dr_VServerDef->vs_HostName, DOpts.ReaderInitialTimeout);
     NNTerminate(conn);
+    /*
+     * Nothing more is read from this client: a line it sends now must not
+     * wake select() pass after pass while a ratelimit timer holds the
+     * output still to go.
+     */
+    FD_CLR(desc->d_Fd, &RFds);
 }
 
 void
