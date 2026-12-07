@@ -106,7 +106,7 @@ NNTPAuthInfo(Connection *conn, char **pptr)
     }
 
     /*
-     * A user or password of up to AUTHLEN - 1 (254) characters, as an
+     * A user or password of up to AUTHLEN - 1 (254) octets, as an
      * authdef takes them; a longer one gets 501 and is not cut.
      */
     if (type && args && strlen(args) < AUTHLEN) {

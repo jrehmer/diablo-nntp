@@ -138,7 +138,7 @@ typedef struct ForkDesc {
  * 254 characters (RFC 5321 4.5.3.1.3, a path of 256 octets with its angle
  * brackets).
  *
- * AUTHLEN - the size of an AUTHINFO user or password field: 254 characters
+ * AUTHLEN - the size of an AUTHINFO user or password field: 254 octets
  * and the NUL, as the user and pass of an authdef (au_User, au_Pass).
  */
 #define AUTHLEN		255
