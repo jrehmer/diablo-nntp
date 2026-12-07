@@ -439,7 +439,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-436](#d-436-dead-code-and-already-ignored-keywords-that-the-docs-call-obsolete) | Low | Dead code and already-ignored keywords that the docs call obsolete | open |
 | [D-437](#d-437-old-settings-that-the-docs-call-replaced-are-still-read) | Low | Old settings that the docs call replaced are still read | open |
 | [D-438](#d-438-two-spellings-added-and-replaced-on-main-after-the-last-tag) | Low | Two spellings added and replaced on main after the last tag | open |
-| [D-439](#d-439-old-platforms-build-files-and-tools-kept-from-earlier-diablo) | Low | Old platforms, build files and tools kept from earlier Diablo | open |
+| [D-439](#d-439-old-platforms-build-files-and-tools-kept-from-earlier-diablo) | Low | Old platforms, build files and tools kept from earlier Diablo | open (part 2 fixed in this PR) |
 
 Feature requests are at the end: [F-01 Cancel-Lock](#f-01-cancel-lock-rfc-8315), [F-02 configure script](#f-02-configure-script-for-the-build-options), [F-03 refeed a whole spool](#f-03-refeed-a-whole-spool-to-another-server), [F-04 NoCeM notices](#f-04-nocem-notices), [F-05 init scripts](#f-05-init-scripts-and-adm-script-replacements), [F-06 Perl authentication](#f-06-perl-authentication-for-dreaderd), [F-07 POST as an injecting agent](#f-07-dreaderd-post-as-an-rfc-55365537-injecting-agent), [F-08 smaller overview](#f-08-smaller-overview-overview-fields-only-one-copy-per-article).
 
@@ -2560,6 +2560,7 @@ Plan: remove both before the next tag and switch the tests to `/maxdocheckgroups
 ### D-439 Old platforms, build files and tools kept from earlier Diablo
 Larger leftovers that need a decision rather than a fix (lines at main 31bfea45). (1) `lib/config.h` blocks for BSDI (`:134-148`), SGI/IRIX (`:182`), SunOS 4 (`:205`), AIX (`:314`), HP-UX (`:333`) and OSF/Tru64 (`:362`), none supported or in CI, and macros used nowhere: `FDPASS_USES_CMSG`/`FDPASS_USES_ACC` (README.md says the FDPASS selectors were removed), `USE_SYSV_SETPGRP`, `HAS_UTIMES`, `COMPILE_DREADERD`; suspected, by reading. (2) The 16 original XMakefiles, which the build never reads; README.md and CHANGELOG.md keep them on purpose as references. (3) The `--without-zlib` build: RELEASE_NOTES 2008-12-18 planned to drop it ("Everyone has zlib"); 68 `#if` lines in 18 files, and `TestNoZlibCompressionOff` tests it on purpose. (4) diconvhist reads only the INN 1.x text history (`man/diconvhist.8` BUGS). (5) `samples/adm/rc.news`, a csh start script kept "as a reference for its comments" next to diablo-ctl. (6) `contrib/stunnel/proxnntp-patch` (stunnel 4.20, 2007) and `proxnntp-patch2` (stunnel 4.27, 2009), sending dreaderd's `useproxied` line; dreaderd also takes the PROXY v1 header (`haproxy yes`); suspected obsolete, no document says so. Who: builders on old platforms or without zlib; sites moving from INN 1.x. Effort: S to M each.
 Plan: Jesse decides item by item; recorded so the choices are not lost.
+Fixed (this PR): part (2), the 16 XMakefiles are removed (changes/D-439-xmakefiles.md).
 
 ## Feature requests
 
