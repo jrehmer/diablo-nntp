@@ -27,6 +27,8 @@ Prototype const char *PGPSigner(const char *art, int artLen, char *signer, int s
 
 #if DIABLO_PGP_SUPPORT
 
+static int WaitChild(pid_t pid, int *wstatus);
+
 const char *
 PGPVerify(Control *ctl, const char *art, int artLen)
 {
@@ -45,7 +47,9 @@ PGPVerify(Control *ctl, const char *art, int artLen)
  * PGPSigner() - run pgpverify on the article once: NULL and the user id of the
  * key that made a good signature in signer, or the failure.  *pcannot (if not
  * NULL) is set when the signature could not be checked at all (pgpverify not
- * runnable, or its exit status 2), as opposed to a missing or bad signature.
+ * runnable, its exit status 2, or its exit status cannot be read), as opposed
+ * to a missing or bad signature.  pgpverify is waited for with WaitChild(): a
+ * run whose exit status cannot be read is not verified.
  */
 const char *
 PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcannot)
@@ -114,10 +118,14 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
 	    fds[0] = -1;
 	    {
 		int status = 0;
+		int waited = WaitChild(pid, &status);
 
-		waitpid(pid, &status, 0);
 		pid = -1;
-		if (!WIFEXITED(status)) {
+		if (waited < 0) {
+		    logit(LOG_ERR, "cannot get the exit status of %s: %s",
+			DOpts.PgpVerifyArgs[0], strerror(errno));
+		    badCmd = "cannot get the exit status of the pgp verification program\n";
+		} else if (!WIFEXITED(status)) {
 		    ;			/* killed: "Unable to exec" stands */
 		} else if (WEXITSTATUS(status) == 0 && n) {
 		    /*
@@ -148,14 +156,39 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
 	}
 	if (fds[0] >= 0)
 	    close(fds[0]);
-	if (pid > 0)
-	    waitpid(pid, NULL, 0);
+	if (pid > 0) {
+	    int status;
+
+	    WaitChild(pid, &status);
+	}
     } else {
 	logit(LOG_ERR, "Unable to run %s", DOpts.PgpVerifyArgs[0]);
     }
     if (pcannot)
 	*pcannot = (badCmd != NULL && cannot);
     return(badCmd);
+}
+
+/*
+ * WaitChild() - wait for the child pid to end, again after EINTR.
+ *		 Returns 0 with its wait status in *wstatus, or -1 with
+ *		 errno set when waitpid() gives no status for it (for
+ *		 example ECHILD when the process runs with SIGCHLD ignored:
+ *		 the system then keeps no status).  *wstatus is not to be
+ *		 used then.
+ */
+static int
+WaitChild(pid_t pid, int *wstatus)
+{
+    pid_t r;
+
+    while ((r = waitpid(pid, wstatus, 0)) < 0 && errno == EINTR)
+	;
+    if (r == pid)
+	return(0);
+    if (r >= 0)
+	errno = ECHILD;
+    return(-1);
 }
 
 #endif
