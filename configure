@@ -30,6 +30,14 @@
 # CC and PERL in the environment name the compiler and the perl to probe (the default
 # compiler is the one the makefiles use).
 
+# zlib is required: --without-zlib is refused before anything else is looked at
+for a in "$@"; do
+    if [ "$a" = --without-zlib ]; then
+	echo "configure: --without-zlib is no longer supported: zlib is required" >&2
+	exit 2
+    fi
+done
+
 # The compiler the makefiles use: clang on FreeBSD, gcc elsewhere (cc and clang as fallbacks)
 if [ -z "${CC:-}" ]; then
     if [ "$(uname -s)" = FreeBSD ]; then try_cc="clang cc gcc"; else try_cc="gcc cc clang"; fi
@@ -51,9 +59,6 @@ while [ $# -gt 0 ]; do
     case $1 in
 	--with-radcli) mode_radius=on; radcli_only=1 ;;
 	--with-zlib) ;;		# zlib is always required
-	--without-zlib)
-	    echo "configure: --without-zlib is no longer supported: zlib is required" >&2
-	    exit 2 ;;
 	--with-*|--without-*)
 	    f=${1#--with-}
 	    case $1 in --without-*) f=${1#--without-}; m=off ;; *) m=on ;; esac
