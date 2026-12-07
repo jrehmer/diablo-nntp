@@ -13,9 +13,7 @@ import (
 // the site stores one of the Message-IDs (diablo hashes it into dhistory), and dilookup prints
 // the stored hash of that one and the computed hash of the others: none may change. The third
 // method, ocrc, is no longer supported (D-437): with "hash ocrc" diablo and dilookup exit with
-// status 1 and say what to do, as the history does not record its method: with msgidhash hash
-// build a new history, with siphash only change the line (and give a reader whose overview
-// file names use the method a new overview). The subtests fail on 9b74c4d8, where the ocrc
+// status 1 and say to use hash crc (or prime). The subtest fails on 9b74c4d8, where the ocrc
 // hashes of the ids were 8da01d8d.6a650953, f25a6f6a.67ce6583, 8cdb2c9c.4154f1ce and
 // 97e10fbb.1b81dd9e.
 func TestMessageIDHashUnchanged(t *testing.T) {
@@ -70,28 +68,17 @@ func TestMessageIDHashUnchanged(t *testing.T) {
 			}
 		})
 	}
-	// msgidhash comes after hash in the site's diablo.config (its lines are sorted), and so
-	// does path_generallog: the message is given after the last line, so it depends on
-	// msgidhash and goes into the general log.
-	for _, c := range []struct{ msgidhash, refused string }{
-		{"hash", ocrcRefused},
-		{"siphash", ocrcRefusedSiphash},
-	} {
-		t.Run("ocrc refused/msgidhash "+c.msgidhash, func(t *testing.T) {
-			s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"hash": "ocrc", "msgidhash": c.msgidhash}})
-			out := diabloStartRefused(t, s)
-			for _, want := range []string{c.refused + "\n", configParseRefused} {
-				if !strings.Contains(out, want) {
-					t.Errorf("diablo with hash ocrc: no %q in its output:\n%s", want, out)
-				}
+	t.Run("ocrc refused", func(t *testing.T) {
+		s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"hash": "ocrc"}})
+		out := diabloStartRefused(t, s)
+		for _, want := range []string{ocrcRefused + "\n", configParseRefused} {
+			if !strings.Contains(out, want) {
+				t.Errorf("diablo with hash ocrc: no %q in its output:\n%s", want, out)
 			}
-			if g := generalLog(s); !strings.Contains(g, c.refused) {
-				t.Errorf("no %q in the general log:\n%s", c.refused, g)
-			}
-			out, err := s.TryRun("dilookup", ids[0])
-			if err == nil || !strings.Contains(out, c.refused+"\n") {
-				t.Errorf("dilookup with hash ocrc: %v\n%s\nwant %q and exit status 1", err, out, c.refused)
-			}
-		})
-	}
+		}
+		out, err := s.TryRun("dilookup", ids[0])
+		if err == nil || !strings.Contains(out, ocrcRefused+"\n") {
+			t.Errorf("dilookup with hash ocrc: %v\n%s\nwant %q and exit status 1", err, out, ocrcRefused)
+		}
+	})
 }

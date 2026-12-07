@@ -17,9 +17,8 @@ import (
 // HEAD.
 //
 // A site stores three articles with "hash prime" and stops. Started with "hash crc/prime",
-// diablo exits with status 1 and says `diablo.config: hash crc/prime: a second method after "/"
-// is no longer supported: use "hash crc" (history entries written with prime are no longer
-// found)`. Started again with "hash prime" on the same history and spool, IHAVE of the three
+// diablo exits with status 1 and says `diablo.config: hash crc/prime: a second lookup method
+// after "/" is no longer supported: use "hash crc"`. Started again with "hash prime" on the same history and spool, IHAVE of the three
 // gets 435 and STAT 223: prime itself stays. Fails on 9b74c4d8: diablo started with "hash
 // crc/prime".
 func TestDeepRevHistoryCompatHashRefused(t *testing.T) {

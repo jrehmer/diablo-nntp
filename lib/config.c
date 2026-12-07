@@ -198,8 +198,6 @@ LoadDiabloConfig(int ac, char **av)
     int versOk = 0;
     int exitMe = 0;
     int ignoredSpoolPath = 0;	/* a path_dnntpspool line (D-435) */
-    int hashOcrc = 0;		/* a hash ocrc line (D-437) */
-    char hashTwo[2][17] = { "", "" };	/* hash A/B: A and B (D-437) */
     int i;
     const char *diabloConfig;
     char configPath[PATH_MAX];
@@ -303,12 +301,10 @@ LoadDiabloConfig(int ac, char **av)
 		    optErr = 0;
 		} else if (strcasecmp(cmd, "hash") == 0) {
 		    /*
-		     * The ocrc method and a second method after "/" (tried
-		     * when the first misses, for a history from Diablo 1.13)
-		     * are no longer supported.  The history does not record
-		     * its method, so this line is all that tells of a history
-		     * written with them: stop with what to do, instead of
-		     * reading it with another method.
+		     * The ocrc method and a second lookup method after "/"
+		     * (tried when the first misses, for a history from
+		     * Diablo 1.13) are no longer supported: stop, saying what
+		     * to use, rather than go on with another method.
 		     */
 		    char *p2;
 		    if ((p2 = strchr(opt, '/')) != NULL)
@@ -316,12 +312,15 @@ LoadDiabloConfig(int ac, char **av)
 		    if (strcasecmp(opt, "ocrc") == 0) {
 			exitMe = 1;
 			optErr = 0;
-			hashOcrc = 1;	/* said after the last line */
+			fprintf(stderr, "diablo.config: hash ocrc is no longer supported: use hash crc (or prime)\n");
+			logit(LOG_CRIT, "diablo.config: hash ocrc is no longer supported: use hash crc (or prime)");
 		    } else if ((optErr = SetHashMethod(opt, &DOpts.HashMethod)) == 0 &&
 								p2 != NULL) {
-			exitMe = 1;	/* said after the last line */
-			snprintf(hashTwo[0], sizeof(hashTwo[0]), "%s", opt);
-			snprintf(hashTwo[1], sizeof(hashTwo[1]), "%s", p2);
+			exitMe = 1;
+			fprintf(stderr, "diablo.config: hash %s/%s: a second lookup method after \"/\" is no longer supported: use \"hash %s\"\n",
+							opt, p2, opt);
+			logit(LOG_CRIT, "diablo.config: hash %s/%s: a second lookup method after \"/\" is no longer supported: use \"hash %s\"",
+							opt, p2, opt);
 		    }
 		} else if (strcasecmp(cmd, "msgidhash") == 0) {
 		    optErr = 0;
@@ -609,40 +608,6 @@ LoadDiabloConfig(int ac, char **av)
 	if (ignoredSpoolPath) {
 	    fprintf(stderr, "diablo.config: path_dnntpspool is no longer used, ignored (dnntpspool.ctl is not read: its feeds go in dnewsfeeds)\n");
 	    logit(LOG_WARNING, "diablo.config: path_dnntpspool is no longer used, ignored (dnntpspool.ctl is not read: its feeds go in dnewsfeeds)");
-	}
-	/*
-	 * hash ocrc (D-437): what a change needs depends on msgidhash,
-	 * which may come after it.  With msgidhash hash the history and
-	 * the reader's overview index hold ocrc hashes of the Message-IDs;
-	 * with siphash only the group-name hashes that name the reader's
-	 * overview files (readergrouphash crc, md5 with /N) and the reader
-	 * cache's directories use the method.
-	 */
-	if (hashOcrc) {
-	    const char *todo = (DOpts.MsgIdHashMethod == MSGIDHASH_HASH) ?
-		"with msgidhash hash the history was written with it, so do not only change the line: set hash crc, build a new history with it into a new file and keep the old one, and give a reader a new overview (see the release notes)" :
-		"set hash crc; with msgidhash siphash the history does not use it, but with readergrouphash crc or md5 with /N the reader's overview file names do: give such a reader a new overview";
-
-	    fprintf(stderr, "diablo.config: hash ocrc is no longer supported: %s\n", todo);
-	    logit(LOG_CRIT, "diablo.config: hash ocrc is no longer supported: %s", todo);
-	}
-	/*
-	 * hash A/B (D-437): the second method was tried only with msgidhash
-	 * hash, and found only what the first missed if it is another one.
-	 */
-	if (hashTwo[0][0]) {
-	    int m1 = -1;
-	    int m2 = -1;
-	    char lost[96] = "";
-
-	    (void)SetHashMethod(hashTwo[0], &m1);
-	    if (DOpts.MsgIdHashMethod == MSGIDHASH_HASH &&
-		(SetHashMethod(hashTwo[1], &m2) != 0 || m2 != m1))
-		snprintf(lost, sizeof(lost), " (history entries written with %s are no longer found)", hashTwo[1]);
-	    fprintf(stderr, "diablo.config: hash %s/%s: a second method after \"/\" is no longer supported: use \"hash %s\"%s\n",
-					hashTwo[0], hashTwo[1], hashTwo[0], lost);
-	    logit(LOG_CRIT, "diablo.config: hash %s/%s: a second method after \"/\" is no longer supported: use \"hash %s\"%s",
-					hashTwo[0], hashTwo[1], hashTwo[0], lost);
 	}
 	CheckConfigOptions(0);
     } else {
