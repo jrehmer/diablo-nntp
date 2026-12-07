@@ -6,10 +6,13 @@ package e2e
 // and the master logs and skips a child that is not one of its reader, feed or DNS processes.
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -157,4 +160,63 @@ func TestReaderPipedGeneralLog(t *testing.T) {
 			t.Errorf("the master met a child it does not know:\n%s", d429Read(log))
 		}
 	})
+}
+
+// d429MasterLine is the line dreaderd's master logs for each reader session.
+const d429MasterLine = " dreaderd: connect to DEFAULT from "
+
+// TestReaderPipedGeneralLogProgramEnds: the log program the master of dreaderd writes its
+// general log to (path_generallog |prog) ends on its own (the test stops it with SIGTERM), and
+// the master reaps it. The master then no longer writes into that program's pipe: its general
+// log goes to syslog for about ten seconds, then the master starts the log program again, and
+// its "connect to DEFAULT from" line of a later reader session is in the piped log. The log
+// program the test writes puts its pid into prog.<parent pid>, which names the master's
+// program.
+//
+// Fails on 2bd31622: the master keeps the pipe of the program that ended and writes its lines
+// into it, so none of them reaches the log.
+func TestReaderPipedGeneralLogProgramEnds(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "piped.log")
+	prog := pgpvScript(t, dir, "logprog", "echo $$ > "+filepath.Join(dir, "prog.")+"$PPID", "exec cat >> "+log)
+	s := d429Site(t, prog)
+	pgpvStartReader(t, s)
+
+	// two sessions logged by the master: its forks are done and its program runs
+	for deadline := time.Now().Add(15 * time.Second); strings.Count(d429Read(log), d429MasterLine) < 2; time.Sleep(500 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the piped general log has fewer than two %q lines:\n%s", d429MasterLine, d429Read(log))
+		}
+		d429Session(t, s)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("prog.%d", s.Proc.Pid())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || p <= 0 {
+		t.Fatalf("pid of the master's log program: %q (%v)", b, err)
+	}
+	if err := syscall.Kill(p, syscall.SIGTERM); err != nil {
+		t.Fatalf("SIGTERM to the master's log program %d: %v", p, err)
+	}
+	// reader sessions take the master through its loop, where it reaps the program
+	for deadline := time.Now().Add(10 * time.Second); syscall.Kill(p, 0) == nil; time.Sleep(200 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the master's log program %d was not reaped within 10s", p)
+		}
+		d429Session(t, s)
+	}
+
+	from := len(d429Read(log))
+	for deadline := time.Now().Add(25 * time.Second); ; time.Sleep(time.Second) {
+		d429Session(t, s)
+		if strings.Contains(d429Read(log)[from:], d429MasterLine) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no %q line in the piped general log in the 25s after the master's log program %d ended:\n%s",
+				d429MasterLine, p, d429Read(log))
+		}
+	}
 }
