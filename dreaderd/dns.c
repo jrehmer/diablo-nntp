@@ -543,7 +543,11 @@ DnsTask(int fd, const char *id)
 		 * at some point.  JG200106061204
 		 */
 
-	    char hname[NI_MAXHOST];
+	    /*
+	     * hname holds a name of up to DNSHOSTLEN - 1 characters, as
+	     * dr_Host does: NI_MAXHOST is 255 with musl, one short of it.
+	     */
+	    char hname[NI_MAXHOST > DNSHOSTLEN ? NI_MAXHOST : DNSHOSTLEN];
 	    char ipname[NI_MAXHOST];
 	    const char *ip = NetAddrToSt(0, (struct sockaddr *)&dreq.dr_RSin, 1, 0, 0);
 
