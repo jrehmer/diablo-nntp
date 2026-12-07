@@ -1,0 +1,1 @@
+- The 16 original `XMakefile*` files (the build files of Matt Dillon's `xmake`) are removed from the source tree. The build (`./configure`, `make`, `make install`) never read them, so nothing changes for a site; the sources of earlier releases still have them (D-439).

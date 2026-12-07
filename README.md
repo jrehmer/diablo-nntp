@@ -2,7 +2,7 @@
 
 Diablo 6 supports building with GNU Make on Linux, Debian GNU/Hurd, FreeBSD, and illumos-based operating systems, as well as native BSD Make on FreeBSD. This guide also records the build-system conversion and the subsequent cross-platform source changes so that the repository and pull request retain a consolidated technical history.
 
-This build system replaces the requirement for Matt Dillon's `xmake` while preserving the original XMakefiles for reference.
+This build system replaces the requirement for Matt Dillon's `xmake`.
 
 **Current tested build identifier:** `6-CUR-20261024-BWH` (`VERS=6`, `SUBREV=CUR-20261024-BWH`). This denotes the selected build version, not confirmation of a published Git release or tag.
 
@@ -320,7 +320,7 @@ The `distclean` target is also available.
 
 Cleaning removes generated objects, libraries, executables and dependency files. `distclean` also removes `config.mk`, which `./configure` writes; `lib/vendor.h` keeps the options it set.
 
-It does not remove source files or the original XMakefiles.
+It does not remove source files.
 
 ## Installation
 
@@ -436,10 +436,6 @@ The final observed compiler-warning counts were **FreeBSD/Clang: 0; SmartOS/GCC:
 
 Compilation success does not guarantee complete runtime compatibility. These specific feed, storage, and expiration paths have been tested successfully, while other workflows and production-scale behavior still require validation.
 
-## Original Build System
-
-The original Matt Dillon `xmake` configuration files remain in the source tree for reference.
-
 The portable Makefiles are maintained separately:
 
 - `Makefile` — GNU Make.
@@ -453,7 +449,7 @@ This section documents the full effort for commit / PR reviewers. The `XMakefile
 
 ### A. Replace `xmake` and the `XMakefile` build workflow
 
-The original build relied on Matt Dillon's `xmake` and multiple `XMakefile` configurations. The conversion retains original `XMakefile` files as reference material while making standard Make implementations sufficient to build and install Diablo.
+The original build relied on Matt Dillon's `xmake` and multiple `XMakefile` configurations. The conversion makes standard Make implementations sufficient to build and install Diablo.
 
 - Add a top-level **GNU `Makefile`** for Linux, FreeBSD (`gmake`), and illumos (`gmake`). Detect the host OS with `uname -s` and select appropriate compiler flags and link dependencies.
 - Add a separate **native FreeBSD `BSDmakefile`**. Keep source lists and build targets synchronized without assuming GNU Make syntax is accepted by BSD Make (or vice versa).
