@@ -300,7 +300,9 @@ typedef struct AccessDef {		/* Define the access list	*/
  * version number.
  */
 #define ACCESS_CACHE_MAGIC	"\211DRACC\r\n"	/* 8 bytes, without the NUL */
-#define ACCESS_CACHE_VERSION	2	/* 2: Vserver host names of DNSHOSTLEN */
+#define ACCESS_CACHE_VERSION	3	/* 2: Vserver host names of DNSHOSTLEN;
+					 * 3: rd_MaxConnPerHost -1 when not set
+					 * (2 stored 0, now no limit) */
 #define ACCESS_CACHE_HDRSIZE	64
 
 #define ACCESS_CACHE_VSERVER	1	/* ah_Kind: cache.vserverdef */
