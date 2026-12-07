@@ -370,8 +370,6 @@ int TimeCounter = 100000;
 int CompressMode = COMPRESS_OFF;
 int CompressOn = 0;
 
-#ifdef	USE_ZLIB
-
 int32 CompressedBytes = 0;
 int32 RawBytes = 0;
 int32 CompressedBytesTotal = 0;
@@ -381,8 +379,6 @@ int CompressBufInPos = 0;
 char CompressBufIn[8192]; 
 char CompressBufOut[8192]; 
 int CompressNextFlush = 0;
-
-#endif	/* USE_ZLIB */
 
 char *HostName = NULL;
 char *OutboundIpName = NULL;
@@ -797,12 +793,10 @@ main(int ac, char **av)
 	Stats->SentStats.AcceptedBytes = 0.0;
 	GoneCnt = BadCnt = SpoolErrCnt = 0;
 
-#ifdef	USE_ZLIB
 	CompressedBytes = 0;
 	RawBytes = 0;
 	CompressedBytesTotal = 0;
 	RawBytesTotal = 0;
-#endif
 
 	OurMs = 0;
 	TheirMs = 0;
@@ -1637,10 +1631,8 @@ main(int ac, char **av)
 	    TheirMs += TheirMsTotal;
 	    MsCount += MsCountTotal;
 
-#ifdef	USE_ZLIB
             RawBytes += RawBytesTotal;
             CompressedBytes += CompressedBytesTotal;
-#endif
 
 	    /*
 	     * be nice
@@ -1847,14 +1839,12 @@ closeOutboundSession(int cfd)
     close(cfd);
     clearCommandBuffer();
     KillFd = -1;
-#ifdef USE_ZLIB
     if (CompressOn > 0) {
 	int r = deflateEnd(&Z_Strm);
 	if (r != Z_OK)
 	    logit(LOG_ERR, "deflateEnd error: %s", Z_Strm.msg);
 	CompressOn = 0;
     }
-#endif
 }
 
 void
@@ -2302,13 +2292,11 @@ connectTo(const char *hostName, const char *serviceName, int defPort)
 
     stprintf("%s %s connect: %d", HostName, CurrentBatchFile + CBFIndex, ConnectCount);
 
-#ifdef	USE_ZLIB
     if (CompressOn > 0) {
 	int r;
 	if ((r = deflateEnd(&Z_Strm)) != Z_OK)
 	    logit(LOG_ERR, "deflateEnd error: %s (at connect)", Z_Strm.msg);
     }
-#endif
     CompressOn = 0;
 
     ++Stats->SentStats.ConnectCnt;
@@ -2524,7 +2512,6 @@ connectTo(const char *hostName, const char *serviceName, int defPort)
 	/*
 	 * added to support compression, cmsedore@maxwell.syr.edu 12/4/97
 	 */
-#ifdef	USE_ZLIB
 	if (cfd >= 0 && CompressMode > 0) {
 	    int deflateOk;
 	    int code;
@@ -2578,7 +2565,6 @@ connectTo(const char *hostName, const char *serviceName, int defPort)
 	    CompressMode = COMPRESS_OFF;
 	    CompressOn = 0;
 	}
-#endif
 
 	if (cfd >= 0)
 	    stprintf("%s %s connect: %s", HostName, CurrentBatchFile + CBFIndex,
@@ -3060,9 +3046,7 @@ DumpArticle(int cfd, ArtMap *am)
 	 * below (see WireBareLF()).
 	 */
 	if (wireFormat && !HeaderOnlyFeed && !GenLinesHeader &&
-#ifdef USE_ZLIB
 			!CompressOn &&
-#endif
 			artSize > CMDBUFFSIZE &&
 			WireBareLF(ptr, 0, artSize, 0) < 0) {
 	    if (writeLarge(cfd, ptr, artSize) < 0)
@@ -3210,10 +3194,8 @@ DumpArticle(int cfd, ArtMap *am)
 		    goto failed;
 	    }
 	}
-#ifdef	USE_ZLIB
 	if (CompressOn > 0)
 	    flushCompressBuffer(cfd);
-#endif
 	credtime(THEIR_DELAY);
     }
     UnmapArticle(am);
@@ -3780,7 +3762,6 @@ logStats(const char *description)
 	    BadCnt,
 	    SpoolErrCnt
 	);
-#ifdef	USE_ZLIB
     if (CompressOn > 0)
 	dl_logit("%s compbytes=%lld decompbytes=%lld (%.2f%% compression)\n",
 	    description,
@@ -3788,7 +3769,6 @@ logStats(const char *description)
 	    (long long)RawBytes,
 	    RawBytes ? 100 - (((double)CompressedBytes / (double)RawBytes) * 100) : 0.0
 	);
-#endif
 
     Stats->SentStats.DeltaStart = t;
     Stats->SentStats.OfferedCnt = 0;
@@ -3801,12 +3781,10 @@ logStats(const char *description)
     Stats->SentStats.AcceptedBytes = 0.0;
     GoneCnt = BadCnt = SpoolErrCnt = 0;
 
-#ifdef	USE_ZLIB
     RawBytesTotal+=RawBytes;
     CompressedBytesTotal+=CompressedBytes;
     RawBytes=0;
     CompressedBytes=0;
-#endif
 
     MsCountTotal += MsCount;
     OurMsTotal += OurMs;
@@ -3855,7 +3833,6 @@ copyCommandBuffer(FILE *fo)
 void
 flushCompressBuffer(int cfd)
 {
-#ifdef	USE_ZLIB
     if (CompressBufInPos > 0) {
 	Z_Strm.next_in = (Bytef *)CompressBufIn;
 	Z_Strm.avail_in = CompressBufInPos;
@@ -3871,7 +3848,6 @@ flushCompressBuffer(int cfd)
 	}
 	CompressBufInPos = 0;
     }   
-#endif
 }
 
 int
@@ -4027,7 +4003,6 @@ int
 commandWrite(int cfd, const void *buf, int bytes, int artdata)
 {
     if (CompressOn > 0 && artdata != 2) {
-#ifdef	USE_ZLIB
 	while (bytes > 0) {
 	    CompressBufIn[CompressBufInPos++] = *(char *)buf++;
 	    bytes--;
@@ -4036,7 +4011,6 @@ commandWrite(int cfd, const void *buf, int bytes, int artdata)
 	}   
 	if (!artdata)
 	    flushCompressBuffer(cfd);
-#endif
     } else {
 	while (bytes > 0) {
 	    int n = sizeof(Cmd) - Cmde;
@@ -4934,7 +4908,6 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int *multiArtFile)
 	*psize = mc->mc_Size;
 
     if (cSize > 0) {
-#ifdef USE_ZLIB
 	char *p;
 	gzFile gzf;
 	int dfd;
@@ -5038,10 +5011,6 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int *multiArtFile)
 	p[tah.ArtLen] = 0;
 	*psize = tah.ArtLen + tah.HeadLen;
 	gzclose(gzf);
-#else
-	logit(LOG_CRIT, "Queue batch file indicates compressed file and compression not enabled");
-	cdfault(SPOOL_ERR, EOPNOTSUPP);
-#endif
     } else {
 	/*
 	 * An entry past the end of the file (truncated, or a bad queue

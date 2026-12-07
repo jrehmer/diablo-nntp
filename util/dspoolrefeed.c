@@ -377,7 +377,6 @@ ArticleHeader(const char *path, const History *h, char *buf, int bufSize, long *
     }
     *storeLen = (long)ah.StoreLen;
     if (SpoolCompressed(H_SPOOL(h->exp))) {
-#ifdef USE_ZLIB
 	gzFile gzf;
 	int dfd;
 
@@ -444,9 +443,6 @@ ArticleHeader(const char *path, const History *h, char *buf, int bufSize, long *
 	    }
 	}
 	gzclose(gzf);
-#else
-	return(-1);
-#endif
     } else {
 	long left = (long)h->bsize - ah.HeadLen;
 	off_t off = h->boffset + ah.HeadLen;

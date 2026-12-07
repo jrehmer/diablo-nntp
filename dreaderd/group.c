@@ -44,7 +44,6 @@
 #define	GZ_COMMENT	0x10
 #define	GZ_HEADCRC	0x02
 
-#ifdef USE_ZLIB
 /*
  * gzHeaderLen() - length of the gzip header at p (n bytes in the file), or 0
  * if it is not a deflate-compressed gzip header or runs past the end of the
@@ -80,7 +79,6 @@ gzHeaderLen(const unsigned char *p, size_t n)
 	return(0);
     return(o);
 }
-#endif
 
 Prototype void NNFeedOverview(Connection *conn);
 Prototype void FlushOverCache(void);
@@ -2280,7 +2278,6 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
     OverData *od;
     int count = 0;
     int hfd;
-#ifdef USE_ZLIB
     int tmpfd, zfd;
     unsigned char *zmap, *tmpmap, *zpos;
     size_t hl;
@@ -2289,7 +2286,6 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
     unsigned long zlen;
     z_stream z;
     int code;
-#endif
 
     if (create)
 	create = O_CREAT;
@@ -2315,8 +2311,7 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 	 */
 	if (hfd < 0 && create && OvCacheReclaim(errno))
 	    hfd = xopen(O_RDWR|create, 0644, "%s/%s", MyGroupHome, gfname);
-#ifdef USE_ZLIB
-	/* a data file dexpireover -z compressed (not without zlib) */
+	/* a data file dexpireover -z compressed */
 	if (hfd < 0 && ! create) {
 	    zfd = xopen(O_RDONLY, 0644, "%s/%s.gz", MyGroupHome, gfname);
 	    if (! (zfd < 0)) {
@@ -2437,7 +2432,6 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 		}
 	    }
 	}
-#endif
 
 	od->od_HFd = hfd;
 

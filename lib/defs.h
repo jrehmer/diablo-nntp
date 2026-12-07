@@ -137,7 +137,6 @@ typedef struct direct den_t;
 #endif
 #include	<radlib.h>
 #endif
-#ifdef	USE_ZLIB
 #if _FILE_OFFSET_BITS == 64 && !defined(_LARGEFILE64_SOURCE)
 /* work around 64 bit confusion in zlib.h */
 #define _LARGEFILE64_SOURCE
@@ -147,7 +146,6 @@ typedef struct direct den_t;
 #undef off64_t
 #else
 #include	<zlib.h>
-#endif
 #endif
 
 /* For libfarse compatibility */
@@ -902,8 +900,6 @@ typedef struct FeedStats {
  * cmsedore@maxwell.syr.edu 12/4/97
  */
 
-#ifdef USE_ZLIB
-
 #define COMPRESS_BUFFER_LENGTH 8192
 
 typedef struct compressBuffer {
@@ -914,8 +910,6 @@ typedef struct compressBuffer {
   z_stream		z_str;
 } CompressBuffer;
 
-#endif
-
 typedef struct Buffer {
     int			bu_Beg;
     int			bu_NLScan;
@@ -923,14 +917,9 @@ typedef struct Buffer {
     int			bu_BufMax;	/* normal maximum	*/
     int			bu_DataMax;	/* extended maximum	*/
     int			bu_Fd;
-#ifdef USE_ZLIB
     gzFile		bu_gzFile;
     int			bu_gzWrote;
     CompressBuffer	*bu_CBuf;
-#else
-    char		*bu_CBuf;
-    char		*bu_gzFile;
-#endif
     int			bu_BufSize;
     int			bu_Error;
     char		*bu_Data;	/* included/extended buffer	*/
