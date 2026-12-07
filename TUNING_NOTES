@@ -142,12 +142,6 @@ online readers or more.
     properly.  This is known to work on Sun, Solaris, IRIX, AIX, and
     of course FreeBSD.
 
-    BSDI releases including 3.0 are known to have serious problems
-    with mmap() and it is not suggested that you run diablo on it.
-    The most recent BSDI releases (as of Oct 1998 when this document
-    was originally written) should have no problem with Diablo's use
-    of mmap().
-
     SYSV SHARED MEMORY is required.  All major platforms support this,
     but Solaris uses ridiculously tiny kernel hard limits for shared
     memory and you will have to bump them up significantly in order to

@@ -71,9 +71,8 @@ func TestDnocemQueueDataFileError(t *testing.T) {
 // its .gz (as dexpireover -z leaves it) with its deflate stream broken (the first block header
 // made a reserved block type): gzread() fails with a zlib data error, which sets no errno. dnocem
 // -Q -r exits 1, keeps the notice, and the log line names zlib's own error ("invalid block
-// type"), not an unrelated strerror(errno). Skipped without zlib.
+// type"), not an unrelated strerror(errno).
 func TestDnocemQueueGzipDataError(t *testing.T) {
-	skipWithoutZlib(t)
 	k := newNocemKeys(t)
 	id := msgID(t)
 	s, _, c := nocemReader(t, k, nil, newArticle(id, "e2e.test", "spam", "body"))

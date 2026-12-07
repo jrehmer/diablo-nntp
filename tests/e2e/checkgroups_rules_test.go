@@ -175,12 +175,16 @@ func TestCheckgroupsMaxdocheckgroups(t *testing.T) {
 		log := cgDone(t, s)
 		cgWant(t, s, log, []string{"aaa.first", "e2e.newa", "e2e.newk"}, nil)
 	})
-	t.Run("maxcheckgroups keeps its meaning", func(t *testing.T) {
-		// the first group of the message (aaa.first) picks the limit for all its changes
+	t.Run("first group's limit is its own", func(t *testing.T) {
+		// the limit for aaa.* covers only aaa.first, the first group of the message: the 11
+		// e2e additions count for the default and are over it, so nothing is made
 		lines := append([]string{"aaa.first\tFirst."}, eleven...)
-		s := cgSite(t, []string{"e2e.test"}, cgLogLine+"maxcheckgroups:*:aaa.*:20\ncheckgroups:*:*:doit\n", lines...)
+		s := cgSite(t, []string{"e2e.test"}, cgLogLine+"/maxdocheckgroups/:*:aaa.*:20\ncheckgroups:*:*:doit\n", lines...)
 		log := cgDone(t, s)
-		cgWant(t, s, log, []string{"aaa.first", "e2e.newa", "e2e.newk"}, nil)
+		cgWant(t, s, log, []string{"e2e.test"}, []string{"aaa.first", "e2e.newa", "e2e.newk"})
+		if !strings.Contains(log, "12 to add, 0 to change, 0 to remove (limit 10): NOT made") {
+			t.Errorf("control log:\n%s", log)
+		}
 	})
 	t.Run("one limit exceeded", func(t *testing.T) {
 		s := cgSite(t, []string{"e2e.test"}, cgLogLine+"/maxdocheckgroups/:*:e2e.newa|e2e.newb:1\ncheckgroups:*:*:doit\n", eleven[:4]...)

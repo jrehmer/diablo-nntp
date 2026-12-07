@@ -2930,7 +2930,6 @@ DoSession(int fd, int count)
 	    } else if (p && strcasecmp(p, "reader") == 0) {
 		/* a transit-only server (RFC 3977 5.3) */
 		xfprintf(fo, "502 Transit service only\r\n");
-#ifdef	USE_ZLIB
 	    } else if (p && strcasecmp(p, "compress") == 0) {
 		/* added for compression support */
 		if (bi->bu_CBuf != NULL) {
@@ -2948,7 +2947,6 @@ DoSession(int fd, int count)
 			xfprintf(fo, "207 Compression enabled\r\n");
 		    }
 		}
-#endif
 	    } else {
 		syntax = 1;
 	    }
@@ -3046,7 +3044,6 @@ DoSession(int fd, int count)
 	}
     }
 
-#ifdef	USE_ZLIB
     if (bi->bu_CBuf) {
 	logit(LOG_INFO, "%-20s compbytes=%.0f decompbytes=%.0f (%.2f%% compression) addr=%s",
 			HName,
@@ -3056,7 +3053,6 @@ DoSession(int fd, int count)
 			HAddr
 	);
     }
-#endif
 
     if (SessionExitReq)
 	logit(LOG_INFO, "%s: session ended by the master (exit or pause) addr=%s", HName, HAddr);
@@ -4261,9 +4257,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		h.bsize = bsize(buffer) + sizeof(artHdr);
 		artFd = ArticleFile(&h, &bpos);
 		if (artFd >= 0) {
-#ifdef USE_ZLIB
 		    zstore = (CompressLvl >= 0 && CompressLvl <= 9);
-#endif
 		    h.bsize = bsize(buffer) + sizeof(artHdr);
 		    /* all of it goes to disk, the padding too */
 		    memset(&artHdr, 0, sizeof(artHdr));
@@ -4291,10 +4285,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		     * descriptor for the spool file may be closed while we
 		     * hold the lock on it (see ArticleOpen()).
 		     */
-#ifdef USE_ZLIB
 		    if (zstore)
 			bflushgz(buffer, CompressLvl);
-#endif
 		} else {
 		    artError |= LAERR_IO;
 		}
@@ -4314,7 +4306,6 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	     * Write out the article
 	     */
 	    h.boffset = (uint32)bpos;
-#ifdef USE_ZLIB
 	    if (zstore) {
 		off_t filePos;
 
@@ -4328,7 +4319,6 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 							strerror(errno));
 		lseek(artFd, filePos, SEEK_SET);
 	    }
-#endif
 	    bwrite(buffer, &z, 1);		/* terminator (sanity check) */
 	    bflush(buffer);
 	    if (DebugOpt > 1)
@@ -6028,7 +6018,6 @@ ArticleFileIdle(Buffer *bi)
 	    break;
     if (i == MAXDIABLOFDCACHE || bi->bu_Beg < bi->bu_End)
 	return;
-#ifdef	USE_ZLIB
     /*
      * Compressed input not yet inflated, or inflated output still pending
      * (bgets() sets avail_out to -1 when the last inflate filled its buffer):
@@ -6037,7 +6026,6 @@ ArticleFileIdle(Buffer *bi)
     if (bi->bu_CBuf && (bi->bu_CBuf->z_str.avail_in > 0 ||
 	bi->bu_CBuf->z_str.avail_out == (uInt)-1))
 	return;
-#endif
     pfd.fd = bi->bu_Fd;
     pfd.events = POLLIN;
     pfd.revents = 0;
@@ -6108,7 +6096,6 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
     *compressedFormat = (tah.StoreType & STORETYPE_GZIP) ? 1 : 0;
 
     if (*compressedFormat) {
-#ifdef USE_ZLIB
 	char *p;
 	off_t zoff = h->boffset + sizeof(SpoolArtHdr);
 	int hashdr = 1;
@@ -6162,9 +6149,6 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 	p[tah.ArtLen] = 0;
 	*artSize = tah.ArtLen + tah.HeadLen;
 	*compressedFormat = 1;
-#else
-        logit(LOG_ERR, "Article was stored compressed and compression support has not been enabled\n");
-#endif
     } else {
 	    /*
 	     * The spool header is data from disk: SendArticle() steps

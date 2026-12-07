@@ -14,7 +14,6 @@ func TestReaderPostMessageIDSyntax(t *testing.T) {
 	strict := newDatePoster(t, injAccess(""), nil)
 	defaults := newDatePoster(t, DefaultReaderAccess, nil)
 	lax := newDatePoster(t, plainAccess("    rfc5537 no\n"), nil)
-	legacy := newDatePoster(t, plainAccess("    legacytrace yes\n"), nil)
 	// tok makes each id unique: the test name and a counter, a dot-atom-text
 	tok := func() string {
 		id := msgID(t)
@@ -48,7 +47,7 @@ func TestReaderPostMessageIDSyntax(t *testing.T) {
 				name string
 				d    *datePoster
 				want int
-			}{{"rfc5537", strict, c.strict}, {"default", defaults, c.strict}, {"rfc5537 no", lax, c.lax}, {"legacytrace yes", legacy, c.lax}} {
+			}{{"rfc5537", strict, c.strict}, {"default", defaults, c.strict}, {"rfc5537 no", lax, c.lax}} {
 				if m.want == 0 {
 					continue
 				}

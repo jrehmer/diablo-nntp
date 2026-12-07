@@ -143,7 +143,6 @@ func TestFilterUnreadArticlesJudged(t *testing.T) {
 
 	for _, mode := range []string{"compressed", "compressed-wireformat"} {
 		t.Run(mode, func(t *testing.T) {
-			skipWithoutZlib(t)
 			conf := map[string]string{}
 			want := byte(stGzip)
 			if mode == "compressed-wireformat" {
@@ -209,7 +208,6 @@ func TestFilterBadRecordPassesLogged(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctl := ""
 			if tc.gzip {
-				skipWithoutZlib(t)
 				ctl = compressedSpoolCtl
 			}
 			s := filterSite(t, rawDotFilter, ctl, nil)
