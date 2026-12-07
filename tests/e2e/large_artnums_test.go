@@ -827,7 +827,7 @@ func feedRaw(t *testing.T, s *Site, ids []string, arts [][]string, bareLF bool) 
 // staleS and staleN: in the stale-record fixture S = 2^31+1 is never written, N = S+1 is.
 const (
 	staleS int64 = 1<<31 + 1 // not untyped: as a ...any argument that is an int, 32 bits on 386
-	staleN = staleS + 1
+	staleN       = staleS + 1
 )
 
 // newStaleSite: the article 1 is fed, then (NE moved up to S, or in slave mode by its Xref:)

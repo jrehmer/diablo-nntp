@@ -614,7 +614,7 @@ TestFeederXrefFoldedActiveDrop 0.07
 TestFeederXrefFoldedLimit 0.05
 TestFeederXrefLongLine 2.04
 TestFeederXrefLongLineLimit 0.05
-TestFeederXrefNumberWraps 0.04
+TestFeederXrefNumberTop 0.30
 TestFeederXrefSyncBadNumber 0.10
 TestFeederXrefSyncMissingGroupActiveDrop 0.07
 TestFeederXrefSyncMissingGroupNoDrop 0.05
@@ -891,8 +891,11 @@ TestReaderControlLogLockFailure 0.47
 TestReaderLargeArtnums 0.30
 TestReaderLargeArtnumsAlias 0.14
 TestReaderLargeArtnumsDataFileOnce 0.42
+TestReaderLargeArtnumsGzLateWrite 0.60
 TestReaderLargeArtnumsMessageIDForms 0.08
 TestReaderLargeArtnumsNextLastWindow 0.25
+TestReaderLargeArtnumsScoreboard 0.30
+TestReaderLargeArtnumsSlaveOrder 0.20
 TestReaderLargeArtnumsStaleRecord 0.90
 TestReaderLargeArtnumsTooBig 0.13
 TestReaderLargeArtnumsTooBigNoGroup 0.06
