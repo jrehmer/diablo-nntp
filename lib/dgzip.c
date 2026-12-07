@@ -471,4 +471,3 @@ SpoolGunzip(int fd, off_t off, char *buf, int len)
 	return(-1);
     return(0);
 }
-
