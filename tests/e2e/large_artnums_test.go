@@ -379,25 +379,66 @@ func TestDgrpctlMasscancelLargeArtnum(t *testing.T) {
 	}
 }
 
-// TestFeederXrefNumberWraps: the feeder numbers an article for its Xref: header (active on,
-// no Xref slave) with NX + 1, up to 2^63-1, and the number after 2^63-1 is 1, never 0 (RFC
-// 3977 section 6: numbers start at 1). **Fails** on ad439cb5: NX + 1 overflowed and the
-// masked result gave "Xref: ... e2e.test:0" and NX=0000000000.
-func TestFeederXrefNumberWraps(t *testing.T) {
+// TestFeederXrefNumberTop: the feeder numbers an article for its Xref: header (active on, no
+// Xref slave) with NX + 1, up to 2^63-1; after that a group gets no number, as dreaderd gives
+// none when it numbers itself (AssignArticleNo(), "local article numbering exhausted"). With
+// NX of e2e.test at 2^63-2: the article to e2e.test and e2e.other gets "e2e.test:<2^63-1>
+// e2e.other:2"; the next such article only "e2e.other:3"; an article to e2e.test alone no
+// Xref: at all, and is still accepted. NX stays 2^63-1, and general.log says why. End to end,
+// an xref slave reader (readerxrefslavehost) fed the three articles as the feeder stored them
+// numbers them so: e2e.test ends at 2^63-1 with the first article (STAT), e2e.other at 3, and
+// nothing goes below the reader's window. **Fails** on ad439cb5: NX + 1 overflowed and
+// "e2e.test:0" went out (NX=0000000000); on a3f3aba8 "e2e.test:1", which the slave reader took
+// as article 1 of e2e.test, 2^63-2 below its window, with NB set to 1.
+func TestFeederXrefNumberTop(t *testing.T) {
 	s := deepRevXrefSite(t, nil)
 	p := s.Peer(t)
+	const both = "e2e.test,e2e.other"
 	id := msgID(t)
-	if x, want := deepRevXref(t, p, id, newArticle(id, "e2e.test", "xref top", "body")), PathHost+" e2e.test:1"; x != want {
+	if x, want := deepRevXref(t, p, id, newArticle(id, both, "xref top", "body")), PathHost+" e2e.test:1 e2e.other:1"; x != want {
 		t.Fatalf("Xref of the first article: %q, want %q", x, want)
 	}
+	top := strconv.FormatInt(math.MaxInt64, 10)
 	s.Run(t, "dgrpctl", "-s", "adjust", "e2e.test", "NX", "="+strconv.FormatInt(math.MaxInt64-1, 10))
-	for _, want := range []string{strconv.FormatInt(math.MaxInt64, 10), "1"} {
+	var ids []string
+	var stored [][]string
+	for _, a := range []struct{ groups, want string }{
+		{both, PathHost + " e2e.test:" + top + " e2e.other:2"},
+		{both, PathHost + " e2e.other:3"},
+		{"e2e.test", ""},
+	} {
 		id := msgID(t)
-		if x := deepRevXref(t, p, id, newArticle(id, "e2e.test", "xref top", "body")); x != PathHost+" e2e.test:"+want {
-			t.Errorf("Xref: %q, want %q", x, PathHost+" e2e.test:"+want)
+		if x := deepRevXref(t, p, id, newArticle(id, a.groups, "xref top", "body")); x != a.want {
+			t.Errorf("Xref of an article to %s: %q, want %q", a.groups, x, a.want)
 		}
+		p.ExpectCmd(220, "ARTICLE %s", id)
+		ids, stored = append(ids, id), append(stored, p.ReadDotLines())
 	}
 	p.ExpectCmd(205, "QUIT")
+	if rec := s.Run(t, "dkp", "-r", filepath.Join(s.Dir, "dactive.kp"), "e2e.test"); !strings.Contains(rec, "NX="+top) {
+		t.Errorf("active record of e2e.test: %q, want NX=%s", rec, top)
+	}
+	if l := generalLog(s); strings.Count(l, "no number for e2e.test: article numbers exhausted") != 2 {
+		t.Errorf("general.log: want two notes \"no number for e2e.test: article numbers exhausted\":\n%s", l)
+	}
+
+	_, spool := spoolStore(t)
+	r := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readerxrefslavehost": PathHost}})
+	nb := strconv.FormatInt(math.MaxInt64-1, 10)
+	r.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "="+strconv.FormatInt(math.MaxInt64-2, 10))
+	r.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "="+nb)
+	feedRaw(t, r, ids, stored, false)
+	largeGroupHighIn(t, r, "e2e.other", 3)
+	if rec := r.Run(t, "dkp", "-r", filepath.Join(r.Dir, "dactive.kp"), "e2e.test"); !strings.Contains(rec, "NB="+nb) ||
+		!strings.Contains(rec, "NE="+top) {
+		t.Errorf("active record of e2e.test on the slave reader: %q, want NB=%s and NE=%s", rec, nb, top)
+	}
+	c := r.Reader(t)
+	c.ExpectCmd(211, "GROUP e2e.test")
+	if line := c.ExpectCmd(223, "STAT %s", top); !strings.Contains(line, ids[0]) {
+		t.Errorf("STAT %s on the slave reader: %q, want %s", top, line, ids[0])
+	}
+	c.ExpectCmd(205, "QUIT")
 }
 
 // cheNewArt is the offset of che_NewArt in a cache.hits entry (after che_LastHi; see cheSize).

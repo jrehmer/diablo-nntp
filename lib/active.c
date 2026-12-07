@@ -283,20 +283,29 @@ GenerateXRef(Buffer *b, const char *nglist, const char *npName, const char *ctl)
 		int f2len;
 		const char *f1 = KPDBGetField(rec, recLen, "NE", &f1len, NULL);
 		const char *f2 = KPDBGetField(rec, recLen, "NX", &f2len, NULL);
+		artno_t last = (f1 || f2) ? strtoll(f2 ? f2 : f1, NULL, 10) : 0;
 
-		if (f1 || f2) {
+		if ((f1 || f2) && last == LL_MAX) {
+		    /*
+		     * No number follows the largest artno_t: the group gets
+		     * no Xref: entry, so an xref slave reader gives it no
+		     * number either, as dreaderd's own numbering gives none
+		     * at that point (AssignArticleNo()).  NX + 1 overflowed
+		     * there; its masked value 0 (or 1) went out in the
+		     * Xref:, below the reader's NB..NE window (D-344).  The
+		     * group still counts as found for activedrop: the
+		     * article is carried, without a number in it.
+		     */
+		    KPDBUnlock(DActiveDB, rec);
+		    logit(LOG_ERR, "Xref: no number for %s: article numbers exhausted at %lld",
+			  group, last);
+		    ++count;
+		} else if (f1 || f2) {
 		    artno_t n;
 		    char buf[20];
 
-		    /*
-		     * The next number wraps after LL_MAX, in unsigned
-		     * arithmetic (LL_MAX + 1 overflowed artno_t), and to 1:
-		     * there is no article 0 (RFC 3977 section 6) (D-344).
-		     */
-		    n = (artno_t)(((unsigned long long)strtoll(f2 ? f2 : f1,
-				NULL, 10) + 1) & 0x7FFFFFFFFFFFFFFFULL);
-		    if (n == 0)
-			n = 1;
+		    /* there is no article 0 (RFC 3977 section 6) */
+		    n = (last < 1) ? 1 : last + 1;
 
 		    sprintf(buf, "%010lld", n);
 		    KPDBWrite(DActiveDB, group, "NX", buf, KP_UNLOCK);
