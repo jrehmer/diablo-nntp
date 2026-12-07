@@ -185,8 +185,10 @@ While the realtime dnewslink still has the queue file rotated last
 locked (it is still sending it: delayfeed, a slow peer), dspoolout does
 not rotate the active file and starts no other realtime dnewslink; the
 realtime dnewslink goes on with the active file once it is done.
-If the active file is missing, dspoolout creates an empty one so the
-realtime dnewslink can detect the rotation even when no articles arrive.
+After this run's dicmd flush succeeds, dspoolout creates an empty active
+file if the last rotated queue file is still locked and the active file
+is still missing.  The realtime dnewslink can then detect the rotation
+even when no articles arrive.
 
 .SH "SEE ALSO"
 dcancel(8),
