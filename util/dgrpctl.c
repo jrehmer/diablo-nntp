@@ -240,15 +240,16 @@ massCancelNumber(OverInfo *ov, const char *group, const OverArt *oa,
 	return(-1);
     for (c = artNo; r < 0 && c >= 1 && tries < MASSCANCEL_TRIES;
 					c -= OA_ARTNOMASK + 1, ++tries) {
-	char path[PATH_MAX];
 	const char *gfname = GFName(group, GRPFTYPE_DATA,
 				    c & ~(artno_t)ov->ov_DataEntryMask, 1,
 				    ov->ov_Iter, &DOpts.ReaderGroupHashMethod);
-	int fd;
+	/*
+	 * xopen(), as GetOverInfo() opens the group's over file: a name
+	 * too long for PATH_MAX is not opened.
+	 */
+	int fd = xopen(O_RDONLY, 0, "%s/%s", PatExpand(GroupHomePat), gfname);
 
-	if (snprintf(path, sizeof(path), "%s/%s", PatExpand(GroupHomePat),
-					gfname) >= (int)sizeof(path) ||
-	    (fd = open(path, O_RDONLY)) < 0)
+	if (fd < 0)
 	    break;
 	if (pread(fd, buf, oa->oa_Bytes, oa->oa_SeekPos) != oa->oa_Bytes) {
 	    close(fd);
