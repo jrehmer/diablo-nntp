@@ -197,7 +197,7 @@ func TestDspooloutNobatchRealtimeRestart(t *testing.T) {
 }
 
 // TestDspooloutNobatchKeepsAllFiles (D-425 r8): a realtime label with nobatch keeps every
-// queue file unless a maxqueue is set, and dspoolout still starts its realtime dnewslink with
+// queue file unless a positive maxqueue is set, and dspoolout still starts its realtime dnewslink with
 // all of them waiting. Five old queue files and an entry in the active file, one dspoolout run:
 // all six must stay (S00000 to S00005), and the realtime dnewslink is started. "no maxqueue":
 // none in the label or GLOBAL. "dnntpspool.ctl": the legacy line "fake 127.0.0.1 realtime
@@ -544,6 +544,8 @@ end
 //     and one dnewslink of the site. Then the peer lets the first article go; both articles
 //     must reach it, each once, and only S00000 is left (the dnewslink removes S00001 once
 //     sent).
+//   - "quiet": no second article arrives before the next dspoolout. The held worker must
+//     get an empty active file and retire S00001 without waiting for more articles.
 //   - "worker gone" (control): the realtime dnewslink is killed before the third run, so no
 //     one holds S00001; the third run must rotate the active file to S00002 and start a new
 //     realtime dnewslink, as before.
@@ -552,11 +554,7 @@ end
 // second realtime dnewslink on the new one; the first, done with S00001, found the active
 // file locked and exited, so nothing sent the second article. "worker gone" passes there too.
 func TestDspooloutNobatchSlowWorkerKeepsActive(t *testing.T) {
-	for _, gone := range []bool{false, true} {
-		name := "busy"
-		if gone {
-			name = "worker gone"
-		}
+	for _, name := range []string{"busy", "worker gone", "quiet"} {
 		t.Run(name, func(t *testing.T) {
 			var (
 				mu       sync.Mutex
@@ -611,13 +609,56 @@ end
 			if _, err := os.Stat(filepath.Join(q, OutLabel+".S00001")); err != nil {
 				t.Fatalf("dspoolout did not rotate the active file to S00001: %v; output:\n%s", err, out)
 			}
+			if name == "quiet" {
+				// No later article recreates the active path during this run.
+				if _, err := os.Stat(active); !os.IsNotExist(err) {
+					t.Fatalf("active file after the first rotation: want ENOENT, got %v", err)
+				}
+				worker := sitePids(t, s, "dnewslink")
+				if len(worker) != 1 {
+					t.Fatalf("dnewslink processes while the peer holds its reply: %v, want one", worker)
+				}
+				out = s.Run(t, "dspoolout")
+				if strings.Contains(out, d425RunRealtime) || strings.Contains(out, d425RunBatch) {
+					t.Fatalf("dspoolout started another dnewslink:\n%s", out)
+				}
+				if pids := sitePids(t, s, "dnewslink"); !slices.Equal(pids, worker) {
+					t.Fatalf("dnewslink processes after dspoolout: %v, want %v", pids, worker)
+				}
+				if left := d425Queue(t, q); !slices.Equal(left, []int{0, 1}) {
+					t.Fatalf("queue files while the reply is held: %v, want S00000 and S00001", left)
+				}
+				if st, err := os.Stat(active); err != nil {
+					t.Fatalf("missing replacement active file while the feed is quiet: %v", err)
+				} else if !st.Mode().IsRegular() || st.Size() != 0 {
+					t.Fatalf("replacement active file: mode %v, size %d, want an empty regular file", st.Mode(), st.Size())
+				}
+
+				once.Do(func() { close(release) })
+				testkit.WaitFor(t, 20*time.Second, "S00001 removed before another article arrives", func() bool {
+					_, err := os.Stat(filepath.Join(q, OutLabel+".S00001"))
+					return os.IsNotExist(err)
+				})
+				if left := d425Queue(t, q); !slices.Equal(left, []int{0}) {
+					t.Fatalf("queue files after the reply: %v, want only S00000", left)
+				}
+				later := s.Inject(t, "e2e.test", 1)[0]
+				testkit.WaitFor(t, 20*time.Second, "the peer to accept "+later, func() bool { return slices.Contains(got.list(), later) })
+				if ids := got.list(); !slices.Equal(ids, []string{first, later}) {
+					t.Errorf("peer accepted %q, want %q then %q exactly once", ids, first, later)
+				}
+				if pids := sitePids(t, s, "dnewslink"); !slices.Equal(pids, worker) {
+					t.Errorf("dnewslink processes after sending the later article: %v, want %v", pids, worker)
+				}
+				return
+			}
 			second := s.Inject(t, "e2e.test", 1)[0]
 			testkit.WaitFor(t, 20*time.Second, "the second article in the active file", func() bool {
 				st, err := os.Stat(active)
 				return err == nil && st.Size() > 0
 			})
 
-			if gone {
+			if name == "worker gone" {
 				for _, pid := range sitePids(t, s, "dnewslink") {
 					_ = syscall.Kill(pid, syscall.SIGKILL)
 				}
@@ -628,7 +669,7 @@ end
 			time.Sleep(1100 * time.Millisecond) // a later dspoolout run, as from cron
 			out = s.Run(t, "dspoolout")
 			_, s2err := os.Stat(filepath.Join(q, OutLabel+".S00002"))
-			if gone {
+			if name == "worker gone" {
 				if s2err != nil {
 					t.Errorf("dspoolout did not rotate the active file to S00002 with no dnewslink on S00001: %v; output:\n%s", s2err, out)
 				}
@@ -663,3 +704,92 @@ end
 		})
 	}
 }
+
+// An open error other than ENOENT leaves the active queue and its entries for the next run.
+func TestDspooloutNobatchQueueLockOpenError(t *testing.T) {
+	so := preloadShim(t, "queueopenfail", d425QueueOpenFail)
+	peer, _ := newPeer(t, &fakeserver.PeerOptions{})
+	s, q := d425Site(t, peer, "    realtime on\n    nobatch on\n", "")
+	d425Backlog(t, q, 1)
+	active := filepath.Join(q, OutLabel)
+	before, err := os.Stat(active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	numbered := OutLabel + ".S00000"
+	s.Env = append(s.Env, lockFaultEnv(so), "QUEUE_OPEN_FAIL="+numbered)
+	out := s.Run(t, "dspoolout")
+	if log := generalLog(s); !strings.Contains(log, "cannot open queue file "+numbered+" to test its lock:") {
+		t.Errorf("missing open-error diagnostic for %s in general log:\n%s", numbered, log)
+	}
+	if strings.Contains(out, d425RunRealtime) || strings.Contains(out, d425RunBatch) {
+		t.Errorf("dspoolout started a dnewslink after the lock check failed:\n%s", out)
+	}
+	if pids := sitePids(t, s, "dnewslink"); len(pids) != 0 {
+		t.Errorf("dnewslink processes after failed lock check: %v, want none", pids)
+	}
+	if after, err := os.Stat(active); err != nil || !os.SameFile(before, after) {
+		t.Errorf("active file changed after the failed lock check: %v", err)
+	}
+	if b, err := os.ReadFile(active); err != nil || string(b) != string(d425Entry(1)) {
+		t.Errorf("active file after failed lock check: %q, %v", b, err)
+	}
+	if left := d425Queue(t, q); !slices.Equal(left, []int{0}) {
+		t.Errorf("queue files after failed lock check: %v, want only S00000", left)
+	}
+}
+
+// dspoolout works in dqueue and passes the label-relative queue pathname to open().
+const d425QueueOpenFail = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+
+static int
+queue_open(const char *name, const char *path, int flags, va_list ap)
+{
+    const char *target = getenv("QUEUE_OPEN_FAIL");
+    int (*real)(const char *, int, ...);
+    mode_t mode = 0;
+
+    if (target && strcmp(path, target) == 0 && (flags & O_ACCMODE) == O_RDWR) {
+	errno = EIO;
+	return -1;
+    }
+    if (flags & O_CREAT)
+	mode = (mode_t)va_arg(ap, int);
+    real = (int (*)(const char *, int, ...))dlsym(RTLD_NEXT, name);
+    return real(path, flags, mode);
+}
+
+int
+open(const char *path, int flags, ...)
+{
+    va_list ap;
+    int fd;
+
+    va_start(ap, flags);
+    fd = queue_open("open", path, flags, ap);
+    va_end(ap);
+    return fd;
+}
+
+#ifdef __GLIBC__	/* glibc with _FILE_OFFSET_BITS=64 */
+int
+open64(const char *path, int flags, ...)
+{
+    va_list ap;
+    int fd;
+
+    va_start(ap, flags);
+    fd = queue_open("open64", path, flags, ap);
+    va_end(ap);
+    return fd;
+}
+#endif
+`
