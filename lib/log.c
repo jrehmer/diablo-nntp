@@ -9,6 +9,7 @@
 Prototype void OpenLog(const char *ident, int option);
 Prototype void ChownGeneralLog(uid_t uid, gid_t gid);
 Prototype void CloseLog(LogInfo *LI, int killit);
+Prototype int LogProgEnded(pid_t pid, const char *how);
 Prototype void Log(LogInfo *LI, int priority, const char *ctl, ...);
 Prototype void VLog(LogInfo *LI, int priority, const char *ctl, va_list va);
 Prototype void logit(int priority, const char *ctl, ...);
@@ -343,6 +344,45 @@ CloseLog(LogInfo *LI, int killit)
 	if (pid > 0)
 	    reapProg(pid);
     }
+}
+
+/*
+ * LogProgEnded() - pid is a child the caller has reaped, which ended as
+ *		    how ("exit status 1", "signal 15").  When it is the
+ *		    running program of a "|prog" log, which ended on its
+ *		    own, that log's pipe is closed and its pid forgotten:
+ *		    otherwise the lines that follow went into a pipe nobody
+ *		    reads, and a later CloseLog() signalled a pid that may
+ *		    by then be another process's.  The end is reported with
+ *		    syslog(), and the log goes to syslog until openLog()
+ *		    starts the program again at its next check, ten seconds
+ *		    on, as when the program cannot be started.  Returns 1
+ *		    for such a pid, else 0.
+ */
+int
+LogProgEnded(pid_t pid, const char *how)
+{
+    LogInfo *logs[] = { &GeneralLog, &IncomingLog, &PathLog, &ArtLog, &PostLog };
+    int i;
+
+    for (i = 0; pid > 0 && i < (int)arysize(logs); ++i) {
+	LogInfo *LI = logs[i];
+
+	if (LI->Pid != pid)
+	    continue;
+	syslog(LOG_ERR, "log program %s (pid %d) ended (%s), logging to syslog until it is started again",
+	    LI->Fname + 1, (int)pid, how);
+	LI->Pid = -1;
+	if (LI->Fd != NULL) {
+	    fclose(LI->Fd);
+	    LI->Fd = NULL;
+	}
+	LI->LastInode = 0;
+	LI->UseSyslog = 1;
+	LI->NextCheck = time(NULL) + 10;
+	return(1);
+    }
+    return(0);
 }
 
 void

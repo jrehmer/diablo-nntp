@@ -1207,6 +1207,8 @@ main(int ac, char **av)
 		     * Another child of the master, such as a log program
 		     * (path_generallog |prog) that CloseLog() stopped but
 		     * could not wait for: reaped here, logged, skipped.
+		     * The log program still in use, which ended on its
+		     * own, is retired and reported by LogProgEnded().
 		     */
 		    char how[32];
 
@@ -1216,8 +1218,9 @@ main(int ac, char **av)
 			snprintf(how, sizeof(how), "signal %d", WTERMSIG(status));
 		    else
 			snprintf(how, sizeof(how), "status 0x%x", (unsigned)status);
-		    logit(LOG_NOTICE, "main loop: process %d, not a reader, feed or DNS process, ended (%s)",
-			(int)pid, how);
+		    if (!LogProgEnded(pid, how))
+			logit(LOG_NOTICE, "main loop: process %d, not a reader, feed or DNS process, ended (%s)",
+			    (int)pid, how);
 		}
 	    }
 	    /* a worker replaced after an auth timeout: no pass without one */
