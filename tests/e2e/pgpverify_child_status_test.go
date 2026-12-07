@@ -465,7 +465,9 @@ func TestReaderSigchldIgnoredWorkerReplaced(t *testing.T) {
 	signalReader(t, s, reader, syscall.SIGKILL)
 	lost := fmt.Sprintf("Lost reader process %d", reader)
 	respawned := 0
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+	// An idle master sleeps up to 10s in select(): it may reap the reader only at the end of
+	// one such sleep and fork the new one at the end of the next (20.25s on a loaded host).
+	for deadline := time.Now().Add(35 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 		for _, p := range procChildren(t, main) {
 			if !initial[p] {
 				respawned = p
