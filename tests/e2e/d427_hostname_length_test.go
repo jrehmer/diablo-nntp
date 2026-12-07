@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	testkit "github.com/go-while/nntp-testkit"
 	"github.com/go-while/nntp-testkit/client"
@@ -423,6 +424,39 @@ func TestD427WelcomeLongNames(t *testing.T) {
 	}
 }
 
+// TestD427WelcomeUTF8Cut: a welcome text of UTF-8 characters of 2, 3 and 4 octets (RFC 3977
+// 10.2) that is longer than the 493 octets left in a posting greeting is cut before the first
+// character that does not fit whole, never inside one: the greeting is valid UTF-8 and ends in
+// " (posting ok)", within RFC 3977's 512 octets with its CRLF (3.1). Each text puts the cut on
+// a different octet of a character: the 2nd of 2, the 3rd of 3, the 4th of 4. Fails on
+// b0fc9f3c: the greeting ended in the first octets of the character cut.
+func TestD427WelcomeUTF8Cut(t *testing.T) {
+	for _, tc := range []struct {
+		name, org, welcome, want string
+	}{
+		{"two octets", strings.Repeat("é", 63), "%o%o%o" + strings.Repeat("é", 58), strings.Repeat("é", 246)},
+		{"three octets", strings.Repeat("€", 42), "xx%o%o%o" + strings.Repeat("€", 38), "xx" + strings.Repeat("€", 163)},
+		{"four octets", strings.Repeat("😀", 31), "xx%o%o%o" + strings.Repeat("😀", 30), "xx" + strings.Repeat("😀", 122)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, spool := spoolStore(t)
+			access := strings.Replace(DefaultReaderAccess, "    hostname "+PathHost+"\n",
+				"    hostname "+PathHost+"\n    organization "+tc.org+"\n    welcome "+tc.welcome+"\n", 1)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access})
+			g := firstLine(t, s.Addr)
+			if want := "200 " + tc.want + " (posting ok)"; g != want {
+				t.Errorf("greeting %q (%d octets with CRLF), want %q (%d)", g, len(g)+2, want, len(want)+2)
+			}
+			if !utf8.ValidString(g) {
+				t.Errorf("greeting is not valid UTF-8: ends in % x", g[max(0, len(g)-20):])
+			}
+			if len(g)+2 > 512 {
+				t.Errorf("greeting of %d octets with CRLF, want at most 512", len(g)+2)
+			}
+		})
+	}
+}
+
 // postToFeederAccess is postToFeederSite with this dreader.access.
 func postToFeederAccess(t *testing.T, access string) (*Site, *Site) {
 	t.Helper()
@@ -437,47 +471,61 @@ func postToFeederAccess(t *testing.T, access string) (*Site, *Site) {
 
 // TestD427GeneratedMessageIDFeeder: the Message-ID dreaderd makes for a post without one
 // (named in the 340 reply) has at most 249 octets, as MsgId() (lib/msgid.c) takes only ids
-// shorter than MAXMSGIDLEN (250): the feeder checks the IHAVE of the post with it. The post
-// reaches a real diablo, which then serves it by that id. The two cluster names, of 255 and
-// 254 characters, are of one-character labels, the second with a last label of two: one has
-// a suffix of each odd length, the other of each even one, so one of them has a suffix that
-// fills the room left in the id exactly. Fails on 53d432c9: that one got an id of 250 octets,
-// which the feeder refused.
+// shorter than MAXMSGIDLEN (250): the feeder checks the IHAVE of the post with it. The posts
+// reach a real diablo, which then serves them by those ids. One reader site serves two
+// vserverdefs with the same hostname, so the part of the id before the cluster name has the
+// same length for both (one reader process, readerforks 1: one process ID): 127.0.0.1 posts
+// through the one with a cluster name of 255 characters, 127.0.0.3 through the one with 254,
+// both of one-character labels, the second with a last label of two. One has a suffix of each
+// odd length, the other of each even one, so one of the two ids fills the room exactly: it
+// has 249 octets. Fails on 53d432c9: that id had 250 octets, which the feeder refused.
 func TestD427GeneratedMessageIDFeeder(t *testing.T) {
-	for _, tc := range []struct{ name, cluster string }{
-		{"odd", "a" + strings.Repeat(".a", 127)},   // 255 characters: suffixes of 1, 3, ..., 253
-		{"even", strings.Repeat("a.", 126) + "aa"}, // 254 characters: suffixes of 2, 4, ..., 252
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			access := "vserverdef DEFAULT\n    hostname " + PathHost + "\n    clustername " + tc.cluster + "\nend\n" +
-				"readerdef rp\n    read yes\n    post yes\nend\n" +
-				"readerdef feed\n    feed yes\nend\n" +
-				"access 127.0.0.1 rp\naccess " + PeerIP + " feed\n"
-			s, feeder := postToFeederAccess(t, access)
-			c := s.Reader(t)
-			defer c.Close()
-			line := c.ExpectCmd(340, "POST")
-			lt, gt := strings.Index(line, "<"), strings.LastIndex(line, ">")
-			if lt < 0 || gt < lt {
-				t.Fatalf("340 reply %q has no Message-ID", line)
-			}
-			id := line[lt : gt+1]
-			if len(id) > 249 {
-				t.Errorf("generated Message-ID of %d octets, want at most 249: %s", len(id), id)
-			}
-			c.MustSend(client.Stuff([]string{
-				"From: E2E Poster <poster@example.invalid>",
-				"Newsgroups: e2e.test",
-				"Subject: generated id",
-				"", "body"}))
-			c.Deadline = 20 * time.Second
-			if code, l, err := c.ReadStatus(); code != 240 {
-				t.Fatalf("POST reply %d %q (%v), want 240", code, l, err)
-			}
-			if body := feederBody(t, feeder, id); strings.Join(body, "|") != "body" {
-				t.Errorf("body at the feeder %q, want %q", body, "body")
-			}
-		})
+	odd := "a" + strings.Repeat(".a", 127)   // 255 characters: suffixes of 1, 3, ..., 253
+	even := strings.Repeat("a.", 126) + "aa" // 254 characters: suffixes of 2, 4, ..., 252
+	access := "vserverdef odd\n    hostname " + PathHost + "\n    clustername " + odd + "\nend\n" +
+		"vserverdef even\n    hostname " + PathHost + "\n    clustername " + even + "\nend\n" +
+		"readerdef rpodd\n    read yes\n    post yes\n    vserver odd\nend\n" +
+		"readerdef rpeven\n    read yes\n    post yes\n    vserver even\nend\n" +
+		"readerdef feed\n    feed yes\nend\n" +
+		"access 127.0.0.1 rpodd\naccess 127.0.0.3 rpeven\naccess " + PeerIP + " feed\n"
+	s, feeder := postToFeederAccess(t, access)
+	post := func(c *client.Conn) string {
+		t.Helper()
+		defer c.Close()
+		line := c.ExpectCmd(340, "POST")
+		lt, gt := strings.Index(line, "<"), strings.LastIndex(line, ">")
+		if lt < 0 || gt < lt {
+			t.Fatalf("340 reply %q has no Message-ID", line)
+		}
+		id := line[lt : gt+1]
+		c.MustSend(client.Stuff([]string{
+			"From: E2E Poster <poster@example.invalid>",
+			"Newsgroups: e2e.test",
+			"Subject: generated id",
+			"", "body"}))
+		c.Deadline = 20 * time.Second
+		if code, l, err := c.ReadStatus(); code != 240 {
+			t.Fatalf("POST of %s (%d octets): reply %d %q (%v), want 240", id, len(id), code, l, err)
+		}
+		return id
+	}
+	ids := []string{post(s.Reader(t)), post(s.dialFrom(t, "127.0.0.3"))}
+	full := false
+	for _, id := range ids {
+		if len(id) > 249 {
+			t.Errorf("generated Message-ID of %d octets, want at most 249: %s", len(id), id)
+		}
+		full = full || len(id) == 249
+		if body := feederBody(t, feeder, id); strings.Join(body, "|") != "body" {
+			t.Errorf("body of %s at the feeder %q, want %q", id, body, "body")
+		}
+	}
+	p0, p1 := strings.Index(ids[0], "@"), strings.Index(ids[1], "@")
+	if p0 != p1 {
+		t.Fatalf("the ids differ before the cluster name (%d and %d octets up to the @), so the test does not cover 249: %s %s", p0, p1, ids[0], ids[1])
+	}
+	if !full {
+		t.Errorf("neither id has 249 octets (%d, %d): the boundary was not covered", len(ids[0]), len(ids[1]))
 	}
 }
 
