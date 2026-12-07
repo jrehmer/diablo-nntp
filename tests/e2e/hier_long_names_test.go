@@ -484,7 +484,7 @@ func TestHierLongNameExistingGroupFeed(t *testing.T) {
 
 // TestHierLongNameAtLimitOver: a group of 229 characters (the limit) in hierarchy and
 // hierarchy-full, its numbers set to start at 9000000000000000000 (19 digits, as wide as an
-// article number prints), dexpire.ctl e4 (F1:Z1 with zlib). Input: 12 articles to e2e.test and
+// article number prints), dexpire.ctl e4:F1:Z1. Input: 12 articles to e2e.test and
 // the group; then (dreaderd stopped, data files made old) dexpireover -a -z and dexpireover -a
 // -R. Expected: GROUP 211 12 9000000000000000000 9000000000000000011 and OVER of all 12; the
 // data files d.9000000000000000000.<g> (251 characters), d.9000000000000000004.<g> and
@@ -496,11 +496,7 @@ func TestHierLongNameAtLimitOver(t *testing.T) {
 	for _, layout := range []string{"hierarchy", "hierarchy-full"} {
 		t.Run(layout, func(t *testing.T) {
 			g := longName(hierNameMax, 'a')
-			ctl := "*:x30:e4\n"
-			zlib := builtWithZlib(t)
-			if zlib {
-				ctl = "*:x30:e4:F1:Z1\n"
-			}
+			ctl := "*:x30:e4:F1:Z1\n"
 			st := fakeserver.NewStore()
 			st.AddGroup("e2e.test", "test")
 			st.AddGroup(g, "at the limit")
@@ -549,9 +545,6 @@ func TestHierLongNameAtLimitOver(t *testing.T) {
 				}
 			}
 			for _, args := range [][]string{{"-a", "-z", "-v"}, {"-a", "-R", "-v"}} {
-				if !zlib && args[1] == "-z" {
-					continue
-				}
 				out, err := s.TryRun("dexpireover", args...)
 				if err != nil || strings.Contains(out, "failed") || strings.Contains(out, "rror") {
 					t.Errorf("dexpireover %s: %v\n%s", strings.Join(args, " "), err, out)

@@ -414,7 +414,7 @@ MapArticle(int fd, char *fname, off_t offset, uint32 size, int *artSize, FILE *l
  *
  * Returns:
  *	pointer	Success
- *	NULL	Failure (bad data, or a build without zlib)
+ *	NULL	Failure (bad data)
  */
 char *
 InflateArticle(int fd, char *fname, off_t offset, const SpoolArtHdr *ah, int *artSize)
@@ -443,13 +443,8 @@ InflateArticle(int fd, char *fname, off_t offset, const SpoolArtHdr *ah, int *ar
 	baseLen = need;
     }
     bcopy(ah, base, ah->HeadLen);
-    errno = 0;
     if (SpoolGunzip(fd, offset + ah->HeadLen, base + ah->HeadLen, ah->ArtLen) < 0) {
-	if (errno == ENOSYS)
-	    fprintf(stderr, "%s holds compressed articles: dcancel needs a build with zlib\n",
-									fname);
-	else
-	    fprintf(stderr, "Unable to uncompress the article at %lld in %s\n",
+	fprintf(stderr, "Unable to uncompress the article at %lld in %s\n",
 						(long long)offset, fname);
 	return(NULL);
     }

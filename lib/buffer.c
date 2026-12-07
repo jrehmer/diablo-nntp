@@ -32,11 +32,9 @@ Prototype off_t btell(Buffer *b);
 Prototype int bsize(Buffer *b);
 Prototype int bunget(Buffer *b, int n);
 Prototype int bextfree(Buffer *b);
-#ifdef USE_ZLIB
 Prototype void bsetcompress(Buffer *b, gzFile cfile);
 Prototype int bzwrote(Buffer *b);
 Prototype int bflushgz(Buffer *b, int lvl);
-#endif
 
 #if USE_ANON_MMAP || USE_ZERO_MMAP
 #define NOMEXTSIZE	(1024 * 1024)	/* no cost	  */
@@ -72,8 +70,6 @@ bsetfd(Buffer *b, int fd)
 {
     b->bu_Fd = fd;
 }
-
-#ifdef USE_ZLIB
 
 void
 bsetcompress(Buffer *b, gzFile cfile)
@@ -134,8 +130,6 @@ bflushgz(Buffer *b, int lvl)
     return(0);
 }
 
-#endif
-
 char *
 bstart(Buffer *b)
 {
@@ -155,22 +149,18 @@ bclose(Buffer *b, int closeFd)
 {
     if (b != NULL) {
 	if (closeFd && b->bu_Fd >= 0) {
-#ifdef USE_ZLIB
 	    if (b->bu_gzFile != NULL)
 		gzclose(b->bu_gzFile);
 	    else
-#endif
 		close(b->bu_Fd);
 	    b->bu_Fd = -1;
 	    b->bu_gzFile = NULL;
 	}
-#ifdef USE_ZLIB
 	if (b->bu_CBuf != NULL) {
 	    inflateEnd(&b->bu_CBuf->z_str);
 	    free(b->bu_CBuf);
 	    b->bu_CBuf = NULL;
 	}
-#endif
 	b->bu_Beg = 0;
 	b->bu_NLScan = 0;
 	b->bu_End = 0;
@@ -266,7 +256,6 @@ bgets(Buffer *b, int *pbytes)
 	    int n = 0;
 
 	    if (b->bu_CBuf) {
-#ifdef	USE_ZLIB
 		/*
 		 * The block contains the mods to deal with compressed
 		 * streams. cmsedore@maxwell.syr.edu 12/4/97
@@ -385,17 +374,12 @@ bgets(Buffer *b, int *pbytes)
 		    b->bu_CBuf->decomp = b->bu_CBuf->decomp + (double)decompcount;
 
 		} /* while (!n) */
-#else
-		logit(LOG_ERR, "Compression buffer is not initialised");
-#endif	/* USE_ZLIB */
 	    } else {               
 		errno = 0;
 		n = read(b->bu_Fd, b->bu_Data + b->bu_End, b->bu_DataMax - b->bu_End);
 	    }
 
-#ifdef	USE_ZLIB
 err_or_eof:
-#endif
 
 	    /*
 	     * EOF
@@ -554,7 +538,6 @@ bflush(Buffer *b)
     } else {
 	if (b->bu_Error == 0) {
 	    if (b->bu_gzFile != NULL) {
-#ifdef USE_ZLIB
 	    	while (b->bu_Beg != b->bu_End) {
 		    n = gzwrite(
 			b->bu_gzFile,
@@ -568,7 +551,6 @@ bflush(Buffer *b)
 		    b->bu_Beg += n;
 		    b->bu_gzWrote += n;
 		}
-#endif
 	    } else while (b->bu_Beg != b->bu_End) {
 		n = write(
 		    b->bu_Fd,

@@ -57,7 +57,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(runSanitized(m))
 }
 
 // startSleeper starts a copy of the test binary called name in directory dir, where it

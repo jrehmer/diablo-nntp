@@ -480,9 +480,8 @@ func TestDexpireoverHierarchyGroupNameO(t *testing.T) {
 // Input: "readergrouphash hierarchy", `dexpire.ctl` "e2e.*:x30:Z0:F0", e2e.test (range 1..300)
 // with its over file and a plain, non-empty d.0.e2e.test with a modification time two days ago;
 // `dexpireover -a -z -v`. Expected: d.0.e2e.test.gz is a gzip file with the 10 bytes, the plain
-// file is gone, and "Compressed 1 files" is printed. Skipped without zlib.
+// file is gone, and "Compressed 1 files" is printed.
 func TestDexpireoverHierarchyCompress(t *testing.T) {
-	skipWithoutZlib(t)
 	s, home := overSite(t, map[string]string{"readergrouphash": "hierarchy"})
 	s.WriteFile(t, "dexpire.ctl", "e2e.*:x30:Z0:F0\n")
 	dir := filepath.Join(home, "e2e")
@@ -547,9 +546,8 @@ func TestDexpireoverHierarchyCompress(t *testing.T) {
 // and "Compressed" are not printed. Control: "Compressed 1 files", d.256.e2e.foo is gone and
 // d.256.e2e.foo.gz in e2e/ is gzip with content A, e2e.foo.gz's file in e2e/foo/ is B.
 // Fails on 2b1bf382 (both_live and gz_exists: "Unable to compress", exit 1; the others: the file
-// is compressed). Skipped without zlib.
+// is compressed).
 func TestDexpireoverHierarchyCompressGzName(t *testing.T) {
-	skipWithoutZlib(t)
 	contentA := bytes.Repeat([]byte("A"), 100)
 	contentB := bytes.Repeat([]byte("B"), 70)
 	for _, tc := range []struct {

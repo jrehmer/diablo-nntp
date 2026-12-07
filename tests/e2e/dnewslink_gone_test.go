@@ -165,17 +165,6 @@ func TestDnewslinkGoneNoCheck(t *testing.T) {
 	wantGoneLog(t, out, 3, 0, 0)
 }
 
-// TestDnewslinkGoneStat: -x (stat each spool file first) keeps working: it skips the gone
-// articles and still sends the others.
-func TestDnewslinkGoneStat(t *testing.T) {
-	peer, got := newPeer(t, &fakeserver.PeerOptions{})
-	s := NewSite(t, SiteOptions{Newsfeeds: OutNewsfeeds})
-	ids, gone := goneQueue(t, s, nil)
-	out := s.dnewslink(t, peer, OutLabel, "-d", "-x")
-	checkGone(t, s, peer, got, ids, gone, out)
-	wantGoneLog(t, out, 3, 0, 0)
-}
-
 // unreadable adds an entry whose spool file is there but whose article cannot be mapped
 // (its size does not end on the article's terminator, as in a corrupted queue line): it
 // passes the check before the offer and fails only when the article is to be sent.

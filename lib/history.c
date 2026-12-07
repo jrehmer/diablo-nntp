@@ -711,10 +711,8 @@ HistoryLookup(const char *msgid, History *nh)
     HistIndex index;
     off_t off;
     History h = { 0 };
-    static int HLAlt = 0;
     int r = -1;
     int counter = 0;
-    int statfailed = 0;
 
     if (HHeadMap->hmagic != HMagic)
 	historyReOpen();
@@ -755,28 +753,8 @@ HistoryLookup(const char *msgid, History *nh)
     }
     if (index != 0)
 	r = 0;
-    /*
-     * On failure, try alternate hash method (for lookup only)
-     */
-    if (r < 0 && DOpts.MsgIdHashMethod == MSGIDHASH_HASH &&
-	DOpts.CompatHashMethod >= 0 &&
-	DOpts.CompatHashMethod != DOpts.HashMethod &&
-	HLAlt == 0 && !statfailed
-    ) {
-	int save = DOpts.HashMethod;
 
-	DOpts.HashMethod = DOpts.CompatHashMethod;
-	HLAlt = 1;
-	r = HistoryLookup(msgid, nh);
-	DOpts.HashMethod = save;
-	HLAlt = 0;
-    }
-
-    /*
-     * index == 0 with r == 0: the alternate lookup above found it and has
-     * filled *nh; h is only the last record of the chain walked here.
-     */
-    if (r == 0 && nh != NULL && index != 0)
+    if (r == 0 && nh != NULL)
 	memcpy(nh, &h, sizeof(h));
 
     return(r);

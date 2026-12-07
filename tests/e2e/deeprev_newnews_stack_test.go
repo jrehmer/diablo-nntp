@@ -27,6 +27,9 @@ import (
 func TestReaderNewnewsManyMissingGroupsSmallStack(t *testing.T) {
 	const nNames = 110000
 	access := strings.Replace(DefaultReaderAccess, "readerdef rp\n", "readerdef rp\n    allownewnews yes\n", 1)
+	if sanRun != nil {
+		t.Skip("sanitizer build: its larger stack frames do not fit the test's 256 KB stack the way the plain build's do")
+	}
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access, Groups: []string{"comp.lang.c"}, NoStart: true})
 	// The limit is set by a shell that then runs dreaderd, so it applies to dreaderd (and the

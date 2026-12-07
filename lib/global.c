@@ -31,11 +31,9 @@ Prototype const char *DSpoolCtlPat;		/* lib relative	*/
 Prototype const char *DControlCtlPat;		/* lib relative	*/
 Prototype const char *DiabloHostsPat;		/* lib relative	*/
 Prototype const char *DReaderAccessPat;		/* lib relative	*/
-Prototype const char *VServerPat;		/* lib relative */
 Prototype const char *DServerHostsPat;		/* lib relative	*/
 Prototype const char *ModeratorsPat;		/* lib relative	*/
 Prototype const char *DNewsfeedsPat;		/* lib relative	*/
-Prototype const char *DNNTPSpoolCtlPat;		/* lib relative	*/
 Prototype const char *DistribDotPatsPat;	/* lib relative	*/
 Prototype const char *DistributionsPat;		/* lib relative	*/
 
@@ -56,7 +54,6 @@ Prototype const char *CacheHitsPat;		/* db relative  */
 Prototype const char *DRVserverCachePat;	/* db relative  */
 Prototype const char *DRGroupCachePat;		/* db relative  */
 Prototype const char *DRAuthCachePat;		/* db relative  */
-Prototype const char *DRFeedCachePat;		/* db relative  */
 Prototype const char *DRReaderCachePat;		/* db relative  */
 Prototype const char *DRAccessCachePat;		/* db relative  */
 Prototype const char *DRAccessLockPat;		/* db relative  */
@@ -104,7 +101,6 @@ const char *DumpHistPat = "NONE";
 const char *DHistorySavePat = "NONE";	/* NONE: next to the history */
 const char *DiabloHostsPat = "%s/diablo.hosts";
 const char *DReaderAccessPat = "%s/dreader.access";
-const char *VServerPat = "%s/dreader.virtuals"; 
 const char *DServerHostsPat = "%s/dserver.hosts";
 const char *ModeratorsPat = "%s/moderators";
 const char *SpamBodyCachePat = "%s/spam.body.cache";
@@ -116,14 +112,12 @@ const char *CacheHitsPat = "%s/cache.hits";
 const char *DHostsLockPat = "%s/.hostslock";
 const char *DFeedStatsPat = "%s/feedstats";
 const char *DNewsfeedsPat = "%s/dnewsfeeds";
-const char *DNNTPSpoolCtlPat = "%s/dnntpspool.ctl";
 const char *DistribDotPatsPat = "%s/distrib.pats";
 const char *DistributionsPat = "%s/distributions";
 
 const char *DRVserverCachePat = "%s/cache.vserverdef";
 const char *DRGroupCachePat = "%s/cache.groupdef";
 const char *DRAuthCachePat = "%s/cache.authdef";
-const char *DRFeedCachePat = "%s/cache.feeddef";
 const char *DRReaderCachePat = "%s/cache.readerdef";
 const char *DRAccessCachePat = "%s/cache.readeraccess";
 const char *DRAccessLockPat = "%s/.accesslock";

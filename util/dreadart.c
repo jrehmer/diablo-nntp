@@ -231,7 +231,6 @@ int
 MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSize, int *compressedFormat)
 {
     if (SpoolCompressed(H_SPOOL(h->exp))) {
-#ifdef USE_ZLIB
 	gzFile gzf;
 	SpoolArtHdr tah = { 0 };
 	char *p;
@@ -315,9 +314,6 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 	*artSize += tah.HeadLen;
 	*compressedFormat = 1;
 	gzclose(gzf);
-#else
-        fprintf(LogFo, "Article is on a compressed spool and compression support has not been enabled\n");
-#endif
     } else {
 	    *base = xmap(
 		NULL, 

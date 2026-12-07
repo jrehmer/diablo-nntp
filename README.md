@@ -2,7 +2,7 @@
 
 Diablo 6 supports building with GNU Make on Linux, Debian GNU/Hurd, FreeBSD, and illumos-based operating systems, as well as native BSD Make on FreeBSD. This guide also records the build-system conversion and the subsequent cross-platform source changes so that the repository and pull request retain a consolidated technical history.
 
-This build system replaces the requirement for Matt Dillon's `xmake` while preserving the original XMakefiles for reference.
+This build system replaces the requirement for Matt Dillon's `xmake`.
 
 **Current tested build identifier:** `6-CUR-20261024-BWH` (`VERS=6`, `SUBREV=CUR-20261024-BWH`). This denotes the selected build version, not confirmation of a published Git release or tag.
 
@@ -95,11 +95,10 @@ Run `./configure` first, then `make` (`gmake` on FreeBSD with GNU Make and on il
 - sets the matching option in `lib/vendor.h` to `#define` where the library works and to `#undef` where it does not, and
 - writes `config.mk` with the compiler and linker flags that the makefiles need (package prefixes such as `/usr/local` and `/opt/local`, the libraries, Perl's embedding flags). `Makefile` and `BSDmakefile` include it; it is not committed.
 
-All of these options are `#undef` in `lib/vendor.h` as shipped, so a build without `./configure` is the minimal one. Run `./configure` again after installing or removing a library, and `make clean` before the next `make`. `lib/vendor.h` is changed by it; keep your own edits of the other options, which it does not touch.
+All of these options are `#undef` in `lib/vendor.h` as shipped, and `make` stops with an error until `./configure` has written `config.mk`. Run `./configure` again after installing or removing a library, and `make clean` before the next `make`. `lib/vendor.h` is changed by it; keep your own edits of the other options, which it does not touch.
 
 | Option in `lib/vendor.h` | `./configure` name | Needs | Used for |
 |---|---|---|---|
-| `USE_ZLIB` | `zlib` | zlib (`zlib.h`, `-lz`) | compressed spool objects and feeds (needed to build unless `./configure --without-zlib`, which leaves compression out) |
 | `CANLOCK_ENABLED` | `canlock` | libcanlock 3.3.0 or later (`libcanlock-3/canlock.h`) | Cancel-Lock checks and generation (RFC 8315) |
 | `DB_ENABLED`, `REJECT_DB` | `db` | Berkeley DB with the 1.85 interface, `dbopen()`: `db_185.h` and `-ldb` (`db4`, `db5`) on Linux and illumos, the C library on FreeBSD | DB authentication and the reject database (`<path_home>/db/reject.db`) |
 | `CDB_ENABLED` | `cdb` | a cdb library with `cdb_seek()`: tinycdb (`libcdb-dev` on Debian and Ubuntu); the cdb of FreeBSD ports and pkgsrc no longer has it | CDB authentication |
@@ -320,7 +319,7 @@ The `distclean` target is also available.
 
 Cleaning removes generated objects, libraries, executables and dependency files. `distclean` also removes `config.mk`, which `./configure` writes; `lib/vendor.h` keeps the options it set.
 
-It does not remove source files or the original XMakefiles.
+It does not remove source files.
 
 ## Installation
 
@@ -436,10 +435,6 @@ The final observed compiler-warning counts were **FreeBSD/Clang: 0; SmartOS/GCC:
 
 Compilation success does not guarantee complete runtime compatibility. These specific feed, storage, and expiration paths have been tested successfully, while other workflows and production-scale behavior still require validation.
 
-## Original Build System
-
-The original Matt Dillon `xmake` configuration files remain in the source tree for reference.
-
 The portable Makefiles are maintained separately:
 
 - `Makefile` — GNU Make.
@@ -453,7 +448,7 @@ This section documents the full effort for commit / PR reviewers. The `XMakefile
 
 ### A. Replace `xmake` and the `XMakefile` build workflow
 
-The original build relied on Matt Dillon's `xmake` and multiple `XMakefile` configurations. The conversion retains original `XMakefile` files as reference material while making standard Make implementations sufficient to build and install Diablo.
+The original build relied on Matt Dillon's `xmake` and multiple `XMakefile` configurations. The conversion makes standard Make implementations sufficient to build and install Diablo.
 
 - Add a top-level **GNU `Makefile`** for Linux, FreeBSD (`gmake`), and illumos (`gmake`). Detect the host OS with `uname -s` and select appropriate compiler flags and link dependencies.
 - Add a separate **native FreeBSD `BSDmakefile`**. Keep source lists and build targets synchronized without assuming GNU Make syntax is accepted by BSD Make (or vice versa).

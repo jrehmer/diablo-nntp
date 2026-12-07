@@ -61,13 +61,12 @@ Prototype int CacheHitsUsable(int fd, const struct CacheHitHead *chh, int r);
 
 #define POLY1   0x00600340UL
 #define POLY2   0x00F0D50BUL
-#define OPOLY2  0x00F0D50AUL
 
 #ifdef TEST
 int DOpts.HashMethod = HASH_CRC;
 #endif
 
-hash_t CrcXor[3][256];
+hash_t CrcXor[2][256];	/* by hash method: only HASH_CRC is filled */
 int    DidCrcInit;
 
 struct diablo_MD5Context HMD5ctx;
@@ -106,7 +105,7 @@ crcinit(int method)
         for (j = 0; j < 8; ++j, (v <<= 1)) {
             if (v & 0x80) {
                 h1 ^= POLY1;
-                h2 ^= (method == HASH_CRC) ? POLY2 : OPOLY2;
+                h2 ^= POLY2;
             }
             h2 = (h2 << 1);
             if (h1 & 0x80000000)
@@ -124,17 +123,15 @@ hhash(const char *msgid)
 {
     hash_t t;
 
-    if (DOpts.HashMethod == HASH_CRC || DOpts.HashMethod == HASH_OCRC) {
+    if (DOpts.HashMethod == HASH_CRC) {
 	/*
 	 * HASH_CRC  - CRC64
 	 */
 	uint32 h1 = HINIT1;
 	uint32 h2 = HINIT2;
 
-	if (DidCrcInit == 0) {
+	if (DidCrcInit == 0)
 	    crcinit(HASH_CRC);
-	    crcinit(HASH_OCRC);
-	}
 	while (*msgid) {
 	    int i = (h1 >> 24) & 255;
 	    h1 = (h1 << 8) ^ (h2 >> 24) ^ (uint32)CrcXor[DOpts.HashMethod][i].h1;
