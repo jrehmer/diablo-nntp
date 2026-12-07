@@ -14,8 +14,8 @@
  * is piped into "pgp -f" instead.
  *
  * Exit status: 0 good signature, 1 no X-PGP-Sig header, 2 malformed
- * header, verifier not runnable or bad options, 3 bad or unverifiable
- * signature.
+ * header, verifier not runnable, the verifier's exit status cannot be
+ * read, or bad options, 3 bad or unverifiable signature.
  *
  * (c)Copyright 1998, Matthew Dillon, All Rights Reserved.  Refer to
  *    the COPYRIGHT file in the base directory of this distribution
@@ -38,6 +38,7 @@ static int VerifyGpgv(char **argv, const char *keyring, const char *version,
 static int VerifyPgp2(char **argv, const char *version, char *sheaders,
 		      const char *signature);
 static void PutStripped(FILE *fo, const char *text);
+static int WaitChild(pid_t pid, int *wstatus);
 static char *ArtGets(char *buf, size_t size);
 static size_t ArtRead(char *buf, size_t size);
 
@@ -80,6 +81,12 @@ main(int ac, char **av)
     int i;
     int argcount = 0;
     int argend = 0;
+
+    /*
+     * The verifier's exit status is part of the result, so pgpverify uses
+     * the default SIGCHLD handling, whatever it was started with
+     */
+    signal(SIGCHLD, SIG_DFL);
 
     for (i = 1; i < ac; ++i) {
 	char *ptr = av[i];
@@ -553,11 +560,16 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
     {
 	int status = 0;
 
-	waitpid(pid, &status, 0);
-	if (r == 0 && !(WIFEXITED(status) && WEXITSTATUS(status) == 0))
-	    r = 3;
-	if (WIFEXITED(status) && WEXITSTATUS(status) == 9)
-	    r = 2;		/* RunProgramPipe could not exec it */
+	if (WaitChild(pid, &status) < 0) {
+	    fprintf(stderr, "pgpverify: cannot get the exit status of %s: %s\n",
+		argv[0], strerror(errno));
+	    r = 2;		/* not verified without gpgv's exit status */
+	} else {
+	    if (r == 0 && !(WIFEXITED(status) && WEXITSTATUS(status) == 0))
+		r = 3;
+	    if (WIFEXITED(status) && WEXITSTATUS(status) == 9)
+		r = 2;		/* RunProgramPipe could not exec it */
+	}
     }
     if (invalid && r == 0)
 	r = 3;
@@ -573,6 +585,7 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
 /*
  * VerifyPgp2() - PGP 2.x: pipe the clear-signed message into "pgp -f"
  *		  and read the signer from its "Good signature from" line.
+ *		  As with gpgv, the line counts only when pgp exits 0.
  */
 
 static int
@@ -580,10 +593,12 @@ VerifyPgp2(char **argv, const char *version, char *sheaders,
 	   const char *signature)
 {
     char buf[8192];
+    char signer[8192];
     char nhtmp[PATH_MAX];
     char *env[2];
     int fds[3] = { -1, -1, -1 };
     int r = 2;
+    int status = 0;
     pid_t pid;
     const char *name;
 
@@ -602,7 +617,7 @@ VerifyPgp2(char **argv, const char *version, char *sheaders,
 	if (fo == NULL) {
 	    close(fds[1]);
 	    close(fds[2]);
-	    waitpid(pid, NULL, 0);
+	    WaitChild(pid, &status);
 	    return(2);
 	}
 
@@ -646,7 +661,7 @@ VerifyPgp2(char **argv, const char *version, char *sheaders,
 
 	if (fi == NULL) {
 	    close(fds[2]);
-	    waitpid(pid, NULL, 0);
+	    WaitChild(pid, &status);
 	    return(2);
 	}
 	while (fgets(buf, sizeof(buf), fi) != NULL) {
@@ -665,8 +680,8 @@ VerifyPgp2(char **argv, const char *version, char *sheaders,
 		    break;
 		tok = strtok(good + 1, " \"\n");
 		if (tok && tok[0]) {
+		    snprintf(signer, sizeof(signer), "%s", tok);
 		    r = 0;
-		    printf("%s\n", tok);
 		}
 		break;
 	    }
@@ -677,8 +692,38 @@ VerifyPgp2(char **argv, const char *version, char *sheaders,
 	}
 	fclose(fi);
     }
-    waitpid(pid, NULL, 0);
+    if (WaitChild(pid, &status) < 0) {
+	fprintf(stderr, "pgpverify: cannot get the exit status of %s: %s\n",
+	    argv[0], strerror(errno));
+	r = 2;		/* not verified without pgp's exit status */
+    } else if (r == 0 && !(WIFEXITED(status) && WEXITSTATUS(status) == 0)) {
+	r = 3;		/* a good signature line, but pgp did not succeed */
+    }
+    if (r == 0)
+	printf("%s\n", signer);
     return(r);
+}
+
+/*
+ * WaitChild() - wait for the child pid to end, again after EINTR.
+ *		 Returns 0 with its wait status in *wstatus, or -1 with
+ *		 errno set when waitpid() gives no status for it.
+ *		 *wstatus is not to be used then.  main() sets the default
+ *		 SIGCHLD handling, so the system keeps a child's status
+ *		 until it is waited for.
+ */
+static int
+WaitChild(pid_t pid, int *wstatus)
+{
+    pid_t r;
+
+    while ((r = waitpid(pid, wstatus, 0)) < 0 && errno == EINTR)
+	;
+    if (r == pid)
+	return(0);
+    if (r >= 0)
+	errno = ECHILD;
+    return(-1);
 }
 
 /*

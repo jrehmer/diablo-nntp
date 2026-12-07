@@ -184,7 +184,8 @@ sigHupDns(int SigNo)
 }
 
 /*
- * dr_Host is a fixed-size field in the DNS worker's reply structure.
+ * dr_Host is a fixed-size field (DNSHOSTLEN) in the DNS worker's reply
+ * structure: a name of up to 255 characters, more than any DNS name has.
  * Never store a partial DNS name: use the complete numeric address when a
  * verified hostname will not fit.  Callers must first validate that the
  * numeric address fits (which it does for ordinary IPv4 and IPv6 addresses).
@@ -212,9 +213,10 @@ StoreDnsHost(DnsRes *dres, const char *hostname, const char *ipname)
 
 /*
  * Normally ignored AUTHINFO usernames are recorded as "!user" for
- * accounting and diagnostics.  A 63-byte username cannot fit that prefix
- * in the fixed-size DNS worker result.  Preserve the entire name and mark
- * the exceptional representation separately to avoid accounting aliases.
+ * accounting and diagnostics.  A username of the longest length (AUTHLEN - 1)
+ * cannot fit that prefix in the fixed-size DNS worker result.  Preserve the
+ * entire name and mark the exceptional representation separately to avoid
+ * accounting aliases.
  */
 static int
 StoreIgnoredAuthUser(const DnsReq *dreq, DnsRes *dres)
@@ -232,7 +234,7 @@ StoreIgnoredAuthUser(const DnsReq *dreq, DnsRes *dres)
         dres->dr_AuthUser[0] = '!';
         memcpy(dres->dr_AuthUser + 1, dreq->dr_AuthUser, len + 1);
     } else {
-        /* Only the 63-byte case reaches here for valid DnsReq data. */
+        /* Only the AUTHLEN - 1 case reaches here for valid DnsReq data. */
         if (len + 1 > sizeof(dres->dr_AuthUser))
             return 0;
         memcpy(dres->dr_AuthUser, dreq->dr_AuthUser, len + 1);
@@ -541,7 +543,13 @@ DnsTask(int fd, const char *id)
 		 * at some point.  JG200106061204
 		 */
 
-	    char hname[NI_MAXHOST];
+	    /*
+	     * hname is the reverse name the access rules see: room for as long
+	     * a name as glibc's NI_MAXHOST (1025) allows, with musl too, whose
+	     * NI_MAXHOST is 255.  StoreDnsHost() decides what is kept of it
+	     * (dr_Host, DNSHOSTLEN).
+	     */
+	    char hname[NI_MAXHOST > 1025 ? NI_MAXHOST : 1025];
 	    char ipname[NI_MAXHOST];
 	    const char *ip = NetAddrToSt(0, (struct sockaddr *)&dreq.dr_RSin, 1, 0, 0);
 
@@ -552,9 +560,9 @@ DnsTask(int fd, const char *id)
 	    dres.dr_Flags = dreq.dr_Flags;
 
 	    /*
-	     * dr_Host is only 64 bytes in the DNS response.  A complete
-	     * numeric address must fit before we evaluate access rules;
-	     * a truncated address is not a reliable client identity.
+	     * dr_Host is a fixed-size field (DNSHOSTLEN) in the DNS response.
+	     * A complete numeric address must fit before we evaluate access
+	     * rules; a truncated address is not a reliable client identity.
 	     */
 	    if (strlen(ipname) >= sizeof(dres.dr_Host)) {
 		logit(LOG_ERR, "Client numeric address exceeds DNS result capacity");
@@ -697,6 +705,31 @@ fileAuthenticate(char *user, char *pass, char *conf)
     return(r);
 }
 
+#ifdef RADIUS_ENABLED
+/*
+ * RADIUS_PASSMAX - the longest password the RADIUS library sends whole in
+ * User-Password: radcli cuts a longer one to AUTH_PASS_LEN (112 octets in
+ * Debian 13's radcli, more in others), and RFC 2865 5.2 allows at most 128.
+ * A longer AUTHINFO password is refused before it is sent: cut, the
+ * password would be accepted whenever its first characters are right.
+ */
+#if defined(RADIUS_RADCLI) && defined(AUTH_PASS_LEN)
+#define RADIUS_PASSMAX	AUTH_PASS_LEN
+#else
+#define RADIUS_PASSMAX	128
+#endif
+
+static int
+radiusPassFits(const char *user, const char *pass)
+{
+    if (strlen(pass) <= RADIUS_PASSMAX)
+	return(1);
+    logit(LOG_ERR, "radius: the password of %s has more than %d octets, which RADIUS cannot send whole, login refused",
+	user, RADIUS_PASSMAX);
+    return(0);
+}
+#endif
+
 #if defined(RADIUS_ENABLED) && defined(RADIUS_RADCLI)
 
 #ifndef RADCLI_DICTIONARY
@@ -834,6 +867,8 @@ radiusAuthenticate(char *user, char *pass, const char *ipname, int is_proxied, c
     char msg[PW_MAX_MSG_SIZE];
     int rval;
 
+    if (!radiusPassFits(user, pass))
+	return(NULL);
     if ((rh = radiusConfig(conf)) == NULL)
 	return(NULL);
     if (rc_avpair_add(rh, &send, PW_USER_NAME, user, -1, 0) == NULL ||
@@ -890,6 +925,8 @@ radiusAuthenticate(char *user, char *pass, const char *ipname, int is_proxied, c
     const void *attrval;
     size_t attrlen;
 
+    if (!radiusPassFits(user, pass))
+	return(NULL);
     if (! ((h = rad_open()))) {
 	logit(LOG_ERR, "unable to rad_auth_open");
 	return(NULL);
@@ -1016,9 +1053,13 @@ cdbAuthenticate(char *user, char *pass, char *conf)
 	    close(fd);
 	    return(NULL);
 	}
-	if (pwlen > 0) {
-	    char pw[64];
-	    if (pwlen > sizeof(pw) - 1) pwlen = sizeof(pw) - 1;
+	/*
+	 * A stored password longer than any AUTHINFO password (AUTHLEN - 1)
+	 * matches none: it was cut to the buffer before, and its first
+	 * characters were then taken as the password.
+	 */
+	if (pwlen > 0 && pwlen < AUTHLEN) {
+	    char pw[AUTHLEN];
 	    if (read(fd, pw, pwlen) == pwlen) {
 		pw[pwlen] = 0;
 		if (!strcmp(pw, pass)) {
@@ -2138,7 +2179,7 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 
 	if (AuthNeeded) {
 
-	    char user[128];
+	    char user[sizeof(dreq->dr_AuthUser)];	/* the whole AUTHINFO user */
 	    int authok;
 #ifdef AUTH_CALLS
 	    AuthArgs aa;
@@ -3107,6 +3148,28 @@ accessValue(char *dst, size_t size, const char *val, const char *opt, int lineco
 }
 
 /*
+ * defaultValue() - copy readerhostname, readerpath or newsadmin (diablo.config,
+ * or dreaderd -h, -p, -A) into its field of the built-in DEFAULT vserverdef.
+ *
+ * These were strncpy()s too, that cut a long value to the field without a
+ * word.  A value that does not fit is refused as accessValue() refuses one
+ * from dreader.access (-1: the access cache is not installed).
+ */
+static int
+defaultValue(char *dst, size_t size, const char *val, const char *opt)
+{
+    if (val == NULL)
+	return(0);
+    if (strlen(val) >= size) {
+	logit(LOG_ERR, "diablo.config: value of %s is too long (at most %d characters)",
+				opt, (int)size - 1);
+	return(-1);
+    }
+    snprintf(dst, size, "%s", val);
+    return(0);
+}
+
+/*
  * RenameAccessCache() - install the .new cache files.  The lock file means
  * no other processes should make updates from the cache; its time is also
  * checked to cater for possible race conditions.
@@ -3671,14 +3734,16 @@ InstallAccessCache(void) {
     bzero(&vserver, sizeof(vserver));
     vserver.vs_Rfc5537 = 1;
     strcpy(vserver.vs_Name, "DEFAULT");
-    if (DOpts.ReaderHostName != NULL)
-    strncpy(vserver.vs_HostName, DOpts.ReaderHostName, sizeof(vserver.vs_HostName) - 1);
-    if (DOpts.ReaderHostName != NULL)
-    strncpy(vserver.vs_ClusterName, DOpts.ReaderHostName, sizeof(vserver.vs_ClusterName) - 1);
-    if (DOpts.ReaderPathHost != NULL)
-    strncpy(vserver.vs_PostPath, DOpts.ReaderPathHost, sizeof(vserver.vs_PostPath) - 1);
-    if (DOpts.NewsAdmin != NULL)
-	strncpy(vserver.vs_NewsAdm, DOpts.NewsAdmin, sizeof(vserver.vs_NewsAdm) - 1);
+    if (defaultValue(vserver.vs_HostName, sizeof(vserver.vs_HostName),
+		DOpts.ReaderHostName, "readerhostname (or hostname, dreaderd -h)") < 0)
+	parseError = 1;
+    snprintf(vserver.vs_ClusterName, sizeof(vserver.vs_ClusterName), "%s", vserver.vs_HostName);
+    if (defaultValue(vserver.vs_PostPath, sizeof(vserver.vs_PostPath),
+		DOpts.ReaderPathHost, "readerpath (or path, dreaderd -p)") < 0)
+	parseError = 1;
+    if (defaultValue(vserver.vs_NewsAdm, sizeof(vserver.vs_NewsAdm),
+		DOpts.NewsAdmin, "newsadmin (or dreaderd -A)") < 0)
+	parseError = 1;
     fwrite(&vserver, sizeof(vserver), 1, vsf);
 
     fwrite("DEFAULT\0", 8, 1, grf);
@@ -3691,6 +3756,7 @@ InstallAccessCache(void) {
     fwrite(&authdef, sizeof(authdef), 1, auf);
 
     bzero(&readerdef, sizeof(readerdef));
+    readerdef.rd_MaxConnPerHost = -1;	/* not set: READER_MAXCONNPERHOST */
     strcpy(readerdef.rd_Name, "DEFAULT");
     strcpy(readerdef.rd_Auth, "DEFAULT");
     strcpy(readerdef.rd_Groups, "DEFAULT");
@@ -4520,6 +4586,7 @@ InstallAccessCache(void) {
 	    readerdef.rd_GroupLog = 1;
 	    readerdef.rd_CheckPostGroups = 1;
 	    readerdef.rd_LogCmd = -1;
+	    readerdef.rd_MaxConnPerHost = -1;	/* not set: READER_MAXCONNPERHOST */
 #ifdef	IP_TOS
 	    readerdef.rd_SetTOS = -1;
 #endif

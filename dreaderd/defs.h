@@ -131,14 +131,33 @@ typedef struct ForkDesc {
 
 #define DEFNAMELEN	128
 
+/*
+ * DNSHOSTLEN (lib/defs.h, 256: 255 characters and the NUL) is the size of
+ * the host names of a vserverdef (hostname, clustername, postpath) and of a
+ * reader's name (dr_Host), and of newsadmin too: a mail address has at most
+ * 254 characters (RFC 5321 4.5.3.1.3, a path of 256 octets with its angle
+ * brackets).
+ *
+ * AUTHLEN - the size of an AUTHINFO user or password field: 254 octets
+ * and the NUL, as the user and pass of an authdef (au_User, au_Pass).
+ */
+#define AUTHLEN		255
+
+/*
+ * NNTP_MAXREPLY - the longest response line, CRLF included (RFC 3977 3.1):
+ * a greeting or refusal that names a host and newsadmin of up to 255
+ * characters each is kept to it by ReplyLine().
+ */
+#define NNTP_MAXREPLY	512
+
 #define MAXVSINTERFACE	4
 
 typedef struct Vserver {		/* Define a virtual server	*/
     char vs_Name[DEFNAMELEN];
-    char vs_ClusterName[64];
-    char vs_HostName[64];
-    char vs_PostPath[64];
-    char vs_NewsAdm[64];
+    char vs_ClusterName[DNSHOSTLEN];
+    char vs_HostName[DNSHOSTLEN];
+    char vs_PostPath[DNSHOSTLEN];
+    char vs_NewsAdm[DNSHOSTLEN];
     char vs_Org[128];
     char vs_AbuseTo[64];
     char vs_CryptPw[64];
@@ -170,8 +189,8 @@ typedef struct AuthDef {		/* Define an authentication type */
     char au_Db[255];
     char au_External[255];
     char au_Radius[255];
-    char au_User[255];
-    char au_Pass[255];
+    char au_User[AUTHLEN];
+    char au_Pass[AUTHLEN];
     char au_Realm[255];
     char au_AddRealm[255];
     char au_NetRemote[255];
@@ -205,7 +224,7 @@ typedef struct ReaderDef {		/* Define a reader group	*/
     int rd_Quiet;
     int rd_ControlPost;
     int rd_MaxConnTotal;
-    int rd_MaxConnPerHost;
+    int rd_MaxConnPerHost;		/* -1: not set, READER_MAXCONNPERHOST */
     int rd_MaxConnPerUser;
     int rd_MaxConnPerGroup;
     int rd_MaxConnPerVs;
@@ -240,6 +259,14 @@ typedef struct ReaderDef {		/* Define a reader group	*/
     ProxyFrom rd_ProxyFrom[MAXPROXYFROM];
 } ReaderDef;
 
+/*
+ * maxconnperhost of a readerdef that does not set it (rd_MaxConnPerHost
+ * -1): at most this many reader connections from one client address (per
+ * vserver), and no limit for the connections of the feed-only processes.
+ * "maxconnperhost 0" is no limit.
+ */
+#define READER_MAXCONNPERHOST	20
+
 #define CANLOCK_USER_NAME	0	/* the AUTHINFO user (default) */
 #define CANLOCK_USER_IP		1	/* the client's IP address */
 #define CANLOCK_USER_NONE	2	/* no user lock, only the admin lock */
@@ -273,7 +300,9 @@ typedef struct AccessDef {		/* Define the access list	*/
  * version number.
  */
 #define ACCESS_CACHE_MAGIC	"\211DRACC\r\n"	/* 8 bytes, without the NUL */
-#define ACCESS_CACHE_VERSION	1
+#define ACCESS_CACHE_VERSION	3	/* 2: Vserver host names of DNSHOSTLEN;
+					 * 3: rd_MaxConnPerHost -1 when not set
+					 * (2 stored 0, now no limit) */
 #define ACCESS_CACHE_HDRSIZE	64
 
 #define ACCESS_CACHE_VSERVER	1	/* ah_Kind: cache.vserverdef */
@@ -324,7 +353,6 @@ typedef struct AccessMap {		/* Define an access mapping	*/
  * result (DNS cache, or the connect-time result on AUTHINFO) in DnsReq and
  * the worker then skips the reverse and forward lookups.
  */
-#define DNSHOSTLEN	256		/* longest name we pass (DNS: 253) */
 #define DL_NONE		0		/* unknown: worker looks it up	*/
 #define DL_HOST		1		/* name, forward lookup confirms */
 #define DL_MISMATCH	2		/* name, forward does not confirm */
@@ -336,8 +364,8 @@ typedef struct AccessMap {		/* Define an access mapping	*/
 typedef struct DnsReq {
     struct sockaddr_storage dr_LSin;	/* local interface		*/
     struct sockaddr_storage dr_RSin;	/* remote ip:port		*/
-    char dr_AuthUser[64];		/* authinfo user		*/
-    char dr_AuthPass[64];		/* authinfo pass		*/
+    char dr_AuthUser[AUTHLEN];		/* authinfo user		*/
+    char dr_AuthPass[AUTHLEN];		/* authinfo pass		*/
     int dr_Lookup;			/* DL_*: known lookup result	*/
     char dr_RevHost[DNSHOSTLEN];	/* its name (DL_HOST/MISMATCH)	*/
     unsigned int dr_CacheGen;		/* DNS cache flush generation	*/
@@ -388,12 +416,12 @@ typedef struct DnsRes {
     time_t dr_TimeStart;		/* Time connection was made	*/
     int dr_ReaderPid;			/* process ID of reader process	*/
     struct sockaddr_storage dr_Addr;	/* remote IP address and port	*/
-    char dr_Host[64];			/* the remote hostname		*/
+    char dr_Host[DNSHOSTLEN];		/* the remote hostname		*/
     char dr_ReaderName[DEFNAMELEN];	/* the reader group name	*/
     char dr_VServer[DEFNAMELEN];	/* the virtual server		*/
     char dr_IdentUser[16];		/* the ident username		*/
-    char dr_AuthUser[64];		/* the authinfo user		*/
-    char dr_AuthPass[64];		/* the authinfo pass		*/
+    char dr_AuthUser[AUTHLEN];		/* the authinfo user		*/
+    char dr_AuthPass[AUTHLEN];		/* the authinfo pass		*/
     int dr_Lookup;			/* DL_*: name lookup result	*/
     char dr_RevHost[DNSHOSTLEN];	/* reverse name (DL_HOST/MISMATCH) */
     struct sockaddr_storage dr_LookupAddr; /* address it is for	*/
@@ -529,10 +557,11 @@ typedef struct TimeRestrict {
 /*
  * What follows "Path:" in a header line, held back until it is known whether
  * this site's name is first in the value (dfa.c): up to DFA_PATHWS characters
- * of white space, then up to 64 of the value (the cluster name is shorter).
+ * of white space, then the cluster name (less than DNSHOSTLEN characters) and
+ * the character after it.
  */
 #define DFA_PATHWS	256
-#define DFA_PATHBUF	(DFA_PATHWS + 66)
+#define DFA_PATHBUF	(DFA_PATHWS + DNSHOSTLEN + 2)
 
 typedef struct DirectFileAccess {
     int		dfa_Fd;
@@ -583,6 +612,10 @@ typedef struct Connection {
     MBufHead	*co_TMZBufP;
     time_t	co_SessionStartTime;
     time_t	co_LastActiveTime;
+    double	co_InitialDeadline;	/* readerinitialtimeout: end the session
+					 * after this time (MonoMs()) unless the
+					 * client sent a command; -1 = starts
+					 * when the greeting is out; 0 = none */
     int		co_FCounter;
     double	co_ByteCounter;
     int		co_BytesHeader;
@@ -669,6 +702,7 @@ typedef struct Connection {
 #define COF_DORANGE	0x00000040	/* do article range, else msgid */
 #define COF_WASCONTROL	0x00000080
 #define COF_MODEREADER  0x00000100	/* spool fetch, do mode reader	*/
+#define COF_INITIALEND	0x00000200	/* readerinitialtimeout ended the session */
 #define COF_CLOSESERVER 0x00010000	/* close server ASAP	     	*/
 #define COF_PATISWILD	0x00020000	/* list pattern is wildcard	*/
 #define COF_MAYCLOSESRV 0x00040000	/* maybe close server 		*/

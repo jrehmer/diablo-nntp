@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -20,11 +21,15 @@ import (
 // (magic, format version, kind, record sizes), and a set with a file that has no header or
 // another one is not used.
 
-// accessCacheHeaderSize and accessCacheMagic are ACCESS_CACHE_HDRSIZE and ACCESS_CACHE_MAGIC
-// in dreaderd/defs.h. The kind of a file (ah_Kind) is its index in accessCacheFiles plus one.
+// accessCacheHeaderSize, accessCacheMagic and accessCacheVersion are ACCESS_CACHE_HDRSIZE,
+// ACCESS_CACHE_MAGIC and ACCESS_CACHE_VERSION in dreaderd/defs.h (format 2 since D-427: the
+// host names of a Vserver grew from 64 to 256 bytes; format 3 since D-428: a ReaderDef holds
+// -1 for a maxconnperhost not set). The kind of a file (ah_Kind) is its index
+// in accessCacheFiles plus one.
 const (
 	accessCacheHeaderSize = 64
 	accessCacheMagic      = "\x89DRACC\r\n"
+	accessCacheVersion    = 3
 	proxyFromSize         = 4 + 16 + 4 // sizeof(ProxyFrom)
 )
 
@@ -50,13 +55,19 @@ func readAccessCache(t *testing.T, path string) (h accessCacheHeader, body []byt
 	return h, b[accessCacheHeaderSize:], true
 }
 
-// accessCacheHeaderBytes builds the header of format version 1 that a build with records of
-// recSize bytes (and ProxyFrom entries of partSize bytes) writes for the file of kind.
+// accessCacheHeaderBytes builds the header of format version accessCacheVersion that a build
+// with records of recSize bytes (and ProxyFrom entries of partSize bytes) writes for the file
+// of kind.
 func accessCacheHeaderBytes(kind, recSize, partSize uint32) []byte {
+	return accessCacheHeaderVersion(accessCacheVersion, kind, recSize, partSize)
+}
+
+// accessCacheHeaderVersion is accessCacheHeaderBytes for format version.
+func accessCacheHeaderVersion(version, kind, recSize, partSize uint32) []byte {
 	b := make([]byte, accessCacheHeaderSize)
 	copy(b, accessCacheMagic)
 	o := binary.NativeEndian
-	o.PutUint32(b[8:], 1)
+	o.PutUint32(b[8:], version)
 	o.PutUint32(b[12:], accessCacheHeaderSize)
 	o.PutUint32(b[16:], kind)
 	o.PutUint32(b[20:], recSize)
@@ -149,8 +160,8 @@ func wantAccessCacheHeaders(t *testing.T, dir string, counts map[string]int, gro
 			t.Errorf("%s does not start with the access cache header (%q)", name, body[:min(len(body), 8)])
 			continue
 		}
-		if h.Version != 1 || h.HeaderSize != accessCacheHeaderSize || h.Kind != uint32(i+1) {
-			t.Errorf("%s: header %+v, want format 1, %d bytes, kind %d", name, h, accessCacheHeaderSize, i+1)
+		if h.Version != accessCacheVersion || h.HeaderSize != accessCacheHeaderSize || h.Kind != uint32(i+1) {
+			t.Errorf("%s: header %+v, want format %d, %d bytes, kind %d", name, h, accessCacheVersion, accessCacheHeaderSize, i+1)
 		}
 		wantPart := uint32(0)
 		if name == "cache.readerdef" {
@@ -275,6 +286,67 @@ var otherBuilds = []plantOtherBuild{
 		return "cache.readerdef", fmt.Sprintf("kind 4, 64-byte header, %d-byte records, %d-byte parts; this build 4, 64, %d, %d",
 			rec-8, proxyFromSize, rec, proxyFromSize)
 	}},
+	// the files of the build before D-427 (main 96b09602): format 1, a Vserver whose cluster
+	// name, host name, postpath and newsadmin had 64 bytes each (768 bytes less), the rest as
+	// now (format 1 files of builds before D-436 also have other record sizes)
+	{"format 1, Vserver with 64-byte host names", func(t *testing.T, dir string) (string, string) {
+		plantFormat1(t, dir)
+		return "cache.vserverdef", fmt.Sprintf("format 1, this build %d", accessCacheVersion)
+	}},
+	// the files of the build before D-428 (main 1766dcec): format 2 and the same record sizes,
+	// but its ReaderDef held 0 for a maxconnperhost not set, which this build reads as no limit
+	// (it writes -1 there, for the default of 20). The records here are this build's: the
+	// header alone must refuse them.
+	{"format 2, maxconnperhost not set stored as 0", func(t *testing.T, dir string) (string, string) {
+		for i, name := range accessCacheFiles {
+			path := filepath.Join(dir, name)
+			h, body, ok := readAccessCache(t, path)
+			if !ok {
+				t.Fatalf("%s: no access cache header", name)
+			}
+			replaceFile(t, path, append(accessCacheHeaderVersion(2, uint32(i+1), h.RecordSize, h.PartSize), body...))
+		}
+		return "cache.vserverdef", fmt.Sprintf("format 2, this build %d", accessCacheVersion)
+	}},
+}
+
+// vserverHostFields are the offsets of vs_ClusterName, vs_HostName, vs_PostPath and
+// vs_NewsAdm in a Vserver (after vs_Name, 128 bytes): 256 bytes each now, 64 in format 1.
+var vserverHostFields = []int{128, 128 + 256, 128 + 2*256, 128 + 3*256}
+
+// plantFormat1 rewrites the five access cache files in dir as the build before D-427 wrote
+// them for the same rules: a format 1 header, and Vserver records with the four host names in
+// 64 bytes each (the names here are short) and the rest of the record after them unchanged.
+func plantFormat1(t *testing.T, dir string) {
+	t.Helper()
+	for i, name := range accessCacheFiles {
+		path := filepath.Join(dir, name)
+		h, body, ok := readAccessCache(t, path)
+		if !ok || h.Version != accessCacheVersion {
+			t.Fatalf("%s: header %+v (ok %v), want format %d", name, h, ok, accessCacheVersion)
+		}
+		rec := h.RecordSize
+		if name == "cache.vserverdef" {
+			const grow = 4 * (256 - 64)
+			newRec := int(h.RecordSize)
+			var b []byte
+			for off := 0; off+newRec <= len(body); off += newRec {
+				r := body[off : off+newRec]
+				old := slices.Clone(r[:128])
+				for _, f := range vserverHostFields {
+					if j := bytes.IndexByte(r[f:f+256], 0); j < 0 || j > 63 {
+						t.Fatalf("cache.vserverdef: a host name field at %d does not fit 64 bytes", f)
+					}
+					old = append(old, r[f:f+64]...)
+				}
+				old = append(old, r[128+4*256:]...)
+				b = append(b, old...)
+			}
+			rec = uint32(newRec - grow)
+			body = b
+		}
+		replaceFile(t, path, append(accessCacheHeaderVersion(1, uint32(i+1), rec, h.PartSize), body...))
+	}
 }
 
 // accessCacheRefusal is the reply to a client while no access cache is loaded (an empty map:

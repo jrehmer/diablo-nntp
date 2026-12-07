@@ -237,6 +237,8 @@ static void ReaderOutDrop(ForkDesc *reader);
 static void ReaderOutTick(ForkDesc *reader);
 static void ReaderBroken(ForkDesc *reader);
 static ForkDesc *PickReader(int type);
+static int ReaderSlotsFree(void);
+static int ReaderSlotsUsed(void);
 static void CloseQueuedFds(void);
 
 double TotalClientGroups = 0.0;
@@ -350,6 +352,12 @@ main(int ac, char **av)
 {
     int i;
     int passedfd = -1;
+
+    /*
+     * dreaderd waits for its child processes (reader forks, pgpverify, the
+     * mail program), so it uses the default SIGCHLD handling
+     */
+    signal(SIGCHLD, SIG_DFL);
 
     LoadDiabloConfig(ac, av);
 
@@ -916,8 +924,20 @@ main(int ac, char **av)
 	free(DOpts.ReaderHostName);
 	DOpts.ReaderHostName = NULL;
     }
-    if (DOpts.NewsAdmin == NULL)
+    if (DOpts.NewsAdmin == NULL) {
 	SetNewsAdmin(&DOpts.NewsAdmin, DOpts.ReaderHostName);
+	/*
+	 * news@ a long host name may not fit the newsadmin field of a
+	 * vserverdef: none then, as for a vserverdef that names its own
+	 * host (a cut address is another one).  A newsadmin that is set
+	 * and too long is refused when the access cache is built.
+	 */
+	if (strlen(DOpts.NewsAdmin) >= sizeof(((Vserver *)0)->vs_NewsAdm)) {
+	    logit(LOG_WARNING, "%s is too long for the default newsadmin (at most %d characters), none set",
+		DOpts.NewsAdmin, (int)sizeof(((Vserver *)0)->vs_NewsAdm) - 1);
+	    DOpts.NewsAdmin[0] = 0;
+	}
+    }
     if (*DOpts.NewsAdmin == 0) {
 	free(DOpts.NewsAdmin);
 	DOpts.NewsAdmin = NULL;
@@ -1197,7 +1217,24 @@ main(int ac, char **av)
 		    }
 		    DelThread(desc);
 		} else {
-		    fatal("main loop, wait3() pid %d, pid is not known to me!", (int)pid);
+		    /*
+		     * Another child of the master, such as a log program
+		     * (path_generallog |prog) that CloseLog() stopped but
+		     * could not wait for: reaped here, logged, skipped.
+		     * The log program still in use, which ended on its
+		     * own, is retired and reported by LogProgEnded().
+		     */
+		    char how[32];
+
+		    if (WIFEXITED(status))
+			snprintf(how, sizeof(how), "exit status %d", WEXITSTATUS(status));
+		    else if (WIFSIGNALED(status))
+			snprintf(how, sizeof(how), "signal %d", WTERMSIG(status));
+		    else
+			snprintf(how, sizeof(how), "status 0x%x", (unsigned)status);
+		    if (!LogProgEnded(pid, how))
+			logit(LOG_NOTICE, "main loop: process %d, not a reader, feed or DNS process, ended (%s)",
+			    (int)pid, how);
 		}
 	    }
 	    /* a worker replaced after an auth timeout: no pass without one */
@@ -1250,12 +1287,12 @@ main(int ac, char **av)
 	    stprintf("Connect=%d Failed=%d Dns=%d/%d Act=%d/%d", 
 		ConnectCount, FailCount,
 		NumPending, DOpts.ReaderDns, 
-		NumActive, MaxConnects
+		ReaderSlotsUsed(), MaxConnects
 	    );
 	    RTStatusUpdate(0, "Connect=%d Failed=%d Dns=%d/%d Act=%d/%d", 
 		ConnectCount, FailCount,
 		NumPending, DOpts.ReaderDns, 
-		NumActive, MaxConnects
+		ReaderSlotsUsed(), MaxConnects
 	    );
 	    /*
 	     * The status file takes one update per second.  One that was
@@ -1416,13 +1453,12 @@ main(int ac, char **av)
 	 * Disable listen socket if we are full up or out of descriptors,
 	 * enable listen socket otherwise.  Busy DNS workers do not turn it
 	 * off: SendDns() queues or refuses the connection.  NOTE: NumPending
-	 * is included in the NumActive number.
+	 * is included in the NumActive number; the connections of the
+	 * feed-only processes are not counted (ReaderSlotsFree()).
 	 */
 	if (ListenPauseUntil > 0 && MonoMs() >= ListenPauseUntil)
 	    ListenPauseUntil = 0;
-	if (ListenPauseUntil == 0 &&
-	    NumActive < NumReaderForks * DOpts.ReaderThreads
-	) {
+	if (ListenPauseUntil == 0 && ReaderSlotsFree()) {
 	    if (ListenersEnabled == 0) {
 		int i;
 
@@ -1546,10 +1582,9 @@ DoListen(ForkDesc *desc, time_t t)
 	}
 
 	if (PausedCount) {
-	    snprintf(errbuf, sizeof(errbuf), "400 %s: Server is temporarily unavailable, please try later%s%s\r\n",
-					DOpts.ReaderHostName,
-					(DOpts.NewsAdmin != NULL) ? " - " : "",
-					safestr(DOpts.NewsAdmin, ""));
+	    ReplyLine(errbuf, sizeof(errbuf), DOpts.NewsAdmin, "",
+					"400 %s: Server is temporarily unavailable, please try later",
+					DOpts.ReaderHostName);
 	    WriteBestEffort(fd, errbuf, strlen(errbuf));
 	    close(fd);
 	    fd = -1;
@@ -1560,10 +1595,9 @@ DoListen(ForkDesc *desc, time_t t)
 
 	if (fd >= MAXFDS) {
 	    DnsRefuseLog(DQR_MAXFDS);
-	    snprintf(errbuf, sizeof(errbuf), "400 %s: Too many open descriptors, please try later%s%s\r\n",
-					DOpts.ReaderHostName,
-					(DOpts.NewsAdmin != NULL) ? " - " : "",
-					safestr(DOpts.NewsAdmin, ""));
+	    ReplyLine(errbuf, sizeof(errbuf), DOpts.NewsAdmin, "",
+					"400 %s: Too many open descriptors, please try later",
+					DOpts.ReaderHostName);
 	    WriteBestEffort(fd, errbuf, strlen(errbuf));
 	    close(fd);
 	    fd = -1;
@@ -1577,10 +1611,9 @@ DoListen(ForkDesc *desc, time_t t)
 	    if (Banned(inet_ntoa(rsin.sin_addr), t)) {
 		PendingClose *pc;
 		logit(LOG_INFO, "rejected auto-banned IP %s", inet_ntoa(rsin.sin_addr));
-		snprintf(errbuf, sizeof(errbuf), "502 %s: Access denied to your node%s%s\r\n",
-					DOpts.ReaderHostName,
-					(DOpts.NewsAdmin != NULL) ? " - " : "",
-					safestr(DOpts.NewsAdmin, ""));
+		ReplyLine(errbuf, sizeof(errbuf), DOpts.NewsAdmin, "",
+					"502 %s: Access denied to your node",
+					DOpts.ReaderHostName);
 		if (DelayedClose) {
 		    for (pc = NeedClosing; pc != NULL && pc->next != NULL;
 								pc = pc->next);
@@ -1728,7 +1761,7 @@ DoCommand(int ufd)
 		    fprintf(fo, "Connect=%d Failed=%d Dns=%d/%d Act=%d/%d\n",
 			ConnectCount, FailCount,
 			NumPending, DOpts.ReaderDns, 
-			NumActive, MaxConnects
+			ReaderSlotsUsed(), MaxConnects
 		    );
 		} else if (strcmp(s1, "version") == 0) {
 		    fprintf(fo, "200 DREADERD Version %s - %s\n", VERS, SUBREV);
@@ -1875,10 +1908,9 @@ DnsTooBusy(int fd)
 {
     char errbuf[1024];
 
-    snprintf(errbuf, sizeof(errbuf), "400 %s: Server too busy - please try later%s%s\r\n",
-	    DOpts.ReaderHostName,
-	    (DOpts.NewsAdmin != NULL) ? " - " : "",
-	    safestr(DOpts.NewsAdmin, ""));
+    ReplyLine(errbuf, sizeof(errbuf), DOpts.NewsAdmin, "",
+	    "400 %s: Server too busy - please try later",
+	    DOpts.ReaderHostName);
     WriteBestEffort(fd, errbuf, strlen(errbuf));
     close(fd);
     ++FailCount;
@@ -2768,6 +2800,42 @@ ReaderBroken(ForkDesc *reader)
 }
 
 /*
+ * Is a reader slot (readerforks x readerthreads) free for a new client?
+ * NumActive counts the connections of the feed-only processes (the header
+ * feed) too, but they take no reader's slot: subtract them, counted only
+ * when NumActive alone fills the slots.
+ */
+static int
+ReaderSlotsFree(void)
+{
+    int slots = NumReaderForks * DOpts.ReaderThreads;
+
+    if (NumActive < slots)
+	return(1);
+    return(ReaderSlotsUsed() < slots);
+}
+
+/*
+ * The connections that take a reader slot: NumActive less those of the
+ * feed-only processes.  The status lines show this number against
+ * MaxConnects (the slots), so both count the same connections.
+ */
+static int
+ReaderSlotsUsed(void)
+{
+    int used = NumActive;
+    int i;
+
+    for (i = 0; i < MaxFds; ++i) {
+	ForkDesc *d = FindThread(i, -1);
+
+	if (d != NULL && d->d_Type == THREAD_FEEDER)
+	    used -= d->d_Count;
+    }
+    return(used);
+}
+
+/*
  * The picked reader has a queue (its socket is full): prefer the least
  * used reader without one, else keep to the least used of all.
  */
@@ -2954,10 +3022,9 @@ ReaderOutDrop(ForkDesc *reader)
     while (reader->d_OutQ != NULL) {
 	char errbuf[1024];
 
-	snprintf(errbuf, sizeof(errbuf), "400 %s: Server error, fd pass failed%s%s\r\n",
-	    DOpts.ReaderHostName,
-	    (DOpts.NewsAdmin != NULL) ? " - " : "",
-	    safestr(DOpts.NewsAdmin, ""));
+	ReplyLine(errbuf, sizeof(errbuf), DOpts.NewsAdmin, "",
+	    "400 %s: Server error, fd pass failed",
+	    DOpts.ReaderHostName);
 	WriteBestEffort(reader->d_OutQ->ro_Fd, errbuf, strlen(errbuf));
 	close(reader->d_OutQ->ro_Fd);
 	++FailCount;
@@ -3159,10 +3226,9 @@ HandleDnsThread(ForkDesc *desc)
 	    error1 = errbuf;
 	    error2 = "AuthFailed";
         } else if (dres.dr_Code == 0) {
-	    snprintf(errbuf, sizeof(errbuf), "502 %s: Access denied to your node%s%s\r\n",
-		    dres.dr_VServerDef->vs_HostName,
-		    *dres.dr_VServerDef->vs_NewsAdm ? " - " : "",
-		    dres.dr_VServerDef->vs_NewsAdm);
+	    ReplyLine(errbuf, sizeof(errbuf), dres.dr_VServerDef->vs_NewsAdm, "",
+		    "502 %s: Access denied to your node",
+		    dres.dr_VServerDef->vs_HostName);
 	    error1 = errbuf;
 	    error2 = "Unauthorized";
         }
@@ -3176,7 +3242,7 @@ HandleDnsThread(ForkDesc *desc)
             snprintf(errbuf, sizeof(errbuf), "180 %s status: connect=%d failed=%d dns=%d/%d act=%d/%d\r\n", dres.dr_VServerDef->vs_HostName,
 		    ConnectCount, FailCount, 
 		    NumPending, DOpts.ReaderDns,
-		    NumActive, MaxConnects
+		    ReaderSlotsUsed(), MaxConnects
 		    );
 	    WriteBestEffort(desc->d_FdPend, errbuf, strlen(errbuf));
 	    close(desc->d_FdPend);
@@ -3204,10 +3270,9 @@ HandleDnsThread(ForkDesc *desc)
 		reader = PickReader(THREAD_READER);
 	}
 	if (reader == NULL) {
-	    snprintf(errbuf, sizeof(errbuf), "400 %s: Global connection limit reached, please try later%s%s\r\n",
-	        DOpts.ReaderHostName,
-		(DOpts.NewsAdmin != NULL) ? " - " : "",
-		safestr(DOpts.NewsAdmin, ""));
+	    ReplyLine(errbuf, sizeof(errbuf), DOpts.NewsAdmin, "",
+	        "400 %s: Global connection limit reached, please try later",
+	        DOpts.ReaderHostName);
 	    error1 = errbuf;
 	    error2 = "ServerMaxedOut";
 	}
@@ -3235,9 +3300,19 @@ HandleDnsThread(ForkDesc *desc)
 	DnsRes *dr;
 	int gcount = 0;
 	int hcount = 0;
+	int taxhcount = 0;	/* ratelimittax: all from this address */
 	int ucount = 0;
 	int icount = 0;
 	int vcount = 0;
+	int hlimit = dres.dr_ReaderDef->rd_MaxConnPerHost;
+
+	/*
+	 * maxconnperhost not set in the readerdef: READER_MAXCONNPERHOST
+	 * for a reader connection, no limit for one of the feed-only
+	 * processes (a header feed is not a client)
+	 */
+	if (hlimit < 0)
+	    hlimit = (dres.dr_Flags & DF_FEEDONLY) ? 0 : READER_MAXCONNPERHOST;
 
 	/*
 	 * Until later, the counters only reflect the values of
@@ -3249,7 +3324,15 @@ HandleDnsThread(ForkDesc *desc)
 	    /* we count per-vserver, not global! */
 	    if (ipname != NULL && strcmp(tmpaddr, ipname) == 0 &&
 			strcmp(dres.dr_VServer, dr->dr_VServer) == 0) {
-		++hcount;
+		/*
+		 * the connections of the feed-only processes and those
+		 * of the readers are counted apart for maxconnperhost: a
+		 * header feed from this address takes nothing of its
+		 * clients' share.  ratelimittax counts them all.
+		 */
+		if (((dres.dr_Flags ^ dr->dr_Flags) & DF_FEEDONLY) == 0)
+		    ++hcount;
+		++taxhcount;
 		if (*dres.dr_IdentUser && *dr->dr_IdentUser &&
 			strcmp(dres.dr_IdentUser, dr->dr_IdentUser) == 0)
 		    ++icount;
@@ -3282,8 +3365,8 @@ HandleDnsThread(ForkDesc *desc)
 		count = ucount;
 	    else if (icount)
 		count = icount;
-	    else if (hcount)
-		count = hcount;
+	    else if (taxhcount)
+		count = taxhcount;
 	    dres.dr_ConnCount = count;
 	}
 
@@ -3309,17 +3392,16 @@ HandleDnsThread(ForkDesc *desc)
 			NumActive, dres.dr_ReaderDef->rd_MaxConnTotal,
 			vcount, dres.dr_ReaderDef->rd_MaxConnPerVs,
 			gcount, dres.dr_ReaderDef->rd_MaxConnPerGroup,
-			hcount, dres.dr_ReaderDef->rd_MaxConnPerHost,
+			hcount, hlimit,
 			ucount, dres.dr_ReaderDef->rd_MaxConnPerUser,
 			icount, dres.dr_ReaderDef->rd_ByteLimit);
 
 	if (dres.dr_ReaderDef->rd_MaxConnTotal &&
 		NumActive > dres.dr_ReaderDef->rd_MaxConnTotal) {
-	    snprintf(errbuf, sizeof(errbuf), "400 %s: Server overload - too many connections (max %d)%s%s\r\n",
+	    ReplyLine(errbuf, sizeof(errbuf), dres.dr_VServerDef->vs_NewsAdm, "",
+				"400 %s: Server overload - too many connections (max %d)",
 				dres.dr_VServerDef->vs_HostName,
-				dres.dr_ReaderDef->rd_MaxConnTotal,
-				*dres.dr_VServerDef->vs_NewsAdm ? " - " : "",
-				dres.dr_VServerDef->vs_NewsAdm);
+				dres.dr_ReaderDef->rd_MaxConnTotal);
 	    error1 = errbuf;
 	    error2 = "TooManyFromTotal";
 #ifdef	READER_BAN_LISTS
@@ -3335,22 +3417,20 @@ HandleDnsThread(ForkDesc *desc)
 
 	if (dres.dr_ReaderDef->rd_MaxConnPerVs &&
 		vcount > dres.dr_ReaderDef->rd_MaxConnPerVs) {
-	    snprintf(errbuf, sizeof(errbuf), "400 %s: Vserver overload - too many connections (max %d)%s%s\r\n",
+	    ReplyLine(errbuf, sizeof(errbuf), dres.dr_VServerDef->vs_NewsAdm, "",
+				"400 %s: Vserver overload - too many connections (max %d)",
 				dres.dr_VServerDef->vs_HostName,
-				dres.dr_ReaderDef->rd_MaxConnPerVs,
-				*dres.dr_VServerDef->vs_NewsAdm ? " - " : "",
-				dres.dr_VServerDef->vs_NewsAdm);
+				dres.dr_ReaderDef->rd_MaxConnPerVs);
 	    error1 = errbuf;
 	    error2 = "TooManyFromVServer";
 	}
 
 	if (dres.dr_ReaderDef->rd_MaxConnPerGroup &&
 		gcount > dres.dr_ReaderDef->rd_MaxConnPerGroup) {
-	    snprintf(errbuf, sizeof(errbuf), "400 %s: Too many connections in your group (max %d)%s%s\r\n",
+	    ReplyLine(errbuf, sizeof(errbuf), dres.dr_VServerDef->vs_NewsAdm, "",
+				"400 %s: Too many connections in your group (max %d)",
 				dres.dr_VServerDef->vs_HostName,
-				dres.dr_ReaderDef->rd_MaxConnPerGroup,
-				*dres.dr_VServerDef->vs_NewsAdm ? " - " : "",
-				dres.dr_VServerDef->vs_NewsAdm);
+				dres.dr_ReaderDef->rd_MaxConnPerGroup);
 	    error1 = errbuf;
 	    error2 = "TooManyFromGroup";
 #ifdef	READER_BAN_LISTS
@@ -3364,13 +3444,11 @@ HandleDnsThread(ForkDesc *desc)
 #endif
 	}
 
-	if (dres.dr_ReaderDef->rd_MaxConnPerHost &&
-		hcount > dres.dr_ReaderDef->rd_MaxConnPerHost) {
-	    snprintf(errbuf, sizeof(errbuf), "400 %s: Too many connections from your host (max %d)%s%s\r\n",
+	if (hlimit && hcount > hlimit) {
+	    ReplyLine(errbuf, sizeof(errbuf), dres.dr_VServerDef->vs_NewsAdm, "",
+				"400 %s: Too many connections from your host (max %d)",
 				dres.dr_VServerDef->vs_HostName,
-				dres.dr_ReaderDef->rd_MaxConnPerHost,
-				*dres.dr_VServerDef->vs_NewsAdm ? " - " : "",
-				dres.dr_VServerDef->vs_NewsAdm);
+				hlimit);
 	    error1 = errbuf;
 	    error2 = "TooManyFromHost";
 #ifdef	READER_BAN_LISTS
@@ -3386,11 +3464,10 @@ HandleDnsThread(ForkDesc *desc)
 	if (dres.dr_ReaderDef->rd_MaxConnPerUser &&
 		(ucount > dres.dr_ReaderDef->rd_MaxConnPerUser ||
 		 icount > dres.dr_ReaderDef->rd_MaxConnPerUser)) {
-	    snprintf(errbuf, sizeof(errbuf), "400 %s: Too many connections from your username (max %d)%s%s\r\n",
+	    ReplyLine(errbuf, sizeof(errbuf), dres.dr_VServerDef->vs_NewsAdm, "",
+				"400 %s: Too many connections from your username (max %d)",
 				dres.dr_VServerDef->vs_HostName,
-				dres.dr_ReaderDef->rd_MaxConnPerUser,
-				*dres.dr_VServerDef->vs_NewsAdm ? " - " : "",
-				dres.dr_VServerDef->vs_NewsAdm);
+				dres.dr_ReaderDef->rd_MaxConnPerUser);
 	    error1 = errbuf;
 	    error2 = "TooManyFromUser";
 #ifdef	READER_BAN_LISTS
@@ -3500,10 +3577,9 @@ HandleDnsThread(ForkDesc *desc)
 	);
 	if (DebugOpt)
 	    printf("sendmsg() failed: %s\n", strerror(errno));
-	snprintf(errbuf, sizeof(errbuf), "400 %s: Server error, fd pass failed%s%s\r\n",
-	    DOpts.ReaderHostName,
-	    (DOpts.NewsAdmin != NULL) ? " - " : "",
-	    safestr(DOpts.NewsAdmin, ""));
+	ReplyLine(errbuf, sizeof(errbuf), DOpts.NewsAdmin, "",
+	    "400 %s: Server error, fd pass failed",
+	    DOpts.ReaderHostName);
 	WriteBestEffort(desc->d_FdPend, errbuf, strlen(errbuf));
 	close(desc->d_FdPend);
 	desc->d_FdPend = -1;
@@ -3990,7 +4066,7 @@ getStats(FILE *fo, int raw)
     fprintf(fo, "SERVER Connect=%d Failed=%d Dns=%d/%d Act=%d/%d\n", 
 		ConnectCount, FailCount,
 		NumPending, DOpts.ReaderDns, 
-		NumActive, MaxConnects
+		ReaderSlotsUsed(), MaxConnects
     );
     if (raw) {
 	fprintf(fo, "CLIENT Groups=%.0f Articles=%.0f Bytes=%.0f\n", 

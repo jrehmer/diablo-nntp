@@ -25,7 +25,8 @@ import (
 	"time"
 )
 
-// startStreamIPCReader starts a reader site (AuthReaderAccess, readerthreads 64, plus conf)
+// startStreamIPCReader starts a reader site (AuthReaderAccess with no maxconnperhost limit:
+// the tests open more sessions from 127.0.0.1 than the default 20; readerthreads 64, plus conf)
 // with the stream IPC shim, and checks that the shim did refuse SOCK_SEQPACKET.
 func startStreamIPCReader(t *testing.T, conf map[string]string) *Site {
 	t.Helper()
@@ -40,7 +41,7 @@ func startStreamIPCReader(t *testing.T, conf map[string]string) *Site {
 		config[k] = v
 	}
 	_, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: AuthReaderAccess,
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: noHostLimit(AuthReaderAccess),
 		Config: config, NoStart: true})
 	s.Env = append(s.Env, "LD_PRELOAD="+so, "STREAMIPC_BUF=8192", "STREAMIPC_LOG="+marks)
 	_, port, _ := net.SplitHostPort(s.Addr)
@@ -132,8 +133,9 @@ func procChildren(t *testing.T, pid int) []int {
 	t.Helper()
 	var kids []int
 	if runtime.GOOS != "linux" {
-		// no /proc here: ask ps (pid and parent pid of every process)
-		out, err := exec.Command("ps", "-ax", "-o", "pid=", "-o", "ppid=").Output()
+		// no /proc here: ask ps (pid and parent pid of every process). -A selects every
+		// process on the BSDs and on illumos alike; illumos ps has no -x and fails on -ax.
+		out, err := exec.Command("ps", "-A", "-o", "pid=", "-o", "ppid=").Output()
 		if err != nil {
 			t.Fatalf("ps: %v", err)
 		}
