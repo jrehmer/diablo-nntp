@@ -16,6 +16,7 @@ Prototype void SetCurrentGroup(Connection *conn, const char *group);
 Prototype int shash(const char *s);
 Prototype int SetTimeRestrict(TimeRestrict *tr, const char *yymmdd, const char *hhmmss, const char *gmt);
 Prototype void GenerateMessageID(Connection *conn);
+Prototype void ReplyLine(char *buf, size_t size, const char *admin, const char *tail, const char *ctl, ...);
 Prototype void dumpConnectionInfo(Connection *conn);
 Prototype artno_t artno_nb(artno_t nb, artno_t ne, int numberingmode);
 Prototype artno_t artno_ne(artno_t nb, artno_t ne, int numberingmode);
@@ -327,6 +328,39 @@ GenerateMessageID(Connection *conn)
     if (conn->co_IHaveMsgId)
 	zfreeStr(&conn->co_MemPool, &conn->co_IHaveMsgId);
     conn->co_IHaveMsgId = zallocStr(&conn->co_MemPool, msgid);
+}
+
+/*
+ * ReplyLine() - a response line in buf (size more than NNTP_MAXREPLY): the
+ * code and text formatted from ctl, then " - " and admin (the newsadmin;
+ * NULL or "" for none), then tail, then CRLF.  A response line has at most
+ * NNTP_MAXREPLY octets with its CRLF (RFC 3977 3.1), and a host name and a
+ * newsadmin of up to 255 characters each do not fit in one together: admin
+ * is left out when the line would be longer with it, and a text that is
+ * too long even without it (a long welcome text) is cut so that tail and
+ * CRLF still fit.
+ */
+void
+ReplyLine(char *buf, size_t size, const char *admin, const char *tail, const char *ctl, ...)
+{
+    va_list va;
+    int lim = (size <= NNTP_MAXREPLY) ? (int)size - 1 : NNTP_MAXREPLY;
+    int max = lim - 2 - (int)strlen(tail);	/* room for the text and admin */
+    int n;
+
+    if (max < 0)
+	max = 0;
+    va_start(va, ctl);
+    n = vsnprintf(buf, size, ctl, va);
+    va_end(va);
+    if (n < 0)
+	n = 0;
+    if (n > max)
+	n = max;
+    buf[n] = 0;
+    if (admin != NULL && *admin && n + 3 + (int)strlen(admin) <= max)
+	n += snprintf(buf + n, size - n, " - %s", admin);
+    snprintf(buf + n, size - n, "%s\r\n", tail);
 }
 
 void

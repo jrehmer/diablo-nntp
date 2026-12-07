@@ -143,6 +143,13 @@ typedef struct ForkDesc {
  */
 #define AUTHLEN		255
 
+/*
+ * NNTP_MAXREPLY - the longest response line, CRLF included (RFC 3977 3.1):
+ * a greeting or refusal that names a host and newsadmin of up to 255
+ * characters each is kept to it by ReplyLine().
+ */
+#define NNTP_MAXREPLY	512
+
 #define MAXVSINTERFACE	4
 
 typedef struct Vserver {		/* Define a virtual server	*/
