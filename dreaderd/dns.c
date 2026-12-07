@@ -3545,6 +3545,7 @@ InstallAccessCache(void) {
     int readError = 0;	/* dreader.access could not be read to its end */
     int readErrno = 0;
     int postTrailerWarned = 0;	/* one obsolete-option warning per file read */
+    int spoolHeadersWarned = 0;	/* the same for spoolheaders */
     int skiptail = 0;	/* the rest of a line longer than buf */
     GroupListRef *glRefs = NULL;	/* the readerdefs' group list names */
     int glRefCount = 0;
@@ -4394,10 +4395,11 @@ InstallAccessCache(void) {
 		    continue;
 		}
 		if (*val && strcmp(opt, "spoolheaders") == 0) {
-		    if (*val == 'y' || *val == 'Y' || *val == '1')
-			readerdef.rd_SpoolHeaders = 1;
-		    else
-			readerdef.rd_SpoolHeaders = 0;
+		    /* never used; still accepted so that old files load */
+		    if (!spoolHeadersWarned) {
+			logit(LOG_WARNING, "dreader.access: spoolheaders is no longer supported; ignored (line %d)", linecount);
+			spoolHeadersWarned = 1;
+		    }
 		    continue;
 		}
 		if (*val && strcmp(opt, "ignoreauthinfo") == 0) {

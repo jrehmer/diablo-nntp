@@ -148,7 +148,6 @@ typedef struct Vserver {		/* Define a virtual server	*/
     int vs_NoReadPath;
     char vs_Welcome[256];
     char vs_Comments[256];
-    char vs_PostTrailer[256];	/* unused; keep the access-cache layout */
     char vs_CanLockAdmin[CANLOCK_MAXSECRETS][CANLOCK_SECRETLEN];	/* every one makes locks */
     char vs_CanLockUser[CANLOCK_MAXSECRETS][CANLOCK_SECRETLEN];
     int vs_NoCanLockSha1;		/* canlocksha1 no: sha256 only */
@@ -209,7 +208,6 @@ typedef struct ReaderDef {		/* Define a reader group	*/
     int rd_MaxConnPerHost;
     int rd_MaxConnPerUser;
     int rd_MaxConnPerGroup;
-    int rd_MaxConnUniqueHostLimit;
     int rd_MaxConnPerVs;
     int rd_RateLimit[DRBC_XXXX];
     int rd_RateLimitTax;
@@ -222,7 +220,6 @@ typedef struct ReaderDef {		/* Define a reader group	*/
     int rd_DenyMismatchedDns;
     int rd_DenyNoDns;
     int rd_AllowNewnews;
-    int rd_SpoolHeaders;
     int rd_IgnoreAuthInfo;
     int rd_CheckPostGroups;
     int rd_AllowApprove;	/* may post with Approved: (approve moderated) */
