@@ -215,9 +215,6 @@ func TestDexpireoverRewriteMixedRecords(t *testing.T) {
 	if after := over(); strings.Join(after, "\n") != strings.Join(before, "\n") {
 		t.Errorf("OVER 1-12 after dexpireover -a -R differs:\nbefore %q\nafter  %q", before, after)
 	}
-	if !builtWithZlib(t) {
-		return
-	}
 
 	// An empty .gz in place of the data file of articles 1-3, whose records have data: that
 	// is damage, not a trackonly range. -R must leave the group as it is and fail, as it
@@ -259,7 +256,6 @@ func emptyGzip(t *testing.T) []byte {
 // the range alone. Fails before the fix: -z gzipped the empty files, and every later -R
 // stopped on them ("Bad zlen 0", "Rewrite failed", exit 1).
 func TestDexpireoverRewriteTrackonlyGzip(t *testing.T) {
-	skipWithoutZlib(t)
 	st, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: trackonlyConfig(t),
 		Files: map[string]string{"dexpire.ctl": "e2e.*:x30:e4:F1:Z1\n"}})

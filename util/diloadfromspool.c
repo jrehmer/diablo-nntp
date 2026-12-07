@@ -494,7 +494,6 @@ ScanSpoolFileMap(const char *base, int bytes, int gmt, int iter, char *dpath, ui
 	}
 	arthdrlen = ah.ArtHdrLen;
 	if (ah.StoreType & STORETYPE_GZIP) {
-#ifdef USE_ZLIB
 	    gzFile gzf;
 	    long len = ah.ArtLen;
 
@@ -528,10 +527,6 @@ ScanSpoolFileMap(const char *base, int bytes, int gmt, int iter, char *dpath, ui
 		    b, dpath, strerror(errno ? errno : ENOMEM));
 		arthdrlen = 0;
 	    }
-#else
-	    printf("\tCompressed file detected and compression support not enabled\n");
-	    arthdrlen = 0;
-#endif
 	} else {
 	    artbase = (char *)base + b + ah.HeadLen;
 	}

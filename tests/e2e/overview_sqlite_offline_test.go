@@ -127,7 +127,7 @@ func testOfflineOverviewSQLite(t *testing.T, tool, layout, hash string) {
 	order.PutUint32(index[headerLen+5*slotSize:], ^uint32(1))
 	writeOver(t, indexPath, index)
 
-	if layout == "hierarchy" && builtWithZlib(t) {
+	if layout == "hierarchy" {
 		gzipOverviewFixture(t, filepath.Join(filepath.Dir(indexPath), "d.0.e2e.test"))
 		t.Log("using gzip overview data for e2e.test")
 	}
@@ -339,9 +339,6 @@ func TestOfflineOverviewSQLiteShortGzip(t *testing.T) {
 	tool := os.Getenv("DIABLO_OVERVIEW_TOOL")
 	if tool == "" {
 		t.Skip("set DIABLO_OVERVIEW_TOOL to the path of util/doverstore.py for the optional tool test")
-	}
-	if !builtWithZlib(t) {
-		t.Skip("short gzip extent requires zlib")
 	}
 	st, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{

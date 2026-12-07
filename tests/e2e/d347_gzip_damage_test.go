@@ -58,7 +58,6 @@ func damagedSpoolSite(t *testing.T) (s *Site, ids, q []string) {
 // right before the third article, and ends in CRC32 and ISIZE (4 bytes each).
 func damagedSpoolSiteAt(t *testing.T, trailer bool) (s *Site, ids, q []string) {
 	t.Helper()
-	skipWithoutZlib(t)
 	s = NewSite(t, SiteOptions{Newsfeeds: OutNewsfeeds, SpoolCtl: compressedSpoolCtl})
 	ids = s.Inject(t, "e2e.test", 3)
 	q = s.waitQueue(t, OutLabel, 3)
@@ -182,13 +181,10 @@ func gzipBytes(raw []byte) []byte {
 // group's data file. A damaged first block is reported with zlib's text ("Cannot read overview
 // data: <path>.gz: invalid block type"), and nothing of the record is printed. Before, the read
 // loop just stopped: no record and no message. An intact .gz and a plain data file (read through
-// the same gzopen() in its auto-detect mode, or fopen() without zlib) still print the record.
+// the same gzopen() in its auto-detect mode) still print the record.
 func TestD347DreadoverGzipDataError(t *testing.T) {
 	for _, kind := range []string{"damaged", "gzip", "plain"} {
 		t.Run(kind, func(t *testing.T) {
-			if kind != "plain" {
-				skipWithoutZlib(t)
-			}
 			s, raw, data := overDataSite(t)
 			if kind == "plain" {
 				writeOver(t, data, raw)
@@ -408,7 +404,6 @@ func TestD347GzipTrailerError(t *testing.T) {
 		wantNamedErr(t, "diloadfromspool", stderr.String(), rel, "offset "+off+" ", zerr)
 	})
 	t.Run("dreadover", func(t *testing.T) {
-		skipWithoutZlib(t)
 		s, raw, data := overDataSite(t)
 		b := gzipBytes(raw)
 		b[len(b)-8] ^= 0xff // the first byte of the CRC32
@@ -439,7 +434,6 @@ const gzChunk = 8192
 // changed one's id and diablo's queue lines.
 func nextChunkSite(t *testing.T) (s *Site, ids []string, bad string, q []string) {
 	t.Helper()
-	skipWithoutZlib(t)
 	s = NewSite(t, SiteOptions{Newsfeeds: OutNewsfeeds, SpoolCtl: compressedSpoolCtl})
 	ids = s.Inject(t, "e2e.test", 1)
 	const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"

@@ -71,34 +71,6 @@ GzErrorText(const char *msg)
     return(msg);
 }
 
-#ifndef USE_ZLIB
-
-/*
- * Built without zlib (./configure --without-zlib): nothing is compressed.
- */
-int
-dominigzip(int ifd, int ofd, const char *outbase, uint32_t mtime, off_t *osizep)
-{
-	errno = ENOSYS;
-	return(-1);
-}
-
-int
-diablo_minigzip(char *file)
-{
-	errno = ENOSYS;
-	return(-1);
-}
-
-int
-SpoolGunzip(int fd, off_t off, char *buf, int len)
-{
-	errno = ENOSYS;
-	return(-1);
-}
-
-#else
-
 /*
  * GzReadError() - the error zlib recorded on f, or Z_OK (also for
  * Z_BUF_ERROR, the end of the input), with its text (GzErrorText()) in
@@ -106,7 +78,7 @@ SpoolGunzip(int fd, off_t off, char *buf, int len)
  * or after a read loop ends: zlib 1.3.2 returns the data it decoded before
  * an error and only records the error, so a bad gzip trailer (CRC32,
  * ISIZE), checked in the call that writes the last byte, leaves the full
- * length.  Only for builds with zlib.
+ * length.
  */
 int
 GzReadError(gzFile f, const char **msg)
@@ -132,7 +104,7 @@ GzReadError(gzFile f, const char **msg)
  * What follows it (the NUL terminator, the next article's spool header,
  * or the end of the file) is not gzip, and zlib takes it for the end of
  * the data without an error.  A byte read means that the member holds
- * more than the article: Z_DATA_ERROR.  Only for builds with zlib.
+ * more than the article: Z_DATA_ERROR.
  */
 int
 GzReadEnd(gzFile f, const char **msg)
@@ -499,5 +471,3 @@ SpoolGunzip(int fd, off_t off, char *buf, int len)
 	return(-1);
     return(0);
 }
-
-#endif /* USE_ZLIB */

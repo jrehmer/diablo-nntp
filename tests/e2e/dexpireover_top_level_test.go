@@ -375,9 +375,7 @@ func TestDexpireoverTopLevelRewrite(t *testing.T) {
 // lookalikes; nothing else reported (but the tlBakLine); after a restart OVER 1-12 of every group
 // as before. Fails on main 2277c452: "Compressed 2 files" with hierarchy (only e2e.test's) and
 // "Compressed 8 files" with hierarchy-full (not e2etop's); the data at the top stay plain.
-// Skipped without zlib.
 func TestDexpireoverTopLevelCompress(t *testing.T) {
-	skipWithoutZlib(t)
 	for _, layout := range []string{"hierarchy", "hierarchy-full"} {
 		t.Run(layout, func(t *testing.T) {
 			h := newTopSite(t, layout, "*:x30:e4:F1:Z1\n")

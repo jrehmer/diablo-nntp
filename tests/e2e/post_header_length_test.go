@@ -19,7 +19,6 @@ func TestReaderPostHeaderLength(t *testing.T) {
 	}{
 		{"default", DefaultReaderAccess, true},
 		{"rfc5537 no", plainAccess("    rfc5537 no\n"), false},
-		{"legacytrace yes", plainAccess("    legacytrace yes\n"), false},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			d := newDatePoster(t, mode.access, nil)

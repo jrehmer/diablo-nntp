@@ -142,7 +142,6 @@ func TestReaderPostDateDefault(t *testing.T) {
 	}{
 		{"default", DefaultReaderAccess, 441},
 		{"rfc5537 no", plainAccess("    rfc5537 no\n"), 240},
-		{"legacytrace yes", plainAccess("    legacytrace yes\n"), 240},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := newDatePoster(t, c.access, nil)

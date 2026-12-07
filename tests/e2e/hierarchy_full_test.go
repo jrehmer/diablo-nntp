@@ -253,9 +253,8 @@ func TestHierarchyFullReaderFiles(t *testing.T) {
 // and e2e/d.4.e2e.x.gz are gzip files and the plain ones are gone, e2e/x/d.0.e2e.x.gz (the plain
 // data of e2e.x.gz) is unchanged; OVER 1-12 of e2e.x and OVER 1-2 of e2e.x.gz are as before.
 // (With hierarchy the two names are one path, and dexpireover does not compress them: D-318,
-// TestDexpireoverHierarchyCompressGzName.) Skipped without zlib.
+// TestDexpireoverHierarchyCompressGzName.)
 func TestHierarchyFullReaderGzipPair(t *testing.T) {
-	skipWithoutZlib(t)
 	s, st, home := hierFullReader(t, []string{"e2e.x", "e2e.x.gz"},
 		map[string]string{"dexpire.ctl": "e2e.*:x30:e4:F1:Z1\n"})
 	var arts [][]string

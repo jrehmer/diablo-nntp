@@ -9,7 +9,7 @@ layouts with numeric directories. If that setting has a compatibility
 method after a slash, use the first method. The exporter uses
 the native index ABI, so build it on a system that can read the source's byte
 order and layout.
-Compressed data files require a build with zlib. Python 3.9 or newer with
+Python 3.9 or newer with
 SQLite 3.24 or newer is required.
 
 Use GNU make (`gmake` where the system `make` is BSD make).

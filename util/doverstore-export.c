@@ -8,10 +8,8 @@ int SetHashMethod(const char *option, int *method);
 typedef struct {
     int fd;
     artno_t base;
-#ifdef USE_ZLIB
     unsigned char *inflated;
     size_t size;
-#endif
 } DataFile;
 
 typedef struct {
@@ -94,18 +92,15 @@ activeNumber(const char *record, int length, const char *field, const char *fall
 static void
 closeData(DataFile *data)
 {
-#ifdef USE_ZLIB
     free(data->inflated);
     data->inflated = NULL;
     data->size = 0;
-#endif
     if (data->fd >= 0) {
 	close(data->fd);
 	data->fd = -1;
     }
 }
 
-#ifdef USE_ZLIB
 static void
 inflateData(DataFile *data, int fd, off_t length, const char *path)
 {
@@ -139,7 +134,6 @@ inflateData(DataFile *data, int fd, off_t length, const char *path)
     if (gzclose(gz) != Z_OK || !valid)
 	sourceError(path, "corrupt gzip overview data");
 }
-#endif
 
 static void
 openData(DataFile *data, int directory, const char *group, int iteration,
@@ -159,12 +153,7 @@ openData(DataFile *data, int directory, const char *group, int iteration,
     fd = openFile(directory, path, &st);
     if (fd < 0)
 	return;
-#ifdef USE_ZLIB
     inflateData(data, fd, st.st_size, path);
-#else
-    close(fd);
-    sourceError(path, "build with zlib to read compressed overview data");
-#endif
 }
 
 static ssize_t
@@ -172,7 +161,6 @@ readData(DataFile *data, void *buf, size_t length, off_t offset)
 {
     size_t total = 0;
 
-#ifdef USE_ZLIB
     if (data->inflated != NULL) {
 	if ((uintmax_t)offset >= data->size)
 	    return(0);
@@ -181,7 +169,6 @@ readData(DataFile *data, void *buf, size_t length, off_t offset)
 	memcpy(buf, data->inflated + offset, length);
 	return(length);
     }
-#endif
     while (total < length) {
 	ssize_t n = pread(data->fd, (char *)buf + total, length - total, offset + total);
 
@@ -233,11 +220,7 @@ exportNumber(NativeGroup *group, uint64_t number)
     base = number & ~((uint64_t)group->entries - 1);
     if (group->data.base != base)
 	openData(&group->data, group->directory, group->name, group->iteration, base, group->layout);
-    if (group->data.fd >= 0
-#ifdef USE_ZLIB
-	|| group->data.inflated != NULL
-#endif
-    )
+    if (group->data.fd >= 0 || group->data.inflated != NULL)
 	exportRow(&group->data, group->name, number, &row, group->buffer);
 }
 
