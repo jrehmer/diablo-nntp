@@ -47,6 +47,9 @@ int   *ReaderSlotAry;
 int   TerminatePending = 0;
 int   CanTerminate = 0;
 time_t   TerminateTime = 0;
+static int InitialPending;	/* clients that may still get the
+				 * readerinitialtimeout 400 (counted by
+				 * the last check, plus those added since) */
 
 void LogCmd(Connection *conn, char dir, char *msg)
 {
@@ -238,8 +241,8 @@ ReaderTask(int fd, const char *id)
 
 	if (TerminatePending)
 	    NextTimeout(&tv, 50);
-	else if (RTStatusPending())
-	    NextTimeout(&tv, 1000);
+	else if (RTStatusPending() || InitialPending)
+	    NextTimeout(&tv, 1000);	/* readerinitialtimeout: see below */
 	else
 	    NextTimeout(&tv, 2 * 1000);
 
@@ -373,6 +376,21 @@ ReaderTask(int fd, const char *id)
 		ltime = t;
 		counter = 0;
 	    }
+	}
+
+	/*
+	 * readerinitialtimeout, once a second: the clients that sent no
+	 * command within the time (see co_InitialDeadline; a feed-only
+	 * process has none).  Before the commands read in this pass: one
+	 * that came after the time does not count.  While a client may still
+	 * get the 400, select() waits at most a second (above), so the check
+	 * runs within a second of the deadline.
+	 */
+	if (FeedOnlyServer <= 0 && DOpts.ReaderInitialTimeout > 0 &&
+		CurTime.tv_sec != initialcheck) {
+	    initialcheck = CurTime.tv_sec;
+	    InitialPending = 0;
+	    ScanThreads(THREAD_NNTP, InitialTimeoutCheck);
 	}
 
 	for (i = 0; i < MaxFds; ++i) {
@@ -519,17 +537,6 @@ ReaderTask(int fd, const char *id)
 	    }
 	}
 	forceallcheck = 0;
-
-	/*
-	 * readerinitialtimeout, once a second: the clients that sent no
-	 * command within the time (see co_InitialDeadline; a feed-only
-	 * process has none)
-	 */
-	if (FeedOnlyServer <= 0 && DOpts.ReaderInitialTimeout > 0 &&
-		CurTime.tv_sec != initialcheck) {
-	    initialcheck = CurTime.tv_sec;
-	    ScanThreads(THREAD_NNTP, InitialTimeoutCheck);
-	}
 	(void)ScanTimers(1, 0);
 	if (CanTerminate)
 	    break;
@@ -553,9 +560,17 @@ InitialTimeoutCheck(ForkDesc *desc)
 {
     Connection *conn = desc->d_Data;
 
-    if (conn == NULL || conn->co_InitialDeadline == 0 ||
-	    CurTime.tv_sec <= conn->co_InitialDeadline)
+    if (conn == NULL || conn->co_InitialDeadline == 0)
 	return;
+    /*
+     * The deadline is a whole second (the second the session started in,
+     * co_SessionStartTime, plus the time): it has passed only once that
+     * second is over, so the client always has at least the full time.
+     */
+    if (CurTime.tv_sec <= conn->co_InitialDeadline) {
+	++InitialPending;
+	return;
+    }
     conn->co_InitialDeadline = 0;
     logit(LOG_INFO, "timeout initial %s (no command within %d seconds)",
 	conn->co_Auth.dr_Host, DOpts.ReaderInitialTimeout);
@@ -640,9 +655,11 @@ HandleReaderMsg(ForkDesc *desc)
 		 * every connection of a feed-only process is.
 		 */
 		if (DOpts.ReaderInitialTimeout > 0 &&
-			(conn->co_Flags & COF_SERVER) == 0)
+			(conn->co_Flags & COF_SERVER) == 0) {
 		    conn->co_InitialDeadline = conn->co_SessionStartTime +
 						DOpts.ReaderInitialTimeout;
+		    ++InitialPending;
+		}
 		NNWriteHello(conn);
 		if (conn->co_Auth.dr_ResultFlags & DR_REQUIRE_DNS) {
 	          FD_SET(ndesc->d_Fd, &WFds);
