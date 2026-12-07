@@ -60,7 +60,6 @@ func TestFeederAgeRefusalReleasesArticle(t *testing.T) {
 		t.Run(spool, func(t *testing.T) {
 			opts := SiteOptions{}
 			if spool == "compressed" {
-				skipWithoutZlib(t)
 				opts.SpoolCtl = compressedSpoolCtl
 			}
 			s := NewSite(t, opts)

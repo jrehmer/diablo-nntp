@@ -243,15 +243,11 @@ func TestLocalspoolDiabloFallback(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		so   SiteOptions
-		zlib bool
 	}{
-		{"gzip", SiteOptions{SpoolCtl: compressedSpoolCtl}, true},
-		{"wireformat", SiteOptions{Config: map[string]string{"wireformat": "on"}}, false},
+		{"gzip", SiteOptions{SpoolCtl: compressedSpoolCtl}},
+		{"wireformat", SiteOptions{Config: map[string]string{"wireformat": "on"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.zlib {
-				skipWithoutZlib(t)
-			}
 			f, dir := lsFeeder(t, tc.so)
 			ids := lsStore(t, f, lsArticles(t)...)
 			arts, whereis, article := lsCompare(t, f, dir, nil, "", ids)
