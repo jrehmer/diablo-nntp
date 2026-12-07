@@ -16,11 +16,27 @@ import (
 // runDetached starts cmd in its own process group in the site directory and, when the test is
 // over, kills the whole group (dreaderd's children too) and waits for it, so that nothing writes
 // to the site's log directory while the test directory is removed.
+//
+// The program's stdout and stderr (unless cmd sets them) go to a file, and when the test has
+// failed its last 8 KiB are logged with how the program ended. A program that could not start
+// says why only there: dreaderd prints "bind: Address already in use" and exits with status 1
+// before it opens its general log.
 func runDetached(tb testing.TB, s *Site, cmd *exec.Cmd) {
 	tb.Helper()
 	cmd.Dir = s.Dir
 	cmd.Env = append(os.Environ(), s.Env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	out, err := os.Create(filepath.Join(tb.TempDir(), "output"))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	defer out.Close() // the program has its own descriptor
+	if cmd.Stdout == nil {
+		cmd.Stdout = out
+	}
+	if cmd.Stderr == nil {
+		cmd.Stderr = out
+	}
 	if err := cmd.Start(); err != nil {
 		tb.Fatal(err)
 	}
@@ -28,6 +44,15 @@ func runDetached(tb testing.TB, s *Site, cmd *exec.Cmd) {
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		cmd.Wait()
 		time.Sleep(200 * time.Millisecond) // the killed children are gone for good
+		if !tb.Failed() {
+			return
+		}
+		b, _ := os.ReadFile(out.Name())
+		if len(b) > 8192 {
+			b = append([]byte("[...]\n"), b[len(b)-8192:]...)
+		}
+		// "signal: killed" is this cleanup; an exit status means it ended before
+		tb.Logf("%s (pid %d) ended with %v; its output:\n%s", cmd.Path, cmd.Process.Pid, cmd.ProcessState, b)
 	})
 }
 
