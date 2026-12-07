@@ -7,6 +7,7 @@ package e2e
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -46,11 +47,18 @@ main(int ac, char **av)
 `
 
 // d429IgnoreIntWrapper compiles d429IgnoreIntSource and returns the program's path (needs cc;
-// skipped with E2E_NO_CC=1, see shimCC). An ignored SIGINT stays ignored across exec on every
-// system (POSIX).
+// skipped with E2E_NO_CC=1, see shimCC).
 func d429IgnoreIntWrapper(t *testing.T) string {
 	t.Helper()
-	return pgpvCompile(t, "ignoreint", d429IgnoreIntSource)
+	cc := shimCC(t)
+	wrapper := filepath.Join(t.TempDir(), "ignoreint")
+	if err := os.WriteFile(wrapper+".c", []byte(d429IgnoreIntSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(cc, "-o", wrapper, wrapper+".c").CombinedOutput(); err != nil {
+		t.Fatalf("compiling the SIGINT wrapper: %v\n%s", err, out)
+	}
+	return wrapper
 }
 
 // d429StartWrapped starts dreaderd of s through wrapper (a program that sets a signal's
@@ -112,8 +120,7 @@ func d429Logs(t *testing.T, s *Site, log, want string, within time.Duration) {
 //     logs "process N, not a reader, feed or DNS process, ended (exit status 0)" and goes on
 //     serving. Fails on 9d6959ef (the master exits).
 //   - SIGCHLD ignored: dreaderd started through the C wrapper of TestPgpverifySigchldIgnored;
-//     the same as default handling. Passes on 9d6959ef too on Linux (a control); skipped where
-//     a program exec'd with SIGCHLD ignored does not start with it ignored.
+//     the same as default handling. Passes on 9d6959ef too (a control).
 func TestReaderPipedGeneralLog(t *testing.T) {
 	t.Run("default handling", func(t *testing.T) {
 		prog, log := d429LogProgram(t, t.TempDir(), false)
