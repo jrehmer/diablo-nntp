@@ -584,7 +584,7 @@ func TestReaderLargeArtnumsTooBigNoGroup(t *testing.T) {
 // with M+1's Message-ID (N's record read from M's data file), OVER M and HDR M answered 224
 // and 225, and XOVER, XHDR and XPAT of M listed it.
 func TestReaderLargeArtnumsAlias(t *testing.T) {
-	const m = 1<<31 + 1
+	const m int64 = 1<<31 + 1 // not untyped: as a ...any argument that is an int, 32 bits on 386
 	const n = m + 1<<31
 	st, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool})
@@ -734,7 +734,7 @@ func feedRaw(t *testing.T, s *Site, ids []string, arts [][]string, bareLF bool) 
 
 // staleS and staleN: in the stale-record fixture S = 2^31+1 is never written, N = S+1 is.
 const (
-	staleS = 1<<31 + 1
+	staleS int64 = 1<<31 + 1 // not untyped: as a ...any argument that is an int, 32 bits on 386
 	staleN = staleS + 1
 )
 
