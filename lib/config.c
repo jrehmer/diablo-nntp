@@ -480,8 +480,15 @@ LoadDiabloConfig(int ac, char **av)
 			pptr = &DHostsCachePat;
 		    else if (strcasecmp(cmd + 5, "dnewsfeeds") == 0) 
 			pptr = &DNewsfeedsPat;
-		    else if (strcasecmp(cmd + 5, "dnntpspool") == 0) 
-			pptr = &DNNTPSpoolCtlPat;
+		    else if (strcasecmp(cmd + 5, "dnntpspool") == 0) {
+			/*
+			 * dnntpspool.ctl is no longer read (D-435): accept
+			 * the line so the programs still start, and say it
+			 * is ignored.
+			 */
+			fprintf(stderr, "diablo.config: path_dnntpspool is no longer used, ignored (dnntpspool.ctl is not read: its feeds go in dnewsfeeds)\n");
+			logit(LOG_WARNING, "diablo.config: path_dnntpspool is no longer used, ignored (dnntpspool.ctl is not read: its feeds go in dnewsfeeds)");
+		    }
 		    else if (strcasecmp(cmd + 5, "distrib_pats") == 0) 
 			pptr = &DistribDotPatsPat;
 		    else if (strcasecmp(cmd + 5, "distributions") == 0) 
@@ -515,7 +522,9 @@ LoadDiabloConfig(int ac, char **av)
 		     * XXX check for zero or one '%s' in opt.
 		     */
 		    if (cmdErr == 0) {
-			*pptr = strdup(opt);
+			/* pptr stays NULL for a path that is ignored */
+			if (pptr != NULL)
+			    *pptr = strdup(opt);
 			optErr = 0;
 		    }
 		} else if (strcasecmp(cmd, "spooldirs") == 0) {

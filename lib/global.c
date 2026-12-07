@@ -35,7 +35,6 @@ Prototype const char *VServerPat;		/* lib relative */
 Prototype const char *DServerHostsPat;		/* lib relative	*/
 Prototype const char *ModeratorsPat;		/* lib relative	*/
 Prototype const char *DNewsfeedsPat;		/* lib relative	*/
-Prototype const char *DNNTPSpoolCtlPat;		/* lib relative	*/
 Prototype const char *DistribDotPatsPat;	/* lib relative	*/
 Prototype const char *DistributionsPat;		/* lib relative	*/
 
@@ -116,7 +115,6 @@ const char *CacheHitsPat = "%s/cache.hits";
 const char *DHostsLockPat = "%s/.hostslock";
 const char *DFeedStatsPat = "%s/feedstats";
 const char *DNewsfeedsPat = "%s/dnewsfeeds";
-const char *DNNTPSpoolCtlPat = "%s/dnntpspool.ctl";
 const char *DistribDotPatsPat = "%s/distrib.pats";
 const char *DistributionsPat = "%s/distributions";
 
