@@ -4001,8 +4001,7 @@ InstallAccessCache(void) {
 		 * want (Injection-Info and Injection-Date in place of the old
 		 * trace headers, ".POSTED" in the Path, the Date window, the
 		 * strict Message-ID syntax).  The default is yes; no posts
-		 * as dreaderd always did.  "legacytrace yes" is the older
-		 * spelling of "rfc5537 no", "legacytrace no" of yes.
+		 * as dreaderd always did.
 		 */
 		if (*val && strcmp(opt, "rfc5537") == 0) {
 		    vserver.vs_Rfc5537 = (*val == 'y' || *val == 'Y' ||
@@ -4026,11 +4025,6 @@ InstallAccessCache(void) {
 		 */
 		if (*val && strcmp(opt, "showposthost") == 0) {
 		    vserver.vs_HidePostHost = !(*val == 'y' || *val == 'Y' ||
-			*val == '1' || strcasecmp(val, "on") == 0);
-		    continue;
-		}
-		if (*val && strcmp(opt, "legacytrace") == 0) {
-		    vserver.vs_Rfc5537 = !(*val == 'y' || *val == 'Y' ||
 			*val == '1' || strcasecmp(val, "on") == 0);
 		    continue;
 		}
