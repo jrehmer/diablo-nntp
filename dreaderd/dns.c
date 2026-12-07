@@ -544,10 +544,12 @@ DnsTask(int fd, const char *id)
 		 */
 
 	    /*
-	     * hname holds a name of up to DNSHOSTLEN - 1 characters, as
-	     * dr_Host does: NI_MAXHOST is 255 with musl, one short of it.
+	     * hname is the reverse name the access rules see: room for as long
+	     * a name as glibc's NI_MAXHOST (1025) allows, with musl too, whose
+	     * NI_MAXHOST is 255.  StoreDnsHost() decides what is kept of it
+	     * (dr_Host, DNSHOSTLEN).
 	     */
-	    char hname[NI_MAXHOST > DNSHOSTLEN ? NI_MAXHOST : DNSHOSTLEN];
+	    char hname[NI_MAXHOST > 1025 ? NI_MAXHOST : 1025];
 	    char ipname[NI_MAXHOST];
 	    const char *ip = NetAddrToSt(0, (struct sockaddr *)&dreq.dr_RSin, 1, 0, 0);
 
