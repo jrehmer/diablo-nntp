@@ -237,6 +237,8 @@ static void ReaderOutDrop(ForkDesc *reader);
 static void ReaderOutTick(ForkDesc *reader);
 static void ReaderBroken(ForkDesc *reader);
 static ForkDesc *PickReader(int type);
+static int ReaderSlotsFree(void);
+static int ReaderSlotsUsed(void);
 static void CloseQueuedFds(void);
 
 double TotalClientGroups = 0.0;
@@ -1285,12 +1287,12 @@ main(int ac, char **av)
 	    stprintf("Connect=%d Failed=%d Dns=%d/%d Act=%d/%d", 
 		ConnectCount, FailCount,
 		NumPending, DOpts.ReaderDns, 
-		NumActive, MaxConnects
+		ReaderSlotsUsed(), MaxConnects
 	    );
 	    RTStatusUpdate(0, "Connect=%d Failed=%d Dns=%d/%d Act=%d/%d", 
 		ConnectCount, FailCount,
 		NumPending, DOpts.ReaderDns, 
-		NumActive, MaxConnects
+		ReaderSlotsUsed(), MaxConnects
 	    );
 	    /*
 	     * The status file takes one update per second.  One that was
@@ -1451,13 +1453,12 @@ main(int ac, char **av)
 	 * Disable listen socket if we are full up or out of descriptors,
 	 * enable listen socket otherwise.  Busy DNS workers do not turn it
 	 * off: SendDns() queues or refuses the connection.  NOTE: NumPending
-	 * is included in the NumActive number.
+	 * is included in the NumActive number; the connections of the
+	 * feed-only processes are not counted (ReaderSlotsFree()).
 	 */
 	if (ListenPauseUntil > 0 && MonoMs() >= ListenPauseUntil)
 	    ListenPauseUntil = 0;
-	if (ListenPauseUntil == 0 &&
-	    NumActive < NumReaderForks * DOpts.ReaderThreads
-	) {
+	if (ListenPauseUntil == 0 && ReaderSlotsFree()) {
 	    if (ListenersEnabled == 0) {
 		int i;
 
@@ -1760,7 +1761,7 @@ DoCommand(int ufd)
 		    fprintf(fo, "Connect=%d Failed=%d Dns=%d/%d Act=%d/%d\n",
 			ConnectCount, FailCount,
 			NumPending, DOpts.ReaderDns, 
-			NumActive, MaxConnects
+			ReaderSlotsUsed(), MaxConnects
 		    );
 		} else if (strcmp(s1, "version") == 0) {
 		    fprintf(fo, "200 DREADERD Version %s - %s\n", VERS, SUBREV);
@@ -2799,6 +2800,42 @@ ReaderBroken(ForkDesc *reader)
 }
 
 /*
+ * Is a reader slot (readerforks x readerthreads) free for a new client?
+ * NumActive counts the connections of the feed-only processes (the header
+ * feed) too, but they take no reader's slot: subtract them, counted only
+ * when NumActive alone fills the slots.
+ */
+static int
+ReaderSlotsFree(void)
+{
+    int slots = NumReaderForks * DOpts.ReaderThreads;
+
+    if (NumActive < slots)
+	return(1);
+    return(ReaderSlotsUsed() < slots);
+}
+
+/*
+ * The connections that take a reader slot: NumActive less those of the
+ * feed-only processes.  The status lines show this number against
+ * MaxConnects (the slots), so both count the same connections.
+ */
+static int
+ReaderSlotsUsed(void)
+{
+    int used = NumActive;
+    int i;
+
+    for (i = 0; i < MaxFds; ++i) {
+	ForkDesc *d = FindThread(i, -1);
+
+	if (d != NULL && d->d_Type == THREAD_FEEDER)
+	    used -= d->d_Count;
+    }
+    return(used);
+}
+
+/*
  * The picked reader has a queue (its socket is full): prefer the least
  * used reader without one, else keep to the least used of all.
  */
@@ -3205,7 +3242,7 @@ HandleDnsThread(ForkDesc *desc)
             snprintf(errbuf, sizeof(errbuf), "180 %s status: connect=%d failed=%d dns=%d/%d act=%d/%d\r\n", dres.dr_VServerDef->vs_HostName,
 		    ConnectCount, FailCount, 
 		    NumPending, DOpts.ReaderDns,
-		    NumActive, MaxConnects
+		    ReaderSlotsUsed(), MaxConnects
 		    );
 	    WriteBestEffort(desc->d_FdPend, errbuf, strlen(errbuf));
 	    close(desc->d_FdPend);
@@ -3263,9 +3300,19 @@ HandleDnsThread(ForkDesc *desc)
 	DnsRes *dr;
 	int gcount = 0;
 	int hcount = 0;
+	int taxhcount = 0;	/* ratelimittax: all from this address */
 	int ucount = 0;
 	int icount = 0;
 	int vcount = 0;
+	int hlimit = dres.dr_ReaderDef->rd_MaxConnPerHost;
+
+	/*
+	 * maxconnperhost not set in the readerdef: READER_MAXCONNPERHOST
+	 * for a reader connection, no limit for one of the feed-only
+	 * processes (a header feed is not a client)
+	 */
+	if (hlimit < 0)
+	    hlimit = (dres.dr_Flags & DF_FEEDONLY) ? 0 : READER_MAXCONNPERHOST;
 
 	/*
 	 * Until later, the counters only reflect the values of
@@ -3277,7 +3324,15 @@ HandleDnsThread(ForkDesc *desc)
 	    /* we count per-vserver, not global! */
 	    if (ipname != NULL && strcmp(tmpaddr, ipname) == 0 &&
 			strcmp(dres.dr_VServer, dr->dr_VServer) == 0) {
-		++hcount;
+		/*
+		 * the connections of the feed-only processes and those
+		 * of the readers are counted apart for maxconnperhost: a
+		 * header feed from this address takes nothing of its
+		 * clients' share.  ratelimittax counts them all.
+		 */
+		if (((dres.dr_Flags ^ dr->dr_Flags) & DF_FEEDONLY) == 0)
+		    ++hcount;
+		++taxhcount;
 		if (*dres.dr_IdentUser && *dr->dr_IdentUser &&
 			strcmp(dres.dr_IdentUser, dr->dr_IdentUser) == 0)
 		    ++icount;
@@ -3310,8 +3365,8 @@ HandleDnsThread(ForkDesc *desc)
 		count = ucount;
 	    else if (icount)
 		count = icount;
-	    else if (hcount)
-		count = hcount;
+	    else if (taxhcount)
+		count = taxhcount;
 	    dres.dr_ConnCount = count;
 	}
 
@@ -3337,7 +3392,7 @@ HandleDnsThread(ForkDesc *desc)
 			NumActive, dres.dr_ReaderDef->rd_MaxConnTotal,
 			vcount, dres.dr_ReaderDef->rd_MaxConnPerVs,
 			gcount, dres.dr_ReaderDef->rd_MaxConnPerGroup,
-			hcount, dres.dr_ReaderDef->rd_MaxConnPerHost,
+			hcount, hlimit,
 			ucount, dres.dr_ReaderDef->rd_MaxConnPerUser,
 			icount, dres.dr_ReaderDef->rd_ByteLimit);
 
@@ -3389,12 +3444,11 @@ HandleDnsThread(ForkDesc *desc)
 #endif
 	}
 
-	if (dres.dr_ReaderDef->rd_MaxConnPerHost &&
-		hcount > dres.dr_ReaderDef->rd_MaxConnPerHost) {
+	if (hlimit && hcount > hlimit) {
 	    ReplyLine(errbuf, sizeof(errbuf), dres.dr_VServerDef->vs_NewsAdm, "",
 				"400 %s: Too many connections from your host (max %d)",
 				dres.dr_VServerDef->vs_HostName,
-				dres.dr_ReaderDef->rd_MaxConnPerHost);
+				hlimit);
 	    error1 = errbuf;
 	    error2 = "TooManyFromHost";
 #ifdef	READER_BAN_LISTS
@@ -4012,7 +4066,7 @@ getStats(FILE *fo, int raw)
     fprintf(fo, "SERVER Connect=%d Failed=%d Dns=%d/%d Act=%d/%d\n", 
 		ConnectCount, FailCount,
 		NumPending, DOpts.ReaderDns, 
-		NumActive, MaxConnects
+		ReaderSlotsUsed(), MaxConnects
     );
     if (raw) {
 	fprintf(fo, "CLIENT Groups=%.0f Articles=%.0f Bytes=%.0f\n", 

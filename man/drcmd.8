@@ -34,6 +34,8 @@ The following commands are available:
 Act=\fIactive\fP/\fImax\fP": connections accepted and refused since the
 start, DNS lookups pending and DNS workers, and active connections against
 the maximum (readerforks times readerthreads).
+The connections of the feed-only processes (readerfeedforks) take no reader
+slot and are not counted in active.
 .PP
 .B version
 \- prints the dreaderd version.

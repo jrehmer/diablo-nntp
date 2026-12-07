@@ -224,7 +224,7 @@ typedef struct ReaderDef {		/* Define a reader group	*/
     int rd_Quiet;
     int rd_ControlPost;
     int rd_MaxConnTotal;
-    int rd_MaxConnPerHost;
+    int rd_MaxConnPerHost;		/* -1: not set, READER_MAXCONNPERHOST */
     int rd_MaxConnPerUser;
     int rd_MaxConnPerGroup;
     int rd_MaxConnPerVs;
@@ -259,6 +259,14 @@ typedef struct ReaderDef {		/* Define a reader group	*/
     ProxyFrom rd_ProxyFrom[MAXPROXYFROM];
 } ReaderDef;
 
+/*
+ * maxconnperhost of a readerdef that does not set it (rd_MaxConnPerHost
+ * -1): at most this many reader connections from one client address (per
+ * vserver), and no limit for the connections of the feed-only processes.
+ * "maxconnperhost 0" is no limit.
+ */
+#define READER_MAXCONNPERHOST	20
+
 #define CANLOCK_USER_NAME	0	/* the AUTHINFO user (default) */
 #define CANLOCK_USER_IP		1	/* the client's IP address */
 #define CANLOCK_USER_NONE	2	/* no user lock, only the admin lock */
@@ -292,7 +300,9 @@ typedef struct AccessDef {		/* Define the access list	*/
  * version number.
  */
 #define ACCESS_CACHE_MAGIC	"\211DRACC\r\n"	/* 8 bytes, without the NUL */
-#define ACCESS_CACHE_VERSION	2	/* 2: Vserver host names of DNSHOSTLEN */
+#define ACCESS_CACHE_VERSION	3	/* 2: Vserver host names of DNSHOSTLEN;
+					 * 3: rd_MaxConnPerHost -1 when not set
+					 * (2 stored 0, now no limit) */
 #define ACCESS_CACHE_HDRSIZE	64
 
 #define ACCESS_CACHE_VSERVER	1	/* ah_Kind: cache.vserverdef */
@@ -602,6 +612,10 @@ typedef struct Connection {
     MBufHead	*co_TMZBufP;
     time_t	co_SessionStartTime;
     time_t	co_LastActiveTime;
+    double	co_InitialDeadline;	/* readerinitialtimeout: end the session
+					 * after this time (MonoMs()) unless the
+					 * client sent a command; -1 = starts
+					 * when the greeting is out; 0 = none */
     int		co_FCounter;
     double	co_ByteCounter;
     int		co_BytesHeader;
@@ -688,6 +702,7 @@ typedef struct Connection {
 #define COF_DORANGE	0x00000040	/* do article range, else msgid */
 #define COF_WASCONTROL	0x00000080
 #define COF_MODEREADER  0x00000100	/* spool fetch, do mode reader	*/
+#define COF_INITIALEND	0x00000200	/* readerinitialtimeout ended the session */
 #define COF_CLOSESERVER 0x00010000	/* close server ASAP	     	*/
 #define COF_PATISWILD	0x00020000	/* list pattern is wildcard	*/
 #define COF_MAYCLOSESRV 0x00040000	/* maybe close server 		*/

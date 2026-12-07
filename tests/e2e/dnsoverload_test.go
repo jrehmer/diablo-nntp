@@ -378,7 +378,8 @@ func TestReaderDNSOverloadProxied(t *testing.T) {
 // cap stops short of it); TestReaderHandbackFdLostReleased covers a lost descriptor.
 func TestReaderDNSAuthFdLimit(t *testing.T) {
 	_, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: AuthReaderAccess, NoStart: true,
+	// 150 sessions from 127.0.0.1: more than the default maxconnperhost (20)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: noHostLimit(AuthReaderAccess), NoStart: true,
 		Config: map[string]string{"readerforks": "4", "readerthreads": "64"}})
 	_, port, _ := net.SplitHostPort(s.Addr)
 	s.Proc = startOnListener(t, listenOn(t, s.Addr), proc.Options{

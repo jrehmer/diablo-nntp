@@ -23,12 +23,13 @@ import (
 
 // accessCacheHeaderSize, accessCacheMagic and accessCacheVersion are ACCESS_CACHE_HDRSIZE,
 // ACCESS_CACHE_MAGIC and ACCESS_CACHE_VERSION in dreaderd/defs.h (format 2 since D-427: the
-// host names of a Vserver grew from 64 to 256 bytes). The kind of a file (ah_Kind) is its index
+// host names of a Vserver grew from 64 to 256 bytes; format 3 since D-428: a ReaderDef holds
+// -1 for a maxconnperhost not set). The kind of a file (ah_Kind) is its index
 // in accessCacheFiles plus one.
 const (
 	accessCacheHeaderSize = 64
 	accessCacheMagic      = "\x89DRACC\r\n"
-	accessCacheVersion    = 2
+	accessCacheVersion    = 3
 	proxyFromSize         = 4 + 16 + 4 // sizeof(ProxyFrom)
 )
 
@@ -291,6 +292,21 @@ var otherBuilds = []plantOtherBuild{
 	{"format 1, Vserver with 64-byte host names", func(t *testing.T, dir string) (string, string) {
 		plantFormat1(t, dir)
 		return "cache.vserverdef", fmt.Sprintf("format 1, this build %d", accessCacheVersion)
+	}},
+	// the files of the build before D-428 (main 1766dcec): format 2 and the same record sizes,
+	// but its ReaderDef held 0 for a maxconnperhost not set, which this build reads as no limit
+	// (it writes -1 there, for the default of 20). The records here are this build's: the
+	// header alone must refuse them.
+	{"format 2, maxconnperhost not set stored as 0", func(t *testing.T, dir string) (string, string) {
+		for i, name := range accessCacheFiles {
+			path := filepath.Join(dir, name)
+			h, body, ok := readAccessCache(t, path)
+			if !ok {
+				t.Fatalf("%s: no access cache header", name)
+			}
+			replaceFile(t, path, append(accessCacheHeaderVersion(2, uint32(i+1), h.RecordSize, h.PartSize), body...))
+		}
+		return "cache.vserverdef", fmt.Sprintf("format 2, this build %d", accessCacheVersion)
 	}},
 }
 

@@ -38,6 +38,7 @@ void sigHup(int SigNo);
 void sigUsr1(int SigNo);
 void sigSegVReader(int sigNo);
 static char *MaskAuthInfo(char *line);
+static void InitialTimeoutCheck(ForkDesc *desc);
 
 KPDB *KDBActive;
 int   TFd = -1;		/* thread's return fd to the parent */
@@ -46,6 +47,9 @@ int   *ReaderSlotAry;
 int   TerminatePending = 0;
 int   CanTerminate = 0;
 time_t   TerminateTime = 0;
+static int InitialPending;	/* clients that may still get the
+				 * readerinitialtimeout 400 (counted by
+				 * the last check, plus those added since) */
 
 void LogCmd(Connection *conn, char dir, char *msg)
 {
@@ -145,6 +149,7 @@ ReaderTask(int fd, const char *id)
     int counter = 0;
     int forceallcheck = 0;
     int check_disconn_counter = 0;
+    time_t initialcheck = 0;
 
     TFd = fd;
 
@@ -236,8 +241,8 @@ ReaderTask(int fd, const char *id)
 
 	if (TerminatePending)
 	    NextTimeout(&tv, 50);
-	else if (RTStatusPending())
-	    NextTimeout(&tv, 1000);
+	else if (RTStatusPending() || InitialPending)
+	    NextTimeout(&tv, 1000);	/* readerinitialtimeout: see below */
 	else
 	    NextTimeout(&tv, 2 * 1000);
 
@@ -373,6 +378,25 @@ ReaderTask(int fd, const char *id)
 	    }
 	}
 
+	/*
+	 * readerinitialtimeout, once a second: the clients that sent no
+	 * command within the time (see co_InitialDeadline; a feed-only
+	 * process has none).  Before the commands read in this pass: one
+	 * that came after the time does not count.  While a client may still
+	 * get the 400, select() waits at most a second (above), so the check
+	 * runs within a second of the deadline.  The deadline is on the
+	 * MonoMs() clock, which a change of the time of day does not move;
+	 * the wall clock here only sets how often the check runs.  A first
+	 * command that comes after the deadline but before the check is
+	 * refused by NNCommand2().
+	 */
+	if (FeedOnlyServer <= 0 && DOpts.ReaderInitialTimeout > 0 &&
+		CurTime.tv_sec != initialcheck) {
+	    initialcheck = CurTime.tv_sec;
+	    InitialPending = 0;
+	    ScanThreads(THREAD_NNTP, InitialTimeoutCheck);
+	}
+
 	for (i = 0; i < MaxFds; ++i) {
 	    if (FD_ISSET(i, &rfds) && FD_ISSET(i, &read_only_to_find_eof_fds)) {
 		char junk_byte;
@@ -478,7 +502,15 @@ ReaderTask(int fd, const char *id)
 				idleTimeout = 1;
 				NNTerminate(conn);
 			    }
+			    /*
+			     * Not once readerinitialtimeout has ended the
+			     * session (COF_INITIALEND): its 400 is the last
+			     * line, and the close waits for the output still
+			     * queued.  The idle timeout above stays, for a
+			     * client that stops reading.
+			     */
 			    if (conn->co_Auth.dr_ReaderDef->rd_SessionTimeout &&
+				    (conn->co_Flags & COF_INITIALEND) == 0 &&
 				    conn->co_SessionStartTime +
 				    conn->co_Auth.dr_ReaderDef->rd_SessionTimeout <=
 				    CurTime.tv_sec) {
@@ -524,6 +556,54 @@ ReaderTask(int fd, const char *id)
     RTStatusClose();
     KPDBClose(KDBActive);
     exit(0);
+}
+
+/*
+ * readerinitialtimeout: end a reader client that sent no command within the
+ * time, with a 400 (RFC 3977 3.2.1), as INN's nnrpd does with its
+ * initialtimeout.  InitialTimeoutCheck() is called once a second for each
+ * client connection; InitialTimeoutEnd() writes the 400 and ends the session.
+ *
+ * NNTerminate() only ends the session: the main loop closes the connection
+ * once the output still queued (such as the 500 replies to lines of only
+ * spaces, then the 400) has gone out, as for any other end of a session.
+ * COF_INITIALEND keeps the session timeout from adding a second 400.
+ */
+static void
+InitialTimeoutEnd(Connection *conn)
+{
+    conn->co_Flags |= COF_INITIALEND;
+    logit(LOG_INFO, "timeout initial %s (no command within %d seconds)",
+	conn->co_Auth.dr_Host, DOpts.ReaderInitialTimeout);
+    LogCmd(conn, '$', "initial timeout: no command");
+    MBLogPrintf(conn, &conn->co_TMBuf, "400 %s: No command within %d seconds\r\n",
+	conn->co_Auth.dr_VServerDef->vs_HostName, DOpts.ReaderInitialTimeout);
+    NNTerminate(conn);
+    /*
+     * Nothing more is read from this client: a line it sends now must not
+     * wake select() pass after pass while a ratelimit timer holds the
+     * output still to go.
+     */
+    FD_CLR(conn->co_Desc->d_Fd, &RFds);
+}
+
+static void
+InitialTimeoutCheck(ForkDesc *desc)
+{
+    Connection *conn = desc->d_Data;
+
+    if (conn == NULL || conn->co_InitialDeadline == 0)
+	return;
+    /*
+     * -1: the greeting is still going out, the time has not started
+     * (MBFlush() sets the deadline).  Else the deadline is in MonoMs()
+     * milliseconds, the time after the greeting went out.
+     */
+    if (conn->co_InitialDeadline < 0 || MonoMs() < conn->co_InitialDeadline) {
+	++InitialPending;
+	return;
+    }
+    InitialTimeoutEnd(conn);
 }
 
 void
@@ -594,6 +674,22 @@ HandleReaderMsg(ForkDesc *desc)
 	    if (conn->co_Auth.dr_ResultFlags & DR_REQUIRE_DNS) {
 		NNAuthDone(conn);
 	    } else {
+		/*
+		 * readerinitialtimeout: a new reader client has that long
+		 * for its first command (one coming back from AUTHINFO,
+		 * above, has sent it).  Not for a feed (COF_SERVER), which
+		 * every connection of a feed-only process is.  The time
+		 * starts once the greeting has gone out (RFC 3977 3.5: the
+		 * client waits for it), which a ratelimit can hold for
+		 * seconds: -1 until then, see MBFlush().  Behind haproxy
+		 * there is no greeting, and the time for the PROXY line
+		 * starts at once.
+		 */
+		if (DOpts.ReaderInitialTimeout > 0 &&
+			(conn->co_Flags & COF_SERVER) == 0) {
+		    conn->co_InitialDeadline = -1;
+		    ++InitialPending;
+		}
 		NNWriteHello(conn);
 		if (conn->co_Auth.dr_ResultFlags & DR_REQUIRE_DNS) {
 	          FD_SET(ndesc->d_Fd, &WFds);
@@ -778,6 +874,8 @@ NNTerminate(Connection *conn)
     conn->co_State = "term";
     conn->co_RMBuf.mh_REof = 1;
     conn->co_TMBuf.mh_WEof = 1;
+    /* a session that ends gets no readerinitialtimeout 400 any more */
+    conn->co_InitialDeadline = 0;
 
     /*
      * conn->co_SReq is only non-NULL for a client
@@ -1364,6 +1462,17 @@ NNCommand2(Connection *conn)
     ++conn->co_CommandCount;
     LogCmd(conn, '<', MaskAuthInfo(ptr));
 
+    /*
+     * readerinitialtimeout: a line read after the deadline, before the
+     * once-a-second check (InitialTimeoutCheck()) has ended the session, is
+     * not taken, also not a proxy's PROXY or "proxied" line (below): the
+     * client gets the 400.
+     */
+    if (conn->co_InitialDeadline > 0 && MonoMs() >= conn->co_InitialDeadline) {
+	InitialTimeoutEnd(conn);
+	return;
+    }
+
     if ((conn->co_Auth.dr_Flags & (DF_HAPROXY|DF_USEPROXIED)) &&
 	!ProxyFromOk(conn->co_Auth.dr_ReaderDef, &conn->co_Auth.dr_Addr)) {
       /* the peer is not one of the readerdef's proxyfrom addresses */
@@ -1499,6 +1608,16 @@ NNCommand2(Connection *conn)
 	NNCommand(conn);
 	return;
     }
+
+    /*
+     * The first command stops readerinitialtimeout, login or not.  A blank
+     * line (no word, above) or one that starts with a space or tab, such as
+     * a line of only spaces and tabs (an empty word, answered 500 below), is
+     * no command and does not.  A line after the deadline got the 400
+     * above, before the proxy lines.
+     */
+    if (*cmd != '\0')
+	conn->co_InitialDeadline = 0;
     {
 	int i;
 

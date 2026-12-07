@@ -93,7 +93,8 @@ func TestReaderLoginsQueueForDNSWorker(t *testing.T) {
 // the overload change the queue held 4 * readerdns + 4 requests and the rest got 400.
 func TestReaderDNSQueueLimit(t *testing.T) {
 	_, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: AuthReaderAccess,
+	// 40 sessions from 127.0.0.1: more than the default maxconnperhost (20)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: noHostLimit(AuthReaderAccess),
 		Config: map[string]string{"readerthreads": "64"}})
 	for i, r := range authBurst(t, s.Addr, 40) {
 		if !strings.HasPrefix(r, "281") {
