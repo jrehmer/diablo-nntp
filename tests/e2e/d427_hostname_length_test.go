@@ -360,15 +360,15 @@ func TestD427ReaderConfigNamesRefused(t *testing.T) {
 // 255 characters are taken whole (greeting, Path of a post, Path of an article read), and one
 // of 256 characters is refused (TestAccessLongClusterNameRefused). A host name and newsadmin of
 // 255 characters do not fit in one response line of RFC 3977's 512 octets (3.1): the greeting
-// and a refusal (a second connection over maxconnperhost 1) name the host whole and leave the
-// newsadmin out. Fails on e58dade1: values of 64 or more were refused; fails on 53d432c9: the
-// greeting had 552 octets and the refusal 563.
+// and a refusal (a client from 127.0.0.3, which no access line names) name the host whole and
+// leave the newsadmin out. Fails on e58dade1: values of 64 or more were refused; fails on
+// 53d432c9: the greeting had 552 octets and the refusal 547.
 func TestD427AccessLongNames(t *testing.T) {
 	host, cluster, path := dnsName("hn", 255), dnsName("cn", 255), dnsName("pp", 255)
 	admin := "news@" + dnsName("na", 250)
 	access := "vserverdef DEFAULT\n    hostname " + host + "\n    clustername " + cluster +
 		"\n    postpath " + path + "\n    newsadmin " + admin + "\nend\n" +
-		"readerdef rp\n    read yes\n    post yes\n    maxconnperhost 1\nend\n" +
+		"readerdef rp\n    read yes\n    post yes\nend\n" +
 		"readerdef feed\n    feed yes\nend\n" +
 		"access 127.0.0.1 rp\naccess " + PeerIP + " feed\n"
 	st, spool := spoolStore(t)
@@ -382,10 +382,9 @@ func TestD427AccessLongNames(t *testing.T) {
 	if len(g)+2 > 512 {
 		t.Errorf("greeting of %d octets with CRLF, want at most 512 (RFC 3977 3.1)", len(g)+2)
 	}
-	// c is the one connection maxconnperhost allows
-	r := firstLine(t, s.Addr)
-	if want := "400 " + host + ": Too many connections from your host (max 1)"; r != want {
-		t.Errorf("second connection: %q, want %q", r, want)
+	r := rawLineFrom(t, "127.0.0.3", s.Addr, "")
+	if want := "502 " + host + ": Access denied to your node"; r != want {
+		t.Errorf("a client no access line names: %q, want %q", r, want)
 	}
 	if len(r)+2 > 512 {
 		t.Errorf("refusal of %d octets with CRLF, want at most 512 (RFC 3977 3.1)", len(r)+2)

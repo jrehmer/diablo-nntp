@@ -224,7 +224,8 @@ func TestD426RadiusLongPassword(t *testing.T) {
 // of 253 octets logs in through RADIUS, and the server gets all of it. A user of 254 octets
 // (AUTHINFO takes it) whose first 253 are that user, with the same password, is refused (481)
 // and no request goes out: the library does not build one with a User-Name of more than 253
-// octets, so the name is never sent cut. Skipped without RADIUS. Fails on 96b09602 (a user of
+// octets, so the name is never sent cut (logged: "radius: cannot build the request" with
+// radcli, "rad_put_string(RAD_USER_NAME) failed: ..." with libradius). Skipped without RADIUS. Fails on 96b09602 (a user of
 // 64 or more characters got 501).
 func TestD426RadiusLongUser(t *testing.T) {
 	ok, radcli := radiusBuild(t)
@@ -263,6 +264,11 @@ func TestD426RadiusLongUser(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("the server got %d requests, want 1 (the user of 253 octets)", n)
+	}
+	// radcli: rc_avpair_add() fails; libradius: rad_put_string() fails
+	if log := generalLog(s); !strings.Contains(log, "radius: cannot build the request") &&
+		!strings.Contains(log, "rad_put_string(RAD_USER_NAME) failed") {
+		t.Errorf("no log line for the user of 254 octets:\n%s", log)
 	}
 }
 
