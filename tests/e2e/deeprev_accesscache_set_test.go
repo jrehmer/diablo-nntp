@@ -20,7 +20,10 @@ import (
 // ACFAULT_LINK_ERRNO (EPERM, ENOTSUP, EXDEV, EMLINK; EIO for any other name or none);
 // fstat() of a descriptor whose file name ends in one in ACFAULT_FSTAT while
 // ACFAULT_FSTATFLAG exists; write() to a descriptor whose file name ends in one in
-// ACFAULT_WRITE (ENOSPC). Each refused call is marked.
+// ACFAULT_WRITE (ENOSPC). Each refused call is marked. Not a failure: after a write() to a
+// descriptor whose file name ends in one in ACFAULT_KEEPTIME, the file's modification time is
+// put back to what it was before the write (as when the write comes within the same tick of
+// the kernel's file time clock as the one before), marked "kept the time of".
 const accessFaultSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #include <dlfcn.h>
@@ -144,18 +147,34 @@ write(int fd, const void *buf, size_t n)
 {
     static ssize_t (*real)(int, const void *, size_t);
     char path[4096];
+    struct stat st;
+    int keep = 0;
+    ssize_t r;
 
     if (real == NULL)
 	real = (ssize_t (*)(int, const void *, size_t))dlsym(RTLD_NEXT, "write");
-    if (getenv("ACFAULT_WRITE") != NULL) {
+    if (getenv("ACFAULT_WRITE") != NULL || getenv("ACFAULT_KEEPTIME") != NULL) {
 	fdpath(fd, path, sizeof(path));
 	if (path[0] && active("ACFAULT_WRITE", path, "ACFAULT_FLAG")) {
 	    shim_mark("refused write of %s", path);
 	    errno = ENOSPC;
 	    return -1;
 	}
+	keep = path[0] && active("ACFAULT_KEEPTIME", path, "ACFAULT_FLAG") && fstat(fd, &st) == 0;
     }
-    return real(fd, buf, n);
+    r = real(fd, buf, n);
+    if (keep && r >= 0) {
+	struct timespec ts[2];
+	int e = errno;
+
+	ts[0].tv_sec = 0;
+	ts[0].tv_nsec = UTIME_OMIT;
+	ts[1] = st.st_mtim;
+	if (futimens(fd, ts) == 0)
+	    shim_mark("kept the time of %s", path);
+	errno = e;
+    }
+    return r;
 }
 
 /*
