@@ -191,7 +191,7 @@ if [ -z "$daemons" ]; then
 fi
 
 # The status area for ps: "-s" plus DIABLO_PS_PAD spaces as one argument;
-# diablo and dreaderd overwrite it with their status (as rc.news does it).
+# diablo and dreaderd overwrite it with their status.
 # Empty or 0: no status area.
 pspad=""
 case $DIABLO_PS_PAD in
@@ -408,7 +408,7 @@ start_one() {
     fi
     dkptrim "$d"
     [ -n "${DIABLO_NOFILE:-}" ] && ulimit -n "$DIABLO_NOFILE"
-    # Start in path_home, as rc.news does (dreaderd keeps its cwd).
+    # Start in path_home (dreaderd keeps its cwd).
     cd "$home" || { say "cannot cd to $home"; return 1; }
     case $d in
 	# Both detach themselves (they fork and the parent exits).

@@ -110,7 +110,7 @@ DR_SRCS = \
 
 UTIL_PROGS = \
     dicmd drcmd didump dilookup dexpire didate \
-    diconvhist diload doutq dspaminfo dspoolout \
+    diload doutq dspaminfo dspoolout \
     diloadfromspool dreadart dkp pgpverify dsyncgroups \
     dexpireover dreadover dpath dprimehostcache dstart \
     dclient dfeedinfo dlockhistory dfeedtest doverctl \

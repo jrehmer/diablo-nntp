@@ -241,7 +241,7 @@ online readers or more.
     higher datasize limit.  'datasize=...' is a HARD limit.
     'datasize-curr=...'  is a soft limit.
 
-    NOTE: the rc.news file and the ~news user's .cshrc should probably
+    NOTE: the ~news user's .cshrc should probably
     unlimit all resources (in tcsh or csh, simply 'unlimit').
 
 (V) Kernel Configuration for kernel builds (NBUFs, NMBCLUSTERS, etc...)
