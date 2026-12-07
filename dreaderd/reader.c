@@ -1462,6 +1462,17 @@ NNCommand2(Connection *conn)
     ++conn->co_CommandCount;
     LogCmd(conn, '<', MaskAuthInfo(ptr));
 
+    /*
+     * readerinitialtimeout: a line read after the deadline, before the
+     * once-a-second check (InitialTimeoutCheck()) has ended the session, is
+     * not taken, also not a proxy's PROXY or "proxied" line (below): the
+     * client gets the 400.
+     */
+    if (conn->co_InitialDeadline > 0 && MonoMs() >= conn->co_InitialDeadline) {
+	InitialTimeoutEnd(conn);
+	return;
+    }
+
     if ((conn->co_Auth.dr_Flags & (DF_HAPROXY|DF_USEPROXIED)) &&
 	!ProxyFromOk(conn->co_Auth.dr_ReaderDef, &conn->co_Auth.dr_Addr)) {
       /* the peer is not one of the readerdef's proxyfrom addresses */
@@ -1602,18 +1613,11 @@ NNCommand2(Connection *conn)
      * The first command stops readerinitialtimeout, login or not.  A blank
      * line (no word, above) or one that starts with a space or tab, such as
      * a line of only spaces and tabs (an empty word, answered 500 below), is
-     * no command and does not.  A first command after the deadline, read
-     * before the once-a-second check (InitialTimeoutCheck()) has ended the
-     * session, is not taken: the client gets the 400.
+     * no command and does not.  A line after the deadline got the 400
+     * above, before the proxy lines.
      */
-    if (*cmd != '\0' && conn->co_InitialDeadline != 0) {
-	if (conn->co_InitialDeadline > 0 &&
-		MonoMs() >= conn->co_InitialDeadline) {
-	    InitialTimeoutEnd(conn);
-	    return;
-	}
+    if (*cmd != '\0')
 	conn->co_InitialDeadline = 0;
-    }
     {
 	int i;
 

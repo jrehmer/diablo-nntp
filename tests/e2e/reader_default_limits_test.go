@@ -697,6 +697,62 @@ func TestReaderInitialTimeoutSessionTimeout(t *testing.T) {
 	}
 }
 
+// TestReaderInitialTimeoutProxyLine: the PROXY line of a haproxy readerdef is a line like any
+// other for readerinitialtimeout: one that comes after the deadline is not taken. With
+// readerforks 1 (one reader process), readerinitialtimeout 1 and "haproxy yes" for 127.0.0.3, the
+// proxy connects 200 ms into a second (S) and sends nothing: behind haproxy there is no
+// greeting, and the time starts at once. A reader client sends DATE 1.08 s after S, so the
+// reader process makes its once-a-second check in second S+1 before the deadline; the proxy
+// sends a valid PROXY line 1.6 s after S, after the deadline but before the next check. It gets
+// "400 <host>: No command within 1 seconds" (or only the close, if the check came first) and no
+// greeting. Fails on 701c51e1: the PROXY line was taken, and the proxied client got the 200
+// greeting with a new time.
+func TestReaderInitialTimeoutProxyLine(t *testing.T) {
+	const proxy = "127.0.0.3"
+	_, spool := spoolStore(t)
+	access := DefaultReaderAccess + "readerdef hp\n    read yes\n    haproxy yes\nend\naccess " + proxy + " hp\n"
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access,
+		Config: map[string]string{"readerinitialtimeout": "1", "readerforks": "1"}})
+	c := s.Reader(t)
+	c.ExpectCmd(111, "DATE")
+
+	sec := time.Now().Truncate(time.Second).Add(time.Second)
+	time.Sleep(time.Until(sec.Add(200 * time.Millisecond)))
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(proxy)}, Timeout: testkit.Deadline()}
+	nc, err := d.Dial("tcp", s.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	if at := time.Since(sec); at > 400*time.Millisecond {
+		t.Fatalf("connected %v after the second began, want about 200 ms", at)
+	}
+	time.Sleep(time.Until(sec.Add(1080 * time.Millisecond)))
+	c.ExpectCmd(111, "DATE")
+	time.Sleep(time.Until(sec.Add(1600 * time.Millisecond)))
+	if at := time.Since(sec); at > 1900*time.Millisecond {
+		t.Fatalf("the PROXY line would go %v after the second began, want 1.6 s", at)
+	}
+	io.WriteString(nc, "PROXY TCP4 127.0.0.1 127.0.0.1 40000 119\r\n") // an error is no failure: see below
+
+	var lines []string
+	br := bufio.NewReader(nc)
+	nc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for err == nil {
+		var line string
+		if line, err = br.ReadString('\n'); line != "" {
+			lines = append(lines, strings.TrimSuffix(line, "\r\n"))
+		}
+	}
+	// if the check came first, the PROXY line was not read: the close may come as a reset
+	ended := errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
+	want := "400 " + PathHost + ": No command within 1 seconds"
+	if len(lines) > 1 || (len(lines) == 1 && lines[0] != want) || !ended {
+		t.Fatalf("a PROXY line after the deadline: lines %q, end %v; want at most %q, then the close", lines, err, want)
+	}
+	c.ExpectCmd(205, "QUIT")
+}
+
 // rateTaxAccess: fred reads from 127.0.0.3 and 127.0.0.4 with "ratelimit 4000" and
 // "ratelimittax 3600" (one other connection from the same address leaves 400 bytes a second);
 // feeder logs in to feed from 127.0.0.3 (feed only). 127.0.0.1 reads and PeerIP feeds, for

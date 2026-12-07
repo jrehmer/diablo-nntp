@@ -943,6 +943,7 @@ TestReaderInitialTimeoutDrainNoSpin 4.50
 TestReaderInitialTimeoutLateCommand 2.50
 TestReaderInitialTimeoutLogin 5.62
 TestReaderInitialTimeoutNoCommand 4.59
+TestReaderInitialTimeoutProxyLine 3.00
 TestReaderInitialTimeoutRateLimitedGreeting 2.93
 TestReaderInitialTimeoutSessionTimeout 1.06
 TestReaderListActiveAfterRecordRewrite 0.07
