@@ -48,26 +48,21 @@ func d425Entry(i int) []byte {
 
 // d425Site starts a site with the label OutLabel (options opts) that feeds peer, and kills
 // what dspoolout started when the test ends (the peer never answers, so dnewslink stays).
-// With legacy, dspoolout reads the legacy dnntpspool.ctl instead: the line OutLabel,
-// 127.0.0.1, legacy and the peer's port.
-func d425Site(t *testing.T, peer *fakeserver.Server, opts, legacy string) (*Site, string) {
+func d425Site(t *testing.T, peer *fakeserver.Server, opts string) (*Site, string) {
 	t.Helper()
-	return d425SiteGlobal(t, peer, "", opts, legacy)
+	return d425SiteGlobal(t, peer, "", opts)
 }
 
 // d425SiteGlobal is d425Site with the lines global in the GLOBAL label.
-func d425SiteGlobal(t *testing.T, peer *fakeserver.Server, global, opts, legacy string) (*Site, string) {
+func d425SiteGlobal(t *testing.T, peer *fakeserver.Server, global, opts string) (*Site, string) {
 	t.Helper()
-	return d425SiteFeeds(t, peer, d425Feeds(peer.Port(), global, opts), legacy)
+	return d425SiteFeeds(t, peer, d425Feeds(peer.Port(), global, opts))
 }
 
 // d425SiteFeeds is d425Site with the whole dnewsfeeds file feeds.
-func d425SiteFeeds(t *testing.T, peer *fakeserver.Server, feeds, legacy string) (*Site, string) {
+func d425SiteFeeds(t *testing.T, peer *fakeserver.Server, feeds string) (*Site, string) {
 	t.Helper()
 	o := SiteOptions{Newsfeeds: feeds, Setup: linkBin}
-	if legacy != "" {
-		o.Files = map[string]string{"dnntpspool.ctl": OutLabel + " 127.0.0.1 " + legacy + " p" + strconv.Itoa(peer.Port()) + "\n"}
-	}
 	s := NewSite(t, o)
 	t.Cleanup(func() {
 		for range 20 {
@@ -154,23 +149,19 @@ const d425RunBatch = "dspoolout: run " + OutLabel + ".S"
 // files) and must start the realtime dnewslink ("run realtime", and it connects to the peer,
 // the only dnewslink of a nobatch label), and no batch dnewslink: no "run fake.S..." line and
 // one connection to the peer. All six queue files stay, "no maxqueue" and "maxqueue 10" alike.
-// The same in the legacy dnntpspool.ctl format, without and with maxfileq 10. Fails on 9545966c
-// (all four): no realtime dnewslink once more than two queue files were waiting.
+// Fails on 9545966c (both): no realtime dnewslink once more than two queue files were waiting.
 func TestDspooloutNobatchRealtimeRestart(t *testing.T) {
 	for _, c := range []struct {
-		name   string
-		opts   string
-		legacy string
-		want   []int
+		name string
+		opts string
+		want []int
 	}{
-		{"no maxqueue", "    realtime on\n    nobatch on\n", "", d425Span(0, 5)},
-		{"maxqueue 10", "    realtime on\n    nobatch on\n    maxqueue 10\n", "", d425Span(0, 5)},
-		{"dnntpspool.ctl", "", "realtime nobatch", d425Span(0, 5)},
-		{"dnntpspool.ctl maxfileq 10", "", "10 realtime nobatch", d425Span(0, 5)},
+		{"no maxqueue", "    realtime on\n    nobatch on\n", d425Span(0, 5)},
+		{"maxqueue 10", "    realtime on\n    nobatch on\n    maxqueue 10\n", d425Span(0, 5)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			peer := newHoldPeer(t)
-			s, q := d425Site(t, peer, c.opts, c.legacy)
+			s, q := d425Site(t, peer, c.opts)
 			d425Backlog(t, q, 5)
 			out := s.Run(t, "dspoolout")
 
@@ -200,25 +191,23 @@ func TestDspooloutNobatchRealtimeRestart(t *testing.T) {
 // queue file unless a positive maxqueue is set, and dspoolout still starts its realtime dnewslink with
 // all of them waiting. Five old queue files and an entry in the active file, one dspoolout run:
 // all six must stay (S00000 to S00005), and the realtime dnewslink is started. "no maxqueue":
-// none in the label or GLOBAL. "dnntpspool.ctl": the legacy line "fake 127.0.0.1 realtime
-// nobatch", without a maxqueue field. "maxqueue 0": in the label. "label 0 over GLOBAL 3":
+// none in the label or GLOBAL. "maxqueue 0": in the label. "label 0 over GLOBAL 3":
 // GLOBAL has maxqueue 3, the label maxqueue 0, which wins as on main. "GLOBAL 0": GLOBAL has
-// maxqueue 0, the label none. "no maxqueue" and "dnntpspool.ctl" fail on f1f514b5, whose
+// maxqueue 0, the label none. "no maxqueue" fails on f1f514b5, whose
 // automatic limit kept only S00004 and S00005.
 func TestDspooloutNobatchKeepsAllFiles(t *testing.T) {
 	const rtonly = "    realtime on\n    nobatch on\n"
 	for _, c := range []struct {
-		name, global, opts, legacy string
+		name, global, opts string
 	}{
-		{"no maxqueue", "", rtonly, ""},
-		{"dnntpspool.ctl", "", "", "realtime nobatch"},
-		{"maxqueue 0", "", rtonly + "    maxqueue 0\n", ""},
-		{"label 0 over GLOBAL 3", "    maxqueue 3\n", rtonly + "    maxqueue 0\n", ""},
-		{"GLOBAL 0", "    maxqueue 0\n", rtonly, ""},
+		{"no maxqueue", "", rtonly},
+		{"maxqueue 0", "", rtonly + "    maxqueue 0\n"},
+		{"label 0 over GLOBAL 3", "    maxqueue 3\n", rtonly + "    maxqueue 0\n"},
+		{"GLOBAL 0", "    maxqueue 0\n", rtonly},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			peer := newHoldPeer(t)
-			s, q := d425SiteGlobal(t, peer, c.global, c.opts, c.legacy)
+			s, q := d425SiteGlobal(t, peer, c.global, c.opts)
 			d425Backlog(t, q, 5)
 			out := s.Run(t, "dspoolout")
 			if got, want := d425Queue(t, q), d425Span(0, 5); !slices.Equal(got, want) {
@@ -251,7 +240,7 @@ func TestDspooloutNobatchMaxQueueControls(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			peer := newHoldPeer(t)
-			s, q := d425SiteGlobal(t, peer, c.global, c.opts, "")
+			s, q := d425SiteGlobal(t, peer, c.global, c.opts)
 			d425Backlog(t, q, 5)
 			out := s.Run(t, "dspoolout")
 			if got := d425Queue(t, q); !slices.Equal(got, c.want) {
@@ -291,7 +280,7 @@ func TestDspooloutNobatchUnsetOptions(t *testing.T) {
     addgroup *
 ` + c.opts + `end
 `
-			s, q := d425SiteFeeds(t, peer, feeds, "")
+			s, q := d425SiteFeeds(t, peer, feeds)
 			d425Backlog(t, q, 5)
 			out := s.Run(t, "dspoolout")
 			if got := d425Queue(t, q); !slices.Equal(got, c.want) {
@@ -324,7 +313,7 @@ func TestDspooloutNobatchMaxQueueZeroSent(t *testing.T) {
     addgroup *
 end
 `
-	s, q := d425SiteFeeds(t, peer, feeds, "")
+	s, q := d425SiteFeeds(t, peer, feeds)
 	for i := 0; i < 4; i++ {
 		if err := os.WriteFile(filepath.Join(q, fmt.Sprintf("%s.S%05d", OutLabel, i)), d425Entry(i), 0o644); err != nil {
 			t.Fatal(err)
@@ -409,7 +398,7 @@ func TestDspooloutNobatchMaxQueueZeroSlowSend(t *testing.T) {
     addgroup *
 end
 `
-	s, q := d425SiteFeeds(t, peer, feeds, "")
+	s, q := d425SiteFeeds(t, peer, feeds)
 	for i := 0; i < 4; i++ {
 		if err := os.WriteFile(filepath.Join(q, fmt.Sprintf("%s.S%05d", OutLabel, i)), d425Entry(i), 0o644); err != nil {
 			t.Fatal(err)
@@ -486,7 +475,7 @@ func TestDspooloutNobatchQueueDirReadError(t *testing.T) {
     addgroup *
 end
 `
-			s, q := d425SiteFeeds(t, peer, feeds, "")
+			s, q := d425SiteFeeds(t, peer, feeds)
 			for i := 0; i < 4; i++ {
 				if err := os.WriteFile(filepath.Join(q, fmt.Sprintf("%s.S%05d", OutLabel, i)), d425Entry(i), 0o644); err != nil {
 					t.Fatal(err)
@@ -584,7 +573,7 @@ func TestDspooloutNobatchSlowWorkerKeepsActive(t *testing.T) {
     addgroup *
 end
 `
-			s, q := d425SiteFeeds(t, peer, feeds, "")
+			s, q := d425SiteFeeds(t, peer, feeds)
 			active := filepath.Join(q, OutLabel)
 			if err := os.WriteFile(filepath.Join(q, OutLabel+".S00000"), d425Entry(0), 0o644); err != nil {
 				t.Fatal(err)
@@ -709,13 +698,12 @@ end
 // flush succeeds. Hold the same write lock a realtime dnewslink holds on its
 // rotated file, with no articles arriving to create the active file.
 func TestDspooloutNobatchFlushBeforeCreate(t *testing.T) {
-	for _, cfg := range []struct{ name, legacy string }{
-		{"dnewsfeeds", ""},
-		{"dnntpspool.ctl", "realtime nobatch"},
+	for _, cfg := range []struct{ name string }{
+		{"dnewsfeeds"},
 	} {
 		t.Run(cfg.name, func(t *testing.T) {
 			peer, _ := newPeer(t, &fakeserver.PeerOptions{})
-			s, q := d425Site(t, peer, "    realtime on\n    nobatch on\n", cfg.legacy)
+			s, q := d425Site(t, peer, "    realtime on\n    nobatch on\n")
 			numbered := OutLabel + ".S00000"
 			path := filepath.Join(q, numbered)
 			if err := os.WriteFile(path, d425Entry(0), 0o644); err != nil {
@@ -785,7 +773,7 @@ func TestDspooloutNobatchFlushBeforeCreate(t *testing.T) {
 func TestDspooloutNobatchQueueLockOpenError(t *testing.T) {
 	so := preloadShim(t, "queueopenfail", d425QueueOpenFail)
 	peer, _ := newPeer(t, &fakeserver.PeerOptions{})
-	s, q := d425Site(t, peer, "    realtime on\n    nobatch on\n", "")
+	s, q := d425Site(t, peer, "    realtime on\n    nobatch on\n")
 	d425Backlog(t, q, 1)
 	active := filepath.Join(q, OutLabel)
 	before, err := os.Stat(active)

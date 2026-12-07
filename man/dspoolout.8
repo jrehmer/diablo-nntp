@@ -33,9 +33,6 @@ dspoolout \- Diablo program to sequence and flush outbound queue files
 .B \-f configfile
 ]
 [
-.B \-p
-]
-[
 .B \-r
 ]
 [
@@ -57,7 +54,7 @@ dspoolout \- Diablo program to sequence and flush outbound queue files
 .SH DESCRIPTION
 .IR DSpoolout 
 reads the
-.B dnntpspool.ctl
+.B dnewsfeeds
 file and applies a sequence number to the outbound queue files maintained
 by diablo in the
 .B dqueue
@@ -67,9 +64,9 @@ The control file tells DSpoolout how many queue files to maintain for any
 given outbound feed and how many
 .B dnewslink
 processes to run in parallel for each outbound feed.  The default is 2,
-and may be changed by the
+and may be changed by the maxparallel option in dnewsfeeds (the
 .B \-m maxrun
-option.  The
+option is no longer used).  The
 .B dnewslink
 program itself is able to process multiple queue files in sequence, and 
 judicious use of flock() prevents collisions when multiple processes are
@@ -100,11 +97,16 @@ An optional queue label may be specified to restrict dspoolout's operation
 to a single entry.  Otherwise, all entries are run.
 .PP
 .B \-f configfile
-Specify a configuration file other then dnntpspool.ctl.  If the configuration
-file is not an absolute path, diablo's news home is prepended to it.
+Specify a dnewsfeeds file other then the default (path_dnewsfeeds).
+Give an absolute path, or %s/name for a file in the path_lib directory.
 .PP
+dspoolout no longer reads the old dnntpspool.ctl file.  While that file
+is in the path_lib directory, every run logs an error, also on standard
+error, saying that the file is no longer read and its feeds are not run.
+Move the host, maxqueue and options of each of its lines to the label of
+the feed in dnewsfeeds, then remove the file.  The old
 .B \-p
-Read the old dnntpspool.ctl format, whatever the file is called.
+option (read the old format) is ignored, with an error of the same kind.
 .PP
 .B \-r
 Start realtime workers for every realtime feed, also when its queue is
@@ -112,7 +114,8 @@ long (normally only when two or fewer queue files are waiting, or for a
 feed with nobatch, see REALTIME FEEDS).
 .PP
 .B \-Q tos
-Default IP type-of-service value for the dnewslink connections.
+No longer used: set the IP type-of-service value for the dnewslink
+connections with settos in dnewsfeeds.
 .PP
 .B \-J
 Internal: a retiring realtime dnewslink (connlife) runs dspoolout -J
@@ -131,7 +134,8 @@ The
 .B \-T
 and
 .B \-R
-options set the transmit and receive TCP buffer size for dnewslink.  The
+options are no longer used: transmitbuf and receivebuf in dnewsfeeds set
+the transmit and receive TCP buffer size for dnewslink.  The
 defaults are usually ok, but if you want to be frugal you can usually
 reduce the receive buffer size without blowing the efficiency.
 .PP
@@ -157,7 +161,7 @@ feed to maintain the article feed rate.
 .IR DSpoolout
 is capable of maintaining a dnewslink on designated realtime feeds.  A feed
 is specified as being realtime by using the 'realtime' option in the 
-dnntpspool.ctl file (see the sample dnntpspool.ctl file).  This is really only
+dnewsfeeds file (see the sample dnewsfeeds file).  This is really only
 a near-real-time capability, since Diablo buffer's writes to outgoing queue
 files.  For a nominal full feed, the delay is approximately 5 seconds.
 .PP
@@ -178,9 +182,8 @@ reading the active file, or one that the realtime dnewslink kept with entries no
 dspoolout starts the realtime dnewslink however many queue files are
 waiting.
 Queue files that no dnewslink sends are kept. A positive maxqueue set for
-the feed or in GLOBAL (the maxqueue field in dnntpspool.ctl) removes old
-ones. In dnewsfeeds, maxqueue 0 means unlimited. For unlimited queues in
-dnntpspool.ctl, omit the maxqueue field.
+the feed or in GLOBAL removes old
+ones. In dnewsfeeds, maxqueue 0 means unlimited.
 While the realtime dnewslink still has the queue file rotated last
 locked (it is still sending it: delayfeed, a slow peer), dspoolout does
 not rotate the active file and starts no other realtime dnewslink; the

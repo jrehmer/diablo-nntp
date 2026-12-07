@@ -121,8 +121,7 @@ given with 'k', 'm' and 'g' as for maxsize.
 .PP
 .B rtflush
 (1.12 or higher) also affects OUTBOUND feeds: Diablo will write the queue
-file for this feed unbuffered.  Generally used along with 'realtime' in
-dnntpspool.ctl.
+file for this feed unbuffered.  Generally used along with 'realtime'.
 .PP
 .B spamalias
 affects OUTBOUND feeds.  Any originating server or Path: username that
@@ -326,18 +325,12 @@ in the future.
 
 The
 .IR dnntpspool.ctl
-file is used by the
-.B dspoolout
-program to manage the outbound queues.  Diablo will maintain a single
-outbound queue file for each feed.  dspoolout renames this file to a
-proper sequenced queue file, properly flushes Diablo's file descriptors,
-starts up dnewslink programs, and removes any sequenced queue files 
-backlogged beyond the specified limit.
-.PP
-This file allows you to specify the remote host, maximum number of 
-queue files, and maximum number of dnewslink processes to run for
-each outbound feed, and other options.  Please refer to the
-samples/dnntpspool.ctl file.
+file is no longer read by Diablo.  The outgoing feeds are configured in
+dnewsfeeds: move the remote host, maximum number of queue files and other
+options of each of its lines to the label of the feed (hostname, maxqueue,
+maxparallel and so on), then remove the file.  While it is in the path_lib
+directory, dspoolout logs an error on every run.  A path_dnntpspool line in
+diablo.config is ignored, with a warning.
 
 .SH DISTRIB.PATS
 

@@ -23,6 +23,13 @@
 
 #define MAXLOGARTS      80   /* maximal length of the logarts string */
 
+/*
+ * MaxRun (-m), and TxBufSize (-T), RxBufSize (-R) and TOS (-Q) below, were
+ * defaults for the lines of dnntpspool.ctl, which is no longer read
+ * (D-435), so they are not used.  The options are still taken with their
+ * value, so an existing command line keeps working; dnewsfeeds has
+ * maxparallel, transmitbuf, receivebuf and settos (also in GLOBAL).
+ */
 int MaxRun = 2;
 int MinFlushSecs = 0;	/* minimum time between flshs if queue not caught up */
 
@@ -35,7 +42,6 @@ typedef struct DNode {
 DNode *Base;
 
 void processDnewsfeeds(const char *qFile);
-void processDspoolout(const char *fname, char *qFile);
 int spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags);
 DNode *FindNode(char *name);
 DNode *AddNode(char *name);
@@ -53,25 +59,6 @@ NewsPath(char *buf, size_t size, const char *rel)
     return((n < 0 || (size_t)n >= size) ? -1 : 0);
 }
 
-/*
- * A label with a '/' in line lineNo of the legacy control file fname: it
- * is skipped, as dnewsfeeds rejects such a label (D-432).  Reported once,
- * in pass 1.
- */
-static int
-SlashLabel(const char *label, const char *fname, int lineNo, int pass)
-{
-    if (strchr(label, '/') == NULL)
-	return(0);
-    if (pass == 1) {
-	logit(LOG_ERR, "%s line %d: label %s contains '/', ignored (feed labels may not contain a slash)",
-	    fname, lineNo, label);
-	fprintf(stderr, "%s line %d: label %s contains '/', ignored (feed labels may not contain a slash)\n",
-	    fname, lineNo, label);
-    }
-    return(1);
-}
-
 int VerboseOpt;
 int ForReal = 1;
 int Quiet;
@@ -87,7 +74,6 @@ main(int ac, char **av)
 {
     char *qFile = NULL;
     const char *cFile = NULL;
-    int oldFormat = 0;
 
     OpenLog("dspoolout", (DebugOpt > 0 ? LOG_PERROR: 0) | LOG_NDELAY | LOG_PID);
     LoadDiabloConfig(ac, av);
@@ -95,16 +81,25 @@ main(int ac, char **av)
     cFile = DNewsfeedsPat;
 
     /*
-     * Maintain compatability with old format
+     * The old dnntpspool.ctl in the path_lib directory is no longer read
+     * (D-435): the feeds are configured in dnewsfeeds only.  A site that
+     * still has the file is told so on every run, as its feeds no longer
+     * go out.  The name is copied first: logit() may expand a path into
+     * PatLibExpand()'s buffer.
      */
     {
+	char spoolCtl[PATH_MAX];
 	struct stat sb;
-	if (stat(PatLibExpand(DNNTPSpoolCtlPat), &sb) == 0) {
-	    cFile = DNNTPSpoolCtlPat;
-	    oldFormat = 1;
+
+	snprintf(spoolCtl, sizeof(spoolCtl), "%s", PatLibExpand("%s/dnntpspool.ctl"));
+	if (stat(spoolCtl, &sb) == 0) {
+	    logit(LOG_ERR, "%s is no longer read and its feeds are not run: move them to dnewsfeeds and remove the file",
+		spoolCtl);
+	    fprintf(stderr, "dspoolout: %s is no longer read and its feeds are not run: move them to dnewsfeeds and remove the file\n",
+		spoolCtl);
 	}
     }
-    
+
     /*
      * Shift into the out.going directory
      */
@@ -159,7 +154,9 @@ main(int ac, char **av)
 		    ForReal = 0;
 		    break;
 		case 'p':
-		    oldFormat = 1;
+		    /* the old dnntpspool.ctl format is no longer read (D-435) */
+		    logit(LOG_ERR, "-p (the old dnntpspool.ctl format) is no longer supported, ignored: reading dnewsfeeds");
+		    fprintf(stderr, "dspoolout: -p (the old dnntpspool.ctl format) is no longer supported, ignored: reading dnewsfeeds\n");
 		    break;
 		case 'q':
 		    Quiet = 1;
@@ -193,19 +190,15 @@ main(int ac, char **av)
 	    }
 	}
     }
-    if (RestartRealTime && (qFile == NULL || oldFormat)) {
+    if (RestartRealTime && qFile == NULL) {
 	fprintf(stderr, "dspoolout: -J requires a dnewsfeeds label\n");
 	return(1);
     }
     if (DebugOpt && qFile != NULL)
 	printf("Processing label: %s\n", qFile);
 
-    if (oldFormat || strstr(PatLibExpand(cFile), "dspoolout") != NULL) {
-	    processDspoolout(PatLibExpand(cFile), qFile);
-    } else {
-	    DNewsfeedsPat = cFile;
-	    processDnewsfeeds(qFile);
-    }
+    DNewsfeedsPat = cFile;
+    processDnewsfeeds(qFile);
     return(0);
 }
 
@@ -329,262 +322,6 @@ processDnewsfeeds(const char *qFile)
 	}
 	if (pass == 1)
 	    FlushQueues(ForReal);
-    }
-}
-
-void
-processDspoolout(const char *fname, char *qFile)
-{
-    int sfCount = 200;
-    int *sfAry = malloc(sfCount * sizeof(int));
-    int pass;
-    int hour;
-    FILE *fi;
-    char buf[256];
-
-    {
-	struct tm *tp;
-	time_t t;
-
-	t=time(0);
-	tp=localtime(&t);
-	hour=tp->tm_hour;
-    }
-
-    if (*fname != '/') {
-	char *p = malloc(strlen(fname) + strlen(NewsHome) + 3);
-	sprintf(p, "%s/%s", NewsHome, fname);
-	fname = p;
-    } else {
-	/*
-	 * fname is PatLibExpand()'s buffer, which the next expansion
-	 * overwrites (logit() opening the general log in SlashLabel(),
-	 * for one): pass 2 must open the same file, so keep a copy
-	 */
-	char *p = strdup(fname);
-
-	if (p != NULL)
-	    fname = p;
-    }
-
-    printf("Using legacy dnntpspool.ctl format from %s\n", fname);
-
-    /*
-     * Get list of spoolfile names and NNTP hosts, one pair per line,
-     * blank lines and lines beginning with '#' excepted.
-     */
-
-    for (pass = 1; pass <= 2; ++pass) {
-	if ((fi = fopen(fname, "r")) != NULL) {
-	    int count = 0;
-	    int lineNo = 0;
-	    int tooLong;
-
-	    /*
-	     * ConfigGets() reads a line longer than buf to its end: the rest
-	     * is not taken for a line of its own, which could name another
-	     * queue.  Such a line is skipped whole, as in dnewsfeeds (D-94),
-	     * and reported in pass 1.
-	     */
-	    while (ConfigGets(buf, sizeof(buf), fi, &tooLong) != NULL) {
-		char *spoolFile;
-		char *hostName;
-
-		++lineNo;
-		if (buf[0] == '\n' || buf[0] == '#')
-		    continue;
-		if (tooLong) {
-		    if (pass == 1) {
-			logit(LOG_ERR, "%s line %d too long (at most %d characters), ignored",
-			    fname, lineNo, (int)sizeof(buf) - 1);
-			fprintf(stderr, "%s line %d too long (at most %d characters), ignored\n",
-			    fname, lineNo, (int)sizeof(buf) - 1);
-		    }
-		    continue;
-		}
-		if ((spoolFile = strtok(buf, " \t\n")) != NULL &&
-		    (hostName = strtok(NULL, " \t\n")) != NULL &&
-		    (qFile == NULL || strcmp(spoolFile, qFile) == 0) &&
-		    !SlashLabel(spoolFile, fname, lineNo, pass)
-		) {
-		    int maxq = -1;
-		    int port = -1;
-		    int maxr = MaxRun;
-		    int delay = 0;
-		    int flags = 0;
-		    int qskip = 0;
-		    int compress = 0;
-		    int txbufsiz = TxBufSize;
-		    int rxbufsiz = RxBufSize;
-		    int tos = TOS;
-		    int maxstream = 0;
-		    char *obip = NULL;
-		    char *hours = NULL;
-		    char *logarts = NULL;
-
-		    {
-			char *maxqStr;
-
-			while ((maxqStr = strtok(NULL, " \t\n")) != NULL) {
-			    if (strtol(maxqStr, NULL, 0) > 0) {
-				maxq = strtol(maxqStr, NULL, 0);
-			    } else if (strcmp(maxqStr, "xreplic") == 0) {
-				/* Legacy keyword, intentionally accepted as a no-op.
-				 * XREPLIC has not been supported since Diablo 1.08.
-				 */
-			    } else if (strcmp(maxqStr, "nostream") == 0) {
-				flags |= SF_NOSTREAM;
-			    } else if (strcmp(maxqStr, "headfeed") == 0) {
-				flags |= SF_HEADFEED;
-			    } else if (strcmp(maxqStr, "preservebytes") == 0) {
-				flags |= SF_PRESBYTES;
-			    } else if (strcmp(maxqStr, "ignorebytes") == 0) {
-				flags |= SF_PRESBYTES;
-			    } else if (strcmp(maxqStr, "nocheck") == 0) {
-				flags |= SF_NOCHECK;
-			    } else if (strcmp(maxqStr, "realtime") == 0) {
-				flags |= SF_REALTIME;
-			    } else if (strcmp(maxqStr, "nobatch") == 0) {
-				flags |= SF_NOBATCH;
-			    } else if (strcmp(maxqStr, "genlines") == 0) {
-				flags |= SF_GENLINES;
-			    } else if (strcmp(maxqStr, "notify") == 0) {
-				flags |= SF_NOTIFY;
-			    } else if (strcmp(maxqStr, "compress") == 0) {
-				compress = 1;
-			    } else if (strcmp(maxqStr, "logarts") == 0) {
-				logarts = "all";
-			    } else if (strncmp(maxqStr, "logarts=", 8) == 0) {
-			        /* we should check for validity of the parameter here */
-				logarts = maxqStr + 8;
-			    } else if (strncmp(maxqStr, "bind=", 5) == 0) {
-				obip = maxqStr + 5;
-			    } else if (strncmp(maxqStr, "hours=", 6) == 0) {
-				hours = maxqStr + 6;
-			    } else if (maxqStr[0] == 'q') {
-				qskip = strtol(maxqStr + 1, NULL, 0);
-			    } else if (maxqStr[0] == 'n') {
-				maxr = strtol(maxqStr + 1, NULL, 0);
-			    } else if (maxqStr[0] == 'p') {
-				port = strtol(maxqStr + 1, NULL, 0);
-			    } else if (maxqStr[0] == 'd') {
-				delay = strtol(maxqStr + 1, NULL, 0);
-			    } else if (maxqStr[0] == 'T') {
-				txbufsiz = strtol(maxqStr + 1, NULL, 0);
-			    } else if (maxqStr[0] == 'R') {
-				rxbufsiz = strtol(maxqStr + 1, NULL, 0);
-			    } else if (maxqStr[0] == 'Q') {
-				tos = strtol(maxqStr + 1, NULL, 0);
-			    } else if (maxqStr[0] == 'M') {
-				maxstream = strtol(maxqStr + 1, NULL, 0);
-			    } else {
-				if (pass == 1)
-				    fprintf(stderr, "bad keyword in control file: %s\n", maxqStr);
-			    }
-			}
-		    }
-
-		    if (hours != NULL) {
-			int found = 0;
-			int hourbegin;
-			int hourend;
-			char *hourinterval;
-			char *minus;
-
-			if ((hourinterval=strtok(hours,",")) != NULL) {
-			    while (hourinterval != NULL) {
-				hourbegin=strtol(hourinterval,NULL,0);
-				if ((minus=strstr(hourinterval,"-")) != NULL)
-				    hourend=strtol(minus+1,NULL,0);
-				else
-				    hourend=hourbegin;
-				if (hourbegin <= hourend) {
-				    if (hour >= hourbegin && hour <= hourend)
-					found=1;
-				} else {
-				    if (hour >= hourbegin || hour <= hourend)
-					found=1;
-				}
-				hourinterval=strtok(NULL,",");
-			    }
-			}
-			if (found == 0)
-			    continue;
-		    }
-			
-		    if ((flags & SF_REALTIME) && (flags & SF_NOBATCH))
-			flags |= SF_RTONLY;
-
-		    /*
-		     * run spool file, with flags modifier from pass 1.  Pass1
-		     * may clear the SF_REALTIME flag.
-		     */
-		    if (count >= sfCount) {
-			sfCount += 200;
-			sfAry = realloc(sfAry, sfCount * sizeof(int));
-			memset(sfAry+count, 0, (sfCount - count) * sizeof(int));
-		    }
-		    if (pass == 2) {
-			flags = (flags & ~SF_REALTIME) | 
-				(sfAry[count] & SF_REALTIME);
-		    }
-
-		    {
-			NewslinkInfo li;
-
-			memset((char *)&li, 0, sizeof(li));
-			/* not in this format: dnewslink's own -t, -w and -l */
-			li.li_GreetTimeout = -1;
-			li.li_ReconnectDelay = -1;
-			li.li_LogAfter = -1;
-			li.li_HostName = hostName;
-			li.li_MaxQueueFile = maxq;
-			li.li_MaxParallel = maxr;
-			li.li_Port = port;
-			li.li_StartDelay = delay;
-			li.li_TransmitBuf = txbufsiz;
-			li.li_ReceiveBuf = rxbufsiz;
-			li.li_TOS = tos;
-			li.li_LogArts = logarts;
-			li.li_BindAddress = obip;
-			li.li_MaxStream = maxstream;
-			li.li_Compress = compress;
-			li.li_QueueSkip = qskip;
-
-			flags = spool_file(spoolFile, pass, &li, flags);
-
-/*
-		    flags = spool_file(
-			spoolFile, 
-			hostName,
-			maxq,
-			maxr,
-			qskip,
-			port,
-			delay,
-			type, 
-			flags,
-			obip,
-			txbufsiz,
-			rxbufsiz,
-			logarts,
-			pass,
-			maxstream
-		    );
-*/
-		    }
-
-		    if (pass == 1)
-			sfAry[count] = flags;
-		    ++count;
-		}
-	    }
-	    fclose(fi);
-	} else if (pass == 1) {
-	    fprintf(stderr, "Unable to open %s\n", fname);
-	}
-	if (pass == 1)
-	    FlushQueues(1);
     }
 }
 
