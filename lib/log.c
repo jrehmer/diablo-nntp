@@ -455,7 +455,7 @@ ClosePathLog(int killit)
 void
 WriteArtLog(char *path, int size, char *arttype, char *nglist)
 {
-    char host[255];
+    char host[DNSHOSTLEN];	/* the first Path element, a host name */
     char *p;
 
     openLog(&ArtLog);

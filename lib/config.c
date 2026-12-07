@@ -194,7 +194,7 @@ void
 LoadDiabloConfig(int ac, char **av)
 {
     FILE *fi;
-    char buf[256];
+    char buf[1024];	/* a line: a value of 255 characters (readerhostname) with room to spare, as dreader.access */
     int versOk = 0;
     int exitMe = 0;
     int ignoredSpoolPath = 0;	/* a path_dnntpspool line (D-435) */

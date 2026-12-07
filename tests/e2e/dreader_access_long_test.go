@@ -17,12 +17,13 @@ func vserverWith(line string) string {
 
 func isService(g string) bool { return strings.HasPrefix(g, "200") || strings.HasPrefix(g, "201") }
 
-// TestAccessLongClusterNameRefused: the cluster name (64 bytes) goes into the Path: and Xref:
-// headers dreaderd writes; an 80-character one was cut and dreaderd served under a name that
-// is not the site's.
+// TestAccessLongClusterNameRefused: the cluster name (256 bytes since D-427, 64 before) goes
+// into the Path: and Xref: headers dreaderd writes; a longer one was cut and dreaderd served
+// under a name that is not the site's. A cluster name of 256 characters is refused (255 are
+// taken: TestD427AccessLongNames).
 func TestAccessLongClusterNameRefused(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true,
-		Access: vserverWith("clustername " + strings.Repeat("c", 80) + ".example"),
+		Access: vserverWith("clustername " + strings.Repeat("c", 248) + ".example"),
 		Config: map[string]string{"path_generallog": "%s/general.log"}})
 	startReaderNoWait(t, s)
 	var log string

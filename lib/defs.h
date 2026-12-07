@@ -634,6 +634,12 @@ typedef struct Node {
 #define NOCEM_QUEUE_MAXBYTES	(256 * 1024 * 1024)	/* bytes waiting */
 #define NOCEM_GROUPS		"news.lists.filters,alt.nocem.misc"
 #define MAXGNAME	256
+
+/*
+ * DNSHOSTLEN - the size of a host name field: 255 characters and the NUL.
+ * A DNS name has at most 253 characters as text (RFC 1035 2.3.4).
+ */
+#define DNSHOSTLEN	256
 #ifndef	MAXFORKS
 #define MAXFORKS	512
 #endif
