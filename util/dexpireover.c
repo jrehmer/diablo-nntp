@@ -27,10 +27,19 @@
  *
  *	LOCKING INFO
  *
- *	The data file will have an advisory lock at offset 4 from dreaderd
- *	when it has the file open (can't rewrite data)
- *	The info file will have an advisory lock at offset 4 from dreaderd
- *	when it has the file open (can't resize)
+ *	dreaderd holds a shared advisory lock at offset 4 on the over.*
+ *	index while it is open. It takes an exclusive lock at offset 0 on
+ *	the index to initialize it or to write or cancel a slot.
+ *
+ *	The feed takes an exclusive lock at offset 0 on the data.* file
+ *	before appending and keeps it through the index slot write. It
+ *	takes the data lock even in index-only mode. There is no offset 4
+ *	lock on the data file.
+ *
+ *	dexpireover starts with a shared lock at offset 4 on the index.
+ *	It holds that lock exclusively for an index resize or a data
+ *	rewrite. To mark a slot expired, it takes the exclusive lock at
+ *	offset 0 on the index while still holding the lock at offset 4.
  *
  *	od_HFd = data. file
  *	ov_OFd = over. file
@@ -740,6 +749,13 @@ enterActiveRecord(int recOff, int recLen, int late)
 
     if (group == NULL)
 	return(0);
+    /*
+     * Every group's top-level directory, also with -w: main scanned them
+     * all (ScanDirectories(), D-330).  Not for a late group: a directory
+     * made during the run holds nothing to expire yet.
+     */
+    if (!late && DOpts.ReaderGroupHashMethod.gh_type == HASHGRP_HIER)
+	HierTopDirAdd(group);
     if (Wild && WildCmp(Wild, group) != 0)
 	return(0);
 
@@ -997,14 +1013,41 @@ ScanDirectories(void)
 	    /*
 	     * The first character of a layout directory is alphanumeric,
 	     * but for md5-64 "\N" it can also be '+' or '-' (the base64
-	     * alphabet of the hash): those directories were skipped (D-326).
+	     * alphabet of the hash): those directories were skipped (D-326);
+	     * and for the hierarchy layouts '+', '-' or '_', which RFC 5536
+	     * section 3.1.4 allows anywhere in a group name component (lib
+	     * ValidGroupName() accepts them): those groups were never
+	     * expired (D-330); for the hierarchy layouts any first character
+	     * that is not alphanumeric is treated so ("~x/" of an active
+	     * group "~x.y").
 	     * Such a name must be a real directory (lstat()): a symlink of
 	     * it is not followed, so that a link out of the group home is
 	     * not scanned and its files removed as of no group.  An
 	     * alphanumeric name is followed with stat(), as before.
 	     */
-	    int signDir = DOpts.ReaderGroupHashMethod.gh_type == HASHGRP_64MD5 &&
-		(den->d_name[0] == '+' || den->d_name[0] == '-');
+	    int ght = DOpts.ReaderGroupHashMethod.gh_type;
+	    int signDir;
+
+	    /*
+	     * For the hierarchy layouts the whole name must be one that
+	     * FindGroupDir() makes in either of them (lib HierTopDirName(),
+	     * D-330), as in doverctl clean: a directory an administrator
+	     * made ("backup 2026", "_old notes") or lost+found is not
+	     * scanned, and its files named like group files are not removed
+	     * as of no group.  But the directory of a group of the active
+	     * file is always scanned (HierTopDirKnown()), also when its name
+	     * is lost+found (a group "lost+found.x") or has a character that
+	     * RFC 5536 does not allow and lib ValidGroupName() accepts
+	     * ("foo~bar/" of "foo~bar.x", D-342): main expired those groups.
+	     */
+	    if (ght == HASHGRP_HIER && !HierTopDirName(den->d_name) &&
+					!HierTopDirKnown(den->d_name))
+		continue;
+	    if (ght == HASHGRP_HIER)
+		signDir = !isalnum((unsigned char)den->d_name[0]);
+	    else
+		signDir = ght == HASHGRP_64MD5 &&
+		    (den->d_name[0] == '+' || den->d_name[0] == '-');
 
 	    if (signDir && lstat(den->d_name, &st) == 0 && S_ISLNK(st.st_mode)) {
 		if (VerboseOpt > 0)
@@ -1017,7 +1060,9 @@ ScanDirectories(void)
 		/*
 		 * We explicitly use the first char, because overview
 		 * sizes appear to be not evenly distributed wrt second
-		 * char.
+		 * char.  GFIndex() gives every character one fixed index,
+		 * also '_' (not in its alphabet, D-330), so each directory
+		 * is scanned by exactly one worker.
 		 */
 		(ParallelCount ? ((GFIndex(den->d_name[0]) % ParallelCount) ==
 				      ParallelIdx) : 1)

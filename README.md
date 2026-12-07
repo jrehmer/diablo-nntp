@@ -101,7 +101,7 @@ All of these options are `#undef` in `lib/vendor.h` as shipped, so a build witho
 |---|---|---|---|
 | `USE_ZLIB` | `zlib` | zlib (`zlib.h`, `-lz`) | compressed spool objects and feeds (needed to build unless `./configure --without-zlib`, which leaves compression out) |
 | `CANLOCK_ENABLED` | `canlock` | libcanlock 3.3.0 or later (`libcanlock-3/canlock.h`) | Cancel-Lock checks and generation (RFC 8315) |
-| `DB_ENABLED`, `REJECT_DB` | `db` | Berkeley DB with the 1.85 interface, `dbopen()`: `db_185.h` and `-ldb` (`db4`, `db5`) on Linux and illumos, the C library on FreeBSD | DB authentication and the reject database |
+| `DB_ENABLED`, `REJECT_DB` | `db` | Berkeley DB with the 1.85 interface, `dbopen()`: `db_185.h` and `-ldb` (`db4`, `db5`) on Linux and illumos, the C library on FreeBSD | DB authentication and the reject database (`<path_home>/db/reject.db`) |
 | `CDB_ENABLED` | `cdb` | a cdb library with `cdb_seek()`: tinycdb (`libcdb-dev` on Debian and Ubuntu); the cdb of FreeBSD ports and pkgsrc no longer has it | CDB authentication |
 | `PAM_ENABLED` | `pam` | `security/pam_appl.h`, `-lpam` | PAM authentication |
 | `PERL_ENABLED` | `perl` | an embeddable perl (`perl.h`, `libperl`; Debian `libperl-dev`) | Perl authentication (an authdef `perl <script>`) |
@@ -188,6 +188,8 @@ SUBREV ?= CUR-20261024-BWH
 ```
 
 These values produce the version identifier **`6-CUR-20261024-BWH`**. The same definitions are used by GNU `Makefile` and FreeBSD `BSDmakefile`.
+
+`-BWH` is a site suffix and stays only on `6-CUR-20261024-BWH`. Later release identifiers have none. The identifier is `VERS`, a hyphen, then `SUBREV`: the next release, **`7.0-REL`**, sets `VERS ?= 7.0` and `SUBREV ?= REL` in `build-version.mk` when it is cut. A site that wants its own mark in the reported version adds it at build time with a `SUBREV` override, as shown below.
 
 To override the version without editing the file:
 

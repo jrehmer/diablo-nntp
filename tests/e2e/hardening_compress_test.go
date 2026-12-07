@@ -65,7 +65,7 @@ func TestFeederModeCompressRepeated(t *testing.T) {
 	}
 	after := descendantRSS(s.Proc.Pid())
 	t.Logf("%d commands answered, session RSS %d KB -> %d KB", sent, before, after)
-	if after-before > 3*1024 {
+	if after-before > 3*1024 && !asanBuild() { // ASan quarantine: see asanBuild
 		t.Errorf("session grew by %d KB after repeated MODE COMPRESS", after-before)
 	}
 }

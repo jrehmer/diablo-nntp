@@ -17,6 +17,7 @@ Prototype const char *PatSubst(char *buf, size_t size, const char *pat, const ch
 Prototype void diablo_strlcpy(char *d, const char *s, int ssize, int dsize);
 Prototype void NormalizeNewsgroups(char *ng);
 Prototype int NewsgroupsSpaceInName(const char *ng);
+Prototype int DistributionAdd(DistScan *ds, char *d, int dsize, const char *s, int n, int how);
 Prototype void diablo_strlcpynl(char *d, const char *s, int ssize, int dsize);
 Prototype void diablo_strlcpynl2(char *d, int trimwsafter, const char *s, int ssize, int dsize);
 Prototype const char *PatExpand(const char *pat);
@@ -51,10 +52,13 @@ Prototype int enabled(char *st);
 Prototype HashFeed_MatchList *DiabHashFeedParse(MemPool **mp, char *hashconfig);
 Prototype int DiabHashFeedBad(const HashFeed_MatchList *hf);
 Prototype int MoveFile(char *from, char *to);
+Prototype int CopyFile(char *from, char *to);
 Prototype int SameFile(const char *a, const char *b);
 Prototype int TimeSpec(char *t, char *def);
 Prototype int ParseIntRange(const char *str, int base, long min, long max, int *out);
 Prototype int NntpCode(const char *line);
+Prototype int WireBareLF(const char *art, int b, int e, int dot);
+Prototype int WireTerminator(const char *art, int b, int e);
 
 u_long ascToAddr(const char *str);
 u_long ascToMask(const char *str);
@@ -130,6 +134,147 @@ NewsgroupsSpaceInName(const char *ng)
 	prev = *p;
     }
     return(0);
+}
+
+/*
+ * distPut() - write c, a byte of the list that is not white space, to d
+ * for DistributionAdd(), with the white space before it that is kept.
+ * Returns -1 when it does not fit: the list is cut, and full.
+ */
+static int
+distPut(DistScan *ds, char *d, int dsize, int c)
+{
+    /* white space at the start, before or after a comma is dropped */
+    if (ds->ds_n == 0 || c == ',' || d[ds->ds_n-1] == ',')
+	ds->ds_ws = 0;
+    if (ds->ds_n + ds->ds_ws + 1 > dsize - 1) {
+	/*
+	 * full: in the middle of a name (or at the start of one after a
+	 * comma), go back to before that comma, unless it is the first
+	 * name; before a comma or after white space d ends with a name
+	 */
+	if (c != ',' && ds->ds_ws == 0 && ds->ds_seg > 1)
+	    ds->ds_n = ds->ds_seg - 1;
+	ds->ds_full = 1;
+	return(-1);
+    }
+    for (; ds->ds_ws > 0; --ds->ds_ws)
+	d[ds->ds_n++] = ' ';
+    d[ds->ds_n++] = c;
+    if (c == ',')
+	ds->ds_seg = ds->ds_n;
+    return(0);
+}
+
+/*
+ * DistributionAdd() - read n bytes at s of a Distribution: header into
+ * diablo's own copy of its list, d (dsize bytes with its NUL), for feed
+ * matching and the TAB-separated SOUT line, and check where its TABs are.
+ * how is DIST_LINE for the value of the Distribution: line (after the
+ * colon), DIST_FOLD for a continuation line of the header, and DIST_PIECE
+ * for a further piece of either when the line is longer than the input
+ * buffer; ds keeps what is needed from one call to the next.  Each byte is
+ * looked at once, in the same way wherever a piece ends.  Returns 1 if the
+ * bytes hold a TAB where the syntax allows none.  RFC 5536 3.2.4:
+ *
+ *	dist-list = *WSP dist-name *( [FWS] "," [FWS] dist-name ) *WSP
+ *
+ * The copy: CR and LF are dropped, as diablo_strlcpynl() drops them.  The
+ * spaces and TABs at either end and next to a comma are dropped, so
+ * "world ,<TAB>local" becomes "world,local"; any other run of them, between
+ * two names with no comma, which the syntax does not allow, becomes as many
+ * spaces (feed matching stops there, as before).  White space that is
+ * dropped takes no room in d.  FWS includes a fold, so the list may go on
+ * over continuation lines (D-392): each one adds its names, with a comma
+ * before them, as the fold may stand for one (Newsgroups:, D-208), unless
+ * the list ends with a comma or the line begins with one.  A NUL byte ends
+ * the copy.  The article keeps its own bytes (RFC 5537 3.6).
+ *
+ * A list longer than dsize - 1 bytes is cut before the first name that does
+ * not fit whole, and the comma before that name goes too, so d ends with a
+ * whole name, and nothing after the cut is added, from any line.  A first
+ * name that does not fit alone keeps its first dsize - 1 bytes.
+ *
+ * The TABs: white space may stand at either end of the list and next to a
+ * comma, and "MUST be accepted" there; a continuation line begins with the
+ * white space of its fold, which counts as the start of the list.  A TAB in
+ * a run of spaces and TABs with a list character on both sides ("wor<TAB>ld",
+ * or two names with no comma between them) is not allowed, and neither is
+ * one next to a CR inside the line: a bare CR is not FWS, and the copy drops
+ * it, so the TAB would get other neighbours there.  A TAB followed by nothing
+ * but white space, CR and LF to the end of its line is trailing white space:
+ * the copy drops it.  Every TAB of a run gets the same answer, so a run is
+ * decided when it ends, and one that is allowed only as trailing white space
+ * is held (ds_pend) until a byte of the list follows it.
+ */
+int
+DistributionAdd(DistScan *ds, char *d, int dsize, const char *s, int n, int how)
+{
+    int bad = 0;
+    int i;
+
+    if (how == DIST_LINE) {
+	ds->ds_n = 0;
+	ds->ds_seg = 0;
+	ds->ds_ws = 0;
+	ds->ds_full = 0;
+	ds->ds_fold = 0;
+    }
+    if (how != DIST_PIECE) {
+	/* a line of its own: the TABs of its runs are checked from its start */
+	ds->ds_prev = -1;
+	ds->ds_runTab = 0;
+	ds->ds_pend = 0;
+    }
+    if (how == DIST_FOLD)
+	ds->ds_fold = 1;
+
+    for (i = 0; i < n; ++i) {
+	int c = (unsigned char)s[i];
+
+	/* the TABs */
+	if (c == ' ' || c == '\t') {
+	    if (c == '\t')
+		ds->ds_runTab = 1;
+	} else {
+	    /* c ends the run of spaces and TABs before it, if any */
+	    if (ds->ds_runTab && (ds->ds_prev == '\r' || c == '\r' ||
+			(ds->ds_prev != -1 && ds->ds_prev != ',' && c != ',')))
+		ds->ds_pend = 1;
+	    ds->ds_runTab = 0;
+	    if (ds->ds_pend && c != '\r' && c != '\n')
+		bad = 1;
+	    ds->ds_prev = c;
+	}
+
+	/* the copy */
+	if (ds->ds_full || c == '\r' || c == '\n')
+	    continue;
+	if (c == ' ' || c == '\t') {
+	    /*
+	     * at most dsize: white space that long never fits, and a run
+	     * over many pieces must not wrap the count
+	     */
+	    if (ds->ds_ws < dsize)
+		++ds->ds_ws;
+	    continue;
+	}
+	if (c == 0) {
+	    ds->ds_full = 1;
+	    continue;
+	}
+	/* the first byte after a fold: a comma joins its name to the list */
+	if (ds->ds_fold) {
+	    ds->ds_fold = 0;
+	    if (c != ',' && ds->ds_n > 0 && d[ds->ds_n-1] != ',' &&
+					distPut(ds, d, dsize, ',') < 0)
+		continue;
+	}
+	(void)distPut(ds, d, dsize, c);
+    }
+    if (dsize > 0)
+	d[ds->ds_n] = 0;
+    return(bad);
 }
 
 void 
@@ -397,6 +542,13 @@ cidrMaskBits(const char *cidr, int max)
  * Match CIDR address - return 1 for sucess else 0
  *
  * This is really messy
+ *
+ * ip is the client's (or the local) address as getnameinfo() gives it: a
+ * link-local IPv6 address comes with its zone, the network interface after
+ * a '%', "fe80::1%net0" (RFC 4007 11.2), which inet_pton() does not take.
+ * The address is matched without its zone, so ::/0 and fe80::/10 match it.
+ * A pattern with a zone matches nothing and is logged (see cidrBadOnce()
+ * for how often).
  */
 int
 CidrMatch(const char *cidr, const char *ip)
@@ -406,6 +558,7 @@ CidrMatch(const char *cidr, const char *ip)
     char mask[256];
     int maskbits;
     char maskst[NI_MAXHOST];
+    char ipst[NI_MAXHOST];
     char *p;
     int i;
 
@@ -423,12 +576,18 @@ CidrMatch(const char *cidr, const char *ip)
 		logit(LOG_ERR, "Invalid IPv6 mask: %s", cidr);
 	    return(0);
 	}
-	if (inet_pton(AF_INET6, ip, addr) != 1) {
+	snprintf(ipst, sizeof(ipst), "%s", ip);
+	if ((p = strchr(ipst, '%')) != NULL)	/* the zone: fe80::1%net0 */
+	    *p = '\0';
+	if (inet_pton(AF_INET6, ipst, addr) != 1) {
 	    logit(LOG_ERR, "Invalid IPv6 address: %s", ip);
 	    return(0);
 	}
 	if (inet_pton(AF_INET6, maskst, mask) != 1) {
-	    logit(LOG_ERR, "Invalid IPv6 address: %s", cidr);
+	    if (cidrBadOnce(cidr))
+		logit(LOG_ERR, "Invalid IPv6 address: %s%s", cidr,
+			strchr(maskst, '%') ?
+			" (a zone is not allowed in an address pattern)" : "");
 	    return(0);
 	}
 	
@@ -1105,8 +1264,34 @@ SameFile(const char *a, const char *b)
     return(strcmp(a, b) == 0);
 }
 
+/*
+ * MoveFile() - copy from to to (CopyFile()) and remove from: 0, or -1 with a
+ * message.  When the copy fails, the partial output is removed and from is
+ * kept.
+ */
 int
 MoveFile(char *from, char *to)
+{
+    int r = CopyFile(from, to);
+
+    if (r != 0)
+	return((r < 0) ? -1 : 0);
+    if (unlink(from) != 0) {
+	printf("ERROR: Unable to remove input file: %s\n", from);
+	return(-1);
+    }
+    return(0);
+}
+
+/*
+ * CopyFile() - the copy of MoveFile(), which keeps from (D-317: doverctl
+ * convert copies both files of a data block before it removes either).  0
+ * when copied; 1 when the two names are one file already and nothing was
+ * done (from must then not be removed, it is to); -1 with a message on a
+ * failure, with the partial output removed.
+ */
+int
+CopyFile(char *from, char *to)
 {
     int from_fd;
     int to_fd;
@@ -1114,6 +1299,8 @@ MoveFile(char *from, char *to)
     int rlen;
     struct stat from_st;
     struct stat to_st;
+    char tmp[PATH_MAX];
+    const char *slash = strrchr(to, '/');
 
     if ((from_fd = open(from, O_RDONLY, 0)) < 0) {
 	printf("ERROR: Unable to open input file: %s\n", from);
@@ -1123,57 +1310,90 @@ MoveFile(char *from, char *to)
      * The file is already at its new name (#519 r2): the two names are one
      * path, or one file (the same inode: two methods that give a group the
      * same path, such as md5-32:30\1 and md5-32:40\1, or a hard link).  As
-     * rename() does then, nothing is done and the move succeeds; unlinking
-     * the destination or truncating it would remove the only copy.  A
-     * symlink at the name is not this file (lstat()), it is replaced below.
+     * rename() does then, nothing is done and the move succeeds (1: from is
+     * not removed); unlinking the destination or truncating it would remove
+     * the only copy.  A symlink at the name is not this file (lstat()), it
+     * is replaced below.
      */
     if (strcmp(from, to) == 0 ||
 	(fstat(from_fd, &from_st) == 0 && lstat(to, &to_st) == 0 &&
 	 from_st.st_dev == to_st.st_dev && from_st.st_ino == to_st.st_ino)) {
 	close(from_fd);
-	return(0);
+	return(1);
     }
     /*
-     * The output file is created anew (D-332): whatever is at its name, a
-     * file of an interrupted run or a symlink, is unlinked first, and the
-     * open uses O_EXCL, so a symlink there is not followed and its target,
-     * wherever it points, is not truncated or written.  Unlike O_TRUNC on
-     * a file already there, the new file has mode 0644 (less the umask) and
+     * The output file is created anew (D-332) at a temporary name, "." and
+     * the file name in its directory, and renamed to its name when it is
+     * complete and fsync()ed (#537 r1 F3, check L3): a copy cut short by a
+     * kill or a crash leaves no partial file at the name, where a second
+     * doverctl convert would take it for another file (and raise the
+     * group's ITER over a partial over file, leaving the data files the
+     * first run moved behind).  A
+     * leftover at the temporary name (a symlink too) is unlinked first, and
+     * the open uses O_EXCL, so a symlink there is not followed; rename()
+     * replaces whatever is at the name, a symlink too, without following
+     * it, so its target is not truncated or written.  Unlike O_TRUNC on a
+     * file already there, the new file has mode 0644 (less the umask) and
      * the caller as owner, a hard link at the name is left with the old
      * contents, and the directory must be writable.  As createTempFile()
-     * in dexpireover.
+     * in dexpireover, which also removes a leftover temporary file (D-333).
      */
-    if ((unlink(to) < 0 && errno != ENOENT) ||
-	(to_fd = open(to, O_CREAT | O_EXCL | O_WRONLY, 0644)) < 0) {
-	printf("ERROR: Unable to create output file: %s\n", to);
+    to_fd = -1;
+    if (snprintf(tmp, sizeof(tmp), "%.*s.%s", (int)(slash ? slash - to + 1 : 0), to,
+				slash ? slash + 1 : to) >= (int)sizeof(tmp))
+	errno = ENAMETOOLONG;
+    else if (unlink(tmp) == 0 || errno == ENOENT)
+	to_fd = open(tmp, O_CREAT | O_EXCL | O_WRONLY, 0644);
+    if (to_fd < 0) {
+	printf("ERROR: Unable to create output file: %s (%s)\n", tmp, strerror(errno));
 	close(from_fd);
 	return(-1);
     }
     while ((rlen = read(from_fd, buffer, 32768)) > 0)
 	if (write(to_fd, buffer, rlen) != rlen) {
-	    printf("ERROR: Unable to writing to file: %s\n", to);
+	    printf("ERROR: Unable to writing to file: %s\n", tmp);
 	    close(from_fd);
 	    close(to_fd);
-	    unlink(to);
+	    unlink(tmp);
 	    return(-1);
 	}
     if (rlen < 0) {
 	printf("ERROR: Unable to read from file: %s\n", from);
 	close(from_fd);
 	close(to_fd);
-	unlink(to);
+	unlink(tmp);
 	return(-1);
     }
     close(from_fd);
-    if (close(to_fd) != 0) {
-	printf("ERROR: Unable to close file: %s\n", to);
+    rlen = fsync(to_fd);
+    if (close(to_fd) != 0 || rlen != 0) {
+	printf("ERROR: Unable to sync or close file: %s (%s)\n", tmp, strerror(errno));
+	unlink(tmp);
+	return(-1);
+    }
+    if (rename(tmp, to) != 0) {
+	printf("ERROR: Unable to rename %s to %s (%s)\n", tmp, to, strerror(errno));
+	unlink(tmp);
+	return(-1);
+    }
+    /*
+     * The directory too, before the caller removes the source: after a
+     * power loss it could have that unlink and not the rename (as
+     * lib/dgzip.c does it).  EINVAL (no sync for directories there) is no
+     * failure; on another one the copy goes again and the source stays.
+     */
+    if (slash)
+	snprintf(tmp, sizeof(tmp), "%.*s", (int)(slash - to + 1), to);
+    else
+	snprintf(tmp, sizeof(tmp), ".");
+    if ((to_fd = open(tmp, O_RDONLY)) < 0 || (fsync(to_fd) != 0 && errno != EINVAL)) {
+	printf("ERROR: Unable to sync the directory of %s (%s)\n", to, strerror(errno));
+	if (to_fd >= 0)
+	    close(to_fd);
 	unlink(to);
 	return(-1);
     }
-    if (unlink(from) != 0) {
-	printf("ERROR: Unable to remove input file: %s\n", from);
-	return(-1);
-    }
+    close(to_fd);
     return(0);
 }
 
@@ -1370,4 +1590,55 @@ NntpCode(const char *line)
 	!(line[3] == '\r' && (line[4] == 0 || line[4] == '\n')))
 	return(-1);
     return((line[0] - '0') * 100 + (line[1] - '0') * 10 + (line[2] - '0'));
+}
+
+/*
+ * WireBareLF() - the offset of the first bare LF (an LF with no CR
+ *		  before it) in art[b..e), or -1.  With dot set, only a
+ *		  bare LF that a "." follows inside art[b..e) counts.  art
+ *		  is the start of the article, so the byte before art[b]
+ *		  decides for an LF at b.
+ *
+ * An article stored in wire format holds the bytes the peer sent: lines
+ * that end in CRLF, a "." at the start of a line stuffed to "..", the
+ * "." CRLF terminator.  Only CRLF "." CRLF ends an article, and a line
+ * starts only after a CRLF (RFC 3977 3.1.1), so a bare LF is data and so
+ * is a "." after it.  A program that sends a stored article on
+ * (dnewslink; diablo for ARTICLE, HEAD and BODY) writes a bare LF that a
+ * "." follows as CRLF and stuffs the ".", so that a receiver that ends
+ * lines at any LF and one that ends them only at CRLF read the same
+ * lines.
+ */
+int
+WireBareLF(const char *art, int b, int e, int dot)
+{
+    const char *p;
+
+    while (b < e && (p = memchr(art + b, '\n', e - b)) != NULL) {
+	int i = p - art;
+
+	if ((i == 0 || art[i - 1] != '\r') &&
+		(!dot || (i + 1 < e && art[i + 1] == '.')))
+	    return(i);
+	b = i + 1;
+    }
+    return(-1);
+}
+
+/*
+ * WireTerminator() - the offset of the "." CRLF line that ends the wire
+ *		      format article stored in art[..e), when it is in
+ *		      art[b..e), or e.  The feeder stores the terminator
+ *		      with the article, as its last line.  In a spool entry
+ *		      written before the feeder took a "." after a bare LF
+ *		      as data, a bare LF can come just before that line:
+ *		      it is the terminator too.
+ */
+int
+WireTerminator(const char *art, int b, int e)
+{
+    if (e - b >= 3 && memcmp(art + e - 3, ".\r\n", 3) == 0 &&
+	    (e - 3 == 0 || art[e - 4] == '\n'))
+	return(e - 3);
+    return(e);
 }

@@ -64,7 +64,7 @@ main(int ac, char **av)
     int n;
     uint32 now;
     long scanned = 0, written = 0, empty = 0, expired = 0, headOnly = 0;
-    long tooOld = 0, missing = 0, noMsgId = 0, mismatch = 0, notGroup = 0;
+    long tooOld = 0, missing = 0, damaged = 0, noMsgId = 0, mismatch = 0, notGroup = 0;
     char *head;
 
     LoadDiabloConfig(ac, av);
@@ -190,7 +190,13 @@ main(int ac, char **av)
 		continue;
 	    }
 	    ArticleFileName(path, sizeof(path), &h, ARTFILE_FILE);
-	    if (ArticleHeader(path, &h, head, HEADMAX, &storeLen, &lines) < 0) {
+	    switch (ArticleHeader(path, &h, head, HEADMAX, &storeLen, &lines)) {
+	    case 0:
+		break;
+	    case -2:		/* reported on standard error */
+		++damaged;
+		continue;
+	    default:
 		++missing;
 		continue;
 	    }
@@ -247,9 +253,10 @@ main(int ac, char **av)
 	if (OutPrefix != NULL && LinesPerFile > 0)
 	    fprintf(stderr, " in %d files", OutPart);
 	fprintf(stderr, "\n  left out: %ld empty, %ld expired, %ld header-only, %ld older than -a,\n"
-	    "            %ld file or article gone, %ld without Message-ID, %ld hash mismatch,\n"
-	    "            %ld not in -g groups\n",
-	    empty, expired, headOnly, tooOld, missing, noMsgId, mismatch, notGroup);
+	    "            %ld file or article gone, %ld damaged, %ld without Message-ID,\n"
+	    "            %ld hash mismatch, %ld not in -g groups\n",
+	    empty, expired, headOnly, tooOld, missing, damaged, noMsgId, mismatch,
+	    notGroup);
     }
     return(0);
 }
@@ -292,7 +299,10 @@ NextOutput(void)
  *		     *lines is the number of body lines, counted as diablo
  *		     counts them for its queue line's L<lines> (D-174): the
  *		     final "." of a wire format article is not one.
- *		     Returns 0, or -1 when the file or the article is gone.
+ *		     Returns 0, -1 when the file or the article is gone or
+ *		     cannot be read, or -2 when a compressed article is
+ *		     damaged; a compressed article that cannot be read or
+ *		     is damaged is reported on standard error.
  */
 typedef struct LineCount {
     int lc_InHead;	/* still in the header */
@@ -374,7 +384,15 @@ ArticleHeader(const char *path, const History *h, char *buf, int bufSize, long *
 	/* gzclose() closes its descriptor: give it a copy of ours */
 	if (lseek(fd, h->boffset + ah.HeadLen, 0) < 0 || (dfd = dup(fd)) < 0)
 	    return(-1);
-	if ((gzf = gzdopen(dfd, "r")) == NULL) {
+	/*
+	 * An article whose header says gzip is read as gzip only ("G"): in
+	 * the auto-detect mode zlib 1.3.2 reads a damaged first block as
+	 * the end of an empty stream (D-347).  Others (no spool article
+	 * header, or stored before the spool was compressed) are read as
+	 * before, plain data as it is.
+	 */
+	if ((gzf = gzdopen(dfd, (ah.HeadLen != 0 &&
+	    (ah.StoreType & STORETYPE_GZIP)) ? "rG" : "r")) == NULL) {
 	    close(dfd);
 	    return(-1);
 	}
@@ -386,7 +404,9 @@ ArticleHeader(const char *path, const History *h, char *buf, int bufSize, long *
 	 */
 	{
 	    long left = (long)ah.ArtLen;
-	    int m;
+	    int m = 0;
+	    const char *zmsg;
+	    int zerr;
 
 	    if (ah.HeadLen == 0)	/* no spool article header */
 		left = (long)h->bsize;
@@ -399,6 +419,28 @@ ArticleHeader(const char *path, const History *h, char *buf, int bufSize, long *
 		    countLines(&lc, more, m);
 		    left -= m;
 		}
+	    }
+	    /*
+	     * A read error, or (with a spool article header, which gives
+	     * the uncompressed length) an article that ends early: it
+	     * cannot be counted, so it is left out; a damaged one (not a
+	     * read error of the file, nor zlib out of memory) is counted as
+	     * damaged.  The error is looked at also when the whole article
+	     * was read: zlib 1.3.2 returns the data decoded before an error
+	     * (a bad CRC32 or ISIZE in the trailer) and defers the error,
+	     * and zlib may not have read the trailer yet (GzReadEnd()).
+	     */
+	    if (n >= 0 && m >= 0 && left == 0 && ah.HeadLen != 0 &&
+		(ah.StoreType & STORETYPE_GZIP))
+		zerr = GzReadEnd(gzf, &zmsg);
+	    else
+		zerr = GzReadError(gzf, &zmsg);
+	    if (n < 0 || m < 0 || (ah.HeadLen != 0 && left > 0) || zerr != Z_OK) {
+		fprintf(stderr, "dspoolrefeed: %s @ %lld: cannot uncompress the article: %s\n",
+		    path, (long long)h->boffset,
+		    (zerr != Z_OK) ? zmsg : "it ends early");
+		gzclose(gzf);
+		return((zerr == Z_ERRNO || zerr == Z_MEM_ERROR) ? -1 : -2);
 	    }
 	}
 	gzclose(gzf);

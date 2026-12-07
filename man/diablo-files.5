@@ -31,6 +31,13 @@ with a
 keyword, followed by various other keywords and ending with an 
 .B end
 keyword.
+A label may not contain a slash (/): such a label is logged as an error
+and ignored, up to its
+.B end
+(or the next
+.B label
+or
+.BR groupdef ).
 .PP
 .B alias
 specifies an outbound newspath alias, which may contain '*' and '?' wildcards.
@@ -149,8 +156,8 @@ The
 file controls the length of time articles are stored for each group
 in the reader header database and the maximum number of articles
 that can be stored in the article index per group for dreaderd.
-This index value is adjusted by dexpireover based on the number of
-articles in the newsgroup.
+This index value is adjusted by dexpireover based on the span of
+article numbers in the newsgroup (see OVERVIEW FILES).
 .PP
 The various options are separated by a colon and appear in any order
 after a wildmat specification of the newsgroup names. The options are:
@@ -174,6 +181,139 @@ to specify the minimum 'maxarts' that dexpireover may adjust to.
 .PP
 .B j
 to specify the maximum 'maxarts' that dexpireover may adjust to.
+
+.PP
+.B e
+to set the number of articles per overview data file (see OVERVIEW
+FILES).
+It must be a power of 2; another value is ignored and logged.
+The default is 256.
+A new group gets it when its over file is created, an existing group
+at its next dexpireover \-R.
+
+.SH OVERVIEW FILES
+dreaderd keeps the overview of each group (the lines that OVER and
+XOVER return) in files below the group home, path_group in diablo.config
+(/news/spool/group by default).
+Each group has one over file and one or more data files.
+.TP
+.B over file
+The group's overview index.
+It starts with a header that holds the format version, the group's
+name (version 2 and later) and the number of articles per data file
+(version 3 and later; 256 before).
+dreaderd writes version 4, and dexpireover \-R upgrades an older header.
+After the header comes one slot per article, as many slots as the
+group's 'maxarts' (see DEXPIRE.CTL, options a, i and j).
+Article number N has slot N modulo maxarts.
+The slot holds the article number, the place and length of the
+article's overview line in its data file, a hash of its Message-ID,
+the article's size, its number of lines and the time it arrived.
+A new article takes over the slot of the article maxarts numbers
+before it.
+dexpireover \-s (part of \-a) changes maxarts in steps, by the span of
+article numbers in the active file (NE \- NB + 1).
+When the span is larger than the index can hold, dexpireover raises
+the starting number (NB) for this calculation so that the span equals
+maxarts.
+Running \-s alone does not write that number back to the active file.
+It takes a step up when the span is more than two thirds of maxarts,
+and a step down when it is less than half (dexpireover \-x uses
+another rule).
+Options i and j bound the new size.
+A small change is not made, so maxarts can stay as it is; an index
+can then stay outside limits that were changed in dexpire.ctl.
+The data files are read only through the slots: without its over
+file, the overview of a group is lost.
+.TP
+.B data file
+The overview lines themselves, one data file for each block of
+article numbers.
+A block holds 256 articles, or the number that option e in
+dexpire.ctl gives; the over file's header records the number in use.
+A block starts at a multiple of that number, and its data file is
+named after that first article number.
+dexpireover \-z compresses data files with gzip and adds .gz to their
+names; dreaderd reads the .gz file when there is no plain one.
+Both need a build with zlib; without it, dexpireover \-z exits with an
+error.
+\-z works only together with \-a, \-e, \-O, \-o, \-R, \-s or \-y; on its
+own, dexpireover prints its usage and exits.
+.TP
+.B iteration number
+With readergrouphash crc, md5-32 or md5-64, the file names are made
+from a hash of the group name, and two groups can get the same hash.
+The iteration number keeps their files apart: when the names of
+iteration 0 hold the over file of another group, a group gets
+iteration 1, and so on.
+dreaderd stores it in the ITER field of the group's record in the
+reader's active file (path_reader_dactive, /news/dactive.kp by
+default) as six digits, such as 000001.
+File names have it without leading zeros: .1, as in
+\fIhash\fR.1.o.32.0 (md5-32).
+A group without an ITER field has iteration 0.
+When dreaderd opens a group's over file, it starts at the iteration in
+ITER and goes up past over files whose header names another group;
+it writes the iteration it ends at to ITER when that is above 0.
+With hierarchy and hierarchy-full the file names hold the group name
+itself, and the iteration number is not used.
+In the commands below,
+.I activefile
+is the reader's active file: the file doverctl(8) was given with \-f,
+or else path_reader_dactive.
+To show a group's record, with ITER among its fields:
+.nf
+    dkp \-r \fIactivefile\fR \fIgroup\fR
+.fi
+To set it, only while dreaderd is stopped and only when doverctl(8)
+tells you to:
+.nf
+    dkp \-w \fIactivefile\fR \fIgroup\fR ITER=000002
+.fi
+A wrong number can make dreaderd start a new, empty over file for the
+group.
+.PP
+The file names depend on readergrouphash in diablo.config.
+Below,
+.I hash
+is the hash of the group name,
+.I iter
+the iteration number and
+.I N
+the first article number of a data file's block.
+A data file that dexpireover \-z compressed has .gz added to its name.
+.TP
+.B crc
+The hash is two groups of eight hex digits joined by a dot, and the
+files are in a directory named by the last two digits of the first
+group:
+.nf
+    over.0.\fIhash\fR[.\fIiter\fR]    the over file
+    data.\fIN\fR.\fIhash\fR[.\fIiter\fR]    a data file
+.fi
+The iteration is left out when it is 0.
+.TP
+.B md5-32 and md5-64
+The files are in the directories that the /N or \eN part of
+readergrouphash gives (see doverctl(8)):
+.nf
+    \fIhash\fR.\fIiter\fR.o.32.0    the over file
+    \fIhash\fR.\fIiter\fR.d.32.\fIN\fR    a data file
+.fi
+md5-64 has 64 in place of 32.
+The iteration is always in the name, also when it is 0.
+.TP
+.B hierarchy and hierarchy-full
+The files are in a directory made from the parts of the group name
+except the last (a.b.c: a.b/ with hierarchy, a/b/ with
+hierarchy-full):
+.nf
+    o.0.\fIgroup\fR    the over file
+    d.\fIN\fR.\fIgroup\fR    a data file
+.fi
+.PP
+doverctl(8) and dexpireover(8) read an over file's header to tell
+which group a file belongs to and how many articles its data files hold.
 
 .SH DEXPIRE.FACTOR
 
@@ -351,7 +491,9 @@ the 'activedrop' option in diablo.config
 The dactive.kp database is keyed off the group name and uses the
 following tokens, some of which are optional: NE (last stored article
 number, %010d format), NB (first stored article number %010d format),
-S (status), M (moderator email), and CPGP (pgp key, hierarchically 
+S (status), M (moderator email), ITER (iteration number of the
+group's overview files, %06d format, see OVERVIEW FILES), and CPGP
+(pgp key, hierarchically
 recursive).  The status may contain multiple characters.  'n' indicates
 a disabled group, 'y' indicates an enabled group, 'm' indicates moderated.
 \&'y' is infered so S=ym is the same as S=m, which also means that the S option

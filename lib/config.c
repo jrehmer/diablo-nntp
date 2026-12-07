@@ -11,6 +11,7 @@
 #include "defs.h"
 
 Prototype void LoadDiabloConfig(int ac, char **av);
+Prototype const char *DiabloConfigFile;
 Prototype void PrintVersion(void);
 Prototype void SetMyHostName(char **hostname);
 Prototype void SetNewsAdmin(char **admin, char *host);
@@ -159,6 +160,11 @@ initDOpts(void)
     DOpts.DisplayAdminVersion = 1;
     DOpts.FeederRTStats = RTSTATS_NONE;
     DOpts.SpamFilterOpt = NULL;
+    DOpts.FeederNocem = 0;
+    DOpts.FeederNocemSpool = 0;
+    DOpts.ReaderNocem = 0;
+    DOpts.ReaderNocemFetch = 0;
+    strdupfree(&DOpts.NocemGroups, NOCEM_GROUPS, NULL);
     DOpts.FeederXRefHost = NULL;
     DOpts.ReaderXRefHost = NULL;
     DOpts.ReaderXRefSlaveHost = NULL;
@@ -182,6 +188,8 @@ initDOpts(void)
 	DOpts.PgpVerifyArgs[i] = NULL;
     DOpts.PostXFilter = NULL;
 }
+
+const char *DiabloConfigFile = NULL;
 
 void
 LoadDiabloConfig(int ac, char **av)
@@ -228,6 +236,20 @@ LoadDiabloConfig(int ac, char **av)
 	errno = ENAMETOOLONG;
     } else
 	fi = xfopen("r", "%s", configPath);
+    if (fi != NULL) {
+	/* the file read, for the programs started with it (dnocem -C) */
+	char cwd[PATH_MAX];
+	char *abs = NULL;
+	size_t absLen;
+
+	if (configPath[0] != '/' && getcwd(cwd, sizeof(cwd)) != NULL) {
+	    absLen = strlen(cwd) + strlen(configPath) + 2;
+	    if ((abs = malloc(absLen)) != NULL)
+		snprintf(abs, absLen, "%s/%s", cwd, configPath);
+	}
+	free((char *)DiabloConfigFile);
+	DiabloConfigFile = abs ? abs : strdup(configPath);
+    }
     if (fi != NULL) {
 	int tooLong;
 
@@ -482,6 +504,8 @@ LoadDiabloConfig(int ac, char **av)
 			pptr = &FArtLogPat;
 		    else if (strcasecmp(cmd + 5, "shutdown_cleanup") == 0) 
 			pptr = &ShutdownCleanup;
+		    else if (strcasecmp(cmd + 5, "nocem") == 0)
+			pptr = &NocemHomePat;
 		    else if (strcasecmp(cmd + 5, "cachehits") == 0) 
 			pptr = &CacheHitsPat;
 		    else
@@ -911,6 +935,31 @@ SetCommand(FILE *fo, char *cmd, char *opt, int *cmdErr)
 		DOpts.ReaderMaxArtSize = bsizetol(opt);
 		optErr = 0;
 	    }
+	} else if (strcasecmp(cmd, "feedernocem") == 0) {
+	    if (opt) {
+		DOpts.FeederNocem = enabled(opt);
+		optErr = 0;
+	    }
+	} else if (strcasecmp(cmd, "feedernocemspool") == 0) {
+	    if (opt) {
+		DOpts.FeederNocemSpool = enabled(opt);
+		optErr = 0;
+	    }
+	} else if (strcasecmp(cmd, "readernocem") == 0) {
+	    if (opt) {
+		DOpts.ReaderNocem = enabled(opt);
+		optErr = 0;
+	    }
+	} else if (strcasecmp(cmd, "readernocemfetch") == 0) {
+	    if (opt) {
+		DOpts.ReaderNocemFetch = enabled(opt);
+		optErr = 0;
+	    }
+	} else if (strcasecmp(cmd, "nocemgroups") == 0) {
+	    if (opt) {
+		strdupfree(&DOpts.NocemGroups, opt, NOCEM_GROUPS);
+		optErr = 0;
+	    }
 	} else if (strcasecmp(cmd, "feederarttypes") == 0) {
 	    if (opt) {
 		DOpts.FeederArtTypes = enabled(opt);
@@ -1051,6 +1100,12 @@ dumpConfigFeeder(FILE *fo, char *cmd)
 	fprintf(fo, "feedermaxartsize: %d\n", DOpts.FeederMaxArtSize);
     if (cmd == NULL || strcasecmp(cmd, "feederarttypes") == 0)
 	fprintf(fo, "feederarttypes: %d\n", DOpts.FeederArtTypes);
+    if (cmd == NULL || strcasecmp(cmd, "feedernocem") == 0)
+	fprintf(fo, "feedernocem: %d\n", DOpts.FeederNocem);
+    if (cmd == NULL || strcasecmp(cmd, "feedernocemspool") == 0)
+	fprintf(fo, "feedernocemspool: %d\n", DOpts.FeederNocemSpool);
+    if (cmd == NULL || strcasecmp(cmd, "nocemgroups") == 0)
+	fprintf(fo, "nocemgroups: %s\n", safestr(DOpts.NocemGroups, ""));
 }
 
 void
@@ -1106,6 +1161,10 @@ dumpConfigReader(FILE *fo, char *cmd)
     }
     if (cmd == NULL || strcasecmp(cmd, "readerautoaddtoactive") == 0)
 	fprintf(fo, "readerautoaddtoactive: %d\n", DOpts.ReaderAutoAddToActive);
+    if (cmd == NULL || strcasecmp(cmd, "readernocem") == 0)
+	fprintf(fo, "readernocem: %d\n", DOpts.ReaderNocem);
+    if (cmd == NULL || strcasecmp(cmd, "readernocemfetch") == 0)
+	fprintf(fo, "readernocemfetch: %d\n", DOpts.ReaderNocemFetch);
     if (cmd == NULL || strcasecmp(cmd, "readerdetaillog") == 0)
 	fprintf(fo, "readerdetaillog: %d\n", DOpts.ReaderDetailLog);
     if (cmd == NULL || strcasecmp(cmd, "readerthreads") == 0)

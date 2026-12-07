@@ -354,6 +354,29 @@ PutStripped(FILE *fo, const char *text)
     }
 }
 
+/* Read one physical status line, draining it before reporting an overlong or
+ * NUL-containing line.  A fragment must never be parsed as another record. */
+static int
+ReadGpgvStatusLine(FILE *fi, char *buf, size_t size)
+{
+    size_t len = 0;
+    int c;
+    int invalid = 0;
+
+    while ((c = fgetc(fi)) != EOF && c != '\n') {
+	if (c == '\0' || len + 1 >= size)
+	    invalid = 1;
+	else if (!invalid)
+	    buf[len++] = c;
+    }
+    if (c == EOF && ferror(fi))
+	return(-2);
+    if (c == EOF && len == 0 && !invalid)
+	return(0);
+    buf[len] = '\0';
+    return(invalid ? -1 : 1);
+}
+
 /*
  * VerifyGpgv() - verify with gpgv as a detached signature.
  *
@@ -374,12 +397,15 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
     char defring[PATH_MAX];
     char *gargv[20];	/* up to 10 from argv, 6 of ours, NULL */
     char *env[2];
-    char buf[1024];
+    char buf[4096];	/* at most 4095 status bytes per physical line */
+    char signer[4096];
     int mfd;
     int sfd;
     int n;
     int fds[3] = { -1, -1, -1 };
     int r = 3;
+    int line;
+    int invalid = 0;
     pid_t pid;
     FILE *fo;
     FILE *fi;
@@ -501,15 +527,23 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
 	close(fds[0]);
 	r = 2;		/* gpgv's answer cannot be read */
     }
-    while (fi != NULL && fgets(buf, sizeof(buf), fi) != NULL) {
+    while (fi != NULL && (line = ReadGpgvStatusLine(fi, buf, sizeof(buf))) != 0) {
+	if (line == -2) {
+	    r = 2;		/* verifier output cannot be read */
+	    break;
+	}
+	if (line == -1) {
+	    invalid = 1;	/* reject an incomplete status record */
+	    continue;
+	}
 	if (DebugOpt)
-	    fprintf(stderr, ">> %s", buf);
+	    fprintf(stderr, ">> %s\n", buf);
 	if (r == 3 && strncmp(buf, "[GNUPG:] GOODSIG ", 17) == 0) {
 	    char *uid = strchr(buf + 17, ' ');
 	    char *tok = uid ? strtok(uid, " \t\r\n") : NULL;
 
 	    if (tok && tok[0]) {
-		printf("%s\n", tok);
+		snprintf(signer, sizeof(signer), "%s", tok);
 		r = 0;
 	    }
 	}
@@ -525,6 +559,10 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
 	if (WIFEXITED(status) && WEXITSTATUS(status) == 9)
 	    r = 2;		/* RunProgramPipe could not exec it */
     }
+    if (invalid && r == 0)
+	r = 3;
+    if (r == 0)
+	printf("%s\n", signer);
     if (DebugOpt < 2) {
 	unlink(msgfile);
 	unlink(sigfile);

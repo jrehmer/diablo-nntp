@@ -69,6 +69,7 @@ Prototype const	char *FPathLogPat;		/* log relative */
 Prototype const	char *FArtLogPat;		/* log relative */
 
 Prototype const char *ShutdownCleanup;
+Prototype const char *NocemHomePat;		/* home relative: NoCeM queues (F-04) */
 
 Prototype volatile int DebugOpt;
 Prototype  MemPool *SysMemPool;
@@ -135,6 +136,7 @@ const char *FPathLogPat = "NONE";
 const char *FArtLogPat = "NONE";
 
 const char *ShutdownCleanup = "NONE";
+const char *NocemHomePat = "%s/nocem";
 
 volatile int  DebugOpt = 0;
 MemPool	*SysMemPool;

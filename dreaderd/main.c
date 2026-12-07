@@ -1067,6 +1067,13 @@ main(int ac, char **av)
      * the nominal re-fork code when a child dies).
      */
 
+    /*
+     * NoCeM notices left queued (after an error or a stop): to dnocem,
+     * which NocemQueueKick() double-forks, so it is no child of ours
+     */
+    if (DOpts.ReaderNocem)
+	(void)NocemQueueKick("reader");
+
     logit(LOG_NOTICE, "Waiting for connections");
     TimeStart = time(NULL);
     for (;;) {

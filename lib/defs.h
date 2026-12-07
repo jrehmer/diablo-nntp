@@ -224,7 +224,8 @@ typedef struct GroupHashType {
  * dexpireover -z writes "." + "d.<artBase>.G.gz" (diablo_minigzip()).  The
  * others are shorter: "o.0.G" and ".o.0.G" (over file, -R), "d.<artBase>.G"
  * and ".d.<artBase>.G" (data, -R), "d.<artBase>.G.gz" (-z); doverctl convert
- * renames to these names (MoveGroupFile(), MoveFile(): no temporary name).
+ * renames to these names (MoveGroupFile(), MoveGroupBlock()), and with -m
+ * copies to "." + the name and renames that (CopyFile(), MoveFile()).
  * artBase is an article number (artno_t, long long) with its low bits
  * cleared, at least 0 (dreaderd numbers from 1), so it prints with at most
  * the 19 digits of LLONG_MAX (9223372036854775807).  ".d." (3) + 19 + "."
@@ -309,6 +310,11 @@ struct DiabloOpts {
     int ReaderIdentTimeout;
     int ReaderAuthTimeout;	/* readerauthtimeout: seconds per auth backend, 0 = none */
     char *SpamFilterOpt;
+    int FeederNocem;		/* feedernocem: queue NoCeM notices, dnocem -h -p */
+    int FeederNocemSpool;	/* feedernocemspool: and -s */
+    int ReaderNocem;		/* readernocem: queue NoCeM notices, dnocem -r */
+    int ReaderNocemFetch;	/* readernocemfetch: fetch a notice's body for a header-only feed */
+    char *NocemGroups;		/* nocemgroups: where notices are looked for */
     char *FeederPathHost;
     char *FeederXRefHost;
     char *FeederHostName;
@@ -630,6 +636,11 @@ typedef struct Node {
 
 #define MAXLINE		16384
 #define MAXMSGIDLEN	250
+
+/* NoCeM queues (lib/nocem.c, util/dnocem.c) */
+#define NOCEM_QUEUE_MAXFILES	1000			/* notices waiting */
+#define NOCEM_QUEUE_MAXBYTES	(256 * 1024 * 1024)	/* bytes waiting */
+#define NOCEM_GROUPS		"news.lists.filters,alt.nocem.misc"
 #define MAXGNAME	256
 #ifndef	MAXFORKS
 #define MAXFORKS	512
@@ -985,6 +996,26 @@ typedef struct IPList {
 } IPList;
 
 extern IPList *IPHash;
+
+/*
+ * What DistributionAdd() (lib/subs.c) keeps between the lines of a folded
+ * Distribution: header and the pieces of a line longer than the input
+ * buffer, while it builds diablo's own copy of the list (D-392)
+ */
+typedef struct DistScan {
+    int ds_n;		/* bytes in the list */
+    int ds_seg;		/* where the name after the last comma in it starts */
+    int ds_ws;		/* spaces and TABs after the last byte written */
+    int ds_full;	/* cut (or a NUL): nothing more is added */
+    int ds_fold;	/* a fold: a comma may go before the next name */
+    int ds_prev;	/* the last byte not space or TAB, -1 at a line's start */
+    int ds_runTab;	/* the white space after ds_prev holds a TAB */
+    int ds_pend;	/* a TAB the syntax allows only as trailing white space */
+} DistScan;
+
+#define DIST_LINE	0	/* the value of the Distribution: line */
+#define DIST_FOLD	1	/* a continuation line */
+#define DIST_PIECE	2	/* a further piece of the same line */
 
 /*
  * MISC

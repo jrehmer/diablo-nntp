@@ -10,7 +10,7 @@
 #   zlib      USE_ZLIB          zlib: compressed spool objects and feeds
 #   canlock   CANLOCK_ENABLED   libcanlock 3.3 or later: Cancel-Lock (RFC 8315)
 #   db        DB_ENABLED and REJECT_DB: Berkeley DB (1.85 API, dbopen) for DB authentication and
-#                               the reject database
+#                               the reject database (<path_home>/db/reject.db)
 #   cdb       CDB_ENABLED       a cdb library with cdb_seek (D. J. Bernstein's or tinycdb), for CDB
 #                               authentication
 #   pam       PAM_ENABLED       PAM, for PAM authentication
@@ -349,7 +349,7 @@ else set_option CANLOCK_ENABLED off; fi
 
 if decide db probe_db; then
     note "db: on (Berkeley DB ${db_libs:-in libc})"
-    set_option DB_ENABLED on; set_option REJECT_DB on '"/news/db/reject.db"'; add_flags db
+    set_option DB_ENABLED on; set_option REJECT_DB on '"%s/db/reject.db"'; add_flags db
 else set_option DB_ENABLED off; set_option REJECT_DB off; fi
 
 if decide cdb probe_cdb; then

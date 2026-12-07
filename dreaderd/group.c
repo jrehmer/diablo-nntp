@@ -29,6 +29,7 @@
 
 #include "defs.h"
 #include "overstore.h"
+#include <limits.h>
 #include <sys/resource.h>	/* getrlimit() in OverCacheLimit(); defs.h has it only with USE_PRCTL */
 
 #define OVHSIZE		1024
@@ -388,6 +389,8 @@ NNFeedOverview(Connection *conn)
     int appr = 0;
     char ch;
     int err = 0;
+    int ncmAccepted = 0;	/* readernocem: the article was taken */
+    int ncmFetching;		/* readernocemfetch: its body is fetched */
 
     char *newsgroups = NULL;
     char *msgid = NULL;
@@ -396,6 +399,7 @@ NNFeedOverview(Connection *conn)
     char *xref = NULL;
     char *control = NULL;
     char *supers = NULL;	/* Supersedes */
+    int msgidCount = 0;		/* Message-ID: headers seen (D-402) */
 
     /*
      * Scan headers, look for Newsgroups: line, Subject:, Date:, From:, and
@@ -443,6 +447,7 @@ NNFeedOverview(Connection *conn)
 		newsgroups = t;
 	    }
 	} else if (ch == 'm' && strncasecmp(line, "Message-ID:", 11) == 0) {
+	    ++msgidCount;
 	    zfreeStr(&conn->co_MemPool, &msgid);
 	    msgid = zallocStrTrim2(&conn->co_MemPool, 0, line + 11, l - 11);
 	} else if (ch == 's' && strncasecmp(line, "Subject:", 8) == 0) {
@@ -492,6 +497,34 @@ NNFeedOverview(Connection *conn)
 	    MBLogPrintf(conn, &conn->co_TMBuf, "437 Rejected, headers missing\r\n");
 	} else {
 	    MBLogPrintf(conn, &conn->co_TMBuf, "439 %s\r\n",  conn->co_IHaveMsgId);
+	}
+    } else if (msgidCount != 1 || conn->co_IHaveMsgId == NULL ||
+	strcmp(msgid, conn->co_IHaveMsgId) != 0
+    ) {
+	/*
+	 * D-402: the article must have one Message-ID: header (RFC 5536
+	 * 3.1.3), and it must be the Message-ID of the IHAVE or TAKETHIS
+	 * (RFC 3977 3.6).  Else the overview would list the article under
+	 * another Message-ID than the one the peer offered, which is the
+	 * one a feeder keeps it under in its history.  The feeder's
+	 * LoadArticle() refuses such an article too (MissingHeader,
+	 * MsgIdMismatch).
+	 */
+	const char *why = (msgidCount != 1) ?
+	    "more than one Message-ID header" : "Message-ID mismatch";
+	char logbuf[1024];
+
+	conn->co_Auth.dr_PostFailCount++;
+	snprintf(logbuf, sizeof(logbuf), "%s rejected: %s (header %.100s)",
+	    conn->co_IHaveMsgId ? conn->co_IHaveMsgId : "<>", why, msgid);
+	LogCmd(conn, '-', logbuf);
+	if (DRIncomingLogPat != NULL)
+	    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
+	if (conn->co_Flags & COF_IHAVE) {
+	    MBLogPrintf(conn, &conn->co_TMBuf, "437 Rejected, %s\r\n", why);
+	} else {
+	    MBLogPrintf(conn, &conn->co_TMBuf, "439 %s %s\r\n",
+		conn->co_IHaveMsgId ? conn->co_IHaveMsgId : "<>", why);
 	}
     } else if (conn->co_ByteCounter == 0.0 && conn->co_BytesHeader == 0) {
 	conn->co_Auth.dr_PostFailCount++;
@@ -741,6 +774,7 @@ NNFeedOverview(Connection *conn)
 		MBLogPrintf(conn, &conn->co_TMBuf, "439 %s group name too long for overview\r\n",  conn->co_IHaveMsgId);
 	    }
 	} else if (!err) {
+	    ncmAccepted = 1;
 	    conn->co_Auth.dr_PostCount++;
 	    if (conn->co_Flags & COF_IHAVE) {
 		MBLogPrintf(conn, &conn->co_TMBuf, "235\r\n");
@@ -751,16 +785,24 @@ NNFeedOverview(Connection *conn)
     }
 
     zfreeStr(&conn->co_MemPool, &newsgroups);
-    zfreeStr(&conn->co_MemPool, &msgid);
     zfreeStr(&conn->co_MemPool, &subject);
     zfreeStr(&conn->co_MemPool, &date);
     zfreeStr(&conn->co_MemPool, &xref);
     zfreeStr(&conn->co_MemPool, &control);
     zfreeStr(&conn->co_MemPool, &supers);
     zfreeStr(&conn->co_MemPool, &conn->co_IHaveMsgId);
-
     MBFree(&conn->co_ArtBuf);
-    NNCommand(conn);
+
+    /*
+     * a NoCeM notice (readernocem): to dnocem once the overview is written;
+     * its Message-ID names it in the log when it is dropped.  While its
+     * body is fetched from a spool server (readernocemfetch, a header-only
+     * feed) the next command waits: NocemFetchDone() reads it.
+     */
+    ncmFetching = NocemFeedEnd(conn, ncmAccepted, msgid);
+    zfreeStr(&conn->co_MemPool, &msgid);
+    if (!ncmFetching)
+	NNCommand(conn);
 }
 
 /* group already has a number in the list (an earlier name in Newsgroups) */
@@ -890,7 +932,7 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
     activeArtEnd = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL,10);
     activeArtBeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL,10);
     ts = (int)strtoul(KPDBGetField(rec, recLen, "LMTS", NULL, "0"), NULL, 16);
-    artNo = activeArtEnd + 1;
+    artNo = 0;
 
     if (xref) {
 	const char *test;
@@ -898,26 +940,46 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
 	for (test = strchr(xref, ' '); test; test = strchr(test, ' ')) {
 	    ++test;
 	    if (strncmp(test, group, groupLen) == 0 && test[groupLen] == ':') {
-		artNo = strtoll(test + groupLen + 1, NULL, 10);
-		foundXRef = 1;
+		const char *number = test + groupLen + 1;
+		char *end;
+		artno_t parsed;
+
+		/* A locator is one positive decimal article number, not a prefix. */
+		if (*number >= '0' && *number <= '9') {
+		    errno = 0;
+		    parsed = strtoll(number, &end, 10);
+		    if (errno != ERANGE && parsed > 0 &&
+			    (*end == ' ' || *end == '\t' || *end == 0)) {
+			artNo = parsed;
+			foundXRef = 1;
+		    }
+		}
 		break;
 	    }
 	}
     }
 
     /*
-     * If we did not find an XRef entry and we are in xref-slave mode,
-     * drop the newsgroup on the floor.
+     * In xref-slave mode, a missing or invalid locator must not assign a
+     * number.  Without a locator, no number follows the largest artno_t.
      */
 
-    if (foundXRef == 0 && DOpts.ReaderXRefSlaveHost != NULL) {
+    if (foundXRef == 0 &&
+	(DOpts.ReaderXRefSlaveHost != NULL || activeArtEnd == LLONG_MAX)) {
+	const char *reason = (DOpts.ReaderXRefSlaveHost != NULL) ?
+	    "missing or invalid Xref locator in slave mode" :
+	    "local article numbering exhausted";
+
 	KPDBUnlock(KDBActive, rec);
-	snprintf(logbuf, sizeof(logbuf), "%s %s no valid xref present in slave mode", msgid, group);
+	snprintf(logbuf, sizeof(logbuf), "%s %s %s", msgid, group, reason);
 	LogCmd(conn, '-', logbuf);
 	if (DRIncomingLogPat != NULL)
 	    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
 	return(0);
     }
+
+    if (foundXRef == 0)
+	artNo = activeArtEnd + 1;
 
     /*
      * D-334: a group whose over file name is too long for the reader
@@ -2021,8 +2083,8 @@ OverMsgIdCheck(OverInfo *ov, artno_t artNo, const char *msgid)
      * the compare then matches the index, and a first header that equals
      * the Message-ID of another article does not make this one match.
      * CacheMsgIdMatches() reads the first header it is given, so it gets
-     * the last one.  POST refuses such an article (post.c), a feed does
-     * not.
+     * the last one.  POST refuses such an article (post.c), and so does
+     * a feed since D-402, but overview data written before can hold one.
      */
     for (off = 0; off < hlen; off = nl + 1) {
 	for (nl = off; nl < hlen && data[nl] != '\n'; ++nl)
@@ -2127,8 +2189,9 @@ FindCanceledMsg(const char *group, const char *msgid, artno_t *partNo, int *pval
  *		      its header has msgid (OverMsgIdCheck()); a collision
  *		      is skipped and the scan goes on, and an entry whose
  *		      header cannot be read counts as not found (D-211).  It
- *		      looks at no more than maxScan articles,
- *		      newest first, so a reader cannot make a reader process walk
+ *		      looks at no more than maxScan article numbers, from
+ *		      the group's highest article number down, so a reader
+ *		      cannot make a reader process walk
  *		      a whole big group, or hold the record the feed side needs,
  *		      with an unknown message-id.
  */

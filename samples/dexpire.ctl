@@ -58,8 +58,9 @@
 #			longest possible feed queueing window to a dreaderd,
 #			must always be at least 1 hour, should be at least 24)
 #
-#	FFILES		Forbid 'dexpireover -z' to gz-compress the FILES newest
-#			data files for a group.  Must be at least 1, should
+#	FFILES		Forbid 'dexpireover -z' to gz-compress the FILES data
+#			files with the highest article numbers of a group.
+#			Must be at least 1, should
 #			be at least 2.  In the event that a group goes 
 #			quiescent for an extended period of time, this must
 #			be at least 1 to prevent dexpireover -z from gzipping

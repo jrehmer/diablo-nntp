@@ -38,6 +38,11 @@ Prototype const char *GFName(const char *group, int ftype, artno_t artBase, int 
 Prototype const char *HierGroupNameTooLong(const char *group, const GroupHashType *method);
 Prototype void HierLongGroupNote(const char *group, const char *what, const char *why);
 static void FindGroupDir(const char *group, char *path, size_t pathsize, int full);
+Prototype int HierTopDirName(const char *name);
+Prototype void HierTopDirAdd(const char *group);
+Prototype int HierTopDirKnown(const char *name);
+static int hierComponentChar(int c);
+static int hierTopCmp(const void *a, const void *b);
 Prototype int ExtractGroupHashInfo(const char *name, int layout, char *Hash, artno_t *artBase, int *iter);
 Prototype int ExtractGroupHashInfoGz(const char *name, int layout, char *Hash, char *HashZ, artno_t *artBase, int *iter);
 static int extractMD5(const char *name, char *Hash, artno_t *artBase, int *iter);
@@ -395,10 +400,23 @@ int base_encode(const void *data, int size, char **str, char *base)
   return strlen(s);
 }
 
+/*
+ * GFIndex() - the index of c in the base64 alphabet of the md5-64 hash (0 to
+ * 63), used by dexpireover -p to give each top-level directory to one worker
+ * by its first character.  A character not in the alphabet ('_', which
+ * starts a hierarchy directory of a group like "_x.y", D-330; or NUL) gets
+ * the fixed index 64, one past the alphabet (index() gives the NUL itself
+ * that index too): for '_' index() returns NULL, and NULL - base64 is no
+ * index (undefined; in practice negative or not depending on where base64
+ * is loaded, so with -p no worker, or one picked by chance, would take the
+ * directory).
+ */
 int
 GFIndex(char c)
 {
-    return(index(base64, c) - base64);
+    const char *p = (c != 0) ? index(base64, c) : NULL;
+
+    return((p != NULL) ? (int)(p - base64) : (int)sizeof(base64) - 1);
 }
 
 /*
@@ -868,6 +886,150 @@ FindGroupDir(const char *group, char *path, size_t pathsize, int full)
 	p++;
 	q = p;
     }
+}
+
+/*
+ * HierTopDirName() - name is a top-level directory of the group home that
+ * FindGroupDir() makes, in either hierarchy layout, for a group name of RFC
+ * 5536 section 3.1.4: its components are made of ALPHA, DIGIT, '+', '-'
+ * and '_' and are joined by single dots (D-330).  The first directory of
+ * such a name is:
+ *	hierarchy	the name up to its first '.' at index 2 or later: a
+ *			component of two or more characters ("e2e", "_x"),
+ *			or one of one character, a '.' and one more
+ *			component ("a.b", "a.bcd")
+ *	hierarchy-full	the first component ("a", "e2e")
+ * Both are accepted whichever layout is configured: doverctl clean and
+ * dexpireover also deal with the files of the other hierarchy layout that
+ * a change of readergrouphash left (D-336, D-337), "x/" or "a.b/".
+ * Every character is checked, not only the first: both tools remove the
+ * files of a directory they enter that are no group's, so a directory an
+ * administrator made ("backup 2026", "_old notes", "save.2026",
+ * "backup~") is not entered.  A dot name (".hidden", the temporary files
+ * of dexpireover -R) is none either, and "lost+found" is left alone though
+ * its characters fit.  lib ValidGroupName() accepts more (any printable
+ * character but space and '/'): the tools also enter a directory of the
+ * active file's groups (HierTopDirKnown()), so "lost+found/" of a group
+ * "lost+found.x" or "foo~bar/" of "foo~bar.x".
+ */
+int
+HierTopDirName(const char *name)
+{
+    size_t len = strlen(name);
+    size_t i;
+
+    if (len == 0 || len >= MAXGNAME || strcmp(name, "lost+found") == 0)
+	return(0);
+    for (i = 0; i < len; ++i) {
+	if (hierComponentChar((unsigned char)name[i]))
+	    continue;
+	/* hierarchy: the one '.' after a first component of one character */
+	if (i == 1 && name[i] == '.' && len > 2)
+	    continue;
+	return(0);
+    }
+    return(1);
+}
+
+/*
+ * The top-level directories that FindGroupDir() makes for the groups of
+ * the active file in either hierarchy layout (HierTopDirAdd()): a sorted
+ * array, sorted again on the first look after an add.
+ */
+static char **HierTops;
+static size_t HierTopCount;
+static size_t HierTopMax;
+static int HierTopSorted = 1;
+
+/*
+ * HierTopDirAdd() - note the top-level directory of group in both
+ * hierarchy layouts (none when its files are at the top of the group
+ * home), for HierTopDirKnown().  doverctl clean and dexpireover call it
+ * for every group of the active file when they load it.  Until the first
+ * HierTopDirKnown() drops the duplicates it keeps a copy per group (two
+ * when the layouts differ), in each dexpireover -p worker: a few MB for
+ * 100k groups.
+ */
+void
+HierTopDirAdd(const char *group)
+{
+    char path[PATH_MAX];
+    int full;
+
+    for (full = 0; full < 2; ++full) {
+	char *slash;
+
+	FindGroupDir(group, path, sizeof(path), full);
+	/* never a dot name: "." or ".." would be the home or its parent */
+	if ((slash = strchr(path, '/')) == NULL || path[0] == '.')
+	    continue;
+	*slash = 0;
+	/* hierarchy and hierarchy-full mostly agree ("e2e" for e2e.x.y) */
+	if (full && HierTopCount > 0 && !HierTopSorted &&
+	    strcmp(HierTops[HierTopCount - 1], path) == 0)
+	    continue;
+	if (HierTopCount == HierTopMax) {
+	    size_t max = HierTopMax ? HierTopMax * 2 : 256;
+	    char **p = realloc(HierTops, max * sizeof(*HierTops));
+
+	    if (p == NULL)
+		fatal("HierTopDirAdd: out of memory");
+	    HierTops = p;
+	    HierTopMax = max;
+	}
+	if ((HierTops[HierTopCount] = strdup(path)) == NULL)
+	    fatal("HierTopDirAdd: out of memory");
+	++HierTopCount;
+	HierTopSorted = 0;
+    }
+}
+
+/*
+ * HierTopDirKnown() - name is the top-level directory of a group passed to
+ * HierTopDirAdd() in one of the hierarchy layouts.  HierTopDirName()
+ * refuses "lost+found" and every name with a character RFC 5536 does not
+ * allow in a group name, but lib ValidGroupName() accepts more, and a
+ * group "lost+found.x" or "foo~bar.x" (in "lost+found/", "foo~bar/") must
+ * still be expired: the tools enter such a directory when an active group
+ * lives in it (D-330), and an administrator's directory of that kind only
+ * then.
+ */
+int
+HierTopDirKnown(const char *name)
+{
+    if (!HierTopSorted) {
+	size_t i;
+	size_t n = 0;
+
+	qsort(HierTops, HierTopCount, sizeof(*HierTops), hierTopCmp);
+	for (i = 0; i < HierTopCount; ++i) {
+	    if (n > 0 && strcmp(HierTops[n - 1], HierTops[i]) == 0)
+		free(HierTops[i]);
+	    else
+		HierTops[n++] = HierTops[i];
+	}
+	HierTopCount = n;
+	HierTopSorted = 1;
+    }
+    return(HierTopCount > 0 && bsearch(&name, HierTops, HierTopCount,
+				sizeof(*HierTops), hierTopCmp) != NULL);
+}
+
+static int
+hierTopCmp(const void *a, const void *b)
+{
+    return(strcmp(*(char * const *)a, *(char * const *)b));
+}
+
+/*
+ * hierComponentChar() - c is a component-char of RFC 5536 section 3.1.4:
+ * ALPHA / DIGIT / "+" / "-" / "_" (ASCII, whatever the locale).
+ */
+static int
+hierComponentChar(int c)
+{
+    return((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+	(c >= '0' && c <= '9') || c == '+' || c == '-' || c == '_');
 }
 
 /*

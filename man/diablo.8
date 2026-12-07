@@ -406,6 +406,33 @@ not just the
 .B check/takethis 
 protocol.
 
+.PP
+With
+.B feedernocem
+on in diablo.config, the process that takes a NoCeM notice (an article of
+a group that
+.B nocemgroups
+matches, with a Subject that starts with "@@" and a letter, digit or
+underscore, no References header and a body line "@@BEGIN NCM
+HEADERS") copies it, once it is stored, into the queue
+.IR path_nocem /feeder
+and starts
+.B dnocem \-Q
+on it with
+.B \-h \-p
+(and
+.B \-s
+with
+.BR feedernocemspool ),
+without waiting for it; see
+.BR dnocem (8).
+When it starts, with
+.B feedernocem
+on, diablo starts
+.B dnocem \-Q
+on its queue if notices wait there, for example ones left after an error
+or a stop.
+
 .SH "CRON JOBS"
 .PP
 Typically you set up a number of cron jobs to support the running Diablo
@@ -587,6 +614,7 @@ dilookup(8),
 dkp(8),
 dlockhistory(8),
 dnewslink(8),
+dnocem(8),
 doutq(8),
 doverctl(8),
 dpath(8),

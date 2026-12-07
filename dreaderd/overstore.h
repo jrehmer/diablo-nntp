@@ -71,8 +71,9 @@ typedef struct OverStorePoint {
 int OverStoreReadPoint(const char *group, artno_t number, OverStorePoint *point);
 
 /*
- * Find an exact Message-ID in the named group, newest first. A positive
- * maxScan limits the number of article numbers visited, including holes.
+ * Find an exact Message-ID in the named group, from its highest article
+ * number down. A positive maxScan limits the number of article numbers
+ * visited, including holes.
  * Return the article number, or -1 if no readable match was found. The
  * caller handles group access policy, NNTP replies and any spool fallback.
  */

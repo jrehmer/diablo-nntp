@@ -235,6 +235,7 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 	gzFile gzf;
 	SpoolArtHdr tah = { 0 };
 	char *p;
+	int gz;
 
 	lseek(fd, h->boffset, 0);
 	if (read(fd, &tah, sizeof(SpoolArtHdr)) != sizeof(SpoolArtHdr)) {
@@ -252,8 +253,16 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 	    tah.ArtLen = h->bsize;
 	    tah.ArtHdrLen = h->bsize;
 	    tah.StoreLen = h->bsize;
+	    gz = 0;
+	} else {
+	    gz = (tah.StoreType & STORETYPE_GZIP) != 0;
 	}
-	gzf = gzdopen(fd, "r");
+	/*
+	 * An article whose header says gzip is read as gzip only ("G"): in
+	 * the auto-detect mode zlib 1.3.2 reads a damaged first block as
+	 * the end of an empty stream (D-347).  Others are read as before.
+	 */
+	gzf = gzdopen(fd, gz ? "rG" : "r");
 	if (gzf == NULL) {
 	    fprintf(LogFo, "Error opening compressed article\n");
 	    return(-1);
@@ -279,10 +288,26 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 	*p++ = 0;
 	bcopy(&tah, p, tah.HeadLen);
 	p += tah.HeadLen;
-	if (gzread(gzf, p, tah.ArtLen) != tah.ArtLen) {
-	    fprintf(LogFo, "Error uncompressing article\n");
-	    free(*base);
-	    return(-1);
+	{
+	    int n = gzread(gzf, p, tah.ArtLen);
+	    const char *zmsg;
+	    /*
+	     * Also after the full length: zlib 1.3.2 returns the data
+	     * decoded before an error (a bad CRC32 or ISIZE in the
+	     * trailer) and defers the error, and zlib may not have read the
+	     * trailer yet (GzReadEnd()).
+	     */
+	    int zerr = (n == (int)tah.ArtLen && gz) ?
+			GzReadEnd(gzf, &zmsg) : GzReadError(gzf, &zmsg);
+
+	    if (n != (int)tah.ArtLen || zerr != Z_OK) {
+		fprintf(LogFo, "Error uncompressing article in %s @ %lld: %s\n",
+		    fname, (long long)h->boffset,
+		    (zerr != Z_OK) ? zmsg : "it ends early");
+		gzclose(gzf);
+		free(*base);
+		return(-1);
+	    }
 	}
 	p[tah.ArtLen] = 0;
 	*extra = 1;

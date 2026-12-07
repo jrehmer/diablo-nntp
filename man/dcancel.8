@@ -97,6 +97,17 @@ Use this diablo.config instead of the default.
 .TP
 .B \-V
 Print the version and exit.
+.SH "EXIT STATUS"
+0 when every input line was handled; 1 for an illegal option or argument,
+when a history entry could not be updated, when the spool directory could
+not be entered, and when a spool file could not be rewritten: it could
+not be opened, the new file could not be created, an article in it could
+not be read, uncompressed or written, or had no Message-ID, or the
+rewritten file could not be renamed into place (or the emptied one
+removed).  The old file then stays as it was, and its articles are not
+removed.  A Message-ID that is not in the history, and a
+.B \-r
+line that cannot be cancelled, do not change it.
 .SH EXAMPLES
 .nf
 echo '<abc@example.com>' | dcancel -a -v

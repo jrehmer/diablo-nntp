@@ -51,6 +51,25 @@
 Prototype int diablo_minigzip(char *file);
 Prototype int dominigzip(int ifd, int ofd, const char *outbase, uint32_t mtime, off_t *osize);
 Prototype int SpoolGunzip(int fd, off_t off, char *buf, int len);
+Prototype const char *GzErrorText(const char *msg);
+Prototype int GzReadError(gzFile f, const char **msg);
+Prototype int GzReadEnd(gzFile f, const char **msg);
+
+/*
+ * GzErrorText() - zlib's gzerror() text without the "<fd:N>: " that zlib
+ * puts first for a gzdopen()ed descriptor; the caller names the file.
+ * Other text is returned as it is.
+ */
+const char *
+GzErrorText(const char *msg)
+{
+    const char *e;
+
+    if (msg != NULL && strncmp(msg, "<fd:", 4) == 0 &&
+	(e = strstr(msg, ">: ")) != NULL)
+	return(e + 3);
+    return(msg);
+}
 
 #ifndef USE_ZLIB
 
@@ -79,6 +98,54 @@ SpoolGunzip(int fd, off_t off, char *buf, int len)
 }
 
 #else
+
+/*
+ * GzReadError() - the error zlib recorded on f, or Z_OK (also for
+ * Z_BUF_ERROR, the end of the input), with its text (GzErrorText()) in
+ * *msg.  Call it after a gzread() that returned all that was asked for,
+ * or after a read loop ends: zlib 1.3.2 returns the data it decoded before
+ * an error and only records the error, so a bad gzip trailer (CRC32,
+ * ISIZE), checked in the call that writes the last byte, leaves the full
+ * length.  Only for builds with zlib.
+ */
+int
+GzReadError(gzFile f, const char **msg)
+{
+    int zerr = Z_OK;
+    const char *m = gzerror(f, &zerr);
+
+    if (zerr == Z_BUF_ERROR)
+	zerr = Z_OK;
+    if (msg != NULL)
+	*msg = (zerr == Z_OK) ? NULL : GzErrorText(m);
+    return(zerr);
+}
+
+/*
+ * GzReadEnd() - GzReadError() after a gzread() that returned a whole
+ * spool article from its own gzip member (opened with "rG"), once one
+ * more byte was asked for.  zlib stops when the output is full and checks
+ * the trailer (CRC32, ISIZE) only once it has read it: when the trailer
+ * is not yet in its input (read in GZBUFSIZE, 8 KB, pieces from the start
+ * of the member), the whole article comes back and a bad trailer is never
+ * looked at.  The extra byte makes zlib read the rest of the member.
+ * What follows it (the NUL terminator, the next article's spool header,
+ * or the end of the file) is not gzip, and zlib takes it for the end of
+ * the data without an error.  A byte read means that the member holds
+ * more than the article: Z_DATA_ERROR.  Only for builds with zlib.
+ */
+int
+GzReadEnd(gzFile f, const char **msg)
+{
+    char c;
+
+    if (gzread(f, &c, 1) == 1) {
+	if (msg != NULL)
+	    *msg = "the article is longer than its header says";
+	return(Z_DATA_ERROR);
+    }
+    return(GzReadError(f, msg));
+}
 
 static int syncDirOf(const char *path);
 

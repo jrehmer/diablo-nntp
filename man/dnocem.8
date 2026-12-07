@@ -1,0 +1,404 @@
+.TH DNOCEM 8 "2026-11-30"
+.SH NAME
+dnocem \- Diablo program to act on NoCeM notices
+.SH SYNOPSIS
+.B dnocem
+[
+.B \-r
+] [
+.B \-h
+] [
+.B \-p
+] [
+.B \-s
+] [
+.B \-n
+] [
+.BR \-v [\fIn\fP]
+] [
+.B \-c
+.I nocem.ctl
+] [
+.B \-k
+.I keyring
+] [
+.B \-G
+.I gpgv
+] [
+.B \-C
+.I diablo.config
+] [
+.BR \-d [\fIn\fP]
+] [
+.B \-V
+] [
+.B \-Q
+.I dir
+|
+.IR file ...
+]
+.SH DESCRIPTION
+A NoCeM notice is an article, signed with PGP by a third party (the
+issuer), that lists the Message-IDs of articles the issuer wants hidden
+(spam, for example), each with the newsgroups it was seen in.
+.I dnocem
+reads notices from the files named on the command line, or one notice
+from standard input when no file (or
+.BR \- )
+is given, checks each one, and acts on the Message-IDs of the notices it
+accepts.  At least one of
+.BR \-r ,
+.BR \-h ,
+.B \-p
+or
+.B \-s
+is required.  Its behaviour is modelled on INN's
+.IR perl-nocem (8),
+and its files have INN's format, so INN's
+.I nocem.ctl
+and keyring can be used.
+.PP
+A notice is accepted when all of these hold:
+.IP \(bu 2
+The body holds exactly one clear-signed block (one
+.B "-----BEGIN PGP SIGNED MESSAGE-----"
+line).  The block's armor headers are
+.B Hash:
+lines only, and every line of its text that starts with
+.B \-
+is dash-escaped
+.RB ( "\- " ).
+.IP \(bu 2
+The signed text holds
+.BR "@@BEGIN NCM HEADERS" ,
+then the pseudo headers
+.BR Version ,
+.BR Issuer ,
+.BR Type ,
+.B Action
+and
+.B Notice-ID
+(each once), then
+.BR "@@BEGIN NCM BODY" .
+.B Version
+is 0.9 or 0.9 followed by one digit, and
+.B Action
+is
+.BR hide .
+.IP \(bu 2
+The article's Subject starts with
+.B @@
+and a letter, digit or underscore, and the article has no
+.B References
+header.
+.IP \(bu 2
+.I nocem.ctl
+lists the notice's
+.B Issuer
+with its
+.B Type
+(or
+.BR * ).
+The Issuer's address must equal the issuer of the line, ignoring case.
+The address is the text inside the last
+.BR < ... >
+when the Issuer has one (an Issuer written as
+.BR "Name <address>" ),
+else the whole Issuer; an address that is empty or has a blank,
+.B <
+or
+.B >
+in it, or text after the
+.BR > ,
+makes the notice malformed.
+.IP \(bu 2
+.IR gpgv (1)
+reports a good signature
+.RB ( GOODSIG )
+whose user id has the Issuer's address as its address (ignoring case), and
+no bad, unverifiable, expired or revoked signature, and it exits 0.
+The address of a user id is the text inside its
+.BR < ... >
+(a user id written as
+.BR "Name (Comment) <address>" ),
+else the whole user id without the blanks around it.  A user id with more
+than one
+.B <
+or
+.BR > ,
+or whose address is empty or has a blank, a control character or DEL in
+it, has no address.  So
+.B "Name <nocem@example.org>"
+and
+.B nocem@example.org
+have the address
+.BR nocem@example.org ,
+.B "Name (nocem@example.org) <other@example.net>"
+and
+.B "Name <xnocem@example.org>"
+do not.
+A gpgv run whose exit status dnocem cannot get counts as not verified.
+.PP
+Only the signed text is read for the pseudo headers and the Message-IDs:
+lines before the block or after the signature never count.  An article with
+a NUL byte, or larger than
+.B feedermaxartsize
+of diablo.config (256 MB when that is 0), is refused; CR LF line ends are
+taken as LF.  dnocem ignores spaces, tabs and CRs at the end of each line of
+the signed text and of the armor lines, so it reads the text the signature
+check verified: OpenPGP ignores trailing spaces and tabs (RFC 4880 section
+7.1), and
+.IR gpgv (1)
+also drops a CR left at the end of such a line.
+.PP
+The body, from
+.B "@@BEGIN NCM BODY"
+to
+.B "@@END NCM BODY"
+(or the end of the signed text), lists one Message-ID per line followed by
+the groups, separated by blanks or commas.  A line that starts with a blank
+adds groups to the Message-ID before it, and a line that starts with
+.B #
+is a comment.  A line with a Message-ID and no group is skipped, and so are
+the continuation lines after it.  A Message-ID must be one word that starts with
+.B <
+and ends with
+.BR > ,
+has no
+.B <
+inside, does not end in
+.B .>
+and is shorter than 250 bytes; a line with another one is skipped
+(counted as skipped in the log), and so are the continuation lines after
+it.  An invalid group name is skipped.  A Message-ID listed twice counts
+once, with the groups of both lines.
+.SH ACTIONS
+.TP
+.B \-r
+Reader: hide the article of each Message-ID in every group of this reader
+it is in, by cancelling its overview records as dreaderd does for a
+cancel control message.
+.IP
+The article is looked for in the groups the notice names for it; each of
+their overview indexes is read once for all the Message-IDs named for it.
+Where the article is found, its other groups come from the Xref header
+kept with it in the overview data: each group:number is checked at that
+number (article number, Message-ID hash and Message-ID header must match)
+and cancelled there.  A group whose record at that number is another
+article, and a group of the article's Newsgroups header that the Xref does
+not list, are read in a second pass, once per group; articles found there
+do not lead to further groups.  Invalid Xref words and groups not in the
+active file are skipped, and at most 256 groups are taken from each of the
+two headers.
+.IP
+A record is cancelled only if the article's own Message-ID header, kept in
+the overview data, is the Message-ID: an article with another Message-ID
+of the same hash is left alone, and so is one whose header the overview
+does not keep (readerxover trackonly) or that is missing, cut short or
+damaged.  When the overview data file cannot be opened (an error other
+than a missing file) or read, that is an error: it is logged, and with
+.B \-Q
+the notice stays queued for the next run.
+A record an earlier run cancelled already (one that met an error before
+it was done) counts as found when its hash and Message-ID header are the
+Message-ID's: it is not cancelled again, and the article's other groups
+are taken from its Xref again, so a second run finishes what the first
+one left.
+.IP
+A reader that carries none of the groups the notice names cannot find the
+article.  If its spool is a feeder that runs
+.BR "dnocem \-h" ,
+the body is no longer served (unless the reader has it in its cache), but
+the reader still lists the article.
+.TP
+.B \-h
+Feeder: mark the history entry of each Message-ID expired, as
+.B dcancel \-h
+does: the feeder no longer serves the article and refuses it when it is
+offered again.
+.TP
+.B \-p
+Feeder: a Message-ID that is not in the history gets an expired history
+entry, the kind diablo adds for an article it rejects, so that diablo
+refuses the article (435 to IHAVE, 438 to CHECK) when it is offered.
+.B dhisexpire
+removes such an entry after the history's remember time, as it does for
+diablo's own.
+.TP
+.B \-s
+Feeder: remove the articles from the spool with
+.BR "dcancel \-s" ,
+run as
+.I dbin/dcancel
+in diablo's home (with dnocem's
+.B \-C
+when one is given) with the Message-IDs whose history entry has a spool
+location on its standard input; its output goes to dnocem's.  Off unless
+given: rewriting spool files while diablo writes to them is not
+recommended (see
+.BR dcancel (8)).
+.PP
+The feeder actions need the history; dnocem refuses them when there is no
+history file.
+.SH OPTIONS
+.TP
+.B \-n
+Report what would be done, change nothing (the history is opened
+read-only; with
+.B \-Q
+no lock is taken and no file is made in the queue: each queued notice is
+looked at once, also while a runner works the queue, and the notices and
+the temporary files stay).
+.TP
+.BR \-v [\fIn\fP]
+Print each action (each record cancelled or left alone, each other group
+of an article that is read in the second pass, each history entry expired
+or added).
+.TP
+.BI \-c " nocem.ctl"
+The trust file; default
+.I nocem.ctl
+in diablo's lib directory
+.RB ( path_lib ,
+by default diablo's home).
+.TP
+.BI \-k " keyring"
+The keyring gpgv checks the signatures with; default
+.I pgp/ncmring.gpg
+in diablo's home.  A relative path is taken from the current directory.
+.TP
+.BI \-G " gpgv"
+The gpgv program; default the first of gpgv2, gpgv and gpgv1 found in
+/usr/bin, /usr/local/bin, /opt/local/bin, /usr/pkg/bin and /opt/ooce/bin
+(as pgpverify looks for it).  It is started without a shell, as
+.B gpgv \-\-status-fd=1 \-\-keyring=\fIkeyring\fP \fIfile\fP
+with only HOME (diablo's home) in its environment; the file is the signed
+block alone, in TMPDIR (default /tmp).
+.TP
+.BI \-Q " dir"
+Process the notices queued in
+.I dir
+(see
+.BR "QUEUE MODE" ).
+.TP
+.BI \-C " diablo.config"
+Use this diablo.config instead of the default.
+.TP
+.BR \-d [\fIn\fP]
+Set the debug level.  At 1 or more, dnocem prints gpgv's status lines,
+whether it was built with zlib, and how each overview data file is opened
+and read: the path, the open or gzopen result, zlib's version, gzseek and
+gzread with gzerror's code and text, and why a header counts as unknown.
+At 2 or more, gpgv's input file is also kept.
+.TP
+.B \-V
+Print the version and exit.
+.SH "QUEUE MODE"
+With
+.BI \-Q " dir"
+dnocem processes the notices queued in
+.I dir
+by diablo (feedernocem) or dreaderd (readernocem), which start it so
+(see
+.BR diablo (8)
+and
+.BR dreaderd (8)),
+and takes no file.  It first takes a lock on
+.IR dir /.lock
+without waiting: when another dnocem holds it, it exits 0 at once,
+because that one sees the notice.  The one with the lock handles every
+queued file once, in name order: the time in seconds, then the process
+id of the daemon process that queued it, then that process's sequence
+number, so the notices one process queued are taken in the order it
+queued them, and in the same second those of different processes by
+process id, and
+removes it when it was handled, whether the notice was accepted or
+refused (with
+.B \-n
+it stays).  A notice that met an error (for example gpgv could not be
+run, was killed by a signal or failed without saying anything about a
+signature, the history or an overview index could not be updated, or the
+file could not be removed) is left in the queue, logged, and not tried
+again in that run; the next run tries it.
+Then dnocem lets the lock go and looks at the queue once more, and takes
+the lock again when a notice is waiting.  The daemons rename a notice
+into the queue before they start dnocem, so a notice queued while a run
+held the lock is seen by that look after the unlock.  Each run is logged
+("run started", "run done" with the number of notices handled and left).
+Names starting with a dot are not notices; a temporary file
+.RB ( .tmp. *,
+a regular file, not a symbolic link) left more than an hour is removed
+(not with
+.BR \-n ).
+.PP
+dreaderd queues a notice only with its body.  A header-only feed
+.RB ( headfeed
+in diablo's dnewsfeeds, the usual feed from a diablo feeder to
+dreaderd) sends none, so dreaderd drops such a notice and logs it
+("no @@BEGIN NCM HEADERS line (header-only feed)").  Either feed the
+.B nocemgroups
+groups to dreaderd whole with a dnewsfeeds label of their own, or turn
+.B readernocemfetch
+on so that dreaderd fetches the body from its spool server first; see
+.BR dreaderd (8).
+.SH "NOCEM.CTL"
+One line per issuer,
+.IR issuer : type [, type ...],
+as INN's: blank lines and lines starting with
+.B #
+are ignored, case does not matter, and
+.B *
+as a type accepts every type.  A line that cannot be parsed is logged
+and skipped.  An issuer is trusted only when its public key is also in the
+keyring, for example:
+.PP
+.nf
+gpg --no-default-keyring --keyring /news/pgp/ncmring.gpg --import key.asc
+.fi
+.SH LOGGING
+One line per notice goes to diablo's general log (syslog by default, see
+.B path_generallog
+in diablo.config) and to standard output: for an accepted notice the
+article's Message-ID, the Notice-ID, issuer and type, the number of
+Message-IDs and of skipped lines, and per action the counts (reader:
+records cancelled, of them in the groups named, by Xref number and by the
+second pass; Message-IDs not found in a group named; records left alone
+for another Message-ID of the same hash or a header that cannot be read;
+groups named and other groups not in the active file; records found
+cancelled by an earlier run; history: expired,
+not in the history, refused ahead; spool: handed to dcancel, and, when
+dcancel failed, its exit status if there is one); for a
+refused notice the reason.  A dry run's lines
+start with "dry run:".
+.SH "EXIT STATUS"
+0 when every notice was read and handled, whether it was accepted or
+refused (a notice larger than feedermaxartsize or with a NUL byte counts as
+refused);
+1 for a usage error, a missing or unreadable nocem.ctl or keyring, no gpgv,
+an input file that cannot be opened or read, and for an error while acting:
+gpgv (not runnable, killed by a signal, without an exit status dnocem can
+get, or exiting with another status than
+0 or 1 without a signature status line) or its temporary file, no history for a feeder action, the history,
+the reader's active file, an overview index that cannot be opened or
+updated, or an overview data file that cannot be opened or read, or
+dcancel exiting with another status than 0 or without an exit status
+dnocem can get.  With
+.B \-Q
+also 1 when the queue or its lock file cannot be opened, and when a
+notice was left in the queue; 0 when another dnocem holds the lock.  A
+configuration error (nocem.ctl, keyring, gpgv) ends it before any queued
+notice is touched.
+.SH EXAMPLES
+.nf
+dnocem -r -v notice.txt
+dnocem -h -p < notice.txt
+dnocem -n -r -h -p notice1 notice2
+.fi
+.SH "SEE ALSO"
+dcancel(8),
+diablo(8),
+dreaderd(8),
+dhisexpire(8),
+pgpverify(8),
+gpgv(1),
+diablo-files(5)

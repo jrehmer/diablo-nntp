@@ -521,9 +521,13 @@ GrpCtlListGroupHash(char *match, char *hash, int dir)
 	    bcopy(group, grpbuf, groupLen);
 	    grpbuf[groupLen] = 0;
 	    if (match == NULL || WildCmp(match, grpbuf) == 0) {
+		/* the iteration in the file name: ITER, as groupinfo (D-371) */
+		int iter = strtol(KPDBGetField(rec, recLen, "ITER", NULL, "0"),
+								NULL, 10);
+
 		if (dir)
 		    printf("%s %s\n",
-			GFName(grpbuf, GRPFTYPE_OVER, 0, 1, 0,
+			GFName(grpbuf, GRPFTYPE_OVER, 0, 1, iter,
 				&DOpts.ReaderGroupHashMethod),
 			grpbuf
 		    );
@@ -534,9 +538,15 @@ GrpCtlListGroupHash(char *match, char *hash, int dir)
 	}
     }
     if (!wild) {
+	const char *rec;
+	int iter = 0;
+
+	if ((rec = KPDBReadRecord(KDBActive, match, 0, &recLen)) != NULL)
+	    iter = strtol(KPDBGetField(rec, recLen, "ITER", NULL, "0"),
+								NULL, 10);
 	if (dir)
 	    printf("%s %s\n",
-			GFName(match, GRPFTYPE_OVER, 0, 1, 0,
+			GFName(match, GRPFTYPE_OVER, 0, 1, iter,
 						&DOpts.ReaderGroupHashMethod),
 			match
 	    );

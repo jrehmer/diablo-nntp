@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,15 +15,41 @@ import (
 	"github.com/go-while/nntp-testkit/fakeserver"
 )
 
-// cleanDirsOver returns the path of the over file of group below the group home, as
-// `dgrpctl listgrouphashfile` gives it for the site's readergrouphash.
+// cleanDirsOver returns the path of the over file of group below the group home at iteration
+// 0, from `dgrpctl listgrouphashfile` for the site's readergrouphash. Since D-371 dgrpctl gives
+// the name of the group's ITER; the tests build on the name of iteration 0 (iterName gives the
+// others), so iter0Name takes the iteration out again.
 func cleanDirsOver(t *testing.T, s *Site, group string) string {
 	t.Helper()
 	f := strings.Fields(s.Run(t, "dgrpctl", "listgrouphashfile", group))
 	if len(f) != 2 || f[1] != group {
 		t.Fatalf("dgrpctl listgrouphashfile %s: %q", group, f)
 	}
-	return f[0]
+	return iter0Name(t, s, group, f[0])
+}
+
+// iter0Name turns over, a crc or md5 over file name of group at an iteration above 0 (crc
+// <dir>/over.0.<hash>.<iter>, md5 <dir>/<hash>.<iter>.o.<bits>.0), into the name of iteration 0
+// (<dir>/over.0.<hash>, <dir>/<hash>.0.o.<bits>.0), with <hash> as `dgrpctl listgrouphash`
+// gives it. Other names (iteration 0, the hierarchy layouts) are returned as they are.
+func iter0Name(t *testing.T, s *Site, group, over string) string {
+	t.Helper()
+	f := strings.Fields(s.Run(t, "dgrpctl", "listgrouphash", group))
+	if len(f) != 2 || f[1] != group {
+		t.Fatalf("dgrpctl listgrouphash %s: %q", group, f)
+	}
+	hash := f[0]
+	number := func(n string) bool { _, err := strconv.Atoi(n); return err == nil }
+	dir, base := filepath.Split(over)
+	if n, ok := strings.CutPrefix(base, "over.0."+hash+"."); ok && number(n) {
+		return dir + "over.0." + hash
+	}
+	if rest, ok := strings.CutPrefix(base, hash+"."); ok {
+		if n, tail, ok := strings.Cut(rest, ".o."); ok && number(n) {
+			return dir + hash + ".0.o." + tail
+		}
+	}
+	return over
 }
 
 // cleanDirsMD5Data turns the md5 over file name "<hash>.0.o.<bits>.0" into the name of the data
