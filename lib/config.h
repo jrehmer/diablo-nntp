@@ -75,9 +75,6 @@
  *	USE_MADVISE		article mappings call madvise() to premap
  *				pages.  MADV_WILLNEED must be supported.
  *
- *	DIABLO_FILTER		Enable/Disable Joe Greco's diablo-filter 
- *				support (it is off by default).
- *
  *	MMAP_DOES_NOT_UPDATE_ATIME Enable a single read to update cache atime
  *
  */
@@ -354,9 +351,6 @@
 #endif
 #ifndef USE_POLL
 #define USE_POLL		0
-#endif
-#ifndef DIABLO_FILTER
-#define DIABLO_FILTER		0
 #endif
 
 /*
