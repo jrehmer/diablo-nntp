@@ -300,9 +300,6 @@ LoadDiabloConfig(int ac, char **av)
 			versOk = 1;
 		} else if (versOk == 0) {
 		    optErr = 0;
-		} else if (strcasecmp(cmd, "expire") == 0) {
-			/* Now unused */
-		    optErr = 0;
 		} else if (strcasecmp(cmd, "hash") == 0) {
 		    char *p2;
 		    if ((p2 = strchr(opt, '/')) != NULL)
@@ -345,10 +342,6 @@ LoadDiabloConfig(int ac, char **av)
 		    } else if (strcasecmp(opt, "off") == 0) {
 			optErr = 0;
 			DOpts.FeederActiveEnabled = 0;
-		    } else if (opt[0] == '/') {
-			optErr = 0;
-			DOpts.FeederActiveEnabled = 1;
-			ServerDActivePat = strdup(opt);
 		    }
 		} else if (strcasecmp(cmd, "maxspool") == 0) {
 		    /* No longer used */
@@ -692,8 +685,7 @@ SetCommand(FILE *fo, char *cmd, char *opt, int *cmdErr)
 		SetPCommitExpire(-1, atoi(opt), -1);
 		optErr = 0;
 	    }
-	} else if (strcasecmp(cmd, "slave") == 0 ||
-			strcasecmp(cmd, "feederxrefslave") == 0) {
+	} else if (strcasecmp(cmd, "feederxrefslave") == 0) {
 	    if (opt) {
 		DOpts.FeederXRefSlave = enabled(opt);
 		optErr = 0;
