@@ -238,6 +238,7 @@ static void ReaderOutTick(ForkDesc *reader);
 static void ReaderBroken(ForkDesc *reader);
 static ForkDesc *PickReader(int type);
 static int ReaderSlotsFree(void);
+static int ReaderSlotsUsed(void);
 static void CloseQueuedFds(void);
 
 double TotalClientGroups = 0.0;
@@ -1251,12 +1252,12 @@ main(int ac, char **av)
 	    stprintf("Connect=%d Failed=%d Dns=%d/%d Act=%d/%d", 
 		ConnectCount, FailCount,
 		NumPending, DOpts.ReaderDns, 
-		NumActive, MaxConnects
+		ReaderSlotsUsed(), MaxConnects
 	    );
 	    RTStatusUpdate(0, "Connect=%d Failed=%d Dns=%d/%d Act=%d/%d", 
 		ConnectCount, FailCount,
 		NumPending, DOpts.ReaderDns, 
-		NumActive, MaxConnects
+		ReaderSlotsUsed(), MaxConnects
 	    );
 	    /*
 	     * The status file takes one update per second.  One that was
@@ -1728,7 +1729,7 @@ DoCommand(int ufd)
 		    fprintf(fo, "Connect=%d Failed=%d Dns=%d/%d Act=%d/%d\n",
 			ConnectCount, FailCount,
 			NumPending, DOpts.ReaderDns, 
-			NumActive, MaxConnects
+			ReaderSlotsUsed(), MaxConnects
 		    );
 		} else if (strcmp(s1, "version") == 0) {
 		    fprintf(fo, "200 DREADERD Version %s - %s\n", VERS, SUBREV);
@@ -2777,18 +2778,30 @@ static int
 ReaderSlotsFree(void)
 {
     int slots = NumReaderForks * DOpts.ReaderThreads;
+
+    if (NumActive < slots)
+	return(1);
+    return(ReaderSlotsUsed() < slots);
+}
+
+/*
+ * The connections that take a reader slot: NumActive less those of the
+ * feed-only processes.  The status lines show this number against
+ * MaxConnects (the slots), so both count the same connections.
+ */
+static int
+ReaderSlotsUsed(void)
+{
     int used = NumActive;
     int i;
 
-    if (used < slots)
-	return(1);
     for (i = 0; i < MaxFds; ++i) {
 	ForkDesc *d = FindThread(i, -1);
 
 	if (d != NULL && d->d_Type == THREAD_FEEDER)
 	    used -= d->d_Count;
     }
-    return(used < slots);
+    return(used);
 }
 
 /*
@@ -3200,7 +3213,7 @@ HandleDnsThread(ForkDesc *desc)
             snprintf(errbuf, sizeof(errbuf), "180 %s status: connect=%d failed=%d dns=%d/%d act=%d/%d\r\n", dres.dr_VServerDef->vs_HostName,
 		    ConnectCount, FailCount, 
 		    NumPending, DOpts.ReaderDns,
-		    NumActive, MaxConnects
+		    ReaderSlotsUsed(), MaxConnects
 		    );
 	    WriteBestEffort(desc->d_FdPend, errbuf, strlen(errbuf));
 	    close(desc->d_FdPend);
@@ -4031,7 +4044,7 @@ getStats(FILE *fo, int raw)
     fprintf(fo, "SERVER Connect=%d Failed=%d Dns=%d/%d Act=%d/%d\n", 
 		ConnectCount, FailCount,
 		NumPending, DOpts.ReaderDns, 
-		NumActive, MaxConnects
+		ReaderSlotsUsed(), MaxConnects
     );
     if (raw) {
 	fprintf(fo, "CLIENT Groups=%.0f Articles=%.0f Bytes=%.0f\n", 
