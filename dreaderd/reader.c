@@ -502,7 +502,15 @@ ReaderTask(int fd, const char *id)
 				idleTimeout = 1;
 				NNTerminate(conn);
 			    }
+			    /*
+			     * Not once readerinitialtimeout has ended the
+			     * session (COF_INITIALEND): its 400 is the last
+			     * line, and the close waits for the output still
+			     * queued.  The idle timeout above stays, for a
+			     * client that stops reading.
+			     */
 			    if (conn->co_Auth.dr_ReaderDef->rd_SessionTimeout &&
+				    (conn->co_Flags & COF_INITIALEND) == 0 &&
 				    conn->co_SessionStartTime +
 				    conn->co_Auth.dr_ReaderDef->rd_SessionTimeout <=
 				    CurTime.tv_sec) {
@@ -559,10 +567,12 @@ ReaderTask(int fd, const char *id)
  * NNTerminate() only ends the session: the main loop closes the connection
  * once the output still queued (such as the 500 replies to lines of only
  * spaces, then the 400) has gone out, as for any other end of a session.
+ * COF_INITIALEND keeps the session timeout from adding a second 400.
  */
 static void
 InitialTimeoutEnd(Connection *conn)
 {
+    conn->co_Flags |= COF_INITIALEND;
     logit(LOG_INFO, "timeout initial %s (no command within %d seconds)",
 	conn->co_Auth.dr_Host, DOpts.ReaderInitialTimeout);
     LogCmd(conn, '$', "initial timeout: no command");

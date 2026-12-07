@@ -681,6 +681,7 @@ typedef struct Connection {
 #define COF_DORANGE	0x00000040	/* do article range, else msgid */
 #define COF_WASCONTROL	0x00000080
 #define COF_MODEREADER  0x00000100	/* spool fetch, do mode reader	*/
+#define COF_INITIALEND	0x00000200	/* readerinitialtimeout ended the session */
 #define COF_CLOSESERVER 0x00010000	/* close server ASAP	     	*/
 #define COF_PATISWILD	0x00020000	/* list pattern is wildcard	*/
 #define COF_MAYCLOSESRV 0x00040000	/* maybe close server 		*/
