@@ -936,9 +936,12 @@ TestReaderHashHierLongGroupName 0.05
 TestReaderHtpasswdAuth 0.46
 TestReaderHtpasswdNoFile 0.12
 TestReaderIHaveLongLine 0.07
+TestReaderInitialTimeoutBlankLine 3.07
 TestReaderInitialTimeoutDefault 11.07
+TestReaderInitialTimeoutLateCommand 3.00
 TestReaderInitialTimeoutLogin 5.62
 TestReaderInitialTimeoutNoCommand 4.59
+TestReaderInitialTimeoutRateLimitedGreeting 2.93
 TestReaderListActiveAfterRecordRewrite 0.07
 TestReaderListenBacklog 0.22
 TestReaderListenLineIdent 0.26
@@ -1015,12 +1018,14 @@ TestReaderRadiusMessageAuthenticator 0.12
 TestReaderRadiusNativeConfig 0.14
 TestReaderRadiusServerDown 2.29
 TestReaderRangeBeyondLimit 0.07
+TestReaderRateLimitTaxCountsFeed 3.93
 TestReaderReadErrorLogged 0.20
 TestReaderReadsGzipData 0.14
 TestReaderRepeatedGroupNotActive 0.06
 TestReaderRepeatedGroupOneNumber 0.09
 TestReaderRepeatedGroupXrefSlave 0.07
 TestReaderReplyCodes 0.07
+TestReaderStatusActFeedApart 0.07
 TestReaderStatusFileWriteRate 15.42
 TestReaderStoppedDuringLoginBurst 2.29
 TestReaderTakeThisLongLine 0.10
