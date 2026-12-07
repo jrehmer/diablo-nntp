@@ -555,7 +555,7 @@ AddServer(char *bindinfo, int txbufsize, int rxbufsize, const char *host, int ty
 	} else if (strlen(login) >= sizeof(conn->co_Auth.dr_AuthUser) ||
 		    strlen(password) >= sizeof(conn->co_Auth.dr_AuthPass)) {
 	    /* they were cut to the field (63 characters, then 254) and sent cut */
-	    logit(LOG_ERR, "dserver.hosts: login or password for %s has more than %d characters, not used",
+	    logit(LOG_ERR, "dserver.hosts: login or password for %s has more than %d octets, not used",
 		    host, (int)sizeof(conn->co_Auth.dr_AuthPass) - 1);
 	    flags &= ~COF_LOGIN;
 	} else {
