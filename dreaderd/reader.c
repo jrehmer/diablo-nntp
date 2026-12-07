@@ -851,13 +851,11 @@ DeleteConnection(Connection *conn)
 	     * still tell the main server that the connection is gone.
 	     */
 	    if (conn->co_Auth.dr_ResultFlags & DR_REQUIRE_DNS) {
-		char errbuf[512];
+		char errbuf[NNTP_MAXREPLY + 1];
 
-		snprintf(errbuf, sizeof(errbuf),
-		    "400 %s: Server too busy - please try later%s%s\r\n",
-		    DOpts.ReaderHostName,
-		    (DOpts.NewsAdmin != NULL) ? " - " : "",
-		    safestr(DOpts.NewsAdmin, ""));
+		ReplyLine(errbuf, sizeof(errbuf), DOpts.NewsAdmin, "",
+		    "400 %s: Server too busy - please try later",
+		    DOpts.ReaderHostName);
 		WriteBestEffort(conn->co_Desc->d_Fd, errbuf, strlen(errbuf));
 	    }
 	    SendMsg(TFd, -1, &conn->co_Auth);
@@ -1031,6 +1029,8 @@ NNWriteHello(Connection *conn)
     const char *postingOk = "(no posting)";
     const char *noReading = "";
     const char *serverType = "NNRP";
+    char line[NNTP_MAXREPLY + 1];
+    char tail[32];			/* " (no posting)(no reading)." */
 
     if (conn->co_Auth.dr_Flags & DF_POST)
 	postingOk = "(posting ok)";
@@ -1040,13 +1040,10 @@ NNWriteHello(Connection *conn)
 	noReading = "(no reading)";
     }
     if ((conn->co_Auth.dr_Flags & (DF_FEED|DF_READ|DF_POST|DF_AUTHREQUIRED)) == 0) {
-	MBLogPrintf(conn,
-	    &conn->co_TMBuf, 
-	    "502 %s: Access denied to your node%s%s.\r\n",
-	    conn->co_Auth.dr_VServerDef->vs_HostName,
-	    *conn->co_Auth.dr_VServerDef->vs_NewsAdm ? " - " : "",
-	    conn->co_Auth.dr_VServerDef->vs_NewsAdm
-	);
+	ReplyLine(line, sizeof(line), conn->co_Auth.dr_VServerDef->vs_NewsAdm, ".",
+	    "502 %s: Access denied to your node",
+	    conn->co_Auth.dr_VServerDef->vs_HostName);
+	MBLogPrintf(conn, &conn->co_TMBuf, "%s", line);
 	NNTerminate(conn);
 	return;
     }
@@ -1058,29 +1055,28 @@ NNWriteHello(Connection *conn)
       return;
     }
 
-    if (*conn->co_Auth.dr_VServerDef->vs_Welcome)
-	MBLogPrintf(conn,
-		&conn->co_TMBuf, 
-		"%d %s %s%s\r\n",
+    /*
+     * At most NNTP_MAXREPLY octets (ReplyLine()): a host name and newsadmin
+     * of up to 255 characters each do not fit together, the newsadmin is
+     * left out then; a long welcome text is cut before "(posting ok)".
+     */
+    if (*conn->co_Auth.dr_VServerDef->vs_Welcome) {
+	snprintf(tail, sizeof(tail), " %s%s", postingOk, noReading);
+	ReplyLine(line, sizeof(line), NULL, tail,
+		"%d %s",
 		(conn->co_Auth.dr_Flags & DF_POST) ? 200 : 201,
 		WelcomeString(conn->co_Auth.dr_VServerDef->vs_Welcome,
 					conn->co_Auth.dr_VServerDef,
-					serverType),
-		postingOk,
-		noReading
-	);
-    else
-	MBLogPrintf(conn,
-		&conn->co_TMBuf, 
-		"%d %s %s Service Ready%s%s %s%s.\r\n",
+					serverType));
+    } else {
+	snprintf(tail, sizeof(tail), " %s%s.", postingOk, noReading);
+	ReplyLine(line, sizeof(line), conn->co_Auth.dr_VServerDef->vs_NewsAdm, tail,
+		"%d %s %s Service Ready",
 		(conn->co_Auth.dr_Flags & DF_POST) ? 200 : 201,
 		conn->co_Auth.dr_VServerDef->vs_HostName,
-		serverType,
-		*conn->co_Auth.dr_VServerDef->vs_NewsAdm ? " - " : "",
-		conn->co_Auth.dr_VServerDef->vs_NewsAdm,
-		postingOk,
-		noReading
-	);
+		serverType);
+    }
+    MBLogPrintf(conn, &conn->co_TMBuf, "%s", line);
     NNCommand(conn);
 }
 

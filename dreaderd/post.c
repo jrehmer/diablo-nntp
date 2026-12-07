@@ -96,8 +96,9 @@ PostLogRefused(Connection *conn, const char *msgid, const char *reply)
 
 char *NNPHMangle(char *vserv, char *node, char *cryptpw)
 {
-	char buffer[256], md5buf[34];
-	static char res[256];
+	/* node and vserv are host names (DNSHOSTLEN): all of each goes into the hash */
+	char buffer[2 * DNSHOSTLEN + 128], md5buf[34];
+	static char res[DNSHOSTLEN + 16];
 
 	/* This string is arbitrary, as long as it is the same for
 	   any given node, you're ok */
@@ -117,9 +118,16 @@ char *NNPHMangle(char *vserv, char *node, char *cryptpw)
 }
 
 #ifdef	POST_CRYPTXTRACE
+/*
+ * XTRAMANGLEMAX - the size of XTRAMangle()'s result: the base64 of a
+ * 639-byte xtrace, salted: 16 + 640 bytes, 876 characters (a posting-host or
+ * posting-account of Injection-Info is shorter)
+ */
+#define XTRAMANGLEMAX	900
+
 char *XTRAMangle(char *xtrace, char *cryptpw)
 {
-	static char res[512];	/* the base64 of a 255-byte xtrace, salted */
+	static char res[XTRAMANGLEMAX];
 	char *c = aes_encrypt(cryptpw, (unsigned char *)xtrace, strlen(xtrace));
 	if (c != NULL) {
 	    snprintf(res, sizeof(res), "%s", c);
@@ -270,7 +278,7 @@ injIdent(const Vserver *vs, char *buf, int size)
 static void
 injCrypted(MBufHead *mb, const char *plain, const char *cryptpw, const char *cryptgen)
 {
-    char enc[600];	/* "G=", the generation, ",C=" and XTRAMangle()'s 512 */
+    char enc[XTRAMANGLEMAX + 72];	/* "G=", the generation (60), ",C=" and XTRAMangle() */
 
     if (cryptgen)
 	snprintf(enc, sizeof(enc), "G=%.60s,C=%s", cryptgen, XTRAMangle((char *)plain, (char *)cryptpw));
@@ -284,7 +292,7 @@ void
 PostInjectionHeaders(MBufHead *mb, Connection *conn, time_t t, const char *cryptpw, const char *cryptgen, int addDate)
 {
     const Vserver *vs = conn->co_Auth.dr_VServerDef;
-    char ident[64];
+    char ident[DNSHOSTLEN];
     char addr[NI_MAXHOST + 8];		/* the client's address, for posting-host */
     const char *a;
 
@@ -753,7 +761,11 @@ NNPostBuffer(Connection *conn)
     int badNgLine = 0;		/* white space between two Newsgroups names */
     char *base = MBNormalize(&conn->co_ArtBuf, &artLen);
 #ifdef	POST_CRYPTXTRACE
-    char xtrace[256];
+    /*
+     * "time hostname pid !user/ident@[address]:port": 20 + 1 +
+     * DNSHOSTLEN - 1 + 1 + 11 + 1 + 1 + AUTHLEN - 1 + 1 + 15 + 1 + about 70
+     */
+    char xtrace[640];
 #endif
     MBufHead	tmbuf;
 
@@ -1283,7 +1295,7 @@ NNPostBuffer(Connection *conn)
 			cryptpw = conn->co_Auth.dr_VServerDef->vs_CryptPw;
 	}
 
-	char identBuf[64];
+	char identBuf[DNSHOSTLEN];
 
 	if (!vs->vs_Rfc5537 || injIdent(vs, identBuf, sizeof(identBuf))[0] == 0) {
 	/*
