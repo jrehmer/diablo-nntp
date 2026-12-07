@@ -315,9 +315,9 @@ Usage(void)
     fprintf(stderr, "Usage: dreaderd -p pathhost [-A admin] [-B bindip[:port] [-b fd][-C file]\n");
     fprintf(stderr, "                [-c delaysecs] [-d [debugval] [-D dnsprocs ] [-F feedprocs]\n");
     fprintf(stderr, "                [-f val] [-h hostname ] [-M readerprocs ] [-N readthreads]\n");
-    fprintf(stderr, "                [-P [bindip:]port ] [-R rxbufsize ]\n");
+    fprintf(stderr, "                [-P [bindip:]port ]\n");
     fprintf(stderr, "                [-r rtstatusfile ] [ -S[T|R]# ] [-s statusline ]\n");
-    fprintf(stderr, "                [-T txbufsize] [ -V ] [-X xrefhost ] [ -x xrefslavehost ] [ -Z ]\n");
+    fprintf(stderr, "                [ -V ] [-X xrefhost ] [ -x xrefslavehost ] [ -Z ]\n");
     fprintf(stderr, "\n");
     fprintf(stderr, "where:\n");
     fprintf(stderr, "   -p pathhost      Set the default Path: entry for this host:\n");
@@ -334,11 +334,9 @@ Usage(void)
     fprintf(stderr, "   -M readprocs     Specify the number of reader processes to start\n");
     fprintf(stderr, "   -N readthreads   Specify the number of threads per reader process\n");
     fprintf(stderr, "   -P [bindip]:port Bind to a specific port\n");
-    fprintf(stderr, "   -R rxbufsize     Set the TCP rcv buffer size\n");
     fprintf(stderr, "   -r rtstatusfile  Set the filename to store realtime status data\n");
     fprintf(stderr, "   -S[T:R]#         Set TCP rx/tx buffer sizes\n");
     fprintf(stderr, "   -s statusline    Use this area of process space to write status data\n");
-    fprintf(stderr, "   -T txbufsize     Set the TCP txmit buffer size\n");
     fprintf(stderr, "   -V               Print version\n");
     fprintf(stderr, "   -X               Set the default Xref: hostname shown to clients\n");
     fprintf(stderr, "   -x               Set the Xref: hostname that must match incoming\n");
@@ -496,9 +494,6 @@ main(int ac, char **av)
 	case 'p':
 	    strdupfree(&DOpts.ReaderPathHost, (*ptr) ? ptr : av[++i], "");
 	    break;
-	case 'R':
-	    RxBufSize = strtol(((*ptr) ? ptr : av[++i]), NULL, 0);
-	    break;
 	case 'r':
 	    strdupfree(&RTStatus, (*ptr) ? ptr : av[++i], NULL);
 	    break;
@@ -534,9 +529,6 @@ main(int ac, char **av)
 	case 's':
 	    ptr = (*ptr) ? ptr : av[++i];
 	    SetStatusLine(ptr, strlen(ptr));
-	    break;
-	case 'T':
-	    TxBufSize = strtol(((*ptr) ? ptr : av[++i]), NULL, 0);
 	    break;
 	case 'V':
 	    PrintVersion();

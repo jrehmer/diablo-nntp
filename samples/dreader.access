@@ -106,7 +106,6 @@
 #		   way a post with Injection-Info:, Xref: or ".POSTED" in its
 #		   Path is refused, and a Date: dreaderd adds ends in
 #		   "+0000 (UTC)".
-#		   "legacytrace yes" is an older spelling of "rfc5537 no".
 #		   Default: yes. A supplied Lines: header is kept. With 'yes'
 #		   none is generated; 'no' adds one only when it is missing.
 #

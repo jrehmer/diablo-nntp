@@ -7,6 +7,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -332,5 +333,110 @@ func TestInstallReportsAdminUpdates(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// copyFiles copies the directories and regular files under from to to, with their modes.
+func copyFiles(tb testing.TB, from, to string) {
+	tb.Helper()
+	err := filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(from, p)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(to, rel)
+		switch {
+		case d.IsDir():
+			return os.MkdirAll(dst, info.Mode().Perm()|0o700)
+		case info.Mode().IsRegular():
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(dst, b, info.Mode().Perm())
+		}
+		return nil
+	})
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+// TestInstallSkipsRemovedPrograms (D-439): a build tree that built an earlier version still has
+// that version's programs in dbin/, because a checkout of this version and make leave them
+// there. diconvhist, which this version no longer builds, must not be installed from there by
+// install or bininstall, and uninstall must leave a copy that an earlier install put in place,
+// as changes/D-439-old-tools.md says. Before the fix both installers copied every file in dbin/,
+// and uninstall removed the installed file of every name it found there.
+func TestInstallSkipsRemovedPrograms(t *testing.T) {
+	root := sourceRoot(t)
+	binDir, err := filepath.Abs(bin(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The reused tree: the installer, samples/ and man/ of this version, and a dbin/ with
+	// programs of this build and the diconvhist an earlier build left there.
+	src := t.TempDir()
+	b, err := os.ReadFile(filepath.Join(root, "install-portable.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "install-portable.sh"), b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	copyFiles(t, filepath.Join(root, "samples"), filepath.Join(src, "samples"))
+	copyFiles(t, filepath.Join(root, "man"), filepath.Join(src, "man"))
+	if err := os.Mkdir(filepath.Join(src, "dbin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"diablo", "dicmd", "dreaderd"} {
+		if err := os.Symlink(filepath.Join(binDir, p), filepath.Join(src, "dbin", p)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := []byte("#!/bin/sh\necho diconvhist of an earlier build\n")
+	if err := os.WriteFile(filepath.Join(src, "dbin", "diconvhist"), old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, mode := range []string{"install", "bininstall"} {
+		stage := t.TempDir()
+		if out, err := installIn(t, src, mode, stage); err != nil {
+			t.Fatalf("%s: %v\n%s", mode, err, out)
+		}
+		news := filepath.Join(stage, "news")
+		if _, err := os.Lstat(filepath.Join(news, "dbin", "diconvhist")); err == nil {
+			t.Errorf("%s into an empty root installed the leftover dbin/diconvhist of an earlier build", mode)
+		}
+		if _, err := os.Stat(filepath.Join(news, "dbin", "diablo")); err != nil {
+			t.Errorf("%s did not install dbin/diablo: %v", mode, err)
+		}
+	}
+
+	// Uninstall removes this version's programs and leaves the diconvhist an earlier install
+	// put in place.
+	stage := t.TempDir()
+	if out, err := installIn(t, src, "install", stage); err != nil {
+		t.Fatalf("install: %v\n%s", err, out)
+	}
+	inst := filepath.Join(stage, "news", "dbin", "diconvhist")
+	if err := os.WriteFile(inst, old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := installIn(t, src, "uninstall", stage); err != nil {
+		t.Fatalf("uninstall: %v\n%s", err, out)
+	}
+	if _, err := os.Lstat(inst); err != nil {
+		t.Errorf("uninstall removed the diconvhist an earlier install put in place: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(stage, "news", "dbin", "diablo")); err == nil {
+		t.Errorf("uninstall left dbin/diablo")
 	}
 }

@@ -223,7 +223,7 @@ TestDeepRevForkPipeMaxFds 0.68
 TestDeepRevGroupMapEnd 0.58
 TestDeepRevHashfeedBadOffset 5.29
 TestDeepRevHashfeedBadValue 40.65
-TestDeepRevHistoryCompatHashLookup 0.06
+TestDeepRevHistoryCompatHashRefused 0.06
 TestDeepRevIncomingPriority 0.34
 TestDeepRevListCacheUnlockOnce 7.21
 TestDeepRevLogProgNoPipe 0.01
@@ -398,6 +398,8 @@ TestDnewsfeedsGrouprefSelf 0.02
 TestDnewsfeedsGrouprefSpamLabels 2.74
 TestDnewsfeedsHashfeedFiltersByMessageID 0.17
 TestDnewsfeedsLabelWithoutEnd 1.09
+TestDnewsfeedsLabelWithSlashBlockSkipped 0.03
+TestDnewsfeedsLabelWithSlashRejected 1.06
 TestDnewsfeedsLimitsDfeedtest 0.05
 TestDnewsfeedsLimitsLive 0.21
 TestDnewsfeedsLogAfter 0.01
@@ -421,7 +423,6 @@ TestDnewslinkFresh431DuringReplay 0.06
 TestDnewslinkFullDiskKeepsQueue 0.00
 TestDnewslinkGoneIHAVE 0.04
 TestDnewslinkGoneNoCheck 0.04
-TestDnewslinkGoneStat 0.04
 TestDnewslinkGoneStreaming 0.04
 TestDnewslinkGreetingRefusedFallback 3.64
 TestDnewslinkGreetingWaitTerminated 0.16
@@ -547,8 +548,18 @@ TestDserverHostsLongLineSkipped 0.21
 TestDserverHostsNumbers 0.05
 TestDspaminfoClearNeedsCache 0.00
 TestDspoolHashfeedSelectsSpoolByMessageID 0.31
-TestDspooloutLegacyConnTimers 0.01
+TestDspooloutLeftoverSpoolCtlIgnored 0.03
 TestDspooloutLongLabel 0.00
+TestDspooloutNobatchFlushBeforeCreate 0.11
+TestDspooloutNobatchKeepsAllFiles 13.30
+TestDspooloutNobatchMaxQueueControls 10.03
+TestDspooloutNobatchMaxQueueZeroSent 5.72
+TestDspooloutNobatchMaxQueueZeroSlowSend 3.92
+TestDspooloutNobatchQueueDirReadError 8.02
+TestDspooloutNobatchQueueLockOpenError 0.18
+TestDspooloutNobatchRealtimeRestart 6.67
+TestDspooloutNobatchSlowWorkerKeepsActive 16.15
+TestDspooloutNobatchUnsetOptions 3.37
 TestDspooloutSeqLockFailure 0.14
 TestDspoolrefeed 0.53
 TestDsyncgroupsAuthinfoUser281 0.01
@@ -769,7 +780,6 @@ TestNocemReaderFetch 0.83
 TestNocemReaderFetchSpoolStalls 101.63
 TestNocemReaderFromDiablo 0.59
 TestNocemReaderHeadFeedDropLogged 0.30
-TestNoZlibCompressionOff 0.00
 TestNulTakethisFraming 0.12
 TestOfflineOverviewSQLite 8.00
 TestOverGzipTruncatedHeader 0.02

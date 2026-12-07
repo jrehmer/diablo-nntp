@@ -71,16 +71,3 @@ this modification.  Ask your questions in "news.software.nntp".  If
 I can answer them, I will, otherwise someone else might be able to.
 
 I'm interested in hearing bug reports though.  :-)
-
-INSTALL.
-
-    To install Joe's filter, edit lib/vendor.h and add:
-
-	#define DIABLO_FILTER	1
-
-    Then 'xmake clean; xmake'.   If your filter is not
-    /news/cfilter/run then set the path by adding a
-    define in lib/vendor.h for PATH_FILTER, such as:
-
-	#define PATH_FILTER     "/news/cfilter/run"
-

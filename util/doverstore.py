@@ -293,7 +293,7 @@ def main():
         sub.add_argument("--group-root", required=True, type=Path)
         sub.add_argument("--expire-ctl", required=True, type=Path)
         sub.add_argument("--layout", required=True)
-        sub.add_argument("--hash", default="crc", choices=("crc", "ocrc", "prime"))
+        sub.add_argument("--hash", default="crc", choices=("crc", "prime"))
         sub.add_argument("--exporter", default=EXPORTER, type=Path)
         sub.add_argument("--allow-missing-indexes", action="store_true",
                          help="allow nonempty active ranges with no overview index")

@@ -54,7 +54,6 @@ tos
 level
 .B \-o
 label
-.B \-x
 .B \-C
 diablo.config
 .B \-V
@@ -191,8 +190,8 @@ to feed out.  DSpoolout usually specifies 32 here.  If there are more then
 32 batch files or if dnewslink gets interrupted before completion, dspoolout
 will simply start another one.  For realtime batches dspoolout specifies a
 higher number which reflects the number of new queue files it is allowed to
-rotate through before exiting.  For queue-delayed batches (qNNNN option in
-dnntpspool.ctl), dspoolout will specify an appropriate number based on the
+rotate through before exiting.  For queue-delayed batches (queueskip option in
+dnewsfeeds), dspoolout will specify an appropriate number based on the
 number of queue files.
 
 .PP
@@ -227,7 +226,7 @@ This option will enable generation of Lines: headers in headfeed mode
 entry (the body is read and counted only for an entry without one).
 dreaderd does not need it: it takes the line count from the Bytes: line.  The Lines: header is obsolete
 (RFC 5536 3.3.1); use this only for another header-only server that wants
-one.  Specifying the 'genlines' option in dnntpspool.ctl will make dspoolout
+one.  Specifying the 'genlines' option in dnewsfeeds will make dspoolout
 pass \-L to dnewslink.
 
 .PP
@@ -348,22 +347,12 @@ Set this IP type-of-service value on the connection.
 .B \-Z level
 .PP
 Ask the peer for MODE COMPRESS and, if it agrees, compress the feed with
-this zlib level (1 to 9).  Only with zlib support.
+this zlib level (1 to 9).
 .PP
 .B \-o label
 .PP
 Take new-article notifications from diablo for this label instead of
 only polling the queue file (realtime feeds).
-.PP
-.B \-x
-.PP
-Also check with stat(2) that each queued article's spool file still exists
-before offering it.  Without
-.BR \-x ,
-dnewslink already skips an article whose spool file it cannot open
-(see above), so this option is redundant: it only also skips an article
-whose file was removed while dnewslink still has it open and could
-still send it.  Kept for compatibility.
 .PP
 .B \-C diablo.config
 .PP
@@ -394,7 +383,6 @@ dhisctl(8),
 dhisexpire(8),
 diablo(8),
 dicmd(8),
-diconvhist(8),
 didate(8),
 didump(8),
 diload(8),

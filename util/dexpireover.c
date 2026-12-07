@@ -55,7 +55,6 @@
 #define GZ_COMMENT      0x10
 #define GZ_HEADCRC      0x02
 
-#ifdef USE_ZLIB
 /*
  * gzHeaderLen() - length of the gzip header at p (n bytes in the file), or 0
  * if it is not a deflate-compressed gzip header or runs past the end of the
@@ -118,7 +117,6 @@ gzEmpty(const unsigned char *p, size_t n)
     inflateEnd(&z);
     return(code == Z_STREAM_END && z.total_out == 0);
 }
-#endif
 
 
 typedef struct Group {
@@ -145,7 +143,6 @@ typedef struct Group {
 #define GRF_MODIFIED    0x00008000
 #define GRF_EDITEDBEG   0x00010000
 #define GRF_GONE        0x00020000	/* left dactive.kp during the run */
-#define GRF_NEEDZLIB    0x00040000	/* -R left it alone: .gz data, no zlib */
 
 #define GHSIZE		1024
 #define GHMASK		(GHSIZE-1)
@@ -217,12 +214,7 @@ int RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int old
 int rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverArt *oa, OverArt *ob, const char *dirPath, int oldDataEntriesMask, int newDataEntriesMask, artno_t artNo);
 int ResizeGroup(Group *group, int fd, OverHead *oh, int maxArts, int OldDataEntries, int *fdl);
 static int rangeHasRecords(const OverArt *oa, long long n, artno_t base, int entries, artno_t startNo, artno_t endNo);
-#ifdef USE_ZLIB
 static int rangeHasData(const OverArt *oa, long long n, artno_t base, int entries, artno_t startNo, artno_t endNo);
-#endif
-#ifndef USE_ZLIB
-static int gzipOnlyData(Group *group, const char *dirPath, artno_t startNo, artno_t endNo, int dataEntries);
-#endif
 static void groupGone(Group *group, const char *what);
 static int createTempFile(const char *path);
 static int writeActiveField(Group *group, const char *tok, const char *data);
@@ -280,7 +272,6 @@ int CompressDataOpt = 0;
 int CompressedFiles = 0;
 int CompressFailed = 0;
 int CompressEligible = 0;
-int NeedZlibGroups = 0;
 int RewriteFailed = 0;		/* groups whose -R rewrite failed */
 char *Wild;
 bucket_t *dexpover_msgid_hash;
@@ -431,12 +422,7 @@ main(int ac, char **av)
 	    UseExpireByDays = (*ptr) ? strtol(ptr, NULL, 0) : 1;
 	    break;
 	case 'z':
-#ifdef USE_ZLIB
 	    CompressDataOpt = 1;
-#else
-	    fprintf(stderr, "-z: dexpireover was built without zlib\n");
-	    exit(1);
-#endif
 	    break;
 	/* Common options */
 	case 'C':           /* parsed by LoadDiabloConfig */
@@ -708,7 +694,7 @@ main(int ac, char **av)
 
     if (RewriteFailed)
 	printf("Rewrite failed for %d group(s)\n", RewriteFailed);
-    return((CompressFailed || NeedZlibGroups || RewriteFailed) ? 1 : 0);
+    return((CompressFailed || RewriteFailed) ? 1 : 0);
 }
 
 /*
@@ -1125,9 +1111,6 @@ ScanDirectories(void)
     }
     if (CompressEligible) {
 	printf("%d files would be compressed\n", CompressEligible);
-    }
-    if (NeedZlibGroups) {
-	printf("%d group(s) not rewritten: compressed overview data needs a zlib build\n", NeedZlibGroups);
     }
 
 }
@@ -1954,8 +1937,8 @@ ProcessOverviewFile(const char *dirPath, const char *name, int type, int top)
 	printf("Maps to group: %s\n", group->gr_GroupName);
 
     /* found missing while working on another of its files */
-    if ((group->gr_State & (GRF_GONE | GRF_NEEDZLIB)) ||
-	(groupZ != NULL && (groupZ->gr_State & (GRF_GONE | GRF_NEEDZLIB))))
+    if ((group->gr_State & GRF_GONE) ||
+	(groupZ != NULL && (groupZ->gr_State & GRF_GONE)))
 	return;
 
     if (type == 1) {
@@ -2060,21 +2043,6 @@ again:
 		    group->gr_StartNo = group->gr_EndNo - oh.oh_MaxArts + 1;
 		    group->gr_State |= GRF_EDITEDBEG | GRF_MODIFIED;
 		}
-
-#ifndef USE_ZLIB
-		/*
-		 * -R cannot read a .gz data file without zlib and would
-		 * delete it: leave all files of the group as they are.
-		 */
-		if (RewriteDataOpt > 0 &&
-		    gzipOnlyData(group, dirPath, group->gr_StartNo,
-					group->gr_EndNo, OldDataEntries)) {
-		    group->gr_State |= GRF_NEEDZLIB;
-		    group->gr_State &= ~GRF_MODIFIED;	/* no NB write-back */
-		    close(fd);
-		    return;
-		}
-#endif
 
 		/*
 		 * -R: a group is not rewritten when it shares its data file
@@ -3278,14 +3246,12 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
     int ok = 1;
     char ovPath1[PATH_MAX];
     char ovPath2[PATH_MAX];
-#ifdef USE_ZLIB
     int tmpfd;
     unsigned char *zmap, *tmpmap, *zpos;
     size_t hl;
     unsigned long zlen;
     z_stream z;
     int code;
-#endif
 
     /*
      * If not for real, do not do anything
@@ -3376,16 +3342,6 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
     if (group->gr_State & GRF_MODIFIED)
 	startNo = group->gr_StartNo;
 
-#ifndef USE_ZLIB
-    /* the range may have moved since the check before the resize */
-    if (gzipOnlyData(group, dirPath, startNo, endNo, oldDataEntries)) {
-	group->gr_State |= GRF_NEEDZLIB;
-	xunmap((void *)oaBase, n * sizeof(OverArt));
-	free(oaBaseNew);
-	return(0);
-    }
-#endif
-
     /*
      * Scan entire overview index, building replacement data.* files on the
      * fly.  We have already cleaned it up, so there should not be any
@@ -3457,7 +3413,6 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 			}
 		    }
 		} else {
-#ifdef USE_ZLIB
 		    snprintf(path, sizeof(path), "%s/%s.gz", dirPath,
 					GFName(group->gr_GroupName,
 					GRPFTYPE_DATA, cacheArtBase, 0,
@@ -3563,7 +3518,6 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 			printf("Unable to open %s: %s\n", path, strerror(errno));
 			ok = 0;
 		    }
-#endif
 		}
 		if (cfd >= 0)
 		    close(cfd);
@@ -3810,7 +3764,6 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
     return(0);
 }
 
-#ifdef USE_ZLIB
 /*
  * rangeHasData() - the index oa (n slots) has a record with overview data
  * (a data offset, not a trackonly record) for articles base .. base +
@@ -3831,7 +3784,6 @@ rangeHasData(const OverArt *oa, long long n, artno_t base, int entries, artno_t 
     }
     return(0);
 }
-#endif
 
 /*
  * rangeHasRecords() - the new index oa (n slots) has a record in the data.
@@ -4225,42 +4177,6 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
     }
     return(0);
 }
-
-#ifndef USE_ZLIB
-/*
- * gzipOnlyData() - without zlib a .gz data file (made by dexpireover -z)
- * cannot be read.  Return 1, with a message, if a data file in the range
- * exists only as .gz.
- */
-static int
-gzipOnlyData(Group *group, const char *dirPath, artno_t startNo, artno_t endNo, int dataEntries)
-{
-    char path[PATH_MAX];
-    struct stat st;
-    artno_t artNo;
-
-    if (dataEntries <= 0 || startNo > endNo)
-	return(0);
-    for (artNo = startNo & ~((artno_t)dataEntries - 1); artNo <= endNo;
-						artNo += dataEntries) {
-	const char *name = GFName(group->gr_GroupName, GRPFTYPE_DATA, artNo,
-					0, group->gr_Iter,
-					&DOpts.ReaderGroupHashMethod);
-
-	snprintf(path, sizeof(path), "%s/%s", dirPath, name);
-	if (stat(path, &st) == 0)
-	    continue;
-	snprintf(path, sizeof(path), "%s/%s.gz", dirPath, name);
-	if (stat(path, &st) != 0)
-	    continue;
-	fprintf(stderr, "group %s not rewritten: compressed overview data %s needs a zlib build\n",
-					group->gr_GroupName, path);
-	++NeedZlibGroups;
-	return(1);
-    }
-    return(0);
-}
-#endif
 
 int
 nearestPower(int n)
