@@ -368,15 +368,13 @@ LogProgEnded(pid_t pid, const char *how)
     for (i = 0; pid > 0 && i < (int)arysize(logs); ++i) {
 	LogInfo *LI = logs[i];
 
-	if (LI->Pid != pid)
-	    continue;
+	if (LI->Pid != pid || LI->Fd == NULL)
+	    continue;		/* not the program this log writes to */
 	syslog(LOG_ERR, "log program %s (pid %d) ended (%s), logging to syslog until it is started again",
 	    LI->Fname + 1, (int)pid, how);
 	LI->Pid = -1;
-	if (LI->Fd != NULL) {
-	    fclose(LI->Fd);
-	    LI->Fd = NULL;
-	}
+	fclose(LI->Fd);
+	LI->Fd = NULL;
 	LI->LastInode = 0;
 	LI->UseSyslog = 1;
 	LI->NextCheck = time(NULL) + 10;
