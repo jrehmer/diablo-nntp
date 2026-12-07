@@ -1921,9 +1921,6 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			       (strcmp(s1, "maxqueue") == 0)) {
 			if (nf && s2) {
 			    nf->nf_LinkInfo.li_MaxQueueFile = atoi(s2);
-			    /* a negative value is inherited as if unset */
-			    nf->nf_LinkInfo.li_MaxQueueSet =
-				(nf->nf_LinkInfo.li_MaxQueueFile >= 0);
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "headfeed") == 0) {
@@ -2398,7 +2395,6 @@ setLinkGLOBAL(NewslinkInfo *nf)
     nf->li_ReconnectDelay = -1;
     nf->li_Notify = 0;
     nf->li_MaxQueueFile = 0;
-    nf->li_MaxQueueSet = 0;	/* not set: dspoolout's default applies */
     nf->li_HeadFeed = 0;
     nf->li_PreserveBytes = 0;
     nf->li_GenLines = 0;
@@ -2439,7 +2435,6 @@ setLinkStart(NewslinkInfo *nf)
     nf->li_ReconnectDelay = -1;
     nf->li_Notify = -1;
     nf->li_MaxQueueFile = -1;
-    nf->li_MaxQueueSet = 0;
     nf->li_HeadFeed = -1;
     nf->li_PreserveBytes = -1;
     nf->li_GenLines = -1;
@@ -2489,10 +2484,8 @@ setLinkDefaults(NewslinkInfo *nf, NewslinkInfo *gl)
 	nf->li_ReconnectDelay = gl->li_ReconnectDelay;
     if (nf->li_Notify < 0 && gl->li_Notify >= 0)
 	nf->li_Notify = gl->li_Notify;
-    if (nf->li_MaxQueueFile < 0 && gl->li_MaxQueueFile >= 0) {
+    if (nf->li_MaxQueueFile < 0 && gl->li_MaxQueueFile >= 0)
 	nf->li_MaxQueueFile = gl->li_MaxQueueFile;
-	nf->li_MaxQueueSet = gl->li_MaxQueueSet;
-    }
     if (nf->li_HeadFeed < 0 && gl->li_HeadFeed >= 0)
 	nf->li_HeadFeed = gl->li_HeadFeed;
     if (nf->li_PreserveBytes < 0 && gl->li_PreserveBytes >= 0)

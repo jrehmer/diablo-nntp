@@ -21,11 +21,6 @@
 #define SF_NOTIFY	0x0100
 #define SF_RTONLY	0x0200	/* realtime and nobatch: a realtime-only feed */
 
-/*
- * Queue files kept for a realtime-only feed without a maxqueue (D-425).
- */
-#define RTONLY_MAXQUEUE	2
-
 #define MAXLOGARTS      80   /* maximal length of the logarts string */
 
 int MaxRun = 2;
@@ -417,7 +412,6 @@ processDspoolout(const char *fname, char *qFile)
 		    !SlashLabel(spoolFile, fname, lineNo, pass)
 		) {
 		    int maxq = -1;
-		    int maxqSet = 0;
 		    int port = -1;
 		    int maxr = MaxRun;
 		    int delay = 0;
@@ -438,11 +432,6 @@ processDspoolout(const char *fname, char *qFile)
 			while ((maxqStr = strtok(NULL, " \t\n")) != NULL) {
 			    if (strtol(maxqStr, NULL, 0) > 0) {
 				maxq = strtol(maxqStr, NULL, 0);
-				maxqSet = 1;
-			    } else if (strspn(maxqStr, "0") == strlen(maxqStr)) {
-				/* maxqueue 0: keep every queue file */
-				maxq = 0;
-				maxqSet = 1;
 			    } else if (strcmp(maxqStr, "xreplic") == 0) {
 				/* Legacy keyword, intentionally accepted as a no-op.
 				 * XREPLIC has not been supported since Diablo 1.08.
@@ -554,7 +543,6 @@ processDspoolout(const char *fname, char *qFile)
 			li.li_LogAfter = -1;
 			li.li_HostName = hostName;
 			li.li_MaxQueueFile = maxq;
-			li.li_MaxQueueSet = maxqSet;
 			li.li_MaxParallel = maxr;
 			li.li_Port = port;
 			li.li_StartDelay = delay;
@@ -611,32 +599,10 @@ processDspoolout(const char *fname, char *qFile)
 }
 
 /*
- * Remove a queue file of the label spoolFile past the queue limit.  With
- * keepLocked (the default limit of a realtime-only feed), a file that a
- * dnewslink has locked (a realtime dnewslink still reading the file
- * dspoolout rotated away from it) is left for a later run, the lock is
- * held across the remove, and each file removed is logged.
- */
-static void
-RemoveQueueFile(const char *spoolFile, const char *path, int keepLocked)
-{
-    int fd;
-
-    if (!keepLocked) {
-	remove(path);
-	return;
-    }
-    if ((fd = open(path, O_RDWR)) < 0)
-	return;
-    if (xflock(fd, XLOCK_EX|XLOCK_NB) == 0 && remove(path) == 0)
-	logit(LOG_NOTICE, "label %s: removed queue file %s, older than the last %d sequence numbers kept on a realtime nobatch feed without maxqueue; its articles are not sent",
-	    spoolFile, path, RTONLY_MAXQUEUE);
-    close(fd);
-}
-
-/*
  * Whether a dnewslink has the queue file spoolFile.S<seq> locked.  A file
- * that is not there, or cannot be opened, is not locked.
+ * that is not there is not locked.  One that cannot be opened for another
+ * reason (EMFILE, EACCES, an I/O error) counts as locked, so the caller
+ * waits rather than act on a lock it could not test; that is logged.
  */
 static int
 QueueFileLocked(const char *spoolFile, int seq)
@@ -647,8 +613,13 @@ QueueFileLocked(const char *spoolFile, int seq)
 
     if (snprintf(path, sizeof(path), "%s.S%05d", spoolFile, seq) >= (int)sizeof(path))
 	return(0);
-    if ((fd = open(path, O_RDWR)) < 0)
-	return(0);
+    if ((fd = open(path, O_RDWR)) < 0) {
+	if (errno == ENOENT)
+	    return(0);
+	logit(LOG_ERR, "label %s: cannot open queue file %s to test its lock: %s; the active file is not rotated in this run",
+	    spoolFile, path, strerror(errno));
+	return(1);
+    }
     if (xflock(fd, XLOCK_EX|XLOCK_NB) < 0)
 	locked = 1;
     else
@@ -687,8 +658,6 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
     char logafterStr[32];
     char greetStr[32];
     char reconnectStr[32];
-    int maxQueue = li->li_MaxQueueFile;
-    int keepLocked = 0;
 
     if (VerboseOpt)
 	printf("spool_file(%s, %d, %s, %d)\n",
@@ -789,45 +758,17 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
     }
 
     /*
-     * A realtime-only feed (realtime and nobatch) runs no batch dnewslink,
-     * so nothing sends a queue file that the realtime dnewslink did not
-     * finish: without a maxqueue they would pile up for good.  Keep the
-     * queue files of the last RTONLY_MAXQUEUE sequence numbers (the last
-     * rotations, also when their files were sent and removed).  A
-     * maxqueue that is set (in the label or GLOBAL, or the dnntpspool.ctl
-     * field) is used as it is, and 0 there keeps every queue file.
-     */
-    if (!li->li_MaxQueueSet && (flags & SF_RTONLY)) {
-	maxQueue = RTONLY_MAXQUEUE;
-	keepLocked = 1;
-    }
-
-    /*
      * Discard beginning sequence numbers that are now deleted, or
      * delete queue files that are too old.
      */
 
     while (begSeq < endSeq) {
 	snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, begSeq);
-	if (maxQueue > 0 && begSeq < endSeq - maxQueue)
-	    RemoveQueueFile(spoolFile, newFile, keepLocked);
+	if (li->li_MaxQueueFile > 0 && begSeq < endSeq - li->li_MaxQueueFile)
+	    remove(newFile);
 	if (stat(newFile, &st) == 0)
 	    break;
 	++begSeq;
-    }
-
-    /*
-     * A locked file left above keeps the sequence start (begSeq), but the
-     * other files past the limit behind it go all the same: a slow
-     * dnewslink must not keep the rotations after its file.
-     */
-    if (keepLocked) {
-	int seq;
-
-	for (seq = begSeq + 1; seq < endSeq - maxQueue; ++seq) {
-	    snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, seq);
-	    RemoveQueueFile(spoolFile, newFile, 1);
-	}
     }
 
     /*
