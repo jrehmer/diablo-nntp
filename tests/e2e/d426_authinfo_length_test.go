@@ -220,6 +220,52 @@ func TestD426RadiusLongPassword(t *testing.T) {
 	}
 }
 
+// TestD426RadiusLongUser: RADIUS's User-Name carries at most 253 octets (RFC 2865 5.1). A user
+// of 253 octets logs in through RADIUS, and the server gets all of it. A user of 254 octets
+// (AUTHINFO takes it) whose first 253 are that user, with the same password, is refused (481)
+// and no request goes out: the library does not build one with a User-Name of more than 253
+// octets, so the name is never sent cut. Skipped without RADIUS. Fails on 96b09602 (a user of
+// 64 or more characters got 501).
+func TestD426RadiusLongUser(t *testing.T) {
+	ok, radcli := radiusBuild(t)
+	if !ok {
+		t.Skip("dreaderd is built without RADIUS support (RADIUS_ENABLED)")
+	}
+	if !radcli && radiusNoMsgAuth(t) {
+		t.Skip("this libradius cannot add a Message-Authenticator: every RADIUS login is refused")
+	}
+	user := longAuthName("ru", 253)
+	srv := startFakeRadius(t, "testing123", map[string]radiusUser{user: {pass: "secret"}})
+	conf := filepath.Join(t.TempDir(), "radius.conf")
+	if err := os.WriteFile(conf, []byte(fmt.Sprintf("auth 127.0.0.1:%d testing123 2 1\n", srv.port())), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := radiusSite(t, conf)
+	login := func(user string) int {
+		c := s.Reader(t)
+		defer c.Close()
+		c.ExpectCmd(381, "AUTHINFO USER %s", user)
+		code, _ := c.Cmd("AUTHINFO PASS secret")
+		return code
+	}
+	if code := login(user); code != 281 {
+		t.Errorf("a user of 253 octets: %d, want 281", code)
+	}
+	if code := login(user + "x"); code != 481 {
+		t.Errorf("a user of 254 octets whose first 253 are a RADIUS user: %d, want 481", code)
+	}
+	n := 0
+	for _, r := range srv.requests() {
+		if r.user != user {
+			t.Errorf("the server got a User-Name of %d octets, want only the user of 253", len(r.user))
+		}
+		n++
+	}
+	if n != 1 {
+		t.Errorf("the server got %d requests, want 1 (the user of 253 octets)", n)
+	}
+}
+
 // TestD426ServerLoginLength: dreaderd's own login to a spool server (dserver.hosts login= and
 // password=) of 100 characters each is sent whole: the server (which wants that login) serves
 // the article. A password of 255 characters is not used, with a log line, and no AUTHINFO PASS

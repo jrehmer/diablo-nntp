@@ -215,17 +215,20 @@ func configNamesSite(t *testing.T, conf map[string]string) (*Site, *fakeserver.S
 	return s, st, pc
 }
 
-// TestD427ReaderConfigNames: readerhostname and readerpath of 100 and 255 characters from
+// TestD427ReaderConfigNames: readerhostname and readerpath of 100, 245 and 255 characters from
 // diablo.config. The greeting names the host whole, with news@host as newsadmin when that fits
-// (255 characters: none, and a warning in the log); a post gets "Path: <readerpath>!.POSTED!
+// (255 characters: none, and a warning in the log) and the greeting stays within RFC 3977's 512
+// octets with it (245 characters: news@host has 250, the greeting would have 537 octets, so it
+// leaves the newsadmin out; no warning); a post gets "Path: <readerpath>!.POSTED!
 // not-for-mail" and Injection-Info names readerpath; a post without Message-ID gets one of at
-// most 250 octets whose domain is readerhostname or, when that does not fit, its last labels;
-// an article read gets "Path: <readerhostname>!..." from the spool server and, with readercache
-// on, from the cache too, also when its Path is 8000 characters long (the line is cut to the
-// 8 KB buffer, the session goes on). Fails on e58dade1: the names were cut to 63 characters
-// (255: the diablo.config line was too long).
+// most 249 octets (MsgId() takes fewer than 250) whose domain is readerhostname or, when that
+// does not fit, its last labels; an article read gets "Path: <readerhostname>!..." from the
+// spool server and, with readercache on, from the cache too, also when its Path is 8000
+// characters long (the line is cut to the 8 KB buffer, the session goes on). Fails on
+// e58dade1: the names were cut to 63 characters (255: the diablo.config line was too long);
+// the 245 case fails on 53d432c9 (a greeting of 537 octets).
 func TestD427ReaderConfigNames(t *testing.T) {
-	for _, n := range []int{100, 255} {
+	for _, n := range []int{100, 245, 255} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			host := dnsName("rh", n)
 			path := dnsName("rp", n)
@@ -239,10 +242,19 @@ func TestD427ReaderConfigNames(t *testing.T) {
 				if !strings.Contains(generalLog(s), admin+" is too long for the default newsadmin (at most 255 characters), none set") {
 					t.Errorf("no warning for the default newsadmin %s of %d characters", admin, len(admin))
 				}
+			} else if len(want)+2 > 512 {
+				want = "200 " + host + " NNRP Service Ready (posting ok)."
+				if strings.Contains(generalLog(s), "is too long for the default newsadmin") {
+					t.Errorf("a warning for the default newsadmin %s of %d characters, which fits its field", admin, len(admin))
+				}
 			}
 			c := s.Reader(t)
-			if g := strings.TrimSpace(c.Greeting); g != want {
+			g := strings.TrimRight(c.Greeting, "\r\n")
+			if g != want {
 				t.Errorf("greeting %q, want %q", g, want)
+			}
+			if len(g)+2 > 512 {
+				t.Errorf("greeting of %d octets with CRLF, want at most 512 (RFC 3977 3.1)", len(g)+2)
 			}
 
 			// a post without Message-ID
@@ -255,8 +267,8 @@ func TestD427ReaderConfigNames(t *testing.T) {
 			}
 			mid := headerValue(head, "Message-ID")
 			at := strings.LastIndex(mid, "@")
-			if len(mid) > 250 || at < 0 || !strings.HasSuffix(mid, ">") {
-				t.Fatalf("generated Message-ID %q (%d octets), want at most 250", mid, len(mid))
+			if len(mid) > 249 || at < 0 || !strings.HasSuffix(mid, ">") {
+				t.Fatalf("generated Message-ID %q (%d octets), want at most 249", mid, len(mid))
 			}
 			dom := mid[at+1 : len(mid)-1]
 			if dom != host && (dom == "" || !strings.HasSuffix(host, "."+dom)) {
@@ -346,22 +358,37 @@ func TestD427ReaderConfigNamesRefused(t *testing.T) {
 
 // TestD427AccessLongNames: in dreader.access, hostname, clustername, postpath and newsadmin of
 // 255 characters are taken whole (greeting, Path of a post, Path of an article read), and one
-// of 256 characters is refused (TestAccessLongClusterNameRefused). Fails on e58dade1: values
-// of 64 or more were refused.
+// of 256 characters is refused (TestAccessLongClusterNameRefused). A host name and newsadmin of
+// 255 characters do not fit in one response line of RFC 3977's 512 octets (3.1): the greeting
+// and a refusal (a second connection over maxconnperhost 1) name the host whole and leave the
+// newsadmin out. Fails on e58dade1: values of 64 or more were refused; fails on 53d432c9: the
+// greeting had 552 octets and the refusal 563.
 func TestD427AccessLongNames(t *testing.T) {
 	host, cluster, path := dnsName("hn", 255), dnsName("cn", 255), dnsName("pp", 255)
 	admin := "news@" + dnsName("na", 250)
 	access := "vserverdef DEFAULT\n    hostname " + host + "\n    clustername " + cluster +
 		"\n    postpath " + path + "\n    newsadmin " + admin + "\nend\n" +
-		"readerdef rp\n    read yes\n    post yes\nend\n" +
+		"readerdef rp\n    read yes\n    post yes\n    maxconnperhost 1\nend\n" +
 		"readerdef feed\n    feed yes\nend\n" +
 		"access 127.0.0.1 rp\naccess " + PeerIP + " feed\n"
 	st, spool := spoolStore(t)
 	pc, post := newPostCapture(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Post: post, Access: access})
 	c := s.Reader(t)
-	if g, want := strings.TrimSpace(c.Greeting), "200 "+host+" NNRP Service Ready - "+admin+" (posting ok)."; g != want {
+	g := strings.TrimRight(c.Greeting, "\r\n")
+	if want := "200 " + host + " NNRP Service Ready (posting ok)."; g != want {
 		t.Errorf("greeting %q, want %q", g, want)
+	}
+	if len(g)+2 > 512 {
+		t.Errorf("greeting of %d octets with CRLF, want at most 512 (RFC 3977 3.1)", len(g)+2)
+	}
+	// c is the one connection maxconnperhost allows
+	r := firstLine(t, s.Addr)
+	if want := "400 " + host + ": Too many connections from your host (max 1)"; r != want {
+		t.Errorf("second connection: %q, want %q", r, want)
+	}
+	if len(r)+2 > 512 {
+		t.Errorf("refusal of %d octets with CRLF, want at most 512 (RFC 3977 3.1)", len(r)+2)
 	}
 	head := pc.post(t, c, "Message-ID: "+msgID(t))
 	if got, w := headerValue(head, "Path"), path+"!.POSTED!not-for-mail"; got != w {
@@ -374,6 +401,85 @@ func TestD427AccessLongNames(t *testing.T) {
 		t.Errorf("Path of the article read %q, want %q", got, w)
 	}
 	c.ExpectCmd(205, "QUIT")
+}
+
+// TestD427WelcomeLongNames: a welcome text "%h %a" with a host name and newsadmin of 255
+// characters each expands to 511 characters; the greeting is cut to RFC 3977's 512 octets
+// with its CRLF (3.1), with " (posting ok)" kept at its end. Fails on 53d432c9: the greeting
+// had 530 octets.
+func TestD427WelcomeLongNames(t *testing.T) {
+	host := dnsName("wh", 255)
+	admin := "news@" + dnsName("wa", 250)
+	access := "vserverdef DEFAULT\n    hostname " + host + "\n    newsadmin " + admin +
+		"\n    welcome %h %a\nend\n" +
+		"readerdef rp\n    read yes\n    post yes\nend\n" +
+		"readerdef feed\n    feed yes\nend\n" +
+		"access 127.0.0.1 rp\naccess " + PeerIP + " feed\n"
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access})
+	g := firstLine(t, s.Addr)
+	want := ("200 " + host + " " + admin)[:512-2-len(" (posting ok)")] + " (posting ok)"
+	if g != want {
+		t.Errorf("greeting %q (%d octets with CRLF), want %q (512)", g, len(g)+2, want)
+	}
+}
+
+// postToFeederAccess is postToFeederSite with this dreader.access.
+func postToFeederAccess(t *testing.T, access string) (*Site, *Site) {
+	t.Helper()
+	feeds := DefaultNewsfeeds + "label reader\n    inhost 127.0.0.1\n    addgroup *\nend\n"
+	feeder := NewSite(t, SiteOptions{Newsfeeds: feeds})
+	_, spool := spoolStore(t)
+	port := strings.TrimPrefix(feeder.Addr, "127.0.0.1:")
+	hosts := "127.0.0.1\ts1p" + strings.TrimPrefix(spool.Addr(), "127.0.0.1:") + "\n" +
+		"127.0.0.1\to1p" + port + "\n"
+	return NewReaderSite(t, ReaderOptions{Spool: spool, Access: access, Files: map[string]string{"dserver.hosts": hosts}}), feeder
+}
+
+// TestD427GeneratedMessageIDFeeder: the Message-ID dreaderd makes for a post without one
+// (named in the 340 reply) has at most 249 octets, as MsgId() (lib/msgid.c) takes only ids
+// shorter than MAXMSGIDLEN (250): the feeder checks the IHAVE of the post with it. The post
+// reaches a real diablo, which then serves it by that id. The two cluster names, of 255 and
+// 254 characters, are of one-character labels, the second with a last label of two: one has
+// a suffix of each odd length, the other of each even one, so one of them has a suffix that
+// fills the room left in the id exactly. Fails on 53d432c9: that one got an id of 250 octets,
+// which the feeder refused.
+func TestD427GeneratedMessageIDFeeder(t *testing.T) {
+	for _, tc := range []struct{ name, cluster string }{
+		{"odd", "a" + strings.Repeat(".a", 127)},   // 255 characters: suffixes of 1, 3, ..., 253
+		{"even", strings.Repeat("a.", 126) + "aa"}, // 254 characters: suffixes of 2, 4, ..., 252
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			access := "vserverdef DEFAULT\n    hostname " + PathHost + "\n    clustername " + tc.cluster + "\nend\n" +
+				"readerdef rp\n    read yes\n    post yes\nend\n" +
+				"readerdef feed\n    feed yes\nend\n" +
+				"access 127.0.0.1 rp\naccess " + PeerIP + " feed\n"
+			s, feeder := postToFeederAccess(t, access)
+			c := s.Reader(t)
+			defer c.Close()
+			line := c.ExpectCmd(340, "POST")
+			lt, gt := strings.Index(line, "<"), strings.LastIndex(line, ">")
+			if lt < 0 || gt < lt {
+				t.Fatalf("340 reply %q has no Message-ID", line)
+			}
+			id := line[lt : gt+1]
+			if len(id) > 249 {
+				t.Errorf("generated Message-ID of %d octets, want at most 249: %s", len(id), id)
+			}
+			c.MustSend(client.Stuff([]string{
+				"From: E2E Poster <poster@example.invalid>",
+				"Newsgroups: e2e.test",
+				"Subject: generated id",
+				"", "body"}))
+			c.Deadline = 20 * time.Second
+			if code, l, err := c.ReadStatus(); code != 240 {
+				t.Fatalf("POST reply %d %q (%v), want 240", code, l, err)
+			}
+			if body := feederBody(t, feeder, id); strings.Join(body, "|") != "body" {
+				t.Errorf("body at the feeder %q, want %q", body, "body")
+			}
+		})
+	}
 }
 
 // feedPostingHost offers n articles with this NNTP-Posting-Host (and different Message-IDs)
