@@ -383,8 +383,12 @@ msgIdHashIs(const char *mv, int mlen, hash_t msgHash)
  *	number is the Xref:'s (AssignArticleNo()).  That Xref: is the last
  *	one of the header (overHeaderScan()), or, for a header that ends
  *	with a bare LF, the line WriteOverview() wrote after it
- *	(readerXrefLine()).  Without an entry for group the hash of the
- *	Message-ID must be msgHash.
+ *	(readerXrefLine()).  The hash of the Message-ID must be msgHash as
+ *	well, with or without such an entry: in xref slave mode a lower
+ *	number can come later and take the slot of artNo's record, and
+ *	artNo's own header, the same length, can lie at that record's
+ *	offset in artNo's data file, its Xref: naming artNo; the record,
+ *	with its size and lines, is the other article's.
  */
 int
 OverHeaderIsArticle(const char *r, int len, const char *group, artno_t artNo, hash_t msgHash)
@@ -396,11 +400,13 @@ OverHeaderIsArticle(const char *r, int len, const char *group, artno_t artNo, ha
     artno_t n;
 
     overHeaderScan(r, len, &mv, &mlen, &xv, &xlen);
+    if (!msgIdHashIs(mv, mlen, msgHash))
+	return(0);
     if (xv != NULL && xrefNumber(xv, xlen, group, &n))
 	return(n == artNo);
     if (readerXrefLine(r, len, &xv, &xlen) && xrefNumber(xv, xlen, group, &n))
 	return(n == artNo);
-    return(msgIdHashIs(mv, mlen, msgHash));
+    return(1);
 }
 
 /*

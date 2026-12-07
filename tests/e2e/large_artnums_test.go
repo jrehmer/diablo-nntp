@@ -1016,14 +1016,13 @@ func TestDgrpctlMasscancelUnreadableBlock(t *testing.T) {
 	}
 }
 
-// TestDgrpctlMasscancelSlaveOrder: in xref slave mode the numbers come from the Xref: and can
-// arrive out of order. C = 2^31+1 is fed first, then A = 1 on the same slot (A's record replaces
-// C's); both are the first in their data files and the same length (dreadover). "dgrpctl
-// masscancel" of A's Message-ID meets the slot at C, whose data file holds C's own header at
-// A's offset, with C in its Xref:; the Message-ID is C's, not A's, so the walk goes on and
-// reports e2e.test:1. Passes on 27b94d16 too (coverage of the Message-ID hash check of
-// massCancelNumber(): with the Xref: number alone it reported e2e.test:2147483649).
-func TestDgrpctlMasscancelSlaveOrder(t *testing.T) {
+// newSlaveOrderSite: in xref slave mode the numbers come from the Xref: and can arrive out of
+// order. C = 2^31+1 is fed first, then A = 1 on the same slot (A's record replaces C's); both
+// are the first in their data files and the same length (dreadover), so C's data file holds
+// C's own header at A's offset, with C in its Xref:. NB stays 1 and NE is C. It returns the
+// site and the Message-IDs of A and C.
+func newSlaveOrderSite(t *testing.T) (*Site, string, string) {
+	t.Helper()
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readerxrefslavehost": PathHost}})
 	id := msgID(t)
@@ -1040,10 +1039,61 @@ func TestDgrpctlMasscancelSlaveOrder(t *testing.T) {
 	if sizeA := largeRecordSize(t, s, "e2e.test", 1); sizeC == "" || sizeA != sizeC {
 		t.Fatalf("overview record sizes of %d and 1: %q and %q, want the same (the test's premise)", int64(staleS), sizeC, sizeA)
 	}
+	return s, idA, idC
+}
+
+// TestDgrpctlMasscancelSlaveOrder: in the fixture of newSlaveOrderSite "dgrpctl masscancel" of
+// A's Message-ID meets the slot at C, whose data file holds C's own header at A's offset, with
+// C in its Xref:; the Message-ID is C's, not A's, so the walk goes on and reports e2e.test:1.
+// Passes on 27b94d16 too (coverage of the Message-ID hash check of massCancelNumber(): with the
+// Xref: number alone it reported e2e.test:2147483649).
+func TestDgrpctlMasscancelSlaveOrder(t *testing.T) {
+	s, idA, _ := newSlaveOrderSite(t)
 	out, err := runWith(t, s, idA+"\n", nil, "dgrpctl", "masscancel", "e2e.test")
 	if want := ">> cancelled e2e.test:1\n"; err != nil || !strings.Contains(out, want) ||
 		strings.Count(out, ">> cancelled") != 1 {
 		t.Errorf("dgrpctl masscancel %s (err %v): %q, want %q", idA, err, out, want)
+	}
+}
+
+// TestReaderLargeArtnumsSlaveOrder: in the fixture of newSlaveOrderSite the slot of C holds A's
+// record. C's own header lies at that record's offset in C's data file and names C in its
+// Xref:, but the record (its Message-ID hash, size and lines) is A's: above 2^31-1 a record
+// counts only if the header read for it also has the record's Message-ID hash
+// (OverHeaderIsArticle()). STAT, HEAD, BODY and ARTICLE of C answer 423, and OVER, XOVER, HDR,
+// XHDR, XPAT and LISTGROUP of C list nothing, as for any number whose record is gone; A lies
+// 2^31 below C, outside the window of a command by number (ArtNoWindow()), and answers 423 too.
+// **Fails** on a3f3aba8: the Xref: number alone decided, so STAT C answered "223 2147483649
+// <C's Message-ID>" and OVER C listed C's header with A's byte and line counts.
+func TestReaderLargeArtnumsSlaveOrder(t *testing.T) {
+	s, _, _ := newSlaveOrderSite(t)
+	ls := &largeSite{s: s, first: staleS}
+	for _, verb := range []string{"STAT", "HEAD", "BODY", "ARTICLE"} {
+		for _, no := range []int64{staleS, 1} {
+			if code, line := ls.reply(t, fmt.Sprintf("%s %d", verb, no)); code != 423 {
+				t.Errorf("%s %d: %q, want 423", verb, no, line)
+			}
+		}
+	}
+	for _, r := range []struct {
+		code int
+		cmd  string
+	}{
+		{224, fmt.Sprintf("OVER %d", staleS)},
+		{224, fmt.Sprintf("XOVER %d-", staleS-1)},
+		{225, fmt.Sprintf("HDR Subject %d", staleS)},
+		{221, fmt.Sprintf("XHDR Subject %d", staleS)},
+		{221, fmt.Sprintf("XPAT Subject %d *", staleS)},
+		{211, fmt.Sprintf("LISTGROUP e2e.test %d-", staleS-1)},
+	} {
+		if got := ls.list(t, r.code, r.cmd); len(got) != 0 {
+			t.Errorf("%s: %q, want nothing", r.cmd, got)
+		}
+	}
+	for _, l := range strings.Split(generalLog(s), "\n") {
+		if strings.Contains(l, "corrupt overview entry") {
+			t.Errorf("general.log: %s", l)
+		}
 	}
 }
 
