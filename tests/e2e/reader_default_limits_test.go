@@ -69,7 +69,7 @@ func readToClose(nc net.Conn, br *bufio.Reader, wait time.Duration) (lines []str
 func TestReaderInitialTimeoutNoCommand(t *testing.T) {
 	_, spool := spoolStore(t)
 	access := strings.Replace(DefaultReaderAccess, "access 127.0.0.1 rp\n",
-		"readerdef feedread\n    feed yes\n    read yes\nend\naccess 127.0.0.1 rp\naccess 127.0.0.7 feedread\n", 1)
+		"readerdef feedread\n    feed yes\n    read yes\nend\naccess 127.0.0.1 rp\naccess 127.0.0.4 feedread\n", 1)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access,
 		Config: map[string]string{"readerinitialtimeout": "2"}})
 
@@ -81,7 +81,7 @@ func TestReaderInitialTimeoutNoCommand(t *testing.T) {
 	c := s.Reader(t)
 	c.ExpectCmd(111, "DATE")
 	feed := s.dialFrom(t, PeerIP)
-	peer := s.dialFrom(t, "127.0.0.7")
+	peer := s.dialFrom(t, "127.0.0.4")
 	if !strings.Contains(peer.Greeting, "NNTP-FEED") {
 		t.Fatalf("feed and read peer: greeting %q, want NNTP-FEED", peer.Greeting)
 	}
