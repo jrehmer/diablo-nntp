@@ -705,6 +705,82 @@ end
 	}
 }
 
+// A quiet realtime-only feed gets its replacement active file only after dicmd
+// flush succeeds. Hold the same write lock a realtime dnewslink holds on its
+// rotated file, with no articles arriving to create the active file.
+func TestDspooloutNobatchFlushBeforeCreate(t *testing.T) {
+	for _, cfg := range []struct{ name, legacy string }{
+		{"dnewsfeeds", ""},
+		{"dnntpspool.ctl", "realtime nobatch"},
+	} {
+		t.Run(cfg.name, func(t *testing.T) {
+			peer, _ := newPeer(t, &fakeserver.PeerOptions{})
+			s, q := d425Site(t, peer, "    realtime on\n    nobatch on\n", cfg.legacy)
+			numbered := OutLabel + ".S00000"
+			path := filepath.Join(q, numbered)
+			if err := os.WriteFile(path, d425Entry(0), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			d425Seq(t, q, 0, 1)
+			f, err := os.OpenFile(path, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			lock := syscall.Flock_t{Type: syscall.F_WRLCK, Whence: 0, Start: 0, Len: 0}
+			if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lock); err != nil {
+				t.Fatalf("lock %s: %v", numbered, err)
+			}
+
+			active := filepath.Join(q, OutLabel)
+			checkHold := func(out string) {
+				t.Helper()
+				if !strings.Contains(out, "dspoolout: wait "+OutLabel+" ("+numbered+" locked)") {
+					t.Fatalf("dspoolout did not wait on %s:\n%s", numbered, out)
+				}
+				if strings.Contains(out, d425RunRealtime) || strings.Contains(out, d425RunBatch) {
+					t.Fatalf("dspoolout started a dnewslink while %s was locked:\n%s", numbered, out)
+				}
+				if left := d425Queue(t, q); !slices.Equal(left, []int{0}) {
+					t.Fatalf("queue files while %s was locked: %v, want only S00000", numbered, left)
+				}
+			}
+
+			// Hide the site's link to dbin for one run so the flush command fails.
+			// Site.Run still invokes dspoolout from the real build directory.
+			dbin := filepath.Join(s.Dir, "dbin")
+			hidden := dbin + ".hidden"
+			if err := os.Rename(dbin, hidden); err != nil {
+				t.Fatal(err)
+			}
+			out := s.Run(t, "dspoolout", "-v")
+			if err := os.Rename(hidden, dbin); err != nil {
+				t.Fatal(err)
+			}
+			checkHold(out)
+			if !strings.Contains(out, "dicmd flush failed") {
+				t.Fatalf("expected dicmd flush to fail:\n%s", out)
+			}
+			if _, err := os.Stat(active); !os.IsNotExist(err) {
+				t.Fatalf("active file after failed flush: want ENOENT, got %v", err)
+			}
+
+			out = s.Run(t, "dspoolout", "-v")
+			checkHold(out)
+			if !strings.Contains(out, "211 Flushing feeds") || strings.Contains(out, "dicmd flush failed") {
+				t.Fatalf("expected dicmd flush to succeed:\n%s", out)
+			}
+			st, err := os.Stat(active)
+			if err != nil {
+				t.Fatalf("replacement active file after successful flush: %v", err)
+			}
+			if !st.Mode().IsRegular() || st.Size() != 0 {
+				t.Fatalf("replacement active file: mode %v, size %d, want an empty regular file", st.Mode(), st.Size())
+			}
+		})
+	}
+}
+
 // An open error other than ENOENT leaves the active queue and its entries for the next run.
 func TestDspooloutNobatchQueueLockOpenError(t *testing.T) {
 	so := preloadShim(t, "queueopenfail", d425QueueOpenFail)
