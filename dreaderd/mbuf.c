@@ -167,6 +167,15 @@ MBFlush(Connection *conn, MBufHead *mh)
 	}
     }
 
+    /*
+     * readerinitialtimeout: the time for the first command starts when the
+     * greeting has gone out (co_InitialDeadline -1, set before it was
+     * queued; see HandleReaderMsg())
+     */
+    if (conn->co_InitialDeadline < 0 && mh == &conn->co_TMBuf &&
+	    mh->mh_MBuf == NULL)
+	conn->co_InitialDeadline = MonoMs() + DOpts.ReaderInitialTimeout * 1000.0;
+
     if (mh->mh_Fd >= 0) {
 	if (mh->mh_WError || mh->mh_MBuf == NULL || (desc && desc->d_Timer))
 	    FD_CLR(mh->mh_Fd, &WFds); 

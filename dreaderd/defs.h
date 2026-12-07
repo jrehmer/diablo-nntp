@@ -591,9 +591,10 @@ typedef struct Connection {
     MBufHead	*co_TMZBufP;
     time_t	co_SessionStartTime;
     time_t	co_LastActiveTime;
-    time_t	co_InitialDeadline;	/* readerinitialtimeout: end the session
-					 * after this time unless the client
-					 * sent a command; 0 = none */
+    double	co_InitialDeadline;	/* readerinitialtimeout: end the session
+					 * after this time (MonoMs()) unless the
+					 * client sent a command; -1 = starts
+					 * when the greeting is out; 0 = none */
     int		co_FCounter;
     double	co_ByteCounter;
     int		co_BytesHeader;

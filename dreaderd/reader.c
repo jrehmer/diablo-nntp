@@ -384,7 +384,11 @@ ReaderTask(int fd, const char *id)
 	 * process has none).  Before the commands read in this pass: one
 	 * that came after the time does not count.  While a client may still
 	 * get the 400, select() waits at most a second (above), so the check
-	 * runs within a second of the deadline.
+	 * runs within a second of the deadline.  The deadline is on the
+	 * MonoMs() clock, which a change of the time of day does not move;
+	 * the wall clock here only sets how often the check runs.  A first
+	 * command that comes after the deadline but before the check is
+	 * refused by NNCommand2().
 	 */
 	if (FeedOnlyServer <= 0 && DOpts.ReaderInitialTimeout > 0 &&
 		CurTime.tv_sec != initialcheck) {
@@ -549,29 +553,16 @@ ReaderTask(int fd, const char *id)
 /*
  * readerinitialtimeout: end a reader client that sent no command within the
  * time, with a 400 (RFC 3977 3.2.1), as INN's nnrpd does with its
- * initialtimeout.  Called once a second for each client connection.
+ * initialtimeout.  InitialTimeoutCheck() is called once a second for each
+ * client connection; InitialTimeoutEnd() writes the 400 and ends the session.
  *
  * NNTerminate() only ends the session: the main loop closes the connection
- * once the output still queued (the rest of a rate-limited greeting, then
- * the 400) has gone out, as for any other end of a session.
+ * once the output still queued (such as the 500 replies to lines of only
+ * spaces, then the 400) has gone out, as for any other end of a session.
  */
 static void
-InitialTimeoutCheck(ForkDesc *desc)
+InitialTimeoutEnd(Connection *conn)
 {
-    Connection *conn = desc->d_Data;
-
-    if (conn == NULL || conn->co_InitialDeadline == 0)
-	return;
-    /*
-     * The deadline is a whole second (the second the session started in,
-     * co_SessionStartTime, plus the time): it has passed only once that
-     * second is over, so the client always has at least the full time.
-     */
-    if (CurTime.tv_sec <= conn->co_InitialDeadline) {
-	++InitialPending;
-	return;
-    }
-    conn->co_InitialDeadline = 0;
     logit(LOG_INFO, "timeout initial %s (no command within %d seconds)",
 	conn->co_Auth.dr_Host, DOpts.ReaderInitialTimeout);
     LogCmd(conn, '$', "initial timeout: no command");
@@ -583,7 +574,26 @@ InitialTimeoutCheck(ForkDesc *desc)
      * wake select() pass after pass while a ratelimit timer holds the
      * output still to go.
      */
-    FD_CLR(desc->d_Fd, &RFds);
+    FD_CLR(conn->co_Desc->d_Fd, &RFds);
+}
+
+static void
+InitialTimeoutCheck(ForkDesc *desc)
+{
+    Connection *conn = desc->d_Data;
+
+    if (conn == NULL || conn->co_InitialDeadline == 0)
+	return;
+    /*
+     * -1: the greeting is still going out, the time has not started
+     * (MBFlush() sets the deadline).  Else the deadline is in MonoMs()
+     * milliseconds, the time after the greeting went out.
+     */
+    if (conn->co_InitialDeadline < 0 || MonoMs() < conn->co_InitialDeadline) {
+	++InitialPending;
+	return;
+    }
+    InitialTimeoutEnd(conn);
 }
 
 void
@@ -658,12 +668,16 @@ HandleReaderMsg(ForkDesc *desc)
 		 * readerinitialtimeout: a new reader client has that long
 		 * for its first command (one coming back from AUTHINFO,
 		 * above, has sent it).  Not for a feed (COF_SERVER), which
-		 * every connection of a feed-only process is.
+		 * every connection of a feed-only process is.  The time
+		 * starts once the greeting has gone out (RFC 3977 3.5: the
+		 * client waits for it), which a ratelimit can hold for
+		 * seconds: -1 until then, see MBFlush().  Behind haproxy
+		 * there is no greeting, and the time for the PROXY line
+		 * starts at once.
 		 */
 		if (DOpts.ReaderInitialTimeout > 0 &&
 			(conn->co_Flags & COF_SERVER) == 0) {
-		    conn->co_InitialDeadline = conn->co_SessionStartTime +
-						DOpts.ReaderInitialTimeout;
+		    conn->co_InitialDeadline = -1;
 		    ++InitialPending;
 		}
 		NNWriteHello(conn);
@@ -1582,10 +1596,18 @@ NNCommand2(Connection *conn)
      * The first command stops readerinitialtimeout, login or not.  A blank
      * line (no word, above) or one that starts with a space or tab, such as
      * a line of only spaces and tabs (an empty word, answered 500 below), is
-     * no command and does not.
+     * no command and does not.  A first command after the deadline, read
+     * before the once-a-second check (InitialTimeoutCheck()) has ended the
+     * session, is not taken: the client gets the 400.
      */
-    if (*cmd != '\0')
+    if (*cmd != '\0' && conn->co_InitialDeadline != 0) {
+	if (conn->co_InitialDeadline > 0 &&
+		MonoMs() >= conn->co_InitialDeadline) {
+	    InitialTimeoutEnd(conn);
+	    return;
+	}
 	conn->co_InitialDeadline = 0;
+    }
     {
 	int i;
 
