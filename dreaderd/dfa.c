@@ -373,7 +373,7 @@ NNCopyLocalArticle(Connection *conn, int rs)
                       }
                       dfa->dfa_PBuf[dfa->dfa_PLen++] = dfa->dfa_Buffer[i] ;
                       ptr = i + 1 ;
-                      /* decide at the latest when dfa_PBuf is full (a name of 63 characters or less never gets there) */
+                      /* decide at the latest when dfa_PBuf is full (a cluster name, less than DNSHOSTLEN characters, never gets there) */
                       if (!dfa->dfa_PInLead && (dfa->dfa_PLen - dfa->dfa_PLead > (int)strlen(vs)
                                                  || dfa->dfa_PLen >= DFA_PATHBUF)) {
                           DFAPathDecide(sreq, dfa, vs) ;

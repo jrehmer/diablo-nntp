@@ -6,12 +6,12 @@ import (
 )
 
 // TestConfigLongLine (D-82): LoadDiabloConfig() reads diablo.config with fgets() into a
-// 256 byte buffer, so a comment line of 256 or more characters is read as two lines and
-// the second half ("junk words ...", not a comment) makes every Diablo program exit with
-// "Unknown diablo.config command".
+// buffer (256 bytes then, 1024 since D-427), so a comment line longer than that was read as
+// two lines and the second half ("junk words ...", not a comment) made every Diablo program
+// exit with "Unknown diablo.config command".
 func TestConfigLongLine(t *testing.T) {
-	comment := "# " + strings.Repeat("a long comment, ", 26) + "tail words that are not a command"
-	if len(comment) < 400 {
+	comment := "# " + strings.Repeat("a long comment, ", 70) + "tail words that are not a command"
+	if len(comment) < 1100 {
 		t.Fatalf("test comment is only %d bytes", len(comment))
 	}
 	s := NewSite(t, SiteOptions{NoStart: true})
@@ -31,9 +31,10 @@ func TestConfigLongLine(t *testing.T) {
 }
 
 // TestConfigWhitespaceBeforeComment (D-159): a valid directive followed by so much white
-// space that its "# comment" starts beyond the 255 characters read at a time is no long
-// line; only the directive counts. It was rejected as "line too long". A # directly after
-// a word is no comment: that line is still too long, and so is a tail that is not a comment.
+// space that its "# comment" starts beyond the 1023 characters read at a time (255 before
+// D-427) is no long line; only the directive counts. It was rejected as "line too long". A #
+// directly after a word is no comment: that line is still too long, and so is a tail that is
+// not a comment.
 func TestConfigWhitespaceBeforeComment(t *testing.T) {
 	s := NewSite(t, SiteOptions{NoStart: true})
 	conf := strings.SplitN(s.ReadFile(t, "diablo.config"), "\n", 2)
@@ -45,11 +46,11 @@ func TestConfigWhitespaceBeforeComment(t *testing.T) {
 		name, line string
 		long       bool
 	}{
-		{"spaces then comment", pad + strings.Repeat(" ", 300) + "# a comment", false},
-		{"tab then comment", pad + strings.Repeat(" ", 250) + "\t# a comment", false},
-		{"comment starts at the first dropped character", pad + strings.Repeat(" ", 255-len(pad)) + "# a comment", false},
-		{"# directly after a word", "remember\t" + strings.Repeat("7", 246) + "#data", true},
-		{"tail that is not a comment", pad + strings.Repeat(" ", 300) + "8", true},
+		{"spaces then comment", pad + strings.Repeat(" ", 1100) + "# a comment", false},
+		{"tab then comment", pad + strings.Repeat(" ", 1018) + "\t# a comment", false},
+		{"comment starts at the first dropped character", pad + strings.Repeat(" ", 1023-len(pad)) + "# a comment", false},
+		{"# directly after a word", "remember\t" + strings.Repeat("7", 1014) + "#data", true},
+		{"tail that is not a comment", pad + strings.Repeat(" ", 1100) + "8", true},
 	} {
 		s.WriteFile(t, "diablo.config", conf[0]+"\n"+c.line+"\n"+conf[1])
 		out, _ := s.TryRun("dicmd", "info")

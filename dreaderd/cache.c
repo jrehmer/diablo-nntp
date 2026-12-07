@@ -668,11 +668,11 @@ DumpArticleFromCache(Connection *conn, const char *map, int size, int grpIter, a
 		int len;
 		int e;
 
+		/* the value is cut to what fits after the cluster name, with CRLF and NUL */
+		e = snprintf(line, sizeof(line), "Xref: %s ", vserver);
 		len = eol - ptr;
-		if (len > sizeof(line) - 100)
-		    len = sizeof(line) - 100;
-		sprintf(line, "Xref: %s ", vserver); 
-		e = strlen(line);
+		if (len > (int)sizeof(line) - e - 3)
+		    len = (int)sizeof(line) - e - 3;
 		memcpy(&line[e], ptr, len);
 		line[e + len] = '\0';
 		strcat(line, "\r\n");
@@ -694,11 +694,11 @@ DumpArticleFromCache(Connection *conn, const char *map, int size, int grpIter, a
 		int len;
 		int e;
 
+		/* the value is cut to what fits after the cluster name, with CRLF and NUL */
+		e = snprintf(line, sizeof(line), "Path: %s!", vserver);
 		len = eol - ptr;
-		if (len > sizeof(line) - 100)
-		    len = sizeof(line) - 100;
-		sprintf(line, "Path: %s!", vserver); 
-		e = strlen(line);
+		if (len > (int)sizeof(line) - e - 3)
+		    len = (int)sizeof(line) - e - 3;
 		memcpy(&line[e], ptr, len);
 		line[e + len] = '\0';
 		strcat(line, "\r\n");

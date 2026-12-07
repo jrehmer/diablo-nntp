@@ -106,7 +106,11 @@ NNTPAuthInfo(Connection *conn, char **pptr)
 	return;
     }
 
-    if (type && args && strlen(args) < 64) {
+    /*
+     * A user or password of up to AUTHLEN - 1 (254) octets, as an
+     * authdef takes them; a longer one gets 501 and is not cut.
+     */
+    if (type && args && strlen(args) < AUTHLEN) {
 	if (strcasecmp(type, "user") == 0) {
 	    strncpy(conn->co_Auth.dr_AuthUser, args,
 				sizeof(conn->co_Auth.dr_AuthUser) - 1);
@@ -828,9 +832,9 @@ DumpOVHeaders(Connection *conn, const char *ovdata, int ovlen)
 	ch = tolower((unsigned char)ovdata[0]);
 	if (*vserver && ch == 'p' && strncasecmp(ovdata, "Path:", 5) == 0) {
 	    int b = 5;
-	    char newpath[256];
+	    char newpath[DNSHOSTLEN + 1];	/* the cluster name and its '!' */
 
-	    sprintf(newpath, "%s!", vserver);
+	    snprintf(newpath, sizeof(newpath), "%s!", vserver);
 
 	    while (b < i && (ovdata[b] == ' ' || ovdata[b] == '\t'))
 		++b;

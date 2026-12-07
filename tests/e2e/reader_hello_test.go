@@ -53,15 +53,17 @@ func TestReaderHAProxyEmptyLine(t *testing.T) {
 // TestReaderWelcomeLong: a welcome text whose expansion is longer than the greeting buffer is
 // cut at its end, and a welcome ending in '%' ends there. Before, the length snprintf()
 // wanted was added unchecked, so the closing '\0' was written past the buffer, and a '%' at
-// the end stepped over the end of the text.
+// the end stepped over the end of the text. The greeting is then cut to RFC 3977's 512 octets
+// with its CRLF (3.1), " (posting ok)" kept: 493 characters of the welcome text. Up to
+// 53d432c9 the whole buffer of 511 went out, a greeting of 530 octets.
 func TestReaderWelcomeLong(t *testing.T) {
 	org := strings.Repeat("o", 127)
 	for _, tc := range []struct {
 		name, welcome, want string
 	}{
-		{"cut in an expansion", strings.Repeat("%o", 4) + "%h", "200 " + strings.Repeat("o", 508) + "e2e (posting ok)"},
-		{"cut in the text", strings.Repeat("%o", 4) + "abcd", "200 " + strings.Repeat("o", 508) + "abc (posting ok)"},
-		{"far past the end", strings.Repeat("%o", 6), "200 " + strings.Repeat("o", 511) + " (posting ok)"},
+		{"cut in an expansion", strings.Repeat("%o", 4) + "%h", "200 " + strings.Repeat("o", 493) + " (posting ok)"},
+		{"cut in the text", strings.Repeat("%o", 4) + "abcd", "200 " + strings.Repeat("o", 493) + " (posting ok)"},
+		{"far past the end", strings.Repeat("%o", 6), "200 " + strings.Repeat("o", 493) + " (posting ok)"},
 		{"percent at the end", "hello %h%", "200 hello " + PathHost + " (posting ok)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

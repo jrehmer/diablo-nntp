@@ -16,6 +16,7 @@ Prototype void SetCurrentGroup(Connection *conn, const char *group);
 Prototype int shash(const char *s);
 Prototype int SetTimeRestrict(TimeRestrict *tr, const char *yymmdd, const char *hhmmss, const char *gmt);
 Prototype void GenerateMessageID(Connection *conn);
+Prototype void ReplyLine(char *buf, size_t size, const char *admin, const char *tail, const char *ctl, ...);
 Prototype void dumpConnectionInfo(Connection *conn);
 Prototype artno_t artno_nb(artno_t nb, artno_t ne, int numberingmode);
 Prototype artno_t artno_ne(artno_t nb, artno_t ne, int numberingmode);
@@ -314,13 +315,34 @@ GenerateMessageID(Connection *conn)
 	MsgIdCounter = 0;
     }
 
-    sprintf(msgid, "<%08lx$%d$%d$%x@%s>",
-	(long)t,
-	MsgIdCounter,
-	(int)getpid(),
-	shash(conn->co_Auth.dr_VServerDef->vs_HostName),
-	conn->co_Auth.dr_VServerDef->vs_ClusterName
-    );
+    /*
+     * A Message-ID has at most MAXMSGIDLEN octets (RFC 5536 3.1.3), and
+     * MsgId() (lib/msgid.c), which dreaderd and the feeder check ids
+     * with, takes one only shorter than that (D-385): the id made here has
+     * at most MAXMSGIDLEN - 1.  The cluster name may have up to 255
+     * characters: of a long one only the last labels that fit are taken (a
+     * domain of the site still).
+     */
+    {
+	const char *dom = conn->co_Auth.dr_VServerDef->vs_ClusterName;
+	int n = snprintf(msgid, sizeof(msgid), "<%08lx$%d$%d$%x@>",
+	    (long)t,
+	    MsgIdCounter,
+	    (int)getpid(),
+	    shash(conn->co_Auth.dr_VServerDef->vs_HostName));
+	int room = MAXMSGIDLEN - 1 - n;
+
+	while ((int)strlen(dom) > room) {
+	    const char *dot = strchr(dom, '.');
+
+	    if (dot == NULL) {
+		dom += strlen(dom) - room;	/* one long label: its end */
+		break;
+	    }
+	    dom = dot + 1;
+	}
+	snprintf(msgid + n - 1, sizeof(msgid) - (n - 1), "%s>", dom);
+    }
     ++MsgIdCounter;
     if (DebugOpt)
 	printf("Generated Message-ID: %s\n", msgid);
@@ -328,6 +350,46 @@ GenerateMessageID(Connection *conn)
     if (conn->co_IHaveMsgId)
 	zfreeStr(&conn->co_MemPool, &conn->co_IHaveMsgId);
     conn->co_IHaveMsgId = zallocStr(&conn->co_MemPool, msgid);
+}
+
+/*
+ * ReplyLine() - a response line in buf (size more than NNTP_MAXREPLY): the
+ * code and text formatted from ctl, then " - " and admin (the newsadmin;
+ * NULL or "" for none), then tail, then CRLF.  A response line has at most
+ * NNTP_MAXREPLY octets with its CRLF (RFC 3977 3.1), and a host name and a
+ * newsadmin of up to 255 characters each do not fit in one together: admin
+ * is left out when the line would be longer with it, and a text that is
+ * too long even without it (a long welcome text) is cut so that tail and
+ * CRLF still fit, before a UTF-8 character that would not fit whole (RFC
+ * 3977 10.2: the text is UTF-8).
+ */
+void
+ReplyLine(char *buf, size_t size, const char *admin, const char *tail, const char *ctl, ...)
+{
+    va_list va;
+    int lim = (size <= NNTP_MAXREPLY) ? (int)size - 1 : NNTP_MAXREPLY;
+    int max = lim - 2 - (int)strlen(tail);	/* room for the text and admin */
+    int n;
+
+    if (max < 0)
+	max = 0;
+    va_start(va, ctl);
+    n = vsnprintf(buf, size, ctl, va);
+    va_end(va);
+    if (n < 0)
+	n = 0;
+    if (n > max) {
+	int k;
+
+	/* buf[max] is the first octet cut off: not inside a character */
+	n = max;
+	for (k = 0; k < 3 && n > 0 && ((unsigned char)buf[n] & 0xC0) == 0x80; k++)
+	    n--;
+    }
+    buf[n] = 0;
+    if (admin != NULL && *admin && n + 3 + (int)strlen(admin) <= max)
+	n += snprintf(buf + n, size - n, " - %s", admin);
+    snprintf(buf + n, size - n, "%s\r\n", tail);
 }
 
 void
