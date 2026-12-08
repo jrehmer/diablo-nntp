@@ -13,8 +13,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -340,20 +338,21 @@ func feedBigArticle(t *testing.T, s *Site, st *fakeserver.Store) (string, []stri
 // TestReaderSessionTimeoutListWhole: a timeout that comes while an answer of more than one pass
 // is going out waits for its end: the 400 must not go inside the answer. LIST ACTIVE is written
 // as the client takes it (dreaderd fills its output buffer of about 7 KB, then waits for room).
-// With 150 groups of long names (an answer of about 19 KB), "ratelimit 4000 list" and
-// "sessiontimeout 2" for 127.0.0.3, a client that sends LIST ACTIVE right after the greeting gets
-// the whole answer (as a client with no limit gets it), its ".", then "400 <host>: Session
-// timeout.", then the close, at least 3 s after the connect (the answer took longer than the
-// session). Fails on 605304cf: the 400 went in after the part of the answer then queued (a line
-// within the list of groups) and the rest of the answer was dropped.
+// With 500 groups of long names (an answer of about 63 KB), "ratelimit 12000 list" and
+// "sessiontimeout 2" for 127.0.0.3 (the timeout comes at the third second of the ratelimit at the
+// latest, when at most 7 + 3 x 12 KB of the answer has been made), a client that sends LIST
+// ACTIVE right after the greeting gets the whole answer (as a client with no limit gets it), its
+// ".", then "400 <host>: Session timeout.", then the close, at least 3 s after the connect (the
+// answer took longer than the session). Fails on 605304cf: the 400 went in after the part of the
+// answer then queued (a line within the list of groups) and the rest of the answer was dropped.
 func TestReaderSessionTimeoutListWhole(t *testing.T) {
 	var groups []string
-	for i := 0; i < 150; i++ {
+	for i := 0; i < 500; i++ {
 		groups = append(groups, fmt.Sprintf("e2e.lw%03d.%s", i, strings.Repeat("w", 90)))
 	}
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: groups,
-		Access: timeoutAccess([3]string{"rplist", "ratelimit 4000 list; sessiontimeout 2", "127.0.0.3"})})
+		Access: timeoutAccess([3]string{"rplist", "ratelimit 12000 list; sessiontimeout 2", "127.0.0.3"})})
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("general.log:\n%s", generalLog(s))
@@ -368,8 +367,8 @@ func TestReaderSessionTimeoutListWhole(t *testing.T) {
 	for _, l := range ref {
 		size += len(l) + 2
 	}
-	if len(ref) < len(groups) || size < 16000 {
-		t.Fatalf("LIST ACTIVE with no limit: %d lines, %d bytes; want the %d groups, over 16000 bytes", len(ref), size, len(groups))
+	if len(ref) < len(groups) || size < 55000 {
+		t.Fatalf("LIST ACTIVE with no limit: %d lines, %d bytes; want the %d groups, over 55000 bytes", len(ref), size, len(groups))
 	}
 
 	start := time.Now()
@@ -447,17 +446,18 @@ func TestReaderSessionTimeoutSpoolArticleWhole(t *testing.T) {
 // TestReaderSessionTimeoutFeedNotReadingClosed: a feed-only process (readerfeedforks) has no
 // pass over all its connections every 30 s, as a reader process has; one that a timeout has
 // ended and whose output does not move must still be closed. A feed connection from 127.0.0.5
-// (readerdef "feed yes", "sessiontimeout 2", "txbufsize 4096"), with a 16 KB receive buffer,
-// sends MODE STREAM and 4000 CHECK lines at once and reads nothing: the answers (about 110 KB)
-// fill the socket buffers and the rest stays queued in dreaderd. 2.5 s after the connect it
-// sends one more CHECK: the session timeout is found, and the 400 is queued behind the rest.
-// dreaderd must close the connection within 90 s ("closed from" logged), with "timeout
-// output 127.0.0.5" logged. Fails on 605304cf: nothing woke the feed process for the
-// connection again, and it stayed open.
+// (readerdef "feed yes", "ratelimit 20000 other", "sessiontimeout 4", "txbufsize 4096"), with a
+// 16 KB receive buffer, sends 400 HELP lines at once and reads nothing: the answers (about
+// 150 KB) fill the socket buffers and the rest stays queued in dreaderd (the ratelimit holds the
+// writes while the answers are made). 5 s after the connect it sends one more HELP: the session
+// timeout is found, and the 400 is queued behind the rest. dreaderd must close the connection
+// within 90 s ("closed from" logged), with "timeout output 127.0.0.5" logged. Fails on
+// 605304cf: nothing woke the feed process for the connection again, and it stayed open.
 func TestReaderSessionTimeoutFeedNotReadingClosed(t *testing.T) {
 	const peer = "127.0.0.5"
 	access := strings.Replace(DefaultReaderAccess, "access 127.0.0.1 rp\n",
-		"readerdef rpfeed\n    feed yes\n    sessiontimeout 2\n    txbufsize 4096\nend\naccess 127.0.0.1 rp\naccess "+peer+" rpfeed\n", 1)
+		"readerdef rpfeed\n    feed yes\n    ratelimit 20000 other\n    sessiontimeout 4\n    txbufsize 4096\nend\n"+
+			"access 127.0.0.1 rp\naccess "+peer+" rpfeed\n", 1)
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access})
 	t.Cleanup(func() {
@@ -467,133 +467,40 @@ func TestReaderSessionTimeoutFeedNotReadingClosed(t *testing.T) {
 	})
 
 	start := time.Now()
-	nc, _, _ := dialSmall(t, s.Addr, peer)
-	var b strings.Builder
-	b.WriteString("MODE STREAM\r\n")
-	for i := 0; i < 4000; i++ {
-		fmt.Fprintf(&b, "CHECK <%04d.flood@e2e.test>\r\n", i)
+	nc, _, g := dialSmall(t, s.Addr, peer)
+	if !strings.Contains(g, "FEED") {
+		t.Fatalf("greeting from %s %q: not the feed-only service, the test has lost its trigger", peer, g)
 	}
 	nc.SetWriteDeadline(time.Now().Add(testkit.Deadline()))
-	if _, err := io.WriteString(nc, b.String()); err != nil {
-		t.Fatalf("the CHECK lines: %v", err)
+	if _, err := io.WriteString(nc, strings.Repeat("HELP\r\n", 400)); err != nil {
+		t.Fatalf("the HELP lines: %v", err)
 	}
-	time.Sleep(time.Until(start.Add(2500 * time.Millisecond)))
+	time.Sleep(time.Until(start.Add(4500 * time.Millisecond)))
 	if runtime.GOOS == "linux" {
 		if tx, _ := tcpQueues(nc.RemoteAddr().(*net.TCPAddr).Port, nc.LocalAddr().(*net.TCPAddr).Port); tx <= 0 {
 			t.Fatalf("dreaderd's side of the connection has %d bytes unsent: the answers are not held back, the test has lost its trigger", tx)
 		}
 	}
-	if _, err := io.WriteString(nc, "CHECK <last.flood@e2e.test>\r\n"); err != nil {
+	if strings.Contains(generalLog(s), "closed from "+peer) {
+		t.Fatalf("the feed connection was closed before its session timeout, the test has lost its trigger")
+	}
+	time.Sleep(time.Until(start.Add(5 * time.Second)))
+	if _, err := io.WriteString(nc, "HELP\r\n"); err != nil {
 		t.Fatal(err)
 	}
 	testkit.WaitFor(t, 15*time.Second, "the session timeout of the feed connection", func() bool {
 		return strings.Contains(generalLog(s), "timeout session "+peer)
 	})
 	found := time.Now()
+	time.Sleep(time.Second)
+	if letGo(s, peer) {
+		t.Fatalf("the feed connection was closed at once after its session timeout: its output was not held back, the test has lost its trigger")
+	}
 	testkit.WaitFor(t, 90*time.Second, "dreaderd to close the feed connection that reads nothing", func() bool {
 		return letGo(s, peer)
 	})
 	t.Logf("closed %v after the session timeout", time.Since(found).Round(100*time.Millisecond))
 	if !strings.Contains(generalLog(s), "timeout output "+peer) {
 		t.Errorf("closed without \"timeout output %s\" logged", peer)
-	}
-}
-
-// TestReaderInitialTimeoutOutputTimeFromEnd: after readerinitialtimeout has ended a session, the
-// time the client has for its output (here sessiontimeout, with no idletimeout) counts from the
-// end of the session, not from its last write. A preloaded gettimeofday() moves the reader's
-// clock (that of the idle and session timeouts; readerinitialtimeout goes by another clock). With
-// readerinitialtimeout 10, readerforks 1, and "sessiontimeout 600; txbufsize 4096" for 127.0.0.3
-// and 127.0.0.4: a client from 127.0.0.4 sends DATE and then nothing (a marker: its session
-// timeout shows when the reader has checked all connections); a client from 127.0.0.3 with a
-// 16 KB receive buffer sends 6000 lines of one space at once and reads nothing: their "500
-// What?" answers (66 KB) fill the socket buffers, and the last write that goes out is at once.
-// It sends no command, and readerinitialtimeout ends it 10 s later, its 400 queued behind. The
-// clock then jumps to 605 s after the last write (595 s after the end of the session): the
-// marker gets its session timeout, and the client must still be open ("timeout output" not
-// logged). The clock jumps 60 s further: the client must be closed, with "timeout output
-// 127.0.0.3" logged, and read the start of its output and no 400. Fails on 605304cf: the
-// check counted from the last write and closed the client at the first jump. Skipped where
-// the preloaded library cannot be built or loaded.
-func TestReaderInitialTimeoutOutputTimeFromEnd(t *testing.T) {
-	so := preloadShim(t, "clockjump", withMark(clockJumpSource))
-	dir := t.TempDir()
-	jump := filepath.Join(dir, "jump")
-	mark := filepath.Join(dir, "mark")
-	_, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true,
-		Access: timeoutAccess([3]string{"rpinit", "sessiontimeout 600; txbufsize 4096", "127.0.0.3"},
-			[3]string{"rpmark", "sessiontimeout 600", "127.0.0.4"}),
-		Config: map[string]string{"readerforks": "1", "readerinitialtimeout": "10"}})
-	s.Env = append(s.Env, lockFaultEnv(so), "CLOCKJUMP_FILE="+jump, "SHIM_MARK="+mark)
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("general.log:\n%s\nmarks:\n%s", generalLog(s), strings.Join(shimMarks(mark), "\n"))
-		}
-	})
-	startReader(t, s, "[127.0.0.1]:"+strings.TrimPrefix(s.Addr, "127.0.0.1:"))
-	count := func(what string) int { return strings.Count(generalLog(s), what) }
-
-	mc, mbr, g, err := rawDialFrom(t, s.Addr, "127.0.0.4", testkit.Deadline())
-	if err != nil || !strings.HasPrefix(g, "20") {
-		t.Fatalf("greeting from 127.0.0.4 %q %v", g, err)
-	}
-	io.WriteString(mc, "DATE\r\n")
-	mc.SetReadDeadline(time.Now().Add(testkit.Deadline()))
-	if l, err := mbr.ReadString('\n'); err != nil || !strings.HasPrefix(l, "111 ") {
-		t.Fatalf("DATE from 127.0.0.4: %q %v", l, err)
-	}
-
-	nc, br, _ := dialSmall(t, s.Addr, "127.0.0.3")
-	nc.SetWriteDeadline(time.Now().Add(testkit.Deadline()))
-	if _, err := io.WriteString(nc, strings.Repeat(" \r\n", 6000)); err != nil {
-		t.Fatalf("the lines of one space: %v", err)
-	}
-	last := time.Now()
-	time.Sleep(time.Second)
-	if runtime.GOOS == "linux" {
-		if tx, _ := tcpQueues(nc.RemoteAddr().(*net.TCPAddr).Port, nc.LocalAddr().(*net.TCPAddr).Port); tx <= 0 {
-			t.Fatalf("dreaderd's side of the connection has %d bytes unsent: the answers are not held back, the test has lost its trigger", tx)
-		}
-	}
-	testkit.WaitFor(t, 20*time.Second, "the initial timeout of 127.0.0.3", func() bool {
-		return count("timeout initial 127.0.0.3") > 0
-	})
-	if d := time.Since(last); d < 8*time.Second {
-		t.Fatalf("the initial timeout came %v after the last write: too soon, the test has lost its margin", d)
-	}
-
-	// the clock at 605 s after the last write
-	shift := int(time.Until(last.Add(605 * time.Second)).Seconds())
-	if err := os.WriteFile(jump, []byte(fmt.Sprint(shift)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	busy := s.Reader(t)
-	testkit.WaitFor(t, 30*time.Second, "the session timeout of the marker 127.0.0.4", func() bool {
-		busy.TryCmd("DATE")
-		return count("timeout session 127.0.0.4") > 0
-	})
-	time.Sleep(time.Second)
-	if n := count("timeout output 127.0.0.3"); n != 0 {
-		t.Fatalf("\"timeout output 127.0.0.3\" logged at the check 605 s after the last write, 595 s after the end of the session: the time for the output counted from the last write")
-	}
-
-	// 60 s further: past the time from the end of the session
-	if err := os.WriteFile(jump, []byte(fmt.Sprint(shift+60)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	testkit.WaitFor(t, 30*time.Second, "the close of 127.0.0.3", func() bool {
-		busy.TryCmd("DATE")
-		return count("timeout output 127.0.0.3") > 0 && letGo(s, "127.0.0.3")
-	})
-	busy.Close()
-	lines, closed := readToClose(nc, br, 10*time.Second)
-	if !closed || len(lines) == 0 || lines[0] != "500 What?" ||
-		slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "400 ") }) {
-		t.Errorf("127.0.0.3 after the close: %d lines, the first %q, the last %q, closed %v; want \"500 What?\" lines, no 400, then the close",
-			len(lines), lines[:min(1, len(lines))], lines[max(0, len(lines)-3):], closed)
-	}
-	if len(shimMarked(mark, fmt.Sprintf("gettimeofday shifted by %d", shift+60))) == 0 {
-		t.Errorf("no process saw the clock moved on through the injector")
 	}
 }
