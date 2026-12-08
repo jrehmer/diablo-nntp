@@ -21,6 +21,36 @@ func modTime(t *testing.T, path string) time.Time {
 	return fi.ModTime()
 }
 
+// renameAccess puts dreader.access text in place of the site's by rename: one install, no
+// truncated read.
+func renameAccess(t *testing.T, s *Site, text string) {
+	t.Helper()
+	tmp := filepath.Join(s.Dir, "dreader.access.new-e2e")
+	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(s.Dir, "dreader.access")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitGroups waits up to 15 s until list gives want, and returns what it gave last and whether
+// that was want.
+func waitGroups(list func() []string, want []string) ([]string, bool) {
+	var got []string
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		got = list()
+		if slices.Equal(got, want) {
+			return got, true
+		}
+		if time.Now().After(deadline) {
+			return got, false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // TestAccessCacheSameTickInstall (D-446): dreaderd's processes load a new access cache when
 // the access lock file's stamp (time, size, inode) changed; the main process writes one byte
 // to it after each install, which changes only its time. That time comes from the kernel's
@@ -40,26 +70,11 @@ func TestAccessCacheSameTickInstall(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tmp := filepath.Join(s.Dir, "dreader.access.new-e2e")
-	if err := os.WriteFile(tmp, []byte(accessSetB), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(tmp, filepath.Join(s.Dir, "dreader.access")); err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		got = list()
-		if slices.Equal(got, []string{"e2e.other"}) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("15 s after dreader.access B was put in place the client gets %q, want B's [e2e.other]: "+
-				"the running processes did not load the install (%d installs logged; lock file time %v, before %v; injector: %q)",
-				got, strings.Count(generalLog(s), "Installing access cache"), modTime(t, lock), before, shimMarks(mark))
-		}
-		time.Sleep(100 * time.Millisecond)
+	renameAccess(t, s, accessSetB)
+	if got, ok := waitGroups(list, []string{"e2e.other"}); !ok {
+		t.Fatalf("15 s after dreader.access B was put in place the client gets %q, want B's [e2e.other]: "+
+			"the running processes did not load the install (%d installs logged; lock file time %v, before %v; injector: %q)",
+			got, strings.Count(generalLog(s), "Installing access cache"), modTime(t, lock), before, shimMarks(mark))
 	}
 	if len(shimMarked(mark, "kept the time of")) == 0 {
 		t.Fatalf("the injector did not put the lock file's time back after the stamp write: the test shows nothing (marks %q)",
@@ -67,6 +82,54 @@ func TestAccessCacheSameTickInstall(t *testing.T) {
 	}
 	if after := modTime(t, lock); !after.After(before) {
 		t.Errorf("the lock file's time is %v after the install, not later than %v before it", after, before)
+	}
+}
+
+// TestAccessCacheStampNotReadBack (D-446): when the main process could not read the lock
+// file's time back after its stamp write, it did not know the stamp it had published, which
+// the running processes may load all the same. It kept the stamp before as the last one, so a
+// later install within the same clock tick as the unknown stamp was not moved past it, and
+// the processes that had loaded the unknown stamp kept its rules. It now counts this host's
+// clock as the last stamp (the file's time is not later) and tries the install again.
+//
+// While dreader.access B is installed, the injector refuses the main process's fstat() of the
+// lock file once after its stamp write (ACFAULT_FSTATAFTERWRITE); the client gets B. Then the
+// injector puts the lock file's time back after each stamp write (ACFAULT_KEEPTIME, with its
+// own flag), as when the next install comes within the same tick, and A is put in place
+// again: the client must get A's group within 15 s.
+func TestAccessCacheStampNotReadBack(t *testing.T) {
+	keep := filepath.Join(t.TempDir(), "keep")
+	s, flag, mark, list := accessFaultSite(t, "ACFAULT_FSTATAFTERWRITE=/.accesslock",
+		"ACFAULT_KEEPTIME=/.accesslock", "ACFAULT_KEEPTIMEFLAG="+keep)
+	lock := filepath.Join(s.Dir, ".accesslock")
+	if err := os.WriteFile(flag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	renameAccess(t, s, accessSetB)
+	if got, ok := waitGroups(list, []string{"e2e.other"}); !ok {
+		t.Fatalf("15 s after dreader.access B was put in place the client gets %q, want B's [e2e.other] (injector: %q)",
+			got, shimMarks(mark))
+	}
+	if len(shimMarked(mark, "refused fstat after write")) == 0 {
+		t.Fatalf("the injector refused no fstat() of the lock file after the stamp write: the test shows nothing (marks %q)",
+			shimMarks(mark))
+	}
+	stampB := modTime(t, lock)
+	if err := os.WriteFile(keep, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	renameAccess(t, s, accessSetA)
+	if got, ok := waitGroups(list, []string{"e2e.test"}); !ok {
+		t.Fatalf("15 s after dreader.access A was put in place again the client gets %q, want A's [e2e.test]: "+
+			"the running processes did not load the install (%d installs logged; lock file time %v, B's stamp %v; injector: %q)",
+			got, strings.Count(generalLog(s), "Installing access cache"), modTime(t, lock), stampB, shimMarks(mark))
+	}
+	if len(shimMarked(mark, "kept the time of")) == 0 {
+		t.Fatalf("the injector did not put the lock file's time back after the stamp write of A: the test shows nothing (marks %q)",
+			shimMarks(mark))
+	}
+	if !strings.Contains(generalLog(s), "after writing its stamp") {
+		t.Errorf("the refused fstat() after the stamp write is not in the log")
 	}
 }
 
@@ -106,10 +169,6 @@ func TestAccessCacheSameSecondEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	m1 := fi1.ModTime()
-	m2 := m1.Add(time.Millisecond) // another time within the same second
-	if m2.Unix() != m1.Unix() {
-		m2 = m1.Add(-time.Millisecond)
-	}
 
 	pid := readMainPid(t, s)
 	proc, err := os.FindProcess(pid)
@@ -123,12 +182,23 @@ func TestAccessCacheSameSecondEdit(t *testing.T) {
 	if err := os.WriteFile(path, []byte(accessSetB), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chtimes(path, m2, m2); err != nil {
-		t.Fatal(err)
-	}
-	fi2, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
+	// another time within the same second that the file system keeps apart from A's: it may
+	// cut times to more than 1 ms, so larger steps are tried as well
+	var fi2 os.FileInfo
+	for _, d := range []time.Duration{time.Millisecond, 10 * time.Millisecond, 100 * time.Millisecond, 500 * time.Millisecond} {
+		m2 := m1.Add(d)
+		if m2.Unix() != m1.Unix() {
+			m2 = m1.Add(-d)
+		}
+		if err := os.Chtimes(path, m2, m2); err != nil {
+			t.Fatal(err)
+		}
+		if fi2, err = os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+		if fi2.ModTime().Unix() == m1.Unix() && !fi2.ModTime().Equal(m1) {
+			break
+		}
 	}
 	ino1, ino2 := fi1.Sys().(*syscall.Stat_t).Ino, fi2.Sys().(*syscall.Stat_t).Ino
 	if ino2 != ino1 || fi2.Size() != fi1.Size() || fi2.ModTime().Unix() != m1.Unix() {
@@ -136,7 +206,8 @@ func TestAccessCacheSameSecondEdit(t *testing.T) {
 			ino1, ino2, fi1.Size(), fi2.Size(), m1, fi2.ModTime())
 	}
 	if fi2.ModTime().Equal(m1) {
-		t.Skipf("the file system keeps whole seconds only (mtime %v): the same-second edit is not testable", m1)
+		t.Skipf("the file system keeps no time within the second apart from A's (mtime %v, tried 1, 10, 100 and 500 ms): "+
+			"the same-second edit is not testable", m1)
 	}
 	if err := proc.Signal(syscall.SIGCONT); err != nil {
 		t.Fatalf("SIGCONT dreaderd %d: %v", pid, err)
