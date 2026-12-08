@@ -96,6 +96,7 @@ int DFd = -1;
 MemPool	*DnsMemPool;
 
 time_t Access_LastUpdate = 0;
+static long Access_LastNsec = 0;	/* the nanoseconds of that mtime */
 static off_t Access_LastSize = -1;	/* with the mtime: which dreader.access */
 static ino_t Access_LastIno = 0;	/* the cache was built from */
 
@@ -157,6 +158,14 @@ cacheStampSame(const CacheStamp *a, const CacheStamp *b)
     return(a->cs_Sec == b->cs_Sec && a->cs_Nsec == b->cs_Nsec &&
 		a->cs_Size == b->cs_Size && a->cs_Ino == b->cs_Ino &&
 		a->cs_Dev == b->cs_Dev);
+}
+
+/* is the time of stamp a later than that of b? */
+static int
+cacheStampLater(const CacheStamp *a, const CacheStamp *b)
+{
+    return(a->cs_Sec > b->cs_Sec ||
+		(a->cs_Sec == b->cs_Sec && a->cs_Nsec > b->cs_Nsec));
 }
 
 AccessMap accessmap;
@@ -3348,6 +3357,115 @@ failed:
     return(-1);
 }
 
+/*
+ * The lock file's time after the last stamp this process wrote
+ * (AccessStampAdvance()); AccessStampKept: there is one.
+ */
+static int AccessStampKept = 0;
+static CacheStamp AccessStampLast;
+
+/* count the time sec.nsec as the last stamp, if it is later */
+static void
+accessStampRaise(time_t sec, long nsec)
+{
+    CacheStamp cs;
+
+    cs.cs_Sec = sec;
+    cs.cs_Nsec = nsec;
+    if (!AccessStampKept || cacheStampLater(&cs, &AccessStampLast)) {
+	AccessStampLast.cs_Sec = sec;
+	AccessStampLast.cs_Nsec = nsec;
+	AccessStampKept = 1;
+    }
+}
+
+/*
+ * AccessStampAdvance() - after the stamp write of RenameAccessCache(): make
+ * the time of the lock file tfp later than that of every stamp this process
+ * wrote before.  The running processes load a new set only when the lock
+ * file's stamp (time, size, inode) changed (ReadAccessCache()), and the
+ * write changes only its time.  The kernel takes that time from a clock
+ * that moves in ticks of a few milliseconds (later under load), so a second
+ * install within the same tick left the stamp as it was, and the running
+ * processes kept the set before it until a later install.
+ *
+ * A time that is not later than the last one (the same tick, or a clock
+ * that has not caught up with a time set here) is set to the last one plus
+ * 1 ms with futimens(), or plus 1 s or 2 s where the file system keeps
+ * coarser times; each try is checked with fstat().  Later, not only
+ * different: a process that missed installs may still hold any earlier
+ * stamp.  After the clock stepped back, the times stay ahead of it until it
+ * catches up, which the readers do not mind (any change is a new set).
+ *
+ * Returns 0, or -1 when the time could not be read back or made later
+ * (logged): the caller tries the install again (AccessInstallFailed(), 5 s
+ * later, so in a later tick), so that the processes that kept the set
+ * before still get this one.  Whatever time stays on disk is counted as
+ * the last stamp all the same, as a process may have loaded it: the time
+ * set here (the file system may only cut it), or, when the time could not
+ * be read back after the write, this host's clock now (the file's time
+ * came from it, on a local file system, and is not later).  Without
+ * futimens() (POSIX.1-2008, with UTIME_OMIT) the time is left as the
+ * write made it.
+ */
+static int
+AccessStampAdvance(int tfp)
+{
+#ifdef UTIME_OMIT
+    static const long step[3] = { 1000000L, 1000000000L, 2000000000L };	/* ns */
+    char path[PATH_MAX];
+    struct stat st;
+    CacheStamp cs;
+    int i;
+
+    /* a copy: logit() may expand the log file's name into the same buffer */
+    snprintf(path, sizeof(path), "%s", PatDbExpand(DRAccessLockPat));
+    if (fstat(tfp, &st) < 0) {
+	struct timespec now;
+
+	logit(LOG_ERR, "Unable to stat %s after writing its stamp (%s), access cache install tried again",
+	    path, strerror(errno));
+	if (clock_gettime(CLOCK_REALTIME, &now) == 0)
+	    accessStampRaise(now.tv_sec, now.tv_nsec);
+	return(-1);
+    }
+    cacheStampOf(&st, &cs);
+    for (i = 0; AccessStampKept && !cacheStampLater(&cs, &AccessStampLast); ++i) {
+	struct timespec ts[2];
+	long long ns;
+
+	if (i == 3) {
+	    logit(LOG_ERR, "Unable to move the time of %s past its last stamp, access cache install tried again",
+		path);
+	    return(-1);
+	}
+	ns = (long long)AccessStampLast.cs_Nsec + step[i];
+	ts[0].tv_sec = 0;
+	ts[0].tv_nsec = UTIME_OMIT;
+	ts[1].tv_sec = AccessStampLast.cs_Sec + (time_t)(ns / 1000000000LL);
+	ts[1].tv_nsec = (long)(ns % 1000000000LL);
+	if (futimens(tfp, ts) < 0) {
+	    /* the time stays as read: not later than the last stamp */
+	    logit(LOG_ERR, "Unable to set the time of %s (%s), access cache install tried again",
+		path, strerror(errno));
+	    return(-1);
+	}
+	if (fstat(tfp, &st) < 0) {
+	    logit(LOG_ERR, "Unable to stat %s after setting its time (%s), access cache install tried again",
+		path, strerror(errno));
+	    accessStampRaise(ts[1].tv_sec, ts[1].tv_nsec);
+	    return(-1);
+	}
+	cacheStampOf(&st, &cs);
+    }
+    AccessStampLast = cs;
+    AccessStampKept = 1;
+#else
+    (void)tfp;
+#endif
+    return(0);
+}
+
 static int
 RenameAccessCache(void)
 {
@@ -3515,13 +3633,17 @@ RenameAccessCache(void)
      * Meanwhile: after an empty first stamp nothing is loaded; after a
      * failed later stamp the running processes keep the old set (the
      * stamp did not change), but a process that loads for the first time
-     * can load the new files, which are a whole set.
+     * can load the new files, which are a whole set.  A written stamp is
+     * made later than the one before (AccessStampAdvance()), under the lock;
+     * when that cannot be made sure, the install is tried again as well.
      */
     if (r > 0 && WriteAll(tfp, &tfp, 1) < 0) {
 	logit(LOG_CRIT, "Unable to write %s (%s), access cache not announced",
 	    PatDbExpand(DRAccessLockPat), strerror(errno));
 	r = -1;
     }
+    if (r > 0 && AccessStampAdvance(tfp) < 0)
+	r = -1;
     xflock(tfp, XLOCK_UN);
     if (close(tfp) < 0 && r > 0) {
 	/*
@@ -3648,10 +3770,16 @@ InstallAccessCache(void) {
     /*
      * Rebuild when dreader.access changed in any way, not only when it got
      * newer: restoring an older copy (cp -p, a backup) must take effect.
+     * The mtime is compared with its nanoseconds where struct stat has
+     * them: in whole seconds, an edit in place that kept the size, within
+     * the second of the last read, was not rebuilt.  (Within one tick of
+     * the kernel's file time clock, or where the file system keeps whole
+     * seconds, such an edit still looks unchanged.)
      */
     if ((stat(PatLibExpand(DReaderAccessPat), &st) == 0) &&
 		Access_LastUpdate != 0 &&
 		st.st_mtime == Access_LastUpdate &&
+		ST_MTIME_NSEC(&st) == Access_LastNsec &&
 		st.st_size == Access_LastSize &&
 		st.st_ino == Access_LastIno)
 	return;
@@ -3673,6 +3801,7 @@ InstallAccessCache(void) {
 	return;
     }
     Access_LastUpdate = st.st_mtime;
+    Access_LastNsec = ST_MTIME_NSEC(&st);
     Access_LastSize = st.st_size;
     Access_LastIno = st.st_ino;
 
@@ -4695,8 +4824,10 @@ InstallAccessCache(void) {
 	logit(LOG_ERR, "Errors in dreader.access file - not updating");
 	/*
 	 * The file is settled only if it was already older than the moment we
-	 * read it (seen); a same-second in-place fix reuses its mtime/size/inode,
-	 * so a not-yet-settled file must be read again, but not on every pass:
+	 * read it (seen); a same-second in-place fix can reuse its
+	 * mtime/size/inode (within one tick of the file time clock, or where
+	 * the file system keeps whole seconds), so a not-yet-settled file must
+	 * be read again, but not on every pass:
 	 * after the wait of AccessInstallFailed(), which also forgets the file.
 	 */
 	if (st.st_mtime >= seen - 1)
