@@ -101,9 +101,14 @@ GTOD(struct timeval *tv, void *tz)
 // stay the same for 600 ms (the reader can write no more: a write would refresh the idle
 // time). Then a preloaded gettimeofday()
 // moves the reader's clock an hour on, past both limits, the reader's next check of all
-// descriptors must end the client by both timeouts in one pass, and the client must see the
-// connection closed (not a read timeout) before the end of the answer. Then a new group: the
-// second NEWGROUPS after it must come from the rebuilt cache again.
+// descriptors must find the client past both limits and log one timeout (since D-443 a session
+// past both limits gets one 400, the idle one, after the reply going out, and the connection
+// is closed once its output is out; NNTerminate() runs again on each pass until then). The
+// answer is still going out, so the session goes on; the clock moves another hour on, the
+// client has taken none of its output in that time, and the next check closes the connection
+// ("timeout output", NNTerminate() with the read lock still held). The client, reading again,
+// must see the connection closed (not a read timeout) before the end of the answer, with no
+// 400. Then a new group: the second NEWGROUPS after it must come from the rebuilt cache again.
 //
 // The test needs LD_PRELOAD (it is skipped where preloadShim cannot build or load the
 // injector, e.g. OpenBSD). On 32-bit musl with 64-bit time_t (_REDIR_TIME64) the program
@@ -250,13 +255,24 @@ access 127.0.0.6 rp
 	if len(shimMarked(mark, "gettimeofday shifted by 3600")) == 0 {
 		t.Fatalf("no process saw the clock moved on through the injector")
 	}
-	if count("idle") != 1 || count("session") != 1 {
-		t.Fatalf("the scenario did not develop: the idle timeout fired %d and the session timeout %d times for the client, want both once in one pass",
+	if count("idle") != 1 || count("session") != 0 {
+		t.Fatalf("the scenario did not develop: the idle timeout fired %d and the session timeout %d times for the client, want the idle one once (one 400 for both)",
 			count("idle"), count("session"))
 	}
-	// the client is closed (EOF, not a read timeout), in the middle of the answer
+	// The answer is still going out: the session goes on. Another hour on, with none of the
+	// output taken, the check closes the connection.
+	if err := os.WriteFile(jump, []byte("7200"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	busy = s.Reader(t)
+	testkit.WaitFor(t, 60*time.Second, "the close of the client that takes none of its output", func() bool {
+		busy.TryCmd("DATE")
+		return count("output") > 0
+	})
+	busy.Close()
+	// the client is closed (EOF, not a read timeout), in the middle of the answer, with no 400
 	v.SetReadDeadline(time.Now().Add(10 * time.Second))
-	closed := false
+	closed, reply400 := false, false
 	for {
 		l, err := r.ReadString('\n')
 		if err != nil {
@@ -267,14 +283,18 @@ access 127.0.0.6 rp
 		if strings.HasPrefix(l, "e2e.lc") {
 			got++
 		}
+		reply400 = reply400 || strings.HasPrefix(l, "400 ")
 	}
 	if !closed {
-		t.Fatalf("the client was not closed after its timeouts (the read ran into its deadline)")
+		t.Fatalf("the client was not closed after its timeout (the read ran into its deadline)")
 	}
 	if got >= len(groups) {
 		t.Fatalf("the scenario did not develop: the client that did not read got all %d groups", got)
 	}
-	t.Logf("idle and session timeout in one pass after %d of %d groups", got, len(groups))
+	if reply400 {
+		t.Errorf("a 400 line within the answer to NEWGROUPS: the timeout's 400 must not go inside a reply")
+	}
+	t.Logf("idle timeout (both limits past), then closed with its output not taken, after %d of %d groups", got, len(groups))
 
 	const added = "e2e.lcnew"
 	s.Run(t, "dgrpctl", "newgroup", added, "y")

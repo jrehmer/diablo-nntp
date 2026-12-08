@@ -935,6 +935,8 @@ TestReaderHAProxyEmptyLine 0.06
 TestReaderHashHierLongGroupName 0.05
 TestReaderHtpasswdAuth 0.46
 TestReaderHtpasswdNoFile 0.12
+TestReaderIdleSessionTimeoutOneReply 3.56
+TestReaderIdleTimeoutQueuedReply 30.69
 TestReaderIHaveLongLine 0.07
 TestReaderInitialTimeoutAfterSlowGreeting 3.99
 TestReaderInitialTimeoutBlankLine 3.07
@@ -1030,11 +1032,16 @@ TestReaderRepeatedGroupNotActive 0.06
 TestReaderRepeatedGroupOneNumber 0.09
 TestReaderRepeatedGroupXrefSlave 0.07
 TestReaderReplyCodes 0.07
+TestReaderSessionTimeoutFeedNotReadingClosed 49.14
+TestReaderSessionTimeoutListWhole 7.02
+TestReaderSessionTimeoutQueuedReply 7.50
+TestReaderSessionTimeoutSpoolArticleWhole 4.97
 TestReaderStatusActFeedApart 0.07
 TestReaderSigchldIgnoredWorkerReplaced 11.23
 TestReaderStatusFileWriteRate 15.42
 TestReaderStoppedDuringLoginBurst 2.29
 TestReaderTakeThisLongLine 0.10
+TestReaderTimeoutClientNotReadingClosed 60.31
 TestReaderTooManyRefsHostLimit 0.39
 TestReaderUnavailableCommand502 0.28
 TestReaderWelcomeLong 0.22
