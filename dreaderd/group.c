@@ -114,6 +114,11 @@ OverData *MakeOverHFile(OverInfo *ov, artno_t artNo, int create);
 void FreeOverInfo(OverInfo *ov);
 void FreeOverData(OverData *od);
 static OverInfo *OpenOverInfo(const char *group, int create);
+static int artGap(artno_t a, artno_t b, long long n);
+static int artNext(artno_t *artNo, long long step, artno_t last);
+static int OverDataCurrent(OverInfo *ov, OverData *od);
+static int LockOverDataForWrite(OverInfo *ov, artno_t artNo);
+static void DropOverData(OverInfo *ov, OverData **pod);
 
 /* Overview records are fixed-size on disk.  Never publish a partial record. */
 static int
@@ -1071,6 +1076,23 @@ SkipLongGroup(Connection *conn, const char *group, char *logbuf)
 	LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
 }
 
+static int
+OverviewDuplicate(OverInfo *ov, artno_t artNo, hash_t hv)
+{
+    const OverArt *oa = GetOverArt(ov, artNo, NULL);
+
+    return(oa != NULL && oa->oa_MsgHash.h1 == hv.h1 &&
+	   oa->oa_MsgHash.h2 == hv.h2 && OA_ARTNOEQ(artNo, oa->oa_ArtNo));
+}
+
+static void
+LogOverviewDuplicate(Connection *conn, char *logbuf)
+{
+    LogCmd(conn, 'd', logbuf);
+    if (DRIncomingLogPat != NULL)
+	LogIncoming("%s d %s%s", conn->co_Auth.dr_Host, "", logbuf);
+}
+
 int
 WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xref, const char *art, int artLen, const char *msgid)
 {
@@ -1136,7 +1158,7 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
     {
 	off_t pos;
 	OverInfo *ov;
-	const OverArt *oa;
+	int hfd;
 	hash_t hv = msgidhash(msgid);
 	int actLen = 0;
 	int iovLen = 0;
@@ -1175,29 +1197,33 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	    PutOverInfo(ov);
 	    return(OVER_SKIPPED_LONG);
 	}
-	if (MakeOverHFile(ov, artNo, 1) == NULL) {
-	    logit(LOG_ERR, "Error in MakeOverHFile() msgid=%s", msgid);
-	    LogCmd(conn, '-', logbuf);
-	    if (DRIncomingLogPat != NULL)
-		LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
-	    MBLogPrintf(conn, &conn->co_TMBuf, "400 Error writing data\r\n");
-	    NNTerminate(conn);
-	    PutOverInfo(ov);
-	    return(1);
-	}
+	/*
+	 * A duplicate needs no data file. Check the index before opening
+	 * a file, then release it so the write path keeps its lock order.
+	 */
+	if (DOpts.ReaderXRefSlaveHost) {
+	    int duplicate;
 
-	if (hflock(ov->ov_HCache->od_HFd, 0, XLOCK_EX) < 0) {
-	    logit(LOG_ERR, "error locking overview data for %s: %s",
-		group, strerror(errno));
-	    LogCmd(conn, '-', logbuf);
-	    if (DRIncomingLogPat != NULL)
-		LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
-	    MBLogPrintf(conn, &conn->co_TMBuf, "400 Error writing data\r\n");
-	    NNTerminate(conn);
-	    PutOverInfo(ov);
-	    return(1);
+	    if (hflock(ov->ov_OFd, 0, XLOCK_SH) < 0) {
+		logit(LOG_ERR, "error locking overview index for %s: %s",
+		      group, strerror(errno));
+		goto data_error;
+	    }
+	    duplicate = OverviewDuplicate(ov, artNo, hv);
+	    hflock(ov->ov_OFd, 0, XLOCK_UN);
+	    if (duplicate) {
+		LogOverviewDuplicate(conn, logbuf);
+		PutOverInfo(ov);
+		return(0);
+	    }
 	}
-	pos = lseek(ov->ov_HCache->od_HFd, 0L, 2);
+	hfd = LockOverDataForWrite(ov, artNo);
+	if (hfd < 0) {
+	    logit(LOG_ERR, "error locking overview data for %s: %s",
+		  group, strerror(errno));
+	    goto data_error;
+	}
+	pos = lseek(hfd, 0L, SEEK_END);
 
 	errno = 0;
 
@@ -1240,20 +1266,9 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 		actLen += iov[i].iov_len;
 	}
 
-	if (DOpts.ReaderXRefSlaveHost && 
-	    (oa = GetOverArt(ov, artNo, NULL)) != NULL &&
-	    oa->oa_MsgHash.h1 == hv.h1 &&
-	    oa->oa_MsgHash.h2 == hv.h2 &&
-	    OA_ARTNOEQ(artNo, oa->oa_ArtNo)
-	) {
-	    /*
-	     * We can detect duplicate articles in XRef slave mode.  If 
-	     * we see one, do not do anything.
-	     */
-	    LogCmd(conn, 'd', logbuf);
-	    if (DRIncomingLogPat != NULL)
-		LogIncoming("%s d %s%s", conn->co_Auth.dr_Host, "", logbuf);
-	    ; /* EMPTY */
+	/* Another writer could have installed the record while we waited. */
+	if (DOpts.ReaderXRefSlaveHost && OverviewDuplicate(ov, artNo, hv)) {
+	    LogOverviewDuplicate(conn, logbuf);
 	} else if (DOpts.ReaderXOverMode == 0) {
 	    /*
 	     * Do not write xover info at all.  This mode is not really
@@ -1268,9 +1283,9 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	} else if (
 	    DOpts.ReaderXOverMode == 2 ||
 	    (pos >= 0 &&
-	     FilePreAllocSpace(ov->ov_HCache->od_HFd, pos,
+	     FilePreAllocSpace(hfd, pos,
 	     prealloc_oh, actLen) == 0 &&
-	     OverWriteV(ov->ov_HCache->od_HFd, iov, iovLen) == 0)
+	     OverWriteV(hfd, iov, iovLen) == 0)
 	) {
 	    /*
 	     * Our write of the overview data succeeded or we were asked not
@@ -1314,7 +1329,7 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 		int error = locked ? errno : lockerr;
 
 		/* The data append is not visible without a valid index entry. */
-		if (DOpts.ReaderXOverMode != 2 && ftruncate(ov->ov_HCache->od_HFd, pos) < 0)
+		if (DOpts.ReaderXOverMode != 2 && ftruncate(hfd, pos) < 0)
 		    logit(LOG_ERR, "error rolling back overview data for %s: %s",
 			group, strerror(errno));
 		if (locked)
@@ -1334,7 +1349,7 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 		    LogIncoming("%s + %s%s", conn->co_Auth.dr_Host, "", logbuf);
 	    }
 	} else {
-	    if (pos >= 0 && ftruncate(ov->ov_HCache->od_HFd, pos) < 0)
+	    if (pos >= 0 && ftruncate(hfd, pos) < 0)
 		logit(LOG_ERR, "error rolling back overview data for %s: %s",
 		    group, strerror(errno));
 	    logit(LOG_ERR, "error writing overview data file for %s", group);
@@ -1345,12 +1360,21 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	    NNTerminate(conn);
 	    err = 1;
 	}
-	hflock(ov->ov_HCache->od_HFd, 0, XLOCK_UN);
+	hflock(hfd, 0, XLOCK_UN);
 	PutOverInfo(ov);
+	if (xtmp)
+	    zfree(&conn->co_MemPool, xtmp, xtmpLen);
+	return(err);
+
+    data_error:
+	LogCmd(conn, '-', logbuf);
+	if (DRIncomingLogPat != NULL)
+	    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
+	MBLogPrintf(conn, &conn->co_TMBuf, "400 Error writing data\r\n");
+	NNTerminate(conn);
+	PutOverInfo(ov);
+	return(1);
     }
-    if (xtmp)
-	zfree(&conn->co_MemPool, xtmp, xtmpLen);
-    return(err);
 }
 
 void FlushOverCache(void)
@@ -1683,12 +1707,18 @@ GetOverRecord(OverInfo *ov, artno_t artno, int *plen, int *alen, int *plines, Ti
     int hvpos;
     int xpos;
     int xsize;
+    int hlen;
     const OverArt *oa;
     OverData *od;
 
     oa = GetOverArt(ov, artno, NULL);
 
-    if (oa == NULL || ! OA_ARTNOEQ(artno, oa->oa_ArtNo) || oa->oa_Bytes > OVER_HMAPSIZE / 2) {
+    /*
+     * A slot never written is all zero, and its oa_ArtNo 0 matches the
+     * numbers k * 2^31 (OA_ARTNOEQ): a record has a time received (D-344).
+     */
+    if (oa == NULL || ! OA_ARTNOEQ(artno, oa->oa_ArtNo) || !OA_ARTVALID(oa) ||
+	oa->oa_Bytes > OVER_HMAPSIZE / 2) {
 	if (plen)
 	    *plen = 0;
 	return(NULL);
@@ -1715,8 +1745,15 @@ GetOverRecord(OverInfo *ov, artno_t artno, int *plen, int *alen, int *plines, Ti
     if (plines)
 	*plines = OA_LINES(oa);
 
-    if (plen == NULL) 
-	return((const char *)1);
+    /*
+     * Whether there is a record: above 2^31-1 the header is read for
+     * OverHeaderIsArticle() (D-344).
+     */
+    if (plen == NULL) {
+	if (artno <= OA_ARTNOMASK)
+	    return((const char *)1);
+	plen = &hlen;
+    }
 
     if (oa->oa_SeekPos == -1)
 	return(NULL);
@@ -1793,29 +1830,96 @@ GetOverRecord(OverInfo *ov, artno_t artno, int *plen, int *alen, int *plines, Ti
 	    logit(LOG_ERR, "corrupt overview entry for %s:%lld", ov->ov_Group, artno);
 	    return(NULL);
 	}
+	/*
+	 * Above 2^31-1 the record may be one of a number k * 2^31 below,
+	 * its header read from this number's data file (D-344).
+	 */
+	if (artno > OA_ARTNOMASK &&
+	    !OverHeaderIsArticle(r, oa->oa_Bytes, ov->ov_Group, artno, oa->oa_MsgHash))
+	    return(NULL);
 	return(r);
     }
 }
 
+/*
+ * artGap() - b is at least n above a (b >= a + n, for n > 0), without the
+ * sum: a + n overflows artno_t for numbers at the top of its range.  b - a
+ * of b > a always fits an unsigned long long (as in dexpireover, D-343).
+ */
+static int
+artGap(artno_t a, artno_t b, long long n)
+{
+    return(b > a && (unsigned long long)b - (unsigned long long)a >=
+						(unsigned long long)n);
+}
+
+/*
+ * artNext() - the step of a loop over articles up to last: *artNo += step
+ * and 1 while that is not past last, else 0 with *artNo as it was.  No
+ * number past last is computed: last can be LL_MAX (D-344).
+ */
+static int
+artNext(artno_t *artNo, long long step, artno_t last)
+{
+    if (!artGap(*artNo, last, step))
+	return(0);
+    *artNo += step;
+    return(1);
+}
+
 #ifdef USE_OVER_MADVISE
+
+/*
+ * rangeSkip() - range->next goes past end (at most range->last): to end + 1,
+ * or, when end is range->last, the range is done (range->next is left as it
+ * is: end + 1 may be above LL_MAX).  "range->next = end + 1" wrapped
+ * negative for the last article number LL_MAX and the range never ended
+ * (D-344).
+ */
+static void
+rangeSkip(OverStoreRange *range, artno_t end)
+{
+    if (end >= range->last)
+	range->done = 1;
+    else
+	range->next = end + 1;
+}
+
+/*
+ * rangeStep() - "++range->next" up to end: 1 while range->next <= end, else
+ * 0 with range->next past end as rangeSkip() puts it.
+ */
+static int
+rangeStep(OverStoreRange *range, artno_t end)
+{
+    if (artNext(&range->next, 1, end))
+	return(1);
+    rangeSkip(range, end);
+    return(0);
+}
+
 static int
 ProcessOverMmapNeed(OverInfo *ov, OverStoreRange *range, artno_t artend,
 		    int *beg, int *end)
 {
     artno_t i;
+    int more;
     int nart=0;
     const OverArt *oa;
     TimeRestrict *tr = range->timeRestrict;
 
-    for (i=range->next; i<=artend; i++) {
+    for (i = range->next, more = (i <= artend); more;
+					more = artNext(&i, 1, artend)) {
 	oa = GetOverArt(ov, i, NULL);
 	if ( (oa == NULL)
 		|| (! OA_ARTNOEQ(i, oa->oa_ArtNo)) 
+		|| (! OA_ARTVALID(oa))		/* never written (D-344) */
 		|| (tr && tr->tr_Time > oa->oa_TimeRcvd)
 		|| (oa->oa_SeekPos < 0)
 	) {
 	    /* move artno to first available article */
-	    if (i==range->next) range->next++;
+	    if (i == range->next)
+		(void)rangeStep(range, artend);
 	    continue;
 	}
 	if (nart) {
@@ -1847,6 +1951,7 @@ ScanMappedOverviewRange(OverInfo *ov, OverStoreRange *range)
     artno_t artBase = range->next & ~ov->ov_DataEntryMask;
     artno_t artend = range->last;
     TimeRestrict *tr = range->timeRestrict;
+    int more;
 
     /* one datafile at a time */
     if (artend>artBase+ov->ov_DataEntryMask) {
@@ -1862,7 +1967,7 @@ ScanMappedOverviewRange(OverInfo *ov, OverStoreRange *range)
 
     /* mmaping datafile */
     if ((od = MakeOverHFile(ov, artBase, 0)) == NULL) {
-	range->next = artend+1;
+	rangeSkip(range, artend);
 	return;
     }
 
@@ -1894,12 +1999,12 @@ ScanMappedOverviewRange(OverInfo *ov, OverStoreRange *range)
 	    if (xsize) {
 		logit(LOG_CRIT, "Group %s data file is empty (%i/%i)", range->group, st.st_size, xsize);
 	    }
-	    range->next = artend+1;
+	    rangeSkip(range, artend);
 	    return;
 	}
 	if (xpos > st.st_size) {
 	    logit(LOG_CRIT, "Group %s data file is too small to be mmapped (%i/%i)", range->group, st.st_size, xpos);
-	    range->next = artend+1;
+	    rangeSkip(range, artend);
 	    return;
 	} 
 
@@ -1921,7 +2026,7 @@ ScanMappedOverviewRange(OverInfo *ov, OverStoreRange *range)
 	    oa = GetOverArt(ov, range->next, NULL);
 	    if (oa->oa_SeekPos + oa->oa_Bytes > st.st_size) {
 		logit(LOG_CRIT, "Group %s data file is too small to contain header #%lld (%i+%i>%i)", range->group, range->next, oa->oa_SeekPos, oa->oa_Bytes, st.st_size);
-		range->next++;
+		(void)rangeStep(range, artend);
 		return;
 	    }
 	    logit(LOG_CRIT, "Group %s data file is too small to be fully mmapped (%i+%i>%i)", range->group, xpos, xsize, st.st_size);
@@ -1938,11 +2043,12 @@ ScanMappedOverviewRange(OverInfo *ov, OverStoreRange *range)
 	xadvise(od->od_HMapBase, od->od_HMapBytes, advise);
     }
 
-    for( ; range->next <= artend ; range->next++) {
+    for (more = !range->done && range->next <= artend; more;
+					more = rangeStep(range, artend)) {
 
 	oa = GetOverArt(ov, range->next, NULL);
 
-	if (oa==NULL || ! OA_ARTNOEQ(range->next, oa->oa_ArtNo)) continue;
+	if (oa==NULL || ! OA_ARTNOEQ(range->next, oa->oa_ArtNo) || ! OA_ARTVALID(oa)) continue;
 	if (tr && tr->tr_Time > oa->oa_TimeRcvd) continue;
     	if (oa->oa_SeekPos == -1) continue;
 
@@ -1983,6 +2089,11 @@ ScanMappedOverviewRange(OverInfo *ov, OverStoreRange *range)
 		logit(LOG_ERR, "corrupt overview entry for %s:%lld", ov->ov_Group, range->next);
 		continue;
 	    }
+	    /* the record of a number 2^31 below (GetOverRecord()) */
+	    if (range->next > OA_ARTNOMASK &&
+		!OverHeaderIsArticle(r, oa->oa_Bytes, ov->ov_Group,
+				     range->next, oa->oa_MsgHash))
+		continue;
 	    range->emit(range->context, range->next, r, oa->oa_Bytes,
 			oa->oa_ArtSize, OA_LINES(oa));
 	}
@@ -1998,7 +2109,9 @@ OverStoreReadRange(OverStoreRange *range)
     if ((ov = GetOverInfo(range->group)) == NULL)
 	return(0);
 
-    while (range->next <= range->last && range->canContinue(range->context)) {
+    if (range->next > range->last)
+	range->done = 1;
+    while (!range->done && range->canContinue(range->context)) {
 #ifdef USE_OVER_MADVISE
 	ScanMappedOverviewRange(ov, range);
 #else
@@ -2011,7 +2124,8 @@ OverStoreReadRange(OverStoreRange *range)
 			    range->timeRestrict, NULL);
 	if (res != NULL)
 	    range->emit(range->context, range->next, res, resLen, artSize, lines);
-	++range->next;
+	if (!artNext(&range->next, 1, range->last))
+	    range->done = 1;
 #endif
     }
     PutOverInfo(ov);
@@ -2270,6 +2384,117 @@ CancelOverArt(OverInfo *ov, artno_t artNo)
     return(r);
 }
 
+static void
+DropOverData(OverInfo *ov, OverData **pod)
+{
+    OverData *od = *pod;
+
+    *pod = od->od_Next;
+    if (ov->ov_HCache == od)
+	ov->ov_HCache = NULL;
+    FreeOverData(od);
+}
+
+/*
+ * Compression holds the data file's lock through publication and unlink.
+ * Compare the name with the locked descriptor before appending.
+ */
+static int
+LockOverDataForWrite(OverInfo *ov, artno_t artNo)
+{
+    artno_t artBase = artNo & ~ov->ov_DataEntryMask;
+    char path[PATH_MAX];
+    const char *gfname = GFName(ov->ov_Group, GRPFTYPE_DATA, artBase, 1,
+			      ov->ov_Iter, &DOpts.ReaderGroupHashMethod);
+    int n = snprintf(path, sizeof(path), "%s/%s", MyGroupHome, gfname);
+    int attempt;
+
+    if (n < 0 || (size_t)n >= sizeof(path)) {
+	errno = ENAMETOOLONG;
+	return(-1);
+    }
+    for (attempt = 0; attempt < 3; ++attempt) {
+	OverData *od = MakeOverHFile(ov, artNo, 1);
+	struct stat opened, named;
+	OverData **pod;
+	int fd;
+	int error;
+
+	if (od == NULL)
+	    return(-1);
+	fd = od->od_HFd;
+	if (hflock(fd, 0, XLOCK_EX) < 0)
+	    return(-1);
+	if (fstat(fd, &opened) == 0 && stat(path, &named) == 0) {
+	    if (opened.st_nlink != 0 && opened.st_dev == named.st_dev &&
+		    opened.st_ino == named.st_ino)
+		return(fd);
+	    errno = ENOENT;
+	}
+
+	error = errno;
+	hflock(fd, 0, XLOCK_UN);
+	if (error != ENOENT) {
+	    errno = error;
+	    return(-1);
+	}
+	for (pod = &ov->ov_HData; *pod != od; pod = &(*pod)->od_Next)
+	    ;
+	DropOverData(ov, pod);
+    }
+    errno = EAGAIN;
+    return(-1);
+}
+
+/*
+ * Use the index lock to serialize creation and restoration when there is
+ * no plain inode to lock. Do not acquire an existing data file's lock here:
+ * normal appends take that lock before they update the index.
+ */
+static int
+OpenOverDataForWrite(OverInfo *ov, const char *gfname)
+{
+    char path[PATH_MAX];
+    int n = snprintf(path, sizeof(path), "%s/%s", MyGroupHome, gfname);
+    int fd;
+    int attempt;
+    int error;
+
+    if (n < 0 || (size_t)n >= sizeof(path)) {
+	errno = ENAMETOOLONG;
+	return(-1);
+    }
+    fd = open(path, O_RDWR);
+    if (fd >= 0 || errno != ENOENT)
+	return(fd);
+    if (hflock(ov->ov_OFd, 0, XLOCK_EX) < 0)
+	return(-1);
+
+    errno = EAGAIN;
+    for (attempt = 0; attempt < 3; ++attempt) {
+	int restored;
+
+	fd = open(path, O_RDWR);
+	if (fd >= 0 || errno != ENOENT)
+	    break;
+	restored = RestoreOverviewData(path);
+	if (restored == 0)
+	    continue;	/* resolve the newly published plain name */
+	if (restored < 0) {
+	    if (errno == EAGAIN)
+		continue;	/* another process replaced the gzip */
+	    break;
+	}
+	fd = open(path, O_RDWR|O_CREAT|O_EXCL, 0644);
+	if (fd >= 0 || errno != EEXIST)
+	    break;
+    }
+    error = attempt == 3 ? EAGAIN : errno;
+    hflock(ov->ov_OFd, 0, XLOCK_UN);
+    errno = error;
+    return(fd);
+}
+
 OverData *
 MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 {
@@ -2286,35 +2511,62 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
     unsigned long zlen;
     z_stream z;
     int code;
+    int gzTemp = 0;
 
     if (create)
 	create = O_CREAT;
 
-    if (ov->ov_HCache && artBase == ov->ov_HCache->od_ArtBase)
+    if (ov->ov_HCache && artBase == ov->ov_HCache->od_ArtBase &&
+	!ov->ov_HCache->od_GzTemp &&
+	(create || OverDataCurrent(ov, ov->ov_HCache)))
 	return(ov->ov_HCache);
     for (pod = &ov->ov_HData; (od = *pod) != NULL; pod = &od->od_Next) {
 	if (artBase == od->od_ArtBase)
 	    break;
 	++count;
     }
+    /*
+     * The feed (create) writes to the data file, never to the temporary
+     * copy of a .gz one that a read in this process left here: what it
+     * appended there went with the process, while the index record
+     * written for it stayed.  Since od_ArtBase is an artno_t this cache
+     * holds the blocks above 2^31-1 too (D-344). A feed drops this copy
+     * and restores the compressed block under its plain name before
+     * appending. A reader drops the copy once that plain file appears,
+     * drops it if the archive is replaced, and drops a plain file that
+     * compression has unlinked.
+     */
+    if (od != NULL && (od->od_GzTemp ?
+	    (create || !OverDataCurrent(ov, od)) :
+	    (!create && !OverDataCurrent(ov, od)))) {
+	DropOverData(ov, pod);
+	while ((od = *pod) != NULL) {
+	    pod = &od->od_Next;
+	    ++count;
+	}
+    }
     if (od == NULL) {
 	const char *gfname = GFName(ov->ov_Group, GRPFTYPE_DATA, artBase, 1,
 				ov->ov_Iter, &DOpts.ReaderGroupHashMethod);
 
 	*pod = od = zalloc(&SysMemPool, sizeof(OverData));
+	od->od_GzFd = -1;
         errno = 0;
-	hfd = xopen(O_RDWR|create, 0644, "%s/%s", MyGroupHome, gfname);
+	hfd = create ? OpenOverDataForWrite(ov, gfname) :
+	    xopen(O_RDWR, 0, "%s/%s", MyGroupHome, gfname);
 	/*
 	 * Only the feed (create) closes other groups here: a reader may still
 	 * use a record of a group it released (see PutOverInfo()), and
 	 * OpenOverInfo() is where that was always allowed to go.
 	 */
 	if (hfd < 0 && create && OvCacheReclaim(errno))
-	    hfd = xopen(O_RDWR|create, 0644, "%s/%s", MyGroupHome, gfname);
+	    hfd = OpenOverDataForWrite(ov, gfname);
 	/* a data file dexpireover -z compressed */
 	if (hfd < 0 && ! create) {
 	    zfd = xopen(O_RDONLY, 0644, "%s/%s.gz", MyGroupHome, gfname);
-	    if (! (zfd < 0)) {
+	    if (zfd < 0 && errno == ENOENT)
+		hfd = xopen(O_RDWR, 0, "%s/%s", MyGroupHome, gfname);
+	    if (zfd >= 0) {
 
 		snprintf(tmpfile, sizeof(tmpfile), "/tmp/dr-gzover.XXXXXXXX");
 		tmpfd = mkstemp(tmpfile);
@@ -2407,6 +2659,7 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 			        } else {
 			            xunmap((void *)zmap, st.st_size);
 		                    hfd = tmpfd;
+				    gzTemp = 1;
 
 //				    od->od_HMapBase = tmpmap;
 //				    od->od_HMapBytes = zlen;
@@ -2416,7 +2669,12 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 			}
 		    }
 
-		    close(zfd);
+		    if (gzTemp) {
+		        od->od_GzFd = zfd;
+		        OvFdNote(zfd);
+		    } else {
+		        close(zfd);
+		    }
 		    if (unlink(tmpfile) < 0) {
 		        logit(LOG_ERR, "Unable to remove gztmp %s: %s",
 		            tmpfile,
@@ -2433,6 +2691,13 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 	    }
 	}
 
+	if (hfd >= 0 && !gzTemp && fstat(hfd, &st) < 0) {
+	    int error = errno;
+
+	    close(hfd);
+	    hfd = -1;
+	    errno = error;
+	}
 	od->od_HFd = hfd;
 
 	if (od->od_HFd < 0) {
@@ -2448,6 +2713,9 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 	} else {
 	    OvFdNote(od->od_HFd);
 	    od->od_ArtBase = artBase;
+	    od->od_GzTemp = gzTemp;
+	    od->od_Dev = st.st_dev;
+	    od->od_Ino = st.st_ino;
 	    if (count > DOpts.ReaderThreads) {
 		OverData *t = ov->ov_HData;
 		ov->ov_HData = t->od_Next;
@@ -2458,6 +2726,31 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
     ov->ov_HCache = od;
 
     return(od);
+}
+
+/*
+ * Keep the cached data only while its source still has the current name.
+ * For an inflated copy, check both the plain name and the archive in case
+ * a restore was followed by compression between two reads in this worker.
+ */
+static int
+OverDataCurrent(OverInfo *ov, OverData *od)
+{
+    const char *gfname = GFName(ov->ov_Group, GRPFTYPE_DATA, od->od_ArtBase, 1,
+			      ov->ov_Iter, &DOpts.ReaderGroupHashMethod);
+    char path[PATH_MAX];
+    struct stat st;
+    int n = snprintf(path, sizeof(path), "%s/%s", MyGroupHome, gfname);
+
+    if (n < 0 || (size_t)n >= sizeof(path))
+	return(0);
+    if (stat(path, &st) == 0)
+	return(!od->od_GzTemp && st.st_dev == od->od_Dev && st.st_ino == od->od_Ino);
+    if (!od->od_GzTemp)
+	return(0);
+    n = snprintf(path, sizeof(path), "%s/%s.gz", MyGroupHome, gfname);
+    return(n >= 0 && (size_t)n < sizeof(path) && stat(path, &st) == 0 &&
+	   st.st_dev == od->od_Dev && st.st_ino == od->od_Ino);
 }
 
 /*
@@ -2507,6 +2800,8 @@ FreeOverData(OverData *od)
 	close(od->od_HFd);
 	od->od_HFd = -1;
     }
+    if (od->od_GzFd >= 0)
+	close(od->od_GzFd);
     zfree(&SysMemPool, od, sizeof(OverData));
 }
 

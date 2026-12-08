@@ -857,10 +857,14 @@ typedef struct OverArt {
 typedef struct OverData {
     struct OverData *od_Next;
     int		od_HFd;
-    int		od_ArtBase;
+    artno_t	od_ArtBase;	/* first article of the data file (D-344) */
     int		od_HMapPos;
     int		od_HMapBytes;
     const char *od_HMapBase;
+    int		od_GzTemp;	/* od_HFd is a temporary copy of a .gz data file, for reads */
+    int		od_GzFd;	/* pins the archive inode while an inflated copy is cached */
+    dev_t	od_Dev;
+    ino_t	od_Ino;
 } OverData;
 
 typedef struct OverInfo {
@@ -876,7 +880,7 @@ typedef struct OverInfo {
     OverHead	*ov_Head;
     off_t	ov_Size;
     int		ov_Iter;
-    int		ov_endNo;
+    artno_t	ov_endNo;	/* NE when opened (D-344) */
     int		ov_DataEntryMask;
     int		ov_LimitSecs;	/* don't show entries older than this	*/
 } OverInfo;

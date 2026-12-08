@@ -24,6 +24,11 @@ as the files, data offsets, and sizes used to access the information.  This
 command is typically used to debug Diablo.
 The over file (a group's overview index) and the data files (its overview
 lines) are described in diablo-files(5), OVERVIEW FILES.
+The article number may be anything up to 9223372036854775807.
+The overview record keeps only the low 31 bits of the number: a slot that
+holds another article is reported as artNoMismatch (\fB\-f\fP shows it
+anyway), but an article whose number differs by a multiple of 2147483648
+cannot be told apart.
 .PP
 .B \-f
 Forces retrieval of more information if there is an article numer mismatch.

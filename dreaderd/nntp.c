@@ -23,6 +23,7 @@ Prototype void NNTPLast(Connection *conn, char **pptr);
 Prototype void NNTPNext(Connection *conn, char **pptr);
 Prototype void NNTPStat(Connection *conn, char **pptr);
 Prototype int SelectGroup(Connection *conn, const char *group);
+Prototype int ArtNoWindow(const char *group, artno_t *pbeg, artno_t *pend);
 Prototype const char *ArtDeniedReply(const Connection *conn);
 Prototype int ArtAccessCheckNeeded(const Connection *conn);
 Prototype const char *ArtAccessDenied(const Connection *conn, const char *hdr, int len, int complete);
@@ -361,6 +362,36 @@ ArtAccessDenied(const Connection *conn, const char *hdr, int len, int complete)
 }
 
 /*
+ * ArtNoWindow() - the numbers a reader command by number may read: NB..NE of
+ *		   the active record, with NB raised to NE - (2^31 - 1).  An
+ *		   overview record keeps 31 bits of its number (OA_ARTNOEQ),
+ *		   so it also matches the numbers k * 2^31 away on its slot;
+ *		   no two numbers in this window are that far apart (D-344).
+ *		   Articles below the window GROUP reports (SelectGroup()) that
+ *		   the index still holds stay readable, as before.  Returns 0,
+ *		   or -1 if the group has no active record.
+ */
+int
+ArtNoWindow(const char *group, artno_t *pbeg, artno_t *pend)
+{
+    int recLen;
+    artno_t artBeg;
+    artno_t artEnd;
+    const char *rec;
+
+    if ((rec = KPDBReadRecord(KDBActive, group, KP_LOCK_RO, &recLen)) == NULL)
+	return(-1);
+    artBeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "0"), NULL, 10);
+    artEnd = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "0"), NULL, 10);
+    KPDBUnlock(KDBActive, rec);
+    if (artEnd > LLONG_MIN + 0x7FFFFFFFLL && artBeg < artEnd - 0x7FFFFFFFLL)
+	artBeg = artEnd - 0x7FFFFFFFLL;
+    *pbeg = artBeg;
+    *pend = artEnd;
+    return(0);
+}
+
+/*
  * SelectGroup() - make group the current group, as GROUP and LISTGROUP do:
  *		   check the reader's group access, read the active record,
  *		   fix up the range and set the current article to the first.
@@ -453,6 +484,9 @@ void
 NNTPLast(Connection *conn, char **pptr)
 {
     artno_t saveArtNo = conn->co_ArtNo;
+    artno_t low;
+    artno_t high;
+    int window;
 
     if (parseword(pptr, " \t") != NULL) {
 	MBLogPrintf(conn, &conn->co_TMBuf, "501 Usage error\r\n");
@@ -470,13 +504,20 @@ NNTPLast(Connection *conn, char **pptr)
 	return;
     }
 
+    /*
+     * Only numbers inside ArtNoWindow() now, as STAT reads them
+     * (NNArticleRetrieveByArtNo()): GROUP's range is as of GROUP, and
+     * NE may have moved since (D-344).
+     */
+    window = ArtNoWindow(conn->co_GroupName, &low, &high);
     while (artno_art(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_ArtNo, conn->co_Numbering) > artno_nb(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_Numbering)) {
 	const char *ovdata;
 	const char *msgid;
 	int ovlen;
 
 	--conn->co_ArtNo;
-	if ((ovdata = NNRetrieveHead(conn, &ovlen, &msgid, NULL, NULL, NULL)) != NULL) {
+	if (window == 0 && conn->co_ArtNo >= low && conn->co_ArtNo <= high &&
+	    (ovdata = NNRetrieveHead(conn, &ovlen, &msgid, NULL, NULL, NULL)) != NULL) {
 	    MBLogPrintf(conn, &conn->co_TMBuf, 
 		"223 %lld %s Article retrieved; request text separately.\r\n", 
 		artno_art(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_ArtNo, conn->co_Numbering),
@@ -495,6 +536,9 @@ void
 NNTPNext(Connection *conn, char **pptr)
 {
     artno_t saveArtNo = conn->co_ArtNo;
+    artno_t low;
+    artno_t high;
+    int window;
 
     if (parseword(pptr, " \t") != NULL) {
 	MBLogPrintf(conn, &conn->co_TMBuf, "501 Usage error\r\n");
@@ -512,13 +556,20 @@ NNTPNext(Connection *conn, char **pptr)
 	return;
     }
 
+    /*
+     * Only numbers inside ArtNoWindow() now, as STAT reads them
+     * (NNArticleRetrieveByArtNo()): GROUP's range is as of GROUP, and
+     * NE may have moved since (D-344).
+     */
+    window = ArtNoWindow(conn->co_GroupName, &low, &high);
     while (artno_art(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_ArtNo, conn->co_Numbering) < artno_ne(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_Numbering)) {
 	const char *ovdata;
 	const char *msgid;
 	int ovlen;
 
 	++conn->co_ArtNo;
-	if ((ovdata = NNRetrieveHead(conn, &ovlen, &msgid, NULL, NULL, NULL)) != NULL) {
+	if (window == 0 && conn->co_ArtNo >= low && conn->co_ArtNo <= high &&
+	    (ovdata = NNRetrieveHead(conn, &ovlen, &msgid, NULL, NULL, NULL)) != NULL) {
 	    MBLogPrintf(conn, &conn->co_TMBuf, 
 		"223 %lld %s Article retrieved; request text separately.\r\n", 
 		artno_art(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_ArtNo, conn->co_Numbering),
@@ -544,13 +595,21 @@ NNTPStat(Connection *conn, char **pptr)
 void
 NNArticleRetrieve(Connection *conn, const char *artid, const char *artopts, int mode)
 {
+    artno_t tooBig;
+
     conn->co_ArtMode = mode;
 
     ++conn->co_Auth.dr_ArtCount;
 
     conn->co_RequestFlags = ARTFETCH_MSGID;
+    /*
+     * requiregroupcmd: 412 without a group, but a number above
+     * 9223372036854775807 is no number and gets the 501 below (D-344)
+     */
     if (conn->co_Auth.dr_ReaderDef->rd_RequireGroupCmd &&
-		conn->co_GroupName == NULL) {
+		conn->co_GroupName == NULL &&
+		!(artid != NULL && artid[0] != '<' && IsArticleNumber(artid) &&
+		  artno_parse(artid, NULL, &tooBig) < 0)) {
 	MBLogPrintf(conn, &conn->co_TMBuf, "412 Not in a newsgroup\r\n");
 	NNCommand(conn);
 	return;
@@ -572,12 +631,20 @@ NNArticleRetrieve(Connection *conn, const char *artid, const char *artopts, int 
 	MBLogPrintf(conn, &conn->co_TMBuf, "501 Syntax error: article number or message-id\r\n");
 	NNCommand(conn);
     } else if (artid[0] != '<') {
+	artno_t artNo;
+
+	if (artno_parse(artid, NULL, &artNo) < 0) {
+	    /* more than 9223372036854775807: no number (RFC 3977 3.2.1) */
+	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Syntax error: article number or message-id\r\n");
+	    NNCommand(conn);
+	    return;
+	}
 	if (conn->co_GroupName == NULL) {
 	    MBLogPrintf(conn, &conn->co_TMBuf, "412 Not in a newsgroup\r\n");
 	    NNCommand(conn);
 	    return;
 	}
-	NNArticleRetrieveByArtNo(conn, artno_input(conn->co_ArtBeg, conn->co_ArtEnd, strtoll(artid, NULL, 10), conn->co_Numbering), 0);
+	NNArticleRetrieveByArtNo(conn, artno_input(conn->co_ArtBeg, conn->co_ArtEnd, artNo, conn->co_Numbering), 0);
     } else {
 	artid = MsgId(artid, NULL);
 	if (strcmp(artid, "<>") == 0) {
@@ -608,13 +675,25 @@ NNArticleRetrieveByArtNo(Connection *conn, artno_t artNo, int current)
     const char *msgid;
     int ovlen, timeRcvd=0, grpIter=-1;
     artno_t endNo=0;
+    artno_t low;
+    artno_t high;
 
     if (DebugOpt)
 	printf("ArtNo %lld\n", artNo);
 
     conn->co_RequestFlags = ARTFETCH_ARTNO;
     conn->co_ArtNo = artNo;
-    if ((ovdata = NNRetrieveHead(conn, &ovlen, &msgid, &timeRcvd, &grpIter, &endNo)) != NULL) {
+    /*
+     * Only a number inside ArtNoWindow(): outside it the 31-bit record of
+     * another number on the same slot can match, and its header would come
+     * from this number's data file (D-344).
+     */
+    if (ArtNoWindow(conn->co_GroupName, &low, &high) < 0 ||
+	artNo < low || artNo > high)
+	ovdata = NULL;
+    else
+	ovdata = NNRetrieveHead(conn, &ovlen, &msgid, &timeRcvd, &grpIter, &endNo);
+    if (ovdata != NULL) {
 	
 	/*
 	 * COM_ARTICLEWVF requires that we verify that we have a valid article

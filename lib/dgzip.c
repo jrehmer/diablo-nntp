@@ -49,6 +49,7 @@
 
 
 Prototype int diablo_minigzip(char *file);
+Prototype int RestoreOverviewData(const char *file);
 Prototype int dominigzip(int ifd, int ofd, const char *outbase, uint32_t mtime, off_t *osize);
 Prototype int SpoolGunzip(int fd, off_t off, char *buf, int len);
 Prototype const char *GzErrorText(const char *msg);
@@ -120,6 +121,7 @@ GzReadEnd(gzFile f, const char **msg)
 }
 
 static int syncDirOf(const char *path);
+static int compressOverviewData(const char *file, int ifd, const struct stat *input);
 
 int
 dominigzip(int ifd, int ofd, const char *outbase, uint32_t mtime, off_t *osizep)
@@ -260,10 +262,33 @@ dominigzip(int ifd, int ofd, const char *outbase, uint32_t mtime, off_t *osizep)
 int
 diablo_minigzip(char *file)
 {
+    struct stat input, named;
+    int fd, result = -1, error;
+
+    if ((fd = open(file, O_RDWR)) < 0)
+	return(-1);
+    /* The feed takes this lock through the append and index write. Keep the
+     * input descriptor open until the compressed name has replaced it. */
+    if (hflock(fd, 0, XLOCK_EX) == 0 && fstat(fd, &input) == 0 &&
+	stat(file, &named) == 0) {
+	if (input.st_dev == named.st_dev && input.st_ino == named.st_ino)
+	    result = compressOverviewData(file, fd, &input);
+	else
+	    errno = ESTALE;
+    }
+    error = errno;
+    close(fd);
+    errno = error;
+    return(result);
+}
+
+static int
+compressOverviewData(const char *file, int ifd, const struct stat *input)
+{
 	char outtmp[PATH_MAX + 1], outname[PATH_MAX + 1];
 	char outbase[PATH_MAX + 1], *ptr;
-	int ifd, ofd, n;
-	struct stat sb, isb;
+	int ofd, n;
+	struct stat sb;
 	off_t osize;
 	struct timeval tv[2];
 
@@ -292,34 +317,23 @@ diablo_minigzip(char *file)
 	if (n < 0 || (size_t)n >= sizeof(outbase))
 		return(-1);
 
-	/* Output file exists - do not proceed */
-	if (! stat(outname, &sb)) {
+	/* The destination may have appeared while we waited for the input. */
+	if (stat(outname, &sb) == 0) {
+		errno = EEXIST;
 		return(-1);
 	}
-
-	/* Input file error - do not proceed; its stat() from the open file */
-	if ((ifd = open(file, O_RDONLY)) < 0) {
+	if (errno != ENOENT)
 		return(-1);
-	}
-	if (fstat(ifd, &isb) < 0) {
-		close(ifd);
-		return(-1);
-	}
 
 	/* Output tmp file exists (O_EXCL) - do not proceed */
-	if ((ofd = open(outtmp, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0) {
-		close(ifd);
+	if ((ofd = open(outtmp, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0)
 		return(-1);
-	}
 
-	if (dominigzip(ifd, ofd, outbase, (uint32_t)isb.st_mtime, &osize) < 0) {
+	if (dominigzip(ifd, ofd, outbase, (uint32_t)input->st_mtime, &osize) < 0) {
 		close(ofd);
-		close(ifd);
 		unlink(outtmp);
 		return(-1);
 	}
-
-	close(ifd);
 
 	if (fstat(ofd, &sb)) {
 		close(ofd);
@@ -333,7 +347,7 @@ diablo_minigzip(char *file)
 		return(-1);
 	}
 
-	sb = isb;
+	sb = *input;
 	sb.st_mode &= S_IRWXU | S_IRWXG | S_IRWXO;
 
 	if (fchmod(ofd, sb.st_mode) < 0) {
@@ -389,6 +403,161 @@ diablo_minigzip(char *file)
 }
 
 /*
+ * Inflate a complete gzip file, including its checksum and size trailer.
+ * Reject truncated input, concatenated members and trailing bytes.
+ */
+static int
+inflateOverviewData(int fd, int out)
+{
+    unsigned char input[32768], output[32768];
+    z_stream stream = { 0 };
+    int status, result = -1, error;
+    ssize_t n;
+
+    status = inflateInit2(&stream, MAX_WBITS + 16);
+    if (status != Z_OK) {
+	errno = status == Z_MEM_ERROR ? ENOMEM : EIO;
+	return(-1);
+    }
+    for (;;) {
+	do {
+	    n = read(fd, input, sizeof(input));
+	} while (n < 0 && errno == EINTR);
+	if (n < 0)
+	    break;
+	if (status == Z_STREAM_END && n == 0) {
+	    result = 0;
+	    break;
+	}
+	if (status == Z_STREAM_END || n == 0) {
+	    errno = EIO;
+	    break;
+	}
+	stream.next_in = input;
+	stream.avail_in = n;
+	do {
+	    stream.next_out = output;
+	    stream.avail_out = sizeof(output);
+	    status = inflate(&stream, Z_NO_FLUSH);
+	    if (status == Z_BUF_ERROR && stream.avail_in == 0)
+		break;
+	    if (status != Z_OK && status != Z_STREAM_END) {
+		errno = status == Z_MEM_ERROR ? ENOMEM : EIO;
+		goto done;
+	    }
+	    if (WriteAll(out, output, sizeof(output) - stream.avail_out) < 0)
+		goto done;
+	} while (status == Z_OK && (stream.avail_in > 0 || stream.avail_out == 0));
+	if (status == Z_STREAM_END && stream.avail_in != 0) {
+	    errno = EIO;
+	    break;
+	}
+    }
+
+done:
+    error = errno;
+    inflateEnd(&stream);
+    errno = error;
+    return(result);
+}
+
+/* Check the archive after waiting for its lock and before publishing. */
+static int
+checkOverviewArchive(const char *archive, const struct stat *source)
+{
+    struct stat named;
+
+    if (stat(archive, &named) == 0) {
+	if (source->st_dev == named.st_dev && source->st_ino == named.st_ino)
+	    return(0);
+	errno = EAGAIN;
+    } else if (errno == ENOENT)
+	errno = EAGAIN;
+    return(-1);
+}
+
+/*
+ * RestoreOverviewData() - make the complete compressed block available under
+ * its plain name before a feed appends to it. Returns 0 if the plain file is
+ * published, 1 if there is no gzip source, or -1 for an error.
+ */
+int
+RestoreOverviewData(const char *file)
+{
+    char archive[PATH_MAX + 1], temp[PATH_MAX + 1];
+    unsigned char magic[2];
+    const char *slash;
+    struct stat source;
+    int fd, out, n, result = -1, error;
+    ssize_t size;
+
+    n = snprintf(archive, sizeof(archive), "%s.gz", file);
+    /* A legal plain name can be too long with the suffix added. */
+    if (n < 0 || (size_t)n >= sizeof(archive))
+	return(1);
+    if ((fd = open(archive, O_RDONLY)) < 0)
+	return(errno == ENOENT || errno == ENAMETOOLONG ? 1 : -1);
+    do {
+	size = pread(fd, magic, sizeof(magic), 0);
+    } while (size < 0 && errno == EINTR);
+    if (size < 0)
+	goto close_source;
+    /* In a hierarchy layout this name can be another group's plain file. */
+    if (size != (ssize_t)sizeof(magic) ||
+	magic[0] != GZIP_MAGIC0 || magic[1] != GZIP_MAGIC1) {
+	result = 1;
+	goto close_source;
+    }
+    /* The caller holds the group index lock across all restore attempts.
+     * Recheck the archive name in case expiry removed it meanwhile. */
+    if (fstat(fd, &source) < 0 || checkOverviewArchive(archive, &source) < 0)
+	goto close_source;
+
+    slash = strrchr(file, '/');
+    n = snprintf(temp, sizeof(temp), "%.*s.over-restore.XXXXXX",
+		 slash ? (int)(slash - file + 1) : 0, file);
+    if (n < 0 || (size_t)n >= sizeof(temp)) {
+	errno = ENAMETOOLONG;
+	goto close_source;
+    }
+    if ((out = mkstemp(temp)) < 0)
+	goto close_source;
+    if (inflateOverviewData(fd, out) < 0 ||
+	fchmod(out, source.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) < 0 ||
+	fsync(out) < 0 || hflock(out, 0, XLOCK_EX) < 0 ||
+	checkOverviewArchive(archive, &source) < 0)
+	goto close_temp;
+
+    /* Readers can pick the plain name as soon as it exists. Link the whole
+     * block in at once and leave a plain block published by another worker. */
+    if (link(temp, file) < 0) {
+	if (errno == EEXIST)
+	    result = 0;
+	goto close_temp;
+    }
+    /* Keep the new file locked through directory sync and cleanup. If the
+     * sync fails the complete plain file and the gzip copy both stay. */
+    if (syncDirOf(file) < 0)
+	goto close_temp;
+    if (checkOverviewArchive(archive, &source) == 0 &&
+	unlink(archive) < 0 && errno != ENOENT)
+	logit(LOG_WARNING, "Unable to remove restored overview archive %s: %s",
+	      archive, strerror(errno));
+    result = 0;
+
+close_temp:
+    error = errno;
+    unlink(temp);
+    close(out);
+    errno = error;
+close_source:
+    error = errno;
+    close(fd);
+    errno = error;
+    return(result);
+}
+
+/*
  * syncDirOf() - fsync the directory that holds path.  Returns -1 on
  * failure; EINVAL (no sync for directories there) is not a failure.
  */
@@ -397,7 +566,7 @@ syncDirOf(const char *path)
 {
 	char dir[PATH_MAX + 1];
 	char *p;
-	int dfd, r;
+	int dfd, r, error;
 
 	snprintf(dir, sizeof(dir), "%s", path);
 	if ((p = strrchr(dir, '/')) == NULL)
@@ -409,9 +578,11 @@ syncDirOf(const char *path)
 	if ((dfd = open(dir, O_RDONLY)) < 0)
 		return(-1);
 	r = fsync(dfd);
-	if (r < 0 && errno == EINVAL)
+	error = errno;
+	if (r < 0 && error == EINVAL)
 		r = 0;
 	close(dfd);
+	errno = error;
 	return(r);
 }
 

@@ -404,7 +404,14 @@ CreateCache(Connection *conn)
 	if (readArt < 1)
 	    readArt = 1;
 	read = readArt+hits;
-	new = CH_LOAD(&che->che_NewArt)+conn->co_SReq->sr_endNo-CH_LOAD(&che->che_LastHi);
+	/*
+	 * che_LastHi keeps the low 32 bits of the group's high mark, so the
+	 * articles since are counted in uint32, modulo 2^32.  NewArt + NE -
+	 * LastHi in long long overflowed (undefined) for an NE within NewArt
+	 * of 2^63-1, since sr_endNo carries the whole NE (D-344).
+	 */
+	new = (int)(CH_LOAD(&che->che_NewArt) +
+		    (uint32)conn->co_SReq->sr_endNo - CH_LOAD(&che->che_LastHi));
 	if (new < 1) new=1;
 	if ( (read / new) > conn->co_Desc->d_ReadNewRatio) {
 	    if (((double)hits / readArt) > conn->co_Desc->d_CacheReadRatio) {
