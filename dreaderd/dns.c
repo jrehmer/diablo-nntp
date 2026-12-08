@@ -3364,6 +3364,21 @@ failed:
 static int AccessStampKept = 0;
 static CacheStamp AccessStampLast;
 
+/* count the time sec.nsec as the last stamp, if it is later */
+static void
+accessStampRaise(time_t sec, long nsec)
+{
+    CacheStamp cs;
+
+    cs.cs_Sec = sec;
+    cs.cs_Nsec = nsec;
+    if (!AccessStampKept || cacheStampLater(&cs, &AccessStampLast)) {
+	AccessStampLast.cs_Sec = sec;
+	AccessStampLast.cs_Nsec = nsec;
+	AccessStampKept = 1;
+    }
+}
+
 /*
  * AccessStampAdvance() - after the stamp write of RenameAccessCache(): make
  * the time of the lock file tfp later than that of every stamp this process
@@ -3380,13 +3395,20 @@ static CacheStamp AccessStampLast;
  * coarser times; each try is checked with fstat().  Later, not only
  * different: a process that missed installs may still hold any earlier
  * stamp.  After the clock stepped back, the times stay ahead of it until it
- * catches up, which the readers do not mind (any change is a new set).  A
- * failure is logged and the install stands: the set is whole, a process
- * that loads for the first time gets it, the others with the next install.
- * Without futimens() (POSIX.1-2008, with UTIME_OMIT) the time is left as
- * the write made it.
+ * catches up, which the readers do not mind (any change is a new set).
+ *
+ * Returns 0, or -1 when the time could not be read back or made later
+ * (logged): the caller tries the install again (AccessInstallFailed(), 5 s
+ * later, so in a later tick), so that the processes that kept the set
+ * before still get this one.  Whatever time stays on disk is counted as
+ * the last stamp all the same, as a process may have loaded it: the time
+ * set here (the file system may only cut it), or, when the time could not
+ * be read back after the write, this host's clock now (the file's time
+ * came from it, on a local file system, and is not later).  Without
+ * futimens() (POSIX.1-2008, with UTIME_OMIT) the time is left as the
+ * write made it.
  */
-static void
+static int
 AccessStampAdvance(int tfp)
 {
 #ifdef UTIME_OMIT
@@ -3399,9 +3421,13 @@ AccessStampAdvance(int tfp)
     /* a copy: logit() may expand the log file's name into the same buffer */
     snprintf(path, sizeof(path), "%s", PatDbExpand(DRAccessLockPat));
     if (fstat(tfp, &st) < 0) {
-	logit(LOG_ERR, "Unable to stat %s after writing its stamp (%s)",
+	struct timespec now;
+
+	logit(LOG_ERR, "Unable to stat %s after writing its stamp (%s), access cache install tried again",
 	    path, strerror(errno));
-	return;
+	if (clock_gettime(CLOCK_REALTIME, &now) == 0)
+	    accessStampRaise(now.tv_sec, now.tv_nsec);
+	return(-1);
     }
     cacheStampOf(&st, &cs);
     for (i = 0; AccessStampKept && !cacheStampLater(&cs, &AccessStampLast); ++i) {
@@ -3409,19 +3435,26 @@ AccessStampAdvance(int tfp)
 	long long ns;
 
 	if (i == 3) {
-	    logit(LOG_ERR, "Unable to move the time of %s past its last stamp: running processes may keep the access cache before this one",
+	    logit(LOG_ERR, "Unable to move the time of %s past its last stamp, access cache install tried again",
 		path);
-	    return;
+	    return(-1);
 	}
 	ns = (long long)AccessStampLast.cs_Nsec + step[i];
 	ts[0].tv_sec = 0;
 	ts[0].tv_nsec = UTIME_OMIT;
 	ts[1].tv_sec = AccessStampLast.cs_Sec + (time_t)(ns / 1000000000LL);
 	ts[1].tv_nsec = (long)(ns % 1000000000LL);
-	if (futimens(tfp, ts) < 0 || fstat(tfp, &st) < 0) {
-	    logit(LOG_ERR, "Unable to set the time of %s (%s): running processes may keep the access cache before this one",
+	if (futimens(tfp, ts) < 0) {
+	    /* the time stays as read: not later than the last stamp */
+	    logit(LOG_ERR, "Unable to set the time of %s (%s), access cache install tried again",
 		path, strerror(errno));
-	    return;
+	    return(-1);
+	}
+	if (fstat(tfp, &st) < 0) {
+	    logit(LOG_ERR, "Unable to stat %s after setting its time (%s), access cache install tried again",
+		path, strerror(errno));
+	    accessStampRaise(ts[1].tv_sec, ts[1].tv_nsec);
+	    return(-1);
 	}
 	cacheStampOf(&st, &cs);
     }
@@ -3430,6 +3463,7 @@ AccessStampAdvance(int tfp)
 #else
     (void)tfp;
 #endif
+    return(0);
 }
 
 static int
@@ -3600,15 +3634,16 @@ RenameAccessCache(void)
      * failed later stamp the running processes keep the old set (the
      * stamp did not change), but a process that loads for the first time
      * can load the new files, which are a whole set.  A written stamp is
-     * made later than the one before (AccessStampAdvance()), under the lock.
+     * made later than the one before (AccessStampAdvance()), under the lock;
+     * when that cannot be made sure, the install is tried again as well.
      */
     if (r > 0 && WriteAll(tfp, &tfp, 1) < 0) {
 	logit(LOG_CRIT, "Unable to write %s (%s), access cache not announced",
 	    PatDbExpand(DRAccessLockPat), strerror(errno));
 	r = -1;
     }
-    if (r > 0)
-	AccessStampAdvance(tfp);
+    if (r > 0 && AccessStampAdvance(tfp) < 0)
+	r = -1;
     xflock(tfp, XLOCK_UN);
     if (close(tfp) < 0 && r > 0) {
 	/*
