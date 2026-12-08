@@ -366,10 +366,11 @@
 #		   before it is closed.
 #		   When either timeout ends a session, the client gets
 #		   the output already queued for it (such as the rest of
-#		   a reply held back by ratelimit), then one 400 line,
-#		   then the close. A client that takes none of that
-#		   output for idletimeout seconds (sessiontimeout seconds
-#		   without an idletimeout) is closed without it.
+#		   a reply held back by ratelimit, or of a reply still
+#		   being sent), then one 400 line, then the close. A
+#		   client that takes none of that output for idletimeout
+#		   seconds (sessiontimeout seconds without an
+#		   idletimeout) is closed without it.
 #
 # pathcomponents : The number of Path: components allowed in local postings
 #		   before the article is rejected. The default is '0',
