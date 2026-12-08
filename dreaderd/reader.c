@@ -634,11 +634,15 @@ InitialTimeoutEnd(Connection *conn)
  * has gone out.
  *
  * Between commands (NNCommand2() waits for one) the session ends now
- * (TimeoutReply()).  Else a reply is going out or still to come (an answer
- * that takes more than one pass, such as LIST, OVER or an article from a
- * spool server, or a request out at a server), and a 400 now would land
- * inside it: the reply goes on, and NNCommand() ends the session when it is
- * done, before any other command is read.
+ * (TimeoutReply()).  So does a client that waits on a server with nothing
+ * of the answer sent yet (NNWaitThread()): a POST, whose answer is one line,
+ * or a request no server has taken yet (sr_SConn, only tested for NULL);
+ * the 400 takes the place of the answer, and NNTerminate() takes the client
+ * off the request.  Else a reply is going out or may start at any time (an
+ * answer that takes more than one pass, such as LIST, OVER or an article a
+ * spool server is sending), and a 400 now would land inside it: the reply
+ * goes on, and NNCommand() ends the session when it is done, before any
+ * other command is read.
  *
  * COF_TIMEOUTEND keeps the main loop from a second timeout.  The time the
  * client has for its output starts now (co_LastActiveTime), again at the end
@@ -655,13 +659,17 @@ TimeoutEnd(Connection *conn, int idle)
     logit(LOG_INFO, "timeout %s %s", idle ? "idle" : "session",
 	conn->co_Auth.dr_Host);
     conn->co_LastActiveTime = CurTime.tv_sec;
-    if (conn->co_Func == NNCommand2)
+    if (conn->co_Func == NNCommand2 ||
+	(conn->co_Func == NNWaitThread && conn->co_SReq != NULL &&
+	 conn->co_SReq->sr_CConn == conn &&
+	 (conn->co_SReq->sr_Post || conn->co_SReq->sr_SConn == NULL)))
 	TimeoutReply(conn);
 }
 
 /*
  * The 400 of a timeout (TimeoutEnd()) and the end of the session, with no
- * reply going out: from TimeoutEnd() between commands, from NNCommand() once
+ * reply going out: from TimeoutEnd() between commands or while nothing of
+ * the answer to a request at a server has been sent, from NNCommand() once
  * the reply is done.
  */
 static void
