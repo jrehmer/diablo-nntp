@@ -635,14 +635,15 @@ InitialTimeoutEnd(Connection *conn)
  *
  * Between commands (NNCommand2() waits for one) the session ends now
  * (TimeoutReply()).  So does a client that waits on a server with nothing
- * of the answer sent yet (NNWaitThread()): a POST, whose answer is one line,
- * or a request no server has taken yet (sr_SConn, only tested for NULL);
- * the 400 takes the place of the answer, and NNTerminate() takes the client
- * off the request.  Else a reply is going out or may start at any time (an
- * answer that takes more than one pass, such as LIST, OVER or an article a
- * spool server is sending), and a 400 now would land inside it: the reply
- * goes on, and NNCommand() ends the session when it is done, before any
- * other command is read.
+ * of the answer in its output yet (NNWaitThread()): a POST, whose answer is
+ * one line, or a fetch the spool side has passed nothing of yet (no
+ * sr_SpoolOutput, and not COM_BODYNOSTAT, the mode the status line and the
+ * headers of an ARTICLE by number leave behind them); the 400 takes the
+ * place of the answer, and NNTerminate() takes the client off the request.
+ * Else a reply is going out (an answer that takes more than one pass, such
+ * as LIST, OVER or an article a spool server is sending), and a 400 now
+ * would land inside it: the reply goes on, and NNCommand() ends the session
+ * when it is done, before any other command is read.
  *
  * COF_TIMEOUTEND keeps the main loop from a second timeout.  The time the
  * client has for its output starts now (co_LastActiveTime), again at the end
@@ -662,7 +663,8 @@ TimeoutEnd(Connection *conn, int idle)
     if (conn->co_Func == NNCommand2 ||
 	(conn->co_Func == NNWaitThread && conn->co_SReq != NULL &&
 	 conn->co_SReq->sr_CConn == conn &&
-	 (conn->co_SReq->sr_Post || conn->co_SReq->sr_SConn == NULL)))
+	 (conn->co_SReq->sr_Post ||
+	  (!conn->co_SReq->sr_SpoolOutput && conn->co_ArtMode != COM_BODYNOSTAT))))
 	TimeoutReply(conn);
 }
 
