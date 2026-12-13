@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	testkit "github.com/go-while/nntp-testkit"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -48,9 +49,16 @@ func runDetached(tb testing.TB, s *Site, cmd *exec.Cmd) {
 		if !tb.Failed() {
 			return
 		}
-		b, _ := os.ReadFile(out.Name())
-		if len(b) > 8192 {
-			b = append([]byte("[...]\n"), b[len(b)-8192:]...)
+		// only the last 8 KiB are read: the program may have written far more. A Seek before
+		// the start of a shorter file fails and leaves the offset at 0.
+		var b []byte
+		if f, err := os.Open(out.Name()); err == nil {
+			if off, err := f.Seek(-8192, io.SeekEnd); err == nil && off > 0 {
+				b = []byte("[...]\n")
+			}
+			tail, _ := io.ReadAll(io.LimitReader(f, 8192))
+			b = append(b, tail...)
+			f.Close()
 		}
 		// "signal: killed" is this cleanup; an exit status means it ended before
 		tb.Logf("%s (pid %d) ended with %v; its output:\n%s", cmd.Path, cmd.Process.Pid, cmd.ProcessState, b)
