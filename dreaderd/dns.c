@@ -3361,8 +3361,8 @@ failed:
  * The lock file's time after the last stamp this process wrote
  * (AccessStampAdvance()); AccessStampKept: there is one.  AccessStampUnread:
  * the time of the last stamp written could not be read back; the next
- * install reads it before its own stamp write (AccessStampBeforeWrite()),
- * and writes none until it could.
+ * install reads it before it replaces any file (AccessStampBeforeWrite()),
+ * and installs nothing until it could.
  */
 static int AccessStampKept = 0;
 static CacheStamp AccessStampLast;
@@ -3475,22 +3475,24 @@ AccessStampAdvance(int tfp)
 }
 
 /*
- * AccessStampBeforeWrite() - before the stamp write of RenameAccessCache(),
- * under the lock, when the time of the last stamp could not be read back
- * after its write (AccessStampUnread, AccessStampAdvance()): count the
- * time the lock file tfp has now as a stamp before the one to be written,
- * if it is later than the last one, as the running processes can have
- * loaded it.  Where the file system sets a written file's time only at
- * its next stat or inode update (BSD FFS/UFS), that time is known only
- * now and can be later than the clock read then.  (A time the file got
- * after that stamp, such as from a truncation, is not earlier than it.)
+ * AccessStampBeforeWrite() - in RenameAccessCache(), once it holds the
+ * exclusive lock and before it replaces any file, when the time of the
+ * last stamp could not be read back after its write (AccessStampUnread,
+ * AccessStampAdvance()): count the time the lock file tfp has now as a
+ * stamp before the one to be written, if it is later than the last one,
+ * as the running processes can have loaded it.  Only this process writes
+ * the lock file, under that lock, so the time stays until its write.
+ * Where the file system sets a written file's time only at its next stat
+ * or inode update (BSD FFS/UFS), that time is known only now and can be
+ * later than the clock read then.  (A time the file got after that stamp,
+ * such as from a truncation, is not earlier than it.)
  * Otherwise the last stamp is the time read back after the write, which
  * a time set on the file by other means does not change.
  *
  * Returns 0, or -1 when that time cannot be read (logged): the caller
- * writes no stamp, as it could not be made sure to be later than the one
- * not known, and the install is tried again (AccessInstallFailed()), as
- * after a failed stamp write.
+ * replaces no file and writes no stamp, as it could not be made sure to
+ * be later than the one not known, and the install is tried again
+ * (AccessInstallFailed()).
  */
 static int
 AccessStampBeforeWrite(int tfp)
@@ -3554,6 +3556,15 @@ RenameAccessCache(void)
 	close(tfp);
 	return(busy ? 0 : -1);
     }
+    /*
+     * After a stamp whose time could not be read back, that time is read
+     * first (AccessStampBeforeWrite()).  When it cannot be read, no file is
+     * replaced and no stamp written: the set in place stays with its stamp,
+     * for the running processes and a process that loads for the first
+     * time alike, and the install is tried again.
+     */
+    if (AccessStampBeforeWrite(tfp) < 0)
+	r = -1;
     /*
      * The five files are one set: a reader must never load new files next
      * to old ones (a readerdef naming a group list the old cache.groupdef
@@ -3689,12 +3700,9 @@ RenameAccessCache(void)
      * made later than the one before (AccessStampAdvance()), under the lock;
      * when that cannot be made sure, the install is tried again as well.
      * After a stamp whose time could not be read back, the time the lock
-     * file has before the write counts as one before
-     * (AccessStampBeforeWrite()); when it cannot be read, no stamp is
-     * written and the install is tried again.
+     * file had when the lock was taken counts as one before
+     * (AccessStampBeforeWrite(), above).
      */
-    if (r > 0 && AccessStampBeforeWrite(tfp) < 0)
-	r = -1;
     if (r > 0 && WriteAll(tfp, &tfp, 1) < 0) {
 	logit(LOG_CRIT, "Unable to write %s (%s), access cache not announced",
 	    PatDbExpand(DRAccessLockPat), strerror(errno));
