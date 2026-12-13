@@ -3359,10 +3359,13 @@ failed:
 
 /*
  * The lock file's time after the last stamp this process wrote
- * (AccessStampAdvance()); AccessStampKept: there is one.
+ * (AccessStampAdvance()); AccessStampKept: there is one.  AccessStampUnread:
+ * the time of the last stamp written could not be read back; the next
+ * install reads it before its own stamp write (AccessStampBeforeWrite()).
  */
 static int AccessStampKept = 0;
 static CacheStamp AccessStampLast;
+static int AccessStampUnread = 0;
 
 /* count the time sec.nsec as the last stamp, if it is later */
 static void
@@ -3403,10 +3406,13 @@ accessStampRaise(time_t sec, long nsec)
  * before still get this one.  Whatever time stays on disk is counted as
  * the last stamp all the same, as a process may have loaded it: the time
  * set here (the file system may only cut it), or, when the time could not
- * be read back after the write, this host's clock now (the file's time
- * came from it, on a local file system, and is not later).  Without
- * futimens() (POSIX.1-2008, with UTIME_OMIT) the time is left as the
- * write made it.
+ * be read back after the write, this host's clock now.  Where the file
+ * system sets a written file's time at the write (Linux, a local file
+ * system), that time came from the clock and is not later.  BSD FFS/UFS
+ * set it only at the next stat or inode update, by any process, from the
+ * clock of that moment, so it can be later: the next install reads it
+ * before its write (AccessStampBeforeWrite()).  Without futimens()
+ * (POSIX.1-2008, with UTIME_OMIT) the time is left as the write made it.
  */
 static int
 AccessStampAdvance(int tfp)
@@ -3427,6 +3433,7 @@ AccessStampAdvance(int tfp)
 	    path, strerror(errno));
 	if (clock_gettime(CLOCK_REALTIME, &now) == 0)
 	    accessStampRaise(now.tv_sec, now.tv_nsec);
+	AccessStampUnread = 1;
 	return(-1);
     }
     cacheStampOf(&st, &cs);
@@ -3464,6 +3471,35 @@ AccessStampAdvance(int tfp)
     (void)tfp;
 #endif
     return(0);
+}
+
+/*
+ * AccessStampBeforeWrite() - before the stamp write of RenameAccessCache(),
+ * under the lock, when the time of the last stamp could not be read back
+ * after its write (AccessStampUnread, AccessStampAdvance()): count the
+ * time the lock file tfp has now as a stamp before the one to be written,
+ * if it is later than the last one, as the running processes can have
+ * loaded it.  Where the file system sets a written file's time only at
+ * its next stat or inode update (BSD FFS/UFS), that time is known only
+ * now and can be later than the clock read then.  (A time the file got
+ * after that stamp, such as from a truncation, is not earlier than it.)
+ * When the time cannot be read, it is tried again at the next install.
+ * Otherwise the last stamp is the time read back after the write, which
+ * a time set on the file by other means does not change.
+ */
+static void
+AccessStampBeforeWrite(int tfp)
+{
+#ifdef UTIME_OMIT
+    struct stat st;
+
+    if (AccessStampUnread && fstat(tfp, &st) == 0) {
+	accessStampRaise(st.st_mtime, ST_MTIME_NSEC(&st));
+	AccessStampUnread = 0;
+    }
+#else
+    (void)tfp;
+#endif
 }
 
 static int
@@ -3636,7 +3672,12 @@ RenameAccessCache(void)
      * can load the new files, which are a whole set.  A written stamp is
      * made later than the one before (AccessStampAdvance()), under the lock;
      * when that cannot be made sure, the install is tried again as well.
+     * After a stamp whose time could not be read back, the time the lock
+     * file has before the write counts as one before
+     * (AccessStampBeforeWrite()).
      */
+    if (r > 0)
+	AccessStampBeforeWrite(tfp);
     if (r > 0 && WriteAll(tfp, &tfp, 1) < 0) {
 	logit(LOG_CRIT, "Unable to write %s (%s), access cache not announced",
 	    PatDbExpand(DRAccessLockPat), strerror(errno));
