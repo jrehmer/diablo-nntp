@@ -282,6 +282,22 @@ diablo_minigzip(char *file)
     return(result);
 }
 
+/*
+ * gzipNameFree() - 0 if nothing is at the compressed name outname yet;
+ * else -1, with errno EEXIST or the errno of stat().
+ */
+static int
+gzipNameFree(const char *outname)
+{
+	struct stat sb;
+
+	if (stat(outname, &sb) == 0) {
+		errno = EEXIST;
+		return(-1);
+	}
+	return(errno == ENOENT ? 0 : -1);
+}
+
 static int
 compressOverviewData(const char *file, int ifd, const struct stat *input)
 {
@@ -318,11 +334,7 @@ compressOverviewData(const char *file, int ifd, const struct stat *input)
 		return(-1);
 
 	/* The destination may have appeared while we waited for the input. */
-	if (stat(outname, &sb) == 0) {
-		errno = EEXIST;
-		return(-1);
-	}
-	if (errno != ENOENT)
+	if (gzipNameFree(outname) < 0)
 		return(-1);
 
 	/* Output tmp file exists (O_EXCL) - do not proceed */
@@ -495,7 +507,8 @@ RestoreOverviewData(const char *file)
     /* A legal plain name can be too long with the suffix added. */
     if (n < 0 || (size_t)n >= sizeof(archive))
 	return(1);
-    if ((fd = open(archive, O_RDONLY)) < 0)
+    /* A group path: opened with xopen(), as the caller opens the plain one. */
+    if ((fd = xopen(O_RDONLY, 0, "%s", archive)) < 0)
 	return(errno == ENOENT || errno == ENAMETOOLONG ? 1 : -1);
     do {
 	size = pread(fd, magic, sizeof(magic), 0);
@@ -575,7 +588,8 @@ syncDirOf(const char *path)
 		p[1] = '\0';
 	else
 		*p = '\0';
-	if ((dfd = open(dir, O_RDONLY)) < 0)
+	/* path can be a group path (RestoreOverviewData()): xopen() as there */
+	if ((dfd = xopen(O_RDONLY, 0, "%s", dir)) < 0)
 		return(-1);
 	r = fsync(dfd);
 	error = errno;

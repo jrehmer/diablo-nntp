@@ -2464,7 +2464,8 @@ OpenOverDataForWrite(OverInfo *ov, const char *gfname)
 	errno = ENAMETOOLONG;
 	return(-1);
     }
-    fd = open(path, O_RDWR);
+    /* The group path is opened with xopen(), as OpenOverInfo() does. */
+    fd = xopen(O_RDWR, 0, "%s", path);
     if (fd >= 0 || errno != ENOENT)
 	return(fd);
     if (hflock(ov->ov_OFd, 0, XLOCK_EX) < 0)
@@ -2474,7 +2475,7 @@ OpenOverDataForWrite(OverInfo *ov, const char *gfname)
     for (attempt = 0; attempt < 3; ++attempt) {
 	int restored;
 
-	fd = open(path, O_RDWR);
+	fd = xopen(O_RDWR, 0, "%s", path);
 	if (fd >= 0 || errno != ENOENT)
 	    break;
 	restored = RestoreOverviewData(path);
@@ -2485,7 +2486,7 @@ OpenOverDataForWrite(OverInfo *ov, const char *gfname)
 		continue;	/* another process replaced the gzip */
 	    break;
 	}
-	fd = open(path, O_RDWR|O_CREAT|O_EXCL, 0644);
+	fd = xopen(O_RDWR|O_CREAT|O_EXCL, 0644, "%s", path);
 	if (fd >= 0 || errno != EEXIST)
 	    break;
     }
