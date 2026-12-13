@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -617,5 +619,68 @@ func TestReaderIdleTimeoutMidArticle(t *testing.T) {
 		if strings.Contains(log, "timeout output "+c.ip) {
 			t.Errorf("\"timeout output %s\" logged: closed without its 400", c.ip)
 		}
+	}
+}
+
+// TestReaderIdleTimeoutNocemFetch: a feed connection that waits while the body of a NoCeM
+// notice is fetched for it (readernocem and readernocemfetch on, a header-only feed) reads no
+// command and is sent nothing of the fetch, so its idle timeout ends it at once: the 400, then
+// the close. The peer (readerdef feed with "idletimeout 2", a feed-only process) feeds a notice
+// header-only and gets its 235; the spool server takes the request for the notice's body and
+// never answers. At the feed process's next pass over all connections (every 30 s or so)
+// "timeout idle" is logged; the peer must then read "400 <host>: Idle timeout." within 3 s,
+// then the close. Fails on 61a09890: no 400 then (the timeout waited for the end of the fetch,
+// which has a 60-second limit).
+func TestReaderIdleTimeoutNocemFetch(t *testing.T) {
+	nocemDefaultGpgv(t)
+	k := newNocemKeys(t)
+	notice, nid := noticeLines(nocemArticle(k.clearsign(t, nocemIssuer, nocemText(nocemFields{id: "e2e-timeout"}, msgID(t)+" e2e.test"))))
+
+	// ARTICLE for the notice gets no reply at all
+	st := fakeserver.NewStore()
+	st.AddGroup("e2e.test", "e2e test group")
+	spool := fakeserver.New(t, fakeserver.Options{Store: st,
+		Faults: fakeserver.Faults{OverrideLine: map[string][]string{"ARTICLE " + nid: {}}}})
+	access := strings.Replace(DefaultReaderAccess, "readerdef feed\n    feed yes\nend\n",
+		"readerdef feed\n    feed yes\n    idletimeout 2\nend\n", 1)
+	if access == DefaultReaderAccess {
+		t.Fatal("no readerdef feed in DefaultReaderAccess to add idletimeout to")
+	}
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access,
+		Config: map[string]string{"readernocem": "on", "readernocemfetch": "on"}})
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("general.log:\n%s", generalLog(s))
+		}
+	})
+	if err := os.Symlink(s.Bin, filepath.Join(s.Dir, "dbin")); err != nil {
+		t.Fatal(err)
+	}
+	k.install(t, s, nocemCtl)
+
+	p := s.dialFrom(t, PeerIP)
+	p.ExpectCmd(250, "MODE HEADFEED")
+	headFeedArticle(t, p, st, "news.lists.filters", true, notice)
+	testkit.WaitFor(t, testkit.Deadline(), "the spool server asked for "+nid, func() bool {
+		return spoolAsked(spool, nid)
+	})
+	asked := time.Now()
+	testkit.WaitFor(t, 100*time.Second, "the idle timeout of the feed connection", func() bool {
+		return strings.Contains(generalLog(s), "timeout idle "+PeerIP)
+	})
+	t.Logf("the idle timeout came %v after the request for the body", time.Since(asked).Round(100*time.Millisecond))
+	if drop := "notice " + nid + " dropped: no spool server sent its body within 60 seconds"; strings.Contains(generalLog(s), drop) {
+		t.Fatalf("the fetch was given up (%q) before the idle timeout was found: the test has lost its trigger", drop)
+	}
+	p.Deadline = 3 * time.Second
+	want := "400 " + PathHost + ": Idle timeout."
+	line, err := p.ReadLine()
+	if line != want || err != nil {
+		t.Fatalf("the peer waiting for the fetch, after its idle timeout: %q (%v) within 3 s; want %q, then the close", line, err, want)
+	}
+	if more, err := p.ReadLine(); err == nil {
+		t.Errorf("after the 400: %q, want the close", more)
+	} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		t.Errorf("not closed within 3 s of the 400")
 	}
 }
