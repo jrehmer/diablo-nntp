@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	testkit "github.com/go-while/nntp-testkit"
 )
 
 // modTime returns the modification time of path (with nanoseconds where the file system keeps
@@ -148,6 +151,14 @@ func accessStampNotReadBack(t *testing.T, late bool) {
 		t.Fatal(err)
 	}
 	renameAccess(t, s, accessSetA)
+	// A's install must be the first after B's: B's install is tried again 5 s after its
+	// failure, and when that came before A was in place (a slow test), B's time was read back
+	// then, and the code before passed as well. An install logs this line before it reads
+	// dreader.access, so two lines now (the first, B) mean that the next install reads A.
+	if n := strings.Count(generalLog(s), "Installing access cache"); n != 2 {
+		t.Fatalf("%d installs logged when A was put in place, want 2 (the first, B): B was installed again before A, "+
+			"the test shows nothing", n)
+	}
 	if got, ok := waitGroups(list, []string{"e2e.test"}); !ok {
 		t.Fatalf("15 s after dreader.access A was put in place again the client gets %q, want A's [e2e.test]: "+
 			"the running processes did not load the install (%d installs logged; lock file time %v, B's stamp %v; injector: %q)",
@@ -159,6 +170,62 @@ func accessStampNotReadBack(t *testing.T, late bool) {
 	}
 	if !strings.Contains(generalLog(s), "after writing its stamp") {
 		t.Errorf("the refused fstat() after the stamp write is not in the log")
+	}
+}
+
+// TestAccessCacheStampStillUnread (D-446): after a stamp whose time it could not read back, the
+// main process reads the lock file's time at the next install, under the lock. When that read
+// failed as well, it had already put the five new cache files in place under the stamp before,
+// wrote no stamp and tried again: the running processes kept the set before, while a process
+// that loaded for the first time got the new one. It now reads the time before it replaces any
+// file, so a failed read leaves the set in place with its stamp until a later try works.
+//
+// B is installed while the injector refuses the main process's fstat() of the lock file once
+// after the stamp write (ACFAULT_FSTATAFTERWRITE); the client gets B. Then every fstat() of the
+// lock file is refused (ACFAULT_FSTAT) and A is put in place: once the main process logged that
+// it could not read the time, the five cache files and the lock file must be as they were
+// (inode, size, time). When fstat() works again, the client must get A within 15 s.
+func TestAccessCacheStampStillUnread(t *testing.T) {
+	fstatFlag := filepath.Join(t.TempDir(), "fstatfail")
+	s, flag, mark, list := accessFaultSite(t, "ACFAULT_FSTATAFTERWRITE=/.accesslock",
+		"ACFAULT_FSTAT=/.accesslock", "ACFAULT_FSTATFLAG="+fstatFlag)
+	if err := os.WriteFile(flag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	renameAccess(t, s, accessSetB)
+	if got, ok := waitGroups(list, []string{"e2e.other"}); !ok {
+		t.Fatalf("15 s after dreader.access B was put in place the client gets %q, want B's [e2e.other] (injector: %q)",
+			got, shimMarks(mark))
+	}
+	if len(shimMarked(mark, "refused fstat after write")) == 0 {
+		t.Fatalf("the injector refused no fstat() of the lock file after the stamp write: the test shows nothing (marks %q)",
+			shimMarks(mark))
+	}
+	if err := os.WriteFile(fstatFlag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// B's install is tried again 5 s after its failure; when that began before fstat() was
+	// refused (a slow test), it read the time, and the test shows nothing. An install logs this
+	// line first, so two lines now (the first, B) mean that the next one finds fstat() refused.
+	if n := strings.Count(generalLog(s), "Installing access cache"); n != 2 {
+		t.Fatalf("%d installs logged when fstat() was refused, want 2 (the first, B): B was installed again first, "+
+			"the test shows nothing", n)
+	}
+	names := append(slices.Clone(accessCacheFiles), ".accesslock")
+	before := fileIds(t, s.Dir, names...)
+	renameAccess(t, s, accessSetA)
+	testkit.WaitFor(t, 15*time.Second, "the failed read of the lock file's time in the log", func() bool {
+		return strings.Contains(generalLog(s), "before writing its stamp")
+	})
+	if after := fileIds(t, s.Dir, names...); !maps.Equal(after, before) {
+		t.Fatalf("the install that could not read the lock file's time changed the set in place: %v, was %v", after, before)
+	}
+	if err := os.Remove(fstatFlag); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := waitGroups(list, []string{"e2e.test"}); !ok {
+		t.Fatalf("15 s after fstat() of the lock file works again the client gets %q, want A's [e2e.test] (%d installs logged)",
+			got, strings.Count(generalLog(s), "Installing access cache"))
 	}
 }
 
