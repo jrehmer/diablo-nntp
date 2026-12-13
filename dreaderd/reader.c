@@ -643,7 +643,11 @@ InitialTimeoutEnd(Connection *conn)
  * So does a client in the middle of sending an article (NNAcceptArticle()
  * after the 340 of POST or the 335 of IHAVE, or with a TAKETHIS;
  * NNDiscardArticle() for a refused TAKETHIS): no reply is going out, and
- * nothing more of the article is read, so it is not taken.
+ * nothing more of the article is read, so it is not taken.  And so does a
+ * feed connection whose answer to an article has been queued while the
+ * body of a NoCeM notice is fetched for it (NocemFetchWait(),
+ * readernocemfetch): nothing of the fetch goes to the peer, and
+ * NNTerminate() takes the connection off the request.
  * Else a reply is going out (an answer that takes more than one pass, such
  * as LIST, OVER or an article a spool server is sending), and a 400 now
  * would land inside it: the reply goes on, and NNCommand() ends the session
@@ -666,6 +670,7 @@ TimeoutEnd(Connection *conn, int idle)
     conn->co_LastActiveTime = CurTime.tv_sec;
     if (conn->co_Func == NNCommand2 ||
 	conn->co_Func == NNAcceptArticle || conn->co_Func == NNDiscardArticle ||
+	conn->co_Func == NocemFetchWait ||
 	(conn->co_Func == NNWaitThread && conn->co_SReq != NULL &&
 	 conn->co_SReq->sr_CConn == conn &&
 	 (conn->co_SReq->sr_Post ||
@@ -677,7 +682,8 @@ TimeoutEnd(Connection *conn, int idle)
  * The 400 of a timeout (TimeoutEnd()) and the end of the session, with no
  * reply going out: from TimeoutEnd() between commands, in the middle of an
  * article the client sends, or while nothing of the answer to a request at
- * a server has been sent, from NNCommand() once the reply is done.
+ * a server has been sent (a NoCeM fetch sends none), from NNCommand() once
+ * the reply is done.
  */
 static void
 TimeoutReply(Connection *conn)
