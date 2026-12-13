@@ -16,6 +16,7 @@ Prototype void NNTPIHave(Connection *conn, char **pptr);
 Prototype void NNTPCheck(Connection *conn, char **pptr);
 Prototype void NNTPTakeThis(Connection *conn, char **pptr);
 Prototype void NNDiscardArticleStart(Connection *conn, const char *reply);
+Prototype void NNDiscardArticle(Connection *conn);
 Prototype void NNTPPost(Connection *conn, char **pptr);
 Prototype int ValidXRef(const char *buf, int len);
 Prototype int NocemFeedEnd(Connection *conn, int accepted, const char *msgid);
@@ -34,7 +35,7 @@ static void nocemBodyLine(Connection *conn, const char *buf, int len);
 #define NOCEM_FETCH_TIMEOUT	60
 
 void NNAcceptArticleStart(Connection *conn, const char *msgid);
-void NNAcceptArticle(Connection *conn);
+Prototype void NNAcceptArticle(Connection *conn);
 
 void DebugData(const char *h, const void *buf, int n);
 
@@ -419,7 +420,7 @@ NNAcceptArticle(Connection *conn)
  * "." CRLF, a "." after a bare LF or ended by one is data.
  */
 
-static void
+void
 NNDiscardArticle(Connection *conn)
 {
     char *buf;
