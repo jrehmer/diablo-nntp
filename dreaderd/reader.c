@@ -640,6 +640,10 @@ InitialTimeoutEnd(Connection *conn)
  * sr_SpoolOutput, and not COM_BODYNOSTAT, the mode the status line and the
  * headers of an ARTICLE by number leave behind them); the 400 takes the
  * place of the answer, and NNTerminate() takes the client off the request.
+ * So does a STAT the spool side has passed its status line for: that line
+ * (sr_SpoolOutput) is the whole answer, the rest of the article is read
+ * from the server only to keep that link in step and for the cache, and
+ * the 400 follows the line.
  * So does a client in the middle of sending an article (NNAcceptArticle()
  * after the 340 of POST or the 335 of IHAVE, or with a TAKETHIS;
  * NNDiscardArticle() for a refused TAKETHIS): no reply is going out, and
@@ -673,7 +677,7 @@ TimeoutEnd(Connection *conn, int idle)
 	conn->co_Func == NocemFetchWait ||
 	(conn->co_Func == NNWaitThread && conn->co_SReq != NULL &&
 	 conn->co_SReq->sr_CConn == conn &&
-	 (conn->co_SReq->sr_Post ||
+	 (conn->co_SReq->sr_Post || conn->co_ArtMode == COM_STAT ||
 	  (!conn->co_SReq->sr_SpoolOutput && conn->co_ArtMode != COM_BODYNOSTAT))))
 	TimeoutReply(conn);
 }
@@ -682,8 +686,8 @@ TimeoutEnd(Connection *conn, int idle)
  * The 400 of a timeout (TimeoutEnd()) and the end of the session, with no
  * reply going out: from TimeoutEnd() between commands, in the middle of an
  * article the client sends, or while nothing of the answer to a request at
- * a server has been sent (a NoCeM fetch sends none), from NNCommand() once
- * the reply is done.
+ * a server has been sent (a NoCeM fetch sends none) or all of it (a STAT),
+ * from NNCommand() once the reply is done.
  */
 static void
 TimeoutReply(Connection *conn)
