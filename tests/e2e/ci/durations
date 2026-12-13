@@ -939,6 +939,7 @@ TestReaderIdleSessionTimeoutOneReply 3.56
 TestReaderIdleTimeoutMidArticle 5.57
 TestReaderIdleTimeoutNocemFetch 42.01
 TestReaderIdleTimeoutQueuedReply 30.69
+TestReaderIdleTimeoutSpoolStat 39.12
 TestReaderIHaveLongLine 0.07
 TestReaderInitialTimeoutAfterSlowGreeting 3.99
 TestReaderInitialTimeoutBlankLine 3.07

@@ -699,3 +699,63 @@ func TestReaderIdleTimeoutNocemFetch(t *testing.T) {
 		t.Errorf("not closed within 3 s of the 400")
 	}
 }
+
+// TestReaderIdleTimeoutSpoolStat: a STAT by message-id that dreaderd fetches from the spool
+// server has its whole answer, the 223 line, sent as soon as the spool side passes it on; the
+// rest of the article is read from the server only for dreaderd itself, and nothing more goes
+// to the client. When the client's idle timeout comes while the spool server is still sending
+// that article, the 400 must follow the 223 at once. The spool server (readercache off) sends
+// the first 3000 bytes of its ARTICLE reply (status, headers, part of the body), then nothing
+// for 150 s. The client (readerdef with "idletimeout 2") sends "STAT <id>" and must read the
+// 223 at once; once "timeout idle" is logged (the reader's pass over all connections, every
+// 30 s or so) it must read "400 <host>: Idle timeout." within 5 s, then the close. Fails on
+// 40da330e: no 400 then (the 400 waited for the end of the article from the spool server).
+func TestReaderIdleTimeoutSpoolStat(t *testing.T) {
+	const ip = "127.0.0.3"
+	st := fakeserver.NewStore()
+	st.AddGroup("e2e.test", "e2e test group")
+	stall := map[string]fakeserver.Split{"ARTICLE": {Size: 3000, Gap: 150 * time.Second}}
+	spool := fakeserver.New(t, fakeserver.Options{Store: st, Deadline: 200 * time.Second,
+		Faults: fakeserver.Faults{Split: stall}})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool,
+		Access: timeoutAccess([3]string{"rpstat", "idletimeout 2", ip})})
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("general.log:\n%s", generalLog(s))
+		}
+	})
+	id := msgID(t)
+	body := make([]string, 300)
+	for i := range body {
+		body[i] = fmt.Sprintf("%03d stalled spool line", i)
+	}
+	feedReader(t, s, st, "e2e.test", newArticle(id, "e2e.test", "stalled spool", body...))
+
+	nc, br, g, err := rawDialFrom(t, s.Addr, ip, testkit.Deadline())
+	if err != nil || !strings.HasPrefix(g, "20") {
+		t.Fatalf("greeting from %s %q %v", ip, g, err)
+	}
+	if _, err := io.WriteString(nc, "STAT "+id+"\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	nc.SetReadDeadline(time.Now().Add(10 * time.Second))
+	first, err := br.ReadString('\n')
+	if err != nil || !strings.HasPrefix(first, "223 0 "+id) {
+		t.Fatalf("STAT %s: %q %v, want the 223 at once, the test has lost its trigger", id, first, err)
+	}
+	asked := time.Now()
+	testkit.WaitFor(t, 100*time.Second, "the idle timeout of the STAT client", func() bool {
+		return strings.Contains(generalLog(s), "timeout idle "+ip)
+	})
+	t.Logf("the idle timeout came %v after the 223", time.Since(asked).Round(100*time.Millisecond))
+	if strings.Contains(generalLog(s), "Timeout elapsed waiting for") {
+		t.Fatalf("dreaderd gave up on the spool server first, the test has lost its trigger")
+	}
+	want := []string{"400 " + PathHost + ": Idle timeout."}
+	lines, closed := readToClose(nc, br, 5*time.Second)
+	if !slices.Equal(lines, want) || !closed {
+		more, closedLater := readToClose(nc, br, 90*time.Second)
+		t.Errorf("STAT client after its idle timeout: %q, closed %v, within 5 s; want %q, then the close. Within 90 s more: %q, closed %v; \"timeout output %s\" logged: %v",
+			lines, closed, want, more, closedLater, ip, strings.Contains(generalLog(s), "timeout output "+ip))
+	}
+}
