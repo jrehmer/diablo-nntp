@@ -98,19 +98,24 @@ func startReaderNoWait(tb testing.TB, s *Site) {
 // starts: when the other socket tries, dreaderd has not run yet. Fails on c960b7a0 every
 // time: the port was free until dreaderd bound it, so the other socket got it (in a parallel
 // run dreaderd then exited with "bind: Address already in use").
+//
+// The FIFO and the wrapper are made before the site, so that the start follows the site at
+// once: NoStart has closed the site's socket, and the port is free until the helper listens.
+// The wrapper gets both paths in its environment, so any characters in them are safe.
 func TestStartReaderNoWaitHoldsPort(t *testing.T) {
-	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true})
 	dir := t.TempDir()
 	checkpoint := filepath.Join(dir, "checkpoint")
 	tlMkfifo(t, checkpoint)
-	wrapper := "#!/bin/sh\n: <'" + checkpoint + "'\nexec '" + filepath.Join(s.Bin, "dreaderd") + "' \"$@\"\n"
+	wrapper := "#!/bin/sh\n: <\"$E2E_CHECKPOINT\"\nexec \"$E2E_DREADERD\" \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "dreaderd"), []byte(wrapper), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	bin := s.Bin
+	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true})
+	bin, env := s.Bin, s.Env
 	s.Bin = dir // startReaderNoWait starts dir/dreaderd, the wrapper
+	s.Env = append(s.Env, "E2E_CHECKPOINT="+checkpoint, "E2E_DREADERD="+filepath.Join(bin, "dreaderd"))
 	startReaderNoWait(t, s)
-	s.Bin = bin
+	s.Bin, s.Env = bin, env
 	if l, err := net.Listen("tcp", s.Addr); err == nil {
 		l.Close()
 		t.Fatalf("another socket could listen on %s after startReaderNoWait returned: the port was free", s.Addr)
