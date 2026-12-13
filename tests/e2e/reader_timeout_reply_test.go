@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -502,5 +503,119 @@ func TestReaderSessionTimeoutFeedNotReadingClosed(t *testing.T) {
 	t.Logf("closed %v after the session timeout", time.Since(found).Round(100*time.Millisecond))
 	if !strings.Contains(generalLog(s), "timeout output "+peer) {
 		t.Errorf("closed without \"timeout output %s\" logged", peer)
+	}
+}
+
+// TestReaderIdleTimeoutMidArticle: a client in the middle of sending an article when its idle
+// timeout comes gets the 400 at once and the close, and its article is not taken. Three
+// clients with "idletimeout 2" (127.0.0.3 may post; 127.0.0.4 and 127.0.0.5 may feed and read,
+// so a reader process serves them) send POST and get its 340, IHAVE and get its 335, and a
+// TAKETHIS with no valid Message-ID (refused: its article is read and dropped), then the head
+// and the first body line of an article. They send nothing for 3.5 s, then the first byte of
+// the next body line, with no line end, so that the reader looks at the connection at once
+// (else at its next pass over all connections, up to 30 s later). Each must get
+// "400 <host>: Idle timeout." alone, then the close, within 5 s; general.log has "timeout idle"
+// for each and no "timeout output". The rest of the article each then sends is not taken: the
+// post server gets no article. Fails on 61a09890: none got the 400 at the timeout; when each
+// then sent the rest of its article (5 s later), the IHAVE got 235 (its article taken) and the
+// TAKETHIS 439, each then the 400, and the POST client was closed with no 400 ("timeout
+// output": no output had gone out since the timeout).
+func TestReaderIdleTimeoutMidArticle(t *testing.T) {
+	_, spool := spoolStore(t)
+	var mu sync.Mutex
+	var posted []string
+	post := fakeserver.New(t, fakeserver.Options{Handler: fakeserver.PeerHandler(&fakeserver.PeerOptions{
+		OnArticle: func(id string, _ []string) {
+			mu.Lock()
+			defer mu.Unlock()
+			posted = append(posted, id)
+		},
+	})})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Post: post, Access: timeoutAccess(
+		[3]string{"rpmidpost", "post yes; idletimeout 2", "127.0.0.3"},
+		[3]string{"rpmidihave", "feed yes; idletimeout 2", "127.0.0.4"},
+		[3]string{"rpmidtakethis", "feed yes; idletimeout 2", "127.0.0.5"})})
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("general.log:\n%s", generalLog(s))
+		}
+	})
+
+	type client struct {
+		ip, cmd, reply string // reply: how the answer to cmd starts ("" for none)
+		art            []string
+		nc             net.Conn
+		br             *bufio.Reader
+		at             time.Time // the article stalled
+	}
+	postID, ihaveID := msgID(t), msgID(t)
+	body := []string{"first body line", "last body line"}
+	cs := []*client{
+		{ip: "127.0.0.3", cmd: "POST", reply: "340 ", art: append([]string{
+			"From: E2E Poster <poster@example.invalid>", "Newsgroups: e2e.test",
+			"Subject: idle timeout mid-article", "Message-ID: " + postID, ""}, body...)},
+		{ip: "127.0.0.4", cmd: "IHAVE " + ihaveID, reply: "335",
+			art: newArticle(ihaveID, "e2e.test", "idle timeout mid-article", body...)},
+		{ip: "127.0.0.5", cmd: "TAKETHIS not-a-message-id",
+			art: newArticle(msgID(t), "e2e.test", "idle timeout mid-article", body...)},
+	}
+	for _, c := range cs {
+		var g string
+		var err error
+		c.nc, c.br, g, err = rawDialFrom(t, s.Addr, c.ip, testkit.Deadline())
+		if err != nil || !strings.HasPrefix(g, "20") {
+			t.Fatalf("greeting from %s %q %v", c.ip, g, err)
+		}
+		if _, err := io.WriteString(c.nc, c.cmd+"\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		if c.reply != "" {
+			if l, err := c.br.ReadString('\n'); err != nil || !strings.HasPrefix(l, c.reply) {
+				t.Fatalf("%s from %s: %q %v, want %q...", c.cmd, c.ip, l, err, c.reply)
+			}
+		}
+		// all of the article but its last body line and its "."
+		if _, err := io.WriteString(c.nc, strings.Join(c.art[:len(c.art)-1], "\r\n")+"\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		c.at = time.Now()
+	}
+	time.Sleep(time.Until(cs[len(cs)-1].at.Add(3500 * time.Millisecond)))
+	last := body[len(body)-1]
+	for _, c := range cs {
+		io.WriteString(c.nc, last[:1]) // the server may have closed already: an error is no failure
+	}
+	woke := time.Now()
+
+	want := []string{"400 " + PathHost + ": Idle timeout."}
+	for _, c := range cs {
+		lines, closed := readToClose(c.nc, c.br, time.Until(woke.Add(5*time.Second)))
+		// the rest of the article: it must not be taken
+		_, werr := io.WriteString(c.nc, last[1:]+"\r\n.\r\n")
+		if slices.Equal(lines, want) && closed {
+			continue
+		}
+		var after []string
+		var closedAfter bool
+		if !closed && werr == nil {
+			after, closedAfter = readToClose(c.nc, c.br, 10*time.Second)
+		}
+		t.Errorf("%s from %s, stalled mid-article past idletimeout: %q, closed %v, within 5 s; want %q, then the close. After the rest of the article: %q, closed %v",
+			c.cmd, c.ip, lines, closed, want, after, closedAfter)
+	}
+	time.Sleep(2 * time.Second)
+	mu.Lock()
+	if len(posted) > 0 {
+		t.Errorf("the post server got %q: the article of the POST cut off by the idle timeout was taken", posted)
+	}
+	mu.Unlock()
+	log := generalLog(s)
+	for _, c := range cs {
+		if n := strings.Count(log, "timeout idle "+c.ip); n != 1 {
+			t.Errorf("\"timeout idle %s\" logged %d times, want once", c.ip, n)
+		}
+		if strings.Contains(log, "timeout output "+c.ip) {
+			t.Errorf("\"timeout output %s\" logged: closed without its 400", c.ip)
+		}
 	}
 }

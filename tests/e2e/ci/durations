@@ -936,6 +936,7 @@ TestReaderHashHierLongGroupName 0.05
 TestReaderHtpasswdAuth 0.46
 TestReaderHtpasswdNoFile 0.12
 TestReaderIdleSessionTimeoutOneReply 3.56
+TestReaderIdleTimeoutMidArticle 5.57
 TestReaderIdleTimeoutQueuedReply 30.69
 TestReaderIHaveLongLine 0.07
 TestReaderInitialTimeoutAfterSlowGreeting 3.99
