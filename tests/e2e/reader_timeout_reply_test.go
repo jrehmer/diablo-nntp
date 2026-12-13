@@ -449,17 +449,30 @@ func TestReaderSessionTimeoutSpoolArticleWhole(t *testing.T) {
 // TestReaderSessionTimeoutFeedNotReadingClosed: a feed-only process (readerfeedforks) has no
 // pass over all its connections every 30 s, as a reader process has; one that a timeout has
 // ended and whose output does not move must still be closed. A feed connection from 127.0.0.5
-// (readerdef "feed yes", "ratelimit 20000 other", "sessiontimeout 4", "txbufsize 4096"), with a
-// 16 KB receive buffer, sends 400 HELP lines at once and reads nothing: the answers (about
-// 150 KB) fill the socket buffers and the rest stays queued in dreaderd (the ratelimit holds the
-// writes while the answers are made). 5 s after the connect it sends one more HELP: the session
-// timeout is found, and the 400 is queued behind the rest. dreaderd must close the connection
-// within 90 s ("closed from" logged), with "timeout output 127.0.0.5" logged. Fails on
-// 605304cf: nothing woke the feed process for the connection again, and it stayed open.
+// (readerdef "feed yes", "ratelimit 4000 other", "sessiontimeout 4", "txbufsize 4096"), with a
+// 16 KB receive buffer, sends 400 HELP lines at once and reads nothing. The ratelimit holds the
+// writes to 4000 bytes a second, well below what the socket buffers take, so dreaderd answers
+// all the lines while it waits to write, and most of the answers (about 80 KB) stay queued in
+// dreaderd. (With a ratelimit above what the socket buffers take, how much stays queued
+// depended on where in a second the connection came: dreaderd answers one line each time the
+// socket can take more, and with the buffers full first, it had only part of one answer left
+// to write when the timeout came, and the 400 went out at once.) 5 s after the connect the
+// peer reads 8 KB of the answers, so that the connection can take output again and the feed
+// process looks at it (one more command would not wake it: while lines of the peer's are
+// still unread in dreaderd's buffer, the process does not watch the connection for more). The
+// test then waits for the session timeout to be logged, checks that the connection is not
+// closed a second later and (Linux) that dreaderd's side holds unsent bytes again, so the
+// output stalls, and wants dreaderd to close the connection within 150 s ("closed from"
+// logged), with "timeout output 127.0.0.5" logged. The feed process makes that pass about
+// every 30 to 40 s; the first one after the stall can still write what fits in the socket's
+// send buffer (the ratelimit left it not quite full), and that write starts the time again, so
+// on the Debian test VM the close came at the second pass, 64 to 82 s after the session
+// timeout. Fails on 605304cf: nothing woke the feed process for the connection again, and it
+// stayed open.
 func TestReaderSessionTimeoutFeedNotReadingClosed(t *testing.T) {
 	const peer = "127.0.0.5"
 	access := strings.Replace(DefaultReaderAccess, "access 127.0.0.1 rp\n",
-		"readerdef rpfeed\n    feed yes\n    ratelimit 20000 other\n    sessiontimeout 4\n    txbufsize 4096\nend\n"+
+		"readerdef rpfeed\n    feed yes\n    ratelimit 4000 other\n    sessiontimeout 4\n    txbufsize 4096\nend\n"+
 			"access 127.0.0.1 rp\naccess "+peer+" rpfeed\n", 1)
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access})
@@ -478,18 +491,14 @@ func TestReaderSessionTimeoutFeedNotReadingClosed(t *testing.T) {
 	if _, err := io.WriteString(nc, strings.Repeat("HELP\r\n", 400)); err != nil {
 		t.Fatalf("the HELP lines: %v", err)
 	}
-	time.Sleep(time.Until(start.Add(4500 * time.Millisecond)))
-	if runtime.GOOS == "linux" {
-		if tx, _ := tcpQueues(nc.RemoteAddr().(*net.TCPAddr).Port, nc.LocalAddr().(*net.TCPAddr).Port); tx <= 0 {
-			t.Fatalf("dreaderd's side of the connection has %d bytes unsent: the answers are not held back, the test has lost its trigger", tx)
-		}
-	}
+	time.Sleep(time.Until(start.Add(3500 * time.Millisecond)))
 	if strings.Contains(generalLog(s), "closed from "+peer) {
 		t.Fatalf("the feed connection was closed before its session timeout, the test has lost its trigger")
 	}
 	time.Sleep(time.Until(start.Add(5 * time.Second)))
-	if _, err := io.WriteString(nc, "HELP\r\n"); err != nil {
-		t.Fatal(err)
+	nc.SetReadDeadline(time.Now().Add(testkit.Deadline()))
+	if _, err := io.ReadFull(nc, make([]byte, 8192)); err != nil {
+		t.Fatalf("reading 8 KB of the answers: %v", err)
 	}
 	testkit.WaitFor(t, 15*time.Second, "the session timeout of the feed connection", func() bool {
 		return strings.Contains(generalLog(s), "timeout session "+peer)
@@ -499,7 +508,13 @@ func TestReaderSessionTimeoutFeedNotReadingClosed(t *testing.T) {
 	if letGo(s, peer) {
 		t.Fatalf("the feed connection was closed at once after its session timeout: its output was not held back, the test has lost its trigger")
 	}
-	testkit.WaitFor(t, 90*time.Second, "dreaderd to close the feed connection that reads nothing", func() bool {
+	if runtime.GOOS == "linux" {
+		testkit.WaitFor(t, 15*time.Second, "unsent bytes on dreaderd's side of the feed connection (its output stalled)", func() bool {
+			tx, _ := tcpQueues(nc.RemoteAddr().(*net.TCPAddr).Port, nc.LocalAddr().(*net.TCPAddr).Port)
+			return tx > 0
+		})
+	}
+	testkit.WaitFor(t, 150*time.Second, "dreaderd to close the feed connection that reads nothing", func() bool {
 		return letGo(s, peer)
 	})
 	t.Logf("closed %v after the session timeout", time.Since(found).Round(100*time.Millisecond))
