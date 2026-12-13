@@ -3361,7 +3361,8 @@ failed:
  * The lock file's time after the last stamp this process wrote
  * (AccessStampAdvance()); AccessStampKept: there is one.  AccessStampUnread:
  * the time of the last stamp written could not be read back; the next
- * install reads it before its own stamp write (AccessStampBeforeWrite()).
+ * install reads it before its own stamp write (AccessStampBeforeWrite()),
+ * and writes none until it could.
  */
 static int AccessStampKept = 0;
 static CacheStamp AccessStampLast;
@@ -3483,23 +3484,38 @@ AccessStampAdvance(int tfp)
  * its next stat or inode update (BSD FFS/UFS), that time is known only
  * now and can be later than the clock read then.  (A time the file got
  * after that stamp, such as from a truncation, is not earlier than it.)
- * When the time cannot be read, it is tried again at the next install.
  * Otherwise the last stamp is the time read back after the write, which
  * a time set on the file by other means does not change.
+ *
+ * Returns 0, or -1 when that time cannot be read (logged): the caller
+ * writes no stamp, as it could not be made sure to be later than the one
+ * not known, and the install is tried again (AccessInstallFailed()), as
+ * after a failed stamp write.
  */
-static void
+static int
 AccessStampBeforeWrite(int tfp)
 {
 #ifdef UTIME_OMIT
     struct stat st;
 
-    if (AccessStampUnread && fstat(tfp, &st) == 0) {
-	accessStampRaise(st.st_mtime, ST_MTIME_NSEC(&st));
-	AccessStampUnread = 0;
+    if (!AccessStampUnread)
+	return(0);
+    if (fstat(tfp, &st) < 0) {
+	char path[PATH_MAX];
+	int e = errno;
+
+	/* a copy: logit() may expand the log file's name into the same buffer */
+	snprintf(path, sizeof(path), "%s", PatDbExpand(DRAccessLockPat));
+	logit(LOG_ERR, "Unable to stat %s before writing its stamp (%s), access cache install tried again",
+	    path, strerror(e));
+	return(-1);
     }
+    accessStampRaise(st.st_mtime, ST_MTIME_NSEC(&st));
+    AccessStampUnread = 0;
 #else
     (void)tfp;
 #endif
+    return(0);
 }
 
 static int
@@ -3674,10 +3690,11 @@ RenameAccessCache(void)
      * when that cannot be made sure, the install is tried again as well.
      * After a stamp whose time could not be read back, the time the lock
      * file has before the write counts as one before
-     * (AccessStampBeforeWrite()).
+     * (AccessStampBeforeWrite()); when it cannot be read, no stamp is
+     * written and the install is tried again.
      */
-    if (r > 0)
-	AccessStampBeforeWrite(tfp);
+    if (r > 0 && AccessStampBeforeWrite(tfp) < 0)
+	r = -1;
     if (r > 0 && WriteAll(tfp, &tfp, 1) < 0) {
 	logit(LOG_CRIT, "Unable to write %s (%s), access cache not announced",
 	    PatDbExpand(DRAccessLockPat), strerror(errno));
