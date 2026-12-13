@@ -90,18 +90,43 @@ func startReaderNoWait(tb testing.TB, s *Site) {
 
 // TestStartReaderNoWaitHoldsPort: once startReaderNoWait returns, the site's port is held by
 // the socket dreaderd serves: another socket that tries to listen there (as a site of a
-// parallel test could) is refused, and dreaderd greets on the site's address. Fails on
-// c960b7a0: the port was free until dreaderd bound it, the other socket got it and dreaderd
-// exited with "bind: Address already in use".
+// parallel test could) is refused, and dreaderd greets on the site's address.
+//
+// The helper starts a wrapper in dreaderd's place that waits at a checkpoint, a FIFO it opens
+// to read, and execs dreaderd only once the test has opened the FIFO to write. The test does
+// that after the other socket has tried, so the result does not depend on how fast dreaderd
+// starts: when the other socket tries, dreaderd has not run yet. Fails on c960b7a0 every
+// time: the port was free until dreaderd bound it, so the other socket got it (in a parallel
+// run dreaderd then exited with "bind: Address already in use").
 func TestStartReaderNoWaitHoldsPort(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true})
+	dir := t.TempDir()
+	checkpoint := filepath.Join(dir, "checkpoint")
+	tlMkfifo(t, checkpoint)
+	wrapper := "#!/bin/sh\n: <'" + checkpoint + "'\nexec '" + filepath.Join(s.Bin, "dreaderd") + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "dreaderd"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := s.Bin
+	s.Bin = dir // startReaderNoWait starts dir/dreaderd, the wrapper
 	startReaderNoWait(t, s)
+	s.Bin = bin
 	if l, err := net.Listen("tcp", s.Addr); err == nil {
 		l.Close()
 		t.Fatalf("another socket could listen on %s after startReaderNoWait returned: the port was free", s.Addr)
 	} else if !errors.Is(err, syscall.EADDRINUSE) {
 		t.Fatalf("listen on %s: %v, want %v", s.Addr, err, syscall.EADDRINUSE)
 	}
+	// Let the wrapper go on to exec dreaderd. Opened without waiting, the FIFO's write side
+	// fails (ENXIO) until the wrapper has opened it to read; it stays open until the test
+	// ends, so the wrapper's open returns whenever it wakes.
+	var w *os.File
+	testkit.WaitFor(t, 10*time.Second, "the wrapper at its checkpoint", func() bool {
+		var err error
+		w, err = os.OpenFile(checkpoint, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		return err == nil
+	})
+	defer w.Close()
 	if g := waitGreeting(s.Addr, 10*time.Second); !strings.HasPrefix(g, "200") && !strings.HasPrefix(g, "201") {
 		t.Errorf("greeting on %s: %q, want 200 or 201", s.Addr, g)
 	}
