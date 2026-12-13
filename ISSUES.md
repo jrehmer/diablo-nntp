@@ -452,6 +452,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-443](#d-443-the-idle-and-session-timeout-replies-can-be-lost) | Low | The idle and session timeout replies can be lost | open |
 | [D-444](#d-444-listgroup-under-xnumbering-rfc3977-lists-2147483647-once-per-article-above-231-1) | Low | LISTGROUP under XNUMBERING rfc3977 lists 2147483647 once per article above 2^31-1 | open |
 | [D-445](#d-445-diablo-keeps-a-dead-pipe-to-a-piped-log-program-that-ended-on-its-own) | Low | diablo keeps a dead pipe to a piped log program that ended on its own | open |
+| [D-447](#d-447-on-netbsd-the-dns-overload-tests-sometimes-see-a-client-closed-without-a-reply) | Low | On NetBSD the DNS overload tests sometimes see a client closed without a reply | open |
 
 Feature requests are at the end: [F-01 Cancel-Lock](#f-01-cancel-lock-rfc-8315), [F-02 configure script](#f-02-configure-script-for-the-build-options), [F-03 refeed a whole spool](#f-03-refeed-a-whole-spool-to-another-server), [F-04 NoCeM notices](#f-04-nocem-notices), [F-05 init scripts](#f-05-init-scripts-and-adm-script-replacements), [F-06 Perl authentication](#f-06-perl-authentication-for-dreaderd), [F-07 POST as an injecting agent](#f-07-dreaderd-post-as-an-rfc-55365537-injecting-agent), [F-08 smaller overview](#f-08-smaller-overview-overview-fields-only-one-copy-per-article).
 
@@ -2630,6 +2631,9 @@ Fixed (this PR), parts (4) to (6), as Jesse decided: (4) diconvhist is removed: 
 
 ## Feature requests
 
+
+### D-447 On NetBSD the DNS overload tests sometimes see a client closed without a reply
+`tests/e2e/dnsoverload_test.go` in NetBSD CI jobs (main 0f4a0fc1): `TestReaderDNSOverloadProxied` (150 clients behind a proxy name new addresses at once, against one DNS worker) and `TestReaderDNSAuthFdLimit` (150 greeted clients send AUTHINFO PASS at once, with a descriptor limit of 100) fail now and then because a few connections end with no reply. In OverloadProxied, 2 to 5 of the 150 clients get EOF 1 to 4 ms after they connect, where each must get a greeting or 400 (`:367`). In AuthFdLimit one client's AUTHINFO PASS gets EOF instead of 281 or 400 (`:440`), and once all clients have left, `drcmd status` still shows `Act=1/256` where 0 is wanted (`:458`): one connection stays counted as active. Seen in main's daily NetBSD job of 2026-12-11 (OverloadProxied only; the daily jobs of 2026-12-07 to 12-13 otherwise passed both) and in the full-matrix NetBSD jobs of #596, #597, #598 and #599 (one or both tests), none of which changes this code. Not yet known whether dreaderd closes these connections or the test's clients see a reset; the leftover `Act=1` points to dreaderd's side for AuthFdLimit, and it may be related to D-304. Who: NetBSD sites under a connection flood, if it is dreaderd's; otherwise CI only (a red NetBSD job, rerun once under the CI rules). Plan: run the two tests repeatedly on a NetBSD guest, log on dreaderd's side how each such connection ends (errno, and whether it was counted and released), then fix the cause or the test.
 ### F-01 Cancel-Lock (RFC 8315)
 Generate `Cancel-Lock` for local posts in dreaderd and verify `Cancel-Key` before executing a
 cancel or supersede. The maintainer's main reason not to replace INN with diablo plus
