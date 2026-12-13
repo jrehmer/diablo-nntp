@@ -90,7 +90,9 @@ func TestAccessCacheSameTickInstall(t *testing.T) {
 // the running processes may load all the same. It kept the stamp before as the last one, so a
 // later install within the same clock tick as the unknown stamp was not moved past it, and
 // the processes that had loaded the unknown stamp kept its rules. It now counts this host's
-// clock as the last stamp (the file's time is not later) and tries the install again.
+// clock as the last stamp (the file's time is not later where the file system sets it at the
+// write; TestAccessCacheStampLaterThanClock covers where it can be) and tries the install
+// again.
 //
 // While dreader.access B is installed, the injector refuses the main process's fstat() of the
 // lock file once after its stamp write (ACFAULT_FSTATAFTERWRITE); the client gets B. Then the
@@ -98,9 +100,32 @@ func TestAccessCacheSameTickInstall(t *testing.T) {
 // own flag), as when the next install comes within the same tick, and A is put in place
 // again: the client must get A's group within 15 s.
 func TestAccessCacheStampNotReadBack(t *testing.T) {
+	accessStampNotReadBack(t, false)
+}
+
+// TestAccessCacheStampLaterThanClock (D-446): as TestAccessCacheStampNotReadBack, but the
+// lock file's time ends up later than this host's clock was when the main process counted it
+// as the last stamp. BSD FFS/UFS do that: they set a written file's time only at its next stat
+// or inode update, and a reader process can look at the lock file after the main process read
+// its clock (NetBSD CI). A's install then kept B's time, and the running processes kept B. After
+// a stamp whose time it could not read back, the main process now reads the lock file's time
+// before the next stamp write, under the lock, and moves the new stamp past it.
+//
+// The injector sets the lock file's time 1 s past the clock when it refuses the fstat() after
+// B's stamp write (ACFAULT_LATETIME). The client must get A's group within 15 s.
+func TestAccessCacheStampLaterThanClock(t *testing.T) {
+	accessStampNotReadBack(t, true)
+}
+
+// accessStampNotReadBack runs TestAccessCacheStampNotReadBack, with late: the injector sets
+// the lock file's time later than the clock when it refuses the fstat().
+func accessStampNotReadBack(t *testing.T, late bool) {
 	keep := filepath.Join(t.TempDir(), "keep")
-	s, flag, mark, list := accessFaultSite(t, "ACFAULT_FSTATAFTERWRITE=/.accesslock",
-		"ACFAULT_KEEPTIME=/.accesslock", "ACFAULT_KEEPTIMEFLAG="+keep)
+	env := []string{"ACFAULT_FSTATAFTERWRITE=/.accesslock", "ACFAULT_KEEPTIME=/.accesslock", "ACFAULT_KEEPTIMEFLAG=" + keep}
+	if late {
+		env = append(env, "ACFAULT_LATETIME=1")
+	}
+	s, flag, mark, list := accessFaultSite(t, env...)
 	lock := filepath.Join(s.Dir, ".accesslock")
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -112,6 +137,10 @@ func TestAccessCacheStampNotReadBack(t *testing.T) {
 	}
 	if len(shimMarked(mark, "refused fstat after write")) == 0 {
 		t.Fatalf("the injector refused no fstat() of the lock file after the stamp write: the test shows nothing (marks %q)",
+			shimMarks(mark))
+	}
+	if late && len(shimMarked(mark, "set a later time of")) == 0 {
+		t.Fatalf("the injector did not set the lock file's time later than the clock: the test shows nothing (marks %q)",
 			shimMarks(mark))
 	}
 	stampB := modTime(t, lock)
