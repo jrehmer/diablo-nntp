@@ -54,6 +54,21 @@ func waitGroups(list func() []string, want []string) ([]string, bool) {
 	}
 }
 
+// handoffBound is how soon after dreader.access B was put in place A must be: B's install
+// fails after that, and the main process starts no install, of any file, until 5 s after a
+// failure (AccessInstallFailed()), so with A in place within 4.5 s, the next install reads A.
+const handoffBound = 4500 * time.Millisecond
+
+// checkHandoff fails the test when A was put in place later than handoffBound after B (put in
+// place at tB): B's install may then have been tried again first, and the test shows nothing.
+func checkHandoff(t *testing.T, tB time.Time) {
+	t.Helper()
+	if d := time.Since(tB); d >= handoffBound {
+		t.Fatalf("A was put in place %v after B, not within %v: B's failed install may have been tried again first, "+
+			"the test shows nothing", d, handoffBound)
+	}
+}
+
 // TestAccessCacheSameTickInstall (D-446): dreaderd's processes load a new access cache when
 // the access lock file's stamp (time, size, inode) changed; the main process writes one byte
 // to it after each install, which changes only its time. That time comes from the kernel's
@@ -133,6 +148,7 @@ func accessStampNotReadBack(t *testing.T, late bool) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	tB := time.Now()
 	renameAccess(t, s, accessSetB)
 	if got, ok := waitGroups(list, []string{"e2e.other"}); !ok {
 		t.Fatalf("15 s after dreader.access B was put in place the client gets %q, want B's [e2e.other] (injector: %q)",
@@ -153,12 +169,8 @@ func accessStampNotReadBack(t *testing.T, late bool) {
 	renameAccess(t, s, accessSetA)
 	// A's install must be the first after B's: B's install is tried again 5 s after its
 	// failure, and when that came before A was in place (a slow test), B's time was read back
-	// then, and the code before passed as well. An install logs this line before it reads
-	// dreader.access, so two lines now (the first, B) mean that the next install reads A.
-	if n := strings.Count(generalLog(s), "Installing access cache"); n != 2 {
-		t.Fatalf("%d installs logged when A was put in place, want 2 (the first, B): B was installed again before A, "+
-			"the test shows nothing", n)
-	}
+	// then, and the code before passed as well
+	checkHandoff(t, tB)
 	if got, ok := waitGroups(list, []string{"e2e.test"}); !ok {
 		t.Fatalf("15 s after dreader.access A was put in place again the client gets %q, want A's [e2e.test]: "+
 			"the running processes did not load the install (%d installs logged; lock file time %v, B's stamp %v; injector: %q)",
@@ -192,6 +204,7 @@ func TestAccessCacheStampStillUnread(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	tB := time.Now()
 	renameAccess(t, s, accessSetB)
 	if got, ok := waitGroups(list, []string{"e2e.other"}); !ok {
 		t.Fatalf("15 s after dreader.access B was put in place the client gets %q, want B's [e2e.other] (injector: %q)",
@@ -204,16 +217,13 @@ func TestAccessCacheStampStillUnread(t *testing.T) {
 	if err := os.WriteFile(fstatFlag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// B's install is tried again 5 s after its failure; when that began before fstat() was
-	// refused (a slow test), it read the time, and the test shows nothing. An install logs this
-	// line first, so two lines now (the first, B) mean that the next one finds fstat() refused.
-	if n := strings.Count(generalLog(s), "Installing access cache"); n != 2 {
-		t.Fatalf("%d installs logged when fstat() was refused, want 2 (the first, B): B was installed again first, "+
-			"the test shows nothing", n)
-	}
 	names := append(slices.Clone(accessCacheFiles), ".accesslock")
 	before := fileIds(t, s.Dir, names...)
 	renameAccess(t, s, accessSetA)
+	// no install between B's and A's: B's install is tried again 5 s after its failure, and when
+	// that began before fstat() was refused or before A was in place (a slow test), it read the
+	// time or logged its failed read with B, and the test shows nothing
+	checkHandoff(t, tB)
 	testkit.WaitFor(t, 15*time.Second, "the failed read of the lock file's time in the log", func() bool {
 		return strings.Contains(generalLog(s), "before writing its stamp")
 	})
