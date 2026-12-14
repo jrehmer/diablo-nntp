@@ -73,6 +73,7 @@ main(int ac, char **av)
 {
     char *qFile = NULL;
     const char *cFile = NULL;
+    int configOpt = 0;		/* -C on the command line */
 
     OpenLog("dspoolout", (DebugOpt > 0 ? LOG_PERROR: 0) | LOG_NDELAY | LOG_PID);
     LoadDiabloConfig(ac, av);
@@ -127,6 +128,7 @@ main(int ac, char **av)
 		    sprintf(OutboundIpStr, "-B%s", ptr);
 		    break;
 		case 'C':
+		    configOpt = 1;
 		    if (*ptr == 0)
 			++i;
 		    break;
@@ -195,6 +197,26 @@ main(int ac, char **av)
     }
     if (DebugOpt && qFile != NULL)
 	printf("Processing label: %s\n", qFile);
+
+    /*
+     * dicmd (the flush) and dnewslink, started below, read diablo.config
+     * themselves: the default one, or the one DIABLO_CONFIG_PATH names.
+     * When ours came from -C or DIABLO_CONFIG_PATH, they get the same file
+     * through DIABLO_CONFIG_PATH, by the full name LoadDiabloConfig()
+     * opened (a relative name would now be taken in the dqueue
+     * directory).  Without either, they read the default as before.
+     */
+    if ((configOpt || getenv("DIABLO_CONFIG_PATH") != NULL) &&
+	DiabloConfigFile != NULL &&
+	setenv("DIABLO_CONFIG_PATH", DiabloConfigFile, 1) < 0) {
+	int err = errno;
+
+	logit(LOG_ERR, "cannot pass %s on to dicmd and dnewslink: %s",
+	    DiabloConfigFile, strerror(err));
+	fprintf(stderr, "dspoolout: cannot pass %s on to dicmd and dnewslink: %s\n",
+	    DiabloConfigFile, strerror(err));
+	exit(1);
+    }
 
     DNewsfeedsPat = cFile;
     processDnewsfeeds(qFile);

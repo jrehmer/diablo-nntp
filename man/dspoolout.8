@@ -126,6 +126,10 @@ Set the debug level.
 .PP
 .B \-C diablo.config
 Use this diablo.config instead of the default.
+dspoolout passes the same file on to the dicmd flush and the dnewslink
+programs it starts, in DIABLO_CONFIG_PATH with its full name; it does so
+too when its own diablo.config came from DIABLO_CONFIG_PATH.
+Without either they read the default diablo.config.
 .PP
 .B \-V
 Print the version and exit.
