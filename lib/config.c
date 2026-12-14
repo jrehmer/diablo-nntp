@@ -601,6 +601,21 @@ LoadDiabloConfig(int ac, char **av)
 						cmd, ((opt) ? opt : ""));
 	    }
 	}
+	/*
+	 * A read error ends the loop as the end of the file does
+	 * (ConfigGets() returns NULL for both): the lines after it, perhaps
+	 * path_home, were not read, so it is as fatal as a bad line.  On Linux
+	 * a directory opens, and reading it fails with EISDIR.
+	 */
+	if (ferror(fi)) {
+	    int rerr = errno;
+
+	    exitMe = 1;
+	    fprintf(stderr, "Unable to read diablo.config %s: %s\n",
+						configPath, strerror(rerr));
+	    logit(LOG_CRIT, "Unable to read diablo.config %s: %s",
+						configPath, strerror(rerr));
+	}
 	fclose(fi);
 	/*
 	 * Only now: logged while the lines are read, it would go to syslog
