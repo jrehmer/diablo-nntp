@@ -69,7 +69,16 @@ func pgpHomeRun(t *testing.T, env []string, args ...string) (string, string, int
 // temporary directory, not /news, and holds the test keyring as pgp/trustedkeys.gpg; nothing
 // names the keyring (no -k, no pgpverifyargs).
 //   - pgpverify run on testdata/pgp/good.art with DIABLO_CONFIG_PATH naming that
-//     diablo.config, and with -C naming it: it prints news.announce.newgroups and exits 0.
+//     diablo.config, with -C naming it, and with -C<file> attached: it prints
+//     news.announce.newgroups and exits 0.
+//   - -C and then -k: -k names the keyring, as before (a good one elsewhere: exit 0; an
+//     empty one: exit 3, the keyring of path_home is not used).
+//   - -C, --, then a stand-in verifier with a -C of its own: the verifier's -C is not taken
+//     for pgpverify's (it names a file that does not exist); the stand-in's signer is printed.
+//   - path_generallog "|prog" with a program that copies its input to its standard output
+//     (as tee does) and a line that makes the reading of diablo.config log a warning (a
+//     leftover path_dnntpspool): pgpverify logs to syslog only, so the program is not started,
+//     nothing but the signer is on standard output (dreaderd's answer pipe), and exit 0.
 //   - DIABLO_CONFIG_PATH naming a diablo.config that does not exist, or one with an unknown
 //     line: pgpverify exits 2 (cannot verify) and prints nothing.
 //   - dreaderd with dcontrol.ctl "newgroup:*:*:verify-news.announce.newgroups=cg.log",
@@ -77,10 +86,12 @@ func pgpHomeRun(t *testing.T, env []string, args ...string) (string, string, int
 //     no DIABLO_CONFIG_PATH, as dstart starts it): the newgroup in good.art is verified ("pgp
 //     verification required, validated ok") and e2e.test.group is made.
 //
-// All but the -C run of pgpverify fail on dd7a3d2e, where pgpverify did not read diablo.config
-// and looked under /news: exit 3 (the key is not found), the newgroup refused ("pgp signature
-// bad, or signer key not in keyring"); there pgpverify -C exits 2, as it ran the diablo.config
-// as the verifier. Skipped without gpgv.
+// Every subtest fails on dd7a3d2e, where pgpverify did not read diablo.config and looked under
+// /news: exit 3 (the key is not found), the newgroup refused ("pgp signature bad, or signer
+// key not in keyring"); with "-C file" it ignored -C and ran the diablo.config as the
+// verifier (exit 2). The path_generallog subtest also fails on f9980c00, where the reading of
+// diablo.config logged into path_generallog: the program was started and the warning was on
+// pgpverify's standard output. Skipped without gpgv.
 func TestPgpverifyPathHome(t *testing.T) {
 	if !haveGpgv() {
 		t.Skip("no gpgv")
@@ -99,6 +110,64 @@ func TestPgpverifyPathHome(t *testing.T) {
 		out, errb, rc := pgpHomeRun(t, pgpHomeEnv(), "-C", conf)
 		if rc != 0 || out != signer+"\n" {
 			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, signer+"\n", errb)
+		}
+	})
+	t.Run("pgpverify -Cfile", func(t *testing.T) {
+		_, conf := pgpHome(t, "")
+		out, errb, rc := pgpHomeRun(t, pgpHomeEnv(), "-C"+conf)
+		if rc != 0 || out != signer+"\n" {
+			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, signer+"\n", errb)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		empty bool // -k names an empty keyring (else the test keyring, and path_home has none)
+		code  int
+		out   string
+	}{
+		{"pgpverify -C, -k good keyring", false, 0, signer + "\n"},
+		{"pgpverify -C, -k empty keyring", true, 3, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, conf := pgpHome(t, "")
+			ring := filepath.Join(t.TempDir(), "ring.gpg")
+			content := pgpKeyring
+			if tc.empty {
+				content = nil
+			} else if err := os.Remove(filepath.Join(home, "pgp", "trustedkeys.gpg")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(ring, content, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out, errb, rc := pgpHomeRun(t, pgpHomeEnv(), "-C", conf, "-k", ring)
+			if rc != tc.code || out != tc.out {
+				t.Errorf("exit status %d, stdout %q, want %d and %q (stderr %q)", rc, out, tc.code, tc.out, errb)
+			}
+		})
+	}
+	t.Run("pgpverify -C, --, verifier with its own -C", func(t *testing.T) {
+		home, conf := pgpHome(t, "")
+		gpgv := pgpvGoodsigGpgv(t, t.TempDir(), 0)
+		out, errb, rc := pgpHomeRun(t, pgpHomeEnv(), "-C", conf, "--", gpgv, "-C", filepath.Join(home, "missing.config"))
+		if rc != 0 || out != "e2e-key\n" {
+			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, "e2e-key\n", errb)
+		}
+	})
+	t.Run("pgpverify, path_generallog |prog", func(t *testing.T) {
+		dir := t.TempDir()
+		prog := pgpvScript(t, dir, "logprog", "echo started >> "+filepath.Join(dir, "started"),
+			"exec tee -a "+filepath.Join(dir, "log"))
+		_, conf := pgpHome(t, "path_generallog |"+prog+"\npath_dnntpspool %s/dnntpspool.ctl\n")
+		out, errb, rc := pgpHomeRun(t, pgpHomeEnv("DIABLO_CONFIG_PATH="+conf))
+		if rc != 0 || out != signer+"\n" {
+			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, signer+"\n", errb)
+		}
+		if !strings.Contains(errb, "path_dnntpspool is no longer used") {
+			t.Errorf("stderr %q, want the path_dnntpspool warning (the line has no effect otherwise)", errb)
+		}
+		if fileExists(filepath.Join(dir, "started")) {
+			t.Errorf("pgpverify started the path_generallog program %s", prog)
 		}
 	})
 	for _, tc := range []struct {
