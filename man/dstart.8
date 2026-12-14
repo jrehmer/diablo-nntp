@@ -35,6 +35,12 @@ with them it prints "unknown option" and exits.
 .TP
 .BI \-C " diablo.config"
 Use this diablo.config.
+dstart starts the daemon with an empty environment, so without
+.B \-C
+it passes the diablo.config named by DIABLO_CONFIG_PATH on to the daemon
+as
+.BR \-C ;
+not when dstart runs set-id (see SECURITY).
 .TP
 .B \-V
 Print the version and exit.

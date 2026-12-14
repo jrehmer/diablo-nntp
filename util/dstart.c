@@ -25,11 +25,19 @@ char	*NewsService = "nntp";
 int
 main(int ac, char **av)
 {
-    char *argv[255];
+    char *argv[257];
     char *env[1];
     char buf[64];
     int i;
+    int n;
     int lfd;
+    int configOpt = 0;		/* -C on the command line */
+    /*
+     * 1 when started set-id (dstart(8) says not to install it so), taken
+     * before the identity change below; see where -C is added for the
+     * daemon.
+     */
+    int setId = (getuid() != geteuid() || getgid() != getegid());
 
     if (ac < 2 || (strcmp(av[1], "diablo") != 0 &&
 					strcmp(av[1], "dreaderd") != 0)) {
@@ -38,11 +46,12 @@ main(int ac, char **av)
     }
 
     /*
-     * argv[] below takes the program, "-b<fd>", av[2..ac-1] and a NULL.
+     * argv[] below takes the program, "-b<fd>", "-C" and a file name when
+     * dstart adds them, av[2..ac-1] and a NULL.
      */
-    if (ac >= (int)arysize(argv)) {
+    if (ac + 2 >= (int)arysize(argv)) {
 	fprintf(stderr, "%s: too many arguments (%d, at most %d)\n",
-		av[0], ac - 1, (int)arysize(argv) - 2);
+		av[0], ac - 1, (int)arysize(argv) - 4);
 	exit(1);
     }
 
@@ -75,6 +84,7 @@ main(int ac, char **av)
 		}
 		break;
 	    case 'C':
+		configOpt = 1;
 		if (*ptr == 0)
 		    ++i;
 		break;
@@ -216,10 +226,25 @@ main(int ac, char **av)
 	argv[0] = strdup(PatExpand("%s/dbin/dreaderd"));
     sprintf(buf, "-b%d", lfd);
     argv[1] = buf;
+    n = 2;
+    /*
+     * The daemon gets an empty environment, so a DIABLO_CONFIG_PATH does
+     * not reach it, and it would read the default diablo.config.  The file
+     * dstart read through DIABLO_CONFIG_PATH is passed on as -C instead.
+     * With a -C on the command line nothing is added: that one is passed
+     * on below, as before.  Nor in a set-id dstart: there the environment
+     * is the invoking user's, and the daemon gets only what is on the
+     * command line, as before.
+     */
+    if (!configOpt && !setId && getenv("DIABLO_CONFIG_PATH") != NULL &&
+	DiabloConfigFile != NULL) {
+	argv[n++] = "-C";
+	argv[n++] = (char *)DiabloConfigFile;
+    }
     av += 2;
     for (i=2; i<ac; i++)
-	argv[i] = *av++;
-    argv[i] = NULL;
+	argv[n++] = *av++;
+    argv[n] = NULL;
     env[0] = NULL;
     execve(argv[0], argv, env);
     fprintf(stderr, "diablostart cant exec %s: %s\n", argv[0], strerror(errno));
