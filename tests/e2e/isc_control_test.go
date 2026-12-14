@@ -113,6 +113,7 @@ func iscKeyring(t *testing.T) string {
 func iscVerify(t *testing.T, keyring string, art []string) (string, string, int) {
 	t.Helper()
 	cmd := exec.Command(filepath.Join(bin(t), "pgpverify"), "-d", "-k", keyring)
+	cmd.Env = append(os.Environ(), pgpverifyConfig(t))
 	cmd.Stdin = strings.NewReader(strings.Join(art, "\n") + "\n")
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -224,7 +225,7 @@ func TestISCControlOldKey(t *testing.T) {
 	for _, kind := range iscNames {
 		tmp := t.TempDir()
 		cmd := exec.Command(filepath.Join(bin(t), "pgpverify"), "-d2", "-k", keyring)
-		cmd.Env = append(os.Environ(), "TMPDIR="+tmp)
+		cmd.Env = append(os.Environ(), "TMPDIR="+tmp, pgpverifyConfig(t))
 		cmd.Stdin = strings.NewReader(strings.Join(iscArticle(t, kind, "old"), "\n") + "\n")
 		_ = cmd.Run() // fails: the keyring is empty. We want the files it kept.
 		sig, _ := filepath.Glob(filepath.Join(tmp, "pgpverify.sig.*"))

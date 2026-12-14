@@ -193,6 +193,7 @@ func TestPgpverifySigchldIgnored(t *testing.T) {
 	for _, code := range []int{0, 1} {
 		t.Run(fmt.Sprintf("pgpverify, gpgv exit %d", code), func(t *testing.T) {
 			cmd := exec.Command(wrapper, pgpverify, pgpvGoodsigGpgv(t, t.TempDir(), code))
+			cmd.Env = append(os.Environ(), pgpverifyConfig(t))
 			cmd.Stdin = bytes.NewReader(pgpGoodArt)
 			var out, errb bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &errb
@@ -263,6 +264,7 @@ func TestPgpverifyPgp2ExitStatus(t *testing.T) {
 	} {
 		t.Run("pgpverify, pgp "+tc.name, func(t *testing.T) {
 			cmd := exec.Command(pgpverify, pgpvPgp2(t, t.TempDir(), tc.last))
+			cmd.Env = append(os.Environ(), pgpverifyConfig(t))
 			cmd.Stdin = bytes.NewReader(pgpGoodArt)
 			var out, errb bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &errb
@@ -396,7 +398,7 @@ func TestPgpverifyWaitStatusUnreadable(t *testing.T) {
 		env, mark := pgpvWaitFault(t)
 		gpgv := pgpvScript(t, t.TempDir(), "gpgv-goodsig", "echo '[GNUPG:] GOODSIG 0123456789ABCDEF e2e-key'", "exit 0")
 		cmd := exec.Command(filepath.Join(bin(t), "pgpverify"), gpgv)
-		cmd.Env = append(os.Environ(), env...)
+		cmd.Env = append(append(os.Environ(), env...), pgpverifyConfig(t))
 		cmd.Stdin = bytes.NewReader(pgpGoodArt)
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb

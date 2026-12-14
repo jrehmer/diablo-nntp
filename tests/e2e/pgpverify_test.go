@@ -32,6 +32,19 @@ func haveGpgv() bool {
 	return false
 }
 
+// pgpverifyConfig writes a diablo.config whose path_home is a new temporary directory and
+// returns "DIABLO_CONFIG_PATH=" with its path, for the environment of a pgpverify that a test
+// runs itself: pgpverify reads diablo.config for path_home, and exits 2 when it cannot.
+func pgpverifyConfig(tb testing.TB) string {
+	tb.Helper()
+	home := tb.TempDir()
+	conf := filepath.Join(home, "diablo.config")
+	if err := os.WriteFile(conf, []byte("version 2.0\npath_home "+home+"\n"), 0o644); err != nil {
+		tb.Fatal(err)
+	}
+	return "DIABLO_CONFIG_PATH=" + conf
+}
+
 // runPgpverify runs pgpverify with the test keyring on art and returns stdout, stderr and the
 // exit status.
 func runPgpverify(t *testing.T, art []byte) (string, string, int) {
@@ -41,6 +54,7 @@ func runPgpverify(t *testing.T, art []byte) (string, string, int) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(filepath.Join(bin(t), "pgpverify"), "-k", keyring)
+	cmd.Env = append(os.Environ(), pgpverifyConfig(t))
 	cmd.Stdin = bytes.NewReader(art)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -132,6 +146,7 @@ func TestPgpverifyStatusLineBoundaries(t *testing.T) {
 				t.Fatal(err)
 			}
 			cmd := exec.Command(filepath.Join(bin(t), "pgpverify"), verifier)
+			cmd.Env = append(os.Environ(), pgpverifyConfig(t))
 			cmd.Stdin = bytes.NewReader(pgpGoodArt)
 			out, err := cmd.CombinedOutput()
 			if tc.code == 0 {
@@ -160,6 +175,7 @@ func TestPgpverifyStatusLineBoundaries(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := exec.Command(filepath.Join(bin(t), "pgpverify"), verifier)
+		cmd.Env = append(os.Environ(), pgpverifyConfig(t))
 		cmd.Stdin = bytes.NewReader(pgpGoodArt)
 		out, err := cmd.CombinedOutput()
 		var exitErr *exec.ExitError

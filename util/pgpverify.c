@@ -1,11 +1,16 @@
 /*
  * UTIL/PGPVERIFY.C
  *
- * pgpverify [-d] [-k keyring] [program [args...]] < control-news-article
+ * pgpverify [-d] [-C diablo.config] [-k keyring] [program [args...]] < control-news-article
  *
  * Extract the X-PGP-Sig header from a news article, rebuild the signed
  * text and check it.  On success print the first word of the signer's
  * user id (e.g. "news.announce.newgroups") and exit 0.
+ *
+ * path_home comes from diablo.config, found as by the other programs
+ * (-C, else DIABLO_CONFIG_PATH, else the built-in default); dreaderd
+ * passes its own with -C.  The default keyring and the verifier's HOME
+ * are under path_home.
  *
  * By default GnuPG's gpgv (GnuPG 1.x or 2.x) is used: the signed text and
  * the signature are written to temporary files and verified as a detached
@@ -15,7 +20,8 @@
  *
  * Exit status: 0 good signature, 1 no X-PGP-Sig header, 2 malformed
  * header, verifier not runnable, the verifier's exit status cannot be
- * read, or bad options, 3 bad or unverifiable signature.
+ * read, bad options, or diablo.config cannot be read, 3 bad or
+ * unverifiable signature.
  *
  * (c)Copyright 1998, Matthew Dillon, All Rights Reserved.  Refer to
  *    the COPYRIGHT file in the base directory of this distribution
@@ -41,6 +47,14 @@ static void PutStripped(FILE *fo, const char *text);
 static int WaitChild(pid_t pid, int *wstatus);
 static char *ArtGets(char *buf, size_t size);
 static size_t ArtRead(char *buf, size_t size);
+static void ConfigExit(void);
+
+/*
+ * Set while diablo.config is read.  LoadDiabloConfig() exits 1 when it
+ * cannot open or parse the file, and to dreaderd exit status 1 means "no
+ * X-PGP-Sig header"; ConfigExit() makes that exit status 2.
+ */
+static int ReadingConfig = 0;
 
 Header *HBase = NULL;
 Header **PHe = &HBase;
@@ -61,8 +75,22 @@ static size_t BodyLen = 0;
 void
 Usage(void)
 {
-    printf("Usage: pgpverify [-d] [-k keyring] [program [args]]\n");
+    printf("Usage: pgpverify [-d] [-C diablo.config] [-k keyring] [program [args]]\n");
     exit(2);		/* a bad pgpverifyargs cannot verify: fail closed */
+}
+
+/*
+ * ConfigExit() - atexit() handler: an exit while diablo.config is read
+ *		  (ReadingConfig) becomes exit status 2, cannot verify.
+ *		  _exit(), as exit() must not be called from an atexit()
+ *		  handler.  Nothing is on stdout yet, and the log lines are
+ *		  already flushed.
+ */
+static void
+ConfigExit(void)
+{
+    if (ReadingConfig)
+	_exit(2);
 }
 
 int
@@ -81,6 +109,7 @@ main(int ac, char **av)
     int i;
     int argcount = 0;
     int argend = 0;
+    int optend = ac;	/* av[1] up to av[optend - 1] are our own options */
 
     /*
      * The verifier's exit status is part of the result, so pgpverify uses
@@ -96,6 +125,8 @@ main(int ac, char **av)
 	     * The verifier and its arguments: argv[0] is the path to exec,
 	     * argv[1] the name it is run as, then its arguments.
 	     */
+	    if (!argend)
+		optend = i;
 	    argend = 1;
 	    if (argcount > 9)
 		break;
@@ -111,7 +142,13 @@ main(int ac, char **av)
 	ptr += 2;
 	switch(ptr[-1]) {
 	case '-':
+	    optend = i;
 	    argend = 1;
+	    break;
+	case 'C':
+	    /* the diablo.config file: LoadDiabloConfig() below reads it */
+	    if (*ptr == 0 && ++i >= ac)
+		Usage();
 	    break;
 	case 'd':
 	    if (*ptr)
@@ -132,6 +169,25 @@ main(int ac, char **av)
 	    break;
 	}
     }
+
+    /*
+     * path_home from diablo.config: the default keyring is
+     * <path_home>/pgp/trustedkeys.gpg and the verifier runs with
+     * HOME=<path_home>.  dreaderd passes the diablo.config it read with -C;
+     * else DIABLO_CONFIG_PATH or the default path is used, as by the other
+     * programs.  LoadDiabloConfig() gets our own options only: it takes
+     * any -C it sees, and the verifier's arguments are not ours.  Without
+     * a diablo.config that can be read, exit 2 (cannot verify) rather
+     * than use the built-in path_home and another keyring.  The messages
+     * go to standard error and to the general log (syslog unless the file
+     * names another): dreaderd sends our standard error to /dev/null.
+     */
+    OpenLog("pgpverify", LOG_PID);
+    if (atexit(ConfigExit) != 0)
+	exit(2);
+    ReadingConfig = 1;
+    LoadDiabloConfig(optend, av);
+    ReadingConfig = 0;
 
     /*
      * Read the whole article first.  A NUL byte or a bare CR can make the
@@ -476,8 +532,8 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
     /*
      * gpgv --status-fd 1 [--keyring K] sigfile msgfile
      *
-     * Without -k, use <home>/pgp/trustedkeys.gpg when it exists, else
-     * gpgv's default keyring under HOME (~/.gnupg/trustedkeys.*).
+     * Without -k, use <path_home>/pgp/trustedkeys.gpg when it exists, else
+     * gpgv's default keyring under HOME (<path_home>/.gnupg/trustedkeys.*).
      */
 
     if (keyring == NULL) {
@@ -510,7 +566,7 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
     gargv[n++] = msgfile;
     gargv[n] = NULL;
 
-    snprintf(homeenv, sizeof(homeenv), "HOME=%s", NewsHome);
+    snprintf(homeenv, sizeof(homeenv), "HOME=%s", NewsHome);	/* path_home */
     env[0] = homeenv;
     env[1] = NULL;
 
@@ -604,7 +660,7 @@ VerifyPgp2(char **argv, const char *version, char *sheaders,
 
     env[0] = nhtmp;
     env[1] = NULL;
-    snprintf(nhtmp, sizeof(nhtmp), "HOME=%s", NewsHome);
+    snprintf(nhtmp, sizeof(nhtmp), "HOME=%s", NewsHome);	/* path_home */
 
     pid = RunProgramPipe(fds, RPF_STDOUT|RPF_STDERR, argv, env);
     if (pid <= 0)
