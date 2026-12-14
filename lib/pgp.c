@@ -50,11 +50,20 @@ PGPVerify(Control *ctl, const char *art, int artLen)
  * runnable, its exit status 2, or its exit status cannot be read), as opposed
  * to a missing or bad signature.  pgpverify is waited for with WaitChild(): a
  * run whose exit status cannot be read is not verified.
+ *
+ * pgpverify is given "-C <file>", the diablo.config this program read
+ * (DiabloConfigFile, an absolute path), before the pgpverifyargs: it takes
+ * path_home from it, for the default keyring and the verifier's HOME.  It
+ * would get DIABLO_CONFIG_PATH from our environment, but not a -C given to
+ * dreaderd (dstart starts dreaderd with an empty environment and -C).
  */
 const char *
 PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcannot)
 {
     const char *badCmd = "Unable to exec pgp verification program\n";
+    char *pargv[13];	/* PgpVerifyArgs (10 at most), -C, the file, NULL */
+    int pac = 0;
+    int k;
     int cannot = 1;
     int fds[3];
     pid_t pid;
@@ -67,8 +76,18 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
 	}
     }
 
+    /* pargv[0] is the path to exec, pargv[1] the name it runs as */
+    for (k = 0; k < 10 && DOpts.PgpVerifyArgs[k] != NULL; ++k) {
+	pargv[pac++] = DOpts.PgpVerifyArgs[k];
+	if (k == 1 && DiabloConfigFile != NULL) {
+	    pargv[pac++] = "-C";
+	    pargv[pac++] = (char *)DiabloConfigFile;
+	}
+    }
+    pargv[pac] = NULL;
+
     if ((pid = RunProgramPipe(fds, RPF_STDIN|RPF_STDOUT,
-					DOpts.PgpVerifyArgs, NULL)) > 0) {
+					pargv, NULL)) > 0) {
 	/*
 	 * write article to pgpverify, result answer
 	 */
