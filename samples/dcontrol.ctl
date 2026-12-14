@@ -120,13 +120,14 @@ rmgroup:*:*:log=rmgroup.other
 ## delete them.  The lines at the top (cancel, the log files, the types
 ## dropped) are Diablo's and stay first.
 ##
-## Only the last checkgroups line whose <from> matches is used, whatever its
-## <newsgroups>; the pattern then limits the groups it may change.  A sender
-## that issues checkgroups for several hierarchies therefore has one line with
+## Every checkgroups line whose <from> matches is used, not only the last one
+## (see the top of this file): each acts on the groups of the message that
+## match its <newsgroups> and the <newsgroups> of no later line.  A sender
+## that issues checkgroups for several hierarchies has one line with
 ## the hierarchies joined by "|" (aus.*|bne.*|...), and a sender that also
 ## matches an earlier wildcard <from> has that hierarchy in its line too
-## (eric@cirr.com: dfw.*|tx.*).  Unlike INN, <from> is matched with the case
-## it has in the message.
+## (eric@cirr.com: dfw.*|tx.*).  <from> and the sender's address are both
+## compared in lower case.
 
 ## Special reserved groups
 newgroup:*:control|general|junk|test|to:drop
