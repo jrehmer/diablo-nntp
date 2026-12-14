@@ -201,6 +201,70 @@ OutAppend(char **pbuf, size_t *plen, size_t *pcap, const char *fmt, ...)
 }
 
 /*
+ * massCancelNumber() - the number of the article whose record oa, found
+ *			on the slot of artNo, masscancel cancels (D-344).
+ *
+ *	The record keeps 31 bits of its number, so above 2^31-1 it can also
+ *	be the record of artNo - k * 2^31 (NB does not rule that out: it can
+ *	be raised by hand, the index unchanged).  Then each such number down
+ *	to 1 is tried, artNo first, at most MASSCANCEL_TRIES of them (from
+ *	2^63-1 it would be billions of file opens): the one whose data
+ *	file holds the record's header is the record's: its Message-ID
+ *	hashes to the record's hash (OverHeaderHasMsgHash()) and, where it
+ *	has an Xref: entry for the group, that names the number
+ *	(OverHeaderIsArticle(), as dreaderd reads it).  The number alone
+ *	is not enough: the header of another article of that number, the
+ *	same length, can be at that offset.
+ *	The slot belongs to the highest number that wrote it, so the walk
+ *	stops at the first number whose data cannot be read (no plain data
+ *	file, or too short): an older copy of the same article further down
+ *	would match as well.
+ *	Returns -1 if none is (the header not readable, e.g. a data file
+ *	dexpireover compressed, or the number further down).
+ */
+#define MASSCANCEL_TRIES	16
+
+static artno_t
+massCancelNumber(OverInfo *ov, const char *group, const OverArt *oa,
+		 artno_t artNo)
+{
+    artno_t c;
+    char *buf;
+    artno_t r = -1;
+    int tries = 0;
+
+    if (artNo <= OA_ARTNOMASK)		/* the only number it can be */
+	return(artNo);
+    if (oa->oa_SeekPos < 0 || oa->oa_Bytes <= 0 ||
+	(buf = malloc(oa->oa_Bytes)) == NULL)
+	return(-1);
+    for (c = artNo; r < 0 && c >= 1 && tries < MASSCANCEL_TRIES;
+					c -= OA_ARTNOMASK + 1, ++tries) {
+	const char *gfname = GFName(group, GRPFTYPE_DATA,
+				    c & ~(artno_t)ov->ov_DataEntryMask, 1,
+				    ov->ov_Iter, &DOpts.ReaderGroupHashMethod);
+	/*
+	 * xopen(), as GetOverInfo() opens the group's over file: a name
+	 * too long for PATH_MAX is not opened.
+	 */
+	int fd = xopen(O_RDONLY, 0, "%s/%s", PatExpand(GroupHomePat), gfname);
+
+	if (fd < 0)
+	    break;
+	if (pread(fd, buf, oa->oa_Bytes, oa->oa_SeekPos) != oa->oa_Bytes) {
+	    close(fd);
+	    break;
+	}
+	if (OverHeaderHasMsgHash(buf, oa->oa_Bytes, oa->oa_MsgHash) &&
+	    OverHeaderIsArticle(buf, oa->oa_Bytes, group, c, oa->oa_MsgHash))
+	    r = c;
+	close(fd);
+    }
+    free(buf);
+    return(r);
+}
+
+/*
  * CANCEL -
  */
 
@@ -266,8 +330,10 @@ GrpCtlMassCancel(char *group)
 
 		    oa = GetOverArt(ov, artEnd, &ovpos);
 
-		    if (oa && oa->oa_ArtNo == artEnd) {
+		    /* the record keeps 31 bits of the number (D-344) */
+		    if (oa && OA_ARTNOEQ(artEnd, oa->oa_ArtNo)) {
 			int found = 0;
+			artno_t no;
 
 		        /* Copy the hv into a more friendly form */
 		        bcopy(&oa->oa_MsgHash, &hv, sizeof(hv));
@@ -297,7 +363,11 @@ GrpCtlMassCancel(char *group)
 
 				elem->found++;
 				found++;
-				OutAppend(&out, &outLen, &outCap, ">> cancelled %s:%lld\n", group, artEnd);
+				no = massCancelNumber(ov, group, oa, artEnd);
+				if (no >= 0)
+				    OutAppend(&out, &outLen, &outCap, ">> cancelled %s:%lld\n", group, no);
+				else
+				    OutAppend(&out, &outLen, &outCap, ">> cancelled %s: the record on the slot of %lld (its number, %lld - k * 2147483648, not found)\n", group, artEnd, artEnd);
 			    }
 			    elem = elem->next;
 			}

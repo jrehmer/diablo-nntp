@@ -20,7 +20,17 @@ import (
 // ACFAULT_LINK_ERRNO (EPERM, ENOTSUP, EXDEV, EMLINK; EIO for any other name or none);
 // fstat() of a descriptor whose file name ends in one in ACFAULT_FSTAT while
 // ACFAULT_FSTATFLAG exists; write() to a descriptor whose file name ends in one in
-// ACFAULT_WRITE (ENOSPC). Each refused call is marked.
+// ACFAULT_WRITE (ENOSPC). Each refused call is marked. After a write() to a descriptor whose
+// file name ends in one in ACFAULT_FSTATAFTERWRITE, the next fstat() of such a descriptor in
+// the same process fails with EIO, once: the file ACFAULT_FLAG is removed then. Not a
+// failure: while the file ACFAULT_KEEPTIMEFLAG exists (ACFAULT_FLAG when unset), after a
+// write() to a descriptor whose file name ends in one in ACFAULT_KEEPTIME, the file's
+// modification time is put back to what it was before the write (as when the write comes
+// within the same tick of the kernel's file time clock as the one before), marked "kept the
+// time of". With ACFAULT_LATETIME set, the refused fstat() after a write first sets the file's
+// modification time 1 s past the clock, marked "set a later time of": as where the file system
+// sets a written file's time only at its next stat or inode update (BSD FFS/UFS), which
+// another process can make after the writer read its clock.
 const accessFaultSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #include <dlfcn.h>
@@ -31,6 +41,7 @@ const accessFaultSource = `#define _GNU_SOURCE
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 /*FDPATH*/
 /*MARK*/
@@ -123,11 +134,44 @@ unlink(const char *path)
     return real(path);
 }
 
+/* set by a write() to an ACFAULT_FSTATAFTERWRITE file: its next fstat() fails */
+static int fstat_after_write;
+
+/* ACFAULT_LATETIME: the time of fd's file is set 1 s past the clock */
+static void
+later_time(int fd, const char *path)
+{
+    struct timespec ts[2];
+
+    ts[0].tv_sec = 0;
+    ts[0].tv_nsec = UTIME_OMIT;
+    if (clock_gettime(CLOCK_REALTIME, &ts[1]) == 0) {
+	ts[1].tv_sec += 1;
+	if (futimens(fd, ts) == 0)
+	    shim_mark("set a later time of %s", path);
+    }
+}
+
 static int
 fstat_refused(int fd)
 {
     char path[4096];
 
+    if (fstat_after_write) {
+	fdpath(fd, path, sizeof(path));
+	if (path[0] && ends(path, getenv("ACFAULT_FSTATAFTERWRITE"))) {
+	    const char *flag = getenv("ACFAULT_FLAG");
+
+	    fstat_after_write = 0;
+	    if (flag != NULL)
+		unlink(flag);	/* once */
+	    if (getenv("ACFAULT_LATETIME") != NULL)
+		later_time(fd, path);
+	    shim_mark("refused fstat after write of %s", path);
+	    errno = EIO;
+	    return 1;
+	}
+    }
     if (getenv("ACFAULT_FSTAT") == NULL)
 	return 0;
     fdpath(fd, path, sizeof(path));
@@ -144,18 +188,39 @@ write(int fd, const void *buf, size_t n)
 {
     static ssize_t (*real)(int, const void *, size_t);
     char path[4096];
+    struct stat st;
+    int keep = 0;
+    int after = 0;
+    ssize_t r;
 
     if (real == NULL)
 	real = (ssize_t (*)(int, const void *, size_t))dlsym(RTLD_NEXT, "write");
-    if (getenv("ACFAULT_WRITE") != NULL) {
+    if (getenv("ACFAULT_WRITE") != NULL || getenv("ACFAULT_KEEPTIME") != NULL ||
+		getenv("ACFAULT_FSTATAFTERWRITE") != NULL) {
 	fdpath(fd, path, sizeof(path));
 	if (path[0] && active("ACFAULT_WRITE", path, "ACFAULT_FLAG")) {
 	    shim_mark("refused write of %s", path);
 	    errno = ENOSPC;
 	    return -1;
 	}
+	keep = path[0] && active("ACFAULT_KEEPTIME", path, "ACFAULT_KEEPTIMEFLAG") && fstat(fd, &st) == 0;
+	after = path[0] && active("ACFAULT_FSTATAFTERWRITE", path, "ACFAULT_FLAG");
     }
-    return real(fd, buf, n);
+    r = real(fd, buf, n);
+    if (after && r >= 0)
+	fstat_after_write = 1;
+    if (keep && r >= 0) {
+	struct timespec ts[2];
+	int e = errno;
+
+	ts[0].tv_sec = 0;
+	ts[0].tv_nsec = UTIME_OMIT;
+	ts[1] = st.st_mtim;
+	if (futimens(fd, ts) == 0)
+	    shim_mark("kept the time of %s", path);
+	errno = e;
+    }
+    return r;
 }
 
 /*

@@ -616,8 +616,10 @@ NNTPListModerators(Connection *conn, char **pptr)
 
 /*
  * A LISTGROUP range that is no n, n- or n-m of numbers, or has a number above
- * the RFC 3977 limit in that numbering: checked before the group is selected,
- * so a refused command leaves the client's group alone.
+ * the RFC 3977 limit in that numbering, or above 9223372036854775807 at all
+ * (no number, RFC 3977 section 3.2.1, D-344; leading zeroes are fine):
+ * checked before the group is selected, so a refused command leaves the
+ * client's group alone.
  */
 static int
 badListgroupRange(const Connection *conn, const char *range)
@@ -630,10 +632,9 @@ badListgroupRange(const Connection *conn, const char *range)
 	int digits = 0;
 
 	for (; *p >= '0' && *p <= '9'; p++) {
-	    if (v <= (LL_MAX - 9) / 10)
-		v = v * 10 + (*p - '0');
-	    else
-		v = LL_MAX;
+	    if (v > (LL_MAX - (*p - '0')) / 10)
+		return(1);
+	    v = v * 10 + (*p - '0');
 	    digits++;
 	}
 	if (part == 0 && digits == 0)
@@ -743,8 +744,12 @@ NNTPListGroup(Connection *conn, char **pptr)
 	MBLogPrintf(conn, &conn->co_TMBuf, "211 %lld %lld %lld %s list follows\r\n",
 	    ne - nb + 1, nb, ne, conn->co_GroupName);
     }
+    /*
+     * The end is inclusive: "end + 1" wrapped negative for an end of
+     * LL_MAX and the list came out empty (D-344).
+     */
     conn->co_ListBegNo = beg;
-    conn->co_ListEndNo = end + 1;
+    conn->co_ListEndNo = end;
     NNListGroup(conn);
 }
 
@@ -752,16 +757,13 @@ void
 NNListGroup(Connection *conn)
 {
     OverInfo *ov = (conn->co_GroupName) ? GetOverInfo(conn->co_GroupName) : NULL;
+    /* no overview yet: nothing to list */
+    int done = (ov == NULL || conn->co_ListBegNo > conn->co_ListEndNo);
 
     conn->co_Func = NNListGroup;
     conn->co_State = "listgr";
 
-    if (ov == NULL)			/* no overview yet: nothing to list */
-	conn->co_ListBegNo = conn->co_ListEndNo;
-    while (
-	conn->co_TMBuf.mh_Bytes < MBUF_HIWAT && 
-	conn->co_ListBegNo < conn->co_ListEndNo
-    ) {
+    while (!done && conn->co_TMBuf.mh_Bytes < MBUF_HIWAT) {
 	int resLen;
         int artSize;
 
@@ -769,13 +771,15 @@ NNListGroup(Connection *conn)
 	    MBPrintf(&conn->co_TMBuf, "%lld\r\n",
 		artno_art(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_ListBegNo, conn->co_Numbering));
 	}
-	++conn->co_ListBegNo;
+	/* no number past the end is computed: it can be LL_MAX */
+	if (conn->co_ListBegNo >= conn->co_ListEndNo)
+	    done = 1;
+	else
+	    ++conn->co_ListBegNo;
     }
     if (ov != NULL)
 	PutOverInfo(ov);
-    if (conn->co_ListBegNo < conn->co_ListEndNo) {
-	;
-    } else {
+    if (done) {
 	MBPrintf(&conn->co_TMBuf, ".\r\n");
 	NNCommand(conn);
     }

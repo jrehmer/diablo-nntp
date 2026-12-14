@@ -50,6 +50,10 @@ dgrpctl \- add, delete and modify newsgroups in the active file.
 [\fB-s\fR]
 .B listgrouphashfile \fR[\fIwildmat\fR[\fIhash\fR]]
 .PP
+.B dgrpctl
+.B masscancel
+.I newsgroup
+.PP
 .PP
 .B dgrpctl -V
 
@@ -162,6 +166,15 @@ For example:
 061/03f/xyat0c03sp0wc5yi1zqkx.0.o.32.0 tnn.forum.soft-sys.tippler
 .fi
 .in -0.5i
+
+.B masscancel
+reads message-ids, one per line, from standard input and cancels each
+one's overview record in \fInewsgroup\fR, in one pass over the group's
+overview.
+Works for any article number up to 9223372036854775807.
+For an article number above 2147483647, masscancel reads the article's
+overview data to report its number; if that data cannot be read (for
+example, a compressed block), it reports the record without a number.
 
 .SH WILDMAT PATTERNS
 Similar to those found in the \fBfind\fR(1) command.  Patterns are

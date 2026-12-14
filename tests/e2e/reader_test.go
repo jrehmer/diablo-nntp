@@ -135,7 +135,7 @@ func NewReaderSite(tb testing.TB, o ReaderOptions) *Site {
 	s.Env = append(s.Env, o.Env...)
 	switch {
 	case o.NoStart:
-		l.Close() // whatever starts dreaderd binds s.Addr itself, or startReader listens there
+		l.Close() // whatever starts dreaderd binds s.Addr itself, or startReader or startReaderNoWait listens there
 	case o.PlainBind:
 		l.Close()
 		s.Proc = startSiteTCP(tb, readerProc(s, s.Addr), s.Addr)

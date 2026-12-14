@@ -140,9 +140,17 @@ func TestDeepRevAccessCacheLockFstatFails(t *testing.T) {
 		return strings.Count(generalLog(s), "Installing access cache") >= 2
 	})
 	time.Sleep(time.Second)
+	// the main process's own fstat() after its stamp write is refused too: it does not count
+	main := fmt.Sprintf("%d ", readMainPid(t, s))
 	for i := 0; i < 3; i++ {
 		got := list()
-		if len(shimMarked(mark, "refused fstat")) == 0 {
+		n := 0
+		for _, l := range shimMarked(mark, "refused fstat") {
+			if !strings.HasPrefix(l, main) {
+				n++
+			}
+		}
+		if n == 0 {
 			t.Fatalf("no process looked at the lock file with fstat() through the injector (groups %q)", got)
 		}
 		if !slices.Equal(got, []string{"e2e.test"}) {

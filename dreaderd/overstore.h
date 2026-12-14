@@ -13,6 +13,7 @@ typedef struct OverStoreRange {
     void (*emit)(void *context, artno_t number, const char *header,
 		    int headerLen, int articleSize, int lines);
     void *context;
+    int done;		/* set when last was visited; zero it before the first call */
 } OverStoreRange;
 
 /*
@@ -38,8 +39,10 @@ typedef struct OverStoreRange {
  *   timeRestrict, one without data, and one failing the NUL checks. The
  *   USE_OVER_MADVISE scan applies timeRestrict and the NUL checks but
  *   not the ov_LimitSecs age or the OVER_HMAPSIZE / 2 size check.
- * - The return value does not tell done from paused: compare next with
- *   last. The reader allows 10000 steps per pass, 50 for XPAT.
+ * - The return value does not tell done from paused: done is set once
+ *   last was visited, or at once when next is above last. No number
+ *   past last is computed, as last may be LL_MAX (D-344). The reader
+ *   allows 10000 steps per pass, 50 for XPAT.
  */
 int OverStoreReadRange(OverStoreRange *range);
 
