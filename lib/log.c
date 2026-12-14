@@ -21,12 +21,21 @@ Prototype void WritePath(char *path);
 Prototype void ClosePathLog(int killit);
 Prototype void WriteArtLog(char *path, int size, char *arttype, char *nglist);
 Prototype void CloseArtLog(int killit);
+Prototype int LogSyslogOnly;
 
 static LogInfo GeneralLog = { &GeneralLogPat, NULL, NULL, 0, 0, 0, 0, 0, {0} };
 static LogInfo IncomingLog = { &IncomingLogPat, NULL, NULL, 0, 0, 0, 0, 0, {0} };
 static LogInfo PathLog = { &FPathLogPat, NULL, NULL, 0, 0, 0, 0, 0, {0} };
 static LogInfo ArtLog = { &FArtLogPat, NULL, NULL, 0, 0, 0, 0, 0, {0} };
 static LogInfo PostLog = { &PostLogPat, NULL, NULL, 0, 0, 0, 0, 0, {0} };
+
+/*
+ * Set by a program whose logs must all go to syslog, whatever diablo.config
+ * names: openLog() then opens no log file and starts no "|prog".  pgpverify
+ * sets it: its standard output is dreaderd's answer pipe, which a log
+ * program would inherit and could write into.
+ */
+int LogSyslogOnly = 0;
 
 #if USE_INTERNAL_VSYSLOG
 void
@@ -167,7 +176,7 @@ openLog(LogInfo *LI)
     if ((!LI->Fd && !LI->UseSyslog && !LI->Disabled) ||
     		(time(NULL) > LI->NextCheck)) {
 	LI->NextCheck = time(NULL) + 10;
-	if (strcmp(*LI->Pat, "SYSLOG") == 0) {
+	if (LogSyslogOnly || strcmp(*LI->Pat, "SYSLOG") == 0) {
 	    /*
 	     * I'm sure this seemed like a good idea at the time, but
 	     * this is really and truly broken.  dreaderd ends up calling

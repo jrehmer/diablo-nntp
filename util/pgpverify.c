@@ -83,8 +83,8 @@ Usage(void)
  * ConfigExit() - atexit() handler: an exit while diablo.config is read
  *		  (ReadingConfig) becomes exit status 2, cannot verify.
  *		  _exit(), as exit() must not be called from an atexit()
- *		  handler.  Nothing is on stdout yet, and the log lines are
- *		  already flushed.
+ *		  handler.  Nothing is on stdout yet, and the syslog lines
+ *		  are already sent.
  */
 static void
 ConfigExit(void)
@@ -179,9 +179,12 @@ main(int ac, char **av)
      * any -C it sees, and the verifier's arguments are not ours.  Without
      * a diablo.config that can be read, exit 2 (cannot verify) rather
      * than use the built-in path_home and another keyring.  The messages
-     * go to standard error and to the general log (syslog unless the file
-     * names another): dreaderd sends our standard error to /dev/null.
+     * go to standard error, which dreaderd sends to /dev/null, and to
+     * syslog only (LogSyslogOnly): a log file or "|prog" of path_generallog
+     * would get the file's warnings at every verification, and a log
+     * program would inherit our standard output, dreaderd's answer pipe.
      */
+    LogSyslogOnly = 1;
     OpenLog("pgpverify", LOG_PID);
     if (atexit(ConfigExit) != 0)
 	exit(2);
