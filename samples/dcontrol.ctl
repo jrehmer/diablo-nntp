@@ -123,7 +123,8 @@ rmgroup:*:*:log=rmgroup.other
 ## Every checkgroups line whose <from> matches is used, not only the last one
 ## (see the top of this file): each acts on the groups of the message that
 ## match its <newsgroups> and the <newsgroups> of no later line that applies
-## (a verify line whose signature is missing or bad does not, see above).  A
+## (a verify line whose signature is missing or bad does not; one whose
+## signature cannot be checked at all leaves its groups alone, see above).  A
 ## sender that issues checkgroups for several hierarchies has one line with
 ## the hierarchies joined by "|" (aus.*|bne.*|...), and a sender that also
 ## matches an earlier wildcard <from> has that hierarchy in its line too
