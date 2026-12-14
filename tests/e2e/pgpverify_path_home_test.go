@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -47,8 +48,14 @@ func pgpHomeEnv(add ...string) []string {
 // empty directory, and returns stdout, stderr and the exit status.
 func pgpHomeRun(t *testing.T, env []string, args ...string) (string, string, int) {
 	t.Helper()
+	return pgpHomeRunIn(t, t.TempDir(), env, args...)
+}
+
+// pgpHomeRunIn is pgpHomeRun in the directory dir.
+func pgpHomeRunIn(t *testing.T, dir string, env []string, args ...string) (string, string, int) {
+	t.Helper()
 	cmd := exec.Command(filepath.Join(bin(t), "pgpverify"), args...)
-	cmd.Dir = t.TempDir()
+	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdin = bytes.NewReader(pgpGoodArt)
 	var out, errb bytes.Buffer
@@ -75,23 +82,32 @@ func pgpHomeRun(t *testing.T, env []string, args ...string) (string, string, int
 //     empty one: exit 3, the keyring of path_home is not used).
 //   - -C, --, then a stand-in verifier with a -C of its own: the verifier's -C is not taken
 //     for pgpverify's (it names a file that does not exist); the stand-in's signer is printed.
+//   - DIABLO_CONFIG_PATH, then -k -Cring.gpg (a relative keyring whose name starts with -C,
+//     the only keyring there is): it is the keyring, not a -C for the reading of diablo.config
+//     (there is no file ring.gpg); exit 0.
 //   - path_generallog "|prog" with a program that copies its input to its standard output
 //     (as tee does) and a line that makes the reading of diablo.config log a warning (a
 //     leftover path_dnntpspool): pgpverify logs to syslog only, so the program is not started,
 //     nothing but the signer is on standard output (dreaderd's answer pipe), and exit 0.
 //   - DIABLO_CONFIG_PATH naming a diablo.config that does not exist, or one with an unknown
 //     line: pgpverify exits 2 (cannot verify) and prints nothing.
+//   - Linux only: DIABLO_CONFIG_PATH naming a directory, which opens there, and reading it
+//     fails (EISDIR): the read error is fatal, exit 2 and nothing printed. Other systems may
+//     refuse to open a directory or read its entries as bytes.
 //   - dreaderd with dcontrol.ctl "newgroup:*:*:verify-news.announce.newgroups=cg.log",
 //     started with DIABLO_CONFIG_PATH, and started with -C diablo.config (a relative name, and
 //     no DIABLO_CONFIG_PATH, as dstart starts it): the newgroup in good.art is verified ("pgp
 //     verification required, validated ok") and e2e.test.group is made.
 //
-// Every subtest fails on dd7a3d2e, where pgpverify did not read diablo.config and looked under
-// /news: exit 3 (the key is not found), the newgroup refused ("pgp signature bad, or signer
-// key not in keyring"); with "-C file" it ignored -C and ran the diablo.config as the
-// verifier (exit 2). The path_generallog subtest also fails on f9980c00, where the reading of
-// diablo.config logged into path_generallog: the program was started and the warning was on
-// pgpverify's standard output. Skipped without gpgv.
+// Every subtest but -k -Cring.gpg fails on dd7a3d2e, where pgpverify did not read
+// diablo.config and looked under /news: exit 3 (the key is not found), the newgroup refused
+// ("pgp signature bad, or signer key not in keyring"); with "-C file" it ignored -C and ran
+// the diablo.config as the verifier (exit 2). The path_generallog subtest also fails on
+// f9980c00, where the reading of diablo.config logged into path_generallog: the program was
+// started and the warning was on pgpverify's standard output. The -k -Cring.gpg and
+// directory subtests also fail on f13eb3f4: the reading of diablo.config took -Cring.gpg for
+// -C (exit 2, "Unable to open"), and a read error ended the file as its end does (path_home
+// stayed /news: exit 3). Skipped without gpgv.
 func TestPgpverifyPathHome(t *testing.T) {
 	if !haveGpgv() {
 		t.Skip("no gpgv")
@@ -154,6 +170,20 @@ func TestPgpverifyPathHome(t *testing.T) {
 			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, "e2e-key\n", errb)
 		}
 	})
+	t.Run("pgpverify, -k -Cring.gpg", func(t *testing.T) {
+		home, conf := pgpHome(t, "")
+		if err := os.Remove(filepath.Join(home, "pgp", "trustedkeys.gpg")); err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "-Cring.gpg"), pgpKeyring, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, errb, rc := pgpHomeRunIn(t, dir, pgpHomeEnv("DIABLO_CONFIG_PATH="+conf), "-k", "-Cring.gpg")
+		if rc != 0 || out != signer+"\n" {
+			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, signer+"\n", errb)
+		}
+	})
 	t.Run("pgpverify, path_generallog |prog", func(t *testing.T) {
 		dir := t.TempDir()
 		prog := pgpvScript(t, dir, "logprog", "echo started >> "+filepath.Join(dir, "started"),
@@ -191,6 +221,19 @@ func TestPgpverifyPathHome(t *testing.T) {
 			}
 		})
 	}
+	t.Run("pgpverify, diablo.config is a directory", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("reading a directory fails with EISDIR on Linux; other systems differ")
+		}
+		home, _ := pgpHome(t, "")
+		out, errb, rc := pgpHomeRun(t, pgpHomeEnv("DIABLO_CONFIG_PATH="+home))
+		if rc != 2 || out != "" {
+			t.Errorf("exit status %d, stdout %q, want 2 and nothing (stderr %q)", rc, out, errb)
+		}
+		if want := "Unable to read diablo.config " + home; !strings.Contains(errb, want) {
+			t.Errorf("stderr %q, want %q", errb, want)
+		}
+	})
 
 	for _, withC := range []bool{false, true} {
 		name := "dreaderd, DIABLO_CONFIG_PATH"
