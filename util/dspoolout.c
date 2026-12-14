@@ -204,7 +204,9 @@ main(int ac, char **av)
      * When ours came from -C or DIABLO_CONFIG_PATH, they get the same file
      * through DIABLO_CONFIG_PATH, by the full name LoadDiabloConfig()
      * opened (a relative name would now be taken in the dqueue
-     * directory).  Without either, they read the default as before.
+     * directory).  Every program started from here on inherits it (a
+     * dnewsfeeds include program or a general log program too).  Without
+     * either, they read the default as before.
      */
     if ((configOpt || getenv("DIABLO_CONFIG_PATH") != NULL) &&
 	DiabloConfigFile != NULL &&

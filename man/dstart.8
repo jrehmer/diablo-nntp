@@ -40,7 +40,10 @@ dstart starts the daemon with an empty environment, so without
 it passes the diablo.config named by DIABLO_CONFIG_PATH on to the daemon
 as
 .BR \-C ;
-not when dstart runs set-id (see SECURITY).
+not when dstart was started with real and effective user or group IDs
+that differ (set-id, see SECURITY).
+The daemon opens that file again after dstart has changed to the news
+user, so it must be readable by news.
 .TP
 .B \-V
 Print the version and exit.

@@ -129,6 +129,9 @@ Use this diablo.config instead of the default.
 dspoolout passes the same file on to the dicmd flush and the dnewslink
 programs it starts, in DIABLO_CONFIG_PATH with its full name; it does so
 too when its own diablo.config came from DIABLO_CONFIG_PATH.
+The variable is set before dnewsfeeds is read, so every program dspoolout
+starts after that inherits it, a dnewsfeeds include program or a general
+log program too.
 Without either they read the default diablo.config.
 .PP
 .B \-V
