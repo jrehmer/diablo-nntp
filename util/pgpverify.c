@@ -109,7 +109,9 @@ main(int ac, char **av)
     int i;
     int argcount = 0;
     int argend = 0;
-    int optend = ac;	/* av[1] up to av[optend - 1] are our own options */
+    char *config = NULL;	/* the file of the last -C */
+    char *cav[4];		/* what LoadDiabloConfig() is given */
+    int cac = 0;
 
     /*
      * The verifier's exit status is part of the result, so pgpverify uses
@@ -125,8 +127,6 @@ main(int ac, char **av)
 	     * The verifier and its arguments: argv[0] is the path to exec,
 	     * argv[1] the name it is run as, then its arguments.
 	     */
-	    if (!argend)
-		optend = i;
 	    argend = 1;
 	    if (argcount > 9)
 		break;
@@ -142,12 +142,12 @@ main(int ac, char **av)
 	ptr += 2;
 	switch(ptr[-1]) {
 	case '-':
-	    optend = i;
 	    argend = 1;
 	    break;
 	case 'C':
 	    /* the diablo.config file: LoadDiabloConfig() below reads it */
-	    if (*ptr == 0 && ++i >= ac)
+	    config = (*ptr) ? ptr : (++i < ac ? av[i] : NULL);
+	    if (config == NULL)
 		Usage();
 	    break;
 	case 'd':
@@ -175,9 +175,10 @@ main(int ac, char **av)
      * <path_home>/pgp/trustedkeys.gpg and the verifier runs with
      * HOME=<path_home>.  dreaderd passes the diablo.config it read with -C;
      * else DIABLO_CONFIG_PATH or the default path is used, as by the other
-     * programs.  LoadDiabloConfig() gets our own options only: it takes
-     * any -C it sees, and the verifier's arguments are not ours.  Without
-     * a diablo.config that can be read, exit 2 (cannot verify) rather
+     * programs.  LoadDiabloConfig() is given only the -C chosen above: it
+     * takes any argument that starts with -C, and neither the verifier's
+     * arguments nor the argument of -k (a keyring named "-Cx") are one.
+     * Without a diablo.config that can be read, exit 2 (cannot verify) rather
      * than use the built-in path_home and another keyring.  The messages
      * go to standard error, which dreaderd sends to /dev/null, and to
      * syslog only (LogSyslogOnly): a log file or "|prog" of path_generallog
@@ -188,8 +189,14 @@ main(int ac, char **av)
     OpenLog("pgpverify", LOG_PID);
     if (atexit(ConfigExit) != 0)
 	exit(2);
+    cav[cac++] = av[0];
+    if (config != NULL) {
+	cav[cac++] = "-C";
+	cav[cac++] = config;
+    }
+    cav[cac] = NULL;
     ReadingConfig = 1;
-    LoadDiabloConfig(optend, av);
+    LoadDiabloConfig(cac, cav);
     ReadingConfig = 0;
 
     /*
