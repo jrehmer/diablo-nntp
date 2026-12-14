@@ -48,7 +48,11 @@ gives it the diablo.config it read itself, with
 .BR \-C ,
 before the
 .B pgpverifyargs
-arguments.
+arguments; of two
+.B \-C
+options the last counts, so a
+.B \-C
+in pgpverifyargs takes precedence over the one dreaderd gives.
 Run by hand,
 .B pgpverify
 finds diablo.config as the other Diablo programs do: from
@@ -59,8 +63,8 @@ If diablo.config cannot be read (it must be readable by the user
 runs as, usually news) or has an error,
 .B pgpverify
 exits 2 and no control message is verified; the reason is on standard
-error and in the general log, or in syslog (facility news) when
-diablo.config cannot be opened.
+error and in syslog (facility news).
+pgpverify logs to syslog only, never to path_generallog.
 .PP
 By default GnuPG's
 .B gpgv
