@@ -8,6 +8,10 @@ pgpverify \- verify the PGP signature of a control message
 .B \-d[level]
 ]
 [
+.B \-C
+.I diablo.config
+]
+[
 .B \-k
 .I keyring
 ]
@@ -33,6 +37,31 @@ with the arguments from
 .B pgpverifyargs
 in diablo.config.
 .PP
+.B pgpverify
+reads diablo.config and takes
+.B path_home
+from it (the Diablo home directory, /news unless diablo.config sets
+path_home): the default keyring and the verifier's HOME are under
+path_home.
+.B dreaderd
+gives it the diablo.config it read itself, with
+.BR \-C ,
+before the
+.B pgpverifyargs
+arguments.
+Run by hand,
+.B pgpverify
+finds diablo.config as the other Diablo programs do: from
+.BR \-C ,
+else DIABLO_CONFIG_PATH, else /news/diablo.config.
+If diablo.config cannot be read (it must be readable by the user
+.B dreaderd
+runs as, usually news) or has an error,
+.B pgpverify
+exits 2 and no control message is verified; the reason is on standard
+error and in the general log, or in syslog (facility news) when
+diablo.config cannot be opened.
+.PP
 By default GnuPG's
 .B gpgv
 (1.x or 2.x) is used.  It is looked for as gpgv2, gpgv and gpgv1 in
@@ -44,10 +73,13 @@ named
 is run as PGP 2.x ("pgp \-f") instead.
 .SH OPTIONS
 .TP
+.B \-C diablo.config
+The diablo.config to read path_home from (see above).
+.TP
 .B \-k keyring
 The keyring to trust (a relative name is taken from the current
 directory).  Default: path_home/pgp/trustedkeys.gpg if it exists,
-else gpgv's default in ~news/.gnupg.  It must be in the classic keyring
+else gpgv's default in path_home/.gnupg.  It must be in the classic keyring
 format; gpgv 1.x cannot read a keybox (.kbx).
 .TP
 .B \-d[level]
@@ -56,10 +88,14 @@ also keeps the temporary files pgpverify.msg.* and pgpverify.sig.* in
 $TMPDIR (default /tmp).
 .SH "EXIT STATUS"
 0 good signature; 1 no X-PGP-Sig header; 2 malformed header, verifier not
-runnable, the verifier's exit status cannot be read, or bad options; 3 bad
+runnable, the verifier's exit status cannot be read, bad options, or
+diablo.config cannot be read; 3 bad
 signature or signer key not in the keyring.
 .SH FILES
 /news/pgp/trustedkeys.gpg
+(path_home/pgp/trustedkeys.gpg)
+.br
+/news/diablo.config
 .SH "SEE ALSO"
 dreaderd(8),
 diablo-files(5),
