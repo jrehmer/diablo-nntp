@@ -27,7 +27,7 @@ CONFIG_FILES="dcontrol.ctl dexpire.ctl diablo.config distrib.pats dnewsfeeds \
 REMOVED_PROGS="diconvhist"
 
 if [ -z "$destdir" ] && [ "$mode" != uninstall ]; then
-    [ -d "$root" ] || { echo "Create $root first (original xmake requirement)" >&2; exit 1; }
+    [ -d "$root" ] || { echo "Missing installation directory: $root (create it first)" >&2; exit 1; }
     id "$owner" >/dev/null 2>&1 || { echo "Missing installation user: $owner" >&2; exit 1; }
     if command -v getent >/dev/null 2>&1; then
         getent group "$group" >/dev/null 2>&1 || { echo "Missing installation group: $group" >&2; exit 1; }
