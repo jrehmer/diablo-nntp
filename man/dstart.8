@@ -12,7 +12,8 @@ dstart \- open the news port and start diablo or dreaderd as news
 .SH DESCRIPTION
 .I dstart
 opens the listening socket (by default the nntp port on all IPv4
-addresses), switches to the user and group news, and runs diablo or
+addresses), switches to the user and group news (when started as root),
+and runs diablo or
 dreaderd from path_home/dbin with the open socket passed as
 .BI \-b fd
 and the remaining options.
@@ -42,8 +43,9 @@ as
 .BR \-C ;
 not when dstart was started with real and effective user or group IDs
 that differ (set-id, see SECURITY).
-The daemon opens that file again after dstart has changed to the news
-user, so it must be readable by news.
+The daemon reopens the file under the account it runs as. If dstart
+was started as root, that account is news, which must be able to
+read the file.
 .TP
 .B \-V
 Print the version and exit.
