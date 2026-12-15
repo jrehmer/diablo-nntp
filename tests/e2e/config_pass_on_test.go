@@ -28,10 +28,15 @@ import (
 // environment less DIABLO_CONFIG_PATH, plus env, and returns its combined output, as
 // Site.run does.
 func runConfigEnv(s *Site, env []string, name string, args ...string) (string, error) {
+	return runConfigEnvIn(s, s.Dir, env, name, args...)
+}
+
+// runConfigEnvIn is runConfigEnv with the working directory dir.
+func runConfigEnvIn(s *Site, dir string, env []string, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), testkit.Deadline())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, name), args...)
-	cmd.Dir = s.Dir
+	cmd.Dir = dir
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(e string) bool {
 		return strings.HasPrefix(e, "DIABLO_CONFIG_PATH=")
 	})
@@ -106,6 +111,98 @@ func TestDspooloutPassesConfig(t *testing.T) {
 				t.Errorf("peer accepted %q, want %q\ndspoolout output:\n%s", sent, ids, out)
 			}
 		})
+	}
+}
+
+// TestDspooloutConfigNoFullPath: the site and queue of TestDspooloutPassesConfig, and a copy
+// of the site's diablo.config in a directory 20 levels of 250 characters below the site's
+// directory, deeper than PATH_MAX. dspoolout runs there without DIABLO_CONFIG_PATH and with
+// "-C diablo.config": it opens the file by its relative name, but getcwd() fails, so
+// LoadDiabloConfig() cannot obtain its full path name. dspoolout must exit 1 with "cannot
+// pass diablo.config on to dicmd and dnewslink: its full path name could not be obtained"
+// before it reads dnewsfeeds: no "211 Flushing feeds" in the output, no rotated queue file
+// and no article at the peer. The directory is built with mkdirat/openat steps (os.Root),
+// and dspoolout is started in it through /proc/self/fd; skipped where /proc/self/fd cannot
+// name a directory.
+//
+// Fails on 0474273f: dspoolout handed the relative name on, so after its change to dqueue
+// dicmd and dnewslink could not open diablo.config ("dicmd flush failed"), and it exited 0.
+func TestDspooloutConfigNoFullPath(t *testing.T) {
+	peer, got := newPeer(t, &fakeserver.PeerOptions{})
+	s, q := d425SiteFeeds(t, peer, strings.Replace(OutNewsfeeds, "    hostname 127.0.0.1\n",
+		"    hostname 127.0.0.1\n    port "+strconv.Itoa(peer.Port())+"\n", 1))
+	conf, err := os.ReadFile(filepath.Join(s.Dir, "diablo.config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Each step is relative to the directory before it, so no full path name is used.
+	if err := os.Mkdir(filepath.Join(s.Dir, "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r, err := os.OpenRoot(filepath.Join(s.Dir, "deep"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	level := strings.Repeat("d", 250)
+	for range 20 {
+		if err := r.Mkdir(level, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		next, err := r.OpenRoot(level)
+		r.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = next
+	}
+	defer r.Close()
+	f, err := r.Create("diablo.config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(conf); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deep, err := r.Open(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deep.Close()
+	dir := "/proc/self/fd/" + strconv.Itoa(int(deep.Fd()))
+	viaProc, err := os.Stat(dir)
+	if err != nil {
+		t.Skip("cannot name the deep directory through /proc/self/fd:", err)
+	}
+	if direct, err := deep.Stat(); err != nil || !os.SameFile(viaProc, direct) {
+		t.Skip("/proc/self/fd does not name the deep directory here")
+	}
+
+	ids := s.Inject(t, "e2e.test", 2)
+	s.waitQueue(t, OutLabel, 2)
+
+	out, err := runConfigEnvIn(s, dir, nil, "dspoolout", "-C", "diablo.config")
+	noSanitizerReport(t, out)
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+		t.Errorf("dspoolout -C diablo.config deeper than PATH_MAX: %v, want exit status 1\n%s", err, out)
+	}
+	const want = "dspoolout: cannot pass diablo.config on to dicmd and dnewslink: its full path name could not be obtained"
+	if !strings.Contains(out, want) {
+		t.Errorf("dspoolout output lacks %q:\n%s", want, out)
+	}
+	if strings.Contains(out, "211 Flushing feeds") || strings.Contains(out, "dicmd flush failed") {
+		t.Errorf("dspoolout ran the dicmd flush:\n%s", out)
+	}
+	if rotated, _ := filepath.Glob(filepath.Join(q, OutLabel+".S*")); len(rotated) > 0 {
+		t.Errorf("dspoolout rotated the queue: %q", rotated)
+	}
+	time.Sleep(3 * time.Second)
+	if sent := got.list(); len(sent) > 0 {
+		t.Errorf("peer accepted %q, want none (queued %q)\ndspoolout output:\n%s", sent, ids, out)
 	}
 }
 
