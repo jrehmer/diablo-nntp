@@ -206,17 +206,21 @@ main(int ac, char **av)
      * opened (a relative name would now be taken in the dqueue
      * directory).  Every program started from here on inherits it (a
      * dnewsfeeds include program or a general log program too).  Without
-     * either, they read the default as before.  The name is relative only
-     * when LoadDiabloConfig() could not find the working directory
-     * (getcwd() failed); it would then name another file, so stop.
+     * either, they read the default as before.  The name is relative, or
+     * missing, only when LoadDiabloConfig() could not obtain the full
+     * path name of the file it opened (getcwd() failed, or memory ran
+     * out); a relative name would then name another file, and without a
+     * name the children would read what DIABLO_CONFIG_PATH or the default
+     * names, so stop.
      */
-    if ((configOpt || getenv("DIABLO_CONFIG_PATH") != NULL) &&
-	DiabloConfigFile != NULL) {
-	if (DiabloConfigFile[0] != '/') {
-	    logit(LOG_ERR, "cannot pass %s on to dicmd and dnewslink: not a full path name (the working directory could not be found)",
-		DiabloConfigFile);
-	    fprintf(stderr, "dspoolout: cannot pass %s on to dicmd and dnewslink: not a full path name (the working directory could not be found)\n",
-		DiabloConfigFile);
+    if (configOpt || getenv("DIABLO_CONFIG_PATH") != NULL) {
+	if (DiabloConfigFile == NULL || DiabloConfigFile[0] != '/') {
+	    const char *name = DiabloConfigFile ? DiabloConfigFile : "diablo.config";
+
+	    logit(LOG_ERR, "cannot pass %s on to dicmd and dnewslink: its full path name could not be obtained",
+		name);
+	    fprintf(stderr, "dspoolout: cannot pass %s on to dicmd and dnewslink: its full path name could not be obtained\n",
+		name);
 	    exit(1);
 	}
 	if (setenv("DIABLO_CONFIG_PATH", DiabloConfigFile, 1) < 0) {
