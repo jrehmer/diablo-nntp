@@ -420,8 +420,8 @@ LoadDiabloConfig(int ac, char **av)
 		    if (SetLogFormat(opt) == 0) {
 			optErr = 0;
 		    } else {
-			fprintf(stderr, "logformat must be diablo, syslog or rfc3339: %s\n", opt ? opt : "");
-			logit(LOG_CRIT, "logformat must be diablo, syslog or rfc3339: %s", opt ? opt : "");
+			fprintf(stderr, "logformat must be diablo, syslog or rfc3339: %s\n", opt);
+			logit(LOG_CRIT, "logformat must be diablo, syslog or rfc3339: %s", opt);
 		    }
 		} else if (strncasecmp(cmd, "path_", 5) == 0) {
 		    /*

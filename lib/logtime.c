@@ -118,7 +118,8 @@ LogStamp(void)
 
     gettimeofday(&tv, NULL);
     now = tv.tv_sec;
-    lt = *localtime(&now);
+    if (localtime_r(&now, &lt) == NULL || gmtime_r(&now, &gt) == NULL)
+	return(LogTime());
 
     if (LogFormat == LOGFORMAT_SYSLOG) {
 	/* the day of the month is padded with a space: "Apr  4" */
@@ -133,14 +134,23 @@ LogStamp(void)
      * broken-down times (struct tm has no tm_gmtoff on every system).
      * The days differ by at most one, across the end of a year too.
      */
-    gt = *gmtime(&now);
     off = (lt.tm_hour - gt.tm_hour) * 3600L + (lt.tm_min - gt.tm_min) * 60L +
 	(lt.tm_sec - gt.tm_sec);
     if (lt.tm_year != gt.tm_year)
 	off += (lt.tm_year > gt.tm_year) ? 86400L : -86400L;
     else
 	off += (lt.tm_yday - gt.tm_yday) * 86400L;
-    off /= 60;		/* minutes: RFC 3339 has no seconds in the offset */
+    /*
+     * RFC 3339 (section 5.6) writes the offset in hours and minutes below
+     * 24 hours.  A zone whose offset has seconds (TZ=XXX-5:30:30) or is a
+     * whole day (TZ=XXX-24) is written in UTC, as +00:00, so the line
+     * still names the right moment.
+     */
+    if (off % 60 != 0 || labs(off) >= 24 * 3600L) {
+	lt = gt;
+	off = 0;
+    }
+    off /= 60;		/* minutes */
 
     snprintf(result, sizeof(result),
 	"%04d-%02d-%02dT%02d:%02d:%02d.%06ld%c%02ld:%02ld %s",

@@ -126,8 +126,10 @@ Emit(int prio, const char *line, int len)
 	/* the time (and host) as logformat in diablo.config says */
 	int hl = snprintf(head, sizeof(head), "%s %s[%d]: ", LogStamp(), Job, (int)getpid());
 
-	if (hl < 0 || hl >= (int)sizeof(head))
+	if (hl < 0)
 	    hl = 0;
+	else if (hl >= (int)sizeof(head))
+	    hl = sizeof(head) - 1;	/* a very long job name: cut, keep the time */
 	if (OutLen + hl + len + 1 > (int)sizeof(Out))
 	    FlushFile();
 	memcpy(Out + OutLen, head, hl);
