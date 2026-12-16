@@ -33,10 +33,25 @@ func logFormatHost(t *testing.T) string {
 	return h
 }
 
+// logFormatZone is the time zone the test runs diablo and djoblog in: a fixed POSIX zone
+// five and a half hours east of UTC, with no daylight saving time, so the offset is not
+// +00:00 on a host that runs in UTC. logFormatWest is a zone west of UTC for one more djoblog
+// run in the rfc3339 form.
+var (
+	logFormatZone = struct {
+		tz, off string
+		loc     *time.Location
+	}{"TZ=XXX-5:30", "+05:30", time.FixedZone("XXX", 5*3600+30*60)}
+	logFormatWest = struct {
+		tz, off string
+		loc     *time.Location
+	}{"TZ=YYY+3:30", "-03:30", time.FixedZone("YYY", -(3*3600 + 30*60))}
+)
+
 // logFormatCheck checks every line of the log file against the format: for the syslog forms
-// the host, the name (want) and a time within ten minutes of now, which for rfc3339 also
-// checks the offset from UTC.
-func logFormatCheck(t *testing.T, file, format, want string) {
+// the host, the name (want) and a time within ten minutes of now in the zone loc; for rfc3339
+// also the offset from UTC (off).
+func logFormatCheck(t *testing.T, file, format, want string, loc *time.Location, off string) {
 	t.Helper()
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -47,7 +62,7 @@ func logFormatCheck(t *testing.T, file, format, want string) {
 		t.Fatalf("%s is empty", file)
 	}
 	host := logFormatHost(t)
-	now := time.Now()
+	now := time.Now().In(loc)
 	for _, line := range strings.Split(text, "\n") {
 		m := logFormatHead[format].FindStringSubmatch(line)
 		if m == nil {
@@ -61,15 +76,20 @@ func logFormatCheck(t *testing.T, file, format, want string) {
 			t.Errorf("%s: host %q, name %q, pid %s; want %q, %q and a pid: %q",
 				filepath.Base(file), m[2], m[3], m[4], host, want, line)
 		}
-		var at time.Time
+		ok := false
 		if format == "syslog" {
-			at, err = time.ParseInLocation("Jan _2 15:04:05", m[1], time.Local)
-			at = at.AddDate(now.Year(), 0, 0) // the line has no year
+			// The line has no year: it is one of the last ten minutes (or the next one)
+			// written in the syslog form, across the end of a year too.
+			for d := -10 * time.Minute; d <= time.Minute && !ok; d += time.Second {
+				ok = now.Add(d).Format("Jan _2 15:04:05") == m[1]
+			}
 		} else {
-			at, err = time.Parse(time.RFC3339Nano, m[1])
+			at, err := time.Parse(time.RFC3339Nano, m[1])
+			ok = err == nil && at.Sub(now).Abs() <= 10*time.Minute && strings.HasSuffix(m[1], off)
 		}
-		if err != nil || at.Sub(now).Abs() > 10*time.Minute {
-			t.Errorf("%s: time %q is not now (%v, err %v): %q", filepath.Base(file), m[1], now, err, line)
+		if !ok {
+			t.Errorf("%s: time %q is not now (%s, offset %s): %q", filepath.Base(file), m[1],
+				now.Format(time.RFC3339), off, line)
 		}
 	}
 }
@@ -78,7 +98,8 @@ func logFormatCheck(t *testing.T, file, format, want string) {
 // itself begins: the general log, the incoming log, and djoblog's job log. Without the
 // option (and with "diablo") the lines keep the old time stamp; "syslog" writes
 // "Dec 16 05:03:07 host diablo[pid]: " (RFC 3164) and "rfc3339"
-// "2026-12-16T05:03:07.123456-06:00 host diablo[pid]: ". Before the option existed, diablo
+// "2026-12-16T05:03:07.123456+05:30 host diablo[pid]: ", in the local time of the fixed zone
+// the test sets (and, for djoblog, of one west of UTC). Before the option existed, diablo
 // refused to start with "logformat" in diablo.config.
 func TestLogFormat(t *testing.T) {
 	for _, format := range []string{"", "diablo", "syslog", "rfc3339"} {
@@ -94,7 +115,9 @@ func TestLogFormat(t *testing.T) {
 			} else {
 				conf["logformat"] = format
 			}
-			s := NewSite(t, SiteOptions{Config: conf})
+			z := logFormatZone
+			s := NewSite(t, SiteOptions{Config: conf, Env: []string{z.tz}})
+			s.Env = append(s.Env, z.tz) // for djoblog
 
 			p := s.Peer(t)
 			id := msgID(t)
@@ -117,9 +140,19 @@ func TestLogFormat(t *testing.T) {
 				t.Fatalf("djoblog: exit status %d\n%s", rc, out)
 			}
 
-			logFormatCheck(t, general, want, "diablo")
-			logFormatCheck(t, incoming, want, "diablo") // the incoming log takes diablo's name
-			logFormatCheck(t, filepath.Join(s.Dir, "log", "fmtjob.log"), want, "fmtjob")
+			logFormatCheck(t, general, want, "diablo", z.loc, z.off)
+			logFormatCheck(t, incoming, want, "diablo", z.loc, z.off) // the incoming log takes diablo's name
+			logFormatCheck(t, filepath.Join(s.Dir, "log", "fmtjob.log"), want, "fmtjob", z.loc, z.off)
+
+			if format == "rfc3339" {
+				// a negative offset, with its half hour
+				w := logFormatWest
+				s.Env = append(s.Env, w.tz) // the last TZ wins
+				if out, rc := djobRun(t, s, "westjob", "echo", "job line"); rc != 0 {
+					t.Fatalf("djoblog: exit status %d\n%s", rc, out)
+				}
+				logFormatCheck(t, filepath.Join(s.Dir, "log", "westjob.log"), want, "westjob", w.loc, w.off)
+			}
 		})
 	}
 }

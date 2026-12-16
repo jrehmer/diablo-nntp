@@ -747,7 +747,7 @@ sharing: they contain system/process names and test-site log contents.
 | `TestDjoblogLines` | djoblog | control characters become `?`, a 5000 character line is split, `-f file`, the command's own options |
 | `TestDjoblogRotation` | djoblog | the log renamed while the job runs: the rest goes to a new file |
 | `TestDjoblogSyslog` | djoblog | `-s` writes no file and keeps the exit status |
-| `TestLogFormat` | diablo.config, diablo, djoblog | `logformat` unset or `diablo` keeps the old time stamp; `syslog` writes `Mmm dd hh:mm:ss host name[pid]: ` and `rfc3339` `yyyy-mm-ddThh:mm:ss.uuuuuu+hh:mm host name[pid]: ` in general.log, incoming.log and a djoblog log, with the local time and offset |
+| `TestLogFormat` | diablo.config, diablo, djoblog | `logformat` unset or `diablo` keeps the old time stamp; `syslog` writes `Mmm dd hh:mm:ss host name[pid]: ` and `rfc3339` `yyyy-mm-ddThh:mm:ss.uuuuuu+hh:mm host name[pid]: ` in general.log, incoming.log and a djoblog log, with the local time and offset of a fixed zone (`+05:30`, and `-03:30` for one more djoblog run) |
 | `TestLogFormatBad` | diablo.config | another `logformat` value is a fatal error that names the values |
 | `TestAdmBiweeklyAtrim` | adm/biweekly.atrim, dhisexpire | the script trims the history while diablo runs; the stored article stays in history |
 | `TestAdmReaderScripts` | adm/daily.reader, adm/weekly.reader | both scripts run on a reader site. The adm tests are skipped while `samples/adm` still holds the csh scripts |
