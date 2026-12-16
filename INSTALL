@@ -373,9 +373,10 @@ Two ways to set it up:
 	}
 
    using the same postrotate command as the rsyslog file your
-   distribution installs, so that rsyslog reopens the files, and its
-   "create" or "su" lines, if it has them, so that the new files get
-   the owner rsyslog needs.
+   distribution installs, so that rsyslog reopens the files.  Where
+   rsyslog runs as its own user, add a "create" line (create <mode>
+   <owner> <group>), so that each new file gets an owner rsyslog can
+   write to.
 
    Linux with only the systemd journal (such as a Debian 13 install
    without rsyslog): the messages are kept in the journal; show them
@@ -392,8 +393,8 @@ messages from reading diablo.config.  dreaderd writes the reason a
 signature was refused, taken from pgpverify's exit status, to the
 control log, if dcontrol.ctl names one (see its description of "=log");
 without one, the reason is not kept.  To find out more, run pgpverify by
-hand on the article and check its exit status (see pgpverify(8)); its
--d option shows the verifier's command and status lines.
+hand on the article and check its exit status (see pgpverify(8)); with
+gpgv, its -d option shows gpgv's command and status lines.
 
 The checklist below looks for the "DIABLO uptime=" lines in
 /var/log/news/news.notice.  Those lines have the info level: look in
@@ -401,15 +402,14 @@ The checklist below looks for the "DIABLO uptime=" lines in
 path_log/general.log with log files of Diablo's own.
 
 contrib/feeder-stats reads /var/log/news/news.notice by default: name
-news.log with its -l option (in diablo-stats.sh, the LOGFILE line).  It
-reads only lines that start with the traditional syslog time stamp
-("Dec 16 05:03:07"): that is what FreeBSD's and illumos' syslogd write,
-and what ;RSYSLOG_TraditionalFileFormat makes rsyslog write (rsyslog on
-current Debian writes another format by default).  A general.log that
-Diablo writes itself starts its lines with "2026-12-16 05:03:07.123"
-instead; to use it, convert each line's time stamp to the syslog form
-("Dec 16 05:03:07 <host> diablo[0]: ...") and give feeder-stats the
-converted file, for example from diablo-stats.sh.
+news.log with its -l option (in diablo-stats.sh, the LOGFILE line).
+
+The log files Diablo writes itself use a time stamp of their own
+("2026-12-16 05:03:07.123 newslink: ..."), not the traditional syslog
+form ("Dec 16 05:03:07 host newslink[123]: ...").  Some tools, such as
+contrib/feeder-stats, expect the syslog form: for them, log through
+syslog, and with rsyslog use ;RSYSLOG_TraditionalFileFormat as above
+(rsyslog on current Debian writes another format by default).
 
 			CHECKLIST ONCE IT IS RUNNING
 
