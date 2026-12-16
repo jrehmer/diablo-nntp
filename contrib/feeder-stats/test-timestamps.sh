@@ -4,7 +4,7 @@
 #   RFC 3339 (rsyslog's default file format, journalctl -o short-iso)
 #                          2026-12-16T05:03:07.123456-06:00 host diablo[123]: ...
 #   Diablo's own log file  2026-12-16 05:03:07.123 diablo: ...
-#                          (log_general set in diablo.config: no host, no pid)
+#                          (path_generallog set in diablo.config: no host, no pid)
 # For each the incoming, outgoing and reader lines must be counted, and -d
 # must leave out the lines of another day; for the two time stamps with a year,
 # also the lines of the same day in another year.

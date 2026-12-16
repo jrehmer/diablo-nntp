@@ -96,7 +96,7 @@
 #   Names that match no label are reported as before.
 # - added: Diablo log files may have an RFC 3339 time stamp (rsyslog's
 #   default, "2026-12-16T05:03:07.123456-06:00 host diablo[123]: ...") or
-#   be Diablo's own log (log_general, "2026-12-16 05:03:07.123 diablo: ...")
+#   be Diablo's own log (path_generallog, "2026-12-16 05:03:07.123 diablo: ...")
 #   as well as the traditional syslog one; see 00README.
 # v?????  Pekka Kytölaakso
 # - added diablo reader statistics
@@ -940,7 +940,7 @@ sub ParseDiabloLogFile
 		# written, in the time zone of the log; the offset is dropped.
 		#  - RFC 3339 (rsyslog's default file format, journalctl -o short-iso):
 		#    "2026-12-16T05:03:07.123456-06:00 host diablo[123]: ..."
-		#  - Diablo's own log file (log_general in diablo.config), which has no
+		#  - Diablo's own log file (path_generallog in diablo.config), which has no
 		#    host and no pid: "2026-12-16 05:03:07.123 diablo: ..."; the
 		#    program gets the pid 0 ("diablo[0]:"), as the patterns below
 		#    look for the "name[pid]:" tag of syslog.
