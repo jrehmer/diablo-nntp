@@ -29,6 +29,7 @@
 #     -g       generate various graphs of traffic statistics
 #     -H hour  create graphs ending at this hour
 #     -l file  log file (default: /var/log/news/news.notice)
+#              (syslog with traditional or RFC 3339 time, or Diablo's own log)
 #     -L       group feeds by dnewsfeeds label instead of host name (Diablo)
 #     -m       use date/time in .png files rather than .png.meta
 #     -o file  output file (default: stdout)
@@ -93,6 +94,10 @@
 #   label of an incoming host is read from the inhost/host/hostname lines of
 #   dnewsfeeds and from diablo.hosts, including wildcards and CIDR ranges.
 #   Names that match no label are reported as before.
+# - added: Diablo log files may have an RFC 3339 time stamp (rsyslog's
+#   default, "2026-12-16T05:03:07.123456-06:00 host diablo[123]: ...") or
+#   be Diablo's own log (log_general, "2026-12-16 05:03:07.123 diablo: ...")
+#   as well as the traditional syslog one; see 00README.
 # v?????  Pekka Kytölaakso
 # - added diablo reader statistics
 # - added variable $Subnet to control reader stats collection by
@@ -621,6 +626,7 @@ Usage: $ProgName [options]
        -g       generate various graphs of traffic statistics
        -H hour  create graphs ending at this hour
        -l file  diablo log file (default: $LogFile)
+                (syslog with traditional or RFC 3339 time, or Diablo's own log)
        -L       group feeds by dnewsfeeds label instead of host name
        -m       use date/time in .png files rather than .png.meta
        -o file  output file (default: stdout)
@@ -916,7 +922,7 @@ sub IPv6Cidr {
 
 sub ParseDiabloLogFile
 {
-	my ($Error, $Line, $FullDate, $LineDate, $Proc, $IsDiablo, $IsNewslink, $IsReader);
+	my ($Error, $Line, $FullDate, $LineDate, $LineYear, $Proc, $IsDiablo, $IsNewslink, $IsReader);
 
 	printf STDERR "Parsing %s for $BegDate - $EndDate ...\n",
 		 ($LogFile eq "-" ? "STDIN" : $LogFile) if $Verbose;
@@ -928,10 +934,29 @@ sub ParseDiabloLogFile
 
 		next unless ($Line =~ /diablo|DIABLO|newslink|reader/o);
 
+		# Two more kinds of time stamp are rewritten into the traditional
+		# syslog one ("Dec 16 05:03:07"), which the rest of this loop reads;
+		# their year is kept for the date of the line.  The time is taken as
+		# written, in the time zone of the log; the offset is dropped.
+		#  - RFC 3339 (rsyslog's default file format, journalctl -o short-iso):
+		#    "2026-12-16T05:03:07.123456-06:00 host diablo[123]: ..."
+		#  - Diablo's own log file (log_general in diablo.config), which has no
+		#    host and no pid: "2026-12-16 05:03:07.123 diablo: ..."; the
+		#    program gets the pid 0 ("diablo[0]:"), as the patterns below
+		#    look for the "name[pid]:" tag of syslog.
+		$LineYear = "";
+		if ($Line =~ s/^(\d{4})-(\d\d)-(\d\d)T(\d\d:\d\d:\d\d)(?:\.\d+)?(?:Z|[-+]\d\d:?\d\d)?(?=\s)/$MonthNameByNum{$2} $3 $4/o) {
+			$LineYear = $1;
+		} elsif ($Line =~ s/^(\d{4})-(\d\d)-(\d\d) (\d\d:\d\d:\d\d)(?:\.\d+)? ([A-Za-z0-9_.-]+): /$MonthNameByNum{$2} $3 $4 $5\[0\]: /o) {
+			$LineYear = $1;
+		}
+
 		if ($Line =~ /^(... .. ..:..:..)/o) {
 
 			$FullDate = $1;
 			$LineDate = &GetYyMmDd ($FullDate);
+			# the year of an RFC 3339 or Diablo time stamp, not this year
+			substr ($LineDate, 0, 4) = $LineYear if $LineYear ne "" && $LineDate ne "";
 
 			next unless $LineDate >= $BegDate && $LineDate <= $EndDate;
 

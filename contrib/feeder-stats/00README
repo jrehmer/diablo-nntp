@@ -54,6 +54,24 @@ Grouping by label (Diablo log files only):
    label in the name of the queue file.  Run 'sh test-label.sh' in this
    directory to check the option on made-up log lines.
 
+Log formats (Diablo log files only):
+
+   The log file given with -l may have any of three kinds of time stamp:
+
+     traditional syslog   Dec 16 05:03:07 host diablo[123]: ...
+     RFC 3339             2026-12-16T05:03:07.123456-06:00 host diablo[123]: ...
+     Diablo's own log     2026-12-16 05:03:07.123 diablo: ...
+
+   RFC 3339 is the default file format of current rsyslog (Debian and
+   others) and the format of 'journalctl -o short-iso'.  Diablo's own log
+   is the file named by log_general in diablo.config, written by Diablo
+   itself instead of syslog; its lines have no host and no process id.
+   The time is used as written, in the time zone of the log: an RFC 3339
+   offset (-06:00, Z) is not converted.  The two formats with a year give
+   the date of a line in full; for traditional syslog lines the year is
+   the current one, as before.  Run 'sh test-timestamps.sh' in this
+   directory to check all three on made-up log lines.
+
 Original additional notes from Iain kept for historical sake ;-)
 -----------------------------------------------------------
 8. send me money/pizza/your wife or anything you have handy
