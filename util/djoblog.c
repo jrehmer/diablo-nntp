@@ -9,6 +9,7 @@
  *
  *		2026-10-31 02:40:01.123 job[pid]: line
  *
+ *	(or with the time and host as logformat in diablo.config says)
  *	to <path_log>/<job>.log, or to the file of -f.  -s sends the lines to syslog
  *	(facility news, tag job) instead.  The job's start and end are logged too
  *	(BEGIN, END with the exit status).  The exit status is the command's.
