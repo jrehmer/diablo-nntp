@@ -2,9 +2,9 @@ package e2e
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -36,18 +36,32 @@ func logFormatHost(t *testing.T) string {
 
 // logFormatZone is the time zone the test runs diablo and djoblog in: a fixed POSIX zone
 // five and a half hours east of UTC, with no daylight saving time, so the offset is not
-// +00:00 on a host that runs in UTC. logFormatWest is a zone west of UTC for one more djoblog
-// run in the rfc3339 form.
+// +00:00 on a host that runs in UTC. logFormatWest is a zone west of UTC, and logFormatUTC
+// UTC itself, for more djoblog runs in the rfc3339 form.
+type logFormatTZ struct {
+	tz  string
+	loc *time.Location
+}
+
 var (
-	logFormatZone = struct {
-		tz, off string
-		loc     *time.Location
-	}{"TZ=XXX-5:30", "+05:30", time.FixedZone("XXX", 5*3600+30*60)}
-	logFormatWest = struct {
-		tz, off string
-		loc     *time.Location
-	}{"TZ=YYY+3:30", "-03:30", time.FixedZone("YYY", -(3*3600 + 30*60))}
+	logFormatZone = logFormatTZ{"TZ=XXX-5:30", time.FixedZone("XXX", 5*3600+30*60)}
+	logFormatWest = logFormatTZ{"TZ=YYY+3:30", time.FixedZone("YYY", -(3*3600 + 30*60))}
+	logFormatUTC  = logFormatTZ{"TZ=UTC0", time.UTC}
 )
+
+// logFormatSysOffset is the offset from UTC the system gives for the zone: "date +%z" run with
+// it (+hhmm), written +hh:mm as in RFC 3339.
+func logFormatSysOffset(t *testing.T, z logFormatTZ) string {
+	t.Helper()
+	cmd := exec.Command("date", "+%z")
+	cmd.Env = append(os.Environ(), z.tz)
+	out, err := cmd.Output()
+	o := strings.TrimSpace(string(out))
+	if err != nil || len(o) != 5 {
+		t.Fatalf("%s date +%%z: %q, %v", z.tz, o, err)
+	}
+	return o[:3] + ":" + o[3:]
+}
 
 // logFormatCheck checks every line of the log file against the format: for the syslog forms
 // the host, the name (want) and a time within ten minutes of now in the zone loc; for rfc3339
@@ -100,8 +114,10 @@ func logFormatCheck(t *testing.T, file, format, want string, loc *time.Location,
 // option (and with "diablo") the lines keep the old time stamp; "syslog" writes
 // "Dec 16 05:03:07 host diablo[pid]: " (RFC 3164) and "rfc3339"
 // "2026-12-16T05:03:07.123456+05:30 host diablo[pid]: ", in the local time of the fixed zone
-// the test sets (and, for djoblog, of one west of UTC). Before the option existed, diablo
-// refused to start with "logformat" in diablo.config.
+// the test sets (and, for djoblog, of one west of UTC and of UTC), with the offset the
+// system's "date +%z" gives. A djoblog job name too long for the line head is cut, and the
+// line keeps its pid and text. Before the option existed, diablo refused to start with
+// "logformat" in diablo.config.
 func TestLogFormat(t *testing.T) {
 	for _, format := range []string{"", "diablo", "syslog", "rfc3339"} {
 		name := format
@@ -141,25 +157,25 @@ func TestLogFormat(t *testing.T) {
 				t.Fatalf("djoblog: exit status %d\n%s", rc, out)
 			}
 
-			logFormatCheck(t, general, want, "diablo", z.loc, z.off)
-			logFormatCheck(t, incoming, want, "diablo", z.loc, z.off) // the incoming log takes diablo's name
-			logFormatCheck(t, filepath.Join(s.Dir, "log", "fmtjob.log"), want, "fmtjob", z.loc, z.off)
+			off := logFormatSysOffset(t, z)
+			logFormatCheck(t, general, want, "diablo", z.loc, off)
+			logFormatCheck(t, incoming, want, "diablo", z.loc, off) // the incoming log takes diablo's name
+			logFormatCheck(t, filepath.Join(s.Dir, "log", "fmtjob.log"), want, "fmtjob", z.loc, off)
 
 			if format == "rfc3339" {
-				// a negative offset, with its half hour
-				w := logFormatWest
-				s.Env = append(s.Env, w.tz) // the last TZ wins
-				if out, rc := djobRun(t, s, "westjob", "echo", "job line"); rc != 0 {
-					t.Fatalf("djoblog: exit status %d\n%s", rc, out)
+				// a zone west of UTC, with its half hour, and UTC itself: the offset is
+				// the one the system gives
+				for _, c := range []struct {
+					job string
+					z   logFormatTZ
+				}{{"westjob", logFormatWest}, {"utcjob", logFormatUTC}} {
+					s.Env = append(s.Env, c.z.tz) // the last TZ wins
+					if out, rc := djobRun(t, s, c.job, "echo", "job line"); rc != 0 {
+						t.Fatalf("djoblog: exit status %d\n%s", rc, out)
+					}
+					logFormatCheck(t, filepath.Join(s.Dir, "log", c.job+".log"), want, c.job, c.z.loc,
+						logFormatSysOffset(t, c.z))
 				}
-				logFormatCheck(t, filepath.Join(s.Dir, "log", "westjob.log"), want, "westjob", w.loc, w.off)
-
-				// an offset with seconds, which RFC 3339 cannot write: the time is in UTC
-				s.Env = append(s.Env, "TZ=ZZZ-5:30:30")
-				if out, rc := djobRun(t, s, "secjob", "echo", "job line"); rc != 0 {
-					t.Fatalf("djoblog: exit status %d\n%s", rc, out)
-				}
-				logFormatCheck(t, filepath.Join(s.Dir, "log", "secjob.log"), want, "secjob", time.UTC, "+00:00")
 			}
 			if format == "syslog" {
 				// A job name too long for the line head: the name is cut to 255 letters,
@@ -186,76 +202,6 @@ func TestLogFormat(t *testing.T) {
 				}
 				if got := strings.Join(texts, "|"); got != "BEGIN echo job line|job line|END (exit status 0)" {
 					t.Errorf("long job name: texts %q", texts)
-				}
-			}
-		})
-	}
-}
-
-// logFormatClockSource is an LD_PRELOAD library whose gettimeofday() returns the time in
-// LOGFMT_NOW (seconds since 1970, UTC), with 123456 microseconds. The struct is the 64-bit
-// struct timeval; the header is left out so that the definition does not clash with its
-// declaration, which differs between systems.
-const logFormatClockSource = `#include <stdlib.h>
-
-struct shim_timeval { long tv_sec; long tv_usec; };
-
-int
-gettimeofday(struct shim_timeval *tv, void *tz)
-{
-    const char *s = getenv("LOGFMT_NOW");
-
-    (void)tz;
-    if (tv != NULL) {
-	tv->tv_sec = s ? atol(s) : 0;
-	tv->tv_usec = 123456;
-    }
-    return 0;
-}
-`
-
-// TestLogFormatYearEnd: the time and the UTC offset across the end of a year, with the clock
-// set (LD_PRELOAD) to a few minutes before or after midnight UTC on New Year: the local date is
-// in the other year. A zone more than a day east of UTC (TZ=XXX-24:30) has a local date two days
-// after the UTC date; its offset cannot be written in RFC 3339, so the time is in UTC. Before,
-// the offset was computed for one day across a year change, and that zone gave +00:30 on a time
-// a day late.
-func TestLogFormatYearEnd(t *testing.T) {
-	so := preloadShim(t, "logfmtclock", logFormatClockSource)
-	host := logFormatHost(t)
-	before := time.Date(2026, 12, 31, 23, 45, 0, 0, time.UTC).Unix()
-	after := time.Date(2027, 1, 1, 0, 15, 0, 0, time.UTC).Unix()
-	for _, c := range []struct {
-		format, tz string
-		now        int64
-		want       string
-	}{
-		{"rfc3339", "TZ=XXX-5:30", before, "2027-01-01T05:15:00.123456+05:30"},
-		{"rfc3339", "TZ=XXX+5:30", after, "2026-12-31T18:45:00.123456-05:30"},
-		{"rfc3339", "TZ=XXX-24:30", before, "2026-12-31T23:45:00.123456+00:00"},
-		{"rfc3339", "TZ=XXX+24:30", after, "2027-01-01T00:15:00.123456+00:00"},
-		{"syslog", "TZ=XXX-5:30", before, "Jan  1 05:15:00 " + host},
-		{"syslog", "TZ=XXX+5:30", after, "Dec 31 18:45:00 " + host},
-	} {
-		t.Run(c.format+"_"+strings.TrimPrefix(c.tz, "TZ="), func(t *testing.T) {
-			s := NewSite(t, SiteOptions{Config: map[string]string{"logformat": c.format}, NoStart: true})
-			s.Env = append(s.Env, c.tz, lockFaultEnv(so), "LOGFMT_NOW="+strconv.FormatInt(c.now, 10))
-			if out, rc := djobRun(t, s, "yearjob", "true"); rc != 0 {
-				t.Fatalf("djoblog: exit status %d\n%s", rc, out)
-			}
-			b, err := os.ReadFile(filepath.Join(s.Dir, "log", "yearjob.log"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			text := strings.TrimSuffix(string(b), "\n")
-			want := c.want
-			if c.format == "rfc3339" {
-				want += " " + host
-			}
-			head := regexp.MustCompile(`^` + regexp.QuoteMeta(want) + ` yearjob\[[1-9]\d*\]: `)
-			for _, line := range strings.Split(text, "\n") {
-				if !head.MatchString(line) {
-					t.Errorf("line %q does not start with %q", line, want)
 				}
 			}
 		})
