@@ -405,8 +405,11 @@ news.log with its -l option (in diablo-stats.sh, the LOGFILE line).  It
 reads only lines that start with the traditional syslog time stamp
 ("Dec 16 05:03:07"): that is what FreeBSD's and illumos' syslogd write,
 and what ;RSYSLOG_TraditionalFileFormat makes rsyslog write (rsyslog on
-current Debian writes another format by default).  It cannot read
-Diablo's own general.log.
+current Debian writes another format by default).  A general.log that
+Diablo writes itself starts its lines with "2026-12-16 05:03:07.123"
+instead; to use it, convert each line's time stamp to the syslog form
+("Dec 16 05:03:07 <host> diablo[0]: ...") and give feeder-stats the
+converted file, for example from diablo-stats.sh.
 
 			CHECKLIST ONCE IT IS RUNNING
 
