@@ -88,7 +88,7 @@ func logFormatCheck(t *testing.T, file, format, want, field string, loc *time.Lo
 		}
 		if format == "diablo" {
 			at, err := time.ParseInLocation("2006-01-02 15:04:05.000", m[1], loc)
-			if !regexp.MustCompile(`^(?:` + field + `)$`).MatchString(m[2]) ||
+			if !regexp.MustCompile(`^(?:`+field+`)$`).MatchString(m[2]) ||
 				err != nil || at.Sub(now).Abs() > 10*time.Minute {
 				t.Errorf("%s: time %q, field %q; want now (%s) and %q: %q", filepath.Base(file),
 					m[1], m[2], now.Format(time.RFC3339), field, line)
