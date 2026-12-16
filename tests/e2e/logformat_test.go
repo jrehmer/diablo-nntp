@@ -152,6 +152,33 @@ func TestLogFormat(t *testing.T) {
 					t.Fatalf("djoblog: exit status %d\n%s", rc, out)
 				}
 				logFormatCheck(t, filepath.Join(s.Dir, "log", "westjob.log"), want, "westjob", w.loc, w.off)
+
+				// an offset with seconds, which RFC 3339 cannot write: the time is in UTC
+				s.Env = append(s.Env, "TZ=ZZZ-5:30:30")
+				if out, rc := djobRun(t, s, "secjob", "echo", "job line"); rc != 0 {
+					t.Fatalf("djoblog: exit status %d\n%s", rc, out)
+				}
+				logFormatCheck(t, filepath.Join(s.Dir, "log", "secjob.log"), want, "secjob", time.UTC, "+00:00")
+			}
+			if format == "syslog" {
+				// A job name too long for the line head: the head is cut, and the line
+				// still starts with the time and the host.
+				job := strings.Repeat("j", 600)
+				file := filepath.Join(t.TempDir(), "long.log")
+				if out, rc := djobRun(t, s, "-f", file, job, "echo", "job line"); rc != 0 {
+					t.Fatalf("djoblog: exit status %d\n%s", rc, out)
+				}
+				b, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				head := regexp.MustCompile(`^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ 123]\d \d\d:\d\d:\d\d ` +
+					regexp.QuoteMeta(logFormatHost(t)) + ` j{100}`)
+				for _, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+					if !head.MatchString(line) {
+						t.Errorf("long job name: line without its time and host: %.120q", line)
+					}
+				}
 			}
 		})
 	}
