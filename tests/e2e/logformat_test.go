@@ -15,9 +15,10 @@ import (
 
 // logFormatHead matches the head of a log line for each value of logformat in diablo.config:
 // the time stamp, then for the syslog forms the host and "name[pid]:". The submatches of the
-// syslog forms are the time, the host, the name and the pid.
+// syslog forms are the time, the host, the name and the pid; those of the diablo form the
+// time and the field after it ("diablo:", "job[pid]:", or empty for a log with no name).
 var logFormatHead = map[string]*regexp.Regexp{
-	"diablo":  regexp.MustCompile(`^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} `),
+	"diablo":  regexp.MustCompile(`^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) (\S*) `),
 	"syslog":  regexp.MustCompile(`^((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ 123]\d \d\d:\d\d:\d\d) (\S+) ([A-Za-z0-9._-]*)\[(\d+)\]: `),
 	"rfc3339": regexp.MustCompile(`^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}[+-]\d\d:\d\d) (\S+) ([A-Za-z0-9._-]*)\[(\d+)\]: `),
 }
@@ -63,10 +64,11 @@ func logFormatSysOffset(t *testing.T, z logFormatTZ) string {
 	return o[:3] + ":" + o[3:]
 }
 
-// logFormatCheck checks every line of the log file against the format: for the syslog forms
-// the host, the name (want) and a time within ten minutes of now in the zone loc; for rfc3339
-// also the offset from UTC (off).
-func logFormatCheck(t *testing.T, file, format, want string, loc *time.Location, off string) {
+// logFormatCheck checks every line of the log file against the format: a time within ten
+// minutes of now in the zone loc; for the diablo form the field after the time, which must
+// match the regexp field whole; for the syslog forms the host and the name (want); for
+// rfc3339 also the offset from UTC (off).
+func logFormatCheck(t *testing.T, file, format, want, field string, loc *time.Location, off string) {
 	t.Helper()
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -85,6 +87,12 @@ func logFormatCheck(t *testing.T, file, format, want string, loc *time.Location,
 			continue
 		}
 		if format == "diablo" {
+			at, err := time.ParseInLocation("2006-01-02 15:04:05.000", m[1], loc)
+			if !regexp.MustCompile(`^(?:` + field + `)$`).MatchString(m[2]) ||
+				err != nil || at.Sub(now).Abs() > 10*time.Minute {
+				t.Errorf("%s: time %q, field %q; want now (%s) and %q: %q", filepath.Base(file),
+					m[1], m[2], now.Format(time.RFC3339), field, line)
+			}
 			continue
 		}
 		if m[2] != host || m[3] != want || m[4] == "0" {
@@ -158,9 +166,12 @@ func TestLogFormat(t *testing.T) {
 			}
 
 			off := logFormatSysOffset(t, z)
-			logFormatCheck(t, general, want, "diablo", z.loc, off)
-			logFormatCheck(t, incoming, want, "diablo", z.loc, off) // the incoming log takes diablo's name
-			logFormatCheck(t, filepath.Join(s.Dir, "log", "fmtjob.log"), want, "fmtjob", z.loc, off)
+			// In the diablo form the general log has "diablo:", the incoming log no name
+			// (an empty field) and djoblog "job[pid]:"; the syslog forms give the incoming
+			// log diablo's name.
+			logFormatCheck(t, general, want, "diablo", `diablo:`, z.loc, off)
+			logFormatCheck(t, incoming, want, "diablo", ``, z.loc, off)
+			logFormatCheck(t, filepath.Join(s.Dir, "log", "fmtjob.log"), want, "fmtjob", `fmtjob\[[1-9]\d*\]:`, z.loc, off)
 
 			if format == "rfc3339" {
 				// a zone west of UTC, with its half hour, and UTC itself: the offset is
@@ -173,7 +184,7 @@ func TestLogFormat(t *testing.T) {
 					if out, rc := djobRun(t, s, c.job, "echo", "job line"); rc != 0 {
 						t.Fatalf("djoblog: exit status %d\n%s", rc, out)
 					}
-					logFormatCheck(t, filepath.Join(s.Dir, "log", c.job+".log"), want, c.job, c.z.loc,
+					logFormatCheck(t, filepath.Join(s.Dir, "log", c.job+".log"), want, c.job, ``, c.z.loc,
 						logFormatSysOffset(t, c.z))
 				}
 			}
