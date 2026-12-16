@@ -16,6 +16,18 @@ writes every line of it to a log, in the format of the other diablo logs:
 2026-10-31 02:40:01.123 daily.atrim[4711]: line
 .fi
 .PP
+With
+.B logformat syslog
+or
+.B logformat rfc3339
+in diablo.config the time is written in that form, followed by the host
+name:
+.PP
+.nf
+Oct 31 02:40:01 news1 daily.atrim[4711]: line
+2026-10-31T02:40:01.123456-05:00 news1 daily.atrim[4711]: line
+.fi
+.PP
 The log is
 .IR path_log /\fIjob\fR.log
 (see diablo.config), for example /news/log/hourly.expire.log.  The start
