@@ -89,6 +89,19 @@ logHost(void)
 }
 
 /*
+ * dayNumber() - the number of days from a fixed day to the day of t (its
+ *		 tm_year and tm_yday), in the proleptic Gregorian calendar.
+ *		 Only differences of it are used.
+ */
+static long
+dayNumber(const struct tm *t)
+{
+    long y = t->tm_year + 1900L - 1;	/* the years before t's */
+
+    return(y * 365 + y / 4 - y / 100 + y / 400 + t->tm_yday);
+}
+
+/*
  * Return the start of a log line, without the program name, in the format
  * logformat chose:
  *
@@ -132,14 +145,12 @@ LogStamp(void)
     /*
      * The offset of local time from UTC, from the difference of the two
      * broken-down times (struct tm has no tm_gmtoff on every system).
-     * The days differ by at most one, across the end of a year too.
+     * The days are counted across the end of a year, and a zone more
+     * than a day from UTC (TZ=XXX-24:30) can make them differ by two.
      */
-    off = (lt.tm_hour - gt.tm_hour) * 3600L + (lt.tm_min - gt.tm_min) * 60L +
+    off = (dayNumber(&lt) - dayNumber(&gt)) * 86400L +
+	(lt.tm_hour - gt.tm_hour) * 3600L + (lt.tm_min - gt.tm_min) * 60L +
 	(lt.tm_sec - gt.tm_sec);
-    if (lt.tm_year != gt.tm_year)
-	off += (lt.tm_year > gt.tm_year) ? 86400L : -86400L;
-    else
-	off += (lt.tm_yday - gt.tm_yday) * 86400L;
     /*
      * RFC 3339 (section 5.6) writes the offset in hours and minutes below
      * 24 hours.  A zone whose offset has seconds (TZ=XXX-5:30:30) or is a

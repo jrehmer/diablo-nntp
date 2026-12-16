@@ -23,6 +23,7 @@
 #include <signal.h>
 
 #define LINEMAX		4096	/* longer lines are split */
+#define JOBHEADMAX	255	/* the job name in a line head is cut there */
 #define EXIT_NOEXEC	127
 
 static volatile pid_t Child = -1;
@@ -122,14 +123,18 @@ Emit(int prio, const char *line, int len)
 	return;
     }
     {
-	char head[512];	/* LogStamp() may hold a long host name */
-	/* the time (and host) as logformat in diablo.config says */
-	int hl = snprintf(head, sizeof(head), "%s %s[%d]: ", LogStamp(), Job, (int)getpid());
+	/*
+	 * The time (and host) as logformat in diablo.config says, and at
+	 * most JOBHEADMAX characters of the job name, so that a very long
+	 * name never pushes the process id and the ": " out of the head.
+	 * LogStamp() may hold a long host name.
+	 */
+	char head[640];
+	int hl = snprintf(head, sizeof(head), "%s %.*s[%d]: ", LogStamp(),
+	    JOBHEADMAX, Job, (int)getpid());
 
-	if (hl < 0)
-	    hl = 0;
-	else if (hl >= (int)sizeof(head))
-	    hl = sizeof(head) - 1;	/* a very long job name: cut, keep the time */
+	if (hl < 0 || hl >= (int)sizeof(head))
+	    hl = 0;		/* not with the limits above */
 	if (OutLen + hl + len + 1 > (int)sizeof(Out))
 	    FlushFile();
 	memcpy(Out + OutLen, head, hl);
