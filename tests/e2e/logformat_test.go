@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -161,8 +162,8 @@ func TestLogFormat(t *testing.T) {
 				logFormatCheck(t, filepath.Join(s.Dir, "log", "secjob.log"), want, "secjob", time.UTC, "+00:00")
 			}
 			if format == "syslog" {
-				// A job name too long for the line head: the head is cut, and the line
-				// still starts with the time and the host.
+				// A job name too long for the line head: the name is cut to 255 letters,
+				// and the line keeps its time, host, pid and text.
 				job := strings.Repeat("j", 600)
 				file := filepath.Join(t.TempDir(), "long.log")
 				if out, rc := djobRun(t, s, "-f", file, job, "echo", "job line"); rc != 0 {
@@ -173,11 +174,88 @@ func TestLogFormat(t *testing.T) {
 					t.Fatal(err)
 				}
 				head := regexp.MustCompile(`^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ 123]\d \d\d:\d\d:\d\d ` +
-					regexp.QuoteMeta(logFormatHost(t)) + ` j{100}`)
+					regexp.QuoteMeta(logFormatHost(t)) + ` j{255}\[[1-9]\d*\]: (.*)$`)
+				var texts []string
 				for _, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
-					if !head.MatchString(line) {
-						t.Errorf("long job name: line without its time and host: %.120q", line)
+					m := head.FindStringSubmatch(line)
+					if m == nil {
+						t.Errorf("long job name: line not time, host, 255 letters, [pid]: text: %.120q", line)
+						continue
 					}
+					texts = append(texts, m[1])
+				}
+				if got := strings.Join(texts, "|"); got != "BEGIN echo job line|job line|END (exit status 0)" {
+					t.Errorf("long job name: texts %q", texts)
+				}
+			}
+		})
+	}
+}
+
+// logFormatClockSource is an LD_PRELOAD library whose gettimeofday() returns the time in
+// LOGFMT_NOW (seconds since 1970, UTC), with 123456 microseconds. The struct is the 64-bit
+// struct timeval; the header is left out so that the definition does not clash with its
+// declaration, which differs between systems.
+const logFormatClockSource = `#include <stdlib.h>
+
+struct shim_timeval { long tv_sec; long tv_usec; };
+
+int
+gettimeofday(struct shim_timeval *tv, void *tz)
+{
+    const char *s = getenv("LOGFMT_NOW");
+
+    (void)tz;
+    if (tv != NULL) {
+	tv->tv_sec = s ? atol(s) : 0;
+	tv->tv_usec = 123456;
+    }
+    return 0;
+}
+`
+
+// TestLogFormatYearEnd: the time and the UTC offset across the end of a year, with the clock
+// set (LD_PRELOAD) to a few minutes before or after midnight UTC on New Year: the local date is
+// in the other year. A zone more than a day east of UTC (TZ=XXX-24:30) has a local date two days
+// after the UTC date; its offset cannot be written in RFC 3339, so the time is in UTC. Before,
+// the offset was computed for one day across a year change, and that zone gave +00:30 on a time
+// a day late.
+func TestLogFormatYearEnd(t *testing.T) {
+	so := preloadShim(t, "logfmtclock", logFormatClockSource)
+	host := logFormatHost(t)
+	before := time.Date(2026, 12, 31, 23, 45, 0, 0, time.UTC).Unix()
+	after := time.Date(2027, 1, 1, 0, 15, 0, 0, time.UTC).Unix()
+	for _, c := range []struct {
+		format, tz string
+		now        int64
+		want       string
+	}{
+		{"rfc3339", "TZ=XXX-5:30", before, "2027-01-01T05:15:00.123456+05:30"},
+		{"rfc3339", "TZ=XXX+5:30", after, "2026-12-31T18:45:00.123456-05:30"},
+		{"rfc3339", "TZ=XXX-24:30", before, "2026-12-31T23:45:00.123456+00:00"},
+		{"rfc3339", "TZ=XXX+24:30", after, "2027-01-01T00:15:00.123456+00:00"},
+		{"syslog", "TZ=XXX-5:30", before, "Jan  1 05:15:00 " + host},
+		{"syslog", "TZ=XXX+5:30", after, "Dec 31 18:45:00 " + host},
+	} {
+		t.Run(c.format+"_"+strings.TrimPrefix(c.tz, "TZ="), func(t *testing.T) {
+			s := NewSite(t, SiteOptions{Config: map[string]string{"logformat": c.format}, NoStart: true})
+			s.Env = append(s.Env, c.tz, lockFaultEnv(so), "LOGFMT_NOW="+strconv.FormatInt(c.now, 10))
+			if out, rc := djobRun(t, s, "yearjob", "true"); rc != 0 {
+				t.Fatalf("djoblog: exit status %d\n%s", rc, out)
+			}
+			b, err := os.ReadFile(filepath.Join(s.Dir, "log", "yearjob.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := strings.TrimSuffix(string(b), "\n")
+			want := c.want
+			if c.format == "rfc3339" {
+				want += " " + host
+			}
+			head := regexp.MustCompile(`^` + regexp.QuoteMeta(want) + ` yearjob\[[1-9]\d*\]: `)
+			for _, line := range strings.Split(text, "\n") {
+				if !head.MatchString(line) {
+					t.Errorf("line %q does not start with %q", line, want)
 				}
 			}
 		})
