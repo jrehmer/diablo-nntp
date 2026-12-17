@@ -63,7 +63,8 @@ Log formats (Diablo log files only):
      Diablo's own log     2026-12-16 05:03:07.123 diablo: ...
 
    RFC 3339 is the default file format of current rsyslog (Debian and
-   others) and the format of 'journalctl -o short-iso'.  Diablo's own log
+   others); 'journalctl -o short-iso' writes the same form with the offset
+   without its colon (-0600), which is read too.  Diablo's own log
    is the file that path_generallog in diablo.config names when it is set
    to a file instead of SYSLOG (the default); Diablo writes it itself, and
    its lines have no host and no process id.
