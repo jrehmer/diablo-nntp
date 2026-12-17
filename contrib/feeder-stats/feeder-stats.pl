@@ -943,7 +943,9 @@ sub ParseDiabloLogFile
 		#  - Diablo's own log file (path_generallog in diablo.config), which has no
 		#    host and no pid: "2026-12-16 05:03:07.123 diablo: ..."; the
 		#    program gets the pid 0 ("diablo[0]:"), as the patterns below
-		#    look for the "name[pid]:" tag of syslog.
+		#    look for the "name[pid]:" tag of syslog.  That is logformat
+		#    diablo (the default); logformat syslog and rfc3339 write the
+		#    two syslog forms, with host and pid.
 		$LineYear = "";
 		if ($Line =~ s/^(\d{4})-(\d\d)-(\d\d)T(\d\d:\d\d:\d\d)(?:\.\d+)?(?:Z|[-+]\d\d:?\d\d)?(?=\s)/$MonthNameByNum{$2} $3 $4/o) {
 			$LineYear = $1;

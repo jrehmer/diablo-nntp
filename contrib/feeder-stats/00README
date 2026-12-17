@@ -67,6 +67,9 @@ Log formats (Diablo log files only):
    is the file that path_generallog in diablo.config names when it is set
    to a file instead of SYSLOG (the default); Diablo writes it itself, and
    its lines have no host and no process id.
+   That is logformat diablo, the default; with logformat syslog or
+   logformat rfc3339 in diablo.config, Diablo writes its own log in the
+   traditional syslog or the RFC 3339 form instead, which are read as above.
    The time is used as written, in the time zone of the log: an RFC 3339
    offset (-06:00, Z) is not converted.  The two formats with a year give
    the date of a line in full; for traditional syslog lines the year is

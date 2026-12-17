@@ -38,7 +38,8 @@ LN=ln
 PATH=$PATH:/usr/local/bin:/opt/local/bin; export PATH
 DATE=${1:-`date +%Y%m%d`}
 # syslog's news.notice, or Diablo's own log (path_generallog in diablo.config);
-# traditional, RFC 3339 and Diablo time stamps are all read (see 00README)
+# traditional, RFC 3339 and Diablo time stamps are all read (see 00README),
+# so any logformat in diablo.config will do
 LOGFILE=$LOGDIR/news.notice
 WWWFILE=$WWWDIR/$DATE.html
 WWWCURR=current.html
