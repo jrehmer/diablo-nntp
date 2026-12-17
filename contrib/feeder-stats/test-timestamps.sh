@@ -1,8 +1,8 @@
 #!/bin/sh
 # feeder-stats.pl reads log lines with three kinds of time stamp:
 #   traditional syslog     Dec 16 05:03:07 host diablo[123]: ...
-#   RFC 3339 (rsyslog's default file format; journalctl -o short-iso
-#   writes the offset without its colon, -0600)
+#   RFC 3339 (rsyslog's default file format; journalctl -o short-iso,
+#   which before systemd v255 writes the offset without its colon, -0600)
 #                          2026-12-16T05:03:07.123456-06:00 host diablo[123]: ...
 #   Diablo's own log file  2026-12-16 05:03:07.123 diablo: ...
 #                          (path_generallog set in diablo.config: no host, no pid)

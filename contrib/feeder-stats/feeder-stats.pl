@@ -939,7 +939,8 @@ sub ParseDiabloLogFile
 		# their year is kept for the date of the line.  The time is taken as
 		# written, in the time zone of the log; the offset is dropped.
 		#  - RFC 3339 (rsyslog's default file format), and journalctl -o
-		#    short-iso, which writes the offset without its colon (-0600):
+		#    short-iso (systemd before v255 writes its offset without the
+		#    colon, -0600; both are read):
 		#    "2026-12-16T05:03:07.123456-06:00 host diablo[123]: ..."
 		#  - Diablo's own log file (path_generallog in diablo.config), which has no
 		#    host and no pid: "2026-12-16 05:03:07.123 diablo: ..."; the
