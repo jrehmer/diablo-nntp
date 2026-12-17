@@ -415,6 +415,14 @@ LoadDiabloConfig(int ac, char **av)
 		} else if (strcasecmp(cmd, "readerdnscachesize") == 0) {
 		    if (confRange(opt, 0, 1048576, &DOpts.ReaderDnsCacheSize))
 			optErr = 0;
+		} else if (strcasecmp(cmd, "logformat") == 0) {
+		    /* the head of the lines in the log files (lib/logtime.c) */
+		    if (SetLogFormat(opt) == 0) {
+			optErr = 0;
+		    } else {
+			fprintf(stderr, "logformat must be diablo, syslog or rfc3339: %s\n", opt);
+			logit(LOG_CRIT, "logformat must be diablo, syslog or rfc3339: %s", opt);
+		    }
 		} else if (strncasecmp(cmd, "path_", 5) == 0) {
 		    /*
 		     * Paths (defaults already preset in globals)

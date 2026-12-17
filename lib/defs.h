@@ -256,6 +256,11 @@ typedef struct BindList {
 #define READERFORKS_MAX		1024
 #define READERDNS_MAX		1024
 
+/* logformat in diablo.config: the head of a line in a log file Diablo writes */
+#define LOGFORMAT_DIABLO	0	/* 2026-12-16 05:03:07.123 ident: (default) */
+#define LOGFORMAT_SYSLOG	1	/* Dec 16 05:03:07 host ident[pid]: */
+#define LOGFORMAT_RFC3339	2	/* 2026-12-16T05:03:07.123456-06:00 host ident[pid]: */
+
 struct DiabloOpts {
     int HashMethod;
     uint32 HashSize;

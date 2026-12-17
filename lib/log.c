@@ -281,10 +281,29 @@ VLog(LogInfo *LI, int priority, const char *ctl, va_list va)
 	static char logLine[8192];
 	char *p = logLine;
 
-	/* Add date and time. Syslog has its own time stamps. */
-	p += sprintf(logLine, "%s %s%s ", LogTime(),
+	/*
+	 * Add date and time. Syslog has its own time stamps.  The syslog
+	 * forms of logformat add the host and "name[pid]:", as syslog
+	 * writes them.  The incoming log has no name of its own: it takes
+	 * the program's, which syslog would use for it.  A program that
+	 * never set a name (OpenLog()) writes only "[pid]:".
+	 */
+	if (LogFormat == LOGFORMAT_SYSLOG || LogFormat == LOGFORMAT_RFC3339) {
+	    const char *ident = LI->Ident ? LI->Ident : GeneralLog.Ident;
+	    int n = snprintf(logLine, sizeof(logLine) / 2, "%s %s[%d]: ",
+				LogStamp(), ident ? ident : "", (int)getpid());
+
+	    if (n < 0)
+		n = 0;
+	    else if (n >= (int)sizeof(logLine) / 2)
+		n = sizeof(logLine) / 2 - 1;	/* cut short; never so long */
+	    logLine[n] = 0;
+	    p += n;
+	} else {
+	    p += sprintf(logLine, "%s %s%s ", LogTime(),
 				LI->Ident ? LI->Ident : "",
 				LI->Ident ? ":" : "");
+	}
 	vsnprintf(p, sizeof(logLine) - (p - logLine) - 1, ctl, va);
 	/*
 	 * One line per message: a message that ends in a newline of its

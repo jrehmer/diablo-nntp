@@ -747,6 +747,8 @@ sharing: they contain system/process names and test-site log contents.
 | `TestDjoblogLines` | djoblog | control characters become `?`, a 5000 character line is split, `-f file`, the command's own options |
 | `TestDjoblogRotation` | djoblog | the log renamed while the job runs: the rest goes to a new file |
 | `TestDjoblogSyslog` | djoblog | `-s` writes no file and keeps the exit status |
+| `TestLogFormat` | diablo.config, diablo, djoblog | `logformat` unset or `diablo` keeps the old time stamp; `syslog` writes `Mmm dd hh:mm:ss host name[pid]: ` and `rfc3339` `yyyy-mm-ddThh:mm:ss.uuuuuu+hh:mm host name[pid]: ` in general.log, incoming.log and a djoblog log, with the local time of a fixed zone (`XXX-5:30`, and for more djoblog runs `YYY+3:30` and `UTC0`) and the offset `date +%z` gives for it; a 600-letter djoblog job name is cut to 255 letters and keeps the time, host, pid and text |
+| `TestLogFormatBad` | diablo.config | another `logformat` value is a fatal error that names the values |
 | `TestAdmBiweeklyAtrim` | adm/biweekly.atrim, dhisexpire | the script trims the history while diablo runs; the stored article stays in history |
 | `TestAdmReaderScripts` | adm/daily.reader, adm/weekly.reader | both scripts run on a reader site. The adm tests are skipped while `samples/adm` still holds the csh scripts |
 | `TestAdmExitStatus` | adm/hourly.expire, daily.reader, weekly.reader, daily.atrim, biweekly.atrim | a job that fails (a stand-in `dexpire`, `dexpireover`, `rot`, `dkp` or `dhisexpire` with a nonzero exit) makes its script exit with that status, and the END line says it (D-135, D-137); before, the END message hid it and the script exited 0 |

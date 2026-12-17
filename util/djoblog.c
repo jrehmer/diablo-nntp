@@ -9,6 +9,7 @@
  *
  *		2026-10-31 02:40:01.123 job[pid]: line
  *
+ *	(or with the time and host as logformat in diablo.config says)
  *	to <path_log>/<job>.log, or to the file of -f.  -s sends the lines to syslog
  *	(facility news, tag job) instead.  The job's start and end are logged too
  *	(BEGIN, END with the exit status).  The exit status is the command's.
@@ -22,6 +23,7 @@
 #include <signal.h>
 
 #define LINEMAX		4096	/* longer lines are split */
+#define JOBHEADMAX	255	/* the job name in a line head is cut there */
 #define EXIT_NOEXEC	127
 
 static volatile pid_t Child = -1;
@@ -121,11 +123,18 @@ Emit(int prio, const char *line, int len)
 	return;
     }
     {
-	char head[256];
-	int hl = snprintf(head, sizeof(head), "%s %s[%d]: ", LogTime(), Job, (int)getpid());
+	/*
+	 * The time (and host) as logformat in diablo.config says, and at
+	 * most JOBHEADMAX characters of the job name, so that a very long
+	 * name never pushes the process id and the ": " out of the head.
+	 * LogStamp() may hold a long host name.
+	 */
+	char head[640];
+	int hl = snprintf(head, sizeof(head), "%s %.*s[%d]: ", LogStamp(),
+	    JOBHEADMAX, Job, (int)getpid());
 
 	if (hl < 0 || hl >= (int)sizeof(head))
-	    hl = 0;
+	    hl = 0;		/* not with the limits above */
 	if (OutLen + hl + len + 1 > (int)sizeof(Out))
 	    FlushFile();
 	memcpy(Out + OutLen, head, hl);

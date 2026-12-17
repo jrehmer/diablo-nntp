@@ -207,6 +207,210 @@ recommended).  Do remember that since the 1.x days, dreader.hosts file
 is no longer valid as the configuration has changed significantly and
 is now read from the dreader.access file instead.
 
+			LOGGING AND SYSLOG
+
+Diablo writes its messages either to syslog or to log files of its own.
+Which one is set per log in diablo.config.  The value is SYSLOG, NONE
+(no log), "|program" (lines are written to that program), or a file
+name, where %s stands for path_log (by default /news/log):
+
+    path_generallog	the general log of diablo, dreaderd and the tools,
+			with the per-connection statistics and the
+			"DIABLO uptime=... arts=..." lines.
+			Default: SYSLOG.
+    path_incominglog	one line per article transfer the feeder refused,
+			with the reason, and per article taken the feeds
+			it goes to; offers refused as duplicates are only
+			counted in the per-connection statistics.
+			Default: %s/incoming.log (a file).
+    path_drincominglog	dreaderd's results per newsgroup when it takes a
+			feed (a crossposted article gives one line per
+			group) and its refusals; when set, dreaderd uses
+			it instead of path_incominglog.
+			Default: NONE.
+    path_postlog	dreaderd's "post ok" and "post refused" lines.
+			Default: in the general log.
+
+path_pathlog and path_artlog cannot use syslog (see samples/diablo.config).
+
+The daemons and most tools send their syslog messages with the "news"
+facility.  A few tools (such as drequeue) and errors at startup, before
+a program has set up its log, use syslog's default facility (user)
+instead.  The facility is the category syslog sorts messages by; each
+message also has a level (debug, info, notice, warning, err, crit, ...).
+The syslog tag is the program's name: diablo, newslink (dnewslink),
+dspoolout and others; most of dreaderd's lines carry the tag of its
+worker processes: reader, feed, reader-dns or reader-sdns.
+
+Two ways to set it up:
+
+1. Log files of Diablo's own.  Set, in diablo.config,
+
+	path_generallog		%s/general.log
+
+   (and the others as wanted).  adm/daily.atrim, run daily from
+   adm/crontab.sample, rotates the logs in path_log under their default
+   names (general.log, incoming.log, drincoming.log, path.log,
+   article.log, post.log); a log set to another name or directory is not
+   rotated.  Nothing needs to be set up in syslog for these logs;
+   pgpverify still logs to syslog only (see below).
+
+2. Syslog.  Tell the system's syslog daemon to write the news facility
+   to files, and rotate those files with the system's tool.  Three files
+   are used.  news.crit and news.err follow INN's layout, so that the
+   messages that are not commonly expected are easy to find; news.log
+   has everything else as well:
+
+	news.crit	the most serious errors (crit, alert, emerg)
+	news.err	errors (err) and the above
+	news.log	all of Diablo's lines from the info level up:
+			the feeder's per-connection statistics and
+			"DIABLO uptime=... arts=..." lines, the reader's
+			"connect to" and "closed from" lines with the
+			session counters, "post ok"/"post refused" lines,
+			the incoming log's per-article lines when
+			path_incominglog is SYSLOG, and the errors
+
+   Each selector takes its level and every higher one, so a crit
+   message is in all three files and an err message in news.err and
+   news.log.  INN's news.notice is not used: Diablo logs many routine
+   lines at info, below notice, and news.log keeps both.
+
+   Do not select news.debug or news.*: Diablo also sends debug-level
+   lines to syslog.
+
+   Keep the news messages out of the system's general logs, since
+   Diablo logs a lot: in the configuration file of the syslog daemon
+   that runs (see below), on every line whose selector starts with "*",
+   add ";news.none" to the selector, for example
+
+	*.err;news.none		/dev/console
+
+   (You can leave this out for the levels above err, if you want those
+   messages in the system's logs as well.)
+
+   The examples write to /var/log/news.  syslog does not create the
+   files on FreeBSD or illumos, so create them, owned by news:
+
+	mkdir -p /var/log/news
+	cd /var/log/news || exit 1
+	touch news.crit news.err news.log
+	chown news:news news.crit news.err news.log
+
+   FreeBSD: add to /etc/syslog.conf
+
+	news.crit		/var/log/news/news.crit
+	news.err		/var/log/news/news.err
+	news.info		/var/log/news/news.log
+
+   and reload syslogd:
+
+	service syslogd reload
+
+   Rotate them daily at midnight, keeping 7 compressed copies, with
+   lines in /etc/newsyslog.conf (fields: file, owner:group, mode, count,
+   size, when, flags):
+
+	/var/log/news/news.crit		news:news	640	7	*	$D0	Z
+	/var/log/news/news.err		news:news	640	7	*	$D0	Z
+	/var/log/news/news.log		news:news	640	7	*	$D0	Z
+
+   illumos (OmniOS, SmartOS zones): the system-log service runs either
+   the classic syslogd, configured in /etc/syslog.conf, or rsyslogd,
+   configured in /etc/rsyslog.conf.  See which one runs with
+
+	pgrep -l -x 'r?syslogd'
+
+   and change only that daemon's file.  On SmartOS, system-log runs
+   rsyslogd only while the lines of /etc/syslog.conf (other than
+   comments) are those it was installed with: any change there makes
+   it run the classic syslogd at its next start.  So with rsyslogd,
+   leave /etc/syslog.conf alone.
+
+   With syslogd, add the same three lines to /etc/syslog.conf, with a
+   TAB (not spaces) between the two fields; syslogd writes only to files
+   that exist.  With rsyslogd, add them to /etc/rsyslog.conf, with the
+   traditional time stamp for news.log (see contrib/feeder-stats below):
+
+	news.crit		/var/log/news/news.crit
+	news.err		/var/log/news/news.err
+	news.info		/var/log/news/news.log;RSYSLOG_TraditionalFileFormat
+
+   Then make the daemon reread its configuration:
+
+	svcadm restart system/system-log
+
+   and rotate each file daily, keeping 7 compressed copies.  The -a
+   command is the one SmartOS's own /etc/logadm.conf uses; it finds the
+   process id file of either daemon:
+
+	for f in news.crit news.err news.log; do
+	    logadm -w /var/log/news/$f -C 7 -p 1d -z 0 \
+		-a 'kill -HUP `cat /var/run/*syslog*.pid`'
+	done
+
+   This does not cover the SmartOS global zone, whose /etc is rebuilt
+   at every boot: changes there, and the logadm entries in
+   /etc/logadm.conf, are lost at the next boot.
+
+   Linux with rsyslog: put the three rsyslogd lines above (with
+   ;RSYSLOG_TraditionalFileFormat for news.log) in a file
+   /etc/rsyslog.d/news.conf and restart rsyslog (systemctl restart
+   rsyslog).  Where rsyslog runs as a user of its own (on Ubuntu,
+   syslog), that user must be able to write the files: create them
+   owned by it.  To rotate them, make a file /etc/logrotate.d/news:
+
+	/var/log/news/news.crit /var/log/news/news.err /var/log/news/news.log {
+	    daily
+	    rotate 7
+	    compress
+	    missingok
+	    notifempty
+	    sharedscripts
+	    postrotate
+		<the postrotate command of /etc/logrotate.d/rsyslog>
+	    endscript
+	}
+
+   using the same postrotate command as the rsyslog file your
+   distribution installs, so that rsyslog reopens the files.  Where
+   rsyslog runs as its own user, add a "create" line (create <mode>
+   <owner> <group>), so that each new file gets an owner rsyslog can
+   write to.
+
+   Linux with only the systemd journal (such as a Debian 13 install
+   without rsyslog): the messages are kept in the journal; show them
+   with
+
+	journalctl --facility=news
+
+   and only errors and above with "journalctl --facility=news -p err".
+   The journal rotates itself (see journald.conf(5)).
+
+pgpverify, run by dreaderd to check the signature of a control message,
+logs to syslog only, whatever path_generallog says, and only the
+messages from reading diablo.config.  dreaderd writes the reason a
+signature was refused, taken from pgpverify's exit status, to the
+control log, if dcontrol.ctl names one (see its description of "=log");
+without one, the reason is not kept.  To find out more, run pgpverify by
+hand on the article and check its exit status (see pgpverify(8)); with
+gpgv, its -d option shows gpgv's command and status lines.
+
+The checklist below looks for the "DIABLO uptime=" lines in
+/var/log/news/news.notice.  Those lines have the info level: look in
+/var/log/news/news.log with the syslog setup above, or in
+path_log/general.log with log files of Diablo's own.
+
+contrib/feeder-stats reads /var/log/news/news.notice by default: name
+news.log with its -l option (in diablo-stats.sh, the LOGFILE line).
+
+The log files Diablo writes itself use a time stamp of their own
+("2026-12-16 05:03:07.123 newslink: ..."), not the traditional syslog
+form ("Dec 16 05:03:07 host newslink[123]: ...").  Some tools, such as
+contrib/feeder-stats, expect the syslog form: for them, log through
+syslog, and with rsyslog use ;RSYSLOG_TraditionalFileFormat as above
+(rsyslog on current Debian writes another format by default).
+
 			CHECKLIST ONCE IT IS RUNNING
 
 Here's a checklist for once you have Diablo running:
