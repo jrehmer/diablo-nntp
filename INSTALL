@@ -404,10 +404,11 @@ path_log/general.log with log files of Diablo's own.
 contrib/feeder-stats reads /var/log/news/news.notice by default: name
 news.log with its -l option (in diablo-stats.sh, the LOGFILE line).
 
-The log files Diablo writes itself use a time stamp of their own
-("2026-12-16 05:03:07.123 newslink: ..."), not the traditional syslog
-form ("Dec 16 05:03:07 host newslink[123]: ...").  Some tools expect
-the syslog form: for them, log through syslog, and with rsyslog use
+The log files Diablo writes itself use a time stamp of their own by
+default (logformat diablo, "2026-12-16 05:03:07.123 newslink: ..."),
+not the traditional syslog form ("Dec 16 05:03:07 host newslink[123]:
+...").  Some tools expect the syslog form: for them, set logformat
+syslog in diablo.config, or log through syslog, and with rsyslog use
 ;RSYSLOG_TraditionalFileFormat as above (rsyslog on current Debian
 writes another format by default).  contrib/feeder-stats reads both
 forms, rsyslog's default (RFC 3339) and each logformat of diablo.config
