@@ -330,7 +330,7 @@ Two ways to set it up:
    With syslogd, add the same three lines to /etc/syslog.conf, with a
    TAB (not spaces) between the two fields; syslogd writes only to files
    that exist.  With rsyslogd, add them to /etc/rsyslog.conf, with the
-   traditional time stamp for news.log (see contrib/feeder-stats below):
+   traditional time stamp for news.log (see below):
 
 	news.crit		/var/log/news/news.crit
 	news.err		/var/log/news/news.err
@@ -406,10 +406,12 @@ news.log with its -l option (in diablo-stats.sh, the LOGFILE line).
 
 The log files Diablo writes itself use a time stamp of their own
 ("2026-12-16 05:03:07.123 newslink: ..."), not the traditional syslog
-form ("Dec 16 05:03:07 host newslink[123]: ...").  Some tools, such as
-contrib/feeder-stats, expect the syslog form: for them, log through
-syslog, and with rsyslog use ;RSYSLOG_TraditionalFileFormat as above
-(rsyslog on current Debian writes another format by default).
+form ("Dec 16 05:03:07 host newslink[123]: ...").  Some tools expect
+the syslog form: for them, log through syslog, and with rsyslog use
+;RSYSLOG_TraditionalFileFormat as above (rsyslog on current Debian
+writes another format by default).  contrib/feeder-stats reads both
+forms, rsyslog's default (RFC 3339) and each logformat of diablo.config
+(see contrib/feeder-stats/00README).
 
 			CHECKLIST ONCE IT IS RUNNING
 
