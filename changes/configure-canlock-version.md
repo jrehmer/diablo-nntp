@@ -1,1 +1,0 @@
-- configure: a libcanlock older than API 3.3 (package 3.3.0 or later; Debian 11 has package 3.2.2 = API 3.0) is no longer switched on and then stops the build at lib/canlock.c; ./configure prints "canlock: libcanlock API 3.0 found, 3.3 or later is needed, off" (the number is the API version), and `--with-canlock` fails with that reason.
