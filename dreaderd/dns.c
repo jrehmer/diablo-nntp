@@ -716,21 +716,19 @@ fileAuthenticate(char *user, char *pass, char *conf)
 
 #ifndef REJECT_DB
 /*
- * rejectDbUnchecked() - 1 (logged) when there is a reject database, at the
- * place where a build with REJECT_DB looks for it.  This one cannot read it.
+ * rejectDbUnchecked() - log that there is a reject database, at the place
+ * where a build with REJECT_DB looks for it.  This one cannot read it.
  */
-static int
+static void
 rejectDbUnchecked(void)
 {
     char path[PATH_MAX];	/* a copy: logit() can use PatExpand()'s buffer */
     struct stat st;
 
     snprintf(path, sizeof(path), "%s", PatExpand("%s/db/reject.db"));
-    if (stat(path, &st) != 0)
-	return(0);
-    logit(LOG_ERR, "%s cannot be checked, as this dreaderd is built without the reject database (./configure option db): logins are refused while it is there",
-	path);
-    return(1);
+    if (stat(path, &st) == 0)
+	logit(LOG_WARNING, "%s is not checked, as this dreaderd is built without the reject database (./configure option db): the users in it can log in",
+	    path);
 }
 #endif
 
@@ -1945,6 +1943,10 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	dres->dr_ResultFlags = DR_REQUIRE_DNS;
 	strcpy(dres->dr_AuthUser, dreq->dr_AuthUser);
 	strcpy(dres->dr_AuthPass, dreq->dr_AuthPass);
+#ifndef REJECT_DB
+	if (*dreq->dr_AuthPass)
+	    rejectDbUnchecked();	/* once for each login */
+#endif
     }
 
     char *lsin = NetAddrToSt(0, (struct sockaddr *)&dreq->dr_LSin, 1, 0, 0);
@@ -2321,16 +2323,6 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 		    }
 		    db->close(db);
 		}
-	    }
-#else
-	    /*
-	     * Who is in the reject database cannot be told, so nobody logs
-	     * in while there is one, as with an auth method that is not
-	     * built in.
-	     */
-	    if (authok && *user && *dreq->dr_AuthPass && rejectDbUnchecked()) {
-		Authenticated = -1;
-		authok = 0;
 	    }
 #endif	/* REJECT_DB */
 
@@ -4037,7 +4029,7 @@ InstallAccessCache(void) {
 
     logit(LOG_INFO, "Installing access cache");
 #ifndef REJECT_DB
-    (void)rejectDbUnchecked();	/* tell the admin before a user does */
+    rejectDbUnchecked();
 #endif
 
     seen = time(NULL);	/* when we read the file, for the settled check at the parse-error bail */

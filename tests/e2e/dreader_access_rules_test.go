@@ -110,8 +110,8 @@ func TestAccessStopOtherRealm(t *testing.T) {
 }
 
 // TestRejectDbNotBuilt (D-519): a dreaderd that is built without the reject database (./configure
-// without db; skipped with it) refuses the login while there is a <path_home>/db/reject.db, and
-// logs why. It let the users in who are listed there.
+// without db; skipped with it) cannot check <path_home>/db/reject.db: the login goes through, and
+// the log says so at the start and at the login. Nothing told the admin.
 func TestRejectDbNotBuilt(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(bin(t), "dreaderd"))
 	if err != nil {
@@ -120,17 +120,22 @@ func TestRejectDbNotBuilt(t *testing.T) {
 	if bytes.Contains(b, []byte("found in reject db")) {
 		t.Skip("dreaderd is built with the reject database (./configure option db)")
 	}
-	s := accessRulesSite(t, "authdef a\n    user pat\n    pass pw\nend\nreaderdef a\n    read yes\n    auth a\nend\naccess 127.0.0.1 a\n")
+	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true, Access: accessRulesHead +
+		"authdef a\n    user pat\n    pass pw\nend\nreaderdef a\n    read yes\n    auth a\nend\naccess 127.0.0.1 a\n"})
 	if err := os.MkdirAll(filepath.Join(s.Dir, "db"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	s.WriteFile(t, "db/reject.db", "not read\n")
+	restartReader(t, s)
 	c := s.Reader(t)
-	c.ExpectCmd(381, "AUTHINFO USER pat")
-	if code, line := c.Cmd("AUTHINFO PASS pw"); code != 481 {
-		t.Fatalf("login with a reject database that cannot be checked: %q, want 481", line)
+	defer c.Close()
+	const line = "reject.db is not checked, as this dreaderd is built without the reject database"
+	if n := logLines(s, line); n != 1 {
+		t.Errorf("%d lines with %q after the start, want 1:\n%s", n, line, generalLog(s))
 	}
-	testkit.WaitFor(t, 5*time.Second, "the reason in the log", func() bool {
-		return logLines(s, "built without the reject database") > 0
-	})
+	c.ExpectCmd(381, "AUTHINFO USER pat")
+	c.ExpectCmd(281, "AUTHINFO PASS pw")
+	if n := logLines(s, line); n != 2 {
+		t.Errorf("%d lines with %q after one login, want 2:\n%s", n, line, generalLog(s))
+	}
 }

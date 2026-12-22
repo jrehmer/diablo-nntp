@@ -346,7 +346,7 @@ add_flags() {
 }
 
 # What a build without the option does, for its "off" line (<feature>_off)
-db_off="; the reject database is not checked, and dreaderd refuses logins while <path_home>/db/reject.db is there"
+db_off="; the reject database (<path_home>/db/reject.db) is not checked, the users in it can log in"
 
 # decide FEATURE PROBE: apply the mode of FEATURE; return 0 when it ends up on
 decide() {
