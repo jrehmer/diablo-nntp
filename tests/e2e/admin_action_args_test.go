@@ -8,11 +8,32 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
+
+// KPDBReOpen may sort on open. Ignore the header and the eight sort-offset
+// bytes after each record's status. Keep status, key, values and record order.
+func conversionActiveRecords(t *testing.T, db string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, records, ok := bytes.Cut(data, []byte("\n"))
+	if !ok || len(records) == 0 {
+		t.Fatal("missing active records")
+	}
+	for line := range bytes.SplitSeq(records, []byte("\n")) {
+		if len(line) >= 15 { // KEY_OFF in lib/kpdb.c
+			clear(line[1:9])
+		}
+	}
+	return records
+}
 
 // TestDoverctlConversionActionOrder checks both action orders with the configuration
 // naming either the old or new layout. The overview must remain readable after conversion.
-// A dry run must preserve all files and must not advise switching the configuration.
+// A dry run must preserve the overview files and active records and must not advise switching.
 func TestDoverctlConversionActionOrder(t *testing.T) {
 	for _, src := range []string{"crc", `md5-32/32`} {
 		for _, configured := range []string{"old", "new"} {
@@ -29,8 +50,10 @@ func TestDoverctlConversionActionOrder(t *testing.T) {
 						args = []string{"clean", "convert", src, dst}
 					}
 					snap := filesWithBytes(t, home)
-					dbBefore, err := os.ReadFile(db)
-					if err != nil {
+					dbBefore := conversionActiveRecords(t, db)
+					// Exercise the reopen sort without waiting for a slow run.
+					later := time.Now().Add(5 * time.Second)
+					if err := os.Chtimes(db, later, later); err != nil {
 						t.Fatal(err)
 					}
 					out, err := s.TryRun("doverctl", append([]string{"-n", "-v"}, args...)...)
@@ -43,8 +66,8 @@ func TestDoverctlConversionActionOrder(t *testing.T) {
 					if !reflect.DeepEqual(filesWithBytes(t, home), snap) {
 						t.Fatal("dry run changed overview files")
 					}
-					if got, err := os.ReadFile(db); err != nil || !bytes.Equal(got, dbBefore) {
-						t.Fatalf("dry run changed the active file: %v", err)
+					if !bytes.Equal(conversionActiveRecords(t, db), dbBefore) {
+						t.Fatal("dry run changed active records")
 					}
 					out, err = s.TryRun("doverctl", append([]string{"-v"}, args...)...)
 					if err != nil {

@@ -698,13 +698,20 @@ main(int ac, char **av)
 	int count = 0;
 	int ok = 0;
 	int r;
+	int len;
 
 	snprintf(cmd, sizeof(cmd), "list active%s%s", ((wild) ? " " : ""), ((wild) ? wild : ""));
 	switch(CommandResponse(cmd, &line)) {
 	case 215:
-	    while ((r = ReadListLine(cmd, sizeof(cmd), NULL)) != 0) {
+	    while ((r = ReadListLine(cmd, sizeof(cmd), &len)) != 0) {
 		if (r < 0)
 		    continue;
+		/* A partial C string cannot tell us which group was listed. */
+		if (memchr(cmd, 0, len) != NULL) {
+		    printf("NUL in active line - skipping\n");
+		    ++ListLinesDropped;
+		    continue;
+		}
 		processLine(cmd, wild, &count, &ok);
 		if (ok)
 		    break;
@@ -1081,6 +1088,9 @@ processLine(char *cmd, char *wild, int *count, int *ok)
 	    return;
 	}
 
+	/* strtoll also accepts a sign and leading whitespace. */
+	if (*gend < '0' || *gend > '9' || *gbeg < '0' || *gbeg > '9')
+	    goto malformed;
 	endNo = strtoll(gend, &end, 10);
 	if (end == gend || *end != 0)
 	    goto malformed;

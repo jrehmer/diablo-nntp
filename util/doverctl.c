@@ -1820,7 +1820,8 @@ ScanActive(int convert, int newOnly)
  * removed as of no group) (D-311).  With convert the handled groups
  * before the cut (handled: how many) were converted, unless a move failed
  * (-n: nothing was moved); after the loop (done) every group -w names
- * was handled, and the reminder of main() still applies.  early: a rescan
+ * was handled. As in main(), do not suggest switching methods when a
+ * nonempty group lacked a source.  early: a rescan
  * for a signal that came before it.  main()'s count of failed operations
  * is printed here too, and with clean its "Clean skipped" line (#537: the
  * exit here skips the clean).
@@ -1837,7 +1838,9 @@ ScanInterrupted(int convert, int done, int handled, int early)
 	    Failures ? "not every group was converted (see the failures above)" :
 	    GroupMatch ? "every group that -w names was handled" :
 	    "every group was handled", dry);
-	if (ForReal)
+	if (ConvMissing)
+	    printf("Check the skipped groups before switching methods or running clean\n");
+	else if (ForReal)
 	    printf("Don't forget to set the new hash method in diablo.config\n");
     } else if (convert && handled == 0) {
 	fprintf(stderr, "Interrupted: the conversion stopped while reading the active file, before any group was handled%s\n",

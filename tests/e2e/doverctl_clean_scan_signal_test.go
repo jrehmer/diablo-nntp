@@ -339,10 +339,12 @@ func TestDoverctlCleanSignalBeforeRescan(t *testing.T) {
 //   - dry_run_cut: e2e.a (NB 4242), then e2e.b; `doverctl -n convert hierarchy crc`. Expected:
 //     exit status 1, `the groups before the cut were handled (-n: nothing was moved)` on
 //     stderr, the files below the group home unchanged.
-//   - last_group: e2e.zz (NB 4242) is the last record; `doverctl convert hierarchy crc`.
+//   - last_group: e2e.zz (NB 4242, empty range) is the last record; `doverctl convert hierarchy crc`.
 //     Expected: exit status 1, `every group was handled` on stderr, `Don't forget to set the
 //     new hash method in diablo.config` on stdout, the over file of e2e.test moved to its crc
 //     name (`over.0.<hash>`, the only file below the group home, same bytes).
+//   - missing_source: same signal, but e2e.zz has a nonempty range and no over file.
+//     Check skipped groups first, without the reminder to switch methods.
 //
 // **Fails** on c5de1d87: `the groups before are converted` in both, no reminder.
 func TestDoverctlConvertSignalDuringActiveScan(t *testing.T) {
@@ -350,8 +352,11 @@ func TestDoverctlConvertSignalDuringActiveScan(t *testing.T) {
 	for _, tc := range []convertSignalCase{
 		{name: "dry_run_cut", held: "e2e.a", after: []string{"e2e.b"}, args: []string{"-n", "convert", "hierarchy", "crc"},
 			stderr: "the groups before the cut were handled (-n: nothing was moved)"},
-		{name: "last_group", held: "e2e.zz", args: []string{"convert", "hierarchy", "crc"},
+		{name: "last_group", held: "e2e.zz", emptyHeld: true, args: []string{"convert", "hierarchy", "crc"},
 			stderr: "every group was handled", stdout: "Don't forget to set the new hash method in diablo.config", moved: true},
+		{name: "missing_source", held: "e2e.zz", args: []string{"convert", "hierarchy", "crc"},
+			stderr: "every group was handled", stdout: "Check the skipped groups before switching methods",
+			notStdout: "Don't forget to set the new hash method", moved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) { convertSignal(t, so, tc) })
 	}
@@ -415,13 +420,14 @@ func TestDoverctlConvertSignalMessages(t *testing.T) {
 
 // convertSignalCase is one case of the convert signal tests.
 type convertSignalCase struct {
-	name   string
-	held   string   // the group with NB 4242
-	after  []string // groups created after it
-	args   []string
-	stderr string
-	stdout string
-	moved  bool // the over file of e2e.test is converted (else the files stay as they were)
+	name      string
+	held      string   // the group with NB 4242
+	emptyHeld bool     // the held group has no articles
+	after     []string // groups created after it
+	args      []string
+	stderr    string
+	stdout    string
+	moved     bool // the over file of e2e.test is converted (else the files stay as they were)
 
 	notStderr  string                          // must not be on stderr
 	notStdout  string                          // must not be on stdout
@@ -441,6 +447,9 @@ func convertSignal(t *testing.T, so string, tc convertSignalCase) {
 		nb, ne := "=1", "=300"
 		if g == tc.held {
 			nb, ne = "="+scanHoldNB, "=4300"
+			if tc.emptyHeld {
+				ne = "=4241"
+			}
 		}
 		s.Run(t, "dgrpctl", "newgroup", g, "y")
 		s.Run(t, "dgrpctl", "adjust", g, "NB", nb)

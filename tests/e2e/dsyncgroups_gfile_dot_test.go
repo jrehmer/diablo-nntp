@@ -31,8 +31,9 @@ import (
 // (the rows after the "." were not read, e2e.late not made), `dot_middle_and_end` and
 // `dot_then_blank_*` (they deleted nothing), `dot_then_line` (another note), `dot_first`,
 // `appended_noD` (the rows after the "." not read, as without -D on main they are) and
-// `read_error` (the note is about the "." line). The `dot_end*`, `no_dot_without_D` and
-// `dot_nul_{junk,eol,crlf}` subtests are controls that pass on all three.
+// `read_error` (the note is about the "." line). The `dot_end*` and `no_dot_without_D`
+// subtests are controls that pass on all three. The `dot_nul_{junk,eol,crlf}` cases
+// now also require the malformed row to disable deletion.
 func TestDsyncgroupsFileDelete(t *testing.T) {
 	const note = "has no \".\" line at its end: not deleting groups (-D)"
 	local := []string{"e2e.keep", "e2e.gone", "e2e.ctl", "e2e.other"}
