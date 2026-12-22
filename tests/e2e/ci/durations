@@ -864,6 +864,7 @@ TestOverviewExpiryKeepsPendingWriter 0.40
 TestOverviewExpiryLeavesBusyDataFile 0.08
 TestOverviewExpiryPassesOldNumberGap 0.86
 TestOverviewExpiryProvesWrappedReceipt 0.29
+TestOverviewExpiryWrappedTrackonly 0.39
 TestOverviewLargeForwardJumpStored 0.06
 TestOverviewLateBacklogKeepsNewest 2.61
 TestOverviewLateSlotAfterCancel 0.07
