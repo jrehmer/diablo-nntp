@@ -92,6 +92,10 @@ func TestFeederCachedChecksFollowNewHistory(t *testing.T) {
 	if !closed {
 		t.Fatal("a session whose CHECKs are all refused from the precommit cache still has the removed history open after 8 s")
 	}
+	// it only closes the old one: opening the new one here could wait for a dhisexpire at work
+	if got := childFds(t, s.Proc.Pid(), func(file string) bool { return file == hist }); len(got) > 0 {
+		t.Fatalf("the session has opened the new history without a use for it: %v", got)
+	}
 	// a new article is the first use of the history after the close (a STAT in the quiet test)
 	second := fedArticle(t, p, "history follow after the close")
 	p.ExpectCmd(223, "STAT %s", second)
@@ -106,14 +110,23 @@ func TestFeederCachedChecksFollowNewHistory(t *testing.T) {
 // new one, installed by dhisexpire -a just before, that the session has not used yet.
 // "relative": as "own", with a path_dhistory that is relative to the spool directory diablo
 // starts in. Storing an article changes the session's directory, so it no longer finds the
-// name; it must keep the history it has open.
+// name; it must keep the history it has open. "relative-other": another session, in the same
+// directory since it has read the article, uses the history while it is dead and so makes an
+// empty one there. (That session is lost then, before this change too.) The first session must
+// not take that file for the new history.
 func TestFeederDeadHistoryNotReplaced(t *testing.T) {
 	needPostCache(t)
 	for _, c := range []struct {
 		name     string
 		newer    bool
 		relative bool
-	}{{"own", false, false}, {"newer", true, false}, {"relative", false, true}} {
+		other    bool
+	}{
+		{"own", false, false, false},
+		{"newer", true, false, false},
+		{"relative", false, true, false},
+		{"relative-other", false, true, true},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			var o SiteOptions
 			if c.relative {
@@ -126,6 +139,12 @@ func TestFeederDeadHistoryNotReplaced(t *testing.T) {
 			if c.relative {
 				hist = s.Dir + "/spool/news/dhistory"
 			}
+			var q *client.Conn
+			if c.other {
+				q = s.Peer(t)
+				q.ExpectCmd(220, "ARTICLE %s", id)
+				q.ReadDotLines()
+			}
 			if c.newer {
 				if out, err := s.TryRun("dhisexpire", "-a", "-o", "0", hist); err != nil {
 					t.Fatalf("dhisexpire -a: %v\n%s", err, out)
@@ -133,6 +152,12 @@ func TestFeederDeadHistoryNotReplaced(t *testing.T) {
 			}
 			if out, err := s.TryRun("dhisexpire", hist, hist+".new"); err != nil {
 				t.Fatalf("dhisexpire: %v\n%s", err, out)
+			}
+			if c.other {
+				q.MustSend("STAT " + id + "\r\n")
+				if line, err := q.ReadLine(); err != nil {
+					t.Fatalf("STAT in the other session: %q (%v)", line, err)
+				}
 			}
 			p.ExpectCmd(438, "CHECK %s", id)
 			time.Sleep(12 * time.Second) // one pass of the 10 s wait

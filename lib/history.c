@@ -679,9 +679,9 @@ historyReOpen(void)
  * name, as it does when it finds the history dead, and only that waits for a
  * dhisexpire at work.  A dead history that is still at its name stays open
  * (dhisexpire is copying the last records, or ran without -a): it can be
- * marked alive again.  So does one whose name cannot be looked at now, as
- * with a relative path_dhistory after a chdir() (cdopen()): closing needs
- * certainty, unlike the waits that use fileReplaced().
+ * marked alive again.  So does one whose name cannot be looked at now, or
+ * is relative: storing or reading an article changes the directory
+ * (cdopen()), so the name may lead to nothing or to another file.
  */
 void
 HistoryCloseReplaced(void)
@@ -690,7 +690,7 @@ HistoryCloseReplaced(void)
     struct stat b;
 
     if (HFd < 0 || HHeadMap == NULL || (HFlags & HGF_FAST) != 0 ||
-	HHeadMap->hmagic == HMagic)
+	HHeadMap->hmagic == HMagic || HistoryFileName[0] != '/')
 	return;
     if (fstat(HFd, &a) == 0 && stat(HistoryFileName, &b) == 0 &&
 	(a.st_dev != b.st_dev || a.st_ino != b.st_ino))
