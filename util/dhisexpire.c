@@ -741,9 +741,9 @@ CopyNew(void)
  * Alive again it would get their adds, and those would be lost.  So the
  * signals that mark it alive (sigDead()) are ignored from before the
  * rename on.  One that came earlier has ended the run with the old history
- * in place; after the rename the new one is installed, and the run
- * finishes with exit status 0.  A rename that fails still marks the old
- * history alive, in Fail().
+ * in place; after the rename the new one is installed, and the run goes on
+ * to its normal end.  A rename that fails still marks the old history
+ * alive, in Fail().
  */
 void
 InstallNew(void)
