@@ -37,6 +37,8 @@ TS=$(date '+%b %e %H:%M:%S')
 	echo "$TS news newslink[200]: out.example.org:/news/queue dir/outonly.S00001 final secs=60 acc=7 dup=1 rej=1 tot=9 bytes=7000 (1/min) avpend=1.0 x"
 	echo "$TS news newslink[201]: relay.example.org:/news/dqueue/relay connect: 203 example /news/dqueue/example final secs=60 acc=8 dup=1 rej=1 tot=10 bytes=8000 (streaming)"
 	echo "$TS news diablo[100]: SpamFilter/by-post-rate copy #1: <first@example.org> 15 client.example.org (example)"
+	# The subject quotes another category. Only the leading category counts.
+	echo "$TS news diablo[100]: SpamFilter/by-dup-body copy #1: <third@example.org> 30 third.example.org (by-post-rate copy #1: <copy@example.org> 44 quoted.example.org)"
 	echo "$TS news diablo[100]: Audit copied a log record: SpamFilter/by-dup-body copy #1: <second@example.org> 20 other.example.org (example)"
 } > "$T/news.notice"
 
@@ -79,9 +81,9 @@ reject "$T/out.txt" 'relay.example.org' 'a connect diagnostic was counted as an 
 if ! awk '
 	/Summary of Spam Activity/ { spam = 1; next }
 	spam && NF == 4 && $4 ~ /^[0-9]+$/ { rate += $2; dup += $3; total += $4 }
-	END { exit !(rate == 1 && dup == 0 && total == 1) }
+	END { exit !(rate == 1 && dup == 1 && total == 2) }
 ' "$T/out.txt"; then
-	echo "FAIL: expected one actual spam record and no quoted copy"; fail=1
+	echo "FAIL: expected one post-rate and one duplicate-body record, ignoring quoted text"; fail=1
 fi
 # In the incoming article table the host and seven totals precede
 # Check, Ihave, Spam and TooOld. Count from the start of the row.
