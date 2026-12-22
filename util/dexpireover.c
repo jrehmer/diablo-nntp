@@ -801,14 +801,22 @@ rescanActive(void)
 }
 
 /*
- * Only tagged expired rows carry an identifiable receipt across runs.
- * A live row never has a negative data length. Keep the existing negative
- * article marker and receive time so readers still ignore the row.
+ * An expired or cancelled row can carry a full receipt. Both markers
+ * remain negative and retain their receive time and Message-ID hash.
  */
+static void
+tagReceipt(OverArt *oa, artno_t no)
+{
+    oa->oa_Bytes = -1;
+    oa->oa_SeekPos = -1 - (no >> 62);
+    oa->oa_ArtSize = no & OA_ARTNOMASK;
+    oa->oa_Lines = (no >> 31) & OA_ARTNOMASK;
+}
+
 static artno_t
 expiredReceiptNo(const OverArt *oa)
 {
-    if (oa->oa_ArtNo != -2 || oa->oa_Bytes != -1 ||
+    if ((oa->oa_ArtNo != -2 && oa->oa_ArtNo != -1) || oa->oa_Bytes != -1 ||
 	(oa->oa_SeekPos != -1 && oa->oa_SeekPos != -2) ||
 	oa->oa_ArtSize < 0 || oa->oa_Lines < 0)
 	return(0);
@@ -816,11 +824,9 @@ expiredReceiptNo(const OverArt *oa)
 	   ((artno_t)oa->oa_Lines << 31) | oa->oa_ArtSize);
 }
 
-static artno_t slotReceiptNo(int low, long long index, int slots, artno_t end);
-
 /*
- * expireOverArt() - mark the index slot at pos expired, if it still holds
- * the article we looked at (number, message-id hash, and receipt time). The
+ * expireOverArt() - mark a live slot expired or tag a cancellation or
+ * legacy expiry, if it still holds the complete row we checked. The
  * decision was made from the shared map without a lock; dreaderd writes
  * and cancels a slot under the exclusive lock at offset 0, so we take it,
  * read the slot again and leave it alone when a new article has taken it
@@ -828,7 +834,7 @@ static artno_t slotReceiptNo(int low, long long index, int slots, artno_t end);
  * The caller holds the structural lock at offset 4 (ProcessOverviewFile()).
  */
 static int
-expireOverArt(int fd, off_t pos, int number, const hash_t *mh, int rcvd, artno_t receipt)
+expireOverArt(int fd, off_t pos, OverArt *snapshot, artno_t receipt)
 {
     OverArt cur;
     int marked = 0;
@@ -839,22 +845,18 @@ expireOverArt(int fd, off_t pos, int number, const hash_t *mh, int rcvd, artno_t
     }
     if (pread(fd, &cur, sizeof(cur), pos) != sizeof(cur)) {
 	printf("overview read failed: %s\n", strerror(errno));
-    } else if (OA_ARTVALID(&cur) && cur.oa_ArtNo == number &&
-	cur.oa_TimeRcvd == rcvd &&
-	cur.oa_MsgHash.h1 == mh->h1 && cur.oa_MsgHash.h2 == mh->h2
-    ) {
-	cur.oa_ArtNo = -2;		/* EXPIRED */
-	if (receipt > 0) {
-	    cur.oa_Bytes = -1;
-	    cur.oa_SeekPos = -1 - (receipt >> 62);
-	    cur.oa_ArtSize = receipt & OA_ARTNOMASK;
-	    cur.oa_Lines = (receipt >> 31) & OA_ARTNOMASK;
-	}
+    } else if (memcmp(&cur, snapshot, sizeof(cur)) == 0) {
+	if (OA_ARTVALID(&cur))
+	    cur.oa_ArtNo = -2;
+	if (receipt > 0)
+	    tagReceipt(&cur, receipt);
 	if (lseek(fd, pos, SEEK_SET) != pos ||
 	    WriteAll(fd, &cur, sizeof(OverArt)) < 0)
 	    printf("overview write failed: %s\n", strerror(errno));
-	else
+	else {
+	    *snapshot = cur;
 	    marked = 1;
+	}
     }
     hflock(fd, 0, XLOCK_UN);
     return(marked);
@@ -3116,29 +3118,181 @@ SetField(char **pptr, const char *str)
 #define GAP_WAIT_SECS (24 * 60 * 60)
 
 /*
- * The index stores the low 31 bits. Infer the current article number only
- * when the slot, current ring window, and stored number agree, and no
- * earlier 31-bit epoch could have used the same physical slot.
+ * Each scan keeps one data block open. Plain files can grow while the
+ * index is shared, so use pread. Inflate a compressed block only once,
+ * even when the articles arrived out of order.
  */
-static artno_t
-slotReceiptNo(int low, long long index, int slots, artno_t end)
-{
-    const artno_t turn = OA_ARTNOMASK + 1;
-    artno_t no = (end & ~OA_ARTNOMASK) | low;
-    artno_t repeat = (turn / (slots & -slots)) * slots;
+typedef struct ReceiptScan {
+    const Group *group;
+    const OverHead *oh;
+    artno_t base;
+    int fd;
+    char *inflated;
+    unsigned long long length;
+} ReceiptScan;
 
-    if (no > end)
-	no -= turn;
-    if (no <= 0 || end - no >= slots || no % slots != index || no > repeat)
+#define RECEIPT_SCAN(g, h) { (g), (h), -1, -1, NULL, 0 }
+
+static void
+closeReceiptBlock(ReceiptScan *scan)
+{
+    if (scan->fd >= 0)
+	close(scan->fd);
+    scan->fd = -1;
+    free(scan->inflated);
+    scan->inflated = NULL;
+    scan->length = 0;
+}
+
+/* The working directory is the one holding this index, also for an
+ * alternate hierarchy layout. Use the same gzip limit as RewriteData. */
+static void
+openReceiptBlock(ReceiptScan *scan, artno_t base)
+{
+    const Group *group = scan->group;
+    const char *name = GFName(group->gr_GroupName, GRPFTYPE_DATA, base, 0,
+		    group->gr_Iter, &DOpts.ReaderGroupHashMethod);
+    char path[PATH_MAX];
+    struct stat st;
+    unsigned char tail[4];
+    int fd, ok;
+    gzFile gz;
+
+    closeReceiptBlock(scan);
+    scan->base = base;
+    scan->fd = dataOpen(name);
+    if (scan->fd >= 0) {
+	/* A feed appends before publishing the slot. Do not mistake
+	 * pending bytes at the old offset for a cancelled receipt.
+	 * Never wait for this lock while holding the slot lock. */
+	if (hflock(scan->fd, 0, XLOCK_SH | XLOCK_NB) < 0 ||
+	    fstat(scan->fd, &st) < 0 || st.st_nlink == 0) {
+	    closeReceiptBlock(scan);
+	    return;
+	}
+	scan->length = st.st_size;
+	hflock(scan->fd, 0, XLOCK_UN);
+	return;
+    }
+    if (errno != ENOENT ||
+	snprintf(path, sizeof(path), "%s.gz", name) >= (int)sizeof(path) ||
+	(fd = dataOpen(path)) < 0)
+	return;
+    if (fstat(fd, &st) < 0 || st.st_size < 18 ||
+	pread(fd, tail, 4, st.st_size - 4) != 4 ||
+	(gz = gzdopen(fd, "rG")) == NULL) {
+	close(fd);
+	return;
+    }
+    scan->length = tail[0] | (unsigned)tail[1] << 8 |
+	(unsigned)tail[2] << 16 | (unsigned)tail[3] << 24;
+    ok = scan->length > 0 && scan->length <= 64 * 1048576 &&
+	(scan->inflated = malloc(scan->length)) != NULL &&
+	gzread(gz, scan->inflated, (unsigned)scan->length) == (int)scan->length &&
+	GzReadEnd(gz, NULL) == Z_OK;
+    if (gzclose(gz) != Z_OK || !ok)
+	closeReceiptBlock(scan);
+}
+
+/*
+ * Above the first 31-bit turn, a matching slot can be left over from
+ * another turn, even if the current capacity would put that old number
+ * elsewhere (a resize may have moved it). A cancel or legacy expiry
+ * marker has lost even the low bits. Require both the Message-ID hash
+ * and the full number in this group's Xref before trusting such a row.
+ * A trackonly row or unreadable header gives no such proof.
+ */
+static int
+hasReceipt(ReceiptScan *scan, const OverArt *oa, artno_t no)
+{
+    const OverHead *oh = scan->oh;
+    int entries = oh->oh_Version < 3 ? OD_HARTS : oh->oh_DataEntries;
+    int len = oa->oa_Bytes;
+    int pos = oa->oa_SeekPos;
+    int guard = pos > 0;
+    artno_t base;
+    const char *record;
+    char *buf = NULL;
+    int ok;
+
+    if (no <= 0 || oa->oa_TimeRcvd <= 0)
 	return(0);
-    return(no);
+    if (OA_ARTVALID(oa)) {
+	if (!OA_ARTNOEQ(no, oa->oa_ArtNo))
+	    return(0);
+	if (no <= OA_ARTNOMASK + 1)
+	    return(1);
+    } else if (oa->oa_ArtNo != -1 && oa->oa_ArtNo != -2) {
+	return(0);
+    } else if (len == -1) {
+	return(expiredReceiptNo(oa) == no);
+    }
+    if (pos < 0 || len <= 0 || len > OVER_HMAPSIZE / 2)
+	return(0);
+    if (entries <= 0 || (entries & (entries - 1)) != 0)
+	entries = OD_HARTS;
+    base = no & ~((artno_t)entries - 1);
+    if (scan->base != base)
+	openReceiptBlock(scan, base);
+    if ((unsigned long long)pos + len >= scan->length)
+	return(0);
+    if (scan->inflated) {
+	record = scan->inflated + pos;
+    } else {
+	int count = guard + len + 1;
+
+	if (scan->fd < 0 || (buf = malloc(count)) == NULL)
+	    return(0);
+	if (pread(scan->fd, buf, count, pos - guard) != count) {
+	    free(buf);
+	    return(0);
+	}
+	record = buf + guard;
+    }
+    ok = (!guard || record[-1] == 0) && record[len] == 0 &&
+	memchr(record, 0, len) == NULL &&
+	OverHeaderArticleNo(record, len, scan->group->gr_GroupName,
+			    oa->oa_MsgHash) == no;
+    free(buf);
+    return(ok);
+}
+
+/* There is at most one current number for a physical slot. */
+static artno_t
+slotReceiptNo(ReceiptScan *scan, const OverArt *oa, long long index)
+{
+    artno_t end = scan->group->gr_EndNo;
+    int slots = scan->oh->oh_MaxArts;
+    artno_t no;
+
+    if (end <= 0 || index >= slots)
+	return(0);
+    no = end - (end % slots + slots - index) % slots;
+    return(hasReceipt(scan, oa, no) ? no : 0);
+}
+
+/* Some cancellation tools retain only the pointer to the original
+ * header. Save its proof before the data file can be removed. */
+static void
+saveMarker(ReceiptScan *scan, int fd, long long index, OverArt *oa)
+{
+    if (ForReal && (oa->oa_ArtNo == -1 || oa->oa_ArtNo == -2) &&
+	oa->oa_Bytes > 0) {
+	artno_t no = slotReceiptNo(scan, oa, index);
+
+	if (no > 0)
+	    expireOverArt(fd, (off_t)scan->oh->oh_HeadSize +
+			  index * sizeof(OverArt), oa, no);
+    }
 }
 
 static void
-findGapProof(Group *group, int fd, const OverArt *map, int slots, time_t now)
+findGapProof(Group *group, int fd, const OverArt *map, ReceiptScan *scan, time_t now)
 {
     const char *rec;
-    int i, recLen;
+    int recLen;
+    int slots = scan->oh->oh_MaxArts;
+    artno_t no;
 
     if (now <= GAP_WAIT_SECS)
 	return;
@@ -3153,19 +3307,14 @@ findGapProof(Group *group, int fd, const OverArt *map, int slots, time_t now)
     /* A writer waiting on the structural lock may already have advanced
      * NE. Keep the range that was actually copied during a resize. */
     KPDBUnlock(KDBActive, rec);
-    for (i = 0; i < slots; ++i) {
-	const OverArt *oa = &map[i];
+    /* Search from the high end. Only the highest old receipt matters. */
+    for (no = group->gr_EndNo; no > 0 && group->gr_EndNo - no < slots; --no) {
+	const OverArt *oa = &map[no % slots];
 
-	if (oa->oa_TimeRcvd > 0 && oa->oa_TimeRcvd < now - GAP_WAIT_SECS) {
-	    artno_t no = OA_ARTVALID(oa) ?
-		slotReceiptNo(oa->oa_ArtNo, i, slots, group->gr_EndNo) : expiredReceiptNo(oa);
-
-	    if (no > group->gr_EndNo || group->gr_EndNo - no >= slots ||
-		no % slots != i)
-		continue;
-
-	    if (no > group->gr_GapThrough)
-		group->gr_GapThrough = no;
+	if (oa->oa_TimeRcvd > 0 && oa->oa_TimeRcvd < now - GAP_WAIT_SECS &&
+	    hasReceipt(scan, oa, no)) {
+	    group->gr_GapThrough = no;
+	    break;
 	}
     }
     hflock(fd, 0, XLOCK_UN);
@@ -3173,24 +3322,19 @@ findGapProof(Group *group, int fd, const OverArt *map, int slots, time_t now)
 
 /*
  * Visit the slots in article-number order. A missing slot within a day
- * can be passed only with proof that the exact article expired. A legacy
+ * can pass only if the exact article expired or was cancelled. A legacy
  * marker can belong to a different turn of this ring.
  */
 static int
-stepExpiredPrefix(Group *group, artno_t first, long long step,
-		  int slots, int index, const OverArt *oa, int marked)
+stepExpiredPrefix(Group *group, artno_t first, long long step, const OverArt *oa)
 {
     artno_t no = group->gr_StartNo;
     int matches = OA_ARTVALID(oa) && OA_ARTNOEQ(no, oa->oa_ArtNo);
 
     if (no - first != step || no > group->gr_EndNo || no == LLONG_MAX)
 	return(0);
-    if (matches) {
-	if (!marked || slotReceiptNo(oa->oa_ArtNo, index, slots, group->gr_EndNo) != no)
-	    return(0);
-    } else if (no >= group->gr_GapThrough && expiredReceiptNo(oa) != no) {
+    if (matches || (no >= group->gr_GapThrough && expiredReceiptNo(oa) != no))
 	return(0);
-    }
     ++group->gr_StartNo;
     return(1);
 }
@@ -3238,8 +3382,9 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
 
     {
 	long long step;
+	ReceiptScan scan = RECEIPT_SCAN(group, oh);
 
-	findGapProof(group, fd, oaBase, oh->oh_MaxArts, t);
+	findGapProof(group, fd, oaBase, &scan, t);
 	group->gr_CheckedStart = first;
 
 	for (step = 0; step < n; ++step) {
@@ -3254,7 +3399,6 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
 		printf("entry %lld artNo %d\n", i, artno);
 	    }
 	    if (OA_ARTVALID(oa)) {
-		hash_t mh = oa->oa_MsgHash;
 		int rcvd = oa->oa_TimeRcvd;
 		int dt = (int)(t - rcvd);
 
@@ -3265,8 +3409,7 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
 		    expiredart = 1;
 		    if (ForReal)
 			marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
-					     oa->oa_ArtNo, &mh, rcvd,
-					     slotReceiptNo(oa->oa_ArtNo, i, oh->oh_MaxArts, group->gr_EndNo));
+					     &snapshot, slotReceiptNo(&scan, oa, i));
 		    ++count;
 		}
 
@@ -3274,7 +3417,9 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
 		    printf("DT %d/%d %08lx %08lx %s\n", dt, expireSecs, (long)t, (long)oa->oa_TimeRcvd, expiredart ? "(expired)" : "(kept)");
 
 	    }
-	    if (stepExpiredPrefix(group, first, step, oh->oh_MaxArts, i, oa, marked)) {
+	    if (!marked)
+		saveMarker(&scan, fd, i, &snapshot);
+	    if (stepExpiredPrefix(group, first, step, oa)) {
 		++jumped;
 		if (marked || oa->oa_ArtNo == -2)
 		    ++expired;
@@ -3284,6 +3429,7 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
 		    ++stale;
 	    }
 	}
+	closeReceiptBlock(&scan);
     }
 
     if (jumped)
@@ -3346,8 +3492,9 @@ ExpireBySpool(Group *group, int fd, OverHead *oh)
 
     {
 	long long step;
+	ReceiptScan scan = RECEIPT_SCAN(group, oh);
 
-	findGapProof(group, fd, oaBase, oh->oh_MaxArts, t);
+	findGapProof(group, fd, oaBase, &scan, t);
 	group->gr_CheckedStart = first;
 
 	for (step = 0; step < n; ++step) {
@@ -3358,7 +3505,6 @@ ExpireBySpool(Group *group, int fd, OverHead *oh)
 
 	    if (oa && OA_ARTVALID(oa)) {
 		hash_t dh = oa->oa_MsgHash;
-		int rcvd = oa->oa_TimeRcvd;
 		History dh_lookup;
 
 		/*
@@ -3373,12 +3519,13 @@ ExpireBySpool(Group *group, int fd, OverHead *oh)
 						H_EXPIRED(dh_lookup.exp)) {
 		    if (ForReal)
 			marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
-					     oa->oa_ArtNo, &dh, rcvd,
-					     slotReceiptNo(oa->oa_ArtNo, i, oh->oh_MaxArts, group->gr_EndNo));
+					     &snapshot, slotReceiptNo(&scan, oa, i));
 		    ++count;
 		}
 	    }
-	    if (stepExpiredPrefix(group, first, step, oh->oh_MaxArts, i, oa, marked)) {
+	    if (!marked)
+		saveMarker(&scan, fd, i, &snapshot);
+	    if (stepExpiredPrefix(group, first, step, oa)) {
 		++jumped;
 		if (marked || oa->oa_ArtNo == -2)
 		    ++expired;
@@ -3388,6 +3535,7 @@ ExpireBySpool(Group *group, int fd, OverHead *oh)
 		    ++stale;
 	    }
 	}
+	closeReceiptBlock(&scan);
     }
 
     if (jumped)
@@ -3452,8 +3600,9 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
 
     {
 	long long step;
+	ReceiptScan scan = RECEIPT_SCAN(group, oh);
 
-	findGapProof(group, fd, oaBase, oh->oh_MaxArts, t);
+	findGapProof(group, fd, oaBase, &scan, t);
 	group->gr_CheckedStart = first;
 
 	for (step = 0; step < n; ++step) {
@@ -3477,12 +3626,13 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
 		) {
 		    if (ForReal)
 			marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
-					     oa->oa_ArtNo, &mh, rcvd,
-					     slotReceiptNo(oa->oa_ArtNo, i, oh->oh_MaxArts, group->gr_EndNo));
+					     &snapshot, slotReceiptNo(&scan, oa, i));
 		    ++count;
 		}
 	    }
-	    if (stepExpiredPrefix(group, first, step, oh->oh_MaxArts, i, oa, marked)) {
+	    if (!marked)
+		saveMarker(&scan, fd, i, &snapshot);
+	    if (stepExpiredPrefix(group, first, step, oa)) {
 		++jumped;
 		if (marked || oa->oa_ArtNo == -2)
 		    ++expired;
@@ -3492,6 +3642,7 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
 		    ++stale;
 	    }
 	}
+	closeReceiptBlock(&scan);
     }
 
     if (jumped)
@@ -3660,14 +3811,17 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 	const char *cacheBase = NULL;
 	int cacheSize = 0;
 	artno_t cacheArtBase = -1;
+	ReceiptScan scan = RECEIPT_SCAN(group, oh);
 
 	for (artNo = startNo; artNo <= endNo; ++artNo) {
 	    long long i = ((artNo & 0x7FFFFFFFFFFFFFFFLL) % n);
 	    const OverArt *oa = &oaBase[i];
 
 	    if (! OA_ARTVALID(oa)) {
-		if (expiredReceiptNo(oa) == artNo)
+		if (hasReceipt(&scan, oa, artNo)) {
 		    oaBaseNew[i] = *oa;
+		    tagReceipt(&oaBaseNew[i], artNo);
+		}
 		continue;
 	    }
 
@@ -3842,6 +3996,7 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 					oldDataEntries - 1, newDataEntries - 1, artNo) < 0)
 		ok = 0;
 	}
+	closeReceiptBlock(&scan);
 	if (rewriteDataFile(group, (char*)NULL, 0, (OverArt*)NULL, (OverArt*)NULL, (char*)NULL, 0, 0, (artno_t)0) < 0)
 	    ok = 0;
 	if (cacheBase != NULL) {
@@ -4331,6 +4486,7 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 	OverArt *oa = NULL;
 #endif
 	OverArt *ob = calloc(newSize, sizeof(OverArt));
+	ReceiptScan scan = RECEIPT_SCAN(group, oh);
 	long long n;
 	long long i;
 	int recLen;
@@ -4461,8 +4617,12 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 	for (i = group->gr_StartNo; i <= group->gr_EndNo; ++i) {
 	    OverArt *op = &oa[(i & 0x7FFFFFFFFFFFFFFFLL) % oh->oh_MaxArts];
 
-	    if (OA_ARTNOEQ(i, op->oa_ArtNo) || expiredReceiptNo(op) == i) {
-		ob[(i & 0x7FFFFFFFFFFFFFFFLL) % newSize] = *op;
+	    if (OA_ARTNOEQ(i, op->oa_ArtNo) || hasReceipt(&scan, op, i)) {
+		OverArt *copy = &ob[(i & 0x7FFFFFFFFFFFFFFFLL) % newSize];
+
+		*copy = *op;
+		if (op->oa_ArtNo < 0)
+		    tagReceipt(copy, i);
 		if (VerboseOpt > 2)
 		    printf("resize %s copying ArtNo at %lld (got %d wanted %d)\n", 
 				group->gr_GroupName,
@@ -4478,6 +4638,8 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 				OA_ARTNOSET(i));
 	    }
 	}
+
+	closeReceiptBlock(&scan);
 
 	/*
 	 * Rewrite.  Only if ForReal.  Note that oh_MaxArts isn't updated 
