@@ -563,8 +563,10 @@ main(int ac, char **av)
     int retainedCfd = -1;
     int retire = 0;
     const char *configOverride = NULL;
+    time_t cdflushTime;		/* runs on from one queue file to the next */
 
     TimeNow = time(NULL);
+    cdflushTime = TimeNow;
     OpenLog("newslink", (DebugOpt > 0? LOG_PERROR: 0) | LOG_NDELAY | LOG_PID);
     LoadDiabloConfig(ac, av);
 
@@ -758,7 +760,6 @@ main(int ac, char **av)
     while (ConnLife > 0 || --NumBatches >= 0) {
 	time_t ddTime;
 	time_t ddCount = 0;
-	time_t cdflushTime;
 	int fd;
 	int cfd = -1;
 
@@ -891,7 +892,7 @@ main(int ac, char **av)
 	WouldHaveRefiled = 0;
 
 	Stats->SentStats.TimeStart = Stats->SentStats.DeltaStart =
-					ddTime = cdflushTime = time(NULL);
+					ddTime = time(NULL);
 	if (HostStats != NULL && HostStats->SentStats.TimeStart == 0) {
 	    LockFeedRegion(HostStats, XLOCK_EX, FSTATS_OUT);
 	    HostStats->SentStats.TimeStart = Stats->SentStats.TimeStart;
