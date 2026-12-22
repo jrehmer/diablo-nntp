@@ -21,6 +21,7 @@ TestAdmHistbackup 0.18
 TestAdmHistbackupDicmdFails 0.02
 TestAdmHistbackupLongPath 0.12
 TestAdmHourlyExpire 16.24
+TestAdmReaderMarkers 0.28
 TestAdmReaderScripts 0.07
 TestAdmRotArguments 0.72
 TestAdmRotCompress 1.16
@@ -270,6 +271,7 @@ TestDeepRevXrefDuplicateGroup 0.04
 TestDeepRevXrefDuplicateGroupLongList 0.06
 TestDexpire 12.05
 TestDexpirecacheDefaultDir 0.01
+TestDexpirecacheMarkers 0.90
 TestDexpireCtlIndent 0.18
 TestDexpireCtlLongComment 0.14
 TestDexpireCtlLongPattern 0.12
