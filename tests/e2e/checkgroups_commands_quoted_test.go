@@ -121,7 +121,7 @@ func cmdWantArgs(t *testing.T, lines []string, want [][]string) {
 // over the limit and when not allowed (the six places that write them), each read back through
 // a shell, give dgrpctl the group names and the descriptions of the list exactly. Fails before
 // the quoting for every case with double quotes, $, backquotes, backslashes or a semicolon in a
-// name; the plain and single quote cases pass before too.
+// name; the plain, the single quote and the -C cases pass before too.
 func TestCheckgroupsCommandsQuoted(t *testing.T) {
 	for _, tc := range cmdQuoteCases {
 		for _, mode := range cmdQuoteModes {
