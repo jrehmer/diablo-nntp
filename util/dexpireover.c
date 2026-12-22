@@ -874,8 +874,18 @@ expireOverArt(int fd, off_t pos, OverArt *snapshot, artno_t receipt)
 static int
 createTempFile(const char *path)
 {
-    if (unlink(path) < 0 && errno != ENOENT)
-	return(-1);
+    if (unlink(path) < 0) {
+	if (errno != ENOENT)
+	    return(-1);
+    } else if (VerboseOpt && path[0] == '.' && !strchr(path, '/')) {
+	/* Resize can reuse a leftover before the cleanup pass sees it. */
+	char dir[PATH_MAX];
+
+	if (getcwd(dir, sizeof(dir)))
+	    printf("Removing old temp file: %s/%s\n", dir, path);
+	else
+	    printf("Removing old temp file: %s\n", path);
+    }
     return(open(path, O_RDWR|O_CREAT|O_EXCL, 0644));
 }
 
