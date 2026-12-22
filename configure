@@ -266,15 +266,15 @@ EOT
 }
 
 # radcli: the RADIUS client library of Linux distributions; its dictionary file is found here
-# too, as the adapter in dreaderd/dns.c reads it.  Only from 1.4.0 on does it put a
+# too, as the adapter in dreaderd/dns.c reads it.  Only from 1.5.0 on does it put a
 # Message-Authenticator in every request and want one in the reply (see INSTALL)
 probe_radcli() {
     radcli_why=""
     cat > "$tmp/c.c" <<'EOT'
 #include <radcli/radcli.h>
 #include <radcli/version.h>
-#if RADCLI_VERSION_MAJOR < 1 || (RADCLI_VERSION_MAJOR == 1 && RADCLI_VERSION_MINOR < 4)
-#error "radcli 1.4.0 or later is needed"
+#if RADCLI_VERSION_MAJOR < 1 || (RADCLI_VERSION_MAJOR == 1 && RADCLI_VERSION_MINOR < 5)
+#error "radcli 1.5.0 or later is needed"
 #endif
 int main(void) { rc_handle *rh = rc_new(); return rh == 0; }
 EOT
@@ -290,8 +290,8 @@ EOT
 	    v=$($CC -E $cpp "$tmp/cv.c" 2>/dev/null | sed -n '/diablo_radcli_version/,$p' | grep -v '^#' | tr '\n' ' ' | sed -n 's/.*"\([0-9][^" ]*\)".*/\1/p')
 	    if [ -n "$v" ]; then
 		maj=${v%%.*}; min=${v#*.}; min=${min%%.*}
-		if [ "$maj" -lt 1 ] || { [ "$maj" -eq 1 ] && [ "$min" -lt 4 ]; }; then
-		    radcli_why="radcli $v found, 1.4.0 or later is needed"
+		if [ "$maj" -lt 1 ] || { [ "$maj" -eq 1 ] && [ "$min" -lt 5 ]; }; then
+		    radcli_why="radcli $v found, 1.5.0 or later is needed"
 		else
 		    radcli_why="radcli $v headers found but -lradcli does not link"
 		fi

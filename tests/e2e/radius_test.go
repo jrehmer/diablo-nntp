@@ -108,7 +108,7 @@ func (f *fakeRadius) answer(p []byte) []byte {
 		}
 	}
 	if wantMA {
-		// Message-Authenticator (BlastRADIUS), which radcli 1.4 and later wants as the first
+		// Message-Authenticator (BlastRADIUS), which radcli 1.5 and later wants as the first
 		// attribute: HMAC-MD5 over the reply with the request's authenticator in the header
 		// and zeros in the attribute itself
 		attrs = append([]byte{80, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, attrs...)
@@ -178,7 +178,7 @@ func radiusBuild(tb testing.TB) (ok, radcli bool) {
 
 // radiusNoMsgAuth is true for a build whose RADIUS library cannot add a Message-Authenticator: a
 // libradius without rad_put_message_authentic() (e.g. the old pkgsrc one of SmartOS), or a radcli
-// before 1.4.0, where RADIUS_ENABLED was set by hand (./configure leaves RADIUS off for it). Such
+// before 1.5.0, where RADIUS_ENABLED was set by hand (./configure leaves RADIUS off for it). Such
 // a dreaderd refuses every RADIUS login.
 func radiusNoMsgAuth(tb testing.TB) bool {
 	tb.Helper()
@@ -333,10 +333,10 @@ func TestReaderRadiusNativeConfig(t *testing.T) {
 
 // TestReaderRadiusMessageAuthenticator: every Access-Request carries a Message-Authenticator and
 // an Access-Accept without one is refused (Blast-RADIUS, CVE-2024-3596): dreaderd adds it with
-// libradius, which checks one in the reply but would accept a reply without it; radcli 1.4 and
+// libradius, which checks one in the reply but would accept a reply without it; radcli 1.5 and
 // later add and require it themselves. A server that answers with one logs the user in. A build
 // whose library cannot add one (a libradius without rad_put_message_authentic(), a radcli before
-// 1.4.0) refuses every RADIUS login (D-520: with such a radcli the login went through).
+// 1.5.0) refuses every RADIUS login (D-520: with such a radcli the login went through).
 func TestReaderRadiusMessageAuthenticator(t *testing.T) {
 	if ok, _ := radiusBuild(t); !ok {
 		t.Skip("dreaderd is built without RADIUS support (RADIUS_ENABLED)")
