@@ -3784,7 +3784,8 @@ typedef struct GroupListRef {
 /*
  * A readerdef that names a group list no groupdef defines is an error (D-164):
  * looked up at login, the first list (usually everything) was used for it.
- * "DEFAULT", the readerdef default, keeps falling back to the first list.
+ * "DEFAULT", the readerdef default, is always there: the groupdef of that name
+ * or the built-in list of every group.
  * Returns the number of unknown names, each logged.
  */
 static int
@@ -4183,6 +4184,20 @@ InstallAccessCache(void) {
 		    bzero(&vserver, sizeof(vserver));
 		    break;
 		case OPT_GROUPS:
+		    if (strcmp(groupdef.gr_Name, "DEFAULT") == 0) {
+			long fpos;
+
+			/*
+			 * It takes the place of the built-in list.  A list has
+			 * no fixed size, so the built-in one is not written
+			 * over: it gets a name that no groupdef can have, and
+			 * a lookup finds the one of the file.
+			 */
+			fpos = ftell(grf);
+			fseek(grf, (long)ACCESS_CACHE_HDRSIZE, SEEK_SET);	/* the DEFAULT list, after the header */
+			fwrite(" unused\0", 8, 1, grf);
+			fseek(grf, fpos, SEEK_SET);
+		    }
 		    fwrite(groupdef.gr_Name, strlen(groupdef.gr_Name) + 1, 1, grf);
 		    if (addDefName(&grNames, &grNameCount, groupdef.gr_Name) < 0)
 			parseError = 1;
