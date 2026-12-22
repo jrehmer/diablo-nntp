@@ -30,6 +30,8 @@
 
 #include "defs.h"
 
+#define PGPV_MAXSIGNED	64	/* names in the list of signed headers */
+
 typedef struct Header {
     struct Header *he_Next;	/* next header				*/
     char	  *he_Name;	/* name of header & body, incl of newlines */
@@ -339,6 +341,49 @@ main(int ac, char **av)
     if (CountHeader("X-PGP-Sig") > 1) {
 	fprintf(stderr, "pgpverify: duplicate X-PGP-Sig header, can't verify\n");
 	exit(3);
+    }
+
+    /*
+     * The list of signed headers is the article's own, and the verifiers
+     * write a header once for each time the list names it.  So a list that
+     * names a header twice (compared without case, as header names are),
+     * that has a name with a ':' in it, or that has more than PGPV_MAXSIGNED
+     * names is refused here, before anything is written: a list that
+     * repeated the name of a long header thousands of times made a temporary
+     * file thousands of times the size of the article.  A header name has no
+     * ':' (RFC 5322 3.6.8), and FindHeader() takes a name and the ':' after
+     * it, so "X-A", "X-A:" and "X-A::" would be three names for the one
+     * header line "X-A::: ...".  The check below counts the headers of the
+     * article, not the names in the list.  Real signed control messages name
+     * a few headers, each once (those in tests/e2e/testdata: six).
+     */
+    {
+	char *copy = strdup(sheaders);
+	char *names[PGPV_MAXSIGNED];
+	char *name;
+	int n = 0;
+	int k;
+
+	if (copy == NULL)
+	    exit(2);
+	for (name = strtok(copy, ","); name; name = strtok(NULL, ",")) {
+	    if (strchr(name, ':') != NULL) {
+		fprintf(stderr, "pgpverify: signed header name %s has a colon, can't verify\n", name);
+		exit(3);
+	    }
+	    if (n == PGPV_MAXSIGNED) {
+		fprintf(stderr, "pgpverify: more than %d signed headers, can't verify\n", PGPV_MAXSIGNED);
+		exit(3);
+	    }
+	    for (k = 0; k < n; ++k) {
+		if (strcasecmp(names[k], name) == 0) {
+		    fprintf(stderr, "pgpverify: signed header %s listed twice, can't verify\n", name);
+		    exit(3);
+		}
+	    }
+	    names[n++] = name;
+	}
+	free(copy);
     }
     {
 	char *copy = strdup(sheaders);
