@@ -5880,6 +5880,8 @@ ArticleFile(History *h, off_t *pbpos)
 	    if ((af->af_Fd = open(cdcache(path), O_RDWR|O_CREAT, 0644)) >= 0) {
 		struct stat st;
 
+		/* not for a log program we start (see HistoryOpen()) */
+		(void)fcntl(af->af_Fd, F_SETFD, FD_CLOEXEC);
 		if (xflock(af->af_Fd, XLOCK_EX|XLOCK_NB) < 0 || 
 		    (fstat(af->af_Fd, &st), st.st_nlink) == 0 ||
 		     st.st_size + h->bsize >= SPOOL_MAX_FILE_SIZE
