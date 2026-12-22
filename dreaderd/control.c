@@ -1202,7 +1202,8 @@ CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, i
  *
  *	A check is INN's docheckgroups.  The body has 'groupname description' lines
  *	(a description with "(Moderated)" is a moderated group), and every group in
- *	it that the line acts on is checked against the active file:
+ *	it that the line acts on is checked against the active file.  The description
+ *	is optional (RFC 5537 section 4.2); without one the group keeps the one it has:
  *
  *	    - the description of a group that exists is updated;
  *	    - the moderated flag of a group that exists is corrected; any other status
@@ -1808,14 +1809,20 @@ CgLocalGroups(char **ppat)
 
 /*
  * The next 'groupname description' line of the body at *pi: the name in group
- * (MAXGNAME), the cleaned description in *pdesc (in line, CG_MAXLINE).  Returns 0 at
- * the end of the body, -1 for a line to skip.
+ * (MAXGNAME), the cleaned description in *pdesc (in line, CG_MAXLINE; "" when the
+ * line has the name alone) and in *pflag 'm' for a line with "(Moderated)", else
+ * 'y'.  Of a line too long for line only the end of the description is lost, the
+ * group is listed all the same (D-474).  Returns 0 at the end of the body, -1 for a
+ * line to skip: also for a word alone that no active group has as its name and no
+ * new group may have (RFC 5537 section 5.2), such as a MIME boundary with a dot.
  */
 static int
-CgNextLine(const char *body, int bodyLen, int *pi, char *line, char *group, char **pdesc)
+CgNextLine(const char *body, int bodyLen, int *pi, char *line, char *group, char **pdesc, char *pflag)
 {
     int i = *pi;
     int l;
+    int n;
+    int recLen;
     char *newsgroup;
     char *description;
 
@@ -1826,10 +1833,18 @@ CgNextLine(const char *body, int bodyLen, int *pi, char *line, char *group, char
     if (l < bodyLen)
 	++l;
     *pi = l;
-    if (l - i >= CG_MAXLINE)
-	return(-1);
-    memcpy(line, body + i, l - i);
-    line[l-i] = 0;
+    while (i < l && (body[i] == ' ' || body[i] == '\t'))
+	++i;			/* the name is at the start of line, never cut */
+    n = l - i;
+    if (n >= CG_MAXLINE)
+	n = CG_MAXLINE - 1;
+    memcpy(line, body + i, n);
+    line[n] = 0;
+    *pflag = 'y';
+    for (n = i; n + 11 <= l; ++n) {
+	if (strncmp(body + n, "(Moderated)", 11) == 0)
+	    *pflag = 'm';
+    }
 
     if ((newsgroup = strtok(line, " \t\r\n")) == NULL)
 	return(-1);
@@ -1840,6 +1855,9 @@ CgNextLine(const char *body, int bodyLen, int *pi, char *line, char *group, char
     if (strchr(newsgroup, '.') == NULL)		/* sanity check 	*/
 	return(-1);
     if ((description = strtok(NULL, "\r\n")) == NULL)
+	description = newsgroup + strlen(newsgroup);
+    if (description[0] == 0 && !StrictGroupName(newsgroup, strlen(newsgroup)) &&
+	KPDBReadRecord(KDBActive, newsgroup, 0, &recLen) == NULL)
 	return(-1);
     strcpy(group, newsgroup);
 
@@ -1934,8 +1952,9 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	char tmp[CG_MAXLINE];
 	char newsgroup[MAXGNAME];
 	char *description;
+	char flag;
 
-	if ((r = CgNextLine(body, bodyLen, &pos, tmp, newsgroup, &description)) == 0)
+	if ((r = CgNextLine(body, bodyLen, &pos, tmp, newsgroup, &description, &flag)) == 0)
 	    break;
 	if (r < 0)
 	    continue;
@@ -1958,7 +1977,7 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	}
 	ents[nEnts].ce_Group = strdup(newsgroup);
 	ents[nEnts].ce_Desc = strdup(description);
-	ents[nEnts].ce_Flags = strstr(description, "(Moderated)") ? 'm' : 'y';
+	ents[nEnts].ce_Flags = flag;
 	if (ents[nEnts].ce_Group == NULL || ents[nEnts].ce_Desc == NULL) {
 	    ++nEnts;			/* freed at out */
 	    goto out;
@@ -1973,7 +1992,8 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	goto out;
 
     /*
-     * Sorted by name, a name twice in the list counts once (the first).
+     * Sorted by name, a name twice in the list counts once (the first, or the
+     * one with a description).
      */
     qsort(ents, nEnts, sizeof(CgEnt), CgCompare);
     {
@@ -1981,6 +2001,12 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 
 	for (i = 0; i < nEnts; ++i) {
 	    if (k > 0 && strcmp(ents[k-1].ce_Group, ents[i].ce_Group) == 0) {
+		if (ents[k-1].ce_Desc[0] == 0) {
+		    CgEnt e = ents[k-1];
+
+		    ents[k-1] = ents[i];
+		    ents[i] = e;
+		}
 		free(ents[i].ce_Group);
 		free(ents[i].ce_Desc);
 		continue;
@@ -2051,7 +2077,8 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 
     /*
      * The groups of those hierarchies that the line acts on and the list does not have
-     * (a dropped group is not in the list).
+     * (a dropped group is not in the list).  Not a group without a dot in its name:
+     * CgNextLine() skips the line of one, so it may be listed.
      */
     for (recOff = KPDBScanFirst(KDBActive, 0, &recLen);
 	recOff;
@@ -2074,7 +2101,7 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	    if ((int)strlen(hier[h]) == hl && strncmp(hier[h], grpbuf, hl) == 0)
 		break;
 	}
-	if (h == nHier || !CgActsOn(grpbuf, include, exclude, NULL, scope))
+	if (h == nHier || grpbuf[hl] == 0 || !CgActsOn(grpbuf, include, exclude, NULL, scope))
 	    continue;
 	if (local && WildOrCmp(local, grpbuf) == 0)
 	    continue;
@@ -2177,7 +2204,7 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 
 	    wrongFlags = (CtlStatusChange(rec, recLen, ents[i].ce_Flags, status, sizeof(status)) > 0);
 	    p = KPDBGetFieldDecode(rec, recLen, "GD", NULL, NULL);
-	    wrongDesc = (p == NULL || strcmp(p, ents[i].ce_Desc) != 0);
+	    wrongDesc = (ents[i].ce_Desc[0] && (p == NULL || strcmp(p, ents[i].ce_Desc) != 0));
 
 	    if (!doit && wrongFlags && ents[i].ce_Ok && ctl->ct_LogFo)
 		fprintf(ctl->ct_LogFo, "dgrpctl modgroup %s %c \"\" \"%s\"\n", g, ents[i].ce_Flags, ents[i].ce_Desc);
@@ -2283,8 +2310,9 @@ CgReport(Control *ctl, const char *body, int bodyLen, const char *include, const
 	char tmp[CG_MAXLINE];
 	char newsgroup[MAXGNAME];
 	char *description;
+	char flag;
 
-	if ((r = CgNextLine(body, bodyLen, &pos, tmp, newsgroup, &description)) == 0)
+	if ((r = CgNextLine(body, bodyLen, &pos, tmp, newsgroup, &description, &flag)) == 0)
 	    break;
 	if (r < 0 || !CgActsOn(newsgroup, include, exclude, drop, scope))
 	    continue;

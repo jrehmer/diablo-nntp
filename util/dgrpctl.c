@@ -948,8 +948,18 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    continue;
 	if (strchr(newsgroup, '.') == NULL)             /* sanity check */
 	    continue;
-	if ((description = strtok(NULL, "\r\n")) == NULL)
-	    continue;
+	if ((description = strtok(NULL, "\r\n")) == NULL) {
+	    /*
+	     * The name alone: the description is optional (RFC 5537 section
+	     * 4.2), the group is listed and keeps the one it has (D-474).
+	     * Not a word that no active group has as its name and no new
+	     * group may have, such as a MIME boundary with a dot.
+	     */
+	    if (!StrictGroupName(newsgroup, strlen(newsgroup)) &&
+		KPDBReadRecord(KDBActive, newsgroup, 0, &recLen) == NULL)
+		continue;
+	    description = newsgroup + strlen(newsgroup);
+	}
      
 	if (hierarchy == NULL) {
 	    char *p;
@@ -1063,7 +1073,7 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    p = KPDBGetFieldDecode(rec, recLen, "GD", NULL, NULL);
 	    /* compare the whole decoded description: no copy, so no truncation */
 	    p = KPDBGetFieldDecode(rec, recLen, "GD", NULL, NULL);
-	    if (p == NULL || strcmp(p, description) != 0)
+	    if (description[0] && (p == NULL || strcmp(p, description) != 0))
 		needdesc = 1;
 
 	    if (needflags || needdesc) {
@@ -1071,7 +1081,8 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 		    char tsBuf[64];
 
 		    sprintf(tsBuf, "%08x", (int)time(NULL));
-		    KPDBWriteEncode(KDBActive, newsgroup, "GD", description,
+		    if (description[0])
+			KPDBWriteEncode(KDBActive, newsgroup, "GD", description,
 							KP_LOCK_CONTINUE);
 		    KPDBWrite(KDBActive, newsgroup, "LMTS", tsBuf,
 							KP_LOCK_CONTINUE);
