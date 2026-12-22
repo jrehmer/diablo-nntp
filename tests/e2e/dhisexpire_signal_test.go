@@ -1,15 +1,17 @@
 package e2e
 
 // Signals while dhisexpire -a puts the new history in place (D-456). From the moment it marks
-// the old history dead until the new one has its name, SIGINT, SIGHUP and SIGTERM must mark the
-// old one alive again; once the new history is there the old one must stay dead, as the dead
-// mark is what makes the processes that have it open switch to the new one.
+// the old history dead until just before the rename that installs the new one, SIGINT, SIGHUP
+// and SIGTERM must mark the old one alive again. From then on they are ignored: once the new
+// history is there the old one must stay dead, as the dead mark is what makes the processes
+// that have it open switch to the new one.
 
 import (
-	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -92,19 +94,10 @@ fsync(int fd)
 }
 `
 
-// markedDead reports whether the history file path carries the dead mark.
+// markedDead reports whether the history file path carries the dead mark (HDEADMAGIC).
 func markedDead(t *testing.T, path string) bool {
 	t.Helper()
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	magic := make([]byte, len(deadMagic))
-	if _, err := io.ReadFull(f, magic); err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	return bytes.Equal(magic, deadMagic)
+	return histMagic(t, path) == 0xDEADF5E6
 }
 
 // swapSignalRun runs dhisexpire -a (with args) on hist under the shim so with env, and returns
@@ -271,8 +264,9 @@ func TestDhisexpireSignalBeforeSwap(t *testing.T) {
 				step, env = "rename failed", []string{"SWAPSIG_FAIL=" + hist}
 			}
 			out, err := swapSignalRun(t, s, so, hist, step, env)
-			if err == nil {
-				t.Errorf("dhisexpire ended with exit status 0 without installing the new history\n%s", out)
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+				t.Errorf("dhisexpire without the new history in place: %v, want exit status 1\n%s", err, out)
 			}
 			if fi, err := os.Stat(hist); err != nil || !os.SameFile(old, fi) {
 				t.Fatalf("the old history is no longer in place: %v\n%s", err, out)
