@@ -107,6 +107,13 @@ that an octal value was being provided.)
 .B checkgroups
 accepts list of groups in "checkgroups" format from the
 \fIfilename\fR or from \fB-\fR (stdin).
+Without \fBexec\fR it only prints the \fBdgrpctl\fR commands that would make
+the changes.  With \fBexec\fR it makes them: a missing group is created, a
+listed group gets the description and the status (y or m) of the list, also
+when its status was n, x, j or an alias, and every group of the first listed
+group's top-level hierarchy that is not in the list is deleted.  A line with
+the name alone leaves an existing group as it is.  Try it without \fBexec\fR
+first.
 
 .B listactive
 produces 

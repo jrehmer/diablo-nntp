@@ -73,6 +73,9 @@
 ##  localgroups next to this one, one name or wildcard per line, '#' for
 ##  comments.  A group that is not in the message is never changed except by the
 ##  removal, and its description stays.
+##  A message with a scope ("Control: checkgroups de !de.alt") changes nothing
+##  outside it: here only groups of de.* that are not in de.alt.*.  A status of a
+##  group other than y and m (n, x, j, =group) stays, also for a newgroup.
 ##  A group is only created, or its moderated flag corrected, where a newgroup of
 ##  it from the sender would be executed, and only removed where an rmgroup would
 ##  be: the last newgroup (rmgroup) or "all" line that matches the sender and the
