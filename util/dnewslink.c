@@ -768,6 +768,8 @@ main(int ac, char **av)
 	time_t ddCount = 0;
 	int fd;
 	int cfd = -1;
+	/* a realtime feed without -K at the last of its -N queue files */
+	int lastBatch = (RealTimeOpt && ConnLife == 0 && NumBatches == 0);
 
 	HeaderSize = 0;
 	RotatedBatch = 0;
@@ -1350,10 +1352,13 @@ main(int ac, char **av)
 			}
 
 			/*
-			 * reopen failed: termination, cleanup
+			 * reopen failed: termination, cleanup.  No replacement
+			 * (lastBatch): the next dspoolout run tries the peer
+			 * again.
 			 */
 
 			NumBatches = 0;
+			lastBatch = 0;
 
 			if (RealTimeOpt == 0) {
 			    if (fo == NULL)
@@ -1681,6 +1686,16 @@ main(int ac, char **av)
 		    else
 			dl_logit("connlife expired; retiring with empty queue");
 		}
+		/*
+		 * -N has run out at a rotation.  A replacement goes on with
+		 * the active file at once, as after connlife: until the next
+		 * dspoolout run nothing would read it, and that run renames
+		 * it, so with nobatch its articles would never be sent.
+		 */
+		if (lastBatch && RotatedBatch && !TermFlag) {
+		    retire = 1;
+		    dl_logit("last queue file of this run (-N) done; retiring after queue rotation");
+		}
 		if (retainedCfd < 0)
 		    closeOutboundSession(cfd);
 		/* Preserve the original nonnegative cfd for outer-loop flow. */
@@ -1708,15 +1723,15 @@ main(int ac, char **av)
 	CloseNotify(&NotifyFd, &NotifyLockFd, NotifyOpt);
     }
 
-    /* A clean, time-based retirement should not leave a realtime feed
-     * unattended until the next cron invocation of dspoolout.  The queue
+    /* A clean retirement (connlife, or the end of -N) should not leave a
+     * realtime feed unattended until the next run of dspoolout.  The queue
      * lock and connection have already been released.  Ask dspoolout to
      * launch just this label's realtime worker, rereading dnewsfeeds and
      * using its normal nonblocking queue-lock check.  Its -J mode does
      * not rotate queues or launch batch workers; cron remains the fallback
      * if fork/exec fails.  Never respawn on signals or failed connections.
      */
-    if (retire && ConnLife > 0 && RealTimeOpt && !TermFlag && !OrphanRetire &&
+    if (retire && RealTimeOpt && !TermFlag && !OrphanRetire &&
 	BatchSeq < 0 && !PipeOpt) {
 	pid_t pid = fork();
 	if (pid == 0) {
@@ -1774,11 +1789,11 @@ main(int ac, char **av)
 	    } else {
 		errno = ENAMETOOLONG;
 	    }
-	    dl_logit("connlife replacement failed: %s", strerror(errno));
+	    dl_logit("realtime replacement failed: %s", strerror(errno));
 	    _exit(127);
 	}
 	if (pid < 0)
-	    dl_logit("connlife replacement fork failed: %s", strerror(errno));
+	    dl_logit("realtime replacement fork failed: %s", strerror(errno));
     }
     exit(0);
 }
