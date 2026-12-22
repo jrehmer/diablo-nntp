@@ -974,8 +974,8 @@ sub ParseDiabloLogFile
 			# time takes precedence because the hostname may be omitted.
 			# Only tagged records supply a message for feeder totals and uptime.
 			($Proc, $Message) = ("", "");
-			if ($Line =~ /^... .. ..:..:..(?:\.\d+)?\s+([A-Za-z0-9_.-]+)\[\d+\]:[ \t]*(.*)\z/o ||
-			    $Line =~ /^... .. ..:..:..(?:\.\d+)?\s+\S+\s+([A-Za-z0-9_.-]+)\[\d+\]:[ \t]*(.*)\z/o) {
+			if ($Line =~ /^... .. ..:..:..(?:\.\d+)?\s+(?:<\S+>\s+)?([A-Za-z0-9_.-]+)\[\d+\]:[ \t]*(.*)\z/o ||
+			    $Line =~ /^... .. ..:..:..(?:\.\d+)?\s+(?:<\S+>\s+)?\S+\s+([A-Za-z0-9_.-]+)\[\d+\]:[ \t]*(.*)\z/o) {
 				($Proc, $Message) = ($1, $2);
 			}
 			$IsDiablo = $Proc ne "" ? $Proc =~ /diablo/io : $Line =~ /diablo|DIABLO/o;
@@ -1094,7 +1094,7 @@ sub ParseDiabloLogFile
 						$InHost, $InSecs, $InIhave, $InChk, $InRec, $InRej,
 						$InSpam, $InErr, $InAdded, $InBytes, $InRejBytes if $Debug;
 
-				} elsif ($Line =~ /diablo.*SpamFilter\/(.*)/o) {
+				} elsif ($Message =~ /^SpamFilter\/(.*)/o) {
 
 					&AddToSpamList ($1, $FullDate, $LineDate);
 
@@ -1215,15 +1215,17 @@ sub ParseDiabloLogFile
 			} elsif ($IsNewslink) {
 				# ... newslink[7390]: article batch corrupted:
 
-				if ($Line =~ /newslink\[(\d+)\]:\s+(\S+):(.*)\s+final\s+secs=(\d+)\s+acc=(\d+)\s+dup=(\d+)\s+rej=(\d+)\s+tot=(\d+)/o) {
+				# dl_logit puts host:batch directly before the record type.
+				# A queue directory may contain spaces. Do not read through
+				# a diagnostic prefix such as "connect:" to reach a filename.
+				if ($Message =~ /^(\S+):(\S+|[^:\n]+\/\S+)\s+final\s+secs=(\d+)\s+acc=(\d+)\s+dup=(\d+)\s+rej=(\d+)\s+tot=\d+/o) {
 
-#					$NewslinkPid = $1;
-					$OutHost = $Aliases{lc $2} ? $Aliases{lc $2} : $2 ;
-					$OutBatch = $3;
-					$OutSecs = $4;
-					$OutAccepted = $5;
-					$OutDup = $6;
-					$OutRej = $7;
+					$OutHost = $Aliases{lc $1} ? $Aliases{lc $1} : $1 ;
+					$OutBatch = $2;
+					$OutSecs = $3;
+					$OutAccepted = $4;
+					$OutDup = $5;
+					$OutRej = $6;
 
 					# Numbered batches end in .S plus at least five digits.
 					# The active realtime queue uses the bare label.
@@ -3238,17 +3240,17 @@ sub AddToSpamList
 	# ... by-post-rate copy #33: <5rplh4$12p@ron.ipa.com> 206.1.57.29
 	# ... by-dup-body copy #1: <5rpvin$8ro$1@telemedia.de> essn.mediaways.net
 	# ... dnewsfeeds copy #-1: <5r4dpg$le8$1@news.utu.fi> apus.astro.utu.fi
-	if ($Spam =~ /by-post-rate copy #([\-0-9]*):\s+([A-z0-9\.\-_\<>\$@]*)\s+([A-z0-9\.\-_]*)/) {
+	if ($Spam =~ /^by-post-rate copy #([\-0-9]*):\s+([A-z0-9\.\-_\<>\$@]*)\s+([A-z0-9\.\-_]*)/) {
 		$Num = $1;
 		$MsgId = $2;
 		$Host = $3;
 		$ByRate = 1;
-	} elsif ($Spam =~ /by-dup-body copy #([\-0-9]*):\s+([A-z0-9\.\-_\<>\$@]*)\s+([A-z0-9\.\-_]*)/) {
+	} elsif ($Spam =~ /^by-dup-body copy #([\-0-9]*):\s+([A-z0-9\.\-_\<>\$@]*)\s+([A-z0-9\.\-_]*)/) {
 		$Num = $1;
 		$MsgId = $2;
 		$Host = $3;
 		$ByDups = 1;
-	} elsif ($Spam =~ /dnewsfeeds copy #([\-0-9]*):\s+([A-z0-9\.\-_\<>\$@]*)\s+([A-z0-9\.\-_]*)/) {
+	} elsif ($Spam =~ /^dnewsfeeds copy #([\-0-9]*):\s+([A-z0-9\.\-_\<>\$@]*)\s+([A-z0-9\.\-_]*)/) {
 		$Num = $1;
 		$MsgId = $2;
 		$Host = $3;

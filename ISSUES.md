@@ -2712,8 +2712,8 @@ Fixed (this PR): a 436, to the offer or after the article, is handled as the 431
 Tests: `TestDexpirecacheMarkers`, `TestAdmReaderMarkers`.
 
 ### D-524 feeder-stats can count quoted log text as feeder activity
-`contrib/feeder-stats/feeder-stats.pl`, `ParseDiabloLogFile()`: a diagnostic quoting an incoming summary or uptime line could change the reported figures. The script now checks the beginning of the message following the process tag. Names and diagnostic text appear literally in the HTML report, including quotation marks, ampersands and angle brackets.
-Test: `contrib/feeder-stats/test-html.sh`.
+`contrib/feeder-stats/feeder-stats.pl`, `ParseDiabloLogFile()`: a diagnostic quoting an incoming or outgoing summary, spam record or uptime line could change the reported figures. The script now checks the beginning of the message following the process tag. Names and diagnostic text appear literally in the HTML report, including quotation marks, ampersands and angle brackets.
+Tests: `contrib/feeder-stats/test-html.sh` and `contrib/feeder-stats/test-host.sh`.
 
 ### D-525 feeder-stats combines dotted queue labels
 `contrib/feeder-stats/feeder-stats.pl`, `ParseDiabloLogFile()`: the first dot ended the outgoing queue label. For example, `news.one` and `news.two` shared one set of pending counts and one row with `-L`. Only a trailing batch suffix (`.S` followed by at least five digits) is now stripped. A realtime label ending in such a suffix looks like a numbered batch in this log.
