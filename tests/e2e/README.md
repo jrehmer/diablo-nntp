@@ -45,6 +45,22 @@ sharing: they contain system/process names and test-site log contents.
 
 | test | programs | what it checks |
 |---|---|---|
+| `TestDoverctlConversionActionOrder` | doverctl, dreaderd | Both action orders convert then clean; dry runs preserve files and give no configuration-change reminder. |
+| `TestDoverctlUnknownActionPreservesOverview` | doverctl, dreaderd | An unknown action is refused before cleaning or conversion. |
+| `TestDcancelUnexpireRejectsSpool` | dcancel, diablo | Unexpiry with spool cancellation is refused without changing history or spool; history-only unexpiry remains usable. |
+| `TestDcancelUnexpireRejectsReader` | dcancel, dreaderd | Unexpiry with reader cancellation is refused without changing overview. |
+| `TestDcancelPreservesQueuedOffsets` | diablo, dcancel, dnewslink | First or middle removal is refused when a retained queued article would move; tail and whole-file removal remain possible. |
+| `TestDcancelEqualSizeRefusal` | diablo, dcancel | Equal-length records do not make an offset-moving rewrite safe. |
+| `TestDcancelFailedTempWritePreservesSpool` | diablo, dcancel | A temporary-copy write failure leaves the original spool and history intact. |
+| `TestDoverctlConversionMissingSource` | doverctl, dreaderd | A missing source overview for a nonempty group is reported and combined cleaning is skipped. |
+| `TestDoverctlConversionRepeatDestination` | doverctl, dreaderd | A completed conversion can be repeated when the destination overview names the group. |
+| `TestDoverctlConversionEmptyWithoutIndex` | doverctl, dreaderd | An empty group without overview files does not block conversion. |
+| `TestDsyncgroupsMalformedActivePreservesGroups` | dsyncgroups | Malformed relevant rows suppress deletion while valid creates and number updates continue. |
+| `TestDsyncgroupsCompleteActiveDeletesAbsentGroups` | dsyncgroups | Blank and wildcard-excluded rows do not suppress deletion from a complete list. |
+| `TestDsyncgroupsOversizedActiveKeepsNumberGuard` | dsyncgroups | An oversized number retains the existing per-group guard without suppressing unrelated deletion. |
+| `TestGroupSyncNewNumberFields` | dsyncgroups, diablo | New groups omit NX unless feeder numbering was explicitly requested; first feeder number follows the selected counter. |
+| `TestGroupSyncReaderNumberToFeeder` | dsyncgroups, dreaderd, diablo | A reader-numbered group copied to a feeder continues numbering from NE. |
+| `TestGroupSyncAliasStatus` | dsyncgroups | New and updated alias statuses keep their leading equals sign. |
 | `TestPeerIHAVE` | diablo | IHAVE from the peer (127.0.0.2) is accepted (335, 235); a second offer gets 435 |
 | `TestFeederRepliesWithoutDelayedACK` | diablo | Linux: two pipelined MODE STREAM replies reach a peer with quick ACKs disabled without waiting for its delayed-ACK timer; fails before TCP_NODELAY is enabled on accepted feeder sockets |
 | `TestStrangerRefused` | diablo | a host that no `dnewsfeeds` label lists gets `502 ... Transfer permission denied` |
