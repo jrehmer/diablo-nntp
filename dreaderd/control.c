@@ -40,7 +40,7 @@ const char *PerformControl(Connection *conn, Control *ctl, const char **cmd, con
 const char *CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, const char *body, int bodyLen, char *groups);
 const char *CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, int bodyLen);
 const char *CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, int bodyLen);
-const char *CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *body, int bodyLen, const char *sender, const char *from, int hasPGP, int hasDGP);
+const char *CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *body, int bodyLen, const char *sender, const char *from, int hasPGP, int hasDGP, const char *ctlMsg);
 int CtlFromMatches(const char *pat, const char *from);
 static void CtlLogArticle(FILE *fo, const char *art, int artLen);
 const char *locateXTrace(const char *art, int headLen, int *pxtLen);
@@ -241,7 +241,7 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
 	    hasDGP = hasXDGPSig;
 #endif
 	    if (badCmd == NULL)
-		badCmd = CgRun(conn, ctl, art, artLen, body, artLen - (body - art), (sender && sender[0]) ? sender : from, from, hasPGP, hasDGP);
+		badCmd = CgRun(conn, ctl, art, artLen, body, artLen - (body - art), (sender && sender[0]) ? sender : from, from, hasPGP, hasDGP, ctlMsg);
 	} else if (ctl->ct_Flags & CTFF_VERIFY) {
 	    /*
 	     * On success, verification routine will clear other CTFF_VERIFY
@@ -958,6 +958,42 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 }
 
 /*
+ * CtlStatusChange() - what a newgroup or checkgroups whose flag is 'y' or 'm' does
+ * to the status (S) of a group that exists, rec being its record: 1 the status
+ * becomes the flag, 0 it says the same already, -1 it stays as it is.  Only y and m
+ * change into each other: n, x, j and "=group" were set on this server (D-473,
+ * D-479), and "ym" is m (diablo-files(5)).  A group without a status gets the flag
+ * (LIST ACTIVE shows it as n).  The status is copied to status (size bytes) for the
+ * log.
+ */
+static int
+CtlStatusChange(const char *rec, int recLen, char flag, char *status, int size)
+{
+    int len = 0;
+    const char *p = KPDBGetField(rec, recLen, "S", &len, NULL);
+    char now = 'y';
+    int local = 0;
+    int i;
+
+    if (p == NULL)
+	len = 0;
+    for (i = 0; i < len; ++i) {
+	if (p[i] == 'm')
+	    now = 'm';
+	else if (p[i] != 'y')
+	    local = 1;
+    }
+    if (len >= size)
+	len = size - 1;
+    if (len > 0)
+	memcpy(status, p, len);
+    status[len] = 0;
+    if (local)
+	return(-1);
+    return(len == 0 || now != flag);
+}
+
+/*
  * NEWGROUP -
  */
 
@@ -972,6 +1008,7 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
     int cmd1Len = strlen(cmd[1]);
     int isNew = 0;
     int hasCts = 0;
+    char status[MAXGNAME + 1];		/* "=" and a group name */
 
     if (ValidGroupName(cmd[1]) < 0) {
 	if (ctl->ct_LogFo)
@@ -1075,7 +1112,16 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
 	KPDBWrite(KDBActive, cmd[1], "LMTS", tsBuf, KP_LOCK_CONTINUE);
     }
 
-    KPDBWrite(KDBActive, cmd[1], "S", flags, KP_UNLOCK);
+    if (isNew == 0 &&
+	(rec = KPDBReadRecord(KDBActive, cmd[1], 0, &recLen)) != NULL &&
+	CtlStatusChange(rec, recLen, flags[0], status, sizeof(status)) < 0) {
+	KPDBUnlock(KDBActive, rec);
+	if (ctl->ct_LogFo)
+	    fprintf(ctl->ct_LogFo, ">> Newgroup: Group %s keeps its status %s, not changed to %s\n", cmd[1], status, flags);
+	flags = status;
+    } else {
+	KPDBWrite(KDBActive, cmd[1], "S", flags, KP_UNLOCK);
+    }
 
     if (ctl->ct_LogFo) {
 	if (isNew) {
@@ -1149,16 +1195,25 @@ CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, i
  *	removes a group that a later line covers; this follows INN's documentation
  *	and leaves it.
  *
+ *	The arguments of the message limit it to a scope (D-472; RFC 5537 section
+ *	5.2.3, CgParseScope()): with "checkgroups de !de.alt" every line acts only on
+ *	groups of de.* that are not in de.alt.*.  A group outside the scope is left
+ *	alone, whether the message lists it or not.  Without a hierarchy among the
+ *	arguments the message covers the hierarchies of the groups it lists.
+ *
  *	A check is INN's docheckgroups.  The body has 'groupname description' lines
  *	(a description with "(Moderated)" is a moderated group), and every group in
- *	it that the line acts on is checked against the active file:
+ *	it that the line acts on is checked against the active file.  The description
+ *	is optional (RFC 5537 section 4.2): a line with the name alone says that the
+ *	group exists, and one that does keeps its description and its moderated flag:
  *
  *	    - the description of a group that exists is updated;
- *	    - the moderated flag of a group that exists is corrected;
+ *	    - the moderated flag of a group that exists is corrected; any other status
+ *	      (n, x, j, =group) was set on this server and stays (CtlStatusChange());
  *	    - a group that is missing is created (an addition);
- *	    - a group of a top-level hierarchy of the checked groups that matches the
- *	      pattern, no later line's pattern and is not in the list is removed (a
- *	      removal).
+ *	    - a group of a top-level hierarchy of the checked groups that is in the
+ *	      scope, matches the pattern, no later line's pattern and is not in the
+ *	      list is removed (a removal).
  *
  *	An addition or a flag correction is only made where a newgroup of that group
  *	from the sender would be executed, and a removal only where an rmgroup would
@@ -1212,6 +1267,7 @@ typedef struct CgEnt {
     char *ce_Group;
     char *ce_Desc;
     char  ce_Flags;		/* 'y' or 'm' */
+    char  ce_Alone;		/* the name alone: a group that exists stays as it is */
     char  ce_Ok;		/* a newgroup of it would be executed */
 } CgEnt;
 
@@ -1229,6 +1285,24 @@ typedef struct CgGrpRule {
     char *gr_Verify;		/* the key of the last verify-<key>, or NULL */
     int   gr_Flags;		/* CTF_EXECUTE, CTF_DROP, CTF_PGPVERIFY, CTF_DGPVERIFY, CTF_BREAK */
 } CgGrpRule;
+
+/*
+ * The scope of a checkgroups: the names in its Control: header (CgParseScope()).
+ * Each group of the message and of the active file is compared with all of them, so
+ * their number is limited: the sender chooses it, and the feed process takes no
+ * other article meanwhile.  None of the 2,213 messages of an archive of
+ * control.checkgroups names more than 2; the Big 8 in one message would be 8.
+ */
+#define CG_MAXSCOPE		64
+
+typedef struct CgScope {
+    int   sc_Count;		/* 0: no scope, every group is in it */
+    struct {
+	const char *sn_Name;	/* in the Control: value, not 0-terminated */
+	int   sn_Len;
+	int   sn_Not;		/* with "!" */
+    } sc_Names[CG_MAXSCOPE];
+} CgScope;
 
 static int
 CgCompare(const void *a, const void *b)
@@ -1636,14 +1710,80 @@ CgLimitFor(const CgLimit *limits, int nLimits, const char *group)
 }
 
 /*
- * The group is one a line acts on: it matches include, and neither exclude (the
- * patterns of the later lines) nor drop (the patterns of later drop lines); NULL is
- * an empty pattern.
+ * The scope of a message (RFC 5537 section 5.2.3) from args, what follows
+ * "checkgroups" in its Control: header: names of hierarchies, "!" before one that is
+ * left out, and a serial number ("#" and digits), which is not looked at.  The
+ * names stay in args.  Returns NULL, or the reason why the scope cannot be used: an
+ * argument that is not a group name (StrictGroupName()), such as "!de.alt.*", as
+ * what the sender meant to leave out is not known then, or too many names.
+ */
+static const char *
+CgParseScope(const char *args, CgScope *scope)
+{
+    int len;
+
+    scope->sc_Count = 0;
+    for (args += strspn(args, " \t"); *args; args += strspn(args, " \t")) {
+	const char *p = args;
+	int not = 0;
+
+	len = strcspn(args, " \t");
+	args += len;
+	if (*p == '#')
+	    continue;
+	if (*p == '!') {
+	    not = 1;
+	    ++p;
+	    --len;
+	}
+	if (!StrictGroupName(p, len))
+	    return("an argument is not the name of a hierarchy");
+	if (scope->sc_Count == CG_MAXSCOPE)
+	    return("too many names of hierarchies");
+	scope->sc_Names[scope->sc_Count].sn_Name = p;
+	scope->sc_Names[scope->sc_Count].sn_Len = len;
+	scope->sc_Names[scope->sc_Count].sn_Not = not;
+	++scope->sc_Count;
+    }
+    return(NULL);
+}
+
+/*
+ * The group is in the scope: it is under a name without "!" and, whatever their
+ * order, under none with "!".  A name covers the group of that name and all below
+ * it.  Without a name every group is in the scope, with "!" names only none is.
  */
 static int
-CgActsOn(const char *group, const char *include, const char *exclude, const char *drop)
+CgInScope(const char *group, const CgScope *scope)
+{
+    int in = 0;
+    int i;
+
+    for (i = 0; i < scope->sc_Count; ++i) {
+	const char *p = scope->sc_Names[i].sn_Name;
+	int len = scope->sc_Names[i].sn_Len;
+
+	if (*group != *p || strncmp(group, p, len) != 0 ||
+	    (group[len] != 0 && group[len] != '.'))
+	    continue;
+	if (scope->sc_Names[i].sn_Not)
+	    return(0);
+	in = 1;
+    }
+    return(in || scope->sc_Count == 0);
+}
+
+/*
+ * The group is one a line acts on: it matches include, is in the scope of the
+ * message, and matches neither exclude (the patterns of the later lines) nor drop
+ * (the patterns of later drop lines); NULL is an empty pattern.
+ */
+static int
+CgActsOn(const char *group, const char *include, const char *exclude, const char *drop, const CgScope *scope)
 {
     if (WildOrCmp(include, group) != 0)
+	return(0);
+    if (!CgInScope(group, scope))
 	return(0);
     if (exclude && WildOrCmp(exclude, group) == 0)
 	return(0);
@@ -1709,14 +1849,21 @@ CgLocalGroups(char **ppat)
 
 /*
  * The next 'groupname description' line of the body at *pi: the name in group
- * (MAXGNAME), the cleaned description in *pdesc (in line, CG_MAXLINE).  Returns 0 at
- * the end of the body, -1 for a line to skip.
+ * (MAXGNAME), the cleaned description in *pdesc (in line, CG_MAXLINE; "" when the
+ * line has the name alone) and in *pflag 'm' for a line with "(Moderated)", else
+ * 'y'.  Of a line too long for line only the end of the description is lost, the
+ * group is listed all the same (D-474).  Returns 0 at the end of the body, -1 for a
+ * line to skip: also for a word alone that no active group has as its name, when no
+ * new group may have it (RFC 5537 section 5.2) or it starts with "--", as every MIME
+ * boundary line does.
  */
 static int
-CgNextLine(const char *body, int bodyLen, int *pi, char *line, char *group, char **pdesc)
+CgNextLine(const char *body, int bodyLen, int *pi, char *line, char *group, char **pdesc, char *pflag)
 {
     int i = *pi;
     int l;
+    int n;
+    int recLen;
     char *newsgroup;
     char *description;
 
@@ -1727,10 +1874,18 @@ CgNextLine(const char *body, int bodyLen, int *pi, char *line, char *group, char
     if (l < bodyLen)
 	++l;
     *pi = l;
-    if (l - i >= CG_MAXLINE)
-	return(-1);
-    memcpy(line, body + i, l - i);
-    line[l-i] = 0;
+    while (i < l && (body[i] == ' ' || body[i] == '\t'))
+	++i;			/* the name is at the start of line, never cut */
+    n = l - i;
+    if (n >= CG_MAXLINE)
+	n = CG_MAXLINE - 1;
+    memcpy(line, body + i, n);
+    line[n] = 0;
+    *pflag = 'y';
+    for (n = i; n + 11 <= l; ++n) {
+	if (strncmp(body + n, "(Moderated)", 11) == 0)
+	    *pflag = 'm';
+    }
 
     if ((newsgroup = strtok(line, " \t\r\n")) == NULL)
 	return(-1);
@@ -1741,6 +1896,11 @@ CgNextLine(const char *body, int bodyLen, int *pi, char *line, char *group, char
     if (strchr(newsgroup, '.') == NULL)		/* sanity check 	*/
 	return(-1);
     if ((description = strtok(NULL, "\r\n")) == NULL)
+	description = newsgroup + strlen(newsgroup);
+    description += strspn(description, " \t");	/* blanks only: the name alone */
+    if (description[0] == 0 &&
+	(strncmp(newsgroup, "--", 2) == 0 || !StrictGroupName(newsgroup, strlen(newsgroup))) &&
+	KPDBReadRecord(KDBActive, newsgroup, 0, &recLen) == NULL)
 	return(-1);
     strcpy(group, newsgroup);
 
@@ -1799,7 +1959,7 @@ CgCreate(const char *group, char flags, const char *description)
  * A change counts for its /maxdocheckgroups/ line.
  */
 static int
-CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const char *exclude, const char *drop, const CgLimit *limits, int nLimits, const CgRule *rule, const CgGrpRule *grules, int nGrules)
+CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const char *exclude, const char *drop, const CgLimit *limits, int nLimits, const CgRule *rule, const CgGrpRule *grules, int nGrules, const CgScope *scope)
 {
     int i;
     int r;
@@ -1826,6 +1986,7 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
     int recLen;
     int failed = 1;		/* until the end */
     char *local;
+    char status[MAXGNAME + 1];	/* "=" and a group name */
 
     if (CgLocalGroups(&local) < 0)
 	return(-1);
@@ -1834,8 +1995,9 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	char tmp[CG_MAXLINE];
 	char newsgroup[MAXGNAME];
 	char *description;
+	char flag;
 
-	if ((r = CgNextLine(body, bodyLen, &pos, tmp, newsgroup, &description)) == 0)
+	if ((r = CgNextLine(body, bodyLen, &pos, tmp, newsgroup, &description, &flag)) == 0)
 	    break;
 	if (r < 0)
 	    continue;
@@ -1843,7 +2005,7 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	/*
 	 * The group must be one this line acts on, and must not be a local group.
 	 */
-	if (!CgActsOn(newsgroup, include, exclude, drop))
+	if (!CgActsOn(newsgroup, include, exclude, drop, scope))
 	    continue;
 	if (local && WildOrCmp(local, newsgroup) == 0)
 	    continue;
@@ -1858,7 +2020,8 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	}
 	ents[nEnts].ce_Group = strdup(newsgroup);
 	ents[nEnts].ce_Desc = strdup(description);
-	ents[nEnts].ce_Flags = strstr(description, "(Moderated)") ? 'm' : 'y';
+	ents[nEnts].ce_Flags = flag;
+	ents[nEnts].ce_Alone = (description[0] == 0 && flag == 'y');
 	if (ents[nEnts].ce_Group == NULL || ents[nEnts].ce_Desc == NULL) {
 	    ++nEnts;			/* freed at out */
 	    goto out;
@@ -1873,7 +2036,8 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	goto out;
 
     /*
-     * Sorted by name, a name twice in the list counts once (the first).
+     * Sorted by name, a name twice in the list counts once (the first, or one
+     * that has more than the name).
      */
     qsort(ents, nEnts, sizeof(CgEnt), CgCompare);
     {
@@ -1881,6 +2045,12 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 
 	for (i = 0; i < nEnts; ++i) {
 	    if (k > 0 && strcmp(ents[k-1].ce_Group, ents[i].ce_Group) == 0) {
+		if (ents[k-1].ce_Alone) {
+		    CgEnt e = ents[k-1];
+
+		    ents[k-1] = ents[i];
+		    ents[i] = e;
+		}
 		free(ents[i].ce_Group);
 		free(ents[i].ce_Desc);
 		continue;
@@ -1933,12 +2103,12 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	    }
 	    ++nAdd;
 	    ++counts[CgLimitFor(limits, nLimits, ents[i].ce_Group)];
-	} else {
-	    const char *p;
-	    uint32 plen;
+	} else if (!ents[i].ce_Alone) {
+	    int change = CtlStatusChange(rec, recLen, ents[i].ce_Flags, status, sizeof(status));
 
-	    p = KPDBGetField(rec, recLen, "S", (int *)&plen, "n");
-	    if (p == NULL || plen != 1 || p[0] != ents[i].ce_Flags) {
+	    if (change < 0 && ctl->ct_LogFo)
+		fprintf(ctl->ct_LogFo, ">> Checkgroups: Group %s keeps its status %s, not changed to %c\n", ents[i].ce_Group, status, ents[i].ce_Flags);
+	    if (change > 0) {
 		if (!ents[i].ce_Ok) {
 		    ++noFlags;
 		    continue;
@@ -1951,7 +2121,8 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 
     /*
      * The groups of those hierarchies that the line acts on and the list does not have
-     * (a dropped group is not in the list).
+     * (a dropped group is not in the list).  Not a group without a dot in its name:
+     * CgNextLine() skips the line of one, so it may be listed.
      */
     for (recOff = KPDBScanFirst(KDBActive, 0, &recLen);
 	recOff;
@@ -1974,7 +2145,7 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	    if ((int)strlen(hier[h]) == hl && strncmp(hier[h], grpbuf, hl) == 0)
 		break;
 	}
-	if (h == nHier || !CgActsOn(grpbuf, include, exclude, NULL))
+	if (h == nHier || grpbuf[hl] == 0 || !CgActsOn(grpbuf, include, exclude, NULL, scope))
 	    continue;
 	if (local && WildOrCmp(local, grpbuf) == 0)
 	    continue;
@@ -2072,14 +2243,12 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	}
 	{
 	    const char *p;
-	    uint32 plen;
 	    int wrongFlags;
 	    int wrongDesc;
 
-	    p = KPDBGetField(rec, recLen, "S", (int *)&plen, "n");
-	    wrongFlags = (p == NULL || plen != 1 || p[0] != ents[i].ce_Flags);
+	    wrongFlags = (!ents[i].ce_Alone && CtlStatusChange(rec, recLen, ents[i].ce_Flags, status, sizeof(status)) > 0);
 	    p = KPDBGetFieldDecode(rec, recLen, "GD", NULL, NULL);
-	    wrongDesc = (p == NULL || strcmp(p, ents[i].ce_Desc) != 0);
+	    wrongDesc = (ents[i].ce_Desc[0] && (p == NULL || strcmp(p, ents[i].ce_Desc) != 0));
 
 	    if (!doit && wrongFlags && ents[i].ce_Ok && ctl->ct_LogFo)
 		fprintf(ctl->ct_LogFo, "dgrpctl modgroup %s %c \"\" \"%s\"\n", g, ents[i].ce_Flags, ents[i].ce_Desc);
@@ -2139,6 +2308,8 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 		fprintf(ctl->ct_LogFo, "dgrpctl newgroup %s %c \"\" \"%s\"\n", g, ents[i].ce_Flags, ents[i].ce_Desc);
 		continue;
 	    }
+	    if (ents[i].ce_Alone || CtlStatusChange(rec, recLen, ents[i].ce_Flags, status, sizeof(status)) <= 0)
+		continue;
 	    p = KPDBGetField(rec, recLen, "S", (int *)&plen, "n");
 	    if (p == NULL || plen != 1 || p[0] != ents[i].ce_Flags)
 		fprintf(ctl->ct_LogFo, "dgrpctl modgroup %s %c \"\" \"%s\"\n", g, ents[i].ce_Flags, ents[i].ce_Desc);
@@ -2173,7 +2344,7 @@ out:
  * are written to the control log, nothing is changed.  Returns their number.
  */
 static int
-CgReport(Control *ctl, const char *body, int bodyLen, const char *include, const char *exclude, const char *drop)
+CgReport(Control *ctl, const char *body, int bodyLen, const char *include, const char *exclude, const char *drop, const CgScope *scope)
 {
     int pos = 0;
     int n = 0;
@@ -2183,10 +2354,11 @@ CgReport(Control *ctl, const char *body, int bodyLen, const char *include, const
 	char tmp[CG_MAXLINE];
 	char newsgroup[MAXGNAME];
 	char *description;
+	char flag;
 
-	if ((r = CgNextLine(body, bodyLen, &pos, tmp, newsgroup, &description)) == 0)
+	if ((r = CgNextLine(body, bodyLen, &pos, tmp, newsgroup, &description, &flag)) == 0)
 	    break;
-	if (r < 0 || !CgActsOn(newsgroup, include, exclude, drop))
+	if (r < 0 || !CgActsOn(newsgroup, include, exclude, drop, scope))
 	    continue;
 	if (ctl->ct_LogFo) {
 	    if (n == 0)
@@ -2234,10 +2406,11 @@ CgOpenLog(const char *name, const char *art, int artLen)
  * (see above).  pgpverify runs at most once.  A verify line whose signature is
  * missing or bad is skipped; one whose signature cannot be checked at all (no
  * pgpverify, its exit status 2, dgpverify, which is not implemented) blocks: its
- * groups are left alone, as by a log line.
+ * groups are left alone, as by a log line.  ctlMsg is the value of the Control:
+ * header, "checkgroups" and the scope of the message (CgParseScope()).
  */
 const char *
-CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *body, int bodyLen, const char *sender, const char *from, int hasPGP, int hasDGP)
+CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *body, int bodyLen, const char *sender, const char *from, int hasPGP, int hasDGP, const char *ctlMsg)
 {
     CgRule *rules;
     CgLimit *limits;
@@ -2256,6 +2429,12 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
     int acted = 0;
     int mail = 0;
     int i;
+    CgScope scope;
+    const char *badScope;
+
+    ctlMsg += strspn(ctlMsg, " \t");
+    ctlMsg += strcspn(ctlMsg, " \t");		/* what follows "checkgroups" */
+    badScope = CgParseScope(ctlMsg, &scope);
 
     if ((addr = CgSenderAddr(sender)) == NULL)
 	return("checkgroups: out of memory\n");
@@ -2286,6 +2465,13 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
 	    CtlLogArticle(ctl->ct_LogFo, art, artLen);
     }
 
+    if (badScope) {
+	/* no line is used; the arguments, of any length, are in the article above */
+	if (ctl->ct_LogFo)
+	    fprintf(ctl->ct_LogFo, ">> Checkgroups: nothing done, unusable scope in the Control: header: %s\n", badScope);
+	bad = "checkgroups: unusable scope in the Control: header\n";
+    }
+
     for (i = nRules - 1; i >= 0 && bad == NULL; --i) {
 	CgRule *rule = &rules[i];
 	FILE *saved = ctl->ct_LogFo;
@@ -2301,7 +2487,7 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
 	    int some;
 
 	    ctl->ct_LogFo = NULL;
-	    some = CgReport(ctl, body, bodyLen, rule->cr_Groups, exclude, drop);
+	    some = CgReport(ctl, body, bodyLen, rule->cr_Groups, exclude, drop, &scope);
 	    if (rule->cr_Log[0] && some > 0 && (own = CgOpenLog(rule->cr_Log, art, artLen)) != NULL)
 		ctl->ct_LogFo = own;
 	}
@@ -2355,9 +2541,9 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
 		if ((rule->cr_Flags & CTFF_VERIFY) && ctl->ct_LogFo)
 		    fprintf(ctl->ct_LogFo, ">> Checkgroups: verified (newsgroups %s)\n", rule->cr_Groups);
 		if (rule->cr_Kind == CGR_CHECK)
-		    n = CgCheck(ctl, body, bodyLen, rule->cr_Groups, exclude, drop, limits, nLimits, rule, grules, nGrules);
+		    n = CgCheck(ctl, body, bodyLen, rule->cr_Groups, exclude, drop, limits, nLimits, rule, grules, nGrules, &scope);
 		else
-		    n = CgReport(ctl, body, bodyLen, rule->cr_Groups, exclude, drop);
+		    n = CgReport(ctl, body, bodyLen, rule->cr_Groups, exclude, drop, &scope);
 		if (n < 0 || CgAppend(&exclude, rule->cr_Groups) < 0)
 		    bad = "checkgroups: out of memory\n";
 		acted = 1;
