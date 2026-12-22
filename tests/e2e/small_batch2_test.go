@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/binary"
 	"errors"
-	testkit "github.com/go-while/nntp-testkit"
 	"net"
 	"os/exec"
 	"path/filepath"
