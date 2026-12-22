@@ -239,3 +239,107 @@ end
 		}
 	}
 }
+
+// TestNewsgroupsListLimitControl: a control message belongs to the group control.<name> too,
+// which the feeder adds to the Newsgroups: list, also after a list that fills the limit. Before,
+// the group was left out when the list nearly filled it (from 16367 bytes on for a cancel), and
+// the message was matched without it. A cancel with a list on both sides of that length and with
+// the longest list, a checkgroups, and a control message with a name longer than the 63 letters
+// the feeder keeps of it: with "filter control.*" on the peer's label each is refused
+// (GroupFilter); without it, the feed with "delgroupany control.*" gets none of them, the feed
+// that takes the group of the longest name gets that message only, and a cancel gets the Xref:
+// entry of control.cancel. An article that is no control message, with the longest list, is taken
+// and goes to the feed with "delgroupany control.*".
+func TestNewsgroupsListLimitControl(t *testing.T) {
+	const cancel = "cancel <none@example.com>"
+	longName := strings.Repeat("abcdefg", 10) // 70 letters
+	longGroup := "control." + longName[:63]
+	list := func(n int) string { return ngLimitList(t, n, OpenGroup, "e2e.other", false) }
+	cases := []struct {
+		name    string
+		ng      []string
+		control string // "": no control message
+	}{
+		{"cancel, 16366 bytes", ngLimitFold(list(16366)), cancel},
+		{"cancel, 16367 bytes", ngLimitFold(list(16367)), cancel},
+		{"cancel, longest list, folded", ngLimitFold(list(ngLimitMax)), cancel},
+		{"cancel, longest list, one line", []string{list(ngLimitMax)}, cancel},
+		{"checkgroups, longest list", ngLimitFold(list(ngLimitMax)), "checkgroups"},
+		{"longest name, longest list", ngLimitFold(list(ngLimitMax)), longName},
+		{"no control message, longest list", ngLimitFold(list(ngLimitMax)), ""},
+	}
+	offer := func(t *testing.T, p *client.Conn, i int) (id, line string) {
+		t.Helper()
+		var extra []string
+		if cases[i].control != "" {
+			extra = []string{"Control: " + cases[i].control}
+		}
+		id = msgID(t)
+		return id, ngOffer(t, p, id, foldedArticle(id, cases[i].ng, extra...))
+	}
+
+	t.Run("filter", func(t *testing.T) {
+		s := NewSite(t, SiteOptions{Newsfeeds: GlobalLabel + `label peer
+    inhost ` + PeerIP + `
+    filter control.*
+    addgroup *
+end
+`})
+		p := s.Peer(t)
+		for i, c := range cases {
+			_, line := offer(t, p, i)
+			if c.control == "" {
+				ngLimitReply(t, c.name, line, "235", "")
+			} else {
+				ngLimitReply(t, c.name, line, "437", "GroupFilter")
+			}
+		}
+		p.ExpectCmd(205, "QUIT")
+	})
+
+	t.Run("feeds", func(t *testing.T) {
+		out := func(label, groups string) string {
+			return "label " + label + "\n    hostname 127.0.0.1\n    alias e2e.fake\n" + groups + "end\n"
+		}
+		s := NewSite(t, SiteOptions{
+			Config: map[string]string{"active": "on", "xrefhost": PathHost},
+			Newsfeeds: DefaultNewsfeeds +
+				out("ngxall", "    addgroup *\n") +
+				out("ngxnoctl", "    addgroup *\n    delgroupany control.*\n") +
+				out("ngxlong", "    addgroup "+longGroup+"\n"),
+			Setup: func(tb testing.TB, s *Site) {
+				s.WriteFile(tb, "dactive.kp", "")
+				s.Run(tb, "dgrpctl", "-s", "newgroup", "control.cancel", "y")
+			},
+		})
+		p := s.Peer(t)
+		ids := make([]string, len(cases))
+		cancels := 0
+		for i, c := range cases {
+			id, line := offer(t, p, i)
+			ids[i] = id
+			ngLimitReply(t, c.name, line, "235", "")
+			if c.control != cancel {
+				continue
+			}
+			cancels++
+			p.ExpectCmd(221, "HEAD %s", id)
+			x := headerValue(p.ReadDotLines(), "Xref")
+			if want := fmt.Sprintf("%s control.cancel:%d", PathHost, cancels); x != want {
+				t.Errorf("%s: Xref: %q, want %q", c.name, x, want)
+			}
+		}
+		p.ExpectCmd(205, "QUIT")
+
+		s.waitQueue(t, "ngxall", len(cases)) // the master has matched every article
+		noctl, long := s.queue(t, "ngxnoctl"), s.queue(t, "ngxlong")
+		for i, c := range cases {
+			if got, want := queueHas(noctl, ids[i]) != "", c.control == ""; got != want {
+				t.Errorf("%s: queued for the feed with delgroupany control.*: %v, want %v", c.name, got, want)
+			}
+			if got, want := queueHas(long, ids[i]) != "", c.control == longName; got != want {
+				t.Errorf("%s: queued for the feed that takes %s: %v, want %v", c.name, longGroup, got, want)
+			}
+		}
+	})
+}
