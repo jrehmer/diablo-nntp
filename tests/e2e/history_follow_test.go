@@ -92,6 +92,9 @@ func TestFeederCachedChecksFollowNewHistory(t *testing.T) {
 	if !closed {
 		t.Fatal("a session whose CHECKs are all refused from the precommit cache still has the removed history open after 8 s")
 	}
+	// a new article is the first use of the history after the close (a STAT in the quiet test)
+	second := fedArticle(t, p, "history follow after the close")
+	p.ExpectCmd(223, "STAT %s", second)
 	p.ExpectCmd(223, "STAT %s", id)
 	p.ExpectCmd(205, "QUIT")
 }
