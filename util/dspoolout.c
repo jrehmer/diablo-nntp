@@ -628,6 +628,19 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	if (read(fd, buf, sizeof(buf) - 1) < 0)
 	    buf[0] = 0;
 	sscanf(buf, "%d %d %lx", &begSeq, &endSeq, &newTime);
+    } else {
+	int err = errno;
+
+	/*
+	 * Skip the label: without the sequence numbers the active file would
+	 * be renamed to the first free number from 0 up, and the next good
+	 * run starts at the real ones, so nothing would send that file.
+	 */
+	logit(LOG_ERR, "label %s: cannot open %s: %s", spoolFile, seqFile,
+	    strerror(err));
+	fprintf(stderr, "dspoolout: unable to open %s: %s\n",
+	    seqFile, strerror(err));
+	return(flags);
     }
 
     /*
