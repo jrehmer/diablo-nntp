@@ -346,13 +346,16 @@ main(int ac, char **av)
     /*
      * The list of signed headers is the article's own, and the verifiers
      * write a header once for each time the list names it.  So a list that
-     * names a header twice (compared without case, as header names are) or
-     * that has more than PGPV_MAXSIGNED names is refused here, before
-     * anything is written: a list that repeated the name of a long header
-     * thousands of times made a temporary file thousands of times the size
-     * of the article.  The check below counts the headers of the article,
-     * not the names in the list.  Real signed control messages name a few
-     * headers, each once (those in tests/e2e/testdata: six).
+     * names a header twice (compared without case, as header names are),
+     * that has a name with a ':' in it, or that has more than PGPV_MAXSIGNED
+     * names is refused here, before anything is written: a list that
+     * repeated the name of a long header thousands of times made a temporary
+     * file thousands of times the size of the article.  A header name has no
+     * ':' (RFC 5322 3.6.8), and FindHeader() takes a name and the ':' after
+     * it, so "X-A", "X-A:" and "X-A::" would be three names for the one
+     * header line "X-A::: ...".  The check below counts the headers of the
+     * article, not the names in the list.  Real signed control messages name
+     * a few headers, each once (those in tests/e2e/testdata: six).
      */
     {
 	char *copy = strdup(sheaders);
@@ -364,6 +367,10 @@ main(int ac, char **av)
 	if (copy == NULL)
 	    exit(2);
 	for (name = strtok(copy, ","); name; name = strtok(NULL, ",")) {
+	    if (strchr(name, ':') != NULL) {
+		fprintf(stderr, "pgpverify: signed header name %s has a colon, can't verify\n", name);
+		exit(3);
+	    }
 	    if (n == PGPV_MAXSIGNED) {
 		fprintf(stderr, "pgpverify: more than %d signed headers, can't verify\n", PGPV_MAXSIGNED);
 		exit(3);

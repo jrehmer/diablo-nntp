@@ -2,9 +2,10 @@ package e2e
 
 // The list of signed headers in X-PGP-Sig (its second word) is the article's own, and the
 // verifiers write a header once for each time the list names it. pgpverify refuses a list that
-// names a header twice (compared without case) or has more than 64 names (exit 3, as a
-// signature that cannot be verified), before it writes anything: a list that repeated the name
-// of a long header made a temporary file many times the size of the article. Its check for
+// names a header twice (compared without case), has a name with a ':' (no header name has one,
+// and "X-A:" finds the header line "X-A::..." as "X-A" does) or has more than 64 names (exit 3,
+// as a signature that cannot be verified), before it writes anything: a list that repeated the
+// name of a long header made a temporary file many times the size of the article. Its check for
 // duplicate headers counts the headers of the article, not the names of the list.
 
 import (
@@ -25,8 +26,9 @@ import (
 const pgpvListSubjectLen = 4000
 
 // pgpvListArticle is the newgroup of pgpvNewgroup with the list names in its X-PGP-Sig (and a
-// signature no key made) and a long Subject.
-func pgpvListArticle(t *testing.T, names string) []string {
+// signature no key made), a long Subject and, when it is not "", the header line header after
+// the Subject.
+func pgpvListArticle(t *testing.T, names, header string) []string {
 	t.Helper()
 	var out []string
 	for _, l := range pgpvNewgroup(t) {
@@ -35,11 +37,28 @@ func pgpvListArticle(t *testing.T, names string) []string {
 			l = "X-PGP-Sig: 1.0 " + names + " e2e"
 		case strings.HasPrefix(l, "Subject:"):
 			l = "Subject: " + strings.Repeat("s", pgpvListSubjectLen)
+			if header != "" {
+				out = append(out, l)
+				l = header
+			}
 		}
 		out = append(out, l)
 	}
 	return out
 }
+
+// pgpvColonNames is X-A with 0 to n-1 colons after it: n names for the one header line of
+// pgpvColonHeader, which has more colons, as pgpverify finds a header by its name and the ':'.
+func pgpvColonNames(n int) string {
+	names := make([]string, n)
+	for i := range names {
+		names[i] = "X-A" + strings.Repeat(":", i)
+	}
+	return strings.Join(names, ",")
+}
+
+// pgpvColonHeader is a header line of X-A, eleven colons and a value of a few KB.
+var pgpvColonHeader = "X-A" + strings.Repeat(":", 11) + " " + strings.Repeat("a", pgpvListSubjectLen)
 
 // pgpvRepeatNames is name n times, comma-separated.
 func pgpvRepeatNames(name string, n int) string {
@@ -59,14 +78,16 @@ func pgpvDistinctNames(n int) string {
 var pgpvListCases = []struct {
 	name    string
 	names   string
+	header  string // a header line added to the article, or ""
 	refused string // "" for a list pgpverify takes (the signature is still bad)
 }{
-	{"Subject 1000 times", pgpvRepeatNames("Subject", 1000), "signed header Subject listed twice"},
-	{"Message-ID 300 times", pgpvRepeatNames("Message-ID", 300), "signed header Message-ID listed twice"},
-	{"Subject and subject", "Subject,Control,subject", "signed header subject listed twice"},
-	{"65 names", pgpvDistinctNames(65), "more than 64 signed headers"},
-	{"64 names", pgpvDistinctNames(64), ""},
-	{"3 names", "Subject,Control,Message-ID", ""},
+	{"Subject 1000 times", pgpvRepeatNames("Subject", 1000), "", "signed header Subject listed twice"},
+	{"Message-ID 300 times", pgpvRepeatNames("Message-ID", 300), "", "signed header Message-ID listed twice"},
+	{"Subject and subject", "Subject,Control,subject", "", "signed header subject listed twice"},
+	{"X-A with colons", pgpvColonNames(11), pgpvColonHeader, "signed header name X-A: has a colon"},
+	{"65 names", pgpvDistinctNames(65), "", "more than 64 signed headers"},
+	{"64 names", pgpvDistinctNames(64), "", ""},
+	{"3 names", "Subject,Control,Message-ID", "", ""},
 }
 
 // TestPgpverifySignedHeaderList: pgpverify with -d2 (it keeps its temporary files) and TMPDIR
@@ -102,7 +123,7 @@ func TestPgpverifySignedHeaderList(t *testing.T) {
 	}
 	for _, tc := range pgpvListCases {
 		t.Run(tc.name, func(t *testing.T) {
-			art := []byte(strings.Join(pgpvListArticle(t, tc.names), "\n") + "\n")
+			art := []byte(strings.Join(pgpvListArticle(t, tc.names, tc.header), "\n") + "\n")
 			tmp := t.TempDir()
 			out, errOut, code := run(t, art, tmp)
 			msg, _ := filepath.Glob(filepath.Join(tmp, "pgpverify.msg.*"))
@@ -170,7 +191,7 @@ func TestPgpverifySignedHeaderListReader(t *testing.T) {
 				t.Fatal(err)
 			}
 			startReader(t, s, "[127.0.0.1]:"+port)
-			art := pgpvListArticle(t, tc.names)
+			art := pgpvListArticle(t, tc.names, tc.header)
 			n := len(strings.Join(art, "\n")) + 1
 			log := pgpvFeed(t, s, st, art)
 			pgpvWant(t, s, log, false, "pgp signature bad")
