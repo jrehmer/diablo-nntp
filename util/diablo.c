@@ -1814,7 +1814,9 @@ writeFeedOut(const char *label, const char *file, const char *msgid, const char 
     }
 
     /*
-     * allocate feed if not found
+     * allocate feed if not found.  It gets its buffer also when the queue
+     * file cannot be opened now: the lines wait there, and flushFeedOut()
+     * tries to open the file again.
      */
 
     if (fe == NULL) {
@@ -1833,13 +1835,17 @@ writeFeedOut(const char *label, const char *file, const char *msgid, const char 
 	 */
 	fe->fe_Fd = xopen(O_APPEND|O_RDWR|O_CREAT, 0644, "%s/%s",
 					PatExpand(DQueueHomePat), label);
-	if (fe->fe_Fd >= 0) {
+	if (fe->fe_Fd < 0) {
+	    logit(LOG_ERR, "Unable to open/create dqueue entry for %s (%s)",
+							label, strerror(errno));
+	}
+	{
 	    int bsize;
 
 	    fe->fe_Buf = pagealloc(&bsize, 1);
 	    fe->fe_BufMax = bsize;
 	    fe->fe_BufIdx = 0;
-	    fe->fe_Failed = 0;
+	    fe->fe_Failed = (fe->fe_Fd < 0);
 	    fe->fe_Lost = 0;
 	    fe->fe_Partial = 0;
 	    fe->fe_Delayed = IsDelayed(label);
@@ -1862,9 +1868,6 @@ writeFeedOut(const char *label, const char *file, const char *msgid, const char 
 		}
 	    }
 #endif
-	} else {
-	    logit(LOG_ERR, "Unable to open/create dqueue entry for %s (%s)",
-							label, strerror(errno));
 	}
 	fe->fe_Next = FeBase;
 	FeBase = fe;
@@ -1882,8 +1885,9 @@ writeFeedOut(const char *label, const char *file, const char *msgid, const char 
      */
 
     /*
-     * fe_Fd < 0 with a buffer: the queue file failed and flushFeeds() kept
-     * the lines that were not written; flushFeedOut() opens it again.
+     * fe_Fd < 0 with a buffer: the queue file could not be opened, or it
+     * failed and flushFeeds() kept the lines that were not written;
+     * flushFeedOut() opens it again.
      */
     if (fe->fe_Fd >= 0 || fe->fe_Buf != NULL) {
 	/* 32: " H" and " D<time>"; 12: " L<lines>" (D-174) */
@@ -1954,8 +1958,17 @@ flushFeeds(int justClose)
     Feed **pfe = &FeBase;
 
     while ((fe = *pfe) != NULL) {
-	if (justClose == 0)
+	if (justClose == 0) {
 	    flushFeedOut(fe);
+	    /*
+	     * The queue file still cannot be opened: say so at every flush,
+	     * as nothing else is logged until it can.
+	     */
+	    if (fe->fe_Fd < 0 && fe->fe_BufIdx) {
+		logit(LOG_ERR, "Unable to open/create dqueue entry for %s (%s), %d queue lines lost so far",
+				fe->fe_Label, strerror(errno), fe->fe_Lost);
+	    }
+	}
 	/*
 	 * The file ends in the first part of a line and the rest is still
 	 * in the buffer: keep the descriptor.  dspoolout renames the queue
@@ -1980,9 +1993,9 @@ flushFeeds(int justClose)
 	fe->fe_NotifyFd = -1;
 	if (justClose == 0 && fe->fe_Buf && fe->fe_BufIdx) {
 	    /*
-	     * The write failed (full disk, quota, I/O error): keep the
-	     * lines.  The next flush opens the queue file again and
-	     * writes them.
+	     * The write failed (full disk, quota, I/O error), or the queue
+	     * file cannot be opened: keep the lines.  The next flush opens
+	     * it again and writes them.
 	     */
 	    pfe = &fe->fe_Next;
 	    continue;
@@ -1999,8 +2012,9 @@ void
 flushFeedOut(Feed *fe)
 {
     /*
-     * Lines kept by flushFeeds() after a failed write: open the queue file
-     * again.  No log here, the failure is logged once below.
+     * Lines kept after a failed open or write: open the queue file again.
+     * No log here: writeFeedOut() and flushFeeds() log a failed open, and a
+     * failed write is logged once below.
      */
     /*
      * The file ends in the first part of a line (fe_Partial bytes) and
