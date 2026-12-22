@@ -109,7 +109,8 @@ func TestVserverAccessFileStop(t *testing.T) {
 	}
 }
 
-// vserverAccessBadLines are lines an accessfile must not have, and what the log says of them.
+// vserverAccessBadLines are lines an accessfile must not have (any other word than access), and
+// what the log says of them.
 var vserverAccessBadLines = []struct{ name, line, log string }{
 	{"misspelled access", "acess 192.0.2.1 rp\n", "Invalid command acess in"},
 	{"accesses", "accesses 127.0.0.1 none\n", "Invalid command accesses in"},
@@ -118,13 +119,6 @@ var vserverAccessBadLines = []struct{ name, line, log string }{
 	{"no space after access", "access127.0.0.1 none\n", "Invalid command access127.0.0.1 in"},
 	{"other definition", "readerdef x\n", "Invalid command readerdef in"},
 	{"other word alone", "end\n", "Invalid command end in"},
-	{"access alone", "access\n", "Invalid readerdef"},
-	{"access alone, CRLF", "access\r\n", "Invalid readerdef"},
-	{"no readerdef", "access 192.0.2.1\n", "Invalid readerdef"},
-	{"no readerdef after |", "access 192.0.2.1 |\n", "Invalid readerdef"},
-	{"long readerdef", "access 192.0.2.1 " + strings.Repeat("r", 200) + "\n", "readerdef name too long"},
-	{"long ident user", "access abcdefghijklmnopqrst@192.0.2.1 rp\n", "Bad length for ident user"},
-	{"long pattern", "access " + strings.Repeat("a", 200) + " rp\n", "Bad length for access"},
 }
 
 // TestVserverAccessFileBadLine (D-477): a bad line ended the reading of the accessfile like the
@@ -150,20 +144,93 @@ func TestVserverAccessFileBadLine(t *testing.T) {
 }
 
 // TestVserverAccessFileBadLastLine (D-477): the client is refused as well when no line comes
-// after the bad one: dreaderd cannot know what the bad line was meant to do. A last line that
-// is only "access", without a newline, took the rest of the line from what an earlier one had
-// left in the buffer, here a line that is commented out. A bad line after a matching "|" line
-// is not read.
+// after the bad one: dreaderd cannot know what the bad line was meant to do. A bad line after a
+// matching "|" line is not read.
 func TestVserverAccessFileBadLastLine(t *testing.T) {
 	s := vserverAccessFileSite(t, "access * ro\n")
 	for _, c := range vserverAccessBadLines {
 		s.WriteFile(t, "access.own", "access * rp\n"+c.line)
 		wantVserverGreeting(t, s, "502 own.example", c.name)
 	}
-	s.WriteFile(t, "access.own", "#access * rp\naccess")
-	wantVserverGreeting(t, s, "502 own.example", "only access, no newline")
 	s.WriteFile(t, "access.own", "access * |ro\n"+vserverAccessBadLines[0].line)
 	wantVserverGreeting(t, s, "201 own.example ", "bad line after a matching | line")
+}
+
+// vserverAccessUnusableLines are access lines dreaderd cannot use, and what the log says of them
+// in an accessfile and in dreader.access. Without the latter, dreader.access is not installed with
+// such a line.
+var vserverAccessUnusableLines = []struct{ name, line, log, logMain string }{
+	{"access alone", "access\n", "Invalid readerdef in", ""},
+	{"access alone, CRLF", "access\r\n", "Invalid readerdef in", ""},
+	{"no readerdef", "access 127.0.0.1\n", "Invalid readerdef in", "Invalid readerdef for access 127.0.0.1"},
+	{"no readerdef, CRLF", "access 127.0.0.1\r\n", "Invalid readerdef in", "Invalid readerdef for access 127.0.0.1"},
+	{"long readerdef", "access 127.0.0.1 " + strings.Repeat("r", 128) + "\n",
+		"readerdef name too long in", "Invalid readerdef for access 127.0.0.1"},
+	{"long readerdef after |", "access 127.0.0.1 |" + strings.Repeat("r", 127) + "\n",
+		"readerdef name too long in", "Invalid readerdef for access 127.0.0.1"},
+	{"long ident user", "access abcdefghijklmnop@127.0.0.1 none\n",
+		"Bad length for ident user abcdefghijklmnop in", "Bad length for ident user abcdefghijklmnop in"},
+	{"empty ident user", "access @127.0.0.1 none\n", "Bad length for ident user  in", "Bad length for ident user  in"},
+	{"long pattern", "access " + strings.Repeat("a", 100) + " none\n", "Bad length for access aaa", "Bad length for access aaa"},
+}
+
+// TestVserverAccessFileUnusableLine (D-477): an access line that cannot be used is logged and
+// left out, and the lines after it count, as in dreader.access. Such a line ended the reading of
+// an accessfile, and an empty ident user stood for any user.
+func TestVserverAccessFileUnusableLine(t *testing.T) {
+	for _, c := range vserverAccessUnusableLines {
+		t.Run(c.name, func(t *testing.T) {
+			lines := "access * none\n" + c.line + "access 127.0.0.1 ro\n" + c.line
+			s := vserverAccessFileSite(t, "access 127.0.0.1 ro\n")
+			s.WriteFile(t, "access.own", lines)
+			wantVserverGreeting(t, s, "201 own.example ", "first client")
+			wantVserverGreeting(t, s, "201 own.example ", "second client")
+			if t.Failed() {
+				return // no use in waiting for the log
+			}
+			waitLogLines(t, s, 2, "access.own: "+c.log, "in line 2")
+			waitLogLines(t, s, 2, "access.own: "+c.log, "in line 4")
+			if c.logMain != "" {
+				main := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: vserverAccessDefs("") + lines})
+				wantVserverGreeting(t, main, "201 own.example ", "the same lines in dreader.access")
+				waitLogLines(t, main, 2, "dreader.access: "+c.logMain)
+			}
+		})
+	}
+}
+
+// TestVserverAccessFileOnlyAccessAtEnd (D-477): a last line that is only "access", without a
+// newline, is an access line without a readerdef: left out. It took the rest of the line from
+// what an earlier one had left in the buffer, here a line that is commented out.
+func TestVserverAccessFileOnlyAccessAtEnd(t *testing.T) {
+	s := vserverAccessFileSite(t, "access * ro\n")
+	s.WriteFile(t, "access.own", "#access * rp\naccess")
+	wantVserverGreeting(t, s, "502 own.example", "no other access line")
+	s.WriteFile(t, "access.own", "access * ro\n#access * rp\naccess")
+	wantVserverGreeting(t, s, "201 own.example ", "after another access line")
+}
+
+// TestVserverAccessFileDefaultReaderdef (D-477): "|" without a name after it, or a "#" where the
+// name belongs, gives the rights of the DEFAULT readerdef, as any name does that no readerdef
+// has, in an accessfile as in dreader.access; after the "|" the search ends.
+func TestVserverAccessFileDefaultReaderdef(t *testing.T) {
+	const def = "readerdef DEFAULT\n    read yes\nend\n"
+	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: def + vserverAccessFileAccess,
+		Files: map[string]string{"access.own": "access * ro\n"}})
+	for _, c := range []struct{ name, lines, want string }{
+		{"only |", "access * none\naccess 127.0.0.1 |\naccess * none\n", "201 own.example "},
+		{"only |, no match", "access 192.0.2.1 |\naccess * rp\n", "200 own.example "},
+		{"# for the name", "access * none\naccess 127.0.0.1 # rp\n", "201 own.example "},
+		{"# for the name, later line", "access 127.0.0.1 # none\naccess * rp\n", "200 own.example "},
+		{"unknown name", "access * none\naccess 127.0.0.1 nosuch\n", "201 own.example "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s.WriteFile(t, "access.own", c.lines)
+			wantVserverGreeting(t, s, c.want, "accessfile")
+			main := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: def + vserverAccessDefs("") + c.lines})
+			wantVserverGreeting(t, main, c.want, "the same lines in dreader.access")
+		})
+	}
 }
 
 // TestVserverAccessFileBadLineAtLogin (D-477): the accessfile is read again when a client logs
