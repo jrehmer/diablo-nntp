@@ -233,19 +233,19 @@ func TestDcancelSpoolMessageIDPlace(t *testing.T) {
 }
 
 // TestDnocemSpoolMessageIDLast (D-423): dnocem -Q -h -s for a notice that lists an article stored
-// with a short Message-ID last in its header: dcancel -s removes it from the spool (the other
-// articles stay), dnocem reports "spool: 1 to dcancel -s", exits 0 and the notice leaves the
-// queue. Before, dcancel -s stopped with "Cannot find Message-ID header!", and the notice stayed
-// queued (exit 1) and was worked again on every later run.
+// with a short Message-ID last in its header, at the end of its spool file: dcancel -s removes it
+// from the spool (the other articles stay), dnocem reports "spool: 1 to dcancel -s", exits 0 and
+// the notice leaves the queue. Before, dcancel -s stopped with "Cannot find Message-ID header!",
+// and the notice stayed queued (exit 1) and was worked again on every later run.
 func TestDnocemSpoolMessageIDLast(t *testing.T) {
 	k := newNocemKeys(t)
 	s := nocemFeeder(t, k, nil)
 	id := idOfLen(t, 20)
-	ids := []string{msgID(t), id, msgID(t)}
+	ids := []string{msgID(t), msgID(t), id}
 	feedLines(t, s, ids, [][]string{
 		newArticle(ids[0], "e2e.test", "neighbour", "body of "+ids[0]),
+		newArticle(ids[1], "e2e.test", "neighbour", "body of "+ids[1]),
 		msgIDLastArticle(id, "listed"),
-		newArticle(ids[2], "e2e.test", "neighbour", "body of "+ids[2]),
 	})
 	dir := filepath.Join(s.Dir, "nocem", "feeder")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -266,7 +266,7 @@ func TestDnocemSpoolMessageIDLast(t *testing.T) {
 	if spoolHas(t, s, "body of "+id) {
 		t.Errorf("the spool still has the listed article %s", id)
 	}
-	for _, other := range []string{ids[0], ids[2]} {
+	for _, other := range ids[:2] {
 		if !spoolHas(t, s, "body of "+other) {
 			t.Errorf("the spool lost %s, which the notice does not list", other)
 		}
