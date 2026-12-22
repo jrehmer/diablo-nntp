@@ -85,11 +85,15 @@ TestCheckgroupsLaterLineWins 0.06
 TestCheckgroupsLimit 0.20
 TestCheckgroupsLimitLines 0.98
 TestCheckgroupsLineMatching 0.98
+TestCheckgroupsListedGroupsStay 0.15
 TestCheckgroupsLocal 0.08
+TestCheckgroupsLocalStatus 0.55
 TestCheckgroupsLongLine 0.03
 TestCheckgroupsMaxdocheckgroups 0.25
 TestCheckgroupsPgpverifyArgsBroken 0.06
 TestCheckgroupsPgpverifyStatus 0.22
+TestCheckgroupsScope 1.29
+TestCheckgroupsScopeManyNames 0.45
 TestCheckgroupsSenderAddress 0.70
 TestCheckgroupsVerifyDgpBlocks 0.38
 TestCheckgroupsVerifySkipped 0.06
@@ -328,6 +332,7 @@ TestDexpireSecondPassHistory 0.23
 TestDexpireSpoolPathSlash 0.56
 TestDexpireUnreadableSpoolDir 0.37
 TestDgrpctlCheckgroupsLongDescriptionStable 0.01
+TestDgrpctlCheckgroupsNameAlone 0.03
 TestDgrpctlCheckgroupsPrintsAfterUnlock 0.56
 TestDgrpctlGroupinfoLongDescription 0.01
 TestDgrpctlGroupinfoTimes 0.01
@@ -784,6 +789,7 @@ TestNestedMessageArticleTypes 0.06
 TestNestedMessageHeaderScope 0.06
 TestNetRemoteAccountingToAuthdef 0.00
 TestNetRemoteAnswerFullCode 0.00
+TestNewgroupLocalStatus 0.17
 TestNewgroupsCacheListgroups 0.55
 TestNewgroupsDates 0.22
 TestNewgroupsGMTAnyCase 0.06
