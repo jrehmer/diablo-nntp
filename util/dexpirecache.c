@@ -44,6 +44,12 @@ static int markerErrors;
 static int markersOnly;	/* daily.reader: only old empty cache markers */
 static long long markerBlocks;	/* already freed during the scan */
 
+struct MarkerIdentity {
+	dev_t dev;
+	ino_t ino;
+	time_t ctime;
+};
+
 struct FileQueue {
 	struct FileQueue *h,*l;
 	char *name;
@@ -51,14 +57,14 @@ struct FileQueue {
 	int content;	/* a cache file with data, not a pre-cache file */
 	time_t atime;
 	time_t mtime;
+	int marker;
+	struct MarkerIdentity identity;
 } FileQueue;
 
 struct InodeQueue {
 	char *name;
-	time_t ctime;
 	int marker, removed;
-	dev_t dev;
-	ino_t ino;
+	struct MarkerIdentity identity;
 } InodeQueue;
 
 struct FileQueue *fileBeg=NULL, *fileFree=NULL;
@@ -90,11 +96,11 @@ freedBlocks(long size, int content)
  * A *.tmp is an empty marker of the lazy cache or a file a reader is
  * writing, which CreateCache() keeps locked until CommitCache() renames
  * it.  Unlink it only when its lock can be had at once and the name is
- * still the file locked, as dreaderd checks it too.  For age and inode
- * expiry, require the same empty marker we saw during the scan.
+ * still the file locked, as dreaderd checks it too.  When the scan saw an
+ * empty marker, require that same marker and check that it is still empty.
  */
 static int
-lockTmp(char *name, const struct InodeQueue *marker, struct stat *st)
+lockTmp(char *name, const struct MarkerIdentity *marker, struct stat *st)
 {
 	struct stat st2;
 	int fd;
@@ -123,7 +129,7 @@ fail:
 
 /* The allocated blocks of the file unlinked (possibly zero), or -1. */
 static long long
-unlinkTmp(char *name, const struct InodeQueue *marker)
+unlinkTmp(char *name, const struct MarkerIdentity *marker)
 {
 	struct stat st;
 	long long r = -1;
@@ -152,7 +158,8 @@ removeFiles(struct FileQueue *node, long long val) {
 
 		/* only what was truncated or unlinked counts */
 		if (!node->content) {
-			if ((freed = unlinkTmp(node->name, NULL)) < 0)
+			if ((freed = unlinkTmp(node->name,
+			    node->marker ? &node->identity : NULL)) < 0)
 				return removeFiles(node->h, val);
 		} else if (trnct && truncate(node->name,0) == 0)
 			freed = freedBlocks(node->size, 1);
@@ -193,7 +200,7 @@ removeLinks(void) {
 		if (e->removed)
 			continue;
 		if (e->marker) {
-			if (unlinkTmp(e->name, e) < 0)
+			if (unlinkTmp(e->name, &e->identity) < 0)
 				continue;
 			if (verbose) printf("Removing %s\n", e->name);
 			linksremoved++;
@@ -287,7 +294,8 @@ statTree(struct FileQueue *node, long long *size, int *el) {
 }
 
 void
-addFile(char *name, long size, int content, time_t atime, time_t mtime) {
+addFile(char *name, long size, int content, time_t atime, time_t mtime,
+	const struct MarkerIdentity *marker) {
 	struct FileQueue *ftmp;
 	int s;
 
@@ -333,6 +341,9 @@ addFile(char *name, long size, int content, time_t atime, time_t mtime) {
 	ftmp->content = content;
 	ftmp->atime = atime;
 	ftmp->mtime = mtime;
+	ftmp->marker = marker != NULL;
+	if (marker)
+		ftmp->identity = *marker;
 	ftmp->h = NULL;
 	ftmp->l = NULL;
 
@@ -384,7 +395,8 @@ addFile(char *name, long size, int content, time_t atime, time_t mtime) {
 static int
 inodeOlder(time_t ctime, const char *name, const struct InodeQueue *e)
 {
-	return ctime < e->ctime || (ctime == e->ctime && strcmp(name, e->name) < 0);
+	return ctime < e->identity.ctime ||
+	    (ctime == e->identity.ctime && strcmp(name, e->name) < 0);
 }
 
 /* for qsort(): oldest first (no two entries have the same name) */
@@ -393,8 +405,8 @@ inodeCmp(const void *a, const void *b)
 {
 	const struct InodeQueue *x = a, *y = b;
 
-	if (x->ctime != y->ctime)
-		return x->ctime < y->ctime ? -1 : 1;
+	if (x->identity.ctime != y->identity.ctime)
+		return x->identity.ctime < y->identity.ctime ? -1 : 1;
 	return strcmp(x->name, y->name);
 }
 
@@ -442,13 +454,14 @@ addSLink(char *name, const struct stat *st, int marker) {
 	time_t ctime = st->st_ctime;
 	int s;
 
+	e.identity.ctime = ctime;
+
 	if (marker) {
 		e.marker = 1;
-		e.dev = st->st_dev;
-		e.ino = st->st_ino;
-		e.ctime = ctime;
+		e.identity.dev = st->st_dev;
+		e.identity.ino = st->st_ino;
 		if (markersOnly || ctime < time(NULL)-2*24*3600) {
-			long long blocks = unlinkTmp(name, &e);
+			long long blocks = unlinkTmp(name, &e.identity);
 
 			lazy++;
 			if (blocks < 0)
@@ -459,7 +472,7 @@ addSLink(char *name, const struct stat *st, int marker) {
 			markerBlocks += blocks;
 		} else {
 			/* The space pass can still select a young marker. */
-			addFile(name, st->st_blocks, 0, ctime, ctime);
+			addFile(name, st->st_blocks, 0, ctime, ctime, &e.identity);
 		}
 	} else if (ctime < time(NULL)-2*24*3600) {
 		if (unlink(name) == 0)
@@ -476,7 +489,7 @@ addSLink(char *name, const struct stat *st, int marker) {
 	 * Do not hold descriptors across the scan.  Check again at unlink. */
 	if (marker && !e.removed) {
 		struct stat current;
-		int fd = lockTmp(name, &e, &current);
+		int fd = lockTmp(name, &e.identity, &current);
 
 		if (fd < 0)
 			return;
@@ -489,7 +502,6 @@ addSLink(char *name, const struct stat *st, int marker) {
 		exit(1);
 	}
 	memcpy(e.name, name, s);
-	e.ctime = ctime;
 
 	if (inodeLen >= freeinodes) {
 		/* replace the newest kept entry */
@@ -568,9 +580,9 @@ parseDir(char *path) {
 				if (st.st_size == 0)
 					addSLink(name, &st, 1);
 				else
-					addFile(name, st.st_blocks, 0, st.st_ctime, st.st_ctime);
+					addFile(name, st.st_blocks, 0, st.st_ctime, st.st_ctime, NULL);
 			} else if (st.st_size) {
-				addFile(name, st.st_blocks, 1, st.st_atime, st.st_mtime);
+				addFile(name, st.st_blocks, 1, st.st_atime, st.st_mtime, NULL);
 			} else {
 				addSLink(name, &st, 0);
 			}

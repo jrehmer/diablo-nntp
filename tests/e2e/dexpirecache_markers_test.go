@@ -113,23 +113,45 @@ func TestDexpirecacheMarkers(t *testing.T) {
 	}
 
 	// A second reader creates a new empty marker under the same name
-	// after the scan. Neither the new marker nor the renamed file is ours.
+	// after its identity is recorded. Keep both the new marker and the renamed file.
 	t.Run("replaced", func(t *testing.T) {
-		s := NewSite(t, SiteOptions{NoStart: true})
-		cache := filepath.Join(s.Dir, "spool", "cache")
-		if err := os.MkdirAll(cache, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(cache, "live.tmp")
-		if err := os.WriteFile(path, nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		s.Env = append(s.Env, lockFaultEnv(so), "STATFSZERO_FFREE=0", "TMPSWAP_SUFFIX=/live.tmp")
-		out := s.Run(t, "dexpirecache", "-d", cache, "-i", "1")
-		for _, p := range []string{path, filepath.Join(cache, "live")} {
-			if _, err := os.Stat(p); err != nil {
-				t.Errorf("want both markers after the swap: %v\n%s", err, out)
-			}
+		for _, tc := range []struct {
+			name     string
+			args     []string
+			swapOpen string
+		}{
+			{"inodes", []string{"-i", "1"}, "1"},
+			{"space", []string{"-f", "1"}, "1"},
+			// The inode candidate check opens the marker once during the scan.
+			// Replace it when the space pass opens it after the scan.
+			{"both", []string{"-i", "1", "-f", "1"}, "2"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				s := NewSite(t, SiteOptions{NoStart: true})
+				cache := filepath.Join(s.Dir, "spool", "cache")
+				if err := os.MkdirAll(cache, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(cache, "live.tmp")
+				if err := os.WriteFile(path, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				original, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.Env = append(s.Env, lockFaultEnv(so), "STATFSZERO_BAVAIL=0", "STATFSZERO_FFREE=0",
+					"TMPSWAP_SUFFIX=/live.tmp", "TMPSWAP_ON_OPEN="+tc.swapOpen)
+				out := s.Run(t, "dexpirecache", append([]string{"-d", cache}, tc.args...)...)
+				moved, err := os.Stat(filepath.Join(cache, "live"))
+				if err != nil || !os.SameFile(original, moved) {
+					t.Fatalf("expected the original marker to have been moved: %v\n%s", err, out)
+				}
+				replacement, err := os.Stat(path)
+				if err != nil || replacement.Size() != 0 || os.SameFile(original, replacement) {
+					t.Errorf("expected the empty replacement marker to remain: %v\n%s", err, out)
+				}
+			})
 		}
 	})
 }
