@@ -21,6 +21,7 @@ TestAdmHistbackup 0.18
 TestAdmHistbackupDicmdFails 0.02
 TestAdmHistbackupLongPath 0.12
 TestAdmHourlyExpire 16.24
+TestAdmReaderMarkers 0.28
 TestAdmReaderScripts 0.07
 TestAdmRotArguments 0.72
 TestAdmRotCompress 1.16
@@ -85,11 +86,15 @@ TestCheckgroupsLaterLineWins 0.06
 TestCheckgroupsLimit 0.20
 TestCheckgroupsLimitLines 0.98
 TestCheckgroupsLineMatching 0.98
+TestCheckgroupsListedGroupsStay 0.15
 TestCheckgroupsLocal 0.08
+TestCheckgroupsLocalStatus 0.55
 TestCheckgroupsLongLine 0.03
 TestCheckgroupsMaxdocheckgroups 0.25
 TestCheckgroupsPgpverifyArgsBroken 0.06
 TestCheckgroupsPgpverifyStatus 0.22
+TestCheckgroupsScope 1.29
+TestCheckgroupsScopeManyNames 0.45
 TestCheckgroupsSenderAddress 0.70
 TestCheckgroupsVerifyDgpBlocks 0.38
 TestCheckgroupsVerifySkipped 0.06
@@ -266,6 +271,7 @@ TestDeepRevXrefDuplicateGroup 0.04
 TestDeepRevXrefDuplicateGroupLongList 0.06
 TestDexpire 12.05
 TestDexpirecacheDefaultDir 0.01
+TestDexpirecacheMarkers 0.90
 TestDexpireCtlIndent 0.18
 TestDexpireCtlLongComment 0.14
 TestDexpireCtlLongPattern 0.12
@@ -328,6 +334,7 @@ TestDexpireSecondPassHistory 0.23
 TestDexpireSpoolPathSlash 0.56
 TestDexpireUnreadableSpoolDir 0.37
 TestDgrpctlCheckgroupsLongDescriptionStable 0.01
+TestDgrpctlCheckgroupsNameAlone 0.03
 TestDgrpctlCheckgroupsPrintsAfterUnlock 0.56
 TestDgrpctlGroupinfoLongDescription 0.01
 TestDgrpctlGroupinfoTimes 0.01
@@ -784,6 +791,7 @@ TestNestedMessageArticleTypes 0.06
 TestNestedMessageHeaderScope 0.06
 TestNetRemoteAccountingToAuthdef 0.00
 TestNetRemoteAnswerFullCode 0.00
+TestNewgroupLocalStatus 0.17
 TestNewgroupsCacheListgroups 0.55
 TestNewgroupsDates 0.22
 TestNewgroupsGMTAnyCase 0.06
@@ -1104,6 +1112,7 @@ TestReaderXPatUnterminatedClass 0.06
 TestRejectArtsWithBareCR 0.10
 TestRejectArtsWithNul 0.11
 TestSignedArticleNotRejectedAsBinary 0.31
+TestSiteMovesFromTakenPort 0.10
 TestSitesOwnTheirPorts 0.00
 TestSoutOverlongLine 0.04
 TestSpamfilterClearNullHashAry 0.00
