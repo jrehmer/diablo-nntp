@@ -2803,7 +2803,7 @@ began between the start and the article, a site had two, an older empty one and 
 the article, and five tests that want exactly one failed
 (`TestDexpireKeepsNewestDir`, `TestDexpireKeepsHistoryOfUnremovedDir`,
 `TestDeepRevDexpireDryRunList`, `TestDeepRevDexpireStatFail`, `TestDexpireUnreadableSpoolDir`).
-Seen on illumos in CI. Test only, no program is wrong.
+The last one was seen on illumos in CI. Test only, no program is wrong.
 
 Fixed (this PR): `articleSpoolDir()` takes the newest directory, which has the article; the
 last test, which removes the directories of a spool, removes all of them.
