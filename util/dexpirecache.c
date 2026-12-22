@@ -556,7 +556,7 @@ parseDir(char *path) {
 		if (S_ISDIR(st.st_mode)) {
 			parseDir(name);
 		} else if (markersOnly) {
-			/* cacheFile() names and the same age as find -mtime +3. */
+			/* cacheFile() names, at least four full days since modification. */
 			const char *p = entry->d_name;
 			const char *hex = "0123456789abcdef";
 
