@@ -204,10 +204,10 @@ main(int ac, char **av)
 		}
 		Action |= ACT_CONVERT;
 	    } else if (strcmp(ptr, "clean") == 0) {
-		/* an option after clean is no directory: "clean -o" (D-337) */
-		if (i + 1 < ac && av[i + 1][0] != '-')
-		    CleanDir = av[++i];
 		Action |= ACT_CLEAN;
+	    } else {
+		fprintf(stderr, "Unknown action: %s\n", ptr);
+		Usage(av[0]);
 	    }
 	    continue;
 	}
@@ -370,7 +370,7 @@ main(int ac, char **av)
     if (KDBActive)
 	KPDBClose(KDBActive);
 
-    if (Action & ACT_CONVERT)
+    if ((Action & ACT_CONVERT) && ForReal)
 	printf("Don't forget to set the new hash method in diablo.config\n");
     if (Failures)
 	printf("%d file operations failed\n", Failures);
@@ -1802,7 +1802,8 @@ ScanInterrupted(int convert, int done, int handled, int early)
 	    Failures ? "not every group was converted (see the failures above)" :
 	    GroupMatch ? "every group that -w names was handled" :
 	    "every group was handled", dry);
-	printf("Don't forget to set the new hash method in diablo.config\n");
+	if (ForReal)
+	    printf("Don't forget to set the new hash method in diablo.config\n");
     } else if (convert && handled == 0) {
 	fprintf(stderr, "Interrupted: the conversion stopped while reading the active file, before any group was handled%s\n",
 	    dry);

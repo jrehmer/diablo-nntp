@@ -42,12 +42,13 @@ void
 Usage(void)
 {
 	printf("This program performs a cancel on a set of msgid's\n");
-	printf("dcancel -h|-s [-u] [-v]\n");
+	printf("dcancel {-a|-h|-s|-r} [-n] [-v]\n");
+	printf("dcancel -h -u [-n] [-v]\n");
 	printf("\t-a\tstandard cancel (history and spool)\n");
 	printf("\t-h\tcancel articles in feeder history\n");
 	printf("\t-s\tcancel articles in feeder spool - not recommended\n");
 	printf("\t-r\tcancel articles in reader header index (group:number)\n");
-	printf("\t-u\tuncancel history entries\n");
+	printf("\t-u\tuncancel history entries (with -h only)\n");
 	printf("\t-v\tbe more verbose\n");
 	printf("\t-C file\tspecify diablo.config to use\n");
 	printf("\t-d[n]\tset debug [with optional level]\n");
@@ -132,6 +133,10 @@ main(int ac, char **av)
      * valid arguments, then exit.
      */
 
+    if (UnExpire && (SpoolCancel || ReaderCancel)) {
+	fprintf(stderr, "-u cannot be combined with -a, -s or -r; use -h -u for history only\n");
+	exit(1);
+    }
     if (ac == 1)
 	Usage();
     if (!HistoryCancel && !ReaderCancel && !SpoolCancel)
