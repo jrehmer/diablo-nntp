@@ -34,8 +34,8 @@ TS=$(date '+%b %e %H:%M:%S')
 	echo "$TS news diablo[100]: Audit copied a log record: diablo[101]: archive.example.com secs=60 ihave=0 chk=20 rec=8 rej=0 predup=0 posdup=0 pcoll=0 spam=0 err=0 added=8 bytes=800 (1/sec)"
 	printf '%s news diablo[100]: Config line "Header & notes" expects <value>\n' "$TS"
 	# an outgoing feed that never fed us: its out/in ratio cannot be computed
-	echo "$TS news newslink[200]: out.example.org:/news/dqueue/outonly.S00001 final secs=60 acc=7 dup=1 rej=1 tot=9 bytes=7000 (1/min) avpend=1.0 x"
-	echo "$TS news newslink[201]: relay.example.org:/news/dqueue/relay connect: 203 example final secs=60 acc=8 dup=1 rej=1 tot=10 bytes=8000 (streaming)"
+	echo "$TS news newslink[200]: out.example.org:/news/queue dir/outonly.S00001 final secs=60 acc=7 dup=1 rej=1 tot=9 bytes=7000 (1/min) avpend=1.0 x"
+	echo "$TS news newslink[201]: relay.example.org:/news/dqueue/relay connect: 203 example /news/dqueue/example final secs=60 acc=8 dup=1 rej=1 tot=10 bytes=8000 (streaming)"
 	echo "$TS news diablo[100]: SpamFilter/by-post-rate copy #1: <first@example.org> 15 client.example.org (example)"
 	echo "$TS news diablo[100]: Audit copied a log record: SpamFilter/by-dup-body copy #1: <second@example.org> 20 other.example.org (example)"
 } > "$T/news.notice"
