@@ -41,6 +41,11 @@ func TestCompressedOverviewFullTempKeepsReader(t *testing.T) {
 	if err != nil {
 		t.Skip("no unshare")
 	}
+	// Some Linux hosts install unshare but disallow unprivileged user
+	// namespaces. Check that setup on its own, before starting a reader.
+	if out, err := exec.Command(un, "-Urm", "true").CombinedOutput(); err != nil {
+		t.Skipf("cannot create private user and mount namespaces: %v %s", err, out)
+	}
 	for _, tc := range []struct {
 		name, tmp string // what the namespace does with its own /tmp
 		free      bool
