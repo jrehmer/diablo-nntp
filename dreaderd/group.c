@@ -349,7 +349,7 @@ OvCacheShrink(void)
  * lowered so the descriptors fit.  Each cached group holds its over.* file
  * and usually one data.* file, sometimes more (OvCacheShrink() lowers it
  * further when they do not fit).  The forks select() on their clients, so
- * all descriptors must stay below FD_SETSIZE as well as below
+ * all descriptors must stay below MAXFDS as well as below
  * RLIMIT_NOFILE; room is left for the clients, the spool servers and the
  * log files.  Computed once (dreaderd calls it at startup, before it forks).
  */
@@ -358,7 +358,7 @@ OverCacheLimit(void)
 {
     if (OvCacheMax == 0) {
 	struct rlimit rl;
-	long lim = FD_SETSIZE;
+	long lim = MAXFDS;
 	long cap;
 
 	if (getrlimit(RLIMIT_NOFILE, &rl) == 0 &&
@@ -1093,6 +1093,38 @@ LogOverviewDuplicate(Connection *conn, char *logbuf)
 	LogIncoming("%s d %s%s", conn->co_Auth.dr_Host, "", logbuf);
 }
 
+/* Called with the overview index locked.  The active record has the full
+ * article number; the index slot keeps only its low 31 bits. */
+static int
+OverviewSlotNewer(OverInfo *ov, artno_t artNo)
+{
+    const char *rec;
+    const OverArt *old;
+    int recLen;
+    artno_t endNo;
+    artno_t ahead;
+
+    rec = KPDBReadRecord(KDBActive, ov->ov_Group, KP_LOCK_RO, &recLen);
+    if (rec == NULL) {
+	errno = EIO;
+	return(-1);
+    }
+    endNo = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
+    KPDBUnlock(KDBActive, rec);
+
+    /* An article below the reader's current ring cannot be served, even
+     * when its low 31 bits are identical to the newest slot's number. */
+    if (endNo > artNo &&
+	(unsigned long long)endNo - (unsigned long long)artNo >
+	(unsigned long long)ov->ov_MaxArts)
+	return(1);
+
+    old = GetOverArt(ov, artNo, NULL);
+    ahead = ((artno_t)old->oa_ArtNo -
+	(artNo & OA_ARTNOMASK)) & OA_ARTNOMASK;
+    return(OA_ARTVALID(old) && ahead > 0 && ahead < (1LL << 30));
+}
+
 int
 WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xref, const char *art, int artLen, const char *msgid)
 {
@@ -1198,11 +1230,12 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	    return(OVER_SKIPPED_LONG);
 	}
 	/*
-	 * A duplicate needs no data file. Check the index before opening
+	 * A duplicate or late older record needs no data file. Check before opening
 	 * a file, then release it so the write path keeps its lock order.
 	 */
 	if (DOpts.ReaderXRefSlaveHost) {
 	    int duplicate;
+	    int newer;
 
 	    if (hflock(ov->ov_OFd, 0, XLOCK_SH) < 0) {
 		logit(LOG_ERR, "error locking overview index for %s: %s",
@@ -1210,8 +1243,13 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 		goto data_error;
 	    }
 	    duplicate = OverviewDuplicate(ov, artNo, hv);
+	    newer = OverviewSlotNewer(ov, artNo);
 	    hflock(ov->ov_OFd, 0, XLOCK_UN);
-	    if (duplicate) {
+	    if (newer < 0) {
+		logit(LOG_ERR, "error reading active record for %s", group);
+		goto data_error;
+	    }
+	    if (duplicate || newer) {
 		LogOverviewDuplicate(conn, logbuf);
 		PutOverInfo(ov);
 		return(0);
@@ -1297,9 +1335,27 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	    int locked = (hflock(ov->ov_OFd, 0, XLOCK_EX) == 0);
 	    int lockerr = errno;
 
-	    if (locked)
+	if (locked) {
+		int newer;
 		(void)GetOverArt(ov, artNo, &ovpos);
-	    else
+		newer = DOpts.ReaderXRefSlaveHost ?
+		    OverviewSlotNewer(ov, artNo) : 0;
+
+		if (newer < 0)
+		    ovpos = -1;
+		if (newer > 0) {
+		    if (DOpts.ReaderXOverMode != 2 && ftruncate(hfd, pos) < 0)
+			logit(LOG_ERR, "error rolling back overview data for %s: %s",
+			    group, strerror(errno));
+		    hflock(ov->ov_OFd, 0, XLOCK_UN);
+		    LogOverviewDuplicate(conn, logbuf);
+		    hflock(hfd, 0, XLOCK_UN);
+		    PutOverInfo(ov);
+		    if (xtmp)
+			zfree(&conn->co_MemPool, xtmp, xtmpLen);
+		    return(0);
+		}
+	} else
 		ovpos = -1;	/* take the error path below */
 
 	    ovart.oa_ArtNo = OA_ARTNOSET(artNo);
@@ -2505,7 +2561,7 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
     int count = 0;
     int hfd;
     int tmpfd, zfd;
-    unsigned char *zmap, *tmpmap, *zpos;
+    unsigned char *zmap, *tmpbuf, *zpos;
     size_t hl;
     char tmpfile[256];
     struct stat st;
@@ -2606,67 +2662,54 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 			    close(tmpfd);
 			    tmpfd = -1;
 		        } else {
-		            /* a mapping past the end of the file would fault */
-		            if (ftruncate(tmpfd, zlen) < 0)
-		                tmpmap = NULL;
-		            else
-		                tmpmap = xmap(NULL, zlen, PROT_READ|PROT_WRITE, MAP_SHARED, tmpfd, 0);
-	    	            if (! tmpmap) {
-		                logit(LOG_ERR, "Unable to xmap for gztmp %s/%s: %s",
-			            MyGroupHome,
-		                    gfname,
-		                    strerror(errno)
-		                );
-			        xunmap((void *)zmap, st.st_size);
-			        hfd = -1;
-			        close(tmpfd);
-				tmpfd = -1;
+		            /* Inflate in memory: filling a sparse mapped file on a full
+		             * temporary filesystem can kill this process with SIGBUS. */
+		            tmpbuf = malloc(zlen);
+		                if (!tmpbuf) {
+		                logit(LOG_ERR, "Unable to allocate gztmp for %s/%s: %s",
+		                    MyGroupHome, gfname, strerror(errno));
+		                xunmap((void *)zmap, st.st_size);
+		                hfd = -1;
+		                close(tmpfd);
+		                tmpfd = -1;
 		            } else {
-				// handle gzip headers
-				hl = gzHeaderLen(zmap, st.st_size);
-				bzero(&z, sizeof(z));
-				if (hl == 0) {
-				    z.msg = "bad gzip header";
-				    code = Z_DATA_ERROR;
-				} else {
-				// begin uncompress
-			        z.next_in = zmap + hl;
-			        z.avail_in = st.st_size - hl;
-    
-			        z.next_out = tmpmap;
-			        z.avail_out = zlen;
-
-//				z.zalloc = zalloc;
-//				z.zfree = zfree;
-//				z.opaque = &SysMemPool;
-    
-				inflateInit2(&z, -MAX_WBITS);
-			        code = inflate(&z, Z_FINISH);
-				inflateEnd(&z);
-				}
-    
-			        if (code != Z_STREAM_END) {
-				    logit(LOG_ERR, "inflate error (%i) for gzcat %s/%s: %s",
-				        code, 
-			                MyGroupHome,
-		                        gfname,
-				        z.msg
-				    );
-			            xunmap((void *)zmap, st.st_size);
-			            xunmap((void *)tmpmap, zlen);
-				    hfd = -1;
-				    close(tmpfd);
-				    tmpfd = -1;
-			        } else {
-			            xunmap((void *)zmap, st.st_size);
+		                hl = gzHeaderLen(zmap, st.st_size);
+		                bzero(&z, sizeof(z));
+		                if (hl == 0) {
+		                    z.msg = "bad gzip header";
+		                    code = Z_DATA_ERROR;
+		                } else {
+		                    z.next_in = zmap + hl;
+		                    z.avail_in = st.st_size - hl;
+		                    z.next_out = tmpbuf;
+		                    z.avail_out = zlen;
+		                    inflateInit2(&z, -MAX_WBITS);
+		                    code = inflate(&z, Z_FINISH);
+		                    inflateEnd(&z);
+		                }
+		                if (code == Z_STREAM_END && z.total_out != zlen)
+		                    code = Z_DATA_ERROR;
+		                if (code == Z_STREAM_END &&
+		                    OverWriteAt(tmpfd, tmpbuf, zlen, 0) < 0) {
+		                    logit(LOG_ERR, "Unable to write gztmp for %s/%s: %s",
+		                        MyGroupHome, gfname, strerror(errno));
+		                    code = Z_ERRNO;
+		                }
+		                if (code != Z_STREAM_END) {
+		                    if (code != Z_ERRNO)
+		                        logit(LOG_ERR, "inflate error (%i) for gzcat %s/%s: %s",
+		                            code, MyGroupHome, gfname,
+		                            z.msg ? z.msg : "bad length");
+		                    hfd = -1;
+		                    close(tmpfd);
+		                    tmpfd = -1;
+		                } else {
 		                    hfd = tmpfd;
-				    gzTemp = 1;
-
-//				    od->od_HMapBase = tmpmap;
-//				    od->od_HMapBytes = zlen;
-			            xunmap((void *)tmpmap, zlen);
-			        }
-			    }
+		                    gzTemp = 1;
+		                }
+		                free(tmpbuf);
+		                xunmap((void *)zmap, st.st_size);
+		            }
 			}
 		    }
 
