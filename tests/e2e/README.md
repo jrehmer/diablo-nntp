@@ -424,6 +424,8 @@ sharing: they contain system/process names and test-site log contents.
 | `TestDiabloCtlStatusDeadline` | diablo-ctl | A stalled status request returns an error within a bounded interval. |
 | `TestDiabloCtlStatusDistinguishesUnavailable` | diablo-ctl | A stopped daemon returns 3; failure to create local status scratch files returns 1. |
 | `TestDiabloCtlStopAndRestartWithoutPIDRefuseStatusTimeout` | diablo-ctl | With no pid file, a timed-out status request blocks stop and restart. |
+| `TestDiabloCtlTimeoutAcrossDaemons` | diablo-ctl | Start, stop and status still check the other daemon. A timeout takes priority over stopped status; restart stops at the timeout. |
+| `TestDiabloCtlUnknownStatusSkipsOptionalTrim` | diablo-ctl | An unanswered probe skips optional active-file trim while the selected reader still starts. |
 | `TestDiabloCtlStatusUsesOneReply` | diablo-ctl | Status uses a single reply for both the result and its first line. |
 | `TestDiabloCtlStopDoesNotWaitForControlClient` | diablo-ctl | Stop tracks the daemon and reaps a stuck exit client. |
 | `TestDiabloCtlStopWithoutPIDCleansControlClient` | diablo-ctl | A stop without a pid file cleans up its exit client on success and failure. |

@@ -197,12 +197,7 @@ func TestDiabloCtlStopAndRestartWithoutPIDRefuseStatusTimeout(t *testing.T) {
 	for _, action := range []string{"stop", "restart"} {
 		t.Run(action, func(t *testing.T) {
 			f := newCtlFixture(t)
-			f.put(t, "bin/drcmd", `#!/bin/sh
-echo "$1 dreaderd" >>"$CTL_FIXTURE/events"
-[ "$1" = status ] || exit 0
-echo $$ >"$CTL_FIXTURE/helper.dreaderd.status"
-exec sleep 30
-`, 0700)
+			f.hangStatus(t, "dreaderd")
 			out, code := f.run(t, action, "dreaderd")
 			if code != 1 || !strings.Contains(out, "status timed out") ||
 				strings.Contains(out, "is not running") || strings.Contains(out, "dreaderd stopped") {
@@ -218,6 +213,100 @@ exec sleep 30
 			f.helperGone(t, "dreaderd", "status")
 		})
 	}
+}
+
+func TestDiabloCtlTimeoutAcrossDaemons(t *testing.T) {
+	for _, tc := range []struct {
+		action        string
+		hungDaemon    string
+		readerStopped bool
+		wantMessage   string
+		wantChange    string
+	}{
+		{"start", "diablo", true, "dreaderd started", "start dreaderd"},
+		{"status", "diablo", true, "dreaderd is not running", ""},
+		{"stop", "dreaderd", false, "diablo stopped", "exit diablo"},
+		{"restart", "dreaderd", false, "", ""},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			f := newCtlFixture(t)
+			f.hangStatus(t, tc.hungDaemon)
+			if tc.readerStopped {
+				if err := os.Remove(filepath.Join(f.dir, "running.dreaderd")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, code := f.run(t, tc.action)
+			if code != 1 || !strings.Contains(out, tc.hungDaemon+" status timed out") {
+				t.Errorf("%s: code %d output %q", tc.action, code, out)
+			}
+			if tc.wantMessage != "" && !strings.Contains(out, tc.wantMessage) {
+				t.Errorf("%s: missing %q in %q", tc.action, tc.wantMessage, out)
+			}
+			b, err := os.ReadFile(filepath.Join(f.dir, "events"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.action == "restart" && string(b) != "status dreaderd\n" {
+				t.Errorf("restart must stop after first unanswered probe: %q", b)
+			}
+			var changes []string
+			for _, line := range strings.Split(string(b), "\n") {
+				if strings.HasPrefix(line, "start ") || strings.HasPrefix(line, "exit ") {
+					changes = append(changes, line)
+				}
+			}
+			if strings.Join(changes, ",") != tc.wantChange {
+				t.Errorf("%s: launch/exit events %q, want %q", tc.action, changes, tc.wantChange)
+			}
+			if tc.action == "stop" {
+				if _, err := os.Stat(filepath.Join(f.dir, "running.diablo")); !os.IsNotExist(err) {
+					t.Errorf("feeder is still running after stop: %v", err)
+				}
+			}
+			f.helperGone(t, tc.hungDaemon, "status")
+		})
+	}
+}
+
+func TestDiabloCtlUnknownStatusSkipsOptionalTrim(t *testing.T) {
+	f := newCtlFixture(t)
+	f.hangStatus(t, "diablo")
+	if err := os.Remove(filepath.Join(f.dir, "running.dreaderd")); err != nil {
+		t.Fatal(err)
+	}
+	f.extra(t, "DIABLO_DKP_TRIM=yes\n")
+	f.put(t, "bin/dkp", `#!/bin/sh
+: >"$CTL_FIXTURE/trim-invoked"
+`, 0700)
+	out, code := f.run(t, "start", "dreaderd")
+	if code != 0 || !strings.Contains(out, "active file not trimmed: daemon status unknown") ||
+		!strings.Contains(out, "dreaderd started") {
+		t.Errorf("start with optional trim: code %d output %q", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "trim-invoked")); !os.IsNotExist(err) {
+		t.Errorf("optional trim must skip dkp when status is unknown: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "running.dreaderd")); err != nil {
+		t.Errorf("reader launcher did not run: %v", err)
+	}
+	f.helperGone(t, "diablo", "status")
+}
+
+// Replace the control client with a single process so a timed-out status
+// request leaves no sleeper behind, even when running against the old script.
+func (f *ctlFixture) hangStatus(t *testing.T, daemon string) {
+	t.Helper()
+	client := "dicmd"
+	if daemon == "dreaderd" {
+		client = "drcmd"
+	}
+	f.put(t, "bin/"+client, `#!/bin/sh
+echo "$1 `+daemon+`" >>"$CTL_FIXTURE/events"
+[ "$1" = status ] || exit 0
+echo $$ >"$CTL_FIXTURE/helper.`+daemon+`.status"
+exec sleep 30
+`, 0700)
 }
 
 func TestDiabloCtlStatusUsesOneReply(t *testing.T) {
