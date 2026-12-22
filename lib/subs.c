@@ -926,9 +926,9 @@ ShellWordAt(char *buf, size_t size, size_t n, const char *s)
  *		   characters such as " $ ` \ ; and ' in them.  So each is
  *		   written in single quotes, inside which sh(1) takes every
  *		   character as it is, and a single quote in it as '\'' (the
- *		   quotes closed, a quoted quote, the quotes opened again): the
- *		   shell gives dgrpctl each of them as one argument, exactly as
- *		   it was.
+ *		   quotes closed, a quote after a backslash, the quotes opened
+ *		   again): the shell gives dgrpctl each of them as one
+ *		   argument, exactly as it was.
  *
  *		   A group shorter than MAXGNAME and a description of at most
  *		   255 bytes (as dreaderd and dgrpctl keep them) always fit;

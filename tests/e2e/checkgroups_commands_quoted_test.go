@@ -135,8 +135,9 @@ func TestCheckgroupsCommandsQuoted(t *testing.T) {
 // TestCheckgroupsCommandsRunByDgrpctl: the commands that dreaderd logs for a checkgroups over
 // the limit, each run in a shell with the real dgrpctl first in PATH, make the changes as the
 // list has them: the new group with its description, e2e.flip moderated with its description,
-// gone removed. The plain case passes before the quoting too; the others fail (the shell
-// refuses the line with the unmatched single quote, the semicolon splits the commands).
+// gone removed. The plain case passes before the quoting too; the others fail: the shell
+// dropped the double quotes and $5 and put the output of id in the descriptions, and the
+// semicolon ended the commands, which made e2e.first and left e2e.gone;echo.
 func TestCheckgroupsCommandsRunByDgrpctl(t *testing.T) {
 	for _, tc := range cmdQuoteCases {
 		if tc.name != "plain" && tc.name != "all at once" && tc.name != "names with a semicolon" {
