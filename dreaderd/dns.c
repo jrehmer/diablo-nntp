@@ -3988,8 +3988,8 @@ freeDefNames(char **names, int count)
 }
 
 /*
- * trimNameValue() - take the white space after a name or a group pattern off
- * its value.  It was kept, and "group !alt.binaries* " matched no group, so
+ * trimNameValue() - take the white space after a name, a group pattern or the
+ * address of an interface off its value.  It was kept, and "group !alt.binaries* " matched no group, so
  * the groups it leaves out were allowed (D-515).  A "# note" after a group
  * pattern goes too: no group name has white space in it.  Other values stay as
  * they are: a password may end in a blank, and a "#" may be part of a name.
@@ -3999,7 +3999,7 @@ trimNameValue(const char *opt, char *val)
 {
     static const char *names[] = { "group", "vserverdef", "groupdef", "authdef",
 		"readerdef", "groups", "listgroups", "postgroups", "auth",
-		"vserver", "access", NULL };
+		"vserver", "access", "interface", NULL };
     size_t len = strlen(val);
     int i;
 
@@ -4019,6 +4019,22 @@ trimNameValue(const char *opt, char *val)
 	--len;
     if (val[len] != 0)
 	val[len] = 0;
+}
+
+/*
+ * optWord() - the word of a line, for a message that says it is not known or
+ * has no value: only its first letters and digits, as the rest can be a value
+ * ("pass=secret").  The word is cut in place.
+ */
+static char *
+optWord(char *opt)
+{
+    char *p = opt;
+
+    while (isalnum((unsigned char)*p))
+	++p;
+    *p = 0;
+    return(opt);
 }
 
 void
@@ -4060,7 +4076,7 @@ InstallAccessCache(void) {
     int rdNameCount = 0;
     char **vsNames = NULL;	/* the vserverdef names */
     int vsNameCount = 0;
-    int rdLine = 0;		/* line of the current readerdef */
+    int rdLine = 0;		/* line of the current definition */
     time_t seen;
     char vsnewbuf[PATH_MAX];
     char grnewbuf[PATH_MAX];
@@ -4270,6 +4286,13 @@ InstallAccessCache(void) {
 		val++;
 	trimNameValue(opt, val);
 
+	if (copt != OPT_NONE && (strcmp(opt, "vserverdef") == 0 ||
+		strcmp(opt, "groupdef") == 0 || strcmp(opt, "authdef") == 0 ||
+		strcmp(opt, "readerdef") == 0 || strcmp(opt, "access") == 0)) {
+	    logit(LOG_ERR, "dreader.access: the definition in line %d has no 'end'", rdLine);
+	    parseError = 1;
+	    copt = OPT_NONE;
+	}
 	if (strcmp(opt, "end") == 0) {
 	    switch (copt) {
 		case OPT_NONE:
@@ -4446,7 +4469,7 @@ InstallAccessCache(void) {
 	    continue;
 	}
 	if (!*val && !(copt == OPT_VSERVER && strcmp(opt, "posttrailer") == 0)) {
-	    logit(LOG_ERR, "dreader.access: Missing value/label for %s in line %d", opt, linecount);
+	    logit(LOG_ERR, "dreader.access: Missing value/label for %s in line %d", optWord(opt), linecount);
 	    parseError = 1;
 	    continue;
 	}
@@ -4600,7 +4623,7 @@ InstallAccessCache(void) {
 		    }
 		    continue;
 		}
-		logit(LOG_ERR, "dreader.access: Invalid vserverdef option : %s in line %d; the file is not installed\n", opt, linecount);
+		logit(LOG_ERR, "dreader.access: Invalid vserverdef option : %s in line %d; the file is not installed\n", optWord(opt), linecount);
 		parseError = 1;	/* as for a readerdef (D-166) */
 		continue;
 	    case OPT_GROUPS:
@@ -4620,7 +4643,7 @@ InstallAccessCache(void) {
 		    }
 		    continue;
 		}
-		logit(LOG_ERR, "dreader.access: Invalid groupdef option : %s in line %d; the file is not installed\n", opt, linecount);
+		logit(LOG_ERR, "dreader.access: Invalid groupdef option : %s in line %d; the file is not installed\n", optWord(opt), linecount);
 		parseError = 1;	/* as for a readerdef (D-166) */
 		continue;
 	    case OPT_AUTH:
@@ -4693,7 +4716,7 @@ InstallAccessCache(void) {
 			authdef.au_Ident = 0;
 		    continue;
 		}
-		logit(LOG_ERR, "dreader.access: Invalid authdef option : %s in line %d; the file is not installed\n", opt, linecount);
+		logit(LOG_ERR, "dreader.access: Invalid authdef option : %s in line %d; the file is not installed\n", optWord(opt), linecount);
 		parseError = 1;	/* as for a readerdef (D-166) */
 		continue;
 	    case OPT_READERGRP:
@@ -5034,13 +5057,14 @@ InstallAccessCache(void) {
 		 * setting the admin meant (D-166): refuse the file, as for a
 		 * bad number.
 		 */
-		logit(LOG_ERR, "dreader.access: Invalid readerdef option : %s in line %d; the file is not installed\n", opt, linecount);
+		logit(LOG_ERR, "dreader.access: Invalid readerdef option : %s in line %d; the file is not installed\n", optWord(opt), linecount);
 		parseError = 1;
 		continue;
 	}
 	/* Start of a new definition */
 	if (strcmp(opt, "vserverdef") == 0) {
 	    copt = OPT_VSERVER;
+	    rdLine = linecount;
 	    bzero(&vserver, sizeof(vserver));
 	    vserver.vs_Rfc5537 = 1;
 	    if (accessValue(vserver.vs_Name, sizeof(vserver.vs_Name), val, opt, linecount, 0) < 0)
@@ -5049,6 +5073,7 @@ InstallAccessCache(void) {
 	}
 	if (strcmp(opt, "groupdef") == 0) {
 	    copt = OPT_GROUPS;
+	    rdLine = linecount;
 	    bzero(&groupdef, sizeof(groupdef));
 	    groupdef.gr_Name = zallocStr(&DnsMemPool, val);
 	    groupdef.gr_Count = 0;
@@ -5057,6 +5082,7 @@ InstallAccessCache(void) {
 	}
 	if (strcmp(opt, "authdef") == 0) {
 	    copt = OPT_AUTH;
+	    rdLine = linecount;
 	    bzero(&authdef, sizeof(authdef));
 	    if (accessValue(authdef.au_Name, sizeof(authdef.au_Name), val, opt, linecount, 0) < 0)
 		parseError = 1;
@@ -5151,7 +5177,7 @@ InstallAccessCache(void) {
 	    }
 	    continue;
 	}
-	logit(LOG_ERR, "dreader.access: Invalid access definition : %s in line %d\n", opt, linecount);
+	logit(LOG_ERR, "dreader.access: Invalid access definition : %s in line %d\n", optWord(opt), linecount);
 	parseError = 1;
     }
     /*
@@ -5162,6 +5188,10 @@ InstallAccessCache(void) {
     if (ferror(fp)) {
 	readError = 1;
 	readErrno = errno;
+    }
+    if (copt != OPT_NONE && !readError) {
+	logit(LOG_ERR, "dreader.access: the definition in line %d has no 'end'", rdLine);
+	parseError = 1;
     }
     if (fclose(fp) != 0 && !readError) {
 	readError = 1;

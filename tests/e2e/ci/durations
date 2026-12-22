@@ -5,6 +5,7 @@ TestAccessCacheWithStdinClosed 0.27
 TestAccessDefUnknownOption 0.79
 TestAccessErrorFixedInPlaceSameSecond 5.27
 TestAccessErrorNoStart 0.30
+TestAccessErrorPortFree 0.10
 TestAccessErrorLoggedOncePerChange 14.29
 TestAccessGroupPatternBlank 0.07
 TestAccessGroupdefDefault 0.07

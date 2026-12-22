@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,7 +56,8 @@ func runDreaderd(t *testing.T, s *Site, args ...string) (string, int) {
 	cmd.Env = append(os.Environ(), s.Env...)
 	cmd.ExtraFiles = []*os.File{f}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) } // its children too
+	// its readers and DNS processes too with -d; without it the daemon has a process group of its own
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 3 * time.Second
 	out, err := cmd.CombinedOutput()
 	if cmd.ProcessState == nil {
@@ -95,7 +97,10 @@ func TestAccessErrorNoStart(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1"})
 	s.Proc.Stop()
 	stop := func() {
-		pids, _ := trySitePids(s, "dreaderd")
+		pids, err := trySitePids(s, "dreaderd")
+		if err != nil {
+			t.Logf("a dreaderd may be left: %v", err)
+		}
 		for _, pid := range pids {
 			syscall.Kill(pid, syscall.SIGKILL)
 		}
@@ -113,7 +118,7 @@ func TestAccessErrorNoStart(t *testing.T) {
 	if n := logLines(s, "Errors in dreader.access file - not starting"); n != 1 {
 		t.Errorf("%d log lines that dreaderd does not start, want 1:\n%s", n, generalLog(s))
 	}
-	if pids, err := trySitePids(s, "dreaderd"); err == nil && len(pids) > 0 {
+	if pids := sitePids(t, s, "dreaderd"); len(pids) > 0 {
 		t.Errorf("dreaderd processes %v are left", pids)
 	}
 	for _, name := range []string{"dreaderd.pid", "dreaderd.status"} {
@@ -128,6 +133,22 @@ func TestAccessErrorNoStart(t *testing.T) {
 		t.Errorf("start with the error corrected: exit status %d and %q, want 0 and nothing", code, out)
 	}
 	wantVserverGreeting(t, s, "200 ", "greeting with the error corrected")
+}
+
+// TestAccessErrorPortFree (D-529): after a refused start nobody holds the port: a log program
+// (path_generallog |prog) that is still running had inherited the listening socket.
+func TestAccessErrorPortFree(t *testing.T) {
+	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true,
+		Access: DefaultReaderAccess + "acess 192.0.2.1 rp\n",
+		Config: map[string]string{"path_generallog": "|" + pgpvScript(t, t.TempDir(), "logprog", "exec sleep 5")}})
+	if out, code := runDreaderd(t, s, "-p", PathHost, "-h", PathHost); code != 1 {
+		t.Fatalf("start with an error in dreader.access: exit status %d and %q, want 1", code, out)
+	}
+	l, err := net.Listen("tcp", s.Addr)
+	if err != nil {
+		t.Fatalf("the port after a refused start: %v", err)
+	}
+	l.Close()
 }
 
 // TestAccessAuthNotDefined (D-512): a readerdef whose auth names no authdef is an error in
@@ -161,6 +182,10 @@ func TestAccessLoggedErrorsNoStart(t *testing.T) {
 	secret := strings.Repeat("s", 40)
 	for _, c := range []struct{ name, lines, log string }{
 		{"stray end", "end\n", "Found 'end' without define in line 9"},
+		{"no end before the next definition", "groupdef DEFAULT\n    group e2e.test\nreaderdef r\n    read yes\nend\n",
+			"the definition in line 9 has no 'end'"},
+		{"no end at the end of the file", "groupdef DEFAULT\n    group e2e.test\n", "the definition in line 9 has no 'end'"},
+		{"password after an equals sign", "authdef a\n    user u\n    pass=secret\nend\n", "Missing value/label for pass in line 11"},
 		{"interface that is no address", "vserverdef v\n    interface news.example.com\nend\n",
 			"interface news.example.com in line 10: invalid address"},
 		{"fifth interface", "vserverdef v\n" + strings.Repeat("    interface 192.0.2.1\n", 5) + "end\n",
@@ -192,10 +217,14 @@ func TestAccessGroupdefDefault(t *testing.T) {
 }
 
 // TestAccessGroupPatternBlank (D-515): a blank after a group pattern is not part of it. The
-// pattern matched no group with it, so the group that is left out was allowed.
+// pattern matched no group with it, so the group that is left out was allowed. Nor is one after
+// the address of an interface: the vserverdef was used for no client.
 func TestAccessGroupPatternBlank(t *testing.T) {
-	wantGroups(t, accessRulesSite(t, "groupdef most\n    group *\n    group !e2e.oth* \nend\n"+
-		"readerdef lim\n    read yes\n    groups most\nend\naccess 127.0.0.1 lim\n"), "e2e.test")
+	s := accessRulesSite(t, "groupdef most\n    group *\n    group !e2e.oth* \nend\n"+
+		"vserverdef own\n    hostname own.example\n    interface 127.0.0.1 \nend\n"+
+		"readerdef lim\n    read yes\n    groups most\nend\naccess 127.0.0.1 lim\n")
+	wantGroups(t, s, "e2e.test")
+	wantVserverGreeting(t, s, "201 own.example ", "interface with a blank after the address")
 }
 
 // TestAccessListIdentUser (D-516): the ident user of one host pattern in a list does not count for
