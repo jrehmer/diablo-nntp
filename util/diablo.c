@@ -2002,10 +2002,8 @@ flushFeeds(int justClose)
 void
 flushFeedOut(Feed *fe)
 {
-    /*
-     * Lines kept by flushFeeds() after a failed write: open the queue file
-     * again.  No log here, the failure is logged once below.
-     */
+    const char *removed = NULL;
+
     /*
      * The file has been removed since: dspoolout renamed it and dnewslink
      * was done with it before the flush came.  Nothing reads what is
@@ -2017,18 +2015,32 @@ flushFeedOut(Feed *fe)
 	struct stat st;
 
 	if (fstat(fe->fe_Fd, &st) == 0 && st.st_nlink == 0) {
-	    logit(LOG_NOTICE, fe->fe_Partial ?
-		"%s: queue file was removed with a line cut, writing the line again" :
-		"%s: queue file was removed before a flush, going on in a new one",
-								fe->fe_Label);
+	    removed = fe->fe_Partial ?
+		"with a line cut, writing the line again" :
+		"before a flush, going on in a new one";
 	    close(fe->fe_Fd);
 	    fe->fe_Fd = -1;
 	    fe->fe_Partial = 0;
 	}
     }
-    if (fe->fe_BufIdx && fe->fe_Buf && fe->fe_Fd < 0)
+    /*
+     * No queue file: it was removed (above), or flushFeeds() kept the lines
+     * after a failed write.  A failure is logged once, here or below, until
+     * the feed is written again.
+     */
+    if (fe->fe_BufIdx && fe->fe_Buf && fe->fe_Fd < 0) {
 	fe->fe_Fd = xopen(O_APPEND|O_RDWR|O_CREAT, 0644, "%s/%s",
 				PatExpand(DQueueHomePat), fe->fe_Label);
+	if (fe->fe_Fd >= 0) {
+	    if (removed != NULL)
+		logit(LOG_NOTICE, "%s: queue file was removed %s",
+						fe->fe_Label, removed);
+	} else if (fe->fe_Failed == 0) {
+	    fe->fe_Failed = 1;
+	    logit(LOG_ERR, "Unable to open/create dqueue entry for %s (%s)",
+						fe->fe_Label, strerror(errno));
+	}
+    }
     if (fe->fe_BufIdx && fe->fe_Buf && fe->fe_Fd >= 0) {
 	/*
 	 * flush buffer.  If the write fails, we undo it to ensure
