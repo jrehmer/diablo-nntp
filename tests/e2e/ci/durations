@@ -372,9 +372,12 @@ TestDiabloCtlReader 1.46
 TestDiabloCtlRestartPreflightControls 24.65
 TestDiabloCtlRestartPreflightsAllBeforeStop 0.09
 TestDiabloCtlSnapshotInSaveDir 0.11
+TestDiabloCtlStartRetriesAfterStatusTick 2.11
 TestDiabloCtlStartSharesStatusDeadline 3.08
 TestDiabloCtlStatusDeadline 4.10
+TestDiabloCtlStatusDistinguishesUnavailable 1.07
 TestDiabloCtlStatusUsesOneReply 2.13
+TestDiabloCtlStopAndRestartWithoutPIDRefuseStatusTimeout 4.10
 TestDiabloCtlStopDoesNotWaitForControlClient 6.29
 TestDiabloCtlStopRemovesPid 0.34
 TestDiabloCtlStopWithBadSettings 1.81
