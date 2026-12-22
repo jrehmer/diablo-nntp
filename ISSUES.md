@@ -466,7 +466,6 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-461](#d-461-a-dicmd-connection-that-gets-descriptor-0-is-neither-served-nor-closed) | Medium | A dicmd connection that gets descriptor 0 is neither served nor closed | fixed (this PR) |
 | [D-462](#d-462-a-queue-file-that-cannot-be-opened-makes-diablo-close-its-descriptor-0) | Medium | A queue file that cannot be opened makes diablo close its descriptor 0 | fixed (this PR) |
 | [D-471](#d-471-dnewslink-takes-a-436-reply-to-ihave-for-a-lost-connection) | Medium | dnewslink takes a 436 reply to IHAVE for a lost connection | fixed (this PR) |
-
 | [D-491](#d-491-automatic-overview-downsizing-can-discard-live-entries) | Medium | Automatic overview downsizing can discard live entries | fixed (this PR) |
 | [D-492](#d-492-overview-expiry-can-advance-the-first-number-past-a-pending-article) | Medium | Overview expiry can advance the first number past a pending article | fixed (this PR) |
 | [D-493](#d-493-overview-resizing-keeps-its-exclusive-lock-during-ordinary-expiry) | Medium | Overview resizing keeps its exclusive lock during ordinary expiry | fixed (this PR) |
@@ -2712,8 +2711,6 @@ Fixed (this PR): `fe_NotifyFd` is -1 from the start, also when the open fails. `
 `util/dnewslink.c`, `Transact()` (at main afd1edc7): 436 asks to try one article again later (RFC 3977 6.3.2), but the switch for the reply to the offer had no case for it, so the default gave `T_FAILED` (`:2797-2800`), and 436 after the article gave `T_FAILED` too (`:2839-2843`). `main()` then took the connection for lost (`:1301-1333`): it closed it, connected again, set the count of its transactions to 0 and offered the same article at once; a second 436 ended the run (`:1342`), as did a 436 to the first article on a connection. The streaming code defers the one article on the matching 431 (`StreamTransact()`, `:3325-3374`). A peer answers 436 in normal operation: Diablo's feeder does when another connection offers the same article at that moment (`util/diablo.c:2332`, `:2351`; unless the label of the peer has `precomreject`), and after the article for a temporary error such as a full disk (`:2388`). Triggering input: a peer without MODE STREAM and one queued article it answers 436 twice. Who: any outgoing feed that uses IHAVE. Crash: none. Effect: nothing is lost, the entries stay in the queue file, but each 436 cost a new connection, and the articles behind that one were not sent. A batch run began with the same article the next time, so the queue stood still for as long as the peer deferred it; a realtime dnewslink ended, and dspoolout started it again. Effort: S.
 Fixed (this PR): a 436, to the offer or after the article, is handled as the 431 of a streaming peer, on the same connection. The article is deferred once: a batch run offers it again at the end of its queue, a realtime one after dspoolout has rotated the queue file (after 80 deferred articles both offer them again before they read on). An article that gets 436 again then, or that had a 431 before the connection was lost, is kept in the queue for a later run (feedlog "kept"); a realtime feed keeps its rotated queue file for it (D-257). A lost connection, a 400 and any other unknown reply are handled as before. A run against a peer that answers 436 to every article now offers each one twice instead of ending at the first, as a streaming run does with 431. Tests: `TestDnewslinkIhaveTryAgainLater`, `TestDnewslinkIhaveTryAgainLaterRealtime` (`tests/e2e/dnewslink_ihave_later_test.go`).
 
-## Feature requests
-
 ### D-491 Automatic overview downsizing can discard live entries
 `util/dexpireover.c`, `ProcessOverviewFile() and ResizeGroup()`: An automatic index reduction could choose fewer slots than the current article-number span. It now preserves the live span, including a range refreshed after taking the structural lock; an explicit maximum in dexpire.ctl still applies.
 Tests: `TestOverviewResizeKeepsLiveRange`.
@@ -2745,6 +2742,8 @@ Tests: `TestCompressedOverviewFullTempKeepsReader`.
 ### D-498 The overview cache can consume descriptors reserved by reader tables
 `dreaderd/group.c`, `OverCacheLimit()`: The cache used FD_SETSIZE as its descriptor ceiling even where the reader connection table uses the lower MAXFDS limit. It now uses MAXFDS, further limited by the process descriptor limit, leaving the existing client and spool reserve below the actual table bound.
 Tests: `TestReaderOverviewCacheSourceLimit and TestReaderOverviewCacheUsesConnectionLimit`.
+
+## Feature requests
 
 ### F-01 Cancel-Lock (RFC 8315)
 Generate `Cancel-Lock` for local posts in dreaderd and verify `Cancel-Key` before executing a

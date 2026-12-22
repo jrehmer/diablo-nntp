@@ -859,6 +859,9 @@ sharing: they contain system/process names and test-site log contents.
 | `TestOverviewLargeForwardJumpStored` | dreaderd | D-496: a fresh Xref number more than half the stored-number range ahead is stored despite an older same-slot row. |
 | `TestOverviewNonPowerSlotEpoch` | dreaderd | D-496: a 5000-slot ring distinguishes an ancient row from a current number whose stored low bits suggest another slot. |
 | `TestOverviewLateBacklogKeepsNewest` | dreaderd | D-496: interleaved backlog and fresh articles preserve the latest ring contents; in-order control. |
+| `TestOverviewActiveBeforeSlot` | dexpireover, dreaderd | Expiry and slave appends take the active-record lock before the index slot lock, matching masscancel. |
+| `TestOverviewExpiryChecksEachDataRange` | dexpireover | Linux: the data pass rechecks each expired file's own slots and retains the live file. Bound the slot bytes read to catch repeated prefix scans. |
+| `TestOverviewExpiryLeavesBusyDataFile` | dexpireover | A writer holds an expired data file open for append. Expiry leaves it until the writer releases the lock. |
 | `TestOverviewLateSlotAfterCancel` | dreaderd | D-496: a canceled slot remains available for a later accepted older article. |
 | `TestCompressedOverviewFullTempKeepsReader` | dreaderd | D-497, Linux user/mount namespaces: a private full temporary filesystem does not terminate compressed overview reads; writable and unwritable controls. |
 | `TestReaderOverviewCacheSourceLimit` | dreaderd | D-498: compile the actual cache-limit function beside DIABLO_BIN with configured headers; high/low descriptor-limit and default controls. Report native macros and fd_set size; when native ceilings are equal, lower MAXFDS in the harness only for a controlled source-contract check. This does not prove native illumos behavior or Linux descriptor exhaustion. |

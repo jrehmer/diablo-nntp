@@ -1093,24 +1093,39 @@ LogOverviewDuplicate(Connection *conn, char *logbuf)
 	LogIncoming("%s d %s%s", conn->co_Auth.dr_Host, "", logbuf);
 }
 
-/* Called with the overview index locked.  The active record has the full
- * article number; the index slot keeps only its low 31 bits. */
+/*
+ * The active record has the full article number. Take its lock before
+ * the slot lock, as dgrpctl masscancel does. Sample NE after acquiring
+ * both locks so it can be compared with a slot that cannot change.
+ */
 static int
-OverviewSlotNewer(OverInfo *ov, artno_t artNo)
+LockOverviewSlot(OverInfo *ov, int lock, artno_t *endNo)
 {
     const char *rec;
-    const OverArt *old;
-    int recLen;
-    artno_t endNo;
-    artno_t stored;
+    int recLen, r, error;
 
+    if (!DOpts.ReaderXRefSlaveHost)
+	return(hflock(ov->ov_OFd, 0, lock));
     rec = KPDBReadRecord(KDBActive, ov->ov_Group, KP_LOCK_RO, &recLen);
     if (rec == NULL) {
 	errno = EIO;
 	return(-1);
     }
-    endNo = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
+    r = hflock(ov->ov_OFd, 0, lock);
+    error = errno;
+    if (r == 0)
+	*endNo = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
     KPDBUnlock(KDBActive, rec);
+    errno = error;
+    return(r);
+}
+
+/* Called with the overview slot locked. It keeps only the low 31 bits. */
+static int
+OverviewSlotNewer(OverInfo *ov, artno_t artNo, artno_t endNo)
+{
+    const OverArt *old;
+    artno_t stored;
 
     /* An article below the reader's current ring cannot be served, even
      * when its low 31 bits are identical to the newest slot's number. */
@@ -1247,19 +1262,16 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	if (DOpts.ReaderXRefSlaveHost) {
 	    int duplicate;
 	    int newer;
+	    artno_t endNo;
 
-	    if (hflock(ov->ov_OFd, 0, XLOCK_SH) < 0) {
+	    if (LockOverviewSlot(ov, XLOCK_SH, &endNo) < 0) {
 		logit(LOG_ERR, "error locking overview index for %s: %s",
 		      group, strerror(errno));
 		goto data_error;
 	    }
 	    duplicate = OverviewDuplicate(ov, artNo, hv);
-	    newer = OverviewSlotNewer(ov, artNo);
+	    newer = OverviewSlotNewer(ov, artNo, endNo);
 	    hflock(ov->ov_OFd, 0, XLOCK_UN);
-	    if (newer < 0) {
-		logit(LOG_ERR, "error reading active record for %s", group);
-		goto data_error;
-	    }
 	    if (duplicate || newer) {
 		LogOverviewDuplicate(conn, logbuf);
 		PutOverInfo(ov);
@@ -1343,17 +1355,16 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	     */
 	    OverArt ovart = { 0 };
 	    off_t ovpos = 0;
-	    int locked = (hflock(ov->ov_OFd, 0, XLOCK_EX) == 0);
+	    artno_t endNo = 0;
+	    int locked = (LockOverviewSlot(ov, XLOCK_EX, &endNo) == 0);
 	    int lockerr = errno;
 
 	if (locked) {
 		int newer;
 		(void)GetOverArt(ov, artNo, &ovpos);
 		newer = DOpts.ReaderXRefSlaveHost ?
-		    OverviewSlotNewer(ov, artNo) : 0;
+		    OverviewSlotNewer(ov, artNo, endNo) : 0;
 
-		if (newer < 0)
-		    ovpos = -1;
 		if (newer > 0) {
 		    if (DOpts.ReaderXOverMode != 2 && ftruncate(hfd, pos) < 0)
 			logit(LOG_ERR, "error rolling back overview data for %s: %s",
