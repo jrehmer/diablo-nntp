@@ -958,6 +958,41 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 }
 
 /*
+ * CtlStatusChange() - what a newgroup or checkgroups whose flag is 'y' or 'm' does
+ * to the status (S) of a group that exists, rec being its record: 1 the status
+ * becomes the flag, 0 it says the same already, -1 it stays as it is.  Only y and m
+ * change into each other: n, x, j and "=group" were set on this server (D-473,
+ * D-479).  As in diablo-files(5) no status is y, and "ym" is m.  The status is
+ * copied to status (size bytes) for the log.
+ */
+static int
+CtlStatusChange(const char *rec, int recLen, char flag, char *status, int size)
+{
+    int len = 0;
+    const char *p = KPDBGetField(rec, recLen, "S", &len, NULL);
+    char now = 'y';
+    int local = 0;
+    int i;
+
+    if (p == NULL)
+	len = 0;
+    for (i = 0; i < len; ++i) {
+	if (p[i] == 'm')
+	    now = 'm';
+	else if (p[i] != 'y')
+	    local = 1;
+    }
+    if (len >= size)
+	len = size - 1;
+    if (len > 0)
+	memcpy(status, p, len);
+    status[len] = 0;
+    if (local)
+	return(-1);
+    return(now != flag);
+}
+
+/*
  * NEWGROUP -
  */
 
@@ -972,6 +1007,7 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
     int cmd1Len = strlen(cmd[1]);
     int isNew = 0;
     int hasCts = 0;
+    char status[MAXGNAME + 1];		/* "=" and a group name */
 
     if (ValidGroupName(cmd[1]) < 0) {
 	if (ctl->ct_LogFo)
@@ -1075,7 +1111,16 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
 	KPDBWrite(KDBActive, cmd[1], "LMTS", tsBuf, KP_LOCK_CONTINUE);
     }
 
-    KPDBWrite(KDBActive, cmd[1], "S", flags, KP_UNLOCK);
+    if (isNew == 0 &&
+	(rec = KPDBReadRecord(KDBActive, cmd[1], 0, &recLen)) != NULL &&
+	CtlStatusChange(rec, recLen, flags[0], status, sizeof(status)) < 0) {
+	KPDBUnlock(KDBActive, rec);
+	if (ctl->ct_LogFo)
+	    fprintf(ctl->ct_LogFo, ">> Newgroup: Group %s keeps its status %s, not changed to %s\n", cmd[1], status, flags);
+	flags = status;
+    } else {
+	KPDBWrite(KDBActive, cmd[1], "S", flags, KP_UNLOCK);
+    }
 
     if (ctl->ct_LogFo) {
 	if (isNew) {
@@ -1160,7 +1205,8 @@ CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, i
  *	it that the line acts on is checked against the active file:
  *
  *	    - the description of a group that exists is updated;
- *	    - the moderated flag of a group that exists is corrected;
+ *	    - the moderated flag of a group that exists is corrected; any other status
+ *	      (n, x, j, =group) was set on this server and stays (CtlStatusChange());
  *	    - a group that is missing is created (an addition);
  *	    - a group of a top-level hierarchy of the checked groups that is in the
  *	      scope, matches the pattern, no later line's pattern and is not in the
@@ -1879,6 +1925,7 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
     int recLen;
     int failed = 1;		/* until the end */
     char *local;
+    char status[MAXGNAME + 1];	/* "=" and a group name */
 
     if (CgLocalGroups(&local) < 0)
 	return(-1);
@@ -1987,11 +2034,11 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	    ++nAdd;
 	    ++counts[CgLimitFor(limits, nLimits, ents[i].ce_Group)];
 	} else {
-	    const char *p;
-	    uint32 plen;
+	    int change = CtlStatusChange(rec, recLen, ents[i].ce_Flags, status, sizeof(status));
 
-	    p = KPDBGetField(rec, recLen, "S", (int *)&plen, "n");
-	    if (p == NULL || plen != 1 || p[0] != ents[i].ce_Flags) {
+	    if (change < 0 && ctl->ct_LogFo)
+		fprintf(ctl->ct_LogFo, ">> Checkgroups: Group %s keeps its status %s, not changed to %c\n", ents[i].ce_Group, status, ents[i].ce_Flags);
+	    if (change > 0) {
 		if (!ents[i].ce_Ok) {
 		    ++noFlags;
 		    continue;
@@ -2125,12 +2172,10 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	}
 	{
 	    const char *p;
-	    uint32 plen;
 	    int wrongFlags;
 	    int wrongDesc;
 
-	    p = KPDBGetField(rec, recLen, "S", (int *)&plen, "n");
-	    wrongFlags = (p == NULL || plen != 1 || p[0] != ents[i].ce_Flags);
+	    wrongFlags = (CtlStatusChange(rec, recLen, ents[i].ce_Flags, status, sizeof(status)) > 0);
 	    p = KPDBGetFieldDecode(rec, recLen, "GD", NULL, NULL);
 	    wrongDesc = (p == NULL || strcmp(p, ents[i].ce_Desc) != 0);
 
@@ -2192,6 +2237,8 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 		fprintf(ctl->ct_LogFo, "dgrpctl newgroup %s %c \"\" \"%s\"\n", g, ents[i].ce_Flags, ents[i].ce_Desc);
 		continue;
 	    }
+	    if (CtlStatusChange(rec, recLen, ents[i].ce_Flags, status, sizeof(status)) <= 0)
+		continue;
 	    p = KPDBGetField(rec, recLen, "S", (int *)&plen, "n");
 	    if (p == NULL || plen != 1 || p[0] != ents[i].ce_Flags)
 		fprintf(ctl->ct_LogFo, "dgrpctl modgroup %s %c \"\" \"%s\"\n", g, ents[i].ce_Flags, ents[i].ce_Desc);
