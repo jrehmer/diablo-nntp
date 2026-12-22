@@ -3359,7 +3359,17 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	int arttype = ARTTYPE_DEFAULT;
 	long tbSize = -1;	/* a binary in a text article: its encoded bytes, see ArticleTypeTextBinarySize() */
 	int tbAlt = -1;		/* and the type it has without its binary types */
-	char nglist[MAXLINE];
+	/*
+	 * The Newsgroups: list, at most MAXLINE - 1 bytes: MAXLINE, not
+	 * sizeof(nglist), is the size that ngAdd() and ngAddFolded() get.
+	 * The 80 bytes more are for the group control.<name> of a control
+	 * message, so that the filters and feeds match it whatever the length
+	 * of the list.  ngAddControl(), which gets sizeof(nglist), adds
+	 * ",control." (9 bytes), the name (at most 63 letters, control[]) and
+	 * the NUL.  Its test, name + list < size - 11, can not fail:
+	 * 63 + 16383 < 16464 - 11.
+	 */
+	char nglist[MAXLINE + 80];
 	int ngPiece = 0;	/* the next piece of this line goes on in nglist (D-209) */
 	char npath[MAXLINE];
 	char xrefdata[MAXLINE];
@@ -3374,7 +3384,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 #ifdef USE_X_ORIGINAL_NPH
 	char nntpXPostingHost[DNSHOSTLEN];
 #endif
-	char control[64];
+	char control[64];	/* nglist has room for a name of this size */
 	char dist[80];
 	int bps;
 	int aflen = 0;
@@ -3619,7 +3629,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    bwrite(buffer, p, bytes);
 		    /* the rest of a Newsgroups: line, or of its continuation */
 		    if (ngPiece)
-			ngPiece = ngAdd(nglist, sizeof(nglist), p, bytes, 0,
+			ngPiece = ngAdd(nglist, MAXLINE, p, bytes, 0,
 									thisNl);
 		    if (ngPiece < 0)	/* the list is too long (D-368) */
 			artError |= LAERR_NOGROUPS;
@@ -3649,9 +3659,9 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		 */
 		if (bytes && (p[0] == ' ' || p[0] == '\t')) {
 		    if (ngFolded && !thisNl)
-			ngPiece = ngAdd(nglist, sizeof(nglist), p, bytes, 1, 0);
+			ngPiece = ngAdd(nglist, MAXLINE, p, bytes, 1, 0);
 		    else if (ngFolded)
-			ngPiece = ngAddFolded(nglist, sizeof(nglist), p, bytes,
+			ngPiece = ngAddFolded(nglist, MAXLINE, p, bytes,
 									thisNl);
 		    if (ngPiece < 0)	/* the list is too long (D-368) */
 			artError |= LAERR_NOGROUPS;
@@ -3899,7 +3909,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		     * the stored article names them all (D-368).
 		     */
 		    nglist[0] = 0;
-		    ngPiece = ngAdd(nglist, sizeof(nglist), p + 11, bytes - 11,
+		    ngPiece = ngAdd(nglist, MAXLINE, p + 11, bytes - 11,
 								0, thisNl);
 		    if (ngPiece < 0)
 			artError |= LAERR_NOGROUPS;
