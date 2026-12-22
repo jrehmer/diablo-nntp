@@ -482,11 +482,15 @@ static volatile sig_atomic_t SessionFd = -1;
 static volatile sig_atomic_t SessionExitReq = 0;
 
 /*
- * Spool files this session could not create in a row (a full disk, an I/O
- * error, no descriptors).  Each such article is answered try-again; after
- * SPOOL_FAIL_BACKOFF in a row the session answers 400 and ends, so the peer
- * backs off and reconnects later instead of offering one article after
- * another that cannot be stored (each costs a second in ArticleFile()).
+ * Articles this session could not write to the spool in a row: the spool
+ * file could not be created (a full disk, an I/O error, no descriptors), or
+ * writing to the open file failed (the disk filled up since).  Each such
+ * article is answered try-again; after SPOOL_FAIL_BACKOFF in a row the
+ * session answers 400 and ends, so the peer backs off and reconnects later
+ * instead of offering one article after another that cannot be stored (each
+ * costs a second, in ArticleFile() or LoadArticle()).  A stored article sets
+ * the count back to 0.  An article refused for what it is, or one the history
+ * could not record, does not change it.
  */
 #define SPOOL_FAIL_BACKOFF	10
 static int SpoolFailRun = 0;
@@ -2240,7 +2244,7 @@ DoSession(int fd, int count)
 	char *cmd;
 
 	if (SpoolFailRun >= SPOOL_FAIL_BACKOFF) {
-	    logit(LOG_NOTICE, "%s: %d spool files in a row could not be created, asking the peer to back off addr=%s",
+	    logit(LOG_NOTICE, "%s: %d articles in a row could not be written to the spool, asking the peer to back off addr=%s",
 		HName, SpoolFailRun, HAddr);
 	    xfprintf(fo, "400 %s: no space in the spool, try again later\r\n",
 		DOpts.FeederHostName);
@@ -4513,6 +4517,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		(void)PreCommit(msgid, PC_DELCOMM);
 		responded = 1;
 		retcode = RCTRYAGAIN;
+		++SpoolFailRun;
 	    }
 	}
 
