@@ -447,7 +447,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-437](#d-437-old-settings-that-the-docs-call-replaced-are-still-read) | Low | Old settings that the docs call replaced are still read | fixed (#589) |
 | [D-438](#d-438-two-spellings-added-and-replaced-on-main-after-the-last-tag) | Low | Two spellings added and replaced on main after the last tag | fixed (#588) |
 | [D-439](#d-439-old-platforms-build-files-and-tools-kept-from-earlier-diablo) | Low | Old platforms, build files and tools kept from earlier Diablo | (1) fixed (#586); (2) fixed (#585); (3) fixed (#587); (4) to (6) fixed (this PR) |
-| [D-440](#d-440-the-e2e-package-does-not-compile-for-goarch386) | Low | The e2e package does not compile for GOARCH=386 | open |
+| [D-440](#d-440-the-e2e-package-does-not-compile-for-goarch386) | Low | The e2e package does not compile for GOARCH=386 | fixed (this PR) |
 | [D-441](#d-441-dexpirescoring-adds-the-whole-high-mark-to-the-scoreboards-32-bit-count) | Low | dexpirescoring adds the whole high mark to the scoreboard's 32-bit count | open |
 | [D-442](#d-442-a-feed-write-into-a-compressed-overview-block-hides-the-older-articles-of-that-block) | Low | A feed write into a compressed overview block hides the older articles of that block | open |
 | [D-443](#d-443-the-idle-and-session-timeout-replies-can-be-lost) | Low | The idle and session timeout replies can be lost | fixed (this PR) |
@@ -485,6 +485,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-524](#d-524-feeder-stats-can-count-quoted-log-text-as-feeder-activity) | Low | feeder-stats can count quoted log text as feeder activity | fixed (this PR) |
 | [D-525](#d-525-feeder-stats-combines-dotted-queue-labels) | Low | feeder-stats combines dotted queue labels | fixed (this PR) |
 | [D-528](#d-528-diablo-exits-without-a-word-when-it-cannot-open-its-port) | Low | diablo exits without a word when it cannot open its port | fixed (this PR) |
+| [D-530](#d-530-four-dexpire-test-files-fail-when-a-run-crosses-a-ten-minute-boundary) | Low | Four dexpire test files fail when a run crosses a ten-minute boundary | fixed (this PR) |
 | [D-534](#d-534-the-groups-of-a-checkgroups-log-line-stand-without-a-prefix-in-the-control-log) | Low | The groups of a checkgroups log line stand without a prefix in the control log | fixed (this PR) |
 
 Feature requests are at the end: [F-01 Cancel-Lock](#f-01-cancel-lock-rfc-8315), [F-02 configure script](#f-02-configure-script-for-the-build-options), [F-03 refeed a whole spool](#f-03-refeed-a-whole-spool-to-another-server), [F-04 NoCeM notices](#f-04-nocem-notices), [F-05 init scripts](#f-05-init-scripts-and-adm-script-replacements), [F-06 Perl authentication](#f-06-perl-authentication-for-dreaderd), [F-07 POST as an injecting agent](#f-07-dreaderd-post-as-an-rfc-55365537-injecting-agent), [F-08 smaller overview](#f-08-smaller-overview-overview-fields-only-one-copy-per-article).
@@ -2659,6 +2660,7 @@ Fixed (this PR), parts (4) to (6), as Jesse decided: (4) diconvhist is removed: 
 
 ### D-440 The e2e package does not compile for GOARCH=386
 `tests/e2e/msgidhash_test.go:473` (lines at main 96b09602) declares `const hmagic3, hdead = 0xa1b2c3d5, 0xdeadf5e6` as untyped constants. Passed to `t.Fatalf` and `t.Errorf` (`:483`, `:491`, `:497`, `:511`) they become `int`, which has 32 bits on 386, so `GOARCH=386 go test -c` stops with "cannot use hmagic3 (untyped int constant 2712847317) as int value in argument ... (overflows)". The suite cannot be built with a 32-bit Go. Plan: give the constants the type of `histMagic()`'s result (`uint32`). Found while fixing the same problem in the D-344 tests. Who: anyone running the e2e suite on a 32-bit platform.
+Fixed (this PR): both constants now have type `uint32`, matching the value read from the history file by `histMagic()`.
 
 ### D-441 dexpirescoring adds the whole high mark to the scoreboard's 32-bit count
 `util/dexpirescoring.c:196` and `:202` (lines at main 96b09602) compute `new = che->che_NewArt+endNo-che->che_LastHi`, with `endNo` the group's NE as `artno_t` (long long) and the two `che_` fields `uint32`. For an NE within NewArt of 2^63-1 the sum overflows long long (undefined behaviour; a `-fwrapv` build wraps). Above 2^32 the result is right only because the long long result is narrowed into `int`, which is implementation-defined (the usual low-32-bit truncation gives the intended count). The open D-344 PR (#596) changes dreaderd's copy of this sum (`dreaderd/cache.c`) to count in `uint32`: `(int)(che_NewArt + (uint32)endNo - che_LastHi)`; main still has the original sum in both places. Plan: the same in dexpirescoring. Who: sites with the scoreboard cache and groups numbered above 2^32.
@@ -2805,6 +2807,18 @@ Test: `contrib/feeder-stats/test-label.sh`.
 ### D-528 diablo exits without a word when it cannot open its port
 `util/diablo.c`, `DiabloServer()` (lines at main 20a570ef): the master detaches first (`:603`) and sends its stdout and stderr to `/dev/null` (`:626`), and opens its port and its control socket after that. When one of these steps fails, for example `bind()` because the port is taken (`:771`), the reason goes to `perror()`, so to `/dev/null`, and the process exits. The parent has exited with 0 by then, `diablo-ctl` says "diablo does not answer on its control socket after 30s", and no log says why. dreaderd opens its port before it detaches. Triggering input: a start of diablo while something else listens on its port, or with a wrong `-P` or bind host. Who: the local admin. Crash: none. Effect: only the time to find the cause. Seen in CI on 2026-12-22 (`TestInitSysV` on ubuntu-22.04, where most likely a parallel test had the port). Effort: S.
 Fixed (this PR): these errors also go to the general log, as "not started: <step>: <reason>"; a log file this creates as root is given to news, as in a normal start. The exit statuses are as before. Test: `TestFeederPortTakenLogged`. The tests that start diablo or dreaderd with `diablo-ctl` get a loopback address of their own on Linux, so that no parallel test can take their port; on the other systems that gap stays.
+
+### D-530 Four dexpire test files fail when a run crosses a ten-minute boundary
+The feeder makes the spool directory (`D.*`) of the current `reallocint`, ten minutes by
+default, at every connection, also at the greeting check of the start. When a new ten minutes
+began between the start and the article, a site had two, an older empty one and the one with
+the article, and five tests that want exactly one failed
+(`TestDexpireKeepsNewestDir`, `TestDexpireKeepsHistoryOfUnremovedDir`,
+`TestDeepRevDexpireDryRunList`, `TestDeepRevDexpireStatFail`, `TestDexpireUnreadableSpoolDir`).
+The last one was seen on illumos in CI. Test only, no program is wrong.
+
+Fixed (this PR): `articleSpoolDir()` takes the newest directory, which has the article; the
+last test, which removes the directories of a spool, removes all of them.
 
 ### D-534 The groups of a checkgroups log line stand without a prefix in the control log
 `dreaderd/control.c`, `CgReport()` (`:2367` at main f6c7ee26): for a `log` or `mail` line of dcontrol.ctl that matches a checkgroups, the groups of the message are written to the control log (and to a mail made from it) as `<group>`, a tab and the description. The remarks that dreaderd adds start with `>> `, the article is copied with `<< `, and the `dgrpctl` commands start without a prefix, so that an admin can pick them out; a name in the message had no prefix either, and could look like the start of a command (a name such as `dgrpctl;x.y`). dreaderd runs nothing from the log. Triggering input: a checkgroups from a sender whose dcontrol.ctl line is `log` or `mail`. Who: whoever may send control messages. Crash: none. Effect: a log that is harder to read. Not in 6-CUR-20261024-BWH, which has no such lines. Found in the review of #630. Effort: S.
