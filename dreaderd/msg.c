@@ -95,11 +95,11 @@ SendMsgPart(int to_fd, int send_fd, DnsRes *dres, size_t *off)
 	/*
 	 * NetBSD lowers the sender's buffer limit by what the peer has not
 	 * read yet, and checks a message against that limit first: a queue
-	 * that is nearly full gives EMSGSIZE, not EAGAIN.  poll() may still
-	 * say writable, so pause as for ENOBUFS.
+	 * that is nearly full gives EMSGSIZE, not EAGAIN.  poll() and
+	 * select() say writable again only when a whole message fits.
 	 */
 	if (errno == EMSGSIZE)
-	    errno = ENOBUFS;
+	    errno = EAGAIN;
 #endif
 	if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS)
 	    return(0);
