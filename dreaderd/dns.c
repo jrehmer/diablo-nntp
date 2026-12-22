@@ -2924,7 +2924,13 @@ nextline:
 	opt = buf;
 	while (isspace((unsigned char)*opt))
 	    opt++;
-	if (*opt == '#' || *opt == '\n' || *opt == '\0')
+	if (*opt == '#') {
+	    /* the rest of a comment longer than buf is not a line of its own */
+	    while (strchr(buf, '\n') == NULL && fgets(buf, sizeof(buf), af) != NULL)
+		;
+	    continue;
+	}
+	if (*opt == '\n' || *opt == '\0')
 	    continue;
 	/*
 	 * The whole word: "accesses" or "access192.0.2.1" is not "access".
@@ -2954,9 +2960,6 @@ nextline:
 	goto nextline;
     }
     if (needread) {
-	p = strchr(opt, '\n');
-	if (p)
-	    *p = '\0';
 	val = strtok(opt, " \t");
 	val = strtok(NULL, " \t");
 	if (val == NULL) {
@@ -2965,6 +2968,15 @@ nextline:
 	    needread = 1;
 	    goto nextline;
 	}
+	while (isspace((unsigned char)*val))
+	    val++;
+	if (*val == '#' || *val == '\n' || *val == '\0') {
+	    logit(LOG_ERR, "%s: Invalid readerdef in line %d",
+					fname, linecount);
+	    needread = 1;
+	    goto nextline;
+	}
+	val[strcspn(val, "\r\n")] = '\0';
 	/* not cut: a cut name is another readerdef, or none */
 	if (strlen(val) >= sizeof(adef->ad_Reader)) {
 	    logit(LOG_ERR, "%s: readerdef name too long in line %d",
@@ -2972,11 +2984,7 @@ nextline:
 	    needread = 1;
 	    goto nextline;
 	}
-	/*
-	 * "|readerdef": no later line counts, as in dreader.access.  As
-	 * there, "|" alone or a "#" in place of the name gives a name that
-	 * no readerdef has: SetAuthDetails() takes the first one, DEFAULT.
-	 */
+	/* "|readerdef": no later line counts, as in dreader.access */
 	if (*val == '|') {
 	    val++;
 	    adef->ad_MatchExit = 1;

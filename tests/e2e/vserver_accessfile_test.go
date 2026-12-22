@@ -164,6 +164,7 @@ var vserverAccessUnusableLines = []struct{ name, line, log, logMain string }{
 	{"access alone, CRLF", "access\r\n", "Invalid readerdef in", ""},
 	{"no readerdef", "access 127.0.0.1\n", "Invalid readerdef in", "Invalid readerdef for access 127.0.0.1"},
 	{"no readerdef, CRLF", "access 127.0.0.1\r\n", "Invalid readerdef in", "Invalid readerdef for access 127.0.0.1"},
+	{"hash for the readerdef", "access 127.0.0.1 # rp\n", "Invalid readerdef in", ""},
 	{"long readerdef", "access 127.0.0.1 " + strings.Repeat("r", 128) + "\n",
 		"readerdef name too long in", "Invalid readerdef for access 127.0.0.1"},
 	{"long readerdef after |", "access 127.0.0.1 |" + strings.Repeat("r", 127) + "\n",
@@ -219,18 +220,17 @@ func TestVserverAccessFileOnlyAccessAtEnd(t *testing.T) {
 	wantVserverGreeting(t, s, "201 own.example ", "after another access line")
 }
 
-// TestVserverAccessFileDefaultReaderdef (D-477): "|" without a name after it, or a "#" where the
-// name belongs, gives the rights of the DEFAULT readerdef, as any name does that no readerdef
-// has, in an accessfile as in dreader.access; after the "|" the search ends.
+// TestVserverAccessFileDefaultReaderdef (D-477): "|" without a name after it gives the rights of
+// the DEFAULT readerdef, as any name does that no readerdef has, in an accessfile as in
+// dreader.access; after the "|" the search ends.
 func TestVserverAccessFileDefaultReaderdef(t *testing.T) {
 	const def = "readerdef DEFAULT\n    read yes\nend\n"
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: def + vserverAccessFileAccess,
 		Files: map[string]string{"access.own": "access * ro\n"}})
-	for _, c := range []struct{ name, lines, want string }{ // no # in a name: it is in the path of a site
+	for _, c := range []struct{ name, lines, want string }{
 		{"only |", "access * none\naccess 127.0.0.1 |\naccess * none\n", "201 own.example "},
 		{"only |, no match", "access 192.0.2.1 |\naccess * rp\n", "200 own.example "},
-		{"hash for the name", "access * none\naccess 127.0.0.1 # rp\n", "201 own.example "},
-		{"hash for the name, later line", "access 127.0.0.1 # none\naccess * rp\n", "200 own.example "},
+
 		{"unknown name", "access * none\naccess 127.0.0.1 nosuch\n", "201 own.example "},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -271,6 +271,20 @@ func TestVserverAccessFileGoodLines(t *testing.T) {
 		"access 127.0.0.1 none # note\naccess 192.0.2.1 none\naccess 127.0.0.0/8 ro")
 	wantVserverGreeting(t, s, "201 own.example ", "first client")
 	wantVserverGreeting(t, s, "201 own.example ", "second client")
+}
+
+// TestVserverAccessFileCRLF (D-477): the CR at the end of a line is not part of the readerdef's
+// name (it named no readerdef, which gave the DEFAULT one).
+func TestVserverAccessFileCRLF(t *testing.T) {
+	s := vserverAccessFileSite(t, "access * none\r\naccess 127.0.0.1 ro\r\n")
+	wantVserverGreeting(t, s, "201 own.example ", "lines that end in CRLF")
+}
+
+// TestVserverAccessFileLongComment (D-477): a comment line longer than the read buffer is left
+// out as a whole. Its rest was read as a line of its own, one with another word than access.
+func TestVserverAccessFileLongComment(t *testing.T) {
+	s := vserverAccessFileSite(t, "# "+strings.Repeat("c", 9000)+" x\naccess * ro\n")
+	wantVserverGreeting(t, s, "201 own.example ", "access line after a long comment")
 }
 
 // TestVserverAccessFileReadError (D-477): a read error after the first line of the accessfile

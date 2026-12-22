@@ -1157,10 +1157,12 @@ TestUnpaddedBase64GatewayFooter 0.06
 TestVserverAccessFileBadLastLine 0.07
 TestVserverAccessFileBadLine 0.43
 TestVserverAccessFileBadLineAtLogin 0.06
+TestVserverAccessFileCRLF 0.06
 TestVserverAccessFileCannotBeOpened 0.06
 TestVserverAccessFileDefaultReaderdef 0.35
 TestVserverAccessFileEmptyIdentUser 0.06
 TestVserverAccessFileGoodLines 0.06
+TestVserverAccessFileLongComment 0.06
 TestVserverAccessFileOnlyAccessAtEnd 0.06
 TestVserverAccessFileReadError 0.21
 TestVserverAccessFileStop 0.31
