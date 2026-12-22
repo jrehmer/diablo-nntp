@@ -496,6 +496,8 @@ end
 # 
 # If the hostpattern consists only of '0'..'9', '.', '/', '*', '?' then
 # it is considered to be an IP address or CIDR block.
+# With a ':' in it, it can have the letters of an IPv6 address as well,
+# small or capital: 2001:db8::/32 or 2001:DB8::/32.
 #
 # If the hostpattern contains any other character, then it is
 # considered to be a hostname.
