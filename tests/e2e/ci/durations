@@ -328,6 +328,7 @@ TestDexpirescoringLockFailure 1.31
 TestDexpireSecondPassHistory 0.23
 TestDexpireSpoolPathSlash 0.56
 TestDexpireUnreadableSpoolDir 0.37
+TestDgrpctlArgsStartingWithC 0.60
 TestDgrpctlCheckgroupsCommandsQuoted 1.65
 TestDgrpctlCheckgroupsLongDescriptionStable 0.01
 TestDgrpctlCheckgroupsPrintsAfterUnlock 0.56
