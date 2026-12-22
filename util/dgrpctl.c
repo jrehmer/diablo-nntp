@@ -1040,10 +1040,8 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    }
 	}
 	if (rec == NULL) {
-	    printf("dgrpctl newgroup %s %s \"\" \"%s\"\n",
-						newsgroup,
-						flags,
-						description);
+	    printf("dgrpctl newgroup %s\n",
+				DgrpctlArgs(newsgroup, flags[0], description));
 	} else {
 	    const char *p;
 	    char buf[MAXGNAME];
@@ -1084,10 +1082,8 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    }
 	    KPDBUnlock(KDBActive, rec);
 	    if (modline)
-		printf("dgrpctl modgroup %s %s \"\" \"%s\"\n",
-						newsgroup,
-						flags,
-						description);
+		printf("dgrpctl modgroup %s\n",
+				DgrpctlArgs(newsgroup, flags[0], description));
 	}
     }
     if (hierarchy == NULL) {
@@ -1129,7 +1125,7 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 				    printf(">> Checkgroups: Deleted group %s\n", grpbuf);
 				}
 			    } else {
-				printf("dgrpctl rmgroup %s\n", grpbuf);
+				printf("dgrpctl rmgroup %s\n", DgrpctlArgs(grpbuf, 0, NULL));
 			    }
 			}
 		    }
