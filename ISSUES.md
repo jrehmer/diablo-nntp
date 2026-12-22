@@ -2790,7 +2790,7 @@ Tests: `TestOverviewExpiryKeepsLateArticle`, `TestOverviewExpiryKeepsPendingWrit
 Tests: `TestOverviewResizeReleasesExclusiveLock`.
 
 ### D-494 An overview resize write failure can damage the old index
-`util/dexpireover.c`, `ResizeGroup()`: The index was rewritten in place and write failures were printed without making the run fail. Resizing now writes and syncs a complete temporary index beside the original before renaming it into place. Failure preserves the original index and staged group state, skips expiry for that group and makes the run return failure. A resize needs space for the complete additional index, even when shrinking. Resizing uses the same temporary file names as rewriting, so the usual cleanup can remove files left by an interrupted resize.
+`util/dexpireover.c`, `ResizeGroup()`: The index was rewritten in place and write failures were printed without making the run fail. Resizing now writes and syncs a complete temporary index beside the original before renaming it into place. Failure preserves the original index and staged group state, skips expiry for that group and makes the run return failure. A resize needs space for the complete additional index, even when shrinking. If a resize is interrupted, a later cleanup can remove the temporary index. Cleanup skips the temporary index while a resize is in progress.
 Tests: `TestOverviewResizeFailureRetainsIndex`.
 
 ### D-495 Overview rewrite exits when a new number moves beyond a full index
