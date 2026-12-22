@@ -854,6 +854,8 @@ sharing: they contain system/process names and test-site log contents.
 | `TestOverviewExpiryKeepsPendingWriter` | dexpireover | D-492: a numbered article waits before writing its slot during expiry; its accepted entry remains visible. |
 | `TestOverviewExpiryPassesOldNumberGap` | dexpireover | D-492: a higher old receipt lets expiry pass a missing number with and without a rewrite. |
 | `TestOverviewExpiryIgnoresMarkerFromPreviousRing` | dexpireover | D-492: a marker from a previous turn of the index cannot hide a late article. |
+| `TestOverviewExpiryProvesWrappedReceipt` | dexpireover, dreaderd | D-492: in a 512-slot group, expiry advances from article 2147483649 to the next live article. A receipt for article 1 in the same slot leaves the gap open for article 2147483649 to arrive later. |
+| `TestOverviewExpiryAdvancesQuietCanceledGroup` | dexpireover, dreaderd | D-492: once all articles have been canceled through the reader and the group has been quiet for two days, expiry moves the low number past the last canceled article. |
 | `TestOverviewExpiryGapProofSurvivesShortRetention` | dexpireover | D-492: after a six-hour expiry and rewrite, the next expiry can still tell when a higher article arrived. |
 | `TestOverviewExpiryBoundsMissingNumber` | dexpireover | D-492: 40 daily runs with a permanent gap keep five days of live articles and reclaim old data files. |
 | `TestOverviewResizeReleasesExclusiveLock` | dexpireover | D-493, Linux: a bounded mapping barrier checks the shared structural lock after a real resize. |

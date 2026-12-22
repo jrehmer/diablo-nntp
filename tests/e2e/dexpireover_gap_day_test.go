@@ -2,8 +2,11 @@ package e2e
 
 import (
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +77,143 @@ func TestOverviewExpiryIgnoresMarkerFromPreviousRing(t *testing.T) {
 	_, rows := expiryOver(t, s, "e2e.test", 513, 514)
 	if rows[513] != late || rows[514] != higher {
 		t.Fatalf("missing late or higher article: %v", rows)
+	}
+}
+
+func TestOverviewExpiryProvesWrappedReceipt(t *testing.T) {
+	const first int64 = 1<<31 + 1
+	const last = first + 1
+
+	for _, tc := range []struct {
+		name   string
+		old    int64
+		wantNB int64
+	}{
+		{"exact receipt", first, last},
+		{"old receipt in the same slot", 1, first},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, index := overviewGapSite(t, "*:x30:a512:i512:j512")
+			oldID, liveID := msgID(t), msgID(t)
+			feedRaw(t, s, []string{oldID, liveID}, [][]string{
+				xrefOverviewArticle(oldID, tc.old),
+				xrefOverviewArticle(liveID, last),
+			}, false)
+			s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", fmt.Sprintf("=%d", first))
+			checkOverviewGapRange(t, s, first, last, "")
+			checkOverviewGapArticle(t, s, last, liveID)
+			if tc.old == first {
+				checkOverviewGapArticle(t, s, first, oldID)
+			}
+			s.Proc.Stop()
+
+			// Both old numbers have stored number 1 and use physical slot 1.
+			// Change the receipt time only, leaving the actual Xref in the data file.
+			ageOverviewGapSlots(t, index, []int{1}, 40*24*time.Hour, false)
+
+			out := s.Run(t, "dexpireover", "-y", "-NB", "-v")
+			checkOverviewGapRange(t, s, tc.wantNB, last, out)
+			restartReader(t, s)
+			checkOverviewGapArticle(t, s, last, liveID)
+			if tc.old != first {
+				late := msgID(t)
+				feedRaw(t, s, []string{late}, [][]string{xrefOverviewArticle(late, first)}, false)
+				checkOverviewGapArticle(t, s, first, late)
+				checkOverviewGapArticle(t, s, last, liveID)
+			}
+		})
+	}
+}
+
+func TestOverviewExpiryAdvancesQuietCanceledGroup(t *testing.T) {
+	const last = 12
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{
+		Spool:  spool,
+		Groups: []string{"e2e.test", "control.cancel"},
+		Config: map[string]string{"readercanlock": "all"},
+		Files: map[string]string{
+			"dcontrol.ctl": "cancel:*:*:doit,break\n",
+			"dexpire.ctl":  "*:x30:e4:a512:i512:j512\n",
+		},
+	})
+	ids := expiryFeed(t, s, "e2e.test", last)
+	if _, rows := expiryOver(t, s, "e2e.test", 1, last); len(rows) != len(ids) {
+		t.Fatalf("setup: OVER returned %d articles, want %d", len(rows), len(ids))
+	} else if missing, count := expiryMissing(rows, 1, ids); count != 0 {
+		t.Fatalf("setup: OVER is missing articles %s", missing)
+	}
+	p := s.dialFrom(t, PeerIP)
+	defer p.Close()
+	for _, id := range ids {
+		cancel := cancelArticle(t, id, "e2e.test")
+		expiryIhave(t, p, headerValue(cancel, "Message-ID"), cancel)
+	}
+	p.ExpectCmd(205, "QUIT")
+	c := s.Reader(t)
+	defer c.Close()
+	c.ExpectCmd(211, "GROUP e2e.test")
+	for no := 1; no <= last; no++ {
+		c.ExpectCmd(423, "STAT %d", no)
+	}
+	c.ExpectCmd(205, "QUIT")
+	checkOverviewGapRange(t, s, 1, last, "")
+	s.Proc.Stop()
+
+	// Simulate a quiet group whose canceled receipts are older than the
+	// gap wait and younger than the retention period.
+	ageOverviewGapSlots(t, overFilePath(t, s), expiryRange(1, last), 48*time.Hour, true)
+	out := s.Run(t, "dexpireover", "-y", "-NB", "-v")
+	checkOverviewGapRange(t, s, last+1, last, out)
+}
+
+// ageOverviewGapSlots changes only the receive times of reader-written slots.
+func ageOverviewGapSlots(t *testing.T, index string, slots []int, age time.Duration, canceled bool) {
+	t.Helper()
+	b, err := os.ReadFile(index)
+	if err != nil || len(b) < 16 {
+		t.Fatalf("read overview index: %v (%d bytes)", err, len(b))
+	}
+	o := binary.NativeEndian
+	head := int(o.Uint32(b[8:]))
+	if head <= 0 || o.Uint32(b[12:]) != 512 || len(b)-head != 512*32 {
+		t.Fatalf("setup needs 512 slots in the overview index: header %d, file %d bytes", head, len(b))
+	}
+	rcvd := uint32(time.Now().Add(-age).Unix())
+	for _, slot := range slots {
+		p := head + slot*32 // sizeof(OverArt) in dreaderd/defs.h
+		number := int32(o.Uint32(b[p:]))
+		if (!canceled && number != int32(slot)) || (canceled && number >= 0) || o.Uint32(b[p+24:]) == 0 {
+			t.Fatalf("slot %d contains number %d, canceled fixture = %t", slot, number, canceled)
+		}
+		o.PutUint32(b[p+24:], rcvd) // oa_TimeRcvd
+	}
+	writeOver(t, index, b)
+}
+
+func checkOverviewGapRange(t *testing.T, s *Site, first, last int64, output string) {
+	t.Helper()
+	rec := expiryRecord(t, s, "e2e.test")
+	fields := strings.Fields(rec)
+	if !slices.Contains(fields, fmt.Sprintf("NB=%010d", first)) ||
+		!slices.Contains(fields, fmt.Sprintf("NE=%010d", last)) {
+		t.Fatalf("active record %q, want NB=%010d NE=%010d\n%s", rec, first, last, output)
+	}
+}
+
+func checkOverviewGapArticle(t *testing.T, s *Site, number int64, id string) {
+	t.Helper()
+	c := s.Reader(t)
+	defer c.Close()
+	c.ExpectCmd(211, "GROUP e2e.test")
+	c.ExpectCmd(224, "OVER %d", number)
+	rows := c.ReadDotLines()
+	if len(rows) != 1 {
+		t.Fatalf("OVER %d: %q, want one row for %s", number, rows, id)
+	}
+	fields := strings.Split(rows[0], "\t")
+	if len(fields) < 5 || fields[0] != strconv.FormatInt(number, 10) || fields[4] != id {
+		t.Fatalf("OVER %d: %q, want row for %s", number, rows[0], id)
 	}
 }
 
