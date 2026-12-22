@@ -2681,7 +2681,7 @@ Fixed (this PR): `InstallNew()` ignores the three signals from just before the r
 
 ### D-465 A test site that is started later can lose its port to a parallel test
 `tests/e2e/listen_handoff_test.go`, `listenOn()` (`:78` at main 6077b03a). A site that is written with `NoStart`, or whose daemon is stopped to be started again, leaves its port free until the test listens there again. A socket of a parallel test can take the port in between, and the test ends with "listen on the site's address 127.0.0.1:<port>: ... address already in use". Seen in CI on 2026-12-22 on illumos and AlmaLinux 10 (`TestAccessCacheOtherBuildRefused`). Who: CI only. Effort: S.
-Fixed (this PR): when the port is taken, the site moves to a free port of the same host. The daemon is handed the listening socket, so nothing else has to know the port in advance. Not changed: programs that bind the port themselves (started by `diablo-ctl`, or a site with `PlainBind`) have the same short gap. Test: `TestSiteMovesFromTakenPort`.
+Fixed (this PR): when the port is taken, the site moves to a free port of the same host. The daemon is handed the listening socket, so nothing else has to know the port in advance. Not changed: a daemon that binds the port itself, because the test hands it no socket, has the same short gap (for example one started by `startReaderArgs()`, `dstart` or `diablo-ctl`, or a site with `PlainBind`). Test: `TestSiteMovesFromTakenPort`.
 
 ## Feature requests
 
