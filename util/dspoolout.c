@@ -253,11 +253,16 @@ main(int ac, char **av)
 	    OutboundIpStr = getenv("DSPOOLOUT_BIND");
 	if (getenv("DSPOOLOUT_DNEWSFEEDS") != NULL)
 	    cFile = getenv("DSPOOLOUT_DNEWSFEEDS");
-    } else {
-	if (strcmp(OutboundIpStr, "-nop") != 0)
-	    setenv("DSPOOLOUT_BIND", OutboundIpStr, 1);	/* with its -B */
-	if (cFile != DNewsfeedsPat)
-	    setenv("DSPOOLOUT_DNEWSFEEDS", cFile, 1);
+    } else if ((strcmp(OutboundIpStr, "-nop") != 0 &&	/* with its -B */
+		setenv("DSPOOLOUT_BIND", OutboundIpStr, 1) < 0) ||
+	(cFile != DNewsfeedsPat && setenv("DSPOOLOUT_DNEWSFEEDS", cFile, 1) < 0)
+    ) {
+	int err = errno;
+
+	logit(LOG_ERR, "cannot pass -B and -f on to dnewslink: %s", strerror(err));
+	fprintf(stderr, "dspoolout: cannot pass -B and -f on to dnewslink: %s\n",
+	    strerror(err));
+	exit(1);
     }
 
     DNewsfeedsPat = cFile;
