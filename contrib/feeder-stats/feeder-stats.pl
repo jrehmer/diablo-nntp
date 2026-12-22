@@ -2592,12 +2592,12 @@ sub PrintReaderStats
 	&PrintTableHeader ($Title);
 
 	if ($TextFormat) {
-		printf FILE "%16s %6s %6s %6s %9s %6s\n","Host", "Conns",\
+		printf FILE "%16s %6s %6s %6s %9s %6s\n","Host", "Conns",
 				"Groups", "Arts", "Bytes","Posts";
 		foreach $Key (sort keys %readerconnect) {
-			printf FILE "%16s %6d %6d %6d %9d %6d\n",$Key, \
-				$readerconnect{$Key}, $readergroups{$Key}, \
-				$readerarts{$Key}, $readerbytes{$Key}, \
+			printf FILE "%16s %6d %6d %6d %9d %6d\n",$Key,
+				$readerconnect{$Key}, $readergroups{$Key},
+				$readerarts{$Key}, $readerbytes{$Key},
 				$readerposts{$Key};
 			# $readerconnect already holds all connections, from the parser
 			$readergroups+=$readergroups{$Key};
