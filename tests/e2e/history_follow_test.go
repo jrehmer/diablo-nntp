@@ -1,0 +1,103 @@
+package e2e
+
+import (
+	testkit "github.com/go-while/nntp-testkit"
+	"github.com/go-while/nntp-testkit/client"
+	"runtime"
+	"testing"
+	"time"
+)
+
+// feedOne sends one article over p with IHAVE and returns its message-id. The session has
+// used the history for it, and the precommit cache knows the id for the next 30 seconds.
+func feedOne(t *testing.T, p *client.Conn, subject string) string {
+	t.Helper()
+	id := msgID(t)
+	p.ExpectCmd(335, "IHAVE %s", id)
+	p.MustSend(client.Stuff(newArticle(id, "e2e.test", subject, "body")))
+	p.ExpectStatus(235, "IHAVE "+subject)
+	return id
+}
+
+// replaceHistory runs dhisexpire -a without a backup and checks that a feed child still has
+// the old, removed history open right after it.
+func replaceHistory(t *testing.T, s *Site) (hist string) {
+	t.Helper()
+	hist = s.Dir + "/dhistory"
+	if out, err := s.TryRun("dhisexpire", "-a", "-o", "0", hist); err != nil {
+		t.Fatalf("dhisexpire -a: %v\n%s", err, out)
+	}
+	if got := deletedSpoolFds(t, s.Proc.Pid(), hist); len(got) == 0 {
+		t.Fatal("the feed child has no removed history open after dhisexpire -a; the test does not see what it should")
+	}
+	return hist
+}
+
+// TestFeederQuietFollowsNewHistory: a feed session noticed that dhisexpire had replaced the
+// history only when it used it. A connection whose peer sends nothing kept the removed file
+// open, and its space (a RAM disk's memory) was not freed until the peer came back.
+func TestFeederQuietFollowsNewHistory(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads /proc/<pid>/fd (Linux)")
+	}
+	s := NewSite(t, SiteOptions{})
+	p := s.Peer(t)
+	first := feedOne(t, p, "history follow first")
+	hist := replaceHistory(t, s)
+
+	// nothing is sent: the session has to notice it by itself
+	testkit.WaitFor(t, 20*time.Second, "the removed history closed by a quiet session", func() bool {
+		return len(deletedSpoolFds(t, s.Proc.Pid(), hist)) == 0
+	})
+
+	p.ExpectCmd(223, "STAT %s", first)
+	second := feedOne(t, p, "history follow second")
+	p.ExpectCmd(223, "STAT %s", second)
+	p.ExpectCmd(205, "QUIT")
+}
+
+// TestFeederCachedChecksFollowNewHistory: a CHECK that the precommit cache refuses never
+// reaches the history, so a session with only such offers kept the removed file open however
+// busy it was. The CHECKs come too often for the session to be quiet for 10 seconds.
+func TestFeederCachedChecksFollowNewHistory(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads /proc/<pid>/fd (Linux)")
+	}
+	s := NewSite(t, SiteOptions{})
+	p := s.Peer(t)
+	id := feedOne(t, p, "history follow cached")
+	hist := replaceHistory(t, s)
+
+	closed := false
+	for end := time.Now().Add(8 * time.Second); !closed && time.Now().Before(end); {
+		p.ExpectCmd(438, "CHECK %s", id)
+		time.Sleep(500 * time.Millisecond)
+		closed = len(deletedSpoolFds(t, s.Proc.Pid(), hist)) == 0
+	}
+	if !closed {
+		t.Fatal("a session whose CHECKs are all refused from the precommit cache still has the removed history open after 8 s")
+	}
+	p.ExpectCmd(223, "STAT %s", id)
+	p.ExpectCmd(205, "QUIT")
+}
+
+// TestFeederDeadHistoryNotReplaced: dhisexpire without -a leaves the history marked dead at its
+// name. A session that looks for a new history must not wait for one then: the commands that do
+// not use the history are answered as before, and dhisexpire -u makes the old one usable again.
+func TestFeederDeadHistoryNotReplaced(t *testing.T) {
+	s := NewSite(t, SiteOptions{})
+	p := s.Peer(t)
+	id := feedOne(t, p, "history dead")
+	hist := s.Dir + "/dhistory"
+	if out, err := s.TryRun("dhisexpire", hist, hist+".new"); err != nil {
+		t.Fatalf("dhisexpire: %v\n%s", err, out)
+	}
+	p.ExpectCmd(438, "CHECK %s", id)
+	time.Sleep(12 * time.Second) // one pass of the 10 s wait
+	p.ExpectCmd(438, "CHECK %s", id)
+	if out, err := s.TryRun("dhisexpire", "-u", hist); err != nil {
+		t.Fatalf("dhisexpire -u: %v\n%s", err, out)
+	}
+	p.ExpectCmd(223, "STAT %s", id)
+	p.ExpectCmd(205, "QUIT")
+}

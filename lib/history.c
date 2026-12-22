@@ -37,6 +37,7 @@
 
 Prototype int HistoryOpen(const char *fileName, int fastMode);
 Prototype int HistoryClose(void);
+Prototype void HistoryFollow(void);
 Prototype int HistoryShareLock(int fd, const char *fileName);
 Prototype int HistoryLookup(const char *msgid, History *h);
 Prototype int HistoryLookupByHash(hash_t hv, History *h);
@@ -659,6 +660,31 @@ historyReOpen(void)
     DoingReOpen = 1;
     HistoryClose();
     reopenWait();
+}
+
+/*
+ * HistoryFollow() - if dhisexpire has replaced the open history, switch to
+ * the new file now.  For a process that can go a long time without a lookup
+ * or an update, which are what notices a dead history otherwise: until then
+ * it keeps the old file open, and the space of the removed file is not freed.
+ *
+ * Never waits for dhisexpire: a history that is marked dead but still at its
+ * name (dhisexpire is copying the last records, or ran without -a) stays
+ * open, and a later call looks again.  The file at the name is only compared
+ * with stat(), as closing a second descriptor of the open file would drop our
+ * locks on it.
+ */
+void
+HistoryFollow(void)
+{
+    struct stat st;
+
+    if (HFd < 0 || HHeadMap == NULL || (HFlags & HGF_FAST) != 0 ||
+	HHeadMap->hmagic == HMagic)
+	return;
+    /* fileReplaced() is also true when no file is at the name */
+    if (stat(HistoryFileName, &st) == 0 && fileReplaced(HFd, HistoryFileName))
+	historyReOpen();
 }
 
 /* Open HistoryFileName again, waiting up to 6 minutes for a new file. */
