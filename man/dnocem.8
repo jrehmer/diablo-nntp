@@ -375,7 +375,8 @@ groups named and other groups not in the active file; records found
 cancelled by an earlier run; history: expired,
 not in the history, refused ahead; spool: handed to dcancel, and, when
 dcancel failed, its exit status if there is one); for a
-refused notice the reason.  A dry run's lines
+refused notice the reason.  When dcancel left articles in the spool, a
+line before it says so.  A dry run's lines
 start with "dry run:".
 .SH "EXIT STATUS"
 0 when every notice was read and handled, whether it was accepted or
