@@ -28,7 +28,8 @@ ssize_t write(int fd, const void *buf, size_t n) {
     char path[4096];
     if (!real) real = dlsym(RTLD_NEXT,"write");
     fdpath(fd,path,sizeof(path));
-    if (limit && marker && (strstr(path,"/o.0.e2e.test") || strstr(path,"/.resize-"))) {
+    if (limit && marker && (strstr(path,"/o.0.e2e.test") ||
+            strstr(path,"/.o.0.e2e.test") || strstr(path,"/.resize-"))) {
         off_t at = lseek(fd,0,SEEK_CUR), end = atoll(limit);
         if (at >= end) {
             int f = open(marker,O_WRONLY|O_CREAT,0600);
