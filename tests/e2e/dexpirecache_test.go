@@ -667,23 +667,26 @@ func TestDexpirecacheTmpLocked(t *testing.T) {
 	}
 }
 
-// tmpSwapSource: the first open() of a path ending in TMPSWAP_SUFFIX (a *.tmp) first renames
+// tmpSwapSource: a matching open() of TMPSWAP_SUFFIX (a *.tmp) first renames
 // the file to the name without ".tmp", as a reader's CommitCache() does, and creates an empty
 // file in its place, as another reader's CreateCache() does in the lazy cache. If either step
-// fails, the program aborts, so the test fails.
+// fails, the program aborts, so the test fails. TMPSWAP_ON_OPEN selects which matching
+// open triggers the swap (the first by default).
 const tmpSwapSource = `
 static int
 swap_open(const char *sym, const char *path, int flags, va_list ap)
 {
-    static int swapped;
+    static int matched, swapped;
     int (*real)(const char *, int, ...) = (int (*)(const char *, int, ...))dlsym(RTLD_NEXT, sym);
     const char *w = getenv("TMPSWAP_SUFFIX");
+    const char *on_open = getenv("TMPSWAP_ON_OPEN");
     size_t n = strlen(path), m = w != NULL ? strlen(w) : 0;
     mode_t mode = (flags & O_CREAT) ? (mode_t)va_arg(ap, int) : 0;
     char p[4096];
     int fd;
 
-    if (!swapped && m > 4 && n >= m && strcmp(path + n - m, w) == 0) {
+    if (!swapped && m > 4 && n >= m && strcmp(path + n - m, w) == 0 &&
+        ++matched == (on_open != NULL ? atoi(on_open) : 1)) {
 	swapped = 1;
 	snprintf(p, sizeof(p), "%.*s", (int)(n - 4), path);
 	/* a swap half done would let the case pass for the wrong reason */

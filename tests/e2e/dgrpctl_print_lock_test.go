@@ -83,9 +83,9 @@ func TestDgrpctlCheckgroupsPrintsAfterUnlock(t *testing.T) {
 		args            []string
 		want            []string
 	}{
-		{"modgroup", "dgrpctl modgroup e2e.test", "e2e.test", []string{"checkgroups"},
-			[]string{"dgrpctl modgroup e2e.test y \"\" \"A description that differs.\"\n",
-				"dgrpctl newgroup e2e.fresh y \"\" \"A new group of the list.\"\n"}},
+		{"modgroup", "dgrpctl modgroup 'e2e.test'", "e2e.test", []string{"checkgroups"},
+			[]string{"dgrpctl modgroup 'e2e.test' y \"\" 'A description that differs.'\n",
+				"dgrpctl newgroup 'e2e.fresh' y \"\" 'A new group of the list.'\n"}},
 		{"exec-modified", ">> Checkgroups: Modified group e2e.test", "e2e.test", []string{"checkgroups", "exec"},
 			[]string{">> Checkgroups: Modified group e2e.test\n", ">> Checkgroups: Added group e2e.fresh\n"}},
 		{"exec-added", ">> Checkgroups: Added group e2e.fresh", "e2e.fresh", []string{"checkgroups", "exec"},

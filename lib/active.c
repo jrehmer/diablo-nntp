@@ -92,7 +92,9 @@ InActive(const char *nglist)
  * the names seen so far are kept in a hash table, so a list of thousands
  * of names costs one lookup per name instead of a scan of the whole list.
  * The table holds offsets into nglist (+1, 0 is an empty slot); a list is
- * at most MAXLINE long, so at most MAXLINE/2 names go into it.
+ * shorter than MAXLINE + 80, the size of nglist in LoadArticle() (the list
+ * and the group of a control message), so at most half the slots and a few
+ * more are used.
  */
 
 #define XREF_SEEN_LINEAR	32
@@ -216,7 +218,7 @@ GenerateXRef(Buffer *b, const char *nglist, const char *npName, const char *ctl)
 	 * that fits its 16-bit offsets, which every list from LoadArticle()
 	 * does.
 	 */
-	if (ntok == XREF_SEEN_LINEAR && strlen(nglist) < XREF_SEEN_SLOTS) {
+	if (ntok == XREF_SEEN_LINEAR && strlen(nglist) < MAXLINE + 80) {
 	    xrefHashStart(nglist, p);
 	    useHash = 1;
 	}

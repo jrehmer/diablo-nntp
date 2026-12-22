@@ -40,6 +40,15 @@ time_t oldest,oldestremoved,newestremoved=0, now=0;
 int unread=0,reread=0,unreadremoved=0,readremoved=0,filled=0,lazy=0,lazyremoved=0,cleaned=0;
 int linksremoved=0;	/* empty files and links unlinked (-i, two days old) */
 int verbose=0, trnct=0;
+static int markerErrors;
+static int markersOnly;	/* daily.reader: only old empty cache markers */
+static long long markerBlocks;	/* already freed during the scan */
+
+struct MarkerIdentity {
+	dev_t dev;
+	ino_t ino;
+	time_t ctime;
+};
 
 struct FileQueue {
 	struct FileQueue *h,*l;
@@ -48,11 +57,14 @@ struct FileQueue {
 	int content;	/* a cache file with data, not a pre-cache file */
 	time_t atime;
 	time_t mtime;
+	int marker;
+	struct MarkerIdentity identity;
 } FileQueue;
 
 struct InodeQueue {
 	char *name;
-	time_t ctime;
+	int marker, removed;
+	struct MarkerIdentity identity;
 } InodeQueue;
 
 struct FileQueue *fileBeg=NULL, *fileFree=NULL;
@@ -84,24 +96,54 @@ freedBlocks(long size, int content)
  * A *.tmp is an empty marker of the lazy cache or a file a reader is
  * writing, which CreateCache() keeps locked until CommitCache() renames
  * it.  Unlink it only when its lock can be had at once and the name is
- * still the file locked, as dreaderd checks it too.  Returns the blocks
- * of the file unlinked (the name may hold a newer one than the scan
- * saw), or -1.
+ * still the file locked, as dreaderd checks it too.  When the scan saw an
+ * empty marker, require that same marker and check that it is still empty.
  */
-static long long
-unlinkTmp(char *name)
+static int
+lockTmp(char *name, const struct MarkerIdentity *marker, struct stat *st)
 {
-	struct stat st, st2;
-	long long r = -1;
+	struct stat st2;
 	int fd;
 
-	if ((fd = open(name, O_RDWR)) < 0)
+	if ((fd = open(name, O_RDWR)) < 0) {
+		if (markersOnly && errno != ENOENT) {
+			fprintf(stderr, "dexpirecache: open %s: %s\n", name, strerror(errno));
+			markerErrors = 1;
+		}
 		return -1;
-	if (hflock(fd, 0, XLOCK_EX|XLOCK_NB) == 0 && fstat(fd, &st) == 0 &&
-	    stat(name, &st2) == 0 && st.st_dev == st2.st_dev &&
-	    st.st_ino == st2.st_ino && unlink(name) == 0)
-		r = st.st_blocks;
+	}
+	if (hflock(fd, 0, XLOCK_EX|XLOCK_NB) < 0 || fstat(fd, st) < 0)
+		goto fail;
+	if (marker && (st->st_size != 0 || st->st_dev != marker->dev ||
+	    st->st_ino != marker->ino || st->st_ctime != marker->ctime ||
+	    (markersOnly && st->st_mtime > now - 4*24*3600)))
+		goto fail;
+	if (stat(name, &st2) < 0 || st->st_dev != st2.st_dev ||
+	    st->st_ino != st2.st_ino)
+		goto fail;
+	return fd;
+fail:
 	close(fd);
+	return -1;
+}
+
+/* The allocated blocks of the file unlinked (possibly zero), or -1. */
+static long long
+unlinkTmp(char *name, const struct MarkerIdentity *marker)
+{
+	struct stat st;
+	long long r = -1;
+	int fd = lockTmp(name, marker, &st);
+
+	if (fd >= 0) {
+		if (unlink(name) == 0)
+			r = st.st_blocks;
+		else if (markersOnly && errno != ENOENT) {
+			fprintf(stderr, "dexpirecache: unlink %s: %s\n", name, strerror(errno));
+			markerErrors = 1;
+		}
+		close(fd);
+	}
 	return r;
 }
 
@@ -116,7 +158,8 @@ removeFiles(struct FileQueue *node, long long val) {
 
 		/* only what was truncated or unlinked counts */
 		if (!node->content) {
-			if ((freed = unlinkTmp(node->name)) < 0)
+			if ((freed = unlinkTmp(node->name,
+			    node->marker ? &node->identity : NULL)) < 0)
 				return removeFiles(node->h, val);
 		} else if (trnct && truncate(node->name,0) == 0)
 			freed = freedBlocks(node->size, 1);
@@ -152,10 +195,20 @@ removeLinks(void) {
 	if (inodeLen > 1)
 		qsort(inodeHeap, inodeLen, sizeof(struct InodeQueue), inodeCmp);
 	for (i = 0; i < inodeLen; i++) {
-		if (verbose) printf("Removing %s\n", inodeHeap[i].name);
-		/* one already gone (two days old, addSLink()) is not counted again */
-		if (unlink(inodeHeap[i].name) == 0)
+		struct InodeQueue *e = &inodeHeap[i];
+
+		if (e->removed)
+			continue;
+		if (e->marker) {
+			if (unlinkTmp(e->name, &e->identity) < 0)
+				continue;
+			if (verbose) printf("Removing %s\n", e->name);
 			linksremoved++;
+		} else {
+			if (verbose) printf("Removing %s\n", e->name);
+			if (unlink(e->name) == 0)
+				linksremoved++;
+		}
 	}
 }
 
@@ -241,7 +294,8 @@ statTree(struct FileQueue *node, long long *size, int *el) {
 }
 
 void
-addFile(char *name, long size, int content, time_t atime, time_t mtime) {
+addFile(char *name, long size, int content, time_t atime, time_t mtime,
+	const struct MarkerIdentity *marker) {
 	struct FileQueue *ftmp;
 	int s;
 
@@ -287,6 +341,9 @@ addFile(char *name, long size, int content, time_t atime, time_t mtime) {
 	ftmp->content = content;
 	ftmp->atime = atime;
 	ftmp->mtime = mtime;
+	ftmp->marker = marker != NULL;
+	if (marker)
+		ftmp->identity = *marker;
 	ftmp->h = NULL;
 	ftmp->l = NULL;
 
@@ -338,7 +395,8 @@ addFile(char *name, long size, int content, time_t atime, time_t mtime) {
 static int
 inodeOlder(time_t ctime, const char *name, const struct InodeQueue *e)
 {
-	return ctime < e->ctime || (ctime == e->ctime && strcmp(name, e->name) < 0);
+	return ctime < e->identity.ctime ||
+	    (ctime == e->identity.ctime && strcmp(name, e->name) < 0);
 }
 
 /* for qsort(): oldest first (no two entries have the same name) */
@@ -347,8 +405,8 @@ inodeCmp(const void *a, const void *b)
 {
 	const struct InodeQueue *x = a, *y = b;
 
-	if (x->ctime != y->ctime)
-		return x->ctime < y->ctime ? -1 : 1;
+	if (x->identity.ctime != y->identity.ctime)
+		return x->identity.ctime < y->identity.ctime ? -1 : 1;
 	return strcmp(x->name, y->name);
 }
 
@@ -391,11 +449,32 @@ inodeSiftDown(struct InodeQueue e, long k)
  * the heap, oldest first.
  */
 void
-addSLink(char *name, time_t ctime) {
-	struct InodeQueue e;
+addSLink(char *name, const struct stat *st, int marker) {
+	struct InodeQueue e = { 0 };
+	time_t ctime = st->st_ctime;
 	int s;
 
-	if (ctime < time(NULL)-2*24*3600) {
+	e.identity.ctime = ctime;
+
+	if (marker) {
+		e.marker = 1;
+		e.identity.dev = st->st_dev;
+		e.identity.ino = st->st_ino;
+		if (markersOnly || ctime < time(NULL)-2*24*3600) {
+			long long blocks = unlinkTmp(name, &e.identity);
+
+			lazy++;
+			if (blocks < 0)
+				return;
+			/* Keep its place among the oldest, but never unlink it twice. */
+			e.removed = 1;
+			linksremoved++;
+			markerBlocks += blocks;
+		} else {
+			/* The space pass can still select a young marker. */
+			addFile(name, st->st_blocks, 0, ctime, ctime, &e.identity);
+		}
+	} else if (ctime < time(NULL)-2*24*3600) {
 		if (unlink(name) == 0)
 			linksremoved++;
 	}
@@ -406,6 +485,16 @@ addSLink(char *name, time_t ctime) {
 	if (inodeLen >= freeinodes && !inodeOlder(ctime, name, &inodeHeap[0]))
 		return;
 
+	/* A writer already holding a marker must not take up a heap slot.
+	 * Do not hold descriptors across the scan.  Check again at unlink. */
+	if (marker && !e.removed) {
+		struct stat current;
+		int fd = lockTmp(name, &e.identity, &current);
+
+		if (fd < 0)
+			return;
+		close(fd);
+	}
 	s = strlen(name)+1;
 	e.name = (char*) malloc(s);
 	if (!e.name) {
@@ -413,7 +502,6 @@ addSLink(char *name, time_t ctime) {
 		exit(1);
 	}
 	memcpy(e.name, name, s);
-	e.ctime = ctime;
 
 	if (inodeLen >= freeinodes) {
 		/* replace the newest kept entry */
@@ -444,6 +532,8 @@ parseDir(char *path) {
 	struct dirent *entry;
 
 	if ((dir = opendir(path)) == NULL) {
+		if (markersOnly && errno != ENOENT)
+			markerErrors = 1;
 		fprintf(stderr, "Can not parse %s\n", path);
 		return;
 	}
@@ -458,13 +548,25 @@ parseDir(char *path) {
 
 		snprintf(name, sizeof(name),"%s/%s", path, entry->d_name);
 		if (lstat(name, &st)) {
+			if (markersOnly && errno != ENOENT)
+				markerErrors = 1;
 			fprintf(stderr, "Can not stat %s\n", name);
 			continue;
 		}
 		if (S_ISDIR(st.st_mode)) {
 			parseDir(name);
+		} else if (markersOnly) {
+			/* cacheFile() names, at least four full days since modification. */
+			const char *p = entry->d_name;
+			const char *hex = "0123456789abcdef";
+
+			if (S_ISREG(st.st_mode) && st.st_size == 0 &&
+			    st.st_mtime <= now - 4*24*3600 &&
+			    strlen(p) == 21 && p[8] == '.' && !strcmp(p+17, ".tmp") &&
+			    strspn(p, hex) == 8 && strspn(p+9, hex) == 8)
+				addSLink(name, &st, 1);
 		} else if (S_ISLNK(st.st_mode)) {
-			addSLink(name, st.st_ctime);
+			addSLink(name, &st, 0);
 		} else if (S_ISREG(st.st_mode)) {
 			/*
 			 * By length, as dreaderd does: ZFS gives an empty file
@@ -474,12 +576,15 @@ parseDir(char *path) {
 			 * is unlinked, never truncated (-t), and only when
 			 * no reader holds it (unlinkTmp()).
 			 */
-			if (!strncmp(name+(strlen(name)-4),".tmp",4)) {
-				addFile(name, st.st_blocks, 0, st.st_ctime, st.st_ctime);
+			if (strlen(name) >= 4 && !strcmp(name+strlen(name)-4, ".tmp")) {
+				if (st.st_size == 0)
+					addSLink(name, &st, 1);
+				else
+					addFile(name, st.st_blocks, 0, st.st_ctime, st.st_ctime, NULL);
 			} else if (st.st_size) {
-				addFile(name, st.st_blocks, 1, st.st_atime, st.st_mtime);
+				addFile(name, st.st_blocks, 1, st.st_atime, st.st_mtime, NULL);
 			} else {
-				addSLink(name, st.st_ctime);
+				addSLink(name, &st, 0);
 			}
 		}
 	}
@@ -489,7 +594,7 @@ parseDir(char *path) {
 int
 main(int ac, char **av)
 {
-	int i;
+	int i, pressure = 0;
 
 	now=oldest=oldestremoved=fileEnd = time(NULL);
 	LoadDiabloConfig(ac, av);
@@ -510,10 +615,19 @@ main(int ac, char **av)
 			case 'd':
 				basepath = (*ptr) ? ptr : av[++i];
 				break;
+			case 'm':
+				if (*ptr) {
+					fprintf(stderr, "unexpected argument to -m\n");
+					exit(1);
+				}
+				markersOnly = 1;
+				break;
 			case 'f':
+				pressure = 1;
 				freeblocks = strtol(((*ptr) ? ptr : av[++i]), NULL, 0);
 				break;
 			case 'i':
+				pressure = 1;
 				freeinodes = strtol(((*ptr) ? ptr : av[++i]), NULL, 0);
 				break;
 			case 't' :
@@ -527,12 +641,21 @@ main(int ac, char **av)
 				exit(1);
 		}
 	}
+	if (markersOnly && (pressure || trnct)) {
+		fprintf(stderr, "dexpirecache: -m cannot be used with -f, -i or -t\n");
+		exit(1);
+	}
 	if (basepath == NULL)
 		basepath = strdup(PatExpand(CacheHomePat));
 
 	if (chdir(basepath) == -1) {
 		fprintf(stderr, "Unable to change to `%s' (%s).\n",basepath,strerror(errno));
 		exit(1);
+	}
+	if (markersOnly) {
+		parseDir(".");
+		if (verbose) printf("%i empty cache markers removed\n", linksremoved);
+		return markerErrors;
 	}
 	{ /* stat fs */
 		struct statfs fs;
@@ -580,7 +703,7 @@ main(int ac, char **av)
 	if (freeblocks || freeinodes) {
 		if (verbose) printf("Base path %s\nFree Space needed : %i\nFree inodes needed : %i\n", basepath, freeblocks, freeinodes);
 		parseDir(".");
-		removeFiles(fileBeg,0);
+		removeFiles(fileBeg,markerBlocks);
 		removeLinks();
 		printf("\nStats :\n* %7i cache files found\n\t%7i reread\n\t%7i unread\n* %7i pre-cache files found\n* %7i files have been cleaned\n\t%7i reread\n\t%7i unread\n\t%7i pre-cache\n", filled, reread, unread, lazy, cleaned, readremoved, unreadremoved, lazyremoved);
 		printf("* %7i empty files and links removed\n", linksremoved);

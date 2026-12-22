@@ -22,6 +22,7 @@ TestAdmHistbackup 0.18
 TestAdmHistbackupDicmdFails 0.02
 TestAdmHistbackupLongPath 0.12
 TestAdmHourlyExpire 16.24
+TestAdmReaderMarkers 0.28
 TestAdmReaderScripts 0.07
 TestAdmRotArguments 0.72
 TestAdmRotCompress 1.16
@@ -76,6 +77,8 @@ TestCanLockGenerateServerID 0.06
 TestCanLockVectors 0.00
 TestCheckgroupsAllDrop 0.19
 TestCheckgroupsChanges 0.08
+TestCheckgroupsCommandsQuoted 5.09
+TestCheckgroupsCommandsRunByDgrpctl 1.25
 TestCheckgroupsDrop 0.06
 TestCheckgroupsEmptyList 0.04
 TestCheckgroupsEveryLine 0.07
@@ -86,11 +89,15 @@ TestCheckgroupsLaterLineWins 0.06
 TestCheckgroupsLimit 0.20
 TestCheckgroupsLimitLines 0.98
 TestCheckgroupsLineMatching 0.98
+TestCheckgroupsListedGroupsStay 0.15
 TestCheckgroupsLocal 0.08
+TestCheckgroupsLocalStatus 0.55
 TestCheckgroupsLongLine 0.03
 TestCheckgroupsMaxdocheckgroups 0.25
 TestCheckgroupsPgpverifyArgsBroken 0.06
 TestCheckgroupsPgpverifyStatus 0.22
+TestCheckgroupsScope 1.29
+TestCheckgroupsScopeManyNames 0.45
 TestCheckgroupsSenderAddress 0.70
 TestCheckgroupsVerifyDgpBlocks 0.38
 TestCheckgroupsVerifySkipped 0.06
@@ -120,6 +127,7 @@ TestDcancelHeaderOnlyOver 0.02
 TestDcancelOverviewLockFailure 0.28
 TestDcancelReaderManyLines 0.10
 TestDcancelRewriteStoresLatestRecord 0.34
+TestDcancelSpoolFileGone 12.64
 TestDcancelSpoolOnlyUpdatesHistory 0.09
 TestDcancelUnexpireLiveRecord 0.04
 TestDcanlock 0.06
@@ -266,6 +274,7 @@ TestDeepRevXrefDuplicateGroup 0.04
 TestDeepRevXrefDuplicateGroupLongList 0.06
 TestDexpire 12.05
 TestDexpirecacheDefaultDir 0.01
+TestDexpirecacheMarkers 0.90
 TestDexpireCtlIndent 0.18
 TestDexpireCtlLongComment 0.14
 TestDexpireCtlLongPattern 0.12
@@ -327,7 +336,10 @@ TestDexpirescoringLockFailure 1.31
 TestDexpireSecondPassHistory 0.23
 TestDexpireSpoolPathSlash 0.56
 TestDexpireUnreadableSpoolDir 0.37
+TestDgrpctlArgsStartingWithC 0.60
+TestDgrpctlCheckgroupsCommandsQuoted 1.65
 TestDgrpctlCheckgroupsLongDescriptionStable 0.01
+TestDgrpctlCheckgroupsNameAlone 0.03
 TestDgrpctlCheckgroupsPrintsAfterUnlock 0.56
 TestDgrpctlGroupinfoLongDescription 0.01
 TestDgrpctlGroupinfoTimes 0.01
@@ -494,6 +506,10 @@ TestDnewslinkTermDuringConnectNoDelay 4.75
 TestDnewslinkTermStalledPeer 6.12
 TestDnewslinkUnreadableAfterCheck 0.04
 TestDnewslinkUnreadableIHAVE 0.04
+TestDnocemNoSignatureInBlock 0.86
+TestDnocemReaderRepeatedNewsgroup 2.43
+TestDnocemSpoolExpiredArticle 25.45
+TestDnocemTempFileCloseFails 0.60
 TestDoutqRunning 0.15
 TestDoverctlCleanCrcHashCollision 0.15
 TestDoverctlCleanFollowsOldNameSymlink 0.15
@@ -612,6 +628,9 @@ TestFeederCorruptSpoolHeader 0.06
 TestFeederDeadHistoryNotReplaced 48.23
 TestFeederExitWithoutCleanupIsQuick 0.03
 TestFeederFullDiskBacksOff 10.18
+TestFeederFullDiskCountsWriteFailuresInARow 19.58
+TestFeederFullDiskOpenFileBacksOff 11.26
+TestFeederFullDiskOpenFileBacksOffCompressed 11.23
 TestFeederFullDiskTryAgain 2.16
 TestFeederFullSpoolFileKeepsLock 0.04
 TestFeederHistoryWriteFailureTryAgain 0.17
@@ -628,12 +647,14 @@ TestFeederModeCompressTwiceRefused 0.04
 TestFeederNulCommandLine 0.04
 TestFeederOutqRunning 0.04
 TestFeederPidFileOfNewerMaster 0.03
+TestFeederPortTakenLogged 0.10
 TestFeederQuietFollowsNewHistory 10.06
 TestFeederReadOnlyTakethis 0.03
 TestFeederReadOnlyTakethisDiscardsArticle 1.06
 TestFeederRepliesWithoutDelayedACK 0.04
 TestFeederReplyCodes 0.03
 TestFeederSlotAliasKeepsLock 62.06
+TestFeederSpoolHeaderWriteFailureTryAgain 12.43
 TestFeederStrictDate 0.46
 TestFeederTakethisNoArg 0.03
 TestFeederUnapprovedModerated 0.04
@@ -795,6 +816,7 @@ TestNestedMessageArticleTypes 0.06
 TestNestedMessageHeaderScope 0.06
 TestNetRemoteAccountingToAuthdef 0.00
 TestNetRemoteAnswerFullCode 0.00
+TestNewgroupLocalStatus 0.17
 TestNewgroupsCacheListgroups 0.55
 TestNewgroupsDates 0.22
 TestNewgroupsGMTAnyCase 0.06
@@ -818,6 +840,9 @@ TestNocemReaderFetch 0.83
 TestNocemReaderFetchSpoolStalls 101.63
 TestNocemReaderFromDiablo 0.59
 TestNocemReaderHeadFeedDropLogged 0.30
+TestNocemTriggerQueueFullNoSignature 24.09
+TestNocemTriggerReaderNoSignatureInBlock 6.89
+TestNocemTriggerReaderRepeatedNewsgroup 2.55
 TestNulTakethisFraming 0.12
 TestOfflineOverviewSQLite 8.00
 TestOverGzipTruncatedHeader 0.02
@@ -860,6 +885,8 @@ TestPEMArticleNotRejectedAsBinary 0.04
 TestPgpArmorTrailingWhitespace 0.08
 TestPgpSignatureWithinSignedMessage 0.71
 TestPgpverify 0.05
+TestPgpverifySignedHeaderList 0.17
+TestPgpverifySignedHeaderListReader 0.55
 TestPipeliningFeederStreaming 0.06
 TestPipeliningReaderAlternating 0.09
 TestPipeliningReaderLarge 1.13
@@ -966,6 +993,12 @@ TestReaderEOFBeforeFirstCommand 0.20
 TestReaderFeedAndRead 0.06
 TestReaderFeedBareLFControlInBody 0.06
 TestReaderFeedBareLFDotIsData 0.06
+TestReaderFeedDroppedFoldedHeaderFromFeeder 6.21
+TestReaderFeedDroppedFoldedHeaderGroups 2.76
+TestReaderFeedDroppedFoldedHeaderMessageID 1.84
+TestReaderFeedDroppedHeaderAtPassEnd 1.47
+TestReaderFeedDroppedHeaderFreesSlot 1.66
+TestReaderFeedDroppedHeaderFromFeeder 3.36
 TestReaderFeedNulHeaderMemory 1.24
 TestReaderFeedRepeatedHeadersMemory 6.07
 TestReaderFileAuthRejectString 3.60
@@ -1052,6 +1085,8 @@ TestReaderPostBytesCountedOnce 0.27
 TestReaderPostDate 0.08
 TestReaderPostDateDefault 0.21
 TestReaderPostDateWindowConfig 0.12
+TestReaderPostDroppedFoldedHeaderGroups 0.82
+TestReaderPostDroppedHeaderAtPassEnd 0.56
 TestReaderPostEmptyDistribution 0.19
 TestReaderPostHeaderLength 0.19
 TestReaderPostHeaderPreservation 0.11
@@ -1104,6 +1139,7 @@ TestReaderXPatUnterminatedClass 0.06
 TestRejectArtsWithBareCR 0.10
 TestRejectArtsWithNul 0.11
 TestSignedArticleNotRejectedAsBinary 0.31
+TestSiteMovesFromTakenPort 0.10
 TestSitesOwnTheirPorts 0.00
 TestSoutOverlongLine 0.04
 TestSpamfilterClearNullHashAry 0.00
