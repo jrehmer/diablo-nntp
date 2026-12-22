@@ -446,6 +446,7 @@ TestDnewslinkLiteralPercentLabel 0.04
 TestDnewslinkLogAfterMarks 0.08
 TestDnewslinkLogAfterMarksTwoPasses 0.05
 TestDnewslinkLongLineKeptInQueueRest 0.01
+TestDnewslinkLookAheadBeforeFlush 12.00
 TestDnewslinkLookupFailsAfterConnect 0.24
 TestDnewslinkManyAddresses 0.19
 TestDnewslinkModeReplyOutOfStep 0.03
@@ -563,8 +564,6 @@ TestDserverHostsLongLineSkipped 0.21
 TestDserverHostsNumbers 0.05
 TestDspaminfoClearNeedsCache 0.00
 TestDspoolHashfeedSelectsSpoolByMessageID 0.31
-TestDspooloutFlushFails 28.14
-TestDspooloutFlushWithoutDiablo 0.30
 TestDspooloutGrouprefNoGlobal 0.03
 TestDspooloutGrouprefOptions 0.22
 TestDspooloutLeftoverSpoolCtlIgnored 0.03
@@ -580,7 +579,6 @@ TestDspooloutNobatchRealtimeRestart 6.67
 TestDspooloutNobatchSlowWorkerKeepsActive 16.15
 TestDspooloutNobatchUnsetOptions 3.37
 TestDspooloutSeqLockFailure 0.14
-TestDspooloutSequenceFileOpenFails 1.30
 TestDspooloutUnknownOption 0.26
 TestDspoolrefeed 0.53
 TestDsyncgroupsAuthinfoUser281 0.01
@@ -651,8 +649,6 @@ TestFeedStatsLockFailure 0.26
 TestFeedWriteLongFirstPathElement 0.68
 TestFeederNewPeerBrokenQueue 0.14
 TestFeederOtherLabelsBrokenQueue 0.52
-TestFeederQueueFileRemoved 0.13
-TestFeederQueueOpenFailsOnce 0.18
 TestFeederStdinBrokenQueue 0.08
 TestFilterBadRecordPassesLogged 10.03
 TestFilterFirstLineDotStuffed 5.92
