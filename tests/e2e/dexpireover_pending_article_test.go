@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,9 @@ import (
 // (the test holds that one's index) when 101 arrives. After the run 101 must be in OVER.
 // Controls: 101 arrives before the run, or after it.
 func TestOverviewExpiryKeepsLateArticle(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("synchronization requires Linux /proc/locks")
+	}
 	for _, when := range []string{"before", "after", "during"} {
 		name := "control 101 arrives " + when + " the run"
 		if when == "during" {

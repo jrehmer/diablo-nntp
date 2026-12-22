@@ -211,3 +211,18 @@ func TestOverviewLateSlotAfterCancel(t *testing.T) {
 		t.Errorf("canceled slot was not reused by article 9488: %v", over)
 	}
 }
+
+// A forward jump larger than half the stored-number range is still newer.
+func TestOverviewLargeForwardJumpStored(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool,
+		Config: map[string]string{"readerxrefslavehost": PathHost}})
+	p := s.dialFrom(t, PeerIP)
+	oldID, newID := msgID(t), msgID(t)
+	const first, jumped = 10000, 10000 + (1 << 30) + 512
+	overviewLateIhave(t, p, oldID, overviewLateXref(oldID, "e2e.test", first))
+	overviewLateIhave(t, p, newID, overviewLateXref(newID, "e2e.test", jumped))
+	if _, over := overviewLateOver(t, s, "e2e.test", jumped, jumped); over[jumped] != newID {
+		t.Fatalf("accepted forward-jump article missing from OVER: %v", over)
+	}
+}

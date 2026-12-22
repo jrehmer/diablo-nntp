@@ -1102,7 +1102,7 @@ OverviewSlotNewer(OverInfo *ov, artno_t artNo)
     const OverArt *old;
     int recLen;
     artno_t endNo;
-    artno_t ahead;
+    artno_t stored;
 
     rec = KPDBReadRecord(KDBActive, ov->ov_Group, KP_LOCK_RO, &recLen);
     if (rec == NULL) {
@@ -1120,9 +1120,16 @@ OverviewSlotNewer(OverInfo *ov, artno_t artNo)
 	return(1);
 
     old = GetOverArt(ov, artNo, NULL);
-    ahead = ((artno_t)old->oa_ArtNo -
-	(artNo & OA_ARTNOMASK)) & OA_ARTNOMASK;
-    return(OA_ARTVALID(old) && ahead > 0 && ahead < (1LL << 30));
+    if (!OA_ARTVALID(old))
+	return(0);
+    /* Interpret the stored low bits in the latest turn not above NE.
+     * Modular half-range ordering mistakes large forward jumps for old
+     * articles.  The current full range supplies the missing turn. */
+    stored = (endNo & ~(artno_t)OA_ARTNOMASK) |
+	((artno_t)old->oa_ArtNo & OA_ARTNOMASK);
+    if (stored > endNo)
+	stored -= (artno_t)OA_ARTNOMASK + 1;
+    return(stored > artNo);
 }
 
 int

@@ -890,6 +890,9 @@ refreshGroupBegin(Group *group, int commit)
 	oh.oh_MaxArts <= 0 || oh.oh_HeadSize < 16 ||
 	(st.st_size - oh.oh_HeadSize) / (long long)sizeof(OverArt) < oh.oh_MaxArts)
 	goto done;
+    /* Match the writer: structural lock, slot lock, active-record lock. */
+    if (hflock(fd, 0, XLOCK_SH) < 0)
+	goto done;
     rec = KPDBReadRecord(KDBActive, group->gr_GroupName, KP_LOCK, &recLen);
     if (rec == NULL) {
 	groupGone(group, "not updated");
@@ -898,7 +901,7 @@ refreshGroupBegin(Group *group, int commit)
     iter = strtol(KPDBGetField(rec, recLen, "ITER", NULL, "0"), NULL, 10);
     begin = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
     end = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
-    if (iter != group->gr_Iter || hflock(fd, 0, XLOCK_SH) < 0) {
+    if (iter != group->gr_Iter) {
 	KPDBUnlock(KDBActive, rec);
 	goto done;
     }
