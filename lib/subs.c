@@ -34,6 +34,7 @@ Prototype int GetIPHost(struct sockaddr *sa, char *hname, int hnamelen, char *ip
 Prototype int TestForwardLookup(const char *hostName, const char *ipst, const struct sockaddr *res);
 Prototype char *NetAddrToSt(int fd, struct sockaddr *sa, int ip4conv, int port, int v6spec);
 Prototype int ValidGroupName(const char *name);
+Prototype int StrictGroupName(const char *name, int len);
 Prototype void SanitizeString(char *name);
 Prototype void SanitizeDescString(char *name);
 Prototype char *StrnCpyNull(char *dst, const char *src, size_t maxlen);
@@ -811,6 +812,28 @@ ValidGroupName(const char *name)
 	}
     }
     return(r);
+}
+
+/*
+ * StrictGroupName() - 1 when the len characters at name are a newsgroup name as RFC
+ * 5536 section 3.1.4 writes one: ASCII letters, digits, "+", "-", "_", and single
+ * dots inside; else 0.  ValidGroupName() takes more (D-342).
+ */
+int
+StrictGroupName(const char *name, int len)
+{
+    int i;
+
+    for (i = 0; i < len; ++i) {
+	char c = name[i];
+
+	if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+	    (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '_')
+	    continue;
+	if (c != '.' || i == 0 || i == len - 1 || name[i-1] == '.')
+	    return(0);
+    }
+    return(len > 0);
 }
 
 void
