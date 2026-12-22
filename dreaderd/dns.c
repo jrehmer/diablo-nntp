@@ -3873,6 +3873,40 @@ freeDefNames(char **names, int count)
     free(names);
 }
 
+/*
+ * trimNameValue() - take the white space after a name or a group pattern off
+ * its value.  It was kept, and "group !alt.binaries* " matched no group, so
+ * the groups it leaves out were allowed (D-515).  A "# note" after a group
+ * pattern goes too: no group name has white space in it.  Other values stay as
+ * they are: a password may end in a blank, and a "#" may be part of a name.
+ */
+static void
+trimNameValue(const char *opt, char *val)
+{
+    static const char *names[] = { "group", "vserverdef", "groupdef", "authdef",
+		"readerdef", "groups", "listgroups", "postgroups", "auth",
+		"vserver", "access", NULL };
+    size_t len = strlen(val);
+    int i;
+
+    for (i = 0; names[i] != NULL; ++i)
+	if (strcmp(opt, names[i]) == 0)
+	    break;
+    if (names[i] == NULL)
+	return;
+    if (strcmp(opt, "group") == 0) {
+	size_t n;
+
+	for (n = 1; n < len; ++n)
+	    if (val[n] == '#' && isspace((unsigned char)val[n - 1]))
+		len = n;
+    }
+    while (len > 0 && isspace((unsigned char)val[len - 1]))
+	--len;
+    if (val[len] != 0)
+	val[len] = 0;
+}
+
 void
 InstallAccessCache(void) {
     struct stat st;
@@ -4111,6 +4145,7 @@ InstallAccessCache(void) {
 	else
 	    while (isspace((unsigned char)*val))
 		val++;
+	trimNameValue(opt, val);
 
 	if (strcmp(opt, "end") == 0) {
 	    switch (copt) {
