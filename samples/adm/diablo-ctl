@@ -203,13 +203,77 @@ esac
 # after a good "status" reply (dreaderd sends no "." terminator for it), so
 # any reply on stdout counts too; without a daemon there is only an error on
 # stderr.
+ctl_status_limit=$DIABLO_START_WAIT
+ctl_status_pid=""
+ctl_exit_pid=""
+ctl_tmp=""
+
+# Control clients belong to this invocation, not to the daemon.  Redirect them
+# to a file (status) or /dev/null (exit): a wrapper child retaining stdout must
+# not keep a caller waiting on our output pipe.
+ctl_status_cleanup() {
+    if [ -n "$ctl_status_pid" ]; then
+	kill -KILL "$ctl_status_pid" 2>/dev/null
+	wait "$ctl_status_pid" 2>/dev/null
+	ctl_status_pid=""
+    fi
+    if [ -n "$ctl_tmp" ]; then
+	rm -f "$ctl_tmp/reply"
+	rmdir "$ctl_tmp" 2>/dev/null
+	ctl_tmp=""
+    fi
+}
+
+ctl_exit_cleanup() {
+    if [ -n "$ctl_exit_pid" ]; then
+	kill -KILL "$ctl_exit_pid" 2>/dev/null
+	wait "$ctl_exit_pid" 2>/dev/null
+	ctl_exit_pid=""
+    fi
+}
+
+trap 'ctl_status_cleanup; ctl_exit_cleanup' 0
+trap 'exit 1' HUP INT TERM
+
+# up_ticks counts the one-second waits so retry loops can share their existing
+# deadline with the status request.  A standalone request uses START_WAIT.
+# Zero means one status request with a one-second grace and no retries.
+# A positive retry budget never starts another request after it is exhausted.
 up() {
     case $1 in
 	diablo) cmd=dicmd ;;
 	dreaderd) cmd=drcmd ;;
     esac
-    reply=$("$DIABLO_BIN/$cmd" status 2>/dev/null) && return 0
-    [ -n "$reply" ]
+    up_ticks=0
+    ctl_probe_limit=$ctl_status_limit
+    [ "$ctl_probe_limit" -gt 0 ] || ctl_probe_limit=1
+    reply=""
+    ctl_tmp=${TMPDIR:-/tmp}/diablo-ctl.$$
+    if ! (umask 077 && mkdir "$ctl_tmp"); then
+	ctl_tmp=""
+	return 1
+    fi
+    "$DIABLO_BIN/$cmd" status >"$ctl_tmp/reply" 2>/dev/null &
+    ctl_status_pid=$!
+    while kill -0 "$ctl_status_pid" 2>/dev/null; do
+	if [ "$up_ticks" -ge "$ctl_probe_limit" ]; then
+	    kill -KILL "$ctl_status_pid" 2>/dev/null
+	    wait "$ctl_status_pid" 2>/dev/null
+	    ctl_status_pid=""
+	    reply=$(cat "$ctl_tmp/reply")
+	    ctl_status_cleanup
+	    [ -n "$reply" ]
+	    return $?
+	fi
+	sleep 1
+	up_ticks=$((up_ticks + 1))
+    done
+    ctl_status_rc=0
+    wait "$ctl_status_pid" || ctl_status_rc=$?
+    ctl_status_pid=""
+    reply=$(cat "$ctl_tmp/reply")
+    ctl_status_cleanup
+    [ "$ctl_status_rc" -eq 0 ] || [ -n "$reply" ]
 }
 
 # masterpid <daemon>: the pid of this site's master process, from its pid
@@ -425,15 +489,25 @@ start_one() {
 		"$DIABLO_BIN/dreaderd" $DREADERD_OPTS
 	    fi ;;
     esac || { say "$d did not start (exit status $?)"; return 1; }
-    n=0
-    until up "$d"; do
-	if [ "$n" -ge "$DIABLO_START_WAIT" ]; then
-	    say "$d does not answer on its control socket after ${DIABLO_START_WAIT}s"
-	    return 1
-	fi
+    remaining=$DIABLO_START_WAIT
+    first_probe=yes
+    answer=1
+    while [ "$first_probe" = yes ] || [ "$remaining" -gt 0 ]; do
+	first_probe=no
+	ctl_status_limit=$remaining
+	up "$d"
+	answer=$?
+	ctl_status_limit=$DIABLO_START_WAIT
+	remaining=$((remaining - up_ticks))
+	[ "$answer" -eq 0 ] && break
+	[ "$remaining" -le 0 ] && break
 	sleep 1
-	n=$((n + 1))
+	remaining=$((remaining - 1))
     done
+    if [ "$answer" -ne 0 ]; then
+	say "$d does not answer on its control socket (DIABLO_START_WAIT=${DIABLO_START_WAIT})"
+	return 1
+    fi
     say "$d started (pid $(pidtext "$d"))"
 }
 
@@ -449,9 +523,10 @@ stop_one() {
     kids=""
     [ -n "$pid" ] && kids=$(pgrep -P "$pid" 2>/dev/null | tr '\n' ' ')
     case $d in
-	diablo) "$DIABLO_BIN/dicmd" exit >/dev/null 2>&1 ;;
-	dreaderd) "$DIABLO_BIN/drcmd" exit >/dev/null 2>&1 ;;
+	diablo) "$DIABLO_BIN/dicmd" exit >/dev/null 2>&1 & ;;
+	dreaderd) "$DIABLO_BIN/drcmd" exit >/dev/null 2>&1 & ;;
     esac
+    ctl_exit_pid=$!
     if [ -n "$pid" ]; then
 	if ! waitgone "$pid" "$DIABLO_STOP_WAIT"; then
 	    say "$d (pid $pid) still running after ${DIABLO_STOP_WAIT}s: SIGTERM"
@@ -459,22 +534,34 @@ stop_one() {
 	    if ! waitgone "$pid" 5; then
 		say "$d (pid $pid) still running: SIGKILL"
 		kill -KILL "$pid" 2>/dev/null
-		waitgone "$pid" 5 || { say "cannot stop $d (pid $pid)"; return 1; }
+		waitgone "$pid" 5 || { ctl_exit_cleanup; say "cannot stop $d (pid $pid)"; return 1; }
 	    fi
 	fi
     else
 	# No pid file: wait until the control socket stops answering, but
 	# signal nothing (whatever pgrep finds may belong to another site).
-	n=0
-	while up "$d"; do
-	    if [ "$n" -ge "$DIABLO_STOP_WAIT" ]; then
-		say "$d still answers after ${DIABLO_STOP_WAIT}s and has no pid file in $logdir; stop it by hand"
-		return 1
-	    fi
+	remaining=$DIABLO_STOP_WAIT
+	first_probe=yes
+	answer=0
+	while [ "$first_probe" = yes ] || [ "$remaining" -gt 0 ]; do
+	    first_probe=no
+	    ctl_status_limit=$remaining
+	    up "$d"
+	    answer=$?
+	    ctl_status_limit=$DIABLO_START_WAIT
+	    remaining=$((remaining - up_ticks))
+	    [ "$answer" -ne 0 ] && break
+	    [ "$remaining" -le 0 ] && break
 	    sleep 1
-	    n=$((n + 1))
+	    remaining=$((remaining - 1))
 	done
+	if [ "$answer" -eq 0 ]; then
+	    ctl_exit_cleanup
+	    say "$d still answers (DIABLO_STOP_WAIT=${DIABLO_STOP_WAIT}) and has no pid file in $logdir; stop it by hand"
+	    return 1
+	fi
     fi
+    ctl_exit_cleanup
     for k in $kids; do
 	kill -0 "$k" 2>/dev/null && kill -TERM "$k" 2>/dev/null
     done
@@ -501,10 +588,7 @@ stop_one() {
 status_one() {
     d=$1
     if up "$d"; then
-	case $d in
-	    diablo) line=$("$DIABLO_BIN/dicmd" status 2>/dev/null | head -1) ;;
-	    dreaderd) line=$("$DIABLO_BIN/drcmd" status 2>/dev/null | head -1) ;;
-	esac
+	line=$(printf '%s\n' "$reply" | head -1)
 	say "$d is running (pid $(pidtext "$d")): $line"
 	return 0
     fi
@@ -522,6 +606,11 @@ case $action in
 	    case " $daemons " in *" $d "*) stop_one "$d" || rc=1 ;; esac
 	done ;;
     restart)
+	# Check every selected daemon before stopping even the first one.
+	if [ "$force" != yes ] && [ "$DIABLO_PREFLIGHT" = yes ]; then
+	    for d in $daemons; do preflight "$d" || rc=1; done
+	    [ "$rc" -eq 0 ] || { say "restart refused: a check failed; no daemon stopped"; exit 1; }
+	fi
 	for d in dreaderd diablo; do
 	    case " $daemons " in *" $d "*) stop_one "$d" || rc=1 ;; esac
 	done
