@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// Stop or pause immediately before publishing the replacement index.
-const interruptResizeRename = `#define _GNU_SOURCE
+// Stop or pause immediately before publishing the selected overview file.
+const interruptOverviewRename = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -26,12 +26,13 @@ int rename(const char *from, const char *to)
 {
     static int (*real_rename)(const char *, const char *);
     const char *name = strrchr(to, '/');
+    const char *target = getenv("OVERVIEW_RENAME_TARGET");
 
     if (!real_rename)
         real_rename = dlsym(RTLD_NEXT, "rename");
-    if (strcmp(name ? name + 1 : to, "o.0.e2e.test") == 0) {
-        const char *ready = getenv("RESIZE_RENAME_READY");
-        const char *release = getenv("RESIZE_RENAME_RELEASE");
+    if (target && strcmp(name ? name + 1 : to, target) == 0) {
+        const char *ready = getenv("OVERVIEW_RENAME_READY");
+        const char *release = getenv("OVERVIEW_RENAME_RELEASE");
         int fd;
 
         if (!ready)
@@ -50,7 +51,7 @@ int rename(const char *from, const char *to)
 }
 `
 
-func pauseResizeRename(t *testing.T, s *Site, so string, args ...string) func() (string, error) {
+func pauseOverviewRename(t *testing.T, s *Site, so, target string, args ...string) func() (string, error) {
 	t.Helper()
 	dir := t.TempDir()
 	ready, release := filepath.Join(dir, "ready"), filepath.Join(dir, "release")
@@ -59,7 +60,7 @@ func pauseResizeRename(t *testing.T, s *Site, so string, args ...string) func() 
 	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dexpireover"), args...)
 	cmd.Dir = s.Dir
 	cmd.Env = append(append(os.Environ(), s.Env...), lockFaultEnv(so),
-		"RESIZE_RENAME_READY="+ready, "RESIZE_RENAME_RELEASE="+release)
+		"OVERVIEW_RENAME_TARGET="+target, "OVERVIEW_RENAME_READY="+ready, "OVERVIEW_RENAME_RELEASE="+release)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {
@@ -82,9 +83,19 @@ func pauseResizeRename(t *testing.T, s *Site, so string, args ...string) func() 
 	t.Cleanup(func() { _, _ = resume() })
 	if !expiryEventually(15, func() bool { _, err := os.Stat(ready); return err == nil }) {
 		out, err := resume()
-		t.Fatalf("resize did not reach the rename checkpoint: %v\n%s", err, out)
+		t.Fatalf("dexpireover did not reach the rename checkpoint for %s: %v\n%s", target, err, out)
 	}
 	return resume
+}
+
+func runConcurrentExpiry(s *Site) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dexpireover"), "-a", "-v", "-l1")
+	cmd.Dir = s.Dir
+	cmd.Env = append(os.Environ(), s.Env...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 func runResizeCleanupWhilePaused(t *testing.T, s *Site, dir string) string {
@@ -98,23 +109,18 @@ func runResizeCleanupWhilePaused(t *testing.T, s *Site, dir string) string {
 	if err := os.Rename(data, parked); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dexpireover"), "-a", "-v", "-l1")
-	cmd.Dir = s.Dir
-	cmd.Env = append(os.Environ(), s.Env...)
-	out, err := cmd.CombinedOutput()
+	out, err := runConcurrentExpiry(s)
 	if restoreErr := os.Rename(parked, data); restoreErr != nil {
 		t.Fatalf("restore overview data: %v", restoreErr)
 	}
 	if err != nil {
 		t.Fatalf("concurrent cleanup: %v\n%s", err, out)
 	}
-	return string(out)
+	return out
 }
 
 func TestOverviewResizeCleansInterruptedIndex(t *testing.T) {
-	so := preloadShim(t, "interrupt-resize-rename", interruptResizeRename)
+	so := preloadShim(t, "interrupt-resize-rename", interruptOverviewRename)
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -154,9 +160,9 @@ func TestOverviewResizeCleansInterruptedIndex(t *testing.T) {
 			s.WriteFile(t, "dexpire.ctl", "*:x30:a512:i1000:j1000\n")
 			var resume func() (string, error)
 			if tc.live {
-				resume = pauseResizeRename(t, s, so, tc.args...)
+				resume = pauseOverviewRename(t, s, so, filepath.Base(index), tc.args...)
 			} else {
-				out, err := runWith(t, s, "", []string{lockFaultEnv(so)}, "dexpireover", tc.args...)
+				out, err := runWith(t, s, "", []string{lockFaultEnv(so), "OVERVIEW_RENAME_TARGET=" + filepath.Base(index)}, "dexpireover", tc.args...)
 				var exit *exec.ExitError
 				if !errors.As(err, &exit) || exit.ExitCode() != 77 {
 					t.Fatalf("resize did not reach the rename checkpoint: %v\n%s", err, out)
@@ -228,5 +234,54 @@ func TestOverviewResizeCleansInterruptedIndex(t *testing.T) {
 				t.Errorf("accepted articles missing after cleanup: %s", missing)
 			}
 		})
+	}
+}
+
+// A rewrite holds the index lock while replacing its data files. Pause it after
+// removing the original data and let an ordinary expiry scan the directory.
+// Its cleanup must leave the rewrite's staged data for publication.
+func TestOverviewRewriteKeepsDataDuringExpiry(t *testing.T) {
+	so := preloadShim(t, "interrupt-rewrite-rename", interruptOverviewRename)
+	const group = "e2e.test"
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{
+		Spool:  spool,
+		Groups: []string{group},
+		Config: map[string]string{"readergrouphash": "hierarchy"},
+		Files:  map[string]string{"dexpire.ctl": "*:x30:a512:i512:j512\n"},
+	})
+	ids := expiryFeed(t, s, group, 10)
+	_, rows := expiryOver(t, s, group, 1, len(ids))
+	if missing, count := expiryMissing(rows, 1, ids); count != 0 {
+		t.Fatalf("accepted articles missing before rewrite: %s", missing)
+	}
+	s.Proc.Stop()
+
+	home := strings.TrimSpace(s.Run(t, "dpath", "group"))
+	data := filepath.Join(home, "e2e", "d.0.e2e.test")
+	if _, err := os.Stat(data); err != nil {
+		t.Fatalf("setup: original overview data: %v", err)
+	}
+	resume := pauseOverviewRename(t, s, so, filepath.Base(data), "-R", "-v")
+	if _, err := os.Lstat(data); !os.IsNotExist(err) {
+		t.Fatalf("original data still present at the rename checkpoint (stat error %v)", err)
+	}
+
+	cleanupOut, err := runConcurrentExpiry(s)
+	if err != nil {
+		t.Fatalf("concurrent expiry: %v\n%s", err, cleanupOut)
+	}
+	if !strings.Contains(cleanupOut, "over file in use, skipped grp="+group) {
+		t.Errorf("concurrent expiry did not encounter the locked index\n%s", cleanupOut)
+	}
+
+	rewriteOut, err := resume()
+	if err != nil {
+		t.Errorf("publish rewritten overview: %v\n%s\nconcurrent expiry:\n%s", err, rewriteOut, cleanupOut)
+	}
+	restartReader(t, s)
+	_, rows = expiryOver(t, s, group, 1, len(ids))
+	if missing, count := expiryMissing(rows, 1, ids); count != 0 {
+		t.Errorf("accepted articles missing after rewrite and concurrent expiry: %s", missing)
 	}
 }
