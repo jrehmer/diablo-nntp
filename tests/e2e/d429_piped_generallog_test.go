@@ -72,7 +72,7 @@ func d429StartWrapped(t *testing.T, s *Site, wrapper string) {
 	o := readerProc(s, "[127.0.0.1]:"+port)
 	o.Args = append(append([]string{o.Path}, o.Args...), "-b", listenFDArg)
 	o.Path = wrapper
-	s.Proc = startOnListener(t, listenOn(t, s.Addr), o, s.Addr)
+	s.Proc = startOnListener(t, listenOn(t, s), o, s)
 }
 
 // d429Site writes a reader site (readerforks 1) whose general log is the program prog, and

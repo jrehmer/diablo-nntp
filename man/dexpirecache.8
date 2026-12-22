@@ -21,6 +21,16 @@ dexpirecache \- Diablo program to expire the dreaderd article cache
 [
 .B \-v
 ]
+.br
+.B dexpirecache
+.B \-m
+[
+.B \-d
+.I cachedir
+]
+[
+.B \-v
+]
 .SH DESCRIPTION
 .I dexpirecache
 frees space in the article cache that dreaderd keeps when
@@ -32,34 +42,50 @@ has less free space than
 .BR \-f ,
 it removes cache files, least recently used first (by access time),
 until enough space is free.  A *.tmp file, of any length, is a
-pre-cache file: an empty marker of the lazy cache, or one a dreaderd
+pre-cache file: an empty marker of the lazy or scoring cache, or one a dreaderd
 process may still be writing and holds locked.  It is removed, never
 truncated, and only when dexpirecache can open it and take its lock
 at once.
 When it has fewer free inodes than
 .BR \-i ,
-it removes empty cache files (other than *.tmp) and symbolic links,
-oldest first (by ctime), as many as inodes are missing.  Otherwise it
-does nothing.
+it removes empty cache files (including empty *.tmp markers) and symbolic
+links, oldest first (by ctime), up to the number of inodes missing.
+A marker that a writer has locked, filled or replaced is skipped.
+With neither shortage it does nothing unless
+.B \-m
+is given.
 .PP
 The order of
 .B \-f
 depends on access times, so the cache file system should not be mounted
 with noatime.
 .PP
-Whenever it scans the cache, it also removes every empty cache file
-(other than *.tmp) and symbolic link more than two days old (by ctime).
+Whenever it scans for
+.B \-f
+or
+.BR \-i ,
+it also removes empty cache files (including unlocked empty *.tmp markers)
+and symbolic links more than two days old (by ctime).
 dreaderd keeps an article it does not cache (outside cachemin or
 cachemax, or emptied by
 .BR \-t )
 as an empty file and does not cache it again while that file exists,
 so such an article can be cached again after two days.
 .PP
-At the end it prints how many cache files it found and removed, split
+At the end of a scan for
+.B \-f
+or
+.BR \-i ,
+it prints how many cache files it found and removed, split
 into files read again after they were cached, files never read again,
 and pre-cache files (*.tmp), how many empty files and symbolic links it
 removed, and, when it removed a cache file with content, the age of the
-oldest and newest one removed.  Run it from cron, for example every hour.
+oldest and newest one removed.  Markers removed for age or
+.B \-i
+are counted with empty files and links, those removed for
+.B \-f
+with pre-cache files.
+Run it from cron, for example every hour.
 .SH OPTIONS
 .TP
 .BI \-d " cachedir"
@@ -71,6 +97,16 @@ Use this diablo.config instead of the default.
 .TP
 .BI \-f " kbytes"
 Keep at least this many kilobytes free.
+.TP
+.B \-m
+Remove only empty, unlocked cache markers named like 01234567.89abcdef.tmp
+whose modification time is at least four full days ago, even if there is
+no shortage.
+Use separately from
+.BR \-f ,
+.B \-i
+and
+.BR \-t .
 .TP
 .BI \-i " inodes"
 Keep at least this many inodes free.  A file system without a fixed

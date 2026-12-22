@@ -154,7 +154,7 @@ func NewSite(tb testing.TB, o SiteOptions) *Site {
 		Args: append(args, "server"),
 		Env:  append(slices.Clone(s.Env), o.Env...),
 		Dir:  s.Dir,
-	}, s.Addr)
+	}, s)
 	tb.Cleanup(func() { s.shutdown(tb) }) // runs before proc's cleanup (SIGTERM, then SIGKILL)
 
 	// diablo rebuilds dhosts.cache in a child process after it starts listening; until the
