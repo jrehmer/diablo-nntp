@@ -486,9 +486,10 @@ func TestDnewslinkLookupFailsAfterConnect(t *testing.T) {
 // connections and never greets costs one pass, not five. Input: -r, -t 2, -w 1, one queued
 // entry. "one": the peer is 127.0.0.1, where a server accepts and sends no greeting; "two":
 // the peer's name resolves to ::1, where such a server listens, and then to 127.0.0.1, where
-// nothing listens (connection refused). Expected: one connection to the silent server, the
+// a socket is bound but does not listen (connection refused); -t 4 here, because on FreeBSD
+// the refusal can stay out for a second or more (D-464). Expected: one connection to the silent server, the
 // rest of the pass still tried ("two": 127.0.0.1 refused once), "no more passes: the greeting
-// waits took 2.", and dnewslink exits well within 10 s. Fails on 96f53fe1: five passes, five
+// waits took 2." ("two": 4.), and dnewslink exits well within 10 s. Fails on 96f53fe1: five passes, five
 // connections to the silent server (about 14 s).
 func TestDnewslinkPassesStopAfterGreetingWaits(t *testing.T) {
 	for _, tc := range []string{"one", "two"} {
@@ -497,6 +498,7 @@ func TestDnewslinkPassesStopAfterGreetingWaits(t *testing.T) {
 				env    []string
 				host   string
 				silent *fakeserver.Server
+				wait   = "2"
 			)
 			if tc == "one" {
 				silent = fakeserver.New(t, fakeserver.Options{Addr: "127.0.0.1:0", NoGreeting: true})
@@ -509,11 +511,17 @@ func TestDnewslinkPassesStopAfterGreetingWaits(t *testing.T) {
 				port := l.Addr().(*net.TCPAddr).Port
 				l.Close()
 				silent = fakeserver.New(t, fakeserver.Options{Addr: net.JoinHostPort("::1", strconv.Itoa(port)), NoGreeting: true})
-				if l4, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err != nil {
-					t.Skipf("127.0.0.1:%d is in use: %v", port, err)
-				} else {
-					l4.Close() // nothing listens there now: connection refused
+				// bound, not listening: connection refused, and no other test gets the port
+				fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+				if err != nil {
+					t.Fatal(err)
 				}
+				syscall.CloseOnExec(fd)
+				defer syscall.Close(fd)
+				if err := syscall.Bind(fd, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+					t.Skipf("127.0.0.1:%d is in use: %v", port, err)
+				}
+				wait = "4"
 				env, _ = gaiShimEnv(t, "::1", "127.0.0.1")
 				host = dualName
 			}
@@ -522,7 +530,7 @@ func TestDnewslinkPassesStopAfterGreetingWaits(t *testing.T) {
 
 			start := time.Now()
 			_, out, done := startDnewslink(t, s, env, "-d", "-r1", "-S", "0", "-b", "out.S%05d",
-				"-h", host, "-P", strconv.Itoa(silent.Port()), "-t", "2", "-w", "1")
+				"-h", host, "-P", strconv.Itoa(silent.Port()), "-t", wait, "-w", "1")
 			select {
 			case <-done:
 			case <-time.After(30 * time.Second):
@@ -534,8 +542,8 @@ func TestDnewslinkPassesStopAfterGreetingWaits(t *testing.T) {
 			if n := silent.Accepted(); n != 1 {
 				t.Errorf("%d connections to the server that sends no greeting, want 1 (one pass)", n)
 			}
-			if !strings.Contains(log, "connect: no more passes: the greeting waits took 2.") {
-				t.Errorf("no log line \"no more passes: the greeting waits took 2.\"")
+			if !strings.Contains(log, "connect: no more passes: the greeting waits took "+wait+".") {
+				t.Errorf("no log line \"no more passes: the greeting waits took %s.\"", wait)
 			}
 			if tc == "two" {
 				n := 0
