@@ -851,6 +851,7 @@ TestOverviewExpiryBoundsMissingNumber 7.07
 TestOverviewExpiryChecksEachDataRange 0.30
 TestOverviewExpiryGapProofSurvivesShortRetention 0.22
 TestOverviewExpiryIgnoresMarkerFromPreviousRing 0.14
+TestOverviewExpiryKeepsCancelledHeader 0.84
 TestOverviewExpiryKeepsLateArticle 0.82
 TestOverviewExpiryKeepsPendingWriter 0.40
 TestOverviewExpiryLeavesBusyDataFile 0.08
@@ -865,10 +866,12 @@ TestOverviewMsgIdCollisionXhdr 0.06
 TestOverviewMsgIdTwoHeaders 0.06
 TestOverviewMsgIdTwoHeadersCollision 0.07
 TestOverviewNonPowerSlotEpoch 0.07
+TestOverviewResizeCleansInterruptedIndex 1.51
 TestOverviewResizeFailureRetainsIndex 2.13
 TestOverviewResizeKeepsLiveRange 7.30
 TestOverviewResizeReleasesExclusiveLock 0.43
 TestOverviewRewriteContinuesAfterNumberAssigned 0.51
+TestOverviewRewriteKeepsDataDuringExpiry 1.25
 TestOverWideRangeDoesNotBlock 0.82
 TestPaddedBase64GatewayFooter 0.08
 TestParsedateNoReadPastBuffer 0.27
