@@ -2364,7 +2364,7 @@ CgReport(Control *ctl, const char *body, int bodyLen, const char *include, const
 	if (ctl->ct_LogFo) {
 	    if (n == 0)
 		fprintf(ctl->ct_LogFo, ">> Checkgroups: not acted on (newsgroups %s):\n", include);
-	    fprintf(ctl->ct_LogFo, "%s\t%s\n", newsgroup, description);
+	    fprintf(ctl->ct_LogFo, ">> %s\t%s\n", newsgroup, description);
 	}
 	++n;
     }

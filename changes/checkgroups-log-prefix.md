@@ -1,0 +1,1 @@
+- `dreaderd`: when a `log` or `mail` line of dcontrol.ctl applies to a checkgroups, the groups of the message now stand in the control log and in the mail with `>> ` in front, as every other line that dreaderd adds there. Only the `dgrpctl` commands start at the beginning of a line (D-534).
