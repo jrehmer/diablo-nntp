@@ -6013,8 +6013,9 @@ ArticleFileCacheFlush(time_t t)
  * in a lookup or an update.  A quiet connection does neither, nor does one
  * whose offers are all refused from the precommit cache, so it kept the
  * removed history open.  Look before every command, and every FEED_IDLE_CLOSE
- * seconds while waiting for one.  A peer that stops in the middle of a command
- * or an article is not covered: bgets() waits for the rest without a limit.
+ * seconds while waiting for one.  Not covered is a wait inside bgets(), which
+ * has no limit: for the rest of a command or an article, or in a compressed
+ * session when the input at hand gives no byte of one (the end of a flush).
  */
 #define FEED_IDLE_CLOSE	10	/* seconds */
 
@@ -6025,7 +6026,7 @@ ArticleFileIdle(Buffer *bi)
     int r;
 
     ArticleFileCacheFlush(time(NULL));
-    HistoryFollow();
+    HistoryCloseReplaced();
     if (bi->bu_Beg < bi->bu_End)
 	return;
     /*
@@ -6046,7 +6047,7 @@ ArticleFileIdle(Buffer *bi)
 	if (r == 0) {
 	    ArticleFileCloseAll();
 	    AFNum = 0;	/* every entry is closed: start the cache afresh */
-	    HistoryFollow();
+	    HistoryCloseReplaced();
 	}
     }
 }

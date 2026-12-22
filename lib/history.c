@@ -37,7 +37,7 @@
 
 Prototype int HistoryOpen(const char *fileName, int fastMode);
 Prototype int HistoryClose(void);
-Prototype void HistoryFollow(void);
+Prototype void HistoryCloseReplaced(void);
 Prototype int HistoryShareLock(int fd, const char *fileName);
 Prototype int HistoryLookup(const char *msgid, History *h);
 Prototype int HistoryLookupByHash(hash_t hv, History *h);
@@ -663,37 +663,26 @@ historyReOpen(void)
 }
 
 /*
- * HistoryFollow() - if dhisexpire has replaced the open history, switch to
- * the new file now.  For a process that can go a long time without a lookup
- * or an update, which are what notices a dead history otherwise: until then
- * it keeps the old file open, and the space of the removed file is not freed.
+ * HistoryCloseReplaced() - close the open history if dhisexpire has marked
+ * it dead and another file is at its name.  For a process that can go a long
+ * time without a lookup or an update, which are what notices a dead history
+ * otherwise: until then it keeps the old file open, and a removed file's
+ * space is not freed.
  *
- * Does not wait for a dhisexpire: while the file at the name is still the
- * open one (dhisexpire is copying the last records, or ran without -a), or
- * is a newer one that is marked dead itself, the old history stays open, and
- * a later call looks again.
+ * Nothing is opened here: the next lookup or update opens the file at the
+ * name, as it does when it finds the history dead, and only that waits for a
+ * dhisexpire at work.  A dead history that is still at its name stays open
+ * (dhisexpire is copying the last records, or ran without -a): it can be
+ * marked alive again.
  */
 void
-HistoryFollow(void)
+HistoryCloseReplaced(void)
 {
-    int dead;
-    int fd;
-
     if (HFd < 0 || HHeadMap == NULL || (HFlags & HGF_FAST) != 0 ||
 	HHeadMap->hmagic == HMagic)
 	return;
-    /*
-     * Compared before the open: closing a second descriptor of the history
-     * we have open would drop our locks on it.
-     */
-    if (!fileReplaced(HFd, HistoryFileName))
-	return;
-    if ((fd = open(HistoryFileName, O_RDONLY)) < 0)
-	return;
-    dead = stillDead(fd);
-    close(fd);
-    if (!dead)
-	historyReOpen();
+    if (fileReplaced(HFd, HistoryFileName))
+	HistoryClose();
 }
 
 /* Open HistoryFileName again, waiting up to 6 minutes for a new file. */
@@ -749,7 +738,7 @@ HistoryLookup(const char *msgid, History *nh)
     int r = -1;
     int counter = 0;
 
-    if (HHeadMap->hmagic != HMagic)
+    if (HHeadMap == NULL || HHeadMap->hmagic != HMagic)
 	historyReOpen();
 
     hv = msgidhash(msgid);
@@ -804,7 +793,7 @@ HistoryLookupByHash(hash_t hv, History *h)
     off_t off;
     int counter = 0;
 
-    if (HHeadMap->hmagic != HMagic)
+    if (HHeadMap == NULL || HHeadMap->hmagic != HMagic)
 	historyReOpen();
 
     hi = (hv.h1 ^ hv.h2) & HMask;
@@ -947,7 +936,7 @@ lockChain(hash_t hv)
     for (;;) {
 	off_t chainlock;
 
-	if (HHeadMap->hmagic != HMagic)
+	if (HHeadMap == NULL || HHeadMap->hmagic != HMagic)
 	    historyReOpen();
 	if (HFlags & HGF_FAST)
 	    return(0);
