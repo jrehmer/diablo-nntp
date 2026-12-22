@@ -236,8 +236,8 @@ static int hierOtherOver(const char *name);
 static int overNamesGroup(const char *path, const char *name);
 static int overFileType(const char *name);
 static int tempNameIs(const char *group, int gftype, artno_t artBase, int iter, int gz, const char *want);
-static int tempOfGroup(const char *Hash, int gftype, artno_t artBase, int iter, int gz, const char *want);
-static int tempRewriteName(const char *dirPath, const char *name);
+static int tempOfGroup(const char *Hash, int gftype, artno_t artBase, int iter, int gz, const char *want, const char **live);
+static int tempRewriteName(const char *dirPath, const char *name, const char **live);
 static int dataFileStale(Group *group, artno_t artBase, const char *path,
 							int *dataEntries, int removeFile);
 static void removeStaleDataFile(Group *group, artno_t artBase, const char *path);
@@ -1315,8 +1315,10 @@ scanDirectory(const char *dirpath, char *dirname, int *level, int noLinks,
 /*
  * A resize or rewrite owns the live index exclusively until it publishes
  * its replacement. A second run can skip that busy index in the first pass
- * and still see the temporary file in the second. Hold a shared lock through
- * removal, checking that the index was not replaced while we got the lock.
+ * and still see its temporary files in the second. The live index protects
+ * the staged data as well, even between removing the originals and renaming
+ * the replacements. Hold a shared lock through removal, checking that the
+ * index was not replaced while we got the lock.
  */
 static int
 lockTempIndex(const char *live)
@@ -1396,6 +1398,7 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 	rewinddir(dir2);
 	while ((den2 = readdir(dir2)) != NULL) {
 	    const char *temp = den2->d_name;
+	    const char *live;
 	    char expanded[HIER_FILE_NAME_MAX + 2];
 
 	    /* Restore the usual ".<index>" spelling for the same group,
@@ -1406,8 +1409,8 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 		memcpy(expanded, ".o.", 3);
 		temp = expanded;
 	    }
-	    if (tempRewriteName(path, temp)) {
-		int fd = -1;
+	    if (tempRewriteName(path, temp, &live)) {
+		int fd;
 
 		/*
 		 * a symlink was reported by the first pass; a directory
@@ -1419,12 +1422,10 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 		if ((noLinks && EntryIsLink(den2->d_name)) ||
 		    (stat(den2->d_name, &st) == 0 && S_ISDIR(st.st_mode)))
 		    continue;
-		if (overFileType(temp + 1) == 1 &&
-		    (fd = lockTempIndex(temp + 1)) < 0)
+		if ((fd = lockTempIndex(live)) < 0)
 		    continue;
 		DeleteJunkFile(path, den2->d_name);
-		if (fd >= 0)
-		    close(fd);
+		close(fd);
 		continue;
 	    }
 
@@ -1843,10 +1844,11 @@ tempNameIs(const char *group, int gftype, artno_t artBase, int iter, int gz,
  * -w) is left.  No group file name starts with '.', so the group's own
  * files are never taken.  dirPath may be the group home itself (D-338):
  * then only a hierarchy name of a group whose directory is the top (GFName()
- * gives no directory) matches.
+ * gives no directory) matches. On a match, *live is the corresponding
+ * index name in this directory, valid until the next GFName() call.
  */
 static int
-tempRewriteName(const char *dirPath, const char *name)
+tempRewriteName(const char *dirPath, const char *name, const char **live)
 {
     char home[PATH_MAX];
     char want[PATH_MAX];
@@ -1887,13 +1889,13 @@ tempRewriteName(const char *dirPath, const char *name)
 
     if ((ghtype & ~(HASHGRPTYPE_OVER | HASHGRPTYPE_DATA)) == HASHGRP_HIER) {
 	/* no iteration in the name; "d.<n>.X.gz" is X.gz's plain or X's .gz */
-	if (tempOfGroup(Hash, gftype, artBase, 0, 0, want))
+	if (tempOfGroup(Hash, gftype, artBase, 0, 0, want, live))
 	    return(1);
-	return(HashZ[0] != 0 && tempOfGroup(HashZ, gftype, artBase, 0, 1, want));
+	return(HashZ[0] != 0 && tempOfGroup(HashZ, gftype, artBase, 0, 1, want, live));
     }
-    if (tempOfGroup(Hash, gftype, artBase, iter, 0, want))
+    if (tempOfGroup(Hash, gftype, artBase, iter, 0, want, live))
 	return(1);
-    return(gftype == GRPFTYPE_DATA && tempOfGroup(Hash, gftype, artBase, iter, 1, want));
+    return(gftype == GRPFTYPE_DATA && tempOfGroup(Hash, gftype, artBase, iter, 1, want, live));
 }
 
 /*
@@ -1902,15 +1904,20 @@ tempRewriteName(const char *dirPath, const char *name)
  */
 static int
 tempOfGroup(const char *Hash, int gftype, artno_t artBase, int iter, int gz,
-							const char *want)
+							const char *want, const char **live)
 {
     hash_t hv = hhash(Hash);
     Group *group;
 
     for (group = GHash[hv.h1 & GHMASK]; group; group = group->gr_Next) {
 	if (strcmp(group->gr_Hash, Hash) == 0 &&
-	    tempNameIs(group->gr_GroupName, gftype, artBase, iter, gz, want))
+	    tempNameIs(group->gr_GroupName, gftype, artBase, iter, gz, want)) {
+	    /* Use the iteration in the file name, even if the active
+	     * record already names a different one. */
+	    *live = GFName(group->gr_GroupName, GRPFTYPE_OVER, 0, 0, iter,
+			    &DOpts.ReaderGroupHashMethod);
 	    return(1);
+	}
     }
     return(0);
 }
