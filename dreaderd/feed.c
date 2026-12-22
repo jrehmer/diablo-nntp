@@ -397,13 +397,22 @@ NNAcceptArticle(Connection *conn)
 	    MBWrite(&conn->co_ArtBuf, buf, len);
 	}
     }
-    if (len <= 0) {
+    if (maxl > 0) {
+	/*
+	 * MBReadLine() ended the loop: -1 at the end of the input, 0 when
+	 * no whole line is there yet (it put the descriptor in RFds again)
+	 */
 	if (len < 0)
 	    NNTerminate(conn);
     } else {
 	/*
 	 * more lines were pending, wake us up immediately, after we've
-	 * processed some other people.
+	 * processed some other people.  Told by the line limit, not by
+	 * len: a header line dropped above leaves len 0, and when it is
+	 * the last line of the pass, MBReadLine() is not called again.  It
+	 * took the descriptor out of RFds, so without the bit in WFds the
+	 * connection would wait for the pass over all descriptors (about
+	 * 30 seconds in a reader process; none in a feed-only process).
 	 */
 	FD_SET(conn->co_Desc->d_Fd, &WFds);
     }
