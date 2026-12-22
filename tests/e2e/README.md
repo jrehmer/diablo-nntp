@@ -45,7 +45,7 @@ sharing: they contain system/process names and test-site log contents.
 
 | test | programs | what it checks |
 |---|---|---|
-| `TestDoverctlConversionActionOrder` | doverctl, dreaderd | Both action orders convert then clean; dry runs preserve files and give no configuration-change reminder. |
+| `TestDoverctlConversionActionOrder` | doverctl, dreaderd | Both action orders convert then clean. Dry runs preserve overview files and active records even when opening the active file refreshes its sort offsets. They give no configuration-change reminder. |
 | `TestDoverctlUnknownActionPreservesOverview` | doverctl, dreaderd | An unknown action is refused before cleaning or conversion. |
 | `TestDcancelUnexpireRejectsSpool` | dcancel, diablo | Unexpiry with spool cancellation is refused without changing history or spool; history-only unexpiry remains usable. |
 | `TestDcancelUnexpireRejectsReader` | dcancel, dreaderd | Unexpiry with reader cancellation is refused without changing overview. |
