@@ -2901,9 +2901,8 @@ sigSegVDNS(int sigNo)
  *
  * Returns 1 with the line in *adef, 0 at the end of the file, or -1 (logged)
  * for a line that is no access line or when the file cannot be read.  An
- * access line that cannot be used is logged and left out.  (One of
- * dreader.access gives its clients the readerdef DEFAULT, where it can be told
- * who they are: InstallAccessCache().)
+ * access line that cannot be used is logged and left out: InstallAccessCache()
+ * does the same with those of dreader.access.
  */
 int
 readAccessLine(FILE *af, char *fname, AccessDef *adef)
@@ -3922,78 +3921,6 @@ freeDefNames(char **names, int count)
 }
 
 /*
- * The readerdef name of an access line, checked in the same way.
- */
-typedef struct AccessRef {
-    char ar_Reader[DEFNAMELEN];
-    int ar_Line;
-} AccessRef;
-
-/*
- * An access line whose readerdef no readerdef line defines gives its clients
- * the DEFAULT readerdef (SetAuthDetails()).  That stays so, and is logged.
- */
-static void
-checkAccessRefs(AccessRef *refs, int nrefs, char **names, int nnames)
-{
-    int i;
-    int j;
-
-    for (i = 0; i < nrefs; ++i) {
-	if (strcmp(refs[i].ar_Reader, "DEFAULT") == 0)
-	    continue;
-	for (j = 0; j < nnames; ++j)
-	    if (strcmp(refs[i].ar_Reader, names[j]) == 0)
-		break;
-	if (j == nnames)
-	    logit(LOG_ERR, "dreader.access: access in line %d: %s is not a readerdef, the clients get the readerdef DEFAULT",
-		    refs[i].ar_Line, refs[i].ar_Reader);
-    }
-}
-
-/*
- * accessPatternEnd() - end the pattern list of an access line, "pattern[,pattern
- * ...] readerdef", and return what follows it ("" for nothing).
- *
- * White space next to a comma belongs to the list and is taken out of it: in
- * "192.0.2.1, 192.0.2.2 name" the second pattern was taken for the readerdef,
- * and its clients kept the rights of an earlier line (D-516).  After "192.0.2.1,
- * name" no other word is left for the readerdef: there name is it, as before.
- */
-static char *
-accessPatternEnd(char *val)
-{
-    char *in = val;
-    char *out = val;
-    char *next;
-
-    for (;;) {
-	while (*in && !isspace((unsigned char)*in))
-	    *out++ = *in++;
-	next = in;
-	while (isspace((unsigned char)*next))
-	    ++next;
-	if (*next == 0 || *next == '#')
-	    break;
-	if (*next != ',') {
-	    char *p = next;
-
-	    if (out == val || out[-1] != ',')
-		break;
-	    while (*p && !isspace((unsigned char)*p))
-		++p;
-	    while (isspace((unsigned char)*p))
-		++p;
-	    if (*p == 0 || *p == '#')
-		break;		/* the last word */
-	}
-	in = next;
-    }
-    *out = 0;
-    return(next);
-}
-
-/*
  * trimNameValue() - take the white space after a name or a group pattern off
  * its value.  It was kept, and "group !alt.binaries* " matched no group, so
  * the groups it leaves out were allowed (D-515).  A "# note" after a group
@@ -4060,10 +3987,6 @@ InstallAccessCache(void) {
     int grNameCount = 0;
     char **auNames = NULL;	/* the authdef names */
     int auNameCount = 0;
-    char **rdNames = NULL;	/* the readerdef names */
-    int rdNameCount = 0;
-    AccessRef *acRefs = NULL;	/* the readerdef names of the access lines */
-    int acRefCount = 0;
     int rdLine = 0;		/* line of the current readerdef */
     int grLine = 0;		/* line of the current groupdef */
     time_t seen;
@@ -4430,8 +4353,6 @@ InstallAccessCache(void) {
 			    r->gl_Line = rdLine;
 			}
 		    }
-		    if (addDefName(&rdNames, &rdNameCount, readerdef.rd_Name) < 0)
-			parseError = 1;
 		    if (strcmp(readerdef.rd_Name, "DEFAULT") == 0) {
 			long fpos;
 			fpos = ftell(rdf);
@@ -5086,82 +5007,44 @@ InstallAccessCache(void) {
 
 	    bzero(&accessdef, sizeof(accessdef));
 	    copt = OPT_NONE;
-	    p = accessPatternEnd(val);
-	    if (*p == '#')
-		p = "";			/* only a note */
+	    p = strtok(val, " \t");
+	    p = strtok(NULL, " \t");
+	    if (p == NULL) {
+		logit(LOG_ERR, "dreader.access: Invalid readerdef for access %s in line %d", val, linecount);
+		continue;
+	    }
+	    while (*p == ' ' || *p == '\t')
+		p++;
+	    if (!*p || strlen(p) >= sizeof(accessdef.ad_Reader)) {
+		logit(LOG_ERR, "dreader.access: Invalid readerdef for access %s in line %d", val, linecount);
+		continue;
+	    }
 	    if (*p == '|') {
 		p++;
 		accessdef.ad_MatchExit = 1;
 	    }
-	    q = p + strcspn(p, " \t");
-	    if (*q) {
-		*q++ = '\0';
-		while (isspace((unsigned char)*q))
-		    q++;
-		if (*q && *q != '#')
-		    logit(LOG_ERR, "dreader.access: Text after the readerdef %s ignored in line %d: %s", p, linecount, q);
-	    }
-	    /*
-	     * Without a name that a readerdef can have, the clients get the
-	     * readerdef DEFAULT, as for a name that no readerdef has.  Left
-	     * out, the line would leave them the rights of an earlier one.
-	     */
-	    if (!*p || strlen(p) >= sizeof(accessdef.ad_Reader)) {
-		logit(LOG_ERR, "dreader.access: Invalid readerdef for access %s in line %d, the clients get the readerdef DEFAULT", val, linecount);
-		p = "DEFAULT";
-	    }
-	    strcpy(accessdef.ad_Reader, p);
-	    {
-		AccessRef *r = realloc(acRefs, (acRefCount + 1) * sizeof(*acRefs));
-
-		if (r == NULL) {
-		    logit(LOG_ERR, "dreader.access: out of memory");
-		    parseError = 1;
-		} else {
-		    acRefs = r;
-		    r += acRefCount++;
-		    strcpy(r->ar_Reader, accessdef.ad_Reader);
-		    r->ar_Line = linecount;
-		}
-	    }
-	    for (p = strtok(val, ","); p != NULL; p = strtok(NULL, ",")) {
-		/* the ident user belongs to one pattern of the list */
-		accessdef.ad_IdentUser[0] = '\0';
-		if ((q = strchr(p, '@')) != NULL) {
+	    strncpy(accessdef.ad_Reader, p, sizeof(accessdef.ad_Reader) - 1);
+	    p = strtok(val, ",");
+	    p = strtok(NULL, ",");
+	    for (q = val; q != NULL; q = p, p = strtok(NULL, ",")) {
+		char *pp = q;
+		if ((q = strchr(pp, '@')) != NULL) {
 		    *q++ = '\0';
-		    /*
-		     * ad_IdentUser is 16 bytes: a cut user name would match
-		     * another user.  A longer one matches nobody, as
-		     * getAuthUser() takes none that long; an empty one stands
-		     * for any user, as in the accessfile of a vserverdef.
-		     */
-		    if (strlen(p) >= sizeof(accessdef.ad_IdentUser)) {
-			logit(LOG_ERR, "dreader.access: Bad length for ident user %s in line %d", p, linecount);
+		    /* ad_IdentUser is 16 bytes: a cut user name would match another user */
+		    if (!*pp || strlen(pp) >= sizeof(accessdef.ad_IdentUser)) {
+			logit(LOG_ERR, "dreader.access: Bad length for ident user %s in line %d", pp, linecount);
 			continue;
 		    }
-		    strcpy(accessdef.ad_IdentUser, p);
+		    strncpy(accessdef.ad_IdentUser, pp,
+					sizeof(accessdef.ad_IdentUser) - 1);
 		} else {
-		    q = p;
+		    q = pp;
 		}
-		if (!*q) {
+		if (!*q || strlen(q) >= sizeof(accessdef.ad_Pattern)) {
 		    logit(LOG_ERR, "dreader.access: Bad length for access %s in line %d", q, linecount);
 		    continue;
 		}
-		if (strlen(q) >= sizeof(accessdef.ad_Pattern)) {
-		    AccessDef def = accessdef;
-
-		    /*
-		     * Its first characters and a "*" match all the clients
-		     * that the whole pattern does.
-		     */
-		    logit(LOG_ERR, "dreader.access: Bad length for access %s in line %d, the clients that match its first %d characters get the readerdef DEFAULT",
-				q, linecount, (int)sizeof(def.ad_Pattern) - 2);
-		    snprintf(def.ad_Pattern, sizeof(def.ad_Pattern), "%.*s*", (int)sizeof(def.ad_Pattern) - 2, q);
-		    strcpy(def.ad_Reader, "DEFAULT");
-		    fwrite(&def, sizeof(def), 1, raf);
-		    continue;
-		}
-		strcpy(accessdef.ad_Pattern, q);
+		strncpy(accessdef.ad_Pattern, q, sizeof(accessdef.ad_Pattern) - 1);
 		fwrite(&accessdef, sizeof(accessdef), 1, raf);
 	    }
 	    continue;
@@ -5201,10 +5084,6 @@ InstallAccessCache(void) {
     free(glRefs);
     freeDefNames(grNames, grNameCount);
     freeDefNames(auNames, auNameCount);
-    if (!readError)
-	checkAccessRefs(acRefs, acRefCount, rdNames, rdNameCount);
-    free(acRefs);
-    freeDefNames(rdNames, rdNameCount);
     /* source read failure, then bad content, then output failure, then the install */
     if (readError) {
 	logit(LOG_CRIT, "Unable to read %s (%s) - not updating",
