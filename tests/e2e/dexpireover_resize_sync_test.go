@@ -21,6 +21,7 @@ import (
 // the synchronization point was reached; the release file bounds the pause.
 const expiryMapPauseSource = `#define _GNU_SOURCE
 #include <dlfcn.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>

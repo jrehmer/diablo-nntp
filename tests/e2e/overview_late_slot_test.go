@@ -192,17 +192,19 @@ func TestOverviewLateBacklogKeepsNewest(t *testing.T) {
 func TestOverviewLateSlotAfterCancel(t *testing.T) {
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool,
-		Config: map[string]string{"readerxrefslavehost": PathHost},
-		Files:  map[string]string{"dcontrol.ctl": "cancel:*:*:doit,break\n"}})
+		Config: map[string]string{"readerxrefslavehost": PathHost}})
 	p := s.dialFrom(t, PeerIP)
-	idNew, idOld, idCancel := msgID(t), msgID(t), msgID(t)
+	idNew, idOld := msgID(t), msgID(t)
 	overviewLateIhave(t, p, idNew, overviewLateXref(idNew, "e2e.test", 10000))
 	if _, over := overviewLateOver(t, s, "e2e.test", 10000, 10000); over[10000] != idNew {
 		t.Fatalf("setup: newer article missing before cancel: %v", over)
 	}
-	cancel := withHeaders(newArticle(idCancel, "e2e.test", "cancel", "body"),
-		"Control: cancel "+idNew)
-	overviewLateIhave(t, p, idCancel, cancel)
+	// This is a local administrator's overview-slot operation, not a wire cancel.
+	out, err := runWith(t, s, "e2e.test:10000\n", nil, "dcancel", "-r")
+	t.Logf("dcancel -r: %v\n%s", err, out)
+	if err != nil || !strings.Contains(out, "10000 in e2e.test cancelled") {
+		t.Fatalf("setup: local slot cancellation failed: %v\n%s", err, out)
+	}
 	if _, over := overviewLateOver(t, s, "e2e.test", 10000, 10000); over[10000] == idNew {
 		t.Fatal("setup: newer overview row was not canceled")
 	}

@@ -14,6 +14,7 @@ import (
 // valid fault-injection test. A marker proves the fault fired.
 const expiryFullSource = `#define _GNU_SOURCE
 #include <dlfcn.h>
+#include <stdio.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>

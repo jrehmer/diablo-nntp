@@ -14,6 +14,28 @@ import (
 	"time"
 )
 
+// Only the reader site needs a short basename: testing.T.TempDir includes the
+// long subtest name, which can exceed the kernel's Unix-socket path limit.
+// Embed the original TB so all process cleanup and failures stay with the test.
+type compressedOverviewSiteTB struct {
+	testing.TB
+	base string
+}
+
+func (tb compressedOverviewSiteTB) TempDir() string {
+	tb.Helper()
+	dir, err := os.MkdirTemp(tb.base, "s-")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			tb.Errorf("remove compressed overview site: %v", err)
+		}
+	})
+	return dir
+}
+
 func TestCompressedOverviewFullTempKeepsReader(t *testing.T) {
 	un, err := exec.LookPath("unshare")
 	if err != nil {
@@ -30,10 +52,15 @@ func TestCompressedOverviewFullTempKeepsReader(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// the site must stay visible under the new /tmp
-			base := filepath.Join(filepath.Dir(bin(t)), "gztemp")
-			if err := os.MkdirAll(base, 0o755); err != nil {
+			base, err := os.MkdirTemp(filepath.Dir(bin(t)), "gt-")
+			if err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(func() {
+				if err := os.RemoveAll(base); err != nil {
+					t.Errorf("remove compressed overview temporary root: %v", err)
+				}
+			})
 			t.Setenv("TMPDIR", base)
 			st, spool := spoolStore(t)
 			// readercrash: the handler sees which signal it was (blocked while its handler runs) and
@@ -48,7 +75,7 @@ func TestCompressedOverviewFullTempKeepsReader(t *testing.T) {
 				}
 				cfg["readercrash"] = h
 			}
-			s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: cfg, Files: map[string]string{"dexpire.ctl": "*:x30:Z1:F1\n"}})
+			s := NewReaderSite(compressedOverviewSiteTB{TB: t, base: base}, ReaderOptions{Spool: spool, Config: cfg, Files: map[string]string{"dexpire.ctl": "*:x30:Z1:F1\n"}})
 			const arts = 400
 			var all [][]string
 			for i := range arts {

@@ -96,6 +96,18 @@ func TestReaderOverviewCacheSourceLimit(t *testing.T) {
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
+/* Preserve and report native headers before a harness-only controlled ceiling.
+ * Equal native macros cannot distinguish the two formulas. Lower only MAXFDS
+ * in that case to model a smaller connection table; leave FD_SETSIZE alone.
+ * This is a source contract test, not native illumos runtime evidence. */
+enum { CacheNativeMaxFds = MAXFDS, CacheNativeFdSetSize = FD_SETSIZE };
+#if MAXFDS == FD_SETSIZE
+#undef MAXFDS
+#define MAXFDS (CacheNativeMaxFds / 2)
+#define CACHE_CONTROLLED_CEILING 1
+#else
+#define CACHE_CONTROLLED_CEILING 0
+#endif
 struct DiabloOpts DOpts;
 static int OvCacheMax;
 static long OvFdHigh;
@@ -113,9 +125,12 @@ void logit(int priority, const char *format, ...) { (void)priority; (void)format
 int main(void) {
     long bound, high, cap;
     int got;
-    printf("MAXFDS=%ld FD_SETSIZE=%ld sizeof(fd_set)=%zu\n",
-        (long)MAXFDS, (long)FD_SETSIZE, sizeof(fd_set));
-    if (FD_SETSIZE <= MAXFDS) return 77;
+    printf("native MAXFDS=%ld FD_SETSIZE=%ld sizeof(fd_set)=%zu\n",
+        (long)CacheNativeMaxFds, (long)CacheNativeFdSetSize, sizeof(fd_set));
+    printf("ceiling mode=%s effective MAXFDS=%ld FD_SETSIZE=%ld\n",
+        CACHE_CONTROLLED_CEILING ? "controlled source contract" : "native source contract",
+        (long)MAXFDS, (long)FD_SETSIZE);
+    if (MAXFDS <= 0 || FD_SETSIZE <= MAXFDS) return 4;
     DOpts.ReaderThreads = 8;
     DOpts.ReaderOvCache = 10000;
     TestLimit = (rlim_t)FD_SETSIZE;
@@ -160,9 +175,6 @@ int main(void) {
 	out, err := cmd.CombinedOutput()
 	t.Logf("actual source result:\n%s", out)
 	if err != nil {
-		if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 77 {
-			t.Skip("FD_SETSIZE equals MAXFDS on this configured build")
-		}
 		t.Fatalf("actual OverCacheLimit failed: %v\n%s", err, out)
 	}
 	if !strings.Contains(string(out), "high-limit:") || !strings.Contains(string(out), "low-limit:") || !strings.Contains(string(out), "default:") {
