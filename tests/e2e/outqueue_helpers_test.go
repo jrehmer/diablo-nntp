@@ -22,6 +22,27 @@ func outqFeeds(port int, global, opts, extra string) string {
 		"\n    alias e2e.peer\n    addgroup *\nend\n" + extra
 }
 
+// outqScript is a Setup part: it makes the site's dbin with the shell script lines sh in place
+// of the program name. The other programs of the outgoing queues are those of DIABLO_BIN.
+func outqScript(tb testing.TB, s *Site, name, sh string) {
+	tb.Helper()
+	dir := filepath.Join(s.Dir, "dbin")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		tb.Fatal(err)
+	}
+	for _, p := range []string{"dicmd", "dnewslink", "dspoolout"} {
+		var err error
+		if p == name {
+			err = os.WriteFile(filepath.Join(dir, p), []byte("#!/bin/sh\n"+sh+"\n"), 0o755)
+		} else {
+			err = os.Symlink(filepath.Join(s.Bin, p), filepath.Join(dir, p))
+		}
+		if err != nil {
+			tb.Fatal(err)
+		}
+	}
+}
+
 // outqWithin reports whether ok is true within d.
 func outqWithin(d time.Duration, ok func() bool) bool {
 	for end := time.Now().Add(d); ; time.Sleep(100 * time.Millisecond) {
@@ -131,12 +152,12 @@ func (q *rtQueue) create() {
 }
 
 // add appends a line for a new article in the spool file file (in D.00000001) and returns
-// its message-id.
+// its message-id. Like diablo it makes the active queue file when there is none.
 func (q *rtQueue) add(file string) string {
 	q.t.Helper()
 	q.n++
 	id := fmt.Sprintf("<rt%d@e2e.test>", q.n)
-	f, err := os.OpenFile(filepath.Join(q.dir, "rt"), os.O_WRONLY|os.O_APPEND, 0)
+	f, err := os.OpenFile(filepath.Join(q.dir, "rt"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
 	if err != nil {
 		q.t.Fatal(err)
 	}

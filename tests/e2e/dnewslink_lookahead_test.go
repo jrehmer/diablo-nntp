@@ -28,17 +28,7 @@ func TestDnewslinkLookAheadBeforeFlush(t *testing.T) {
 	s := NewSite(t, SiteOptions{
 		Newsfeeds: outqFeeds(p.port, "", "    rtflush\n    maxparallel 1\n", ""),
 		Setup: func(tb testing.TB, s *Site) {
-			dir := filepath.Join(s.Dir, "dbin")
-			if err := os.Mkdir(dir, 0o755); err != nil {
-				tb.Fatal(err)
-			}
-			if err := os.Symlink(filepath.Join(s.Bin, "dnewslink"), filepath.Join(dir, "dnewslink")); err != nil {
-				tb.Fatal(err)
-			}
-			sh := fmt.Sprintf("#!/bin/sh\nwhile [ -f '%s/dicmd.wait' ]; do sleep 1; done\nexec '%s/dicmd' \"$@\"\n", s.Dir, s.Bin)
-			if err := os.WriteFile(filepath.Join(dir, "dicmd"), []byte(sh), 0o755); err != nil {
-				tb.Fatal(err)
-			}
+			outqScript(tb, s, "dicmd", fmt.Sprintf("while [ -f '%s/dicmd.wait' ]; do sleep 1; done\nexec '%s/dicmd' \"$@\"", s.Dir, s.Bin))
 		}})
 	outqKillLinks(t, s)
 	ids := s.Inject(t, "e2e.test", 1)

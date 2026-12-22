@@ -25,13 +25,15 @@ import (
 
 // idlePeer is a transit peer that takes every article. It closes a connection without a word
 // when nothing came for idle (0: never), and at the first offer if atOffer is set. It answers
-// no offer before hold is closed (nil: at once).
+// no offer before hold is closed (nil: at once), and the first one with "try again later"
+// (431, 436) if later is set.
 type idlePeer struct {
 	port    int
 	idle    time.Duration
 	atOffer bool
 	stream  bool // takes MODE STREAM
 	hold    chan struct{}
+	later   bool
 
 	mu     sync.Mutex
 	conns  int // accepted
@@ -107,7 +109,17 @@ func (p *idlePeer) serve(c net.Conn) {
 		if p.hold != nil && (cmd == "CHECK" || cmd == "IHAVE") {
 			<-p.hold
 		}
+		later := false
+		if cmd == "CHECK" || cmd == "IHAVE" {
+			p.mu.Lock()
+			later, p.later = p.later, false
+			p.mu.Unlock()
+		}
 		switch {
+		case later && cmd == "CHECK":
+			fmt.Fprintf(c, "431 %s\r\n", f[1])
+		case later:
+			fmt.Fprint(c, "436 try again later\r\n")
 		case cmd == "MODE" && p.stream:
 			fmt.Fprint(c, "203 streaming\r\n")
 		case cmd == "CHECK":
@@ -155,21 +167,25 @@ func rtLink(t *testing.T, s *Site, port int, env []string, args ...string) (*out
 // seconds, then an article comes: dnewslink connects again and sends it, over TAKETHIS and
 // IHAVE. "new connection": nothing was offered on it before. "kept connection": with -K 600
 // the connection has sent an article from the queue file before; dnewslink ended there too.
+// "deferred": the peer answered its only offer with 431 or 436; that article is sent once more,
+// at the rotation.
 func TestDnewslinkIdleConnectionClosed(t *testing.T) {
 	for _, c := range []struct {
-		name         string
-		stream, kept bool
+		name                   string
+		stream, kept, deferred bool
 	}{
-		{"new connection, streaming", true, false},
-		{"new connection, IHAVE", false, false},
-		{"kept connection, streaming", true, true},
-		{"kept connection, IHAVE", false, true},
+		{"new connection, streaming", true, false, false},
+		{"new connection, IHAVE", false, false, false},
+		{"kept connection, streaming", true, true, false},
+		{"kept connection, IHAVE", false, true, false},
+		{"deferred, streaming", true, false, true},
+		{"deferred, IHAVE", false, false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			s := NewSite(t, SiteOptions{NoStart: true})
 			q := newRtQueue(t, s)
-			p := newIdlePeer(t, &idlePeer{idle: 3 * time.Second, stream: c.stream})
+			p := newIdlePeer(t, &idlePeer{idle: 3 * time.Second, stream: c.stream, later: c.deferred})
 			args := []string{"-N", "100"}
 			if c.kept {
 				args = append(args, "-K", "600")
@@ -183,6 +199,11 @@ func TestDnewslinkIdleConnectionClosed(t *testing.T) {
 					return !exists(filepath.Join(q.dir, "rt.S00000"))
 				})
 			}
+			waiting := 0 // deferred, not taken yet
+			if c.deferred {
+				q.add("B.0001")
+				waiting = 1
+			}
 			testkit.WaitFor(t, 10*time.Second, "the peer to close the idle connection", func() bool { _, n, _ := p.count(); return n == 1 })
 			if n, _, _ := p.count(); n != 1 {
 				t.Fatalf("setup: %d connections before the article, want 1", n)
@@ -194,8 +215,15 @@ func TestDnewslinkIdleConnectionClosed(t *testing.T) {
 				n, _, ids := p.count()
 				t.Fatalf("two articles came after the peer had closed the idle connection: the peer has %q of %q after 15 s, %d connections\n%s", ids, []string{first, second}, n, out.String())
 			}
-			if n, _, ids := p.count(); n != 2 || len(ids) != q.n {
-				t.Errorf("%d connections and the articles %q, want 2 connections and each of the %d articles once", n, ids, q.n)
+			if n, _, ids := p.count(); n != 2 || len(ids) != q.n-waiting {
+				t.Errorf("%d connections and the articles %q, want 2 connections and each of the %d articles once", n, ids, q.n-waiting)
+			}
+			if c.deferred {
+				q.rotate()
+				ok := outqWithin(20*time.Second, p.has("<rt1@e2e.test>"))
+				if _, _, ids := p.count(); !ok || len(ids) != q.n {
+					t.Errorf("after the rotation the peer has %q, want each of the %d articles once, also the deferred one\n%s", ids, q.n, out.String())
+				}
 			}
 		})
 	}
@@ -311,6 +339,72 @@ func TestDnewslinkRealtimeCountUsedUp(t *testing.T) {
 	outqCheck(t, s, got, "at the end", ids)
 	if t.Failed() {
 		t.Logf("queue files %v; the first dnewslink:\n%s", d425Queue(t, filepath.Join(s.Dir, "dqueue")), output())
+	}
+}
+
+// TestDnewslinkReplacementOptions (D-485): dspoolout runs with -B and with -f, for a label with
+// a priority. Its realtime dnewslink ends after one queue file (a script adds -N 1 to its
+// command line) or by connlife, and so does the next one: each has the command line of the
+// first and no higher nice value. The default dnewsfeeds has the label too, with another
+// maxstream. A label that dspoolout -J cannot start is named in the general log.
+//
+// Before, a replacement had no -B, was looked up in the default dnewsfeeds, and its nice value
+// was the priority higher each time.
+func TestDnewslinkReplacementOptions(t *testing.T) {
+	requireProcessInspection(t, false)
+	for _, c := range []struct{ name, opts, args string }{
+		{"end of -N", "", "-N 1"},
+		{"connlife", "    connlife 1\n", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			p := newIdlePeer(t, &idlePeer{stream: true})
+			feeds := func(maxstream string) string {
+				return strings.ReplaceAll(d425Feeds(p.port, "", "    realtime on\n    nobatch on\n    priority 3\n    maxstream "+maxstream+"\n"+c.opts),
+					"label "+OutLabel, "label rt")
+			}
+			var starts string
+			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: feeds("7"), Setup: func(tb testing.TB, s *Site) {
+				starts = filepath.Join(s.Dir, "starts")
+				outqScript(tb, s, "dnewslink", fmt.Sprintf("echo \"nice $(ps -o nice= -p $$) $*\" >> '%s'\nexec '%s/dnewslink' \"$@\" %s", starts, s.Bin, c.args))
+			}})
+			s.WriteFile(t, "other.feeds", feeds("8"))
+			outqKillLinks(t, s)
+			q := newRtQueue(t, s)
+
+			q.add("B.0001") // dspoolout starts nothing for a label without a queue file
+			var first string
+			var nice, firstNice int
+			for i := range 3 {
+				s.Run(t, "dspoolout", "-B", "127.0.0.1", "-f", filepath.Join(s.Dir, "other.feeds"))
+				id := q.add("B.0001")
+				var lines []string
+				if !outqWithin(15*time.Second, func() bool {
+					b, _ := os.ReadFile(starts)
+					lines = strings.SplitAfter(string(b), "\n")
+					return len(lines) > i+1
+				}) {
+					t.Fatalf("dnewslink %d was not started; those before:\n%s", i+1, strings.Join(lines, ""))
+				}
+				if _, err := fmt.Sscanf(lines[i], "nice %d", &nice); err != nil {
+					t.Fatalf("setup: %v: %q", err, lines[i])
+				}
+				_, args, _ := strings.Cut(lines[i], " -h ")
+				if i == 0 {
+					first, firstNice = args, nice
+				}
+				if args != first || nice > firstNice || !strings.Contains(args, " -B127.0.0.1 ") || !strings.Contains(args, " -M8 ") {
+					t.Errorf("dnewslink %d, started with\n%snot with the options and the nice value of the first one:\n%s", i+1, lines[i], lines[0])
+				}
+				testkit.WaitFor(t, 15*time.Second, "the next article", p.has(id))
+				time.Sleep(1100 * time.Millisecond) // connlife
+			}
+
+			s.Run(t, "dspoolout", "-J", "none")
+			if want := "label none: no new realtime dnewslink started: "; !strings.Contains(generalLog(s), want) {
+				t.Errorf("no %q in the general log", want)
+			}
+		})
 	}
 }
 
