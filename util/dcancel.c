@@ -31,7 +31,8 @@ int SpoolCancel = 0;
 HistoryList *CancelList = NULL;
 int CancelCount = 0;
 int HistoryFailed = 0;	/* a history update failed: exit 1 */
-int SpoolFailed = 0;	/* a spool file was not rewritten: exit 1 */
+int SpoolFailed = 0;	/* a spool operation failed: exit 1 */
+int SpoolRefused = 0;	/* a retained article would move: exit 2 unless an error wins */
 int RewriteCount = 0;
 int RemoveCount = 0;
 int ReaderCount = 0;
@@ -42,12 +43,13 @@ void
 Usage(void)
 {
 	printf("This program performs a cancel on a set of msgid's\n");
-	printf("dcancel -h|-s [-u] [-v]\n");
+	printf("dcancel {-a|-h|-s|-r} [-n] [-v]\n");
+	printf("dcancel -h -u [-n] [-v]\n");
 	printf("\t-a\tstandard cancel (history and spool)\n");
 	printf("\t-h\tcancel articles in feeder history\n");
 	printf("\t-s\tcancel articles in feeder spool - not recommended\n");
 	printf("\t-r\tcancel articles in reader header index (group:number)\n");
-	printf("\t-u\tuncancel history entries\n");
+	printf("\t-u\tuncancel history entries (with -h only)\n");
 	printf("\t-v\tbe more verbose\n");
 	printf("\t-C file\tspecify diablo.config to use\n");
 	printf("\t-d[n]\tset debug [with optional level]\n");
@@ -132,6 +134,10 @@ main(int ac, char **av)
      * valid arguments, then exit.
      */
 
+    if (UnExpire && (SpoolCancel || ReaderCancel)) {
+	fprintf(stderr, "-u cannot be combined with -a, -s or -r; use -h -u for history only\n");
+	exit(1);
+    }
     if (ac == 1)
 	Usage();
     if (!HistoryCancel && !ReaderCancel && !SpoolCancel)
@@ -197,7 +203,9 @@ main(int ac, char **av)
     if (VerboseOpt)
 	printf("Rewrote %d spool files with %d articles removed\n",
 						RewriteCount, RemoveCount);
-    exit((HistoryFailed || SpoolFailed) ? 1 : 0);
+    if (HistoryFailed || SpoolFailed)
+	exit(1);
+    exit(SpoolRefused ? 2 : 0);
 }
 
 /*
@@ -495,6 +503,9 @@ rewriteFile(HistoryList *hl_file)
     int artSize;
     int compressed;
     off_t recLen;
+    off_t newpos;
+    int removed = 0;
+    int refused = 0;		/* this file only */
     hash_t hv;
     HistoryList *pend = NULL;	/* history entries to store after the rename */
     HistoryList *pl;
@@ -600,29 +611,38 @@ rewriteFile(HistoryList *hl_file)
 	    break;
 	hv = msgidhash(msgid);
 
-	/*
-	 * Lookup the msgid in history for later modification
-	 */
-	inHistory = (HistoryLookup(msgid, &h) == 0);
-	if (!inHistory && HistoryCancel) {
-	    fprintf(stderr, "Cannot find %s in history - skipping\n",
-								msgid);
-	    filepos += recLen;
-	    continue;
-	}
-
-
-	/*
-	 * Copy the article unless the offset matches the history entry
-	 * for the skipped article(s)
-	 */
+	/* Select the requested articles in this spool file. */
 	copyArt = 1;
 	for (hl = hl_file; hl != NULL; hl = hl->nextent) {
 	    if (hl->h.hv.h1 == hv.h1 && hl->h.hv.h2 == hv.h2)
 		copyArt = 0;
 	}
+	/*
+	 * A retained article can outlive its history entry. Copy it at
+	 * the same offset without storing a history record for it. A
+	 * selected article, however, had an entry when we queued it.
+	 */
+	inHistory = (HistoryLookup(msgid, &h) == 0);
+	if (!inHistory && !copyArt) {
+	    fprintf(stderr, "Cannot find %s in history - leaving %s unchanged\n",
+							msgid, opath);
+	    break;
+	}
 	if (copyArt) {
-	    h.boffset = lseek(newf, 0, 1);
+	    /* Existing feed queues still refer to the original offsets. */
+	    newpos = lseek(newf, 0, SEEK_CUR);
+	    if (newpos < 0) {
+		fprintf(stderr, "Cannot seek in %s : %s\n",
+						npath, strerror(errno));
+		break;
+	    }
+	    if (newpos != filepos) {
+		fprintf(stderr, "Refusing to rewrite %s: retained article at %lld would move to %lld; spool file unchanged\n",
+		    opath, (long long)filepos, (long long)newpos);
+		refused = 1;
+		break;
+	    }
+	    h.boffset = newpos;
 	    if (compressed) {
 		/* the stored record as it is: header, member, terminator */
 		static char *recBuf = NULL;
@@ -671,13 +691,13 @@ rewriteFile(HistoryList *hl_file)
 	    h.bsize = 0;
 	    h.gmt = 0;
 	    h.exp |= EXPF_EXPIRED;
-	    RemoveCount++;
+	    removed++;
 	}
 
 	/*
-	 * Queue the history entry with the new location or cancel, also
-	 * for -s: the later articles moved. It is stored only after the
-	 * rewritten file is installed, see below.
+	 * Queue the history entry or cancel, also for -s. Retained offsets
+	 * must not change. Store entries only after the rewritten file is
+	 * installed, see below.
 	 */
 	if (inHistory && ForReal) {
 	    pl = (HistoryList *)malloc(sizeof(HistoryList));
@@ -692,21 +712,23 @@ rewriteFile(HistoryList *hl_file)
 	}
     }
     close(oldf);
-    if (close(newf) < 0 && eof == 1) {
+    if (close(newf) < 0) {
 	/*
 	 * A failed close can mean that the copy is incomplete (EIO, a
 	 * deferred NFS write error): handle it like a failed copy below.
 	 */
 	fprintf(stderr, "Cannot write %s : %s\n", npath, strerror(errno));
 	eof = 0;
+	SpoolFailed = 1;
     }
     if (eof == 1) {
-	RewriteCount++;
 	if (ForReal) {
 	    struct stat sb;
 	    if (stat(npath, &sb) == 0 && sb.st_size == 0) {
 		/* every article was cancelled: the old file goes */
 		if (remove(opath) == 0) {
+		    RewriteCount++;
+		    RemoveCount += removed;
 		    HistoryStoreQueue(pend, 1);
 		} else {
 		    fprintf(stderr, "Cannot remove %s : %s\n",
@@ -716,6 +738,8 @@ rewriteFile(HistoryList *hl_file)
 		}
 		remove(npath);
 	    } else if (rename(npath, opath) == 0) {
+		RewriteCount++;
+		RemoveCount += removed;
 		HistoryStoreQueue(pend, 1);
 	    } else {
 		fprintf(stderr, "Cannot rename %s to %s : %s\n",
@@ -725,16 +749,16 @@ rewriteFile(HistoryList *hl_file)
 	    }
 	}
     } else {
-	/*
-	 * The copy stopped at an error (reported above: a read, a damaged
-	 * or uncompressable article, no Message-ID, a write or the close of
-	 * the copy, memory): the old file stays, its articles were not
-	 * removed.
-	 */
-	if (ForReal)
-	    remove(npath);
+	/* On refusal or error the original file and offsets stay in place. */
+	if (ForReal && remove(npath) < 0) {
+	    fprintf(stderr, "Cannot remove %s : %s\n", npath, strerror(errno));
+	    SpoolFailed = 1;
+	}
 	HistoryStoreQueue(pend, 0);
-	SpoolFailed = 1;
+	if (refused)
+	    SpoolRefused = 1;
+	else
+	    SpoolFailed = 1;
     }
 }
 

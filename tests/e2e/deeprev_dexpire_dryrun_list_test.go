@@ -19,10 +19,7 @@ import (
 func TestDeepRevDexpireDryRunList(t *testing.T) {
 	s := NewSite(t, SiteOptions{SpoolCtl: "spool 00\n    minfree 1m\n    keeptime 1\nend\nmetaspool trad\n    spool 00\nend\nexpire * trad\n"})
 	s.Inject(t, "e2e.test", 1)
-	dirs, _ := filepath.Glob(filepath.Join(s.Dir, "spool", "news", "D.*"))
-	if len(dirs) != 1 {
-		t.Fatalf("spool directories: %q, want one", dirs)
-	}
+	dir := articleSpoolDir(t, s)
 	time.Sleep(2 * time.Second) // past keeptime 1 (seconds)
 	newerSpoolDir(t, s)
 	list := filepath.Join(strings.TrimSpace(s.Run(t, "dpath", "db")), "dexpover.dat")
@@ -38,7 +35,7 @@ func TestDeepRevDexpireDryRunList(t *testing.T) {
 		t.Errorf("dexpire -n -o wrote the list %s (%d bytes)\n%s", list, st.Size(), out)
 		os.Remove(list)
 	}
-	if _, err := os.Stat(dirs[0]); err != nil {
+	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("dexpire -n removed the spool directory: %v\n%s", err, out)
 	}
 
