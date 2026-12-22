@@ -66,7 +66,8 @@ line() {	# line NAME ACC
 	line host.wild.example 40
 	line 2001:db8:1::5 50
 	line 198.51.100.9 60
-	echo "$TS news newslink[200]: out.peera.example.org:/news/dqueue/peera.S00001 final secs=60 acc=7 dup=1 rej=1 tot=9 bytes=7000 (1/min) avpend=1.0 x"
+	# This host also names another queue. Only that queue contributes to its pending average.
+	echo "$TS news newslink[200]: news.a.example:/news/dqueue/peera.S00001 final secs=60 acc=7 dup=1 rej=1 tot=9 bytes=7000 (1/min) avpend=1.0 x"
 	echo "$TS news newslink[201]: 192.0.2.77:/news/dqueue/peerb.S00002 final secs=60 acc=3 dup=0 rej=0 tot=3 bytes=3000 (1/min) avpend=1.0 x"
 	echo "$TS news dnewslink[202]: out.a.example:/news/dqueue/news.a.example.S00025 final secs=60 acc=7 dup=0 rej=0 tot=7 bytes=7000 (7/min) avpend=4.5 x"
 	echo "$TS news dnewslink[203]: out.b.example:/news/dqueue/news.b.S12345.example.S100001 final secs=60 acc=3 dup=0 rej=0 tot=3 bytes=3000 (3/min) avpend=6.5 x"

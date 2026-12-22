@@ -1253,7 +1253,8 @@ sub ParseDiabloLogFile
 
 					if ($Line =~ /\s+avpend=(\d+\.\d+)\s+.*/o) {
 						$OutAvPend = $1;
-						$Feeds{$OutLabel}->{AvPend} = ($OutAvPend + (($Feeds{$OutLabel}->{OutCons} - 1 ) * $Feeds{$OutLabel}->{AvPend})) / $Feeds{$OutLabel}->{OutCons};
+						my $n = ++$Feeds{$OutLabel}->{AvPendCount};
+						$Feeds{$OutLabel}->{AvPend} = ($OutAvPend + ($n - 1) * $Feeds{$OutLabel}->{AvPend}) / $n;
 					}
 
 					&AddToOutTimeList (
