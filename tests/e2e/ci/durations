@@ -93,6 +93,7 @@ TestCheckgroupsMaxdocheckgroups 0.25
 TestCheckgroupsPgpverifyArgsBroken 0.06
 TestCheckgroupsPgpverifyStatus 0.22
 TestCheckgroupsScope 1.29
+TestCheckgroupsScopeManyNames 0.45
 TestCheckgroupsSenderAddress 0.70
 TestCheckgroupsVerifyDgpBlocks 0.38
 TestCheckgroupsVerifySkipped 0.06

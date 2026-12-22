@@ -43,7 +43,7 @@ func cgScopeNames(n int) string {
 		if i%50 == 0 {
 			sep = "\n "
 		}
-		fmt.Fprintf(&b, "%s!e2e.n%04d", sep, i)
+		fmt.Fprintf(&b, "%s!e2e.n%05d", sep, i)
 	}
 	return b.String() + " !e2e.alt"
 }
@@ -153,7 +153,7 @@ func TestCheckgroupsScope(t *testing.T) {
 
 // TestCheckgroupsScopeManyNames (D-472): the scope is read once and has at most 64 names. The
 // feed process answers the article after it has acted on it, and takes nothing else meanwhile;
-// with the scope read again for each line of the body, 5000 names and 20000 lines took it half
+// with the scope read again for each line of the body, 20000 names and 20000 lines took it half
 // a minute. The time allowed is measured against the same body without a scope, so that a slow
 // machine passes too.
 func TestCheckgroupsScopeManyNames(t *testing.T) {
@@ -185,10 +185,10 @@ func TestCheckgroupsScopeManyNames(t *testing.T) {
 		return took, log
 	}
 
-	many, log := feed(cgScopeNames(5000))
+	many, log := feed(cgScopeNames(20000))
 	act := cgActive(t, s)
 	if act["e2e.gone"] != "y" || act["e2e.new"] != "" || len(act) != 2 {
-		t.Errorf("a scope of 5000 names was acted on: %d groups, e2e.gone %q (want y), e2e.new %q (want none)", len(act), act["e2e.gone"], act["e2e.new"])
+		t.Errorf("a scope of 20000 names was acted on: %d groups, e2e.gone %q (want y), e2e.new %q (want none)", len(act), act["e2e.gone"], act["e2e.new"])
 	}
 	if want := ">> Checkgroups: nothing done, unusable scope in the Control: header: too many names of hierarchies\n"; !strings.Contains(log, want) {
 		t.Errorf("control log lacks %q", want)
@@ -201,9 +201,9 @@ func TestCheckgroupsScopeManyNames(t *testing.T) {
 	none, _ := feed("checkgroups")
 	p.ExpectCmd(205, "QUIT")
 
-	t.Logf("reply to a checkgroups of 20002 lines: 5000 names %v, 64 names %v, no scope %v", many, most, none)
+	t.Logf("reply to a checkgroups of 20002 lines: 20000 names %v, 64 names %v, no scope %v", many, most, none)
 	allowed := 10*time.Second + 5*none
 	if many > allowed || most > allowed {
-		t.Errorf("the feed process was busy with one checkgroups of 20002 lines for %v with 5000 names in its scope, %v with 64, want at most %v (without a scope: %v)", many, most, allowed, none)
+		t.Errorf("the feed process was busy with one checkgroups of 20002 lines for %v with 20000 names in its scope, %v with 64, want at most %v (without a scope: %v)", many, most, allowed, none)
 	}
 }
