@@ -3691,7 +3691,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		     * don't have to save the article if we don't want it
 		     */
 
-		    /* the commas of a name the limit cut (ngAdd()) */
+		    /* ngAdd() has done this at the end of each line of it */
 		    NormalizeNewsgroups(nglist);
 		    if (control[0])
 			ngAddControl(nglist, sizeof(nglist), control);

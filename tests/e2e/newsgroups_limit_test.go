@@ -8,7 +8,7 @@ import (
 	"github.com/go-while/nntp-testkit/client"
 )
 
-// D-368: the feeder keeps the Newsgroups: list of an article in a buffer of ngMaxValue bytes.
+// D-368: the feeder keeps at most ngMaxValue bytes of the Newsgroups: list of an article.
 // What did not fit was left out and the article was taken, so the label's group filter, the
 // active file checks and feed matching saw only a part of its groups. Such an article is now
 // refused with the reason NoNewsgroups, as one whose list is a single name over the limit.
