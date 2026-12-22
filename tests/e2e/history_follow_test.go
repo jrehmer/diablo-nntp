@@ -104,17 +104,28 @@ func TestFeederCachedChecksFollowNewHistory(t *testing.T) {
 // that do not use the history are answered as before, and after dhisexpire -u the session has a
 // usable history again. "own": the dead file is the one the session has open. "newer": it is a
 // new one, installed by dhisexpire -a just before, that the session has not used yet.
+// "relative": as "own", with a path_dhistory that is relative to the spool directory diablo
+// starts in. Storing an article changes the session's directory, so it no longer finds the
+// name; it must keep the history it has open.
 func TestFeederDeadHistoryNotReplaced(t *testing.T) {
 	needPostCache(t)
 	for _, c := range []struct {
-		name  string
-		newer bool
-	}{{"own", false}, {"newer", true}} {
+		name     string
+		newer    bool
+		relative bool
+	}{{"own", false, false}, {"newer", true, false}, {"relative", false, true}} {
 		t.Run(c.name, func(t *testing.T) {
-			s := NewSite(t, SiteOptions{})
+			var o SiteOptions
+			if c.relative {
+				o.Config = map[string]string{"path_dhistory": "dhistory"}
+			}
+			s := NewSite(t, o)
 			p := s.Peer(t)
 			id := fedArticle(t, p, "history dead")
 			hist := s.Dir + "/dhistory"
+			if c.relative {
+				hist = s.Dir + "/spool/news/dhistory"
+			}
 			if c.newer {
 				if out, err := s.TryRun("dhisexpire", "-a", "-o", "0", hist); err != nil {
 					t.Fatalf("dhisexpire -a: %v\n%s", err, out)
