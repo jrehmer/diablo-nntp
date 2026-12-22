@@ -160,10 +160,62 @@ func TestDiabloCtlStatusDeadline(t *testing.T) {
 			f := newCtlFixture(t)
 			f.put(t, "hang.status."+daemon, "", 0600)
 			out, code := f.run(t, "status", daemon)
-			if code != 3 || !strings.Contains(out, "is not running") {
+			if code != 1 || !strings.Contains(out, "status timed out") || strings.Contains(out, "is not running") {
 				t.Fatalf("status: code %d output %q", code, out)
 			}
 			f.helperGone(t, daemon, "status")
+		})
+	}
+}
+
+func TestDiabloCtlStatusDistinguishesUnavailable(t *testing.T) {
+	t.Run("stopped", func(t *testing.T) {
+		f := newCtlFixture(t)
+		if err := os.Remove(filepath.Join(f.dir, "running.diablo")); err != nil {
+			t.Fatal(err)
+		}
+		out, code := f.run(t, "status", "diablo")
+		if code != 3 || !strings.Contains(out, "is not running") {
+			t.Fatalf("stopped status: code %d output %q", code, out)
+		}
+		f.helperGone(t, "diablo", "status")
+	})
+	t.Run("scratch_unavailable", func(t *testing.T) {
+		f := newCtlFixture(t)
+		f.extra(t, "export TMPDIR="+ctlShellQuote(filepath.Join(f.dir, "tmp", "missing"))+"\n")
+		out, code := f.run(t, "status", "diablo")
+		if code != 1 || !strings.Contains(out, "cannot create or read the temporary reply") || strings.Contains(out, "is not running") {
+			t.Fatalf("local status failure: code %d output %q", code, out)
+		}
+		if _, err := os.Stat(filepath.Join(f.dir, "events")); !os.IsNotExist(err) {
+			t.Fatalf("local status failure must precede any control request: %v", err)
+		}
+	})
+}
+
+func TestDiabloCtlStopAndRestartWithoutPIDRefuseStatusTimeout(t *testing.T) {
+	for _, action := range []string{"stop", "restart"} {
+		t.Run(action, func(t *testing.T) {
+			f := newCtlFixture(t)
+			f.put(t, "bin/drcmd", `#!/bin/sh
+echo "$1 dreaderd" >>"$CTL_FIXTURE/events"
+[ "$1" = status ] || exit 0
+echo $$ >"$CTL_FIXTURE/helper.dreaderd.status"
+exec sleep 30
+`, 0700)
+			out, code := f.run(t, action, "dreaderd")
+			if code != 1 || !strings.Contains(out, "status timed out") ||
+				strings.Contains(out, "is not running") || strings.Contains(out, "dreaderd stopped") {
+				t.Errorf("%s: code %d output %q", action, code, out)
+			}
+			b, err := os.ReadFile(filepath.Join(f.dir, "events"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(b) != "status dreaderd\n" {
+				t.Errorf("%s must stop after the failed status request: %q", action, b)
+			}
+			f.helperGone(t, "dreaderd", "status")
 		})
 	}
 }
@@ -309,6 +361,48 @@ func TestDiabloCtlStartSharesStatusDeadline(t *testing.T) {
 		t.Fatalf("start: code %d output %q", code, out)
 	}
 	f.helperGone(t, "diablo", "status")
+}
+
+// The first post-launch probe must reach the polling sleep, then return
+// without a reply. Replace that sleep with a handshake to spend exactly one
+// retry tick without depending on how quickly the machine schedules the helper.
+func TestDiabloCtlStartRetriesAfterStatusTick(t *testing.T) {
+	f := newCtlFixture(t)
+	f.extra(t, `sleep() {
+ if [ -n "$ctl_status_pid" ] && [ -f "$CTL_FIXTURE/launched" ] &&
+    [ ! -f "$CTL_FIXTURE/probe-tick" ]; then
+  : >"$CTL_FIXTURE/probe-tick"
+  wait "$ctl_status_pid" || :
+ else
+  command sleep "$@"
+ fi
+}
+`)
+	f.put(t, "bin/diablo", `#!/bin/sh
+echo "start diablo" >>"$CTL_FIXTURE/events"
+: >"$CTL_FIXTURE/launched"
+`, 0700)
+	f.put(t, "bin/dicmd", `#!/bin/sh
+echo "status diablo" >>"$CTL_FIXTURE/events"
+[ -f "$CTL_FIXTURE/launched" ] || exit 1
+if [ ! -f "$CTL_FIXTURE/first-probe" ]; then
+ : >"$CTL_FIXTURE/first-probe"
+ while [ ! -f "$CTL_FIXTURE/probe-tick" ]; do :; done
+ exit 1
+fi
+echo "ready diablo"
+`, 0700)
+	out, code := f.run(t, "start", "diablo")
+	if code != 0 || !strings.Contains(out, "diablo started") {
+		t.Errorf("start after one status tick: code %d output %q", code, out)
+	}
+	b, err := os.ReadFile(filepath.Join(f.dir, "events"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "status diablo\nstart diablo\nstatus diablo\nstatus diablo\n" {
+		t.Errorf("start must retry the failed post-launch request: %q", b)
+	}
 }
 
 // The fake client cannot reply before diablo-ctl enters its polling sleep.
