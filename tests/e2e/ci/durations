@@ -571,6 +571,7 @@ TestDspooloutNobatchRealtimeRestart 6.67
 TestDspooloutNobatchSlowWorkerKeepsActive 16.15
 TestDspooloutNobatchUnsetOptions 3.37
 TestDspooloutSeqLockFailure 0.14
+TestDspooloutUnknownOption 0.26
 TestDspoolrefeed 0.53
 TestDsyncgroupsAuthinfoUser281 0.01
 TestDsyncgroupsAuthinfoUser381NoPassword 0.01
