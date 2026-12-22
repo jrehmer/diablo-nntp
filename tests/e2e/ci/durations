@@ -436,6 +436,8 @@ TestDnewslinkGreetingWaitTerminated 0.16
 TestDnewslinkIhave437Rejects 0.01
 TestDnewslinkIHAVEFallback 0.04
 TestDnewslinkIHAVERefusedNotRead 0.04
+TestDnewslinkIhaveTryAgainLater 10.16
+TestDnewslinkIhaveTryAgainLaterRealtime 0.20
 TestDnewslinkKeptLongLineKeepsNewline 0.01
 TestDnewslinkLiteralPercentLabel 0.04
 TestDnewslinkLogAfterMarks 0.08
