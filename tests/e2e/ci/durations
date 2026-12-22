@@ -452,7 +452,7 @@ TestDnewslinkLiteralPercentLabel 0.04
 TestDnewslinkLogAfterMarks 0.08
 TestDnewslinkLogAfterMarksTwoPasses 0.05
 TestDnewslinkLongLineKeptInQueueRest 0.01
-TestDnewslinkLookAheadBeforeFlush 12.00
+TestDnewslinkLookAheadBeforeFlush 4.64
 TestDnewslinkLookupFailsAfterConnect 0.24
 TestDnewslinkManyAddresses 0.19
 TestDnewslinkModeReplyOutOfStep 0.03
