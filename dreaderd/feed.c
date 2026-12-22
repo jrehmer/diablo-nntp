@@ -224,7 +224,7 @@ NNAcceptArticleStart(Connection *conn, const char *msgid)
 	conn->co_IHaveMsgId = zallocStr(&conn->co_MemPool, msgid);
     }
     conn->co_Flags |= COF_INHEADER;
-    conn->co_Flags &= ~COF_WASCONTROL;
+    conn->co_Flags &= ~(COF_WASCONTROL|COF_DROPHEADER);
     conn->co_Flags |= COF_MAYNOTCLOSE;
     conn->co_ByteCounter = 0.0;
     conn->co_BytesHeader = 0;
@@ -325,7 +325,19 @@ NNAcceptArticle(Connection *conn)
 	    char ch = tolower((unsigned char)*buf);
 	    if (DOpts.ReaderNocem && (conn->co_Flags & COF_POST) == 0)
 		nocemHeaderLine(conn, buf, len);
-	    if (strcmp(buf, "\r") == 0 || len == 1) {	/* CRLF or LF only */
+	    /*
+	     * A header line dropped below (Bytes:, an Xref: not kept) sets
+	     * COF_DROPHEADER, and its continuation lines (those that start
+	     * with a space or TAB, RFC 5322 2.2.3) are dropped too: kept,
+	     * they would be read as a part of the header before it (after
+	     * Newsgroups:, as more groups).  The next line that does not
+	     * start so, a new header or the blank line, ends the drop.
+	     */
+	    if (ch != ' ' && ch != '\t')
+		conn->co_Flags &= ~COF_DROPHEADER;
+	    if (conn->co_Flags & COF_DROPHEADER) {
+		len = 0;
+	    } else if (strcmp(buf, "\r") == 0 || len == 1) {	/* CRLF or LF only */
 		conn->co_Flags &= ~COF_INHEADER;
 		if (DOpts.ReaderNocem && (conn->co_Flags & COF_POST) == 0 &&
 		    (conn->co_NcmState & (NCMS_GROUP|NCMS_SUBJ|NCMS_REFS)) ==
@@ -348,6 +360,7 @@ NNAcceptArticle(Connection *conn)
 		    (l = strtol(e, NULL, 10)) >= 0 && l < 0x7FFFFFFF)
 		    conn->co_LinesHeader = (int)l;
 		len = 0;
+		conn->co_Flags |= COF_DROPHEADER;
 	    } else if (ch == 'c' && strncasecmp(buf, "Control:", 8) == 0) {
 		conn->co_Flags |= COF_WASCONTROL;
 	    } else if (ch == 'x' && strncasecmp(buf, "Xref:", 5) == 0) {
@@ -356,10 +369,12 @@ NNAcceptArticle(Connection *conn)
 		 * have one at all (RFC 5537 3.5): NNPostBuffer refuses it.
 		 */
 		if (conn->co_Flags & COF_POST) {
-		    conn->co_Flags |= COF_POSTXREF;
+		    conn->co_Flags |= COF_POSTXREF|COF_DROPHEADER;
 		    len = 0;
-		} else if (ValidXRef(buf, len) < 0)
+		} else if (ValidXRef(buf, len) < 0) {
+		    conn->co_Flags |= COF_DROPHEADER;
 		    len = 0;
+		}
 	    }
 	}
 
@@ -397,13 +412,23 @@ NNAcceptArticle(Connection *conn)
 	    MBWrite(&conn->co_ArtBuf, buf, len);
 	}
     }
-    if (len <= 0) {
+    if (maxl > 0) {
+	/*
+	 * MBReadLine() ended the loop: -1 at the end of the input, 0 when
+	 * no whole line is there yet (it put the descriptor in RFds again)
+	 */
 	if (len < 0)
 	    NNTerminate(conn);
     } else {
 	/*
 	 * more lines were pending, wake us up immediately, after we've
-	 * processed some other people.
+	 * processed some other people.  Told by the line limit, not by
+	 * len: a header line dropped above leaves len 0, and when it is
+	 * the last line of the pass, MBReadLine() is not called again.  It
+	 * took the descriptor out of RFds, so without the bit in WFds the
+	 * connection would wait for the pass over all descriptors: about
+	 * every 30 seconds in a reader process, and in a feed-only process
+	 * only with readernocem and readernocemfetch on (else never).
 	 */
 	FD_SET(conn->co_Desc->d_Fd, &WFds);
     }
