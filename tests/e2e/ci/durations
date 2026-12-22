@@ -75,6 +75,8 @@ TestCanLockGenerateServerID 0.06
 TestCanLockVectors 0.00
 TestCheckgroupsAllDrop 0.19
 TestCheckgroupsChanges 0.08
+TestCheckgroupsCommandsQuoted 5.09
+TestCheckgroupsCommandsRunByDgrpctl 1.25
 TestCheckgroupsDrop 0.06
 TestCheckgroupsEmptyList 0.04
 TestCheckgroupsEveryLine 0.07
@@ -326,6 +328,7 @@ TestDexpirescoringLockFailure 1.31
 TestDexpireSecondPassHistory 0.23
 TestDexpireSpoolPathSlash 0.56
 TestDexpireUnreadableSpoolDir 0.37
+TestDgrpctlCheckgroupsCommandsQuoted 1.65
 TestDgrpctlCheckgroupsLongDescriptionStable 0.01
 TestDgrpctlCheckgroupsPrintsAfterUnlock 0.56
 TestDgrpctlGroupinfoLongDescription 0.01
@@ -833,6 +836,8 @@ TestPEMArticleNotRejectedAsBinary 0.04
 TestPgpArmorTrailingWhitespace 0.08
 TestPgpSignatureWithinSignedMessage 0.71
 TestPgpverify 0.05
+TestPgpverifySignedHeaderList 0.17
+TestPgpverifySignedHeaderListReader 0.55
 TestPipeliningFeederStreaming 0.06
 TestPipeliningReaderAlternating 0.09
 TestPipeliningReaderLarge 1.13
