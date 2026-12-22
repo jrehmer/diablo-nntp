@@ -209,20 +209,32 @@ func TestDgrpctlCheckgroupsCommandsQuoted(t *testing.T) {
 // its usage, and "-C file" ran no command.
 func TestDgrpctlArgsStartingWithC(t *testing.T) {
 	// the logged forms, run in a shell with dgrpctl in PATH, and what LIST NEWSGROUPS of
-	// dgrpctl must then have ("" for a group that must not be there)
+	// dgrpctl must then have ("" for a group that must not be there); setup is a list that
+	// "dgrpctl checkgroups exec" applies first (it makes the group with no -C argument)
 	for _, tc := range []struct {
 		name  string
+		setup string
 		lines []string
 		group string
 		desc  string
 	}{
-		{"description -C programming.", []string{`dgrpctl newgroup 'e2e.cdesc' y "" '-C programming.'`}, "e2e.cdesc", "-C programming."},
-		{"description -Cfoo", []string{`dgrpctl newgroup 'e2e.cdesc' y "" '-Cfoo'`}, "e2e.cdesc", "-Cfoo"},
-		{"group -C.x", []string{`dgrpctl newgroup '-C.x' y "" 'Starts with -C.'`}, "-C.x", "Starts with -C."},
-		{"group -C.x removed", []string{`dgrpctl newgroup '-C.x' y "" 'Starts with -C.'`, `dgrpctl rmgroup '-C.x'`}, "-C.x", ""},
+		{"description -C programming.", "", []string{`dgrpctl newgroup 'e2e.cdesc' y "" '-C programming.'`}, "e2e.cdesc", "-C programming."},
+		{"description -Cfoo", "", []string{`dgrpctl newgroup 'e2e.cdesc' y "" '-Cfoo'`}, "e2e.cdesc", "-Cfoo"},
+		{"group -C.x", "", []string{`dgrpctl newgroup '-C.x' y "" 'Starts with -C.'`}, "-C.x", "Starts with -C."},
+		{"group -C.x removed", "-C.x\tStarts with -C.\n", []string{`dgrpctl rmgroup '-C.x'`}, "-C.x", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := dgrpctlReaderSite(t)
+			if tc.setup != "" {
+				file := filepath.Join(s.Dir, "setup.txt")
+				if err := os.WriteFile(file, []byte(tc.setup), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				out := s.Run(t, "dgrpctl", "checkgroups", "exec", file)
+				if _, ok := iscDescriptions(strings.Split(s.Run(t, "dgrpctl", "listnewsgroups"), "\n"))[tc.group]; !ok {
+					t.Fatalf("checkgroups exec did not make %s:\n%s", tc.group, out)
+				}
+			}
 			for _, l := range tc.lines {
 				cmd := exec.Command("/bin/sh", "-c", l)
 				cmd.Dir = s.Dir
