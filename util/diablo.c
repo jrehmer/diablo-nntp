@@ -6008,6 +6008,15 @@ ArticleFileCacheFlush(time_t t)
  * removed could not be freed.  When no input is buffered and none arrives
  * within FEED_IDLE_CLOSE seconds, close them all; a busy feed never waits
  * that long.
+ *
+ * The history is the same: a session notices that dhisexpire replaced it only
+ * in a lookup or an update.  A quiet connection does neither, nor does one
+ * whose offers are all refused from the precommit cache, so it kept the
+ * removed history open.  Look before every command, and every FEED_IDLE_CLOSE
+ * seconds while waiting for one.  Not covered are the waits elsewhere, which
+ * have no limit: in bgets() for the rest of a command or an article, or in a
+ * compressed session when the input at hand gives no byte of one (the end of
+ * a flush), and in a write while the peer does not read our replies.
  */
 #define FEED_IDLE_CLOSE	10	/* seconds */
 
@@ -6015,13 +6024,11 @@ void
 ArticleFileIdle(Buffer *bi)
 {
     struct pollfd pfd;
-    int i;
+    int r;
 
     ArticleFileCacheFlush(time(NULL));
-    for (i = 0; i < MAXDIABLOFDCACHE; ++i)
-	if (AFAry[i].af_Fd >= 0)
-	    break;
-    if (i == MAXDIABLOFDCACHE || bi->bu_Beg < bi->bu_End)
+    HistoryCloseReplaced();
+    if (bi->bu_Beg < bi->bu_End)
 	return;
     /*
      * Compressed input not yet inflated, or inflated output still pending
@@ -6033,10 +6040,16 @@ ArticleFileIdle(Buffer *bi)
 	return;
     pfd.fd = bi->bu_Fd;
     pfd.events = POLLIN;
-    pfd.revents = 0;
-    if (poll(&pfd, 1, FEED_IDLE_CLOSE * 1000) == 0) {
-	ArticleFileCloseAll();
-	AFNum = 0;	/* every entry is closed: start the cache afresh */
+    while (!SessionExitReq) {
+	pfd.revents = 0;
+	r = poll(&pfd, 1, FEED_IDLE_CLOSE * 1000);
+	if (r > 0 || (r < 0 && errno != EINTR))
+	    return;	/* input, a closed connection or an error: bgets() */
+	if (r == 0) {
+	    ArticleFileCloseAll();
+	    AFNum = 0;	/* every entry is closed: start the cache afresh */
+	    HistoryCloseReplaced();
+	}
     }
 }
 

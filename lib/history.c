@@ -37,6 +37,7 @@
 
 Prototype int HistoryOpen(const char *fileName, int fastMode);
 Prototype int HistoryClose(void);
+Prototype void HistoryCloseReplaced(void);
 Prototype int HistoryShareLock(int fd, const char *fileName);
 Prototype int HistoryLookup(const char *msgid, History *h);
 Prototype int HistoryLookupByHash(hash_t hv, History *h);
@@ -230,6 +231,12 @@ HistoryOpen(const char *fileName, int hflags)
 							strerror(errno));
 	exit(1);
     }
+
+    /*
+     * Not for the programs we start: a log program (path_incominglog |prog)
+     * would keep a replaced history open as long as it runs.
+     */
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
 
     if (fstat(fd, &st) < 0) {
 	logit(LOG_ERR, "fstat %s failed", fileName);
@@ -661,6 +668,35 @@ historyReOpen(void)
     reopenWait();
 }
 
+/*
+ * HistoryCloseReplaced() - close the open history if dhisexpire has marked
+ * it dead and another file is at its name.  For a process that can
+ * go a long time without a lookup or an update, which are what notices a dead
+ * history otherwise: until then it keeps the old file open, and a removed
+ * file's space is not freed.
+ *
+ * Nothing is opened here: the next lookup or update opens the file at the
+ * name, as it does when it finds the history dead, and only that waits for a
+ * dhisexpire at work.  A dead history that is still at its name stays open
+ * (dhisexpire is copying the last records, or ran without -a): it can be
+ * marked alive again.  So does one whose name cannot be looked at now, or
+ * is relative: storing or reading an article changes the directory
+ * (cdopen()), so the name may lead to nothing or to another file.
+ */
+void
+HistoryCloseReplaced(void)
+{
+    struct stat a;
+    struct stat b;
+
+    if (HFd < 0 || HHeadMap == NULL || (HFlags & HGF_FAST) != 0 ||
+	HHeadMap->hmagic == HMagic || HistoryFileName[0] != '/')
+	return;
+    if (fstat(HFd, &a) == 0 && stat(HistoryFileName, &b) == 0 &&
+	(a.st_dev != b.st_dev || a.st_ino != b.st_ino))
+	HistoryClose();
+}
+
 /* Open HistoryFileName again, waiting up to 6 minutes for a new file. */
 static void
 reopenWait(void)
@@ -714,7 +750,7 @@ HistoryLookup(const char *msgid, History *nh)
     int r = -1;
     int counter = 0;
 
-    if (HHeadMap->hmagic != HMagic)
+    if (HHeadMap == NULL || HHeadMap->hmagic != HMagic)
 	historyReOpen();
 
     hv = msgidhash(msgid);
@@ -769,7 +805,7 @@ HistoryLookupByHash(hash_t hv, History *h)
     off_t off;
     int counter = 0;
 
-    if (HHeadMap->hmagic != HMagic)
+    if (HHeadMap == NULL || HHeadMap->hmagic != HMagic)
 	historyReOpen();
 
     hi = (hv.h1 ^ hv.h2) & HMask;
@@ -912,7 +948,7 @@ lockChain(hash_t hv)
     for (;;) {
 	off_t chainlock;
 
-	if (HHeadMap->hmagic != HMagic)
+	if (HHeadMap == NULL || HHeadMap->hmagic != HMagic)
 	    historyReOpen();
 	if (HFlags & HGF_FAST)
 	    return(0);
