@@ -1320,7 +1320,17 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
 	ExitCode = 1;
 	return(0);
     }
-    close(fd);
+    /*
+     * A failed close (EIO, a deferred NFS write error) can mean that the
+     * file is empty or cut.  gpgv would say NODATA then, and the notice
+     * would be refused for good: keep it for the next run instead.
+     */
+    if (close(fd) < 0) {
+	snprintf(why, whysz, "cannot write the temporary file: %s", strerror(errno));
+	unlink(tmpfile);
+	ExitCode = 1;
+	return(0);
+    }
 
     snprintf(keyArg, sizeof(keyArg), "--keyring=%s", KeyringPath);
     snprintf(homeEnv, sizeof(homeEnv), "HOME=%s", NewsHome);
