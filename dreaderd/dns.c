@@ -3770,12 +3770,14 @@ RenameAccessCache(void)
 }
 
 /*
- * The group list names of a readerdef, checked against the groupdefs once all
- * of dreader.access is read: a groupdef may come after the readerdef using it.
+ * The group list and authdef names of a readerdef, checked against the
+ * groupdefs and authdefs once all of dreader.access is read: a groupdef or
+ * authdef may come after the readerdef using it.
  */
 typedef struct GroupListRef {
     char gl_Reader[DEFNAMELEN];
     char gl_Names[3][DEFNAMELEN];	/* groups, listgroups, postgroups */
+    char gl_Auth[DEFNAMELEN];		/* auth */
     int gl_Line;			/* of the readerdef line */
 } GroupListRef;
 
@@ -3816,6 +3818,60 @@ checkGroupListRefs(GroupListRef *refs, int nrefs, char **names, int nnames)
     return(bad);
 }
 
+/*
+ * The same for the name of the authdef (D-512): SetAuthDetails() took the
+ * first authdef for one that is not there, normally the built-in DEFAULT,
+ * which asks for no login.
+ */
+static int
+checkAuthRefs(GroupListRef *refs, int nrefs, char **names, int nnames)
+{
+    int bad = 0;
+    int i;
+    int j;
+
+    for (i = 0; i < nrefs; ++i) {
+	if (strcmp(refs[i].gl_Auth, "DEFAULT") == 0)
+	    continue;
+	for (j = 0; j < nnames; ++j)
+	    if (strcmp(refs[i].gl_Auth, names[j]) == 0)
+		break;
+	if (j < nnames)
+	    continue;
+	logit(LOG_ERR, "dreader.access: readerdef %s (line %d): auth %s is not an authdef",
+		refs[i].gl_Reader, refs[i].gl_Line, refs[i].gl_Auth);
+	++bad;
+    }
+    return(bad);
+}
+
+/*
+ * addDefName() - add the name of a definition to the list for the checks
+ * above.  Returns -1 (logged) without memory for it.
+ */
+static int
+addDefName(char ***names, int *count, const char *name)
+{
+    char **n = realloc(*names, (*count + 1) * sizeof(*n));
+
+    if (n != NULL)
+	*names = n;
+    if (n == NULL || (n[*count] = strdup(name)) == NULL) {
+	logit(LOG_ERR, "dreader.access: out of memory");
+	return(-1);
+    }
+    ++*count;
+    return(0);
+}
+
+static void
+freeDefNames(char **names, int count)
+{
+    while (count > 0)
+	free(names[--count]);
+    free(names);
+}
+
 void
 InstallAccessCache(void) {
     struct stat st;
@@ -3843,10 +3899,12 @@ InstallAccessCache(void) {
     int postTrailerWarned = 0;	/* one obsolete-option warning per file read */
     int spoolHeadersWarned = 0;	/* the same for spoolheaders */
     int skiptail = 0;	/* the rest of a line longer than buf */
-    GroupListRef *glRefs = NULL;	/* the readerdefs' group list names */
+    GroupListRef *glRefs = NULL;	/* the readerdefs' group list and authdef names */
     int glRefCount = 0;
     char **grNames = NULL;	/* the groupdef names */
     int grNameCount = 0;
+    char **auNames = NULL;	/* the authdef names */
+    int auNameCount = 0;
     int rdLine = 0;		/* line of the current readerdef */
     time_t seen;
     char vsnewbuf[PATH_MAX];
@@ -4126,19 +4184,8 @@ InstallAccessCache(void) {
 		    break;
 		case OPT_GROUPS:
 		    fwrite(groupdef.gr_Name, strlen(groupdef.gr_Name) + 1, 1, grf);
-		    {
-			char **n = realloc(grNames, (grNameCount + 1) * sizeof(*grNames));
-
-			if (n == NULL || (n[grNameCount] = strdup(groupdef.gr_Name)) == NULL) {
-			    logit(LOG_ERR, "dreader.access: out of memory");
-			    parseError = 1;
-			    if (n != NULL)
-				grNames = n;
-			} else {
-			    grNames = n;
-			    ++grNameCount;
-			}
-		    }
+		    if (addDefName(&grNames, &grNameCount, groupdef.gr_Name) < 0)
+			parseError = 1;
 		    zfreeStr(&DnsMemPool, &groupdef.gr_Name);
 		    {
 			char buf[10];
@@ -4159,6 +4206,8 @@ InstallAccessCache(void) {
 		    bzero(&groupdef, sizeof(groupdef));
 		    break;
 		case OPT_AUTH:
+		    if (addDefName(&auNames, &auNameCount, authdef.au_Name) < 0)
+			parseError = 1;
 		    if (strcmp(authdef.au_Name, "DEFAULT") == 0) {
 			long fpos;
 			fpos = ftell(auf);
@@ -4187,6 +4236,7 @@ InstallAccessCache(void) {
 			    memcpy(r->gl_Names[0], readerdef.rd_Groups, DEFNAMELEN);
 			    memcpy(r->gl_Names[1], readerdef.rd_ListGroups, DEFNAMELEN);
 			    memcpy(r->gl_Names[2], readerdef.rd_PostGroups, DEFNAMELEN);
+			    memcpy(r->gl_Auth, readerdef.rd_Auth, DEFNAMELEN);
 			    r->gl_Line = rdLine;
 			}
 		    }
@@ -4915,10 +4965,11 @@ InstallAccessCache(void) {
 	writeError = 1;
     if (!readError && checkGroupListRefs(glRefs, glRefCount, grNames, grNameCount) > 0)
 	parseError = 1;
+    if (!readError && checkAuthRefs(glRefs, glRefCount, auNames, auNameCount) > 0)
+	parseError = 1;
     free(glRefs);
-    while (grNameCount > 0)
-	free(grNames[--grNameCount]);
-    free(grNames);
+    freeDefNames(grNames, grNameCount);
+    freeDefNames(auNames, auNameCount);
     /* source read failure, then bad content, then output failure, then the install */
     if (readError) {
 	logit(LOG_CRIT, "Unable to read %s (%s) - not updating",
@@ -5496,11 +5547,17 @@ SetAuthDetails(DnsRes *dres, char *which)
 		printf("Found %s in accessmap authlist\n", adp->au_Name);
 	    break;
 	}
-    /* The first auth list is no access */
+    /*
+     * No authdef of that name: no access.  A dreader.access with such a name
+     * is not installed (checkAuthRefs()), so this is an access cache that an
+     * earlier build made.  The first authdef stands for no login, so it is
+     * the readerdef that must give no rights.
+     */
     if (i >= accessmap.AuthCount) {
 	if (DebugOpt)
 	    printf("Unable to locate %s in accessmap authlist - USING NO ACCESS\n", rdp->rd_Auth);
 	adp = accessmap.AuthList;
+	dres->dr_ReaderDef = &EmptyReaderDef;
     }
     if (adp == NULL)
 	adp = &EmptyAuthDef;
