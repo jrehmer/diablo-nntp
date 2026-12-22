@@ -922,7 +922,7 @@ sharing: they contain system/process names and test-site log contents.
 | `TestDicmdWaitingBehindFlush` | diablo | D-461: a directory has the name of the queue file of the label broken, so diablo cannot open it; after an article for that label, two connections to the command socket are open before either sends anything. `flush` on the first is answered and that connection closed; `version` on the second must get `211 DIABLO Version` within 10 s. **Fails** on 77569938 (no reply and no close: the flush had closed the master's descriptor 0, the second connection got it, and 0 was taken for an accept() error); passes with either D-461 or D-462 fixed |
 | `TestFeederNewPeerBrokenQueue` | diablo | D-462: the same broken label, `path_incominglog NONE`; an article, a flush and another article on one connection, then a new peer must get its 200 greeting and 203 to MODE STREAM. **Fails** on 77569938 (closed without a greeting: its socket had the number 0, which the new session closed with the feed list) |
 | `TestFeederStdinBrokenQueue` | diablo | D-462, Linux: the master's descriptor 0 is still `/dev/null` (`/proc/<pid>/fd/0`) after an article for the broken label and a flush. **Fails** on 77569938 (closed) |
-| `TestFeederOtherLabelsBrokenQueue` | diablo | D-462: the broken label between two labels whose queue files can be opened, without and with `rtflush`, over several articles and flushes: another label's queue file is not disturbed. **Fails** on 77569938 |
+| `TestFeederOtherLabelsBrokenQueue` | diablo | D-462: the broken label between two labels whose queue files can be opened, without and with `rtflush`, over several articles and flushes: another label's queue file is not disturbed. **Fails** on 77569938 without `rtflush` |
 
 ## Running
 
