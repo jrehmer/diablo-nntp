@@ -10,9 +10,9 @@ import (
 )
 
 // A newgroup and a checkgroups change the status of a group that exists only from y to m and
-// back. n, x, j and "=group" (copied from another server by dsyncgroups, or set here) stay. A
-// group without a status counts as y, and "ym" as m (diablo-files(5)). See CtlStatusChange()
-// in dreaderd/control.c.
+// back. n, x, j and "=group" (copied from another server by dsyncgroups, or set here) stay. "ym"
+// counts as m (diablo-files(5)); a group without a status, which LIST ACTIVE shows as n, gets
+// one. See CtlStatusChange() in dreaderd/control.c.
 
 // localStatusGroups are the groups of these tests: the status, the flag the message gives and
 // the status after it.
@@ -44,15 +44,16 @@ func setLocalStatus(t *testing.T, s *Site, group, status string) {
 // TestCheckgroupsLocalStatus (D-473): a checkgroups that lists a group wrote y or m over its
 // status; the changes it does not make are not in the control log as commands either.
 func TestCheckgroupsLocalStatus(t *testing.T) {
-	const kept = "e2e.closed e2e.nopost e2e.junked e2e.alias e2e.same e2e.ym e2e.nostatus"
+	const kept = "e2e.closed e2e.nopost e2e.junked e2e.alias e2e.same e2e.ym e2e.nostatusalone"
 	setup := func(s *Site) {
 		for _, g := range localStatusGroups {
 			setLocalStatus(t, s, g.name, g.before)
 		}
 		setLocalStatus(t, s, "e2e.ym", "ym")
 		setLocalStatus(t, s, "e2e.nostatus", "")
+		setLocalStatus(t, s, "e2e.nostatusalone", "")
 	}
-	body := []string{"e2e.test\tTest.", "e2e.ym\tDescribed. (Moderated)", "e2e.nostatus\tDescribed."}
+	body := []string{"e2e.test\tTest.", "e2e.ym\tDescribed. (Moderated)", "e2e.nostatus\tDescribed.", "e2e.nostatusalone"}
 	for _, g := range localStatusGroups {
 		line := g.name + "\tDescribed."
 		if g.flag == "m" {
@@ -66,11 +67,11 @@ func TestCheckgroupsLocalStatus(t *testing.T) {
 		log            string
 	}{
 		{"made", "checkgroups:*:e2e.*:doit\n" + cgGroupLines, true,
-			">> Checkgroups: 0 to add, 2 to change, 0 to remove (limit 10): made"},
+			">> Checkgroups: 0 to add, 3 to change, 0 to remove (limit 10): made"},
 		{"over the limit", "/maxdocheckgroups/:*:*:1\ncheckgroups:*:e2e.*:doit\n" + cgGroupLines, false,
-			">> Checkgroups: 0 to add, 2 to change, 0 to remove (limit 1 for *): NOT made"},
+			">> Checkgroups: 0 to add, 3 to change, 0 to remove (limit 1 for *): NOT made"},
 		{"no newgroup line", "checkgroups:*:e2e.*:doit\n", false,
-			">> Checkgroups: 0 to add, 2 to change, 0 to remove: not allowed"},
+			">> Checkgroups: 0 to add, 3 to change, 0 to remove: not allowed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, log := cgControlSite(t, cgLogLine+tc.dcontrol, []string{"e2e.test"}, setup, "checkgroups", body...)
@@ -83,8 +84,13 @@ func TestCheckgroupsLocalStatus(t *testing.T) {
 					t.Errorf("%s: status %q before, %q after the checkgroups, want %q", g.name, g.before, got, want)
 				}
 			}
-			if ym, none := kpFields(t, s, "e2e.ym")["S"], kpFields(t, s, "e2e.nostatus")["S"]; ym != "ym" || none != "" {
-				t.Errorf("e2e.ym: status %q, want ym; e2e.nostatus: status %q, want none", ym, none)
+			if ym := kpFields(t, s, "e2e.ym")["S"]; ym != "ym" {
+				t.Errorf("e2e.ym: status %q, want ym", ym)
+			}
+			for g, want := range map[string]bool{"e2e.nostatus": tc.made, "e2e.nostatusalone": false} {
+				if got := kpFields(t, s, g)["S"]; got != "" && !want || got != "y" && want {
+					t.Errorf("%s: status %q after the checkgroups, want one (y): %v", g, got, want)
+				}
 			}
 			if d := iscDescriptions(iscList(t, s, "NEWSGROUPS"))["e2e.closed"]; d != "Described." {
 				t.Errorf("e2e.closed: description %q, want the one of the message", d)
@@ -97,7 +103,7 @@ func TestCheckgroupsLocalStatus(t *testing.T) {
 					t.Errorf("control log lacks %q", want)
 				}
 			}
-			for _, g := range []string{"e2e.tomod m", "e2e.unmod y"} {
+			for _, g := range []string{"e2e.tomod m", "e2e.unmod y", "e2e.nostatus y"} {
 				if strings.Contains(log, "dgrpctl modgroup "+g+" ") == tc.made {
 					t.Errorf("control log: the command for %s must be there only when the change is not made (made: %v)", g, tc.made)
 				}
