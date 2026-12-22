@@ -367,6 +367,7 @@ TestDiabloCtlNewHistory 4.28
 TestDiabloCtlNoKnownDaemon 1.33
 TestDiabloCtlNumbers 1.33
 TestDiabloCtlOnlyItsOwnSite 1.47
+TestDiabloCtlOptionalTrimRechecksSelectedDaemon 5.16
 TestDiabloCtlOptionsNotGlobbed 1.05
 TestDiabloCtlReader 1.46
 TestDiabloCtlRestartPreflightControls 24.65
