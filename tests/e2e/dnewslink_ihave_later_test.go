@@ -334,8 +334,8 @@ func TestDnewslinkIhaveTryAgainLater(t *testing.T) {
 // file is removed; "436 again": it is kept, with "20 entries not sent" in the log, and a batch
 // run of it, as dspoolout starts one, sends them.
 //
-// Fails before the fix: the first 436 closed the connection, the second one ended the realtime
-// dnewslink with every article unsent.
+// Fails before the fix: the 436 was taken for a lost connection, and as it answered the first
+// article on the connection, the realtime dnewslink ended with every article unsent.
 func TestDnewslinkIhaveTryAgainLaterRealtime(t *testing.T) {
 	const total = 40
 	for _, again := range []bool{false, true} {
