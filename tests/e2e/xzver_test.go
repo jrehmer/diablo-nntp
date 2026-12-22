@@ -18,16 +18,15 @@ import (
 	"github.com/go-while/nntp-testkit/client"
 )
 
-// xzverSite returns a reader site with 300 articles in e2e.test, and a reader connection that
-// has selected the group. Each article has a subject of 900 random characters, so that the
-// group's XZVER reply (over 200 KB compressed) does not fit into dreaderd's output buffer and
-// the socket buffers (txbufsize 512) of a client that does not read.
-func xzverSite(t *testing.T) (*Site, *client.Conn) {
+// xzverSite returns a reader site with the given dreader.access and 300 articles in e2e.test,
+// and a reader connection that has selected the group. Each article has a subject of 900 random
+// characters, so that the group's XZVER reply is over 200 KB compressed.
+func xzverSite(t *testing.T, access string) (*Site, *client.Conn) {
 	t.Helper()
 	const n = 300
 	const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-"
 	st, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: accessWith("txbufsize 512"),
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access,
 		Config: map[string]string{"readerthreads": "32"},
 		Files:  map[string]string{"dexpire.ctl": "*:x30:a1000\n"}})
 	rnd := rand.New(rand.NewSource(1))
@@ -64,7 +63,7 @@ func inflate(t *testing.T, c *client.Conn) ([]byte, error) {
 // TestXzverReply (D-454): the XZVER reply is a 224 line and one zlib stream, which holds the
 // lines XOVER sends and the final dot; the reply to the next command follows the stream.
 func TestXzverReply(t *testing.T) {
-	_, c := xzverSite(t)
+	_, c := xzverSite(t, DefaultReaderAccess)
 	c.ExpectCmd(224, "XOVER 1-")
 	want := c.RawUntilDot()
 	if n := bytes.Count(want, []byte("\r\n")); n != 301 {
@@ -92,7 +91,9 @@ func TestXzverHalfCloseFreesState(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("reads /proc/PID/status")
 	}
-	s, busy := xzverSite(t) // busy's commands make the reader's loop turn
+	// txbufsize 512: the reply must not fit into dreaderd's output buffer and the socket buffers.
+	// Only here: FreeBSD sends less than 10 KB/s with it.
+	s, busy := xzverSite(t, accessWith("txbufsize 512")) // busy's commands make the reader's loop turn
 	reader := readerPids(t, s, 1)[0]
 	exit := regexp.MustCompile(fmt.Sprintf(`\[%d/\d+\] \$ exit articles`, reader)) // not the feed's
 	exits := func() int { return len(exit.FindAllString(generalLog(s), -1)) }
