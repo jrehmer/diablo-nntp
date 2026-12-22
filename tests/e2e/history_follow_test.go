@@ -3,6 +3,7 @@ package e2e
 import (
 	testkit "github.com/go-while/nntp-testkit"
 	"github.com/go-while/nntp-testkit/client"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -154,9 +155,9 @@ func TestFeederDeadHistoryNotReplaced(t *testing.T) {
 				t.Fatalf("dhisexpire: %v\n%s", err, out)
 			}
 			if c.other {
-				q.MustSend("STAT " + id + "\r\n")
-				if line, err := q.ReadLine(); err != nil {
-					t.Fatalf("STAT in the other session: %q (%v)", line, err)
+				q.ExpectCmd(430, "STAT %s", id)
+				if made, _ := filepath.Glob(s.Dir + "/spool/news/D.*/dhistory"); len(made) == 0 {
+					t.Fatal("the other session made no history in the article directory; the test does not see what it should")
 				}
 			}
 			p.ExpectCmd(438, "CHECK %s", id)
