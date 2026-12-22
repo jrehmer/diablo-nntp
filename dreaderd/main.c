@@ -69,6 +69,7 @@ Prototype char *RTStatus;
 Prototype char *MyGroupHome;
 
 void HandleDnsThread(ForkDesc *desc);
+static void StartResult(int fd);
 static void StartDnsWorkers(void);
 void deleteDnsResHash(DnsRes *dres, ForkDesc *desc);
 int getReaderForkSlot(void);
@@ -229,7 +230,6 @@ static int ReaderOutSend(ForkDesc *reader, int fd, DnsRes *dres);
  * counted.  While the spare cannot be opened, the readers are not read.
  */
 static int HandbackSpareFd = -1;
-static void StartResult(int fd);
 static int HandbackSpareOpen(void);
 static void HandbackSpareMask(ForkDesc *desc);
 static fd_set *HandbackMaskFds;
@@ -868,8 +868,8 @@ main(int ac, char **av)
 	}
 #endif
 	setpgid(0, 0);
-    } else if (strcmp(GeneralLogPat, "SYSLOG") != 0) {
-	LogCopyFd = 2;	/* syslog() does it itself (LOG_PERROR) */
+    } else if (LOG_PERROR == 0 || strcmp(GeneralLogPat, "SYSLOG") != 0) {
+	LogCopyFd = 2;	/* syslog() does it itself with LOG_PERROR */
     }
 
     /*
@@ -888,11 +888,11 @@ main(int ac, char **av)
         gid_t gid;
 
         if (pw == NULL) {
-            perror("getpwnam('news')");
+            logit(LOG_ERR, "there is no user news");
             exit(1);
         }
         if (gr == NULL) {
-            perror("getgrnam('news')");
+            logit(LOG_ERR, "there is no group news");
             exit(1);
         }
         gid = gr->gr_gid;
