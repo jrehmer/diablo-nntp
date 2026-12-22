@@ -2609,9 +2609,8 @@ sub PrintReaderStats
 				$readergroups, $readerarts, $readerbytes, $readerposts,
 		print;
 	} else {
+		# PrintTableHeader has opened the table
 		print FILE <<EOT
-
-<table border=2>
 <tr>
 <td align="left"><b>Reader</b></td>
 <td align="right"><b>Connections</b></td>
@@ -2642,7 +2641,7 @@ EOT
 				$readerarts,"</td>\n<td align=\"right\">",
 				$readerbytes,"</td>\n<td align=\"right\">",
 				$readerposts,"</td></tr>\n";
-		print FILE "</table></P>";
+		print FILE "</table>\n";
 	}
 }
 sub PrintQueueStats

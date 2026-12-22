@@ -1,13 +1,14 @@
 #!/bin/sh
 # feeder-stats.pl counts reader sessions from the line dreaderd writes when a
-# connection closes:
+# connection closes (and once more when a client logs in with AUTHINFO):
 #   closed from [user/][ident@]<host> (<address>:<port>) groups=N arts=N
 #   bytes=N posts=N postbytes=N postfail=N vserv=<name> secs=N
 #   [utime=N stime=N][ proxied=1]
 # Each of the three kinds of time stamp has a session with and without the
 # vserv= field.  The reader table of the text and of the HTML report must show
 # the connections, groups, articles, bytes and posts per /24 (IPv4) or /48
-# (IPv6) and in total, and no session may be listed as curious activity.
+# (IPv6) and in total, and no session may be listed as curious activity.  The
+# HTML report must close every table it opens.
 # Usage: sh test-readers.sh [path/to/feeder-stats.pl]
 # Needs perl with Math::BigFloat; no news server, no network.
 LC_ALL=C; export LC_ALL	# the fixtures use English month names, as syslog does
@@ -81,6 +82,10 @@ if run "$T/out.html"; then
 			print "@f\n" if @f == 6 && $f[1] =~ /^\d+$/;
 		}' "$T/out.html" > "$T/got"
 	check HTML
+	opened=$(grep -c '<table' "$T/out.html")
+	closed=$(grep -c '</table>' "$T/out.html")
+	[ "$opened" = "$closed" ] ||
+		{ echo "FAIL: HTML: $opened lines open a table, $closed close one"; fail=1; }
 fi
 
 [ $fail = 0 ] && echo "ok: feeder-stats counts dreaderd's reader sessions" || exit 1
