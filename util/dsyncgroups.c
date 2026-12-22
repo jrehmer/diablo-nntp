@@ -50,7 +50,7 @@ KPDB  *KDBActive;
 
 int SyncOverwriteOpt = 0; /* allow remote info to replace existing info	*/
 int SyncDeleteOpt = 0;	/* delete local info not present on remote	*/
-int ListLinesDropped = 0; /* list lines too long for ReadListLine()	*/
+int ListLinesDropped = 0; /* overlong or malformed list lines	*/
 int GFileNoDot = 0;	/* the -G file's last non-blank line is no "." (D-328) */
 int GFileReadErr = 0;	/* errno of a read error on the -G file (D-328)	*/
 int SyncGroupsOpt = 0;	/* synchronize newsgroup names 			*/
@@ -206,9 +206,11 @@ CreateNewGroup(Group *group, int nowt)
     snprintf(num, sizeof(num), "%010lld", (long long)group->gr_EndNo);
     rn += snprintf(rec + rn, cap - rn, " NE=%s", num);
     vn += snprintf(vb + vn, vcap - vn, " NE=%s(%+lld)", num, (long long)group->gr_EndDiff);
-    snprintf(num, sizeof(num), "%010lld", (long long)group->gr_SynNo);
-    rn += snprintf(rec + rn, cap - rn, " NX=%s", num);
-    vn += snprintf(vb + vn, vcap - vn, " NX=%s(%+lld)", num, (long long)group->gr_SynDiff);
+    if (group->gr_State & GRF_SYNNO) {
+	snprintf(num, sizeof(num), "%010lld", (long long)group->gr_SynNo);
+	rn += snprintf(rec + rn, cap - rn, " NX=%s", num);
+	vn += snprintf(vb + vn, vcap - vn, " NX=%s(%+lld)", num, (long long)group->gr_SynDiff);
+    }
     if (group->gr_State & GRF_CTS) {
 	rn += snprintf(rec + rn, cap - rn, " CTS=%08x", nowt);
 	vn += snprintf(vb + vn, vcap - vn, " CTS=%08x", nowt);
@@ -218,7 +220,11 @@ CreateNewGroup(Group *group, int nowt)
 	vn += snprintf(vb + vn, vcap - vn, " LMTS=%08x", nowt);
     }
     if (flags) {
-	KPDBEncode(flags, enc, 3 * fl + 1);
+	/* Readers inspect S directly for the leading alias marker. */
+	if (flags[0] == '=' && ValidGroupName(flags + 1) >= 0)
+	    strcpy(enc, flags);
+	else
+	    KPDBEncode(flags, enc, 3 * fl + 1);
 	rn += snprintf(rec + rn, cap - rn, " S=%s", enc);
 	vn += snprintf(vb + vn, vcap - vn, " S=%s", flags);
     }
@@ -882,20 +888,7 @@ main(int ac, char **av)
 	int nowt = (int)time(NULL);
 
 	/*
-	 * A line that was dropped may have named a local group (LIST ACTIVE,
-	 * -G file, or LIST NEWSGROUPS, which also marks a group as listed):
-	 * the lists are incomplete, so a group missing from them is no proof
-	 * that the remote lacks it.  The same as a list without its "."
-	 * terminator, which ends the run above.
-	 */
-	if (SyncDeleteOpt && ListLinesDropped) {
-	    printf("%d list lines over 4095 bytes were skipped: not deleting groups (-D)\n",
-		ListLinesDropped);
-	    SyncDeleteOpt = 0;
-	}
-
-	/*
-	 * The same for a -G file whose last line that is not blank is not a
+	 * A -G file whose last line that is not blank is not a
 	 * "." line, or that was not read to its end: it may be cut short, and
 	 * a group it does not name is no proof that the remote lacks it
 	 * (D-328).  Creates and updates go on.
@@ -908,6 +901,19 @@ main(int ac, char **av)
 	if (SyncDeleteOpt && GFileNoDot) {
 	    printf("-G file %s has no \".\" line at its end: not deleting groups (-D)\n",
 		grpfile);
+	    SyncDeleteOpt = 0;
+	}
+
+	/*
+	 * A line that was dropped may have named a local group (LIST ACTIVE,
+	 * -G file, or LIST NEWSGROUPS, which also marks a group as listed):
+	 * the lists are incomplete, so a group missing from them is no proof
+	 * that the remote lacks it.  The same as a list without its "."
+	 * terminator, which ends the run above.
+	 */
+	if (SyncDeleteOpt && ListLinesDropped) {
+	    printf("%d list lines were skipped: not deleting groups (-D)\n",
+		ListLinesDropped);
 	    SyncDeleteOpt = 0;
 	}
 
@@ -1004,8 +1010,13 @@ main(int ac, char **av)
 			    printf(" LMTS=%s", lmtsBuf);
 		    }
 		    if (group->gr_Flags && group->gr_State & GRF_FLAGS) {
-			if (ForReal)
-			    KPDBWriteEncode(KDBActive, group->gr_GroupName, "S", group->gr_Flags, 0);
+			if (ForReal) {
+			    if (group->gr_Flags[0] == '=' &&
+				    ValidGroupName(group->gr_Flags + 1) >= 0)
+				KPDBWrite(KDBActive, group->gr_GroupName, "S", group->gr_Flags, 0);
+			    else
+				KPDBWriteEncode(KDBActive, group->gr_GroupName, "S", group->gr_Flags, 0);
+			}
 			if (VerboseOpt)
 			    printf(" S=%s",
 				(group->gr_Flags ? group->gr_Flags : "y"));
@@ -1026,6 +1037,10 @@ processLine(char *cmd, char *wild, int *count, int *ok)
 	char *gbeg;
 	char *gend;
 	char *flags;
+	char *extra;
+	char *end;
+	artno_t begNo;
+	artno_t endNo;
 	Group *grp;
 
 	if (strcmp(cmd, ".\r\n") == 0) {
@@ -1033,17 +1048,23 @@ processLine(char *cmd, char *wild, int *count, int *ok)
 		*ok = 1;
 	    return;
 	}
-	group = strtok(cmd, " \r\n");
-	gend  = strtok(NULL, " \r\n");
-	gbeg  = strtok(NULL, " \r\n");
-	flags = strtok(NULL, " \r\n");
+	group = strtok(cmd, " \t\r\n");
+	gend  = strtok(NULL, " \t\r\n");
+	gbeg  = strtok(NULL, " \t\r\n");
+	flags = strtok(NULL, " \t\r\n");
+	extra = strtok(NULL, " \t\r\n");
 
-	/*
-	 * a blank or short line has no group name or numbers: skip it
-	 */
-
-	if (group == NULL || gend == NULL || gbeg == NULL)
+	/* Blank lines and intentional wildcard exclusions lose no group. */
+	if (group == NULL)
 	    return;
+	if (wild && WildCmp(wild, group) != 0)
+	    return;
+
+	/* A malformed relevant line makes the list unsafe for deletion. */
+	if (gend == NULL || gbeg == NULL || flags == NULL || extra != NULL) {
+	    ++ListLinesDropped;
+	    return;
+	}
 
 	/*
 	 * the name comes from the remote (or the -G file): it becomes a key
@@ -1052,28 +1073,33 @@ processLine(char *cmd, char *wild, int *count, int *ok)
 	if (ValidGroupName(group) < 0) {
 	    SanitizeString(group);
 	    printf("Invalid group name - skipping : %s\n", group);
+	    ++ListLinesDropped;
 	    return;
 	}
 
-	/*
-	 * ignore group that does not match the wildcard, even though
-	 * the remote end is supposed to do this for us.
-	 */
-
-	if (wild && WildCmp(wild, group) != 0)
-	    return;
-
 	if (*gend == '-' || *gbeg == '-') {
 	    printf("Invalid group begin or end number - skipping : %s\n", group);
+	    ++ListLinesDropped;
+	    return;
+	}
+
+	endNo = strtoll(gend, &end, 10);
+	if (end == gend || *end != 0) {
+	    ++ListLinesDropped;
+	    return;
+	}
+	begNo = strtoll(gbeg, &end, 10);
+	if (end == gbeg || *end != 0) {
+	    ++ListLinesDropped;
 	    return;
 	}
 
 	grp = EnterGroup(
 	    2,
 	    group, 
-	    strtoll(gbeg, NULL, 10),
-	    strtoll(gend, NULL, 10),
-	    strtoll(gend, NULL, 10), /* end repeated */
+	    begNo,
+	    endNo,
+	    endNo, /* end repeated */
 	    -1,
 	    -1,
 	    flags, 
