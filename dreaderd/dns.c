@@ -1993,9 +1993,23 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	stprintf("dns auth search %s", ipname);
 
 	if (accessfile == 1) {
-	    if (readAccessLine(af,
+	    int r = readAccessLine(af,
 		    (char *)PatLibExpand(dres->dr_VServerDef->vs_AccessFile),
-		    &accessdef) != 1)
+		    &accessdef);
+
+	    /*
+	     * A bad line or a read error (logged) is not the end of the
+	     * file: the last match wins, so the lines read so far must not
+	     * decide without the rest, which may restrict this client.
+	     */
+	    if (r < 0) {
+		logit(LOG_ERR, "%s: not read to its end, client %s refused",
+			PatLibExpand(dres->dr_VServerDef->vs_AccessFile), ipname);
+		fclose(af);
+		dres->dr_Code = 0;
+		return;
+	    }
+	    if (r == 0)
 		break;
 	    alp = &accessdef;
 	} else if (accessfile == 2) {
@@ -2831,6 +2845,12 @@ sigSegVDNS(int sigNo)
         ;
 }   
 
+/*
+ * readAccessLine() - read the next access line of a vserver accessfile
+ *
+ * Returns 1 with the line in *adef, 0 at the end of the file, or -1 (logged)
+ * for a line that is no valid access line or when the file cannot be read.
+ */
 int
 readAccessLine(FILE *af, char *fname, AccessDef *adef)
 {
@@ -2841,9 +2861,19 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
     static char *val;
     char *p;
 
+    /* the file is opened for each client: count its lines from the start */
+    if (ftell(af) == 0)
+	linecount = 0;
+
     while (needread) {
-    	if (fgets(buf, sizeof(buf), af) == NULL)
+    	if (fgets(buf, sizeof(buf), af) == NULL) {
+	    if (ferror(af)) {
+		logit(LOG_CRIT, "Unable to read %s (%s)",
+				fname, strerror(errno));
+		return(-1);
+	    }
 	    return(0);
+	}
 	linecount++;
 	opt = buf;
 	while (isspace((unsigned char)*opt))
@@ -2851,6 +2881,9 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
 	if (*opt == '#' || *opt == '\n' || *opt == '\0')
 	    continue;
 	p = opt + 6;
+	/* only "access", no newline: what follows is left from another line */
+	if (*p == '\0')
+	    p[1] = '\0';
 	*p = '\0';
 	if (strcmp(opt, "access") == 0) {
 	   opt += 7;
@@ -2861,7 +2894,7 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
 	} else {
 	    logit(LOG_ERR, "%s: Invalid command %s in line %d",
 				fname, opt, linecount);
-	    return(0);
+	    return(-1);
 	}
     }
     /*
@@ -2871,7 +2904,7 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
 	logit(LOG_ERR, "%s: Missing wildmat in line %d",
 				fname, linecount);
 	needread = 1;
-	return(0);
+	return(-1);
     }
     if (needread) {
 	val = strtok(opt, " \t");
@@ -2880,7 +2913,7 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
 	    logit(LOG_ERR, "%s: Invalid readerdef in line %d",
 					fname, linecount);
 	    needread = 1;
-	    return(0);
+	    return(-1);
 	}
 	while (isspace((unsigned char)*val))
 	    val++;
@@ -2893,7 +2926,7 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
 	    logit(LOG_ERR, "%s: Invalid readerdef in line %d",
 					fname, linecount);
 	    needread = 1;
-	    return(0);
+	    return(-1);
 	}
 	p = strchr(val, '\n');
 	if (p)
@@ -2903,7 +2936,7 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
 	    logit(LOG_ERR, "%s: readerdef name too long in line %d",
 					fname, linecount);
 	    needread = 1;
-	    return(0);
+	    return(-1);
 	}
 	strcpy(adef->ad_Reader, val);
     }
@@ -2926,7 +2959,7 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
 		logit(LOG_ERR, "%s: Bad length for ident user %s in line %d",
 					fname, opt, linecount);
 		needread = 1;
-		return(0);
+		return(-1);
 	    }
 	    snprintf(adef->ad_IdentUser, sizeof(adef->ad_IdentUser), "%s", opt);
 	    opt = q;
@@ -2941,7 +2974,7 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
     logit(LOG_ERR, "%s: Bad length for access %s in line %d",
 					fname, opt, linecount);
     needread = 1;
-    return(0);
+    return(-1);
 }
 
 /*
