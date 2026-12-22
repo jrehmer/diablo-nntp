@@ -120,10 +120,11 @@ func TestDexpirecacheMarkers(t *testing.T) {
 			args     []string
 			swapOpen string
 		}{
-			{"inodes", []string{"-i", "1"}, "1"},
+			// Swap at removal, after the scan. Otherwise readdir can find
+			// the renamed empty file and select it for inode cleanup.
+			// With -i the scan itself opens the marker once.
+			{"inodes", []string{"-i", "1"}, "2"},
 			{"space", []string{"-f", "1"}, "1"},
-			// The inode candidate check opens the marker once during the scan.
-			// Replace it when the space pass opens it after the scan.
 			{"both", []string{"-i", "1", "-f", "1"}, "2"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
