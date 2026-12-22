@@ -373,7 +373,9 @@ TestDiabloCtlStopWithBadSettings 1.81
 TestDicmdConfig 0.04
 TestDicmdConfigInternalFilter 0.15
 TestDicmdConfigRejectArtsWithBareCR 0.03
+TestDicmdDescriptor0 0.15
 TestDicmdLongLine 0.03
+TestDicmdWaitingBehindFlush 0.09
 TestDidumpFollowReadError 0.27
 TestDidumpReadError 0.17
 TestDjoblogExitStatus 0.04
@@ -630,6 +632,9 @@ TestFeedSpamAliasLongPathElements 0.24
 TestFeedStatsHostLock 3.06
 TestFeedStatsLockFailure 0.26
 TestFeedWriteLongFirstPathElement 0.68
+TestFeederNewPeerBrokenQueue 0.14
+TestFeederOtherLabelsBrokenQueue 0.52
+TestFeederStdinBrokenQueue 0.08
 TestFilterBadRecordPassesLogged 10.03
 TestFilterFirstLineDotStuffed 5.92
 TestFilterUnreadArticlesJudged 5.52
