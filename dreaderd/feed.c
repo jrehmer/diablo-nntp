@@ -426,8 +426,9 @@ NNAcceptArticle(Connection *conn)
 	 * len: a header line dropped above leaves len 0, and when it is
 	 * the last line of the pass, MBReadLine() is not called again.  It
 	 * took the descriptor out of RFds, so without the bit in WFds the
-	 * connection would wait for the pass over all descriptors (about
-	 * 30 seconds in a reader process; none in a feed-only process).
+	 * connection would wait for the pass over all descriptors: about
+	 * every 30 seconds in a reader process, and in a feed-only process
+	 * only with readernocem and readernocemfetch on (else never).
 	 */
 	FD_SET(conn->co_Desc->d_Fd, &WFds);
     }
