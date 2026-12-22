@@ -3256,7 +3256,8 @@ openReceiptBlock(ReceiptScan *scan, artno_t base)
  * elsewhere (a resize may have moved it). A cancel or legacy expiry
  * marker has lost even the low bits. Require both the Message-ID hash
  * and the full number in this group's Xref before trusting such a row.
- * A trackonly row or unreadable header gives no such proof.
+ * New high trackonly rows carry the full number instead (WriteOverview).
+ * Older trackonly rows and unreadable headers give no such proof.
  */
 static int
 hasReceipt(ReceiptScan *scan, const OverArt *oa, artno_t no)
@@ -3276,13 +3277,16 @@ hasReceipt(ReceiptScan *scan, const OverArt *oa, artno_t no)
     if (OA_ARTVALID(oa)) {
 	if (!OA_ARTNOEQ(no, oa->oa_ArtNo))
 	    return(0);
-	if (no <= OA_ARTNOMASK + 1)
+	if (no <= OA_ARTNOMASK + 1 && !(pos == -1 && len == 0))
 	    return(1);
     } else if (oa->oa_ArtNo != -1 && oa->oa_ArtNo != -2) {
 	return(0);
     } else if (oa->oa_Lines < 0) {
 	return(expiredReceiptNo(oa) == no);
     }
+    if (pos == -1 && len == 0)
+	return(oa->oa_Lines == OA_ARTNOSET(no) &&
+	       oa->oa_ArtSize == (no >> 31) + INT_MIN);
     if (pos < 0 || len <= 0 || len > OVER_HMAPSIZE / 2)
 	return(0);
     if (entries <= 0 || (entries & (entries - 1)) != 0)
@@ -3333,7 +3337,7 @@ static void
 saveMarker(ReceiptScan *scan, int fd, long long index, OverArt *oa)
 {
     if (ForReal && (oa->oa_ArtNo == -1 || oa->oa_ArtNo == -2) &&
-	oa->oa_Lines >= 0 && oa->oa_Bytes > 0) {
+	oa->oa_Lines >= 0 && oa->oa_Bytes >= 0) {
 	artno_t no = slotReceiptNo(scan, oa, index);
 
 	if (no > 0)
@@ -4254,9 +4258,8 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
      *
      * If the rename fails, the old over. file must not stay as it is: its
      * data. files are gone and its offsets do not fit the new ones.  Write
-     * the new index into it in place instead, as ResizeGroup() does under
-     * the same lock.  The run still fails: something is wrong with the
-     * file system.
+     * the new index into it in place instead.  The run still fails:
+     * something is wrong with the file system.
      */
 
     if (DebugOpt > 1)

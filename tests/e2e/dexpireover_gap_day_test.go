@@ -125,6 +125,58 @@ func TestOverviewExpiryProvesWrappedReceipt(t *testing.T) {
 	}
 }
 
+// All three possible older arrivals have low number 1 in slot 1.
+// Only a receipt in the current turn can release the preceding gap.
+func TestOverviewExpiryWrappedTrackonly(t *testing.T) {
+	const first int64 = 1<<32 + 1
+	const last = first + 1
+	for _, tc := range []struct {
+		name   string
+		old    int64
+		cancel bool
+		wantNB int64
+	}{
+		{"current", first, false, last},
+		{"canceled", first, true, last},
+		{"previous turn", 1<<31 + 1, false, first - 1},
+		{"untagged", 1, false, first - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, spool := spoolStore(t)
+			cfg := trackonlyConfig(t)
+			cfg["readerxrefslavehost"] = PathHost
+			s := NewReaderSite(t, ReaderOptions{
+				Spool:  spool,
+				Config: cfg,
+				Files:  map[string]string{"dexpire.ctl": "*:x30:a512:i512:j512\n"},
+			})
+			oldID, liveID := msgID(t), msgID(t)
+			feedRaw(t, s, []string{oldID, liveID}, [][]string{
+				xrefOverviewArticle(oldID, tc.old),
+				xrefOverviewArticle(liveID, last),
+			}, false)
+			s.Proc.Stop()
+			s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", fmt.Sprintf("=%d", first-1))
+			checkOverviewGapRange(t, s, first-1, last, "")
+			if tc.cancel {
+				dcancelRun(t, s, fmt.Sprintf("e2e.test:%d\n", first), "-r")
+			}
+			index := overFilePath(t, s)
+			ageOverviewGapSlots(t, index, []int{1}, 40*24*time.Hour, tc.cancel)
+			out := s.Run(t, "dexpireover", "-y", "-NB", "-v")
+			checkOverviewGapRange(t, s, tc.wantNB, last, out)
+			if tc.old == first {
+				if row := s.Run(t, "dreadover", "e2e.test:2"); !strings.Contains(row, "(Article not found)") {
+					t.Fatalf("reported the live trackonly row for an earlier number: %s", row)
+				}
+				if row := s.Run(t, "dreadover", fmt.Sprintf("e2e.test:%d", last)); !strings.Contains(row, "(trackonly)") || strings.Contains(row, "bytes=") {
+					t.Fatalf("live trackonly article missing or reported a byte count: %s", row)
+				}
+			}
+		})
+	}
+}
+
 func TestOverviewExpiryAdvancesQuietCanceledGroup(t *testing.T) {
 	const last = 12
 	_, spool := spoolStore(t)

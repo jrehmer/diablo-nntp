@@ -1414,6 +1414,19 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	    else if (conn->co_LinesHeader >= 0)
 		ovart.oa_Lines = conn->co_LinesHeader + 1;
 
+	    /*
+	     * A trackonly row has no Xref to tell dexpireover which turn
+	     * of the 31-bit number arrived. Above the first turn use zero
+	     * header length (older writers counted the nonempty article),
+	     * and keep the full number in the two unused overview counts.
+	     * A cancel overwrites oa_ArtNo, so keep the low bits too.
+	     */
+	    if (DOpts.ReaderXOverMode == 2 && artNo > OA_ARTNOMASK + 1) {
+		ovart.oa_Bytes = 0;
+		ovart.oa_Lines = OA_ARTNOSET(artNo);
+		ovart.oa_ArtSize = (artNo >> 31) + INT_MIN;
+	    }
+
 	    if (ovpos < 0 ||
 		FilePreAllocSpace(ov->ov_OFd, ovpos, prealloc_ov,
 		    sizeof(ovart)) != 0 ||
@@ -1810,6 +1823,7 @@ GetOverRecord(OverInfo *ov, artno_t artno, int *plen, int *alen, int *plines, Ti
      * numbers k * 2^31 (OA_ARTNOEQ): a record has a time received (D-344).
      */
     if (oa == NULL || ! OA_ARTNOEQ(artno, oa->oa_ArtNo) || !OA_ARTVALID(oa) ||
+	(oa->oa_SeekPos == -1 && oa->oa_Bytes == 0) ||
 	oa->oa_Bytes > OVER_HMAPSIZE / 2) {
 	if (plen)
 	    *plen = 0;

@@ -2802,7 +2802,7 @@ Fixed (this PR): `main()` refuses a list that names a header twice (compared wit
 Tests: `TestOverviewResizeKeepsLiveRange`.
 
 ### D-492 Overview expiry can advance the first number past a pending article
-`util/dexpireover.c`, `ExpireByDays(), ExpireBySpool(), ExpireFromFile() and active writeback`: Expiry could pass an unfilled slot while its article was being written, then publish a first article number above the accepted article. It now retains unresolved gaps and rechecks the current range before writeback and stale-data decisions. A gap holds up cleanup until it is filled, falls outside the index or a higher article is known to have arrived more than a day ago. Expiry keeps that number and receipt time in the expired slot even for groups with shorter retention.
+`util/dexpireover.c`, `ExpireByDays(), ExpireBySpool(), ExpireFromFile() and active writeback`: Expiry could pass an unfilled slot while its article was being written, then publish a first article number above the accepted article. It now retains unresolved gaps and rechecks the current range before writeback and stale-data decisions. A gap holds up cleanup until it is filled, falls outside the index or a higher article is known to have arrived more than a day ago. Expiry keeps that number and receipt time in the expired slot even for groups with shorter retention. Above 2147483648, new `trackonly` entries use the fields for the line and byte counts to keep the full number. They have no stored header. The index size and version stay the same. Older entries with only the low 31 bits cannot prove which article arrived.
 Tests: `TestOverviewExpiryKeepsLateArticle`, `TestOverviewExpiryKeepsPendingWriter`, `TestOverviewExpiryPassesOldNumberGap`, `TestOverviewExpiryIgnoresMarkerFromPreviousRing`, `TestOverviewExpiryGapProofSurvivesShortRetention` and `TestOverviewExpiryBoundsMissingNumber`.
 
 ### D-493 Overview resizing keeps its exclusive lock during ordinary expiry
@@ -2818,7 +2818,7 @@ Tests: `TestOverviewResizeFailureRetainsIndex`.
 Tests: `TestOverviewRewriteContinuesAfterNumberAssigned`.
 
 ### D-496 An older Xref slave article can replace a newer overview slot
-`dreaderd/group.c`, `WriteOverview()`: Out-of-order Xref slave articles can address the same ring slot. The write path now checks whether an older article would displace a newer record before opening its data file and again under the exclusive index lock. Such an article is accepted without replacing the newer overview entry.
+`dreaderd/group.c`, `WriteOverview()`: Out-of-order Xref slave articles can address the same ring slot. The write path now checks whether an older article would displace a newer record before opening its data file and again under the exclusive index lock. Such an article is accepted without replacing the newer overview entry. If the highest article number is 10000 and the index has 512 slots, numbers below 9488 are skipped even in empty slots. At 9488 the slot contents decide. The incoming log distinguishes a skipped old number (`s`) from a duplicate (`d`).
 Tests: `TestOverviewLateSlotKeepsNewest, TestOverviewLateBacklogKeepsNewest and TestOverviewLateSlotAfterCancel`.
 
 ### D-497 A full temporary filesystem can terminate compressed overview reads
