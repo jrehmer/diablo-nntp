@@ -2896,6 +2896,20 @@ sigSegVDNS(int sigNo)
 }   
 
 /*
+ * isReaderDef() - does the access map in use have a readerdef of this name?
+ */
+static int
+isReaderDef(const char *name)
+{
+    int i;
+
+    for (i = 0; i < accessmap.ReaderCount; ++i)
+	if (strcmp(name, accessmap.ReaderList[i].rd_Name) == 0)
+	    return(1);
+    return(0);
+}
+
+/*
  * readAccessLine() - read the next access line of a vserver accessfile
  *
  * Returns 1 with the line in *adef, 0 at the end of the file, or -1 (logged)
@@ -2997,6 +3011,13 @@ nextline:
 	    adef->ad_MatchExit = 1;
 	}
 	strcpy(adef->ad_Reader, val);
+	/* an unknown name got the rights of the readerdef DEFAULT (D-529) */
+	if (!isReaderDef(adef->ad_Reader)) {
+	    logit(LOG_ERR, "%s: access in line %d: readerdef \"%s\" is not defined",
+					fname, linecount, adef->ad_Reader);
+	    needread = 1;
+	    goto nextline;
+	}
     }
     p = strchr(opt, ',');
     if (p != NULL) {
@@ -3824,16 +3845,23 @@ RenameAccessCache(void)
 }
 
 /*
- * The group list and authdef names of a readerdef, checked against the
- * groupdefs and authdefs once all of dreader.access is read: a groupdef or
- * authdef may come after the readerdef using it.
+ * The group list, authdef and vserverdef names of a readerdef, checked against
+ * the definitions once all of dreader.access is read: a definition may come
+ * after the readerdef using it.
  */
 typedef struct GroupListRef {
     char gl_Reader[DEFNAMELEN];
     char gl_Names[3][DEFNAMELEN];	/* groups, listgroups, postgroups */
     char gl_Auth[DEFNAMELEN];		/* auth */
+    char gl_Vserver[DEFNAMELEN];	/* vserver */
     int gl_Line;			/* of the readerdef line */
 } GroupListRef;
+
+/* the readerdef name of an access line, checked in the same way */
+typedef struct AccessRef {
+    char ar_Reader[DEFNAMELEN];
+    int ar_Line;
+} AccessRef;
 
 /*
  * A readerdef that names a group list no groupdef defines is an error (D-164):
@@ -3873,28 +3901,61 @@ checkGroupListRefs(GroupListRef *refs, int nrefs, char **names, int nnames)
     return(bad);
 }
 
+/* is name one of the definitions?  DEFAULT is always there, as above */
+static int
+isDefName(const char *name, char **names, int nnames)
+{
+    int j;
+
+    if (strcmp(name, "DEFAULT") == 0)
+	return(1);
+    for (j = 0; j < nnames; ++j)
+	if (strcmp(name, names[j]) == 0)
+	    return(1);
+    return(0);
+}
+
 /*
- * The same for the name of the authdef (D-512): SetAuthDetails() took the
- * first authdef for one that is not there, normally the built-in DEFAULT,
- * which asks for no login.
+ * The same for the names of the authdef (D-512) and the vserverdef (D-529):
+ * SetAuthDetails() took the first authdef for one that is not there, normally
+ * the built-in DEFAULT, which asks for no login.
  */
 static int
-checkAuthRefs(GroupListRef *refs, int nrefs, char **names, int nnames)
+checkReaderRefs(GroupListRef *refs, int nrefs, char **auNames, int nau, char **vsNames, int nvs)
 {
     int bad = 0;
     int i;
-    int j;
 
     for (i = 0; i < nrefs; ++i) {
-	if (strcmp(refs[i].gl_Auth, "DEFAULT") == 0)
+	if (!isDefName(refs[i].gl_Auth, auNames, nau)) {
+	    logit(LOG_ERR, "dreader.access: readerdef %s (line %d): auth %s is not an authdef",
+		    refs[i].gl_Reader, refs[i].gl_Line, refs[i].gl_Auth);
+	    ++bad;
+	}
+	if (!isDefName(refs[i].gl_Vserver, vsNames, nvs)) {
+	    logit(LOG_ERR, "dreader.access: readerdef %s (line %d): vserver %s is not a vserverdef",
+		    refs[i].gl_Reader, refs[i].gl_Line, refs[i].gl_Vserver);
+	    ++bad;
+	}
+    }
+    return(bad);
+}
+
+/*
+ * And for the readerdef of an access line (D-529): the clients of the line got
+ * the rights of the readerdef DEFAULT.
+ */
+static int
+checkAccessRefs(AccessRef *refs, int nrefs, char **rdNames, int nrd)
+{
+    int bad = 0;
+    int i;
+
+    for (i = 0; i < nrefs; ++i) {
+	if (isDefName(refs[i].ar_Reader, rdNames, nrd))
 	    continue;
-	for (j = 0; j < nnames; ++j)
-	    if (strcmp(refs[i].gl_Auth, names[j]) == 0)
-		break;
-	if (j < nnames)
-	    continue;
-	logit(LOG_ERR, "dreader.access: readerdef %s (line %d): auth %s is not an authdef",
-		refs[i].gl_Reader, refs[i].gl_Line, refs[i].gl_Auth);
+	logit(LOG_ERR, "dreader.access: access in line %d: readerdef \"%s\" is not defined",
+		refs[i].ar_Line, refs[i].ar_Reader);
 	++bad;
     }
     return(bad);
@@ -3986,12 +4047,18 @@ InstallAccessCache(void) {
     int postTrailerWarned = 0;	/* one obsolete-option warning per file read */
     int spoolHeadersWarned = 0;	/* the same for spoolheaders */
     int skiptail = 0;	/* the rest of a line longer than buf */
-    GroupListRef *glRefs = NULL;	/* the readerdefs' group list and authdef names */
+    GroupListRef *glRefs = NULL;	/* the names in the readerdefs */
     int glRefCount = 0;
+    AccessRef *acRefs = NULL;	/* the readerdef names in the access lines */
+    int acRefCount = 0;
     char **grNames = NULL;	/* the groupdef names */
     int grNameCount = 0;
     char **auNames = NULL;	/* the authdef names */
     int auNameCount = 0;
+    char **rdNames = NULL;	/* the readerdef names */
+    int rdNameCount = 0;
+    char **vsNames = NULL;	/* the vserverdef names */
+    int vsNameCount = 0;
     int rdLine = 0;		/* line of the current readerdef */
     time_t seen;
     char vsnewbuf[PATH_MAX];
@@ -4263,6 +4330,10 @@ InstallAccessCache(void) {
 				    logit(LOG_ERR, "dreader.access: vserverdef %s: a canlockuser secret is also a canlockadmin secret, they must differ",
 						vserver.vs_Name);
 		    }
+		    if (addDefName(&vsNames, &vsNameCount, vserver.vs_Name) < 0) {
+			readError = 1;	/* no memory: no fault of the file */
+			readErrno = ENOMEM;
+		    }
 		    if (strcmp(vserver.vs_Name, "DEFAULT") == 0) {
 			long fpos;
 			fpos = ftell(vsf);
@@ -4291,7 +4362,7 @@ InstallAccessCache(void) {
 		    }
 		    fwrite(groupdef.gr_Name, strlen(groupdef.gr_Name) + 1, 1, grf);
 		    if (addDefName(&grNames, &grNameCount, groupdef.gr_Name) < 0) {
-			readError = 1;	/* no memory: no fault of the file */
+			readError = 1;
 			readErrno = ENOMEM;
 		    }
 		    zfreeStr(&DnsMemPool, &groupdef.gr_Name);
@@ -4347,8 +4418,13 @@ InstallAccessCache(void) {
 			    memcpy(r->gl_Names[1], readerdef.rd_ListGroups, DEFNAMELEN);
 			    memcpy(r->gl_Names[2], readerdef.rd_PostGroups, DEFNAMELEN);
 			    memcpy(r->gl_Auth, readerdef.rd_Auth, DEFNAMELEN);
+			    memcpy(r->gl_Vserver, readerdef.rd_Vserver, DEFNAMELEN);
 			    r->gl_Line = rdLine;
 			}
+		    }
+		    if (addDefName(&rdNames, &rdNameCount, readerdef.rd_Name) < 0) {
+			readError = 1;
+			readErrno = ENOMEM;
 		    }
 		    if (strcmp(readerdef.rd_Name, "DEFAULT") == 0) {
 			long fpos;
@@ -5020,6 +5096,19 @@ InstallAccessCache(void) {
 		accessdef.ad_MatchExit = 1;
 	    }
 	    strncpy(accessdef.ad_Reader, p, sizeof(accessdef.ad_Reader) - 1);
+	    {
+		AccessRef *r = realloc(acRefs, (acRefCount + 1) * sizeof(*acRefs));
+
+		if (r == NULL) {
+		    readError = 1;
+		    readErrno = ENOMEM;
+		} else {
+		    acRefs = r;
+		    r += acRefCount++;
+		    memcpy(r->ar_Reader, accessdef.ad_Reader, DEFNAMELEN);
+		    r->ar_Line = linecount;
+		}
+	    }
 	    p = strtok(val, ",");
 	    p = strtok(NULL, ",");
 	    for (q = val; q != NULL; q = p, p = strtok(NULL, ",")) {
@@ -5078,11 +5167,16 @@ InstallAccessCache(void) {
 	writeError = 1;
     if (!readError && checkGroupListRefs(glRefs, glRefCount, grNames, grNameCount) > 0)
 	parseError = 1;
-    if (!readError && checkAuthRefs(glRefs, glRefCount, auNames, auNameCount) > 0)
+    if (!readError && checkReaderRefs(glRefs, glRefCount, auNames, auNameCount, vsNames, vsNameCount) > 0)
+	parseError = 1;
+    if (!readError && checkAccessRefs(acRefs, acRefCount, rdNames, rdNameCount) > 0)
 	parseError = 1;
     free(glRefs);
+    free(acRefs);
     freeDefNames(grNames, grNameCount);
     freeDefNames(auNames, auNameCount);
+    freeDefNames(rdNames, rdNameCount);
+    freeDefNames(vsNames, vsNameCount);
     /* source read failure, then bad content, then output failure, then the install */
     if (readError) {
 	logit(LOG_CRIT, "Unable to read %s (%s) - not updating",
@@ -5667,7 +5761,7 @@ SetAuthDetails(DnsRes *dres, char *which)
 	}
     /*
      * No authdef of that name: no access.  A dreader.access with such a name
-     * is not installed (checkAuthRefs()), so this is an access cache that an
+     * is not installed (checkReaderRefs()), so this is an access cache that an
      * earlier build made.  The first authdef stands for no login, so it is
      * the readerdef that must give no rights.
      */

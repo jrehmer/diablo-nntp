@@ -139,6 +139,20 @@ func TestAccessAuthNotDefined(t *testing.T) {
 	wantNoStart(t, s, nil, "dreader.access: readerdef members (line 12): auth staffx is not an authdef")
 }
 
+// TestAccessUndefinedNames (D-529): an access line whose readerdef is not defined, and a
+// readerdef whose vserverdef is not, are errors too: their clients got the DEFAULT one, without a
+// word in the log. A definition may come after its use.
+func TestAccessUndefinedNames(t *testing.T) {
+	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true, Access: accessRulesHead +
+		"readerdef lost\n    read yes\n    vserver nosuchhost\nend\naccess 127.0.0.1 rp\naccess 192.0.2.1 |nobdy\n"})
+	wantNoStart(t, s, nil, "dreader.access: readerdef lost (line 8): vserver nosuchhost is not a vserverdef",
+		`dreader.access: access in line 13: readerdef "nobdy" is not defined`)
+
+	s = accessRulesSite(t, "access 127.0.0.1 late\nreaderdef late\n    read yes\n    vserver v\nend\n"+
+		"vserverdef v\n    hostname late.example\nend\n")
+	wantVserverGreeting(t, s, "201 late.example ", "definitions after their use")
+}
+
 // TestAccessGroupdefDefault (D-513): a groupdef DEFAULT is the list of a readerdef without a
 // groups line, in place of the built-in one with every group. It had no effect.
 func TestAccessGroupdefDefault(t *testing.T) {

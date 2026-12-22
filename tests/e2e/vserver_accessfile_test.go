@@ -165,6 +165,9 @@ var vserverAccessUnusableLines = []struct{ name, line, log, logMain string }{
 	{"no readerdef", "access 127.0.0.1\n", "Invalid readerdef in", "Invalid readerdef for access 127.0.0.1"},
 	{"no readerdef, CRLF", "access 127.0.0.1\r\n", "Invalid readerdef in", "Invalid readerdef for access 127.0.0.1"},
 	{"hash for the readerdef", "access 127.0.0.1 # rp\n", "Invalid readerdef in", ""},
+	{"unknown readerdef", "access 127.0.0.1 nosuch\n", `readerdef "nosuch" is not defined`, ""},
+	{"unknown readerdef after |", "access 127.0.0.1 |nosuch\n", `readerdef "nosuch" is not defined`, ""},
+	{"no readerdef after |", "access 127.0.0.1 |\n", `readerdef "" is not defined`, ""},
 	{"long readerdef", "access 127.0.0.1 " + strings.Repeat("r", 128) + "\n",
 		"readerdef name too long in", "Invalid readerdef for access 127.0.0.1"},
 	{"long readerdef after |", "access 127.0.0.1 |" + strings.Repeat("r", 127) + "\n",
@@ -220,26 +223,16 @@ func TestVserverAccessFileOnlyAccessAtEnd(t *testing.T) {
 	wantVserverGreeting(t, s, "201 own.example ", "after another access line")
 }
 
-// TestVserverAccessFileDefaultReaderdef (D-477): "|" without a name after it gives the rights of
-// the DEFAULT readerdef, as any name does that no readerdef has, in an accessfile as in
-// dreader.access; after the "|" the search ends.
+// TestVserverAccessFileDefaultReaderdef (D-476): the name DEFAULT stands for the readerdef of that
+// name in an accessfile as in dreader.access, also after a "|".
 func TestVserverAccessFileDefaultReaderdef(t *testing.T) {
 	const def = "readerdef DEFAULT\n    read yes\nend\n"
+	const lines = "access * none\naccess 127.0.0.1 |DEFAULT\naccess * none\n"
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: def + vserverAccessFileAccess,
-		Files: map[string]string{"access.own": "access * ro\n"}})
-	for _, c := range []struct{ name, lines, want string }{
-		{"only |", "access * none\naccess 127.0.0.1 |\naccess * none\n", "201 own.example "},
-		{"only |, no match", "access 192.0.2.1 |\naccess * rp\n", "200 own.example "},
-
-		{"unknown name", "access * none\naccess 127.0.0.1 nosuch\n", "201 own.example "},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			s.WriteFile(t, "access.own", c.lines)
-			wantVserverGreeting(t, s, c.want, "accessfile")
-			main := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: def + vserverAccessDefs("") + c.lines})
-			wantVserverGreeting(t, main, c.want, "the same lines in dreader.access")
-		})
-	}
+		Files: map[string]string{"access.own": lines}})
+	wantVserverGreeting(t, s, "201 own.example ", "accessfile")
+	main := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: def + vserverAccessDefs("") + lines})
+	wantVserverGreeting(t, main, "201 own.example ", "the same lines in dreader.access")
 }
 
 // TestVserverAccessFileBadLineAtLogin (D-477): the accessfile is read again when a client logs

@@ -15,6 +15,7 @@ TestAccessLongWelcomeCut 0.05
 TestAccessMapEmptyDeniesNoCrash 0.28
 TestAccessListIdentUser 0.06
 TestAccessStopOtherRealm 0.07
+TestAccessUndefinedNames 0.10
 TestAdmActsync 0.04
 TestAdmBiweeklyAtrim 0.15
 TestAdmDailyAtrim 0.15
