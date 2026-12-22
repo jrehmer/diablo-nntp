@@ -21,6 +21,7 @@ func TestCheckgroupsListedGroupsStay(t *testing.T) {
 		{"e2e.gone", "y", nil, "", ""},
 		{"e2e.described", "y", []string{"e2e.described\tTheirs."}, "y", "Theirs."},
 		{"e2e.alone", "y", []string{"e2e.alone"}, "y", ours},
+		{"e2e.alonemod", "m", []string{"e2e.alonemod"}, "y", ours}, // no "(Moderated)" is unmoderated
 		{"e2e.tab", "y", []string{"e2e.tab\t"}, "y", ours},
 		{"e2e.long", "y", []string{"e2e.long\t" + d(590)}, "y", d(255)},
 		{"e2e.longmod", "m", []string{"e2e.longmod\t" + d(590) + " (Moderated)"}, "m", d(255)},
@@ -36,7 +37,7 @@ func TestCheckgroupsListedGroupsStay(t *testing.T) {
 	for _, g := range groups {
 		body = append(body, g.lines...)
 	}
-	s, log := cgControlSite(t, cgLogLine+"checkgroups:*:*:doit\n"+cgGroupLines, []string{"e2e.test"}, func(s *Site) {
+	s, log := cgControlSite(t, cgLogLine+"/maxdocheckgroups/:*:*:20\ncheckgroups:*:*:doit\n"+cgGroupLines, []string{"e2e.test"}, func(s *Site) {
 		for _, g := range groups {
 			if g.before != "" {
 				s.Run(t, "dgrpctl", "newgroup", g.name, g.before, "", ours)
