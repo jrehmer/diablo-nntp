@@ -576,6 +576,10 @@ main(int ac, char **av)
     OpenLog("newslink", (DebugOpt > 0? LOG_PERROR: 0) | LOG_NDELAY | LOG_PID);
     LoadDiabloConfig(ac, av);
 
+    /* the file of dspoolout -f, for FeedLabelGone() */
+    if (getenv("DSPOOLOUT_DNEWSFEEDS") != NULL)
+	DNewsfeedsPat = getenv("DSPOOLOUT_DNEWSFEEDS");
+
     for (i = 1; i < ac; ++i) {
 	char *ptr = av[i];
 
