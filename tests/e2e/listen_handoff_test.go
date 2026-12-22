@@ -57,9 +57,14 @@ const listenFDArg = "@listenfd@"
 // caller hands it to the daemon with startOnListener, or closes it.
 func listenFree(tb testing.TB) *net.TCPListener {
 	tb.Helper()
+	return listenFreeOn(tb, "127.0.0.1")
+}
+
+func listenFreeOn(tb testing.TB, host string) *net.TCPListener {
+	tb.Helper()
 	for range 100 {
 		port := testkit.FreePort(tb) // also skips a port in use on 0.0.0.0 or [::]
-		l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		l, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 		if errors.Is(err, syscall.EADDRINUSE) {
 			continue // taken since FreePort closed it; nothing has been started on it
 		}
@@ -69,26 +74,40 @@ func listenFree(tb testing.TB) *net.TCPListener {
 		tb.Cleanup(func() { l.Close() }) // when the test fails before the daemon has it
 		return l.(*net.TCPListener)
 	}
-	tb.Fatalf("listen: no free port of 127.0.0.1 in 100 tries")
+	tb.Fatalf("listen: no free port of %s in 100 tries", host)
 	return nil
 }
 
-// listenOn opens a listening socket on addr, the address of a site whose daemon is not
-// running (written with NoStart, or stopped to be started again).
-func listenOn(tb testing.TB, addr string) *net.TCPListener {
+// listenOn opens a listening socket on s.Addr, for a site whose daemon is not running
+// (written with NoStart, or stopped to be started again). Nothing holds the port until then:
+// when a socket of a parallel test has it, the site moves to a free one of the same host and
+// s.Addr changes (D-465). The daemon is handed the socket, so the port in its -P does not
+// matter.
+func listenOn(tb testing.TB, s *Site) *net.TCPListener {
 	tb.Helper()
-	l, err := net.Listen("tcp", addr)
+	l, err := net.Listen("tcp", s.Addr)
+	if errors.Is(err, syscall.EADDRINUSE) {
+		host, _, err := net.SplitHostPort(s.Addr)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		free := listenFreeOn(tb, host)
+		addr := net.JoinHostPort(host, strconv.Itoa(free.Addr().(*net.TCPAddr).Port)) // free.Addr() has no zone
+		tb.Logf("the site's address %s is taken, it moves to %s", s.Addr, addr)
+		s.Addr = addr
+		return free
+	}
 	if err != nil {
-		tb.Fatalf("listen on the site's address %s: %v", addr, err)
+		tb.Fatalf("listen on the site's address %s: %v", s.Addr, err)
 	}
 	return l.(*net.TCPListener)
 }
 
 // startOnListener starts the daemon of o with startSiteTCP and hands it l, a listening
-// socket on addr: listenFDArg in o.Args becomes its descriptor (diablo and dreaderd: "-b",
+// socket on s.Addr: listenFDArg in o.Args becomes its descriptor (diablo and dreaderd: "-b",
 // listenFDArg). o.Path may be a wrapper (/bin/sh -c '... exec "$@"', taskset) that execs
 // the daemon; the descriptor stays open across exec. l is closed when the daemon has it.
-func startOnListener(tb testing.TB, l *net.TCPListener, o proc.Options, addr string) *proc.Process {
+func startOnListener(tb testing.TB, l *net.TCPListener, o proc.Options, s *Site) *proc.Process {
 	tb.Helper()
 	defer l.Close()
 	if !slices.Contains(o.Args, listenFDArg) {
@@ -117,7 +136,7 @@ func startOnListener(tb testing.TB, l *net.TCPListener, o proc.Options, addr str
 		env = append(env, e)
 	}
 	o.Env = append(env, listenHandoffEnv+"="+sock)
-	p := startSiteTCP(tb, o, addr)
+	p := startSiteTCP(tb, o, s.Addr)
 	// The daemon greeted on l, so the handoff is done.
 	if err := <-sent; err != nil {
 		tb.Fatalf("hand the listening socket to %s: %v", filepath.Base(o.Args[0]), err)
@@ -219,6 +238,31 @@ func execOnListener(sock string, args []string) error {
 		}
 	}
 	return syscall.Exec(path, argv, env)
+}
+
+// TestSiteMovesFromTakenPort (D-465): a reader site is written without a running dreaderd,
+// and another socket listens on its port, as one of a parallel test can. startReader must
+// start dreaderd on another port, s.Addr must name that one, and the greeting there must come
+// from this site's dreaderd. Before, the test ended with "listen on the site's address ...:
+// address already in use".
+func TestSiteMovesFromTakenPort(t *testing.T) {
+	_, spool := spoolStore(t)
+	host := "moved." + PathHost
+	access := strings.Replace(DefaultReaderAccess, "hostname "+PathHost, "hostname "+host, 1)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access, NoStart: true})
+	other := listenOn(t, s)
+	defer other.Close()
+	taken := other.Addr().String()
+	s.Addr = taken
+	startReader(t, s, "["+strings.Replace(taken, ":", "]:", 1))
+	if s.Addr == taken {
+		t.Fatalf("the site is still on %s, where another socket listens", taken)
+	}
+	c := s.Reader(t)
+	if f := strings.Fields(c.Greeting); len(f) < 2 || f[1] != host {
+		t.Fatalf("greeting on %s: %q, want one from %s (this site's dreaderd)", s.Addr, c.Greeting, host)
+	}
+	c.ExpectCmd(205, "QUIT")
 }
 
 // TestSitesOwnTheirPorts: reader sites started at the same time each answer on their own

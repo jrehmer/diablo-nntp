@@ -202,7 +202,7 @@ func startReaderConfigNames(t *testing.T, s *Site) {
 	_, port, _ := strings.Cut(s.Addr, ":")
 	o := readerProc(s, "[127.0.0.1]:"+port)
 	o.Args = []string{"-d", "-P", "[127.0.0.1]:" + port, "-b", listenFDArg}
-	s.Proc = startOnListener(t, listenOn(t, s.Addr), o, s.Addr)
+	s.Proc = startOnListener(t, listenOn(t, s), o, s)
 }
 
 // configNamesSite writes a reader site with these diablo.config lines and noNamesAccess and
