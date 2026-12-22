@@ -507,6 +507,15 @@ rewriteFile(HistoryList *hl_file)
     printf("Rewriting: %s\n", opath);
 
     if ((oldf = open(opath, O_RDONLY)) == -1) {
+	if (errno == ENOENT) {
+	    /*
+	     * No such file (dexpire removes whole spool directories and
+	     * leaves the history entries): its articles are already gone,
+	     * nothing to rewrite, not a failure.
+	     */
+	    printf("Already removed: %s\n", opath);
+	    return;
+	}
 	fprintf(stderr, "Cannot open %s : %s\n", opath, strerror(errno));
 	SpoolFailed = 1;
 	return;

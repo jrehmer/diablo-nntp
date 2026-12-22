@@ -320,6 +320,9 @@ run, was killed by a signal or failed without saying anything about a
 signature, the history or an overview index could not be updated, or the
 file could not be removed) is left in the queue, logged, and not tried
 again in that run; the next run tries it.
+A notice in which gpgv finds no signature (status line
+.BR NODATA )
+is no such error: it is refused and removed.
 Then dnocem lets the lock go and looks at the queue once more, and takes
 the lock again when a notice is waiting.  The daemons rename a notice
 into the queue before they start dnocem, so a notice queued while a run
@@ -374,6 +377,9 @@ start with "dry run:".
 0 when every notice was read and handled, whether it was accepted or
 refused (a notice larger than feedermaxartsize or with a NUL byte counts as
 refused);
+a notice in which gpgv finds no signature (status line
+.BR NODATA )
+counts as refused too;
 1 for a usage error, a missing or unreadable nocem.ctl or keyring, no gpgv,
 an input file that cannot be opened or read, and for an error while acting:
 gpgv (not runnable, killed by a signal, without an exit status dnocem can
