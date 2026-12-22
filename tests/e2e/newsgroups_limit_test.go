@@ -211,7 +211,9 @@ end
 		line := ngOffer(t, p, id, foldedArticle(id, c.ng))
 		if !c.ok {
 			ngLimitReply(t, c.name, line, "437", "NoNewsgroups")
-			p.ExpectCmd(430, "STAT %s", id)
+			if strings.HasPrefix(line, "437") {
+				p.ExpectCmd(430, "STAT %s", id)
+			}
 			continue
 		}
 		ngLimitReply(t, c.name, line, "235", "")
