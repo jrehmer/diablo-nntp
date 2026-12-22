@@ -856,15 +856,20 @@ DiabloServer(int lfd)
      */
 
     {
-	struct passwd *pw = getpwnam("news");
-	struct group *gr = getgrnam("news");
+	struct passwd *pw;
+	struct group *gr;
 	gid_t gid;
 
-	if (pw == NULL) {
-	    StartFailed("getpwnam('news'): %s", strerror(errno));
+	/* a name that does not exist may leave errno as it is */
+	errno = 0;
+	if ((pw = getpwnam("news")) == NULL) {
+	    StartFailed("getpwnam('news'): %s",
+			errno ? strerror(errno) : "no such user");
 	}
-	if (gr == NULL) {
-	    StartFailed("getgrnam('news'): %s", strerror(errno));
+	errno = 0;
+	if ((gr = getgrnam("news")) == NULL) {
+	    StartFailed("getgrnam('news'): %s",
+			errno ? strerror(errno) : "no such group");
 	}
 	gid = gr->gr_gid;
 	ChownGeneralLog(pw->pw_uid, gr->gr_gid);

@@ -362,14 +362,13 @@ func runInit(t *testing.T, cmd *exec.Cmd) (string, int) {
 func TestFeederPortTakenLogged(t *testing.T) {
 	s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"path_generallog": "%s/general.log"}})
 	ownLoopback(s)
-	l, err := net.Listen("tcp", s.Addr)
-	if errors.Is(err, syscall.EADDRINUSE) {
-		t.Logf("%s is taken by another process: as good", s.Addr)
-	} else if err != nil {
+	host, _, _ := net.SplitHostPort(s.Addr)
+	l, err := net.Listen("tcp", net.JoinHostPort(host, "0")) // held until the end of the test
+	if err != nil {
 		t.Fatal(err)
-	} else {
-		defer l.Close()
 	}
+	defer l.Close()
+	s.Addr = l.Addr().String()
 	cmd := exec.Command(filepath.Join(s.Bin, "diablo"), "-p", PathHost, "-h", PathHost, "-P", s.Addr, "server")
 	cmd.Env = append(os.Environ(), s.Env...)
 	if out, code := runInit(t, cmd); code != 0 {
