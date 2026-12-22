@@ -1230,7 +1230,8 @@ CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, i
  *	The descriptions are always updated.  The additions, flag corrections (status
  *	changes) and removals are only made when no limit is exceeded; beyond that they
  *	are written to the control log as the dgrpctl commands that make them, and not
- *	made.  A limit is a line of INN's
+ *	made.  (In those commands the group and the description are in single quotes,
+ *	DgrpctlArgs(): the admin runs them in a shell.)  A limit is a line of INN's
  *		/maxdocheckgroups/:<from>:<newsgroups>:<number>
  *	each change of a group counts for the last such line that matches the sender
  *	and the group; the default is 10.  A leftover "maxcheckgroups:" line, the
@@ -2237,7 +2238,7 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 		    continue;			/* removed again */
 	    } else {
 		if (ctl->ct_LogFo)
-		    fprintf(ctl->ct_LogFo, "dgrpctl newgroup %s %c \"\" \"%s\"\n", g, ents[i].ce_Flags, ents[i].ce_Desc);
+		    fprintf(ctl->ct_LogFo, "dgrpctl newgroup %s\n", DgrpctlArgs(g, ents[i].ce_Flags, ents[i].ce_Desc));
 		continue;
 	    }
 	}
@@ -2251,7 +2252,7 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	    wrongDesc = (ents[i].ce_Desc[0] && (p == NULL || strcmp(p, ents[i].ce_Desc) != 0));
 
 	    if (!doit && wrongFlags && ents[i].ce_Ok && ctl->ct_LogFo)
-		fprintf(ctl->ct_LogFo, "dgrpctl modgroup %s %c \"\" \"%s\"\n", g, ents[i].ce_Flags, ents[i].ce_Desc);
+		fprintf(ctl->ct_LogFo, "dgrpctl modgroup %s\n", DgrpctlArgs(g, ents[i].ce_Flags, ents[i].ce_Desc));
 	    if (!doit || !ents[i].ce_Ok)
 		wrongFlags = 0;			/* only the description */
 	    if (!wrongDesc && !wrongFlags) {
@@ -2284,7 +2285,7 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 		    fprintf(ctl->ct_LogFo, ">> Checkgroups: Deleted group %s\n", gone[i]);
 	    }
 	} else if (ctl->ct_LogFo) {
-	    fprintf(ctl->ct_LogFo, "dgrpctl rmgroup %s\n", gone[i]);
+	    fprintf(ctl->ct_LogFo, "dgrpctl rmgroup %s\n", DgrpctlArgs(gone[i], 0, NULL));
 	}
     }
 
@@ -2305,17 +2306,17 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	    if ((rec = KPDBReadRecord(KDBActive, g, 0, &recLen)) == NULL) {
 		if (HierGroupNameTooLong(g, &DOpts.ReaderGroupHashMethod) != NULL)
 		    continue;		/* "not added" above (D-334) */
-		fprintf(ctl->ct_LogFo, "dgrpctl newgroup %s %c \"\" \"%s\"\n", g, ents[i].ce_Flags, ents[i].ce_Desc);
+		fprintf(ctl->ct_LogFo, "dgrpctl newgroup %s\n", DgrpctlArgs(g, ents[i].ce_Flags, ents[i].ce_Desc));
 		continue;
 	    }
 	    if (ents[i].ce_Alone || CtlStatusChange(rec, recLen, ents[i].ce_Flags, status, sizeof(status)) <= 0)
 		continue;
 	    p = KPDBGetField(rec, recLen, "S", (int *)&plen, "n");
 	    if (p == NULL || plen != 1 || p[0] != ents[i].ce_Flags)
-		fprintf(ctl->ct_LogFo, "dgrpctl modgroup %s %c \"\" \"%s\"\n", g, ents[i].ce_Flags, ents[i].ce_Desc);
+		fprintf(ctl->ct_LogFo, "dgrpctl modgroup %s\n", DgrpctlArgs(g, ents[i].ce_Flags, ents[i].ce_Desc));
 	}
 	for (i = 0; i < noGone; ++i)
-	    fprintf(ctl->ct_LogFo, "dgrpctl rmgroup %s\n", kept[i]);
+	    fprintf(ctl->ct_LogFo, "dgrpctl rmgroup %s\n", DgrpctlArgs(kept[i], 0, NULL));
     }
     failed = 0;
 out:
