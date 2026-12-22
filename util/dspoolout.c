@@ -184,7 +184,14 @@ main(int ac, char **av)
 		    VerboseOpt = 1;
 		    break;
 		default:
-		    break;
+		    /*
+		     * Stop before anything is flushed, renamed or started:
+		     * "dspoolout -h" for a help text used to do a full run.
+		     * Logged too, as cron output may go nowhere (D-463).
+		     */
+		    logit(LOG_ERR, "Illegal option: %s", ptr - 2);
+		    fprintf(stderr, "dspoolout: Illegal option: %s\n", ptr - 2);
+		    exit(1);
 		}
 	    } else {
 		qFile = ptr;
