@@ -64,8 +64,8 @@ int ForReal = 1;
 int Quiet;
 int ForceRealTime = 0;
 int RestartRealTime = 0; /* -J: internal real-time-only launch when connlife or -N ran out */
-int RealTimeStarted = 0; /* a realtime dnewslink was started */
-int ExitStatus = 0;	/* 1: a label was skipped, its sequence file cannot be opened */
+int RealTimeStarted = 0; /* a realtime dnewslink was started, or the log says why not */
+int ExitStatus = 0;	/* 1: a sequence file cannot be opened, or a fork() failed */
 int  TxBufSize = 0;
 int  RxBufSize = 0;
 int  TOS = 0;
@@ -494,6 +494,18 @@ FlushQueues(int doFlush)
 	if (node->no_HeldSeq >= 0)
 	    ReplaceActiveFile(node);
     }
+}
+
+/* the realtime dnewslink of a label cannot be started, errno says why */
+static void
+RealTimeFailed(const char *spoolFile, const char *what)
+{
+    int err = errno;
+
+    logit(LOG_ERR, "label %s: realtime dnewslink not started: %s: %s",
+	spoolFile, what, strerror(err));
+    fprintf(stderr, "dspoolout: label %s: realtime dnewslink not started: %s: %s\n",
+	spoolFile, what, strerror(err));
 }
 
 /*
@@ -976,6 +988,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 
 	if ((flags & SF_REALTIME) && rtRun) {
 	    int fd;
+	    pid_t pid;
 
 	    if ((fd = open(spoolFile, O_RDWR|O_CREAT, 0600)) >= 0) {
 		if (xflock(fd, XLOCK_EX|XLOCK_NB) == 0) {
@@ -1013,7 +1026,10 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 				greetStr,
 				reconnectStr
 			    );
-		    if (ForReal && fork() == 0) {
+		    if (ForReal && (pid = fork()) < 0) {
+			RealTimeFailed(spoolFile, "fork");
+			ExitStatus = 1;
+		    } else if (ForReal && pid == 0) {
 			char binPath[PATH_MAX];
 
 			/*
@@ -1074,7 +1090,8 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 				reconnectStr,
 				NULL
 			    );
-			exit(0);
+			RealTimeFailed(spoolFile, binPath);
+			exit(1);
 		    }
 		}
 		close(fd);
