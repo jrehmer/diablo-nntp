@@ -87,6 +87,7 @@ Usage(void)
     printf("       - perform one-pass cancellation of a list of message-id's\n");
     printf("         provided on stdin in a single newsgroup's overview data\n");
     printf("  -s  option makes command act on *server* instead of *reader* active file\n");
+    printf("  -C file  option reads that diablo.config; it goes before the command too\n");
     printf("\n");
 }
 
@@ -94,14 +95,33 @@ int
 main(int ac, char **av)
 {
     int i = 1;
+    int cmd;
     const char *activefile;
 
-    LoadDiabloConfig(ac, av);
+    /*
+     * The options come first, up to the command word: the first argument
+     * that does not start with '-' (as the loop below reads them; "-C file"
+     * is two arguments).  Only they go to LoadDiabloConfig(), which takes
+     * any argument that starts with "-C" as the diablo.config to read: a
+     * group or a description of the command, such as the description
+     * '-C programming.' of a newgroup line that checkgroups wrote
+     * (DgrpctlArgs()), is not an option.
+     */
+    for (cmd = 1; av[cmd] && av[cmd][0] == '-'; ++cmd) {
+	if (av[cmd][1] == 'C' && av[cmd][2] == 0 && av[cmd + 1])
+	    ++cmd;
+    }
+    LoadDiabloConfig(cmd, av);
 
     activefile = PatDbExpand(ReaderDActivePat);
 
     while (av[i] && av[i][0] == '-') {
 	switch (av[i][1]) {
+	    case 'C':
+		/* read by LoadDiabloConfig() above */
+		if (av[i][2] == 0 && av[i + 1])
+		    i++;
+		break;
 	    case 'V':
 		PrintVersion();
 		break;
@@ -1064,10 +1084,8 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    }
 	}
 	if (rec == NULL) {
-	    printf("dgrpctl newgroup %s %s \"\" \"%s\"\n",
-						newsgroup,
-						flags,
-						description);
+	    printf("dgrpctl newgroup %s\n",
+				DgrpctlArgs(newsgroup, flags[0], description));
 	} else {
 	    const char *p;
 	    char buf[MAXGNAME];
@@ -1113,10 +1131,8 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    }
 	    KPDBUnlock(KDBActive, rec);
 	    if (modline)
-		printf("dgrpctl modgroup %s %s \"\" \"%s\"\n",
-						newsgroup,
-						flags,
-						description);
+		printf("dgrpctl modgroup %s\n",
+				DgrpctlArgs(newsgroup, flags[0], description));
 	}
     }
     if (hierarchy == NULL) {
@@ -1158,7 +1174,7 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 				    printf(">> Checkgroups: Deleted group %s\n", grpbuf);
 				}
 			    } else {
-				printf("dgrpctl rmgroup %s\n", grpbuf);
+				printf("dgrpctl rmgroup %s\n", DgrpctlArgs(grpbuf, 0, NULL));
 			    }
 			}
 		    }

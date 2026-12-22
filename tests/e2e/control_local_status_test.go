@@ -103,13 +103,13 @@ func TestCheckgroupsLocalStatus(t *testing.T) {
 					t.Errorf("control log lacks %q", want)
 				}
 			}
-			for _, g := range []string{"e2e.tomod m", "e2e.unmod y", "e2e.nostatus y"} {
+			for _, g := range []string{"'e2e.tomod' m", "'e2e.unmod' y", "'e2e.nostatus' y"} {
 				if strings.Contains(log, "dgrpctl modgroup "+g+" ") == tc.made {
 					t.Errorf("control log: the command for %s must be there only when the change is not made (made: %v)", g, tc.made)
 				}
 			}
 			for _, g := range strings.Fields(kept) {
-				if strings.Contains(log, "dgrpctl modgroup "+g+" ") {
+				if strings.Contains(log, "dgrpctl modgroup '"+g+"' ") {
 					t.Errorf("control log: a command to change %s, whose status stays", g)
 				}
 			}

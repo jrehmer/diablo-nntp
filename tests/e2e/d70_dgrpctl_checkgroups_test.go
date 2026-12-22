@@ -26,10 +26,10 @@ func TestCheckgroupsLongLine(t *testing.T) {
 	cg := s.Dir + "/checkgroups"
 
 	out := s.Run(t, "dgrpctl", "checkgroups", cg)
-	if !strings.Contains(out, "newgroup e2e.long y") {
+	if !strings.Contains(out, "newgroup 'e2e.long' y") {
 		t.Errorf("dry run: no newgroup for e2e.long in\n%s", out)
 	}
-	if strings.Contains(out, "newgroup e2e.phantom") {
+	if strings.Contains(out, "newgroup 'e2e.phantom'") {
 		t.Errorf("dry run: the tail of a long line became the group e2e.phantom:\n%s", out)
 	}
 	if !strings.Contains(out, "tail of a long description") {
