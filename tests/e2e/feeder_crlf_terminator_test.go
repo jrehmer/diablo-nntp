@@ -1,7 +1,9 @@
 package e2e
 
 import (
+	"bytes"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -19,14 +21,22 @@ import (
 // The article mixes CRLF and bare-LF lines the way a Spotnet post did on an archive feed.
 // The article must be accepted whole (recbytes in the session line is every byte sent,
 // the terminator included) and the next command must be answered normally.
+//
+// The last mode has the settings with which the feeder reads a wire format body directly into
+// the article buffer. 200 KiB of CRLF lines go first and the mixed lines after a pause, so that
+// they come with such a read.
 func TestFeederBareLFDotIsData(t *testing.T) {
-	for _, wire := range []string{"off", "on"} {
-		t.Run("wireformat "+wire, func(t *testing.T) {
+	for _, m := range []struct{ name, wire, artTypes, bufSize, filler string }{
+		{"wireformat off", "off", "on", "1", ""},
+		{"wireformat on", "on", "on", "1", ""},
+		{"direct read", "on", "off", "1m", strings.Repeat(strings.Repeat("x", 126)+"\r\n", 1600)},
+	} {
+		t.Run(m.name, func(t *testing.T) {
 			id := msgID(t)
 			art := newArticle(id, "e2e.test", "bare LF dot", "x")
 			head, _ := splitArticle(art)
-			raw := strings.Join(head, "\r\n") + "\r\n\r\n" +
-				"quote.\r\n" +
+			first := strings.Join(head, "\r\n") + "\r\n\r\n" + m.filler
+			mixed := "quote.\r\n" +
 				"text ended by a bare LF.\n" +
 				".\n" + // data, not the end of the article
 				".dotted after a bare LF\n" + // no unstuffing after a bare LF
@@ -36,12 +46,18 @@ func TestFeederBareLFDotIsData(t *testing.T) {
 				"..stuffed after CRLF\r\n" + // unstuffed: one dot is cut
 				".\r\n" // the end
 
-			s := NewSite(t, SiteOptions{Config: map[string]string{"wireformat": wire}})
+			s := NewSite(t, SiteOptions{Config: map[string]string{
+				"wireformat": m.wire, "feederarttypes": m.artTypes, "feederbuffersize": m.bufSize,
+			}})
 			p := s.Peer(t)
 			p.ExpectCmd(203, "MODE STREAM")
 
-			if err := p.Send(fmt.Sprintf("TAKETHIS %s\r\n%s", id, raw)); err != nil {
-				t.Fatal(err)
+			if m.filler == "" {
+				p.MustSend("TAKETHIS " + id + "\r\n" + first + mixed)
+			} else {
+				p.MustSend("TAKETHIS " + id + "\r\n" + first)
+				time.Sleep(200 * time.Millisecond)
+				p.MustSend(mixed)
 			}
 			p.ExpectStatus(239, "TAKETHIS with a bare-LF . line")
 
@@ -50,9 +66,13 @@ func TestFeederBareLFDotIsData(t *testing.T) {
 			p.ExpectCmd(238, "CHECK %s", id2)
 
 			// With wireformat off the stored body is the article's whole body, unstuffed
-			// by one dot only after CRLF. (With it on the bytes are stored as they came and
-			// sent back the same way, so a "." LF line would end the reading side's view.)
-			if wire == "off" {
+			// by one dot only after CRLF. With it on the spool file holds the bytes as they came.
+			if m.wire == "on" {
+				b, err := os.ReadFile(spoolFileOf(t, s, id))
+				if err != nil || !bytes.Contains(b, []byte("\r\n\r\n"+m.filler+mixed)) {
+					t.Errorf("the spool file (%d bytes, %v) does not hold the body as sent", len(b), err)
+				}
+			} else {
 				p.Strict = false
 				p.ExpectCmd(220, "ARTICLE %s", id)
 				lines := p.ReadDotLines()
@@ -68,7 +88,7 @@ func TestFeederBareLFDotIsData(t *testing.T) {
 
 			// Every byte of the article was taken (the session line counts the bytes received,
 			// the terminator included): no part of it was left for the command loop.
-			want := fmt.Sprintf("recbytes=%d ", len(raw))
+			want := fmt.Sprintf("recbytes=%d ", len(first+mixed))
 			testkit.WaitFor(t, 10*time.Second, "session line "+want, func() bool {
 				return strings.Contains(feederLogs(s), want)
 			})
