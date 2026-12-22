@@ -382,6 +382,8 @@ TestDiabloCtlStopDoesNotWaitForControlClient 6.29
 TestDiabloCtlStopRemovesPid 0.34
 TestDiabloCtlStopWithBadSettings 1.81
 TestDiabloCtlStopWithoutPIDCleansControlClient 5.14
+TestDiabloCtlTimeoutAcrossDaemons 13.34
+TestDiabloCtlUnknownStatusSkipsOptionalTrim 4.10
 TestDiabloCtlZeroStopWaitWithoutPIDDoesNotHideRunningDaemon 2.06
 TestDiabloCtlZeroWaitAllowsOneStatusRequest 2.11
 TestDiabloCtlZeroWaitDoesNotRetryHungStartup 2.08
