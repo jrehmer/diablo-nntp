@@ -468,8 +468,12 @@ dkptrim() {
     for check_daemon in diablo dreaderd; do
 	up "$check_daemon"
 	case $? in
-	    0) say "$1: active file not trimmed: a daemon of this site is running"; return 0 ;;
-	    2) say "$1: active file not trimmed: daemon status unknown"; return 0 ;;
+	    0) say "$1: active file not trimmed: a daemon of this site is running"
+	       [ "$check_daemon" = "$1" ] && return 2
+	       return 0 ;;
+	    2) say "$1: active file not trimmed: daemon status unknown"
+	       [ "$check_daemon" = "$1" ] && return 1
+	       return 0 ;;
 	esac
     done
     case $1 in
@@ -495,6 +499,10 @@ start_one() {
 	preflight "$d" || { say "$d not started: a check failed (diablo-ctl -F start skips the checks once, DIABLO_PREFLIGHT=no in diablo-ctl.conf turns them off; see samples/init/README)"; return 1; }
     fi
     dkptrim "$d"
+    case $? in
+	1) return 1 ;;
+	2) say "$d is already running (pid $(pidtext "$d"))"; return 0 ;;
+    esac
     [ -n "${DIABLO_NOFILE:-}" ] && ulimit -n "$DIABLO_NOFILE"
     # Start in path_home (dreaderd keeps its cwd).
     cd "$home" || { say "cannot cd to $home"; return 1; }

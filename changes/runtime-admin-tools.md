@@ -1,4 +1,4 @@
-- The diablo-ctl sample bounds waits for stalled control clients. A zero wait allows a single status request with a one-second grace. With preflight enabled, restart checks every selected daemon before stopping any (D-506, D-507).
+- The diablo-ctl sample bounds waits for stalled control clients. A zero wait allows a single status request with a one-second grace. With both daemons selected, a failed status check during start, stop or status can leave one daemon's action completed and the other skipped. The command returns 1 in that case. With preflight enabled, restart checks every selected daemon before stopping any (D-506, D-507).
 - dlockhistory without `-a` uses the hash method recorded in the named history and opens it read-only, including after replacement. It no longer creates a missing file (D-508).
 - The manuals correct the dexpire `-R` target unit to bytes, explain that the feeder remembers group-filter rejections in history, and correct the order and spelling of group rules (D-509, D-510, D-511).
 - The diablo-ctl sample now gives first-start instructions that work with `msgidhash siphash` when a required history is missing (D-526).
