@@ -293,6 +293,56 @@ func TestDiabloCtlUnknownStatusSkipsOptionalTrim(t *testing.T) {
 	f.helperGone(t, "diablo", "status")
 }
 
+func TestDiabloCtlOptionalTrimRechecksSelectedDaemon(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		timeout     string
+		wantCode    int
+		wantMessage string
+	}{
+		{"timeout", "yes", 1, "diablo status timed out"},
+		{"running", "no", 0, "diablo is already running"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCtlFixture(t)
+			if err := os.Remove(filepath.Join(f.dir, "running.diablo")); err != nil {
+				t.Fatal(err)
+			}
+			f.extra(t, "DIABLO_DKP_TRIM=yes\nexport CTL_RECHECK_TIMEOUT="+tc.timeout+"\n")
+			f.put(t, "bin/dkp", `#!/bin/sh
+echo dkp >>"$CTL_FIXTURE/events"
+`, 0700)
+			// Change the answer by request order. The stalled second request
+			// is one process, so killing it leaves no sleeper behind.
+			f.put(t, "bin/dicmd", `#!/bin/sh
+echo "$1 diablo" >>"$CTL_FIXTURE/events"
+[ "$1" = status ] || exit 1
+if [ ! -f "$CTL_FIXTURE/first-probe" ]; then
+ : >"$CTL_FIXTURE/first-probe"
+ exit 1
+fi
+if [ ! -f "$CTL_FIXTURE/helper.diablo.status" ]; then
+ echo $$ >"$CTL_FIXTURE/helper.diablo.status"
+ [ "$CTL_RECHECK_TIMEOUT" = no ] || exec sleep 30
+fi
+echo "ready diablo"
+`, 0700)
+			out, code := f.run(t, "start", "diablo")
+			if code != tc.wantCode || !strings.Contains(out, tc.wantMessage) {
+				t.Errorf("start: code %d, want %d with %q, output %q", code, tc.wantCode, tc.wantMessage, out)
+			}
+			b, err := os.ReadFile(filepath.Join(f.dir, "events"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(b) != "status diablo\nstatus diablo\n" {
+				t.Errorf("expected only the initial probe and trim recheck: %q", b)
+			}
+			f.helperGone(t, "diablo", "status")
+		})
+	}
+}
+
 // Replace the control client with a single process so a timed-out status
 // request leaves no sleeper behind, even when running against the old script.
 func (f *ctlFixture) hangStatus(t *testing.T, daemon string) {

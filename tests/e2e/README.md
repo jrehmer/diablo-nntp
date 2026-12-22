@@ -426,6 +426,7 @@ sharing: they contain system/process names and test-site log contents.
 | `TestDiabloCtlStopAndRestartWithoutPIDRefuseStatusTimeout` | diablo-ctl | With no pid file, a timed-out status request blocks stop and restart. |
 | `TestDiabloCtlTimeoutAcrossDaemons` | diablo-ctl | Start, stop and status still check the other daemon. A timeout takes priority over stopped status; restart stops at the timeout. |
 | `TestDiabloCtlUnknownStatusSkipsOptionalTrim` | diablo-ctl | An unanswered probe skips optional active-file trim while the selected reader still starts. |
+| `TestDiabloCtlOptionalTrimRechecksSelectedDaemon` | diablo-ctl | If the selected daemon times out or reports that it is running on the trim recheck, skip trim and launch. Return 1 on timeout and 0 if already running. |
 | `TestDiabloCtlStatusUsesOneReply` | diablo-ctl | Status uses a single reply for both the result and its first line. |
 | `TestDiabloCtlStopDoesNotWaitForControlClient` | diablo-ctl | Stop tracks the daemon and reaps a stuck exit client. |
 | `TestDiabloCtlStopWithoutPIDCleansControlClient` | diablo-ctl | A stop without a pid file cleans up its exit client on success and failure. |
