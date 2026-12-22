@@ -108,6 +108,10 @@ removed).  The old file then stays as it was, and its articles are not
 removed.  A Message-ID that is not in the history, and a
 .B \-r
 line that cannot be cancelled, do not change it.
+Nor does a spool file that no longer exists (as when
+.I dexpire
+has removed its directory): dcancel prints "Already removed:" and the
+file's name, and goes on.
 .SH EXAMPLES
 .nf
 echo '<abc@example.com>' | dcancel -a -v
