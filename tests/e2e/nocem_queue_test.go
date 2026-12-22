@@ -18,6 +18,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -199,6 +200,82 @@ func TestDnocemNoSignatureInBlock(t *testing.T) {
 			t.Errorf("%s not hidden", id)
 		}
 	})
+}
+
+// tempCloseFailSource is an LD_PRELOAD shim: while the file CLOSEFAIL_FLAG exists, close() of
+// dnocem's temporary file for gpgv (dnocem.XXXXXX) empties the file and reports EIO, as a file
+// system can that reports a failed write only at the close.
+const tempCloseFailSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <unistd.h>
+/*FDPATH*/
+int
+close(int fd)
+{
+    static int (*real)(int);
+    const char *flag = getenv("CLOSEFAIL_FLAG");
+    int bad = 0;
+    int r;
+
+    if (real == NULL)
+	real = (int (*)(int))dlsym(RTLD_NEXT, "close");
+    if (flag != NULL && access(flag, F_OK) == 0) {
+	char path[4096];
+
+	fdpath(fd, path, sizeof(path));
+	bad = strstr(path, "/dnocem.") != NULL && ftruncate(fd, 0) == 0;
+    }
+    r = real(fd);
+    if (bad && r == 0) {
+	errno = EIO;
+	return -1;
+    }
+    return r;
+}
+`
+
+// TestDnocemTempFileCloseFails (D-469): when close() of the temporary file with the signed text
+// fails, gpgv is not asked: dnocem exits 1, the notice stays queued and hides nothing. Once the
+// close works, the next run acts on it. Without the check gpgv saw an empty file (NODATA), and
+// the genuine notice was refused and removed.
+func TestDnocemTempFileCloseFails(t *testing.T) {
+	if runtime.GOOS == "freebsd" || runtime.GOOS == "netbsd" {
+		t.Skip("the close() injector cannot go with the descriptor-name tracker these systems need (it defines close() too)")
+	}
+	so := preloadShim(t, "tempclosefail", withFdPath(tempCloseFailSource))
+	flag := filepath.Join(t.TempDir(), "fail")
+	k := newNocemKeys(t)
+	id := msgID(t)
+	s, _, c := nocemReader(t, k, nil, newArticle(id, "e2e.test", "spam", "body"))
+	waitCount(t, c, "e2e.test", 1)
+	s.Env = append(s.Env, lockFaultEnv(so), "CLOSEFAIL_FLAG="+flag)
+	dir, path := queueNotice(t, s, nocemArticle(k.clearsign(t, nocemIssuer, nocemText(nocemFields{}, id+" e2e.test"))))
+
+	if err := os.WriteFile(flag, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := runQueue(t, s, "-G", k.gpgv, "-Q", dir, "-r"); code != 1 || !exists(path) {
+		t.Errorf("close fails: exit %d, still queued %v, want 1 and the notice kept:\n%s", code, exists(path), out)
+	}
+	if got, _ := readerIds(t, c, "e2e.test"); !hasString(got, id) {
+		t.Errorf("close fails: %s is hidden", id)
+	}
+	if err := os.Remove(flag); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := runQueue(t, s, "-G", k.gpgv, "-Q", dir, "-r"); code != 0 || exists(path) {
+		t.Errorf("close works again: exit %d, still queued %v, want 0 and the notice gone:\n%s", code, exists(path), out)
+	}
+	if got, _ := readerIds(t, c, "e2e.test"); hasString(got, id) {
+		t.Errorf("close works again: %s is not hidden", id)
+	}
 }
 
 // TestNocemTriggerReaderNoSignatureInBlock: the same through the feed: such a notice is fed to

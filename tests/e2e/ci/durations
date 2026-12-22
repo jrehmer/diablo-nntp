@@ -478,6 +478,7 @@ TestDnewslinkUnreadableIHAVE 0.04
 TestDnocemNoSignatureInBlock 0.86
 TestDnocemReaderRepeatedNewsgroup 2.43
 TestDnocemSpoolExpiredArticle 25.45
+TestDnocemTempFileCloseFails 0.60
 TestDoutqRunning 0.15
 TestDoverctlCleanCrcHashCollision 0.15
 TestDoverctlCleanFollowsOldNameSymlink 0.15
