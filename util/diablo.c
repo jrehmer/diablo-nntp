@@ -482,11 +482,15 @@ static volatile sig_atomic_t SessionFd = -1;
 static volatile sig_atomic_t SessionExitReq = 0;
 
 /*
- * Spool files this session could not create in a row (a full disk, an I/O
- * error, no descriptors).  Each such article is answered try-again; after
- * SPOOL_FAIL_BACKOFF in a row the session answers 400 and ends, so the peer
- * backs off and reconnects later instead of offering one article after
- * another that cannot be stored (each costs a second in ArticleFile()).
+ * Articles this session could not write to the spool in a row: the spool
+ * file could not be created (a full disk, an I/O error, no descriptors), or
+ * writing to the open file failed (the disk filled up since).  Each such
+ * article is answered try-again; after SPOOL_FAIL_BACKOFF in a row the
+ * session answers 400 and ends, so the peer backs off and reconnects later
+ * instead of offering one article after another that cannot be stored (each
+ * costs a second, in ArticleFile() or LoadArticle()).  A stored article sets
+ * the count back to 0.  An article refused for what it is, or one the history
+ * could not record, does not change it.
  */
 #define SPOOL_FAIL_BACKOFF	10
 static int SpoolFailRun = 0;
@@ -2245,7 +2249,7 @@ DoSession(int fd, int count)
 	char *cmd;
 
 	if (SpoolFailRun >= SPOOL_FAIL_BACKOFF) {
-	    logit(LOG_NOTICE, "%s: %d spool files in a row could not be created, asking the peer to back off addr=%s",
+	    logit(LOG_NOTICE, "%s: %d articles in a row could not be written to the spool, asking the peer to back off addr=%s",
 		HName, SpoolFailRun, HAddr);
 	    xfprintf(fo, "400 %s: no space in the spool, try again later\r\n",
 		DOpts.FeederHostName);
@@ -4282,9 +4286,18 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    artHdr.ArtHdrLen = headerLen;
 		    artHdr.ArtLen = bsize(buffer);
 		    artHdr.StoreLen = h.bsize + 1;
-		    if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0)
+		    /*
+		     * An article whose header is not on disk cannot be read
+		     * back (D-458).  Set as the buffer's error, a failure
+		     * here is a write error like any other: nothing more of
+		     * the article is written, and the berror() check below
+		     * tells the peer to try again.
+		     */
+		    if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0) {
+			buffer->bu_Error = errno;
 			logit(LOG_CRIT, "spool article header write failed: %s",
 							strerror(errno));
+		    }
 		    bsetfd(buffer, artFd);
 		    /*
 		     * An uncompressed body stays buffered here and goes out
@@ -4316,7 +4329,13 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	     * Write out the article
 	     */
 	    h.boffset = (uint32)bpos;
-	    if (zstore) {
+	    /*
+	     * The header of a compressed article is written again, now that
+	     * its stored length is known.  Not after a failed write: the
+	     * article is not kept, and a header written now could stay in the
+	     * file after the end that ArticleFileSetSize() notes below.
+	     */
+	    if (zstore && berror(buffer) == 0) {
 		off_t filePos;
 
 		compressedSize = btell(buffer) - bpos;
@@ -4324,9 +4343,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		filePos = lseek(artFd, 0, SEEK_CUR);
 		lseek(artFd, bpos, SEEK_SET);
 		artHdr.StoreLen = compressedSize;
-		if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0)
+		if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0) {
+		    buffer->bu_Error = errno;	/* as above */
 		    logit(LOG_CRIT, "spool article header write failed: %s",
 							strerror(errno));
+		}
 		lseek(artFd, filePos, SEEK_SET);
 	    }
 	    bwrite(buffer, &z, 1);		/* terminator (sanity check) */
@@ -4518,6 +4539,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		(void)PreCommit(msgid, PC_DELCOMM);
 		responded = 1;
 		retcode = RCTRYAGAIN;
+		++SpoolFailRun;
 	    }
 	}
 

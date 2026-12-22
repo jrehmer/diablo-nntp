@@ -592,6 +592,9 @@ TestFeederCorruptSpoolHeader 0.06
 TestFeederDeadHistoryNotReplaced 48.23
 TestFeederExitWithoutCleanupIsQuick 0.03
 TestFeederFullDiskBacksOff 10.18
+TestFeederFullDiskCountsWriteFailuresInARow 19.58
+TestFeederFullDiskOpenFileBacksOff 11.26
+TestFeederFullDiskOpenFileBacksOffCompressed 11.23
 TestFeederFullDiskTryAgain 2.16
 TestFeederFullSpoolFileKeepsLock 0.04
 TestFeederHistoryWriteFailureTryAgain 0.17
@@ -614,6 +617,7 @@ TestFeederReadOnlyTakethisDiscardsArticle 1.06
 TestFeederRepliesWithoutDelayedACK 0.04
 TestFeederReplyCodes 0.03
 TestFeederSlotAliasKeepsLock 62.06
+TestFeederSpoolHeaderWriteFailureTryAgain 12.43
 TestFeederStrictDate 0.46
 TestFeederTakethisNoArg 0.03
 TestFeederUnapprovedModerated 0.04
