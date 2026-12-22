@@ -466,6 +466,15 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-461](#d-461-a-dicmd-connection-that-gets-descriptor-0-is-neither-served-nor-closed) | Medium | A dicmd connection that gets descriptor 0 is neither served nor closed | fixed (this PR) |
 | [D-462](#d-462-a-queue-file-that-cannot-be-opened-makes-diablo-close-its-descriptor-0) | Medium | A queue file that cannot be opened makes diablo close its descriptor 0 | fixed (this PR) |
 
+| [D-491](#d-491-automatic-overview-downsizing-can-discard-live-entries) | Medium | Automatic overview downsizing can discard live entries | fixed (this PR) |
+| [D-492](#d-492-overview-expiry-can-advance-the-first-number-past-a-pending-article) | Medium | Overview expiry can advance the first number past a pending article | fixed (this PR) |
+| [D-493](#d-493-overview-resizing-keeps-its-exclusive-lock-during-ordinary-expiry) | Medium | Overview resizing keeps its exclusive lock during ordinary expiry | fixed (this PR) |
+| [D-494](#d-494-an-overview-resize-write-failure-can-damage-the-old-index) | Medium | An overview resize write failure can damage the old index | fixed (this PR) |
+| [D-495](#d-495-overview-rewrite-exits-when-a-new-number-moves-beyond-a-full-index) | Medium | Overview rewrite exits when a new number moves beyond a full index | fixed (this PR) |
+| [D-496](#d-496-an-older-xref-slave-article-can-replace-a-newer-overview-slot) | Medium | An older Xref slave article can replace a newer overview slot | fixed (this PR) |
+| [D-497](#d-497-a-full-temporary-filesystem-can-terminate-compressed-overview-reads) | Medium | A full temporary filesystem can terminate compressed overview reads | fixed (this PR) |
+| [D-498](#d-498-the-overview-cache-can-consume-descriptors-reserved-by-reader-tables) | Medium | The overview cache can consume descriptors reserved by reader tables | fixed (this PR) |
+
 Feature requests are at the end: [F-01 Cancel-Lock](#f-01-cancel-lock-rfc-8315), [F-02 configure script](#f-02-configure-script-for-the-build-options), [F-03 refeed a whole spool](#f-03-refeed-a-whole-spool-to-another-server), [F-04 NoCeM notices](#f-04-nocem-notices), [F-05 init scripts](#f-05-init-scripts-and-adm-script-replacements), [F-06 Perl authentication](#f-06-perl-authentication-for-dreaderd), [F-07 POST as an injecting agent](#f-07-dreaderd-post-as-an-rfc-55365537-injecting-agent), [F-08 smaller overview](#f-08-smaller-overview-overview-fields-only-one-copy-per-article).
 
 ## Details
@@ -2699,6 +2708,38 @@ Who: feeders with a queue file that diablo cannot open, for example one created 
 Fixed (this PR): `fe_NotifyFd` is -1 from the start, also when the open fails. `dicmd listnotify` showed such a label as `on`, and `dicmd feednotify` for it closed descriptor 0 as well; neither happens any more. Unchanged: the articles for a label whose queue file cannot be opened are not queued, until an open after a later flush succeeds. e2e: `TestFeederStdinBrokenQueue` (descriptor 0 stays `/dev/null`), `TestFeederNewPeerBrokenQueue` (a new peer is greeted) and `TestFeederOtherLabelsBrokenQueue` (another label's queue file is not disturbed; without `rtflush`) fail on 77569938.
 
 ## Feature requests
+
+### D-491 Automatic overview downsizing can discard live entries
+`util/dexpireover.c`, `ProcessOverviewFile() and ResizeGroup()`: An automatic index reduction could choose fewer slots than the current article-number span. It now preserves the live span, including a range refreshed after taking the structural lock; an explicit maximum in dexpire.ctl still applies.
+Tests: `TestOverviewResizeKeepsLiveRange`.
+
+### D-492 Overview expiry can advance the first number past a pending article
+`util/dexpireover.c`, `ExpireByDays(), ExpireBySpool(), ExpireFromFile() and active writeback`: Expiry could pass an unfilled slot while its article was being written, then publish a first article number above the accepted article. It now retains unresolved gaps and rechecks the current range before writeback and stale-data decisions. Unresolved gaps can keep the first number lower and delay cleanup until filled or displaced by the index capacity.
+Tests: `TestOverviewExpiryKeepsLateArticle and TestOverviewExpiryKeepsPendingWriter`.
+
+### D-493 Overview resizing keeps its exclusive lock during ordinary expiry
+`util/dexpireover.c`, `ResizeGroup() and ProcessOverviewFile()`: The exclusive structural lock remained held after resizing, blocking readers that opened the group during ordinary expiry. A successful resize now reopens the completed replacement with the normal shared structural lock; a requested data rewrite takes its own exclusive lock.
+Tests: `TestOverviewResizeReleasesExclusiveLock`.
+
+### D-494 An overview resize write failure can damage the old index
+`util/dexpireover.c`, `ResizeGroup()`: The index was rewritten in place and write failures were printed without making the run fail. Resizing now writes and syncs a complete temporary index beside the original before renaming it into place. Failure preserves the original index and staged group state, skips expiry for that group and makes the run return failure. A resize needs space for the complete additional index, even when shrinking. An interrupted process can leave a .resize-* temporary file.
+Tests: `TestOverviewResizeFailureRetainsIndex`.
+
+### D-495 Overview rewrite exits when a new number moves beyond a full index
+`util/dexpireover.c`, `RewriteData()`: An article numbered between resize and rewrite could move the range beyond the index capacity and trigger a process-wide panic exit. The refreshed range is now bounded by the ring capacity; an unexpected slot mismatch stops that group rewrite with normal cleanup instead of exiting immediately.
+Tests: `TestOverviewRewriteContinuesAfterNumberAssigned`.
+
+### D-496 An older Xref slave article can replace a newer overview slot
+`dreaderd/group.c`, `WriteOverview()`: Out-of-order Xref slave articles can address the same ring slot. The write path now checks whether an older article would displace a newer record before opening its data file and again under the exclusive index lock. Such an article is accepted without replacing the newer overview entry.
+Tests: `TestOverviewLateSlotKeepsNewest, TestOverviewLateBacklogKeepsNewest and TestOverviewLateSlotAfterCancel`.
+
+### D-497 A full temporary filesystem can terminate compressed overview reads
+`dreaderd/group.c`, `MakeOverHFile()`: The reader inflated compressed overview directly into a writable shared mapping of a sparse temporary file. When that filesystem filled, the process could receive SIGBUS. It now inflates into memory and uses checked writes to the temporary file, reporting allocation or write failure without writing through that mapping.
+Tests: `TestCompressedOverviewFullTempKeepsReader`.
+
+### D-498 The overview cache can consume descriptors reserved by reader tables
+`dreaderd/group.c`, `OverCacheLimit()`: The cache used FD_SETSIZE as its descriptor ceiling even where the reader connection table uses the lower MAXFDS limit. It now uses MAXFDS, further limited by the process descriptor limit, leaving the existing client and spool reserve below the actual table bound.
+Tests: `TestReaderOverviewCacheSourceLimit and TestReaderOverviewCacheUsesConnectionLimit`.
 
 ### F-01 Cancel-Lock (RFC 8315)
 Generate `Cancel-Lock` for local posts in dreaderd and verify `Cancel-Key` before executing a
