@@ -9,6 +9,7 @@
  */
 
 #include "defs.h"
+#include <sys/resource.h>	/* setpriority() */
 
 #define SF_NOSTREAM	0x0001
 #define SF_REALTIME	0x0002
@@ -62,7 +63,8 @@ int VerboseOpt;
 int ForReal = 1;
 int Quiet;
 int ForceRealTime = 0;
-int RestartRealTime = 0; /* internal real-time-only launch on connlife expiry */
+int RestartRealTime = 0; /* -J: internal real-time-only launch when connlife or -N ran out */
+int RealTimeStarted = 0; /* a realtime dnewslink was started */
 int ExitStatus = 0;	/* 1: a label was skipped, its sequence file cannot be opened */
 int  TxBufSize = 0;
 int  RxBufSize = 0;
@@ -242,8 +244,27 @@ main(int ac, char **av)
 	}
     }
 
+    /*
+     * The dnewslinks started below keep our -B and -f in their environment,
+     * for the dspoolout -J that starts the replacement of a realtime one.
+     */
+    if (RestartRealTime) {
+	if (getenv("DSPOOLOUT_BIND") != NULL)
+	    OutboundIpStr = getenv("DSPOOLOUT_BIND");
+	if (getenv("DSPOOLOUT_DNEWSFEEDS") != NULL)
+	    cFile = getenv("DSPOOLOUT_DNEWSFEEDS");
+    } else {
+	if (strcmp(OutboundIpStr, "-nop") != 0)
+	    setenv("DSPOOLOUT_BIND", OutboundIpStr, 1);	/* with its -B */
+	if (cFile != DNewsfeedsPat)
+	    setenv("DSPOOLOUT_DNEWSFEEDS", cFile, 1);
+    }
+
     DNewsfeedsPat = cFile;
     processDnewsfeeds(qFile);
+    if (RestartRealTime && !RealTimeStarted)
+	logit(LOG_NOTICE, "label %s: no new realtime dnewslink started: not a realtime feed in dnewsfeeds, outside its hours, or a queue file that cannot be opened or locked",
+	    qFile);
     return(ExitStatus);
 }
 
@@ -955,6 +976,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 		if (xflock(fd, XLOCK_EX|XLOCK_NB) == 0) {
 		    xflock(fd, XLOCK_UN);
 
+		    RealTimeStarted = 1;
 		    if (!Quiet)
 			printf("dspoolout: run realtime %s\n", spoolFile);
 
@@ -992,7 +1014,13 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 			if (li->li_StartDelay > 0)
 			    sleep(li->li_StartDelay);
 
-			if (li->li_Priority > 0)
+			/*
+			 * With -J we have the nice value of the dnewslink
+			 * before this one: do not add the priority to it.
+			 */
+			if (li->li_Priority > 0 && RestartRealTime)
+			    setpriority(PRIO_PROCESS, 0, li->li_Priority);
+			else if (li->li_Priority > 0)
 			    NiceBestEffort(li->li_Priority);
 
 			/* The parent uses this descriptor only to test the lock.
