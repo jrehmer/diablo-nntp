@@ -175,7 +175,7 @@ func TestFeederDeadHistoryNotReplaced(t *testing.T) {
 // TestFeederLogProgramNoHistory: a feed session logs a refused article itself, and with a piped
 // incoming log it starts the log program for that, after it has opened the history. The program
 // inherited the descriptor, so a removed history stayed open in it even when the session had
-// closed it.
+// closed it. The same for the spool file of the article the session has stored (D-459).
 func TestFeederLogProgramNoHistory(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("reads /proc/<pid>/fd (Linux)")
@@ -190,9 +190,13 @@ func TestFeederLogProgramNoHistory(t *testing.T) {
 
 	hist := s.Dir + "/dhistory"
 	isHist := func(file string) bool { return file == hist }
+	isSpool := func(file string) bool { return strings.HasPrefix(file, s.Dir+"/spool/news/D.") }
 	session := childFds(t, s.Proc.Pid(), isHist)
 	if len(session) == 0 {
 		t.Fatal("no feed child has the history open; the test does not see what it should")
+	}
+	if len(childFds(t, s.Proc.Pid(), isSpool)) == 0 {
+		t.Fatal("no feed child has a spool file open; the test does not see what it should")
 	}
 	pid, err := strconv.Atoi(strings.SplitN(session[0], ":", 2)[0])
 	if err != nil {
@@ -203,6 +207,9 @@ func TestFeederLogProgramNoHistory(t *testing.T) {
 	})
 	if got := childFds(t, pid, isHist); len(got) > 0 {
 		t.Fatalf("the log program has the history open: %v", got)
+	}
+	if got := childFds(t, pid, isSpool); len(got) > 0 {
+		t.Fatalf("the log program has the session's spool file open: %v", got)
 	}
 	p.ExpectCmd(205, "QUIT")
 }
