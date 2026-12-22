@@ -855,6 +855,7 @@ sharing: they contain system/process names and test-site log contents.
 | `TestOverviewRewriteContinuesAfterNumberAssigned` | dexpireover | D-495, Linux: a bounded mapping barrier admits another number before rewrite and checks completion and article survival. |
 | `TestOverviewLateSlotKeepsNewest` | dreaderd | D-496: an older same-slot Xref slave article preserves the newer row; another-slot and rollover cases. |
 | `TestOverviewLargeForwardJumpStored` | dreaderd | D-496: a fresh Xref number more than half the stored-number range ahead is stored despite an older same-slot row. |
+| `TestOverviewNonPowerSlotEpoch` | dreaderd | D-496: a 5000-slot ring distinguishes an ancient row from a current number whose stored low bits suggest another slot. |
 | `TestOverviewLateBacklogKeepsNewest` | dreaderd | D-496: interleaved backlog and fresh articles preserve the latest ring contents; in-order control. |
 | `TestOverviewLateSlotAfterCancel` | dreaderd | D-496: a canceled slot remains available for a later accepted older article. |
 | `TestCompressedOverviewFullTempKeepsReader` | dreaderd | D-497, Linux user/mount namespaces: a private full temporary filesystem does not terminate compressed overview reads; writable and unwritable controls. |

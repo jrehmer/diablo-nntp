@@ -226,3 +226,25 @@ func TestOverviewLargeForwardJumpStored(t *testing.T) {
 		t.Fatalf("accepted forward-jump article missing from OVER: %v", over)
 	}
 }
+
+// A 31-bit turn changes the physical slot in a non-power-of-two index.
+func TestOverviewNonPowerSlotEpoch(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("article-number fixture requires a 64-bit int")
+	}
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool,
+		Config: map[string]string{"readerxrefslavehost": PathHost},
+		Files:  map[string]string{"dexpire.ctl": "*:x30:a5000:i5000\n"}})
+	p := s.dialFrom(t, PeerIP)
+	numbers := []int64{10000, 2147494000, 2147490000}
+	var lastID string
+	for _, n := range numbers {
+		lastID = msgID(t)
+		overviewLateIhave(t, p, lastID, overviewLateXref(lastID, "e2e.test", int(n)))
+	}
+	last := int(numbers[len(numbers)-1])
+	if _, over := overviewLateOver(t, s, "e2e.test", last, last); over[last] != lastID {
+		t.Fatalf("accepted article missing from non-power-of-two ring: %v", over)
+	}
+}

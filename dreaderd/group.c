@@ -1129,7 +1129,11 @@ OverviewSlotNewer(OverInfo *ov, artno_t artNo)
 	((artno_t)old->oa_ArtNo & OA_ARTNOMASK);
     if (stored > endNo)
 	stored -= (artno_t)OA_ARTNOMASK + 1;
-    return(stored > artNo);
+    /* A turn does not preserve slot numbers for every capacity (for
+     * example 5000).  An incongruent candidate is an obsolete epoch,
+     * not a newer record in this slot. */
+    return(stored > artNo &&
+	stored % ov->ov_MaxArts == artNo % ov->ov_MaxArts);
 }
 
 int
