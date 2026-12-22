@@ -222,11 +222,13 @@ expire e2e.one m1
 			keep := s.Inject(t, tc.keep, 2)
 			gone := s.Inject(t, tc.gone, 1)[0]
 			dirs, _ := filepath.Glob(filepath.Join(s.Dir, "spool", "news", tc.goneDirs))
-			if len(dirs) != 1 {
-				t.Fatalf("test setup: directories of the article of %s: %q, want one", tc.gone, dirs)
+			if len(dirs) == 0 {
+				t.Fatalf("test setup: no directory of the article of %s", tc.gone)
 			}
-			if err := os.RemoveAll(dirs[0]); err != nil {
-				t.Fatal(err)
+			for _, d := range dirs { // two when a new ten minutes began meanwhile
+				if err := os.RemoveAll(d); err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			mark := filepath.Join(t.TempDir(), "dirfail")
