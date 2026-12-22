@@ -157,6 +157,7 @@ func wantCtl(tb testing.TB, out string, code, want int, what string) {
 // TestDiabloCtlFeeder: diablo-ctl status/start/stop/restart for diablo on a fresh site.
 func TestDiabloCtlFeeder(t *testing.T) {
 	s := NewSite(t, SiteOptions{NoStart: true})
+	ownLoopback(s)
 	ctlp := ctlPath(t, s)
 	conf := filepath.Join(s.Dir, "diablo-ctl.test.conf")
 	s.WriteFile(t, "diablo-ctl.test.conf", "DIABLO_BIN='"+s.Bin+"'\n"+
@@ -210,12 +211,13 @@ func TestDiabloCtlFeeder(t *testing.T) {
 func TestDiabloCtlReader(t *testing.T) {
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true})
+	ownLoopback(s)
 	ctlp := ctlPath(t, s)
-	_, port, _ := net.SplitHostPort(s.Addr)
+	host, port, _ := net.SplitHostPort(s.Addr)
 	conf := filepath.Join(s.Dir, "diablo-ctl.test.conf")
 	s.WriteFile(t, "diablo-ctl.test.conf", "DIABLO_BIN='"+s.Bin+"'\n"+
 		"DIABLO_DAEMONS='dreaderd'\n"+
-		"DREADERD_OPTS='-p "+PathHost+" -h "+PathHost+" -P [127.0.0.1]:"+port+"'\n"+
+		"DREADERD_OPTS='-p "+PathHost+" -h "+PathHost+" -P ["+host+"]:"+port+"'\n"+
 		"DIABLO_STOP_WAIT=15\n")
 	t.Cleanup(func() { ctl(t, s, ctlp, conf, "stop") })
 
@@ -225,7 +227,7 @@ func TestDiabloCtlReader(t *testing.T) {
 	wantCtl(t, out, code, 0, "start")
 	c := s.Reader(t)
 	c.ExpectCmd(205, "QUIT")
-	checkPsPad(t, s, "dreaderd", "[127.0.0.1]:"+port)
+	checkPsPad(t, s, "dreaderd", "["+host+"]:"+port)
 	if runtime.GOOS == "linux" {
 		if pids := sitePids(t, s, "dreaderd"); len(pids) > 0 {
 			cwd, _ := os.Readlink(filepath.Join("/proc", strconv.Itoa(pids[0]), "cwd"))
@@ -259,6 +261,7 @@ func TestDiabloCtlOnlyItsOwnSite(t *testing.T) {
 	_, otherLinkDone := startSleeper(t, filepath.Join(other.Dir, "dqueue"), "dnewslink")
 
 	s := NewSite(t, SiteOptions{NoStart: true})
+	ownLoopback(s)
 	ctlp := ctlPath(t, s)
 	conf := filepath.Join(s.Dir, "diablo-ctl.test.conf")
 	s.WriteFile(t, "diablo-ctl.test.conf", "DIABLO_BIN='"+s.Bin+"'\n"+

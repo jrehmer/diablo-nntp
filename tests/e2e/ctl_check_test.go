@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,11 +22,23 @@ import (
 	testkit "github.com/go-while/nntp-testkit"
 )
 
+// ownLoopback gives s, a site that is not started, an address no other test process listens on.
+// diablo-ctl starts a daemon that opens its port itself, so until then, and after each stop, a
+// parallel test could listen on 127.0.0.1 at that port (D-528). Linux only: elsewhere the other
+// loopback addresses have to be added to the interface first, and the gap stays.
+func ownLoopback(s *Site) {
+	if runtime.GOOS == "linux" {
+		_, port, _ := net.SplitHostPort(s.Addr)
+		s.Addr = fmt.Sprintf("127.1.%d.%d:%s", os.Getpid()>>8&255, os.Getpid()&255, port)
+	}
+}
+
 // ctlSite writes a site (not started) and a diablo-ctl.conf with extra lines, and returns the
 // site, diablo-ctl's path and a function that runs diablo-ctl.
 func ctlSite(t *testing.T, config map[string]string, extra string) (*Site, func(args ...string) (string, int)) {
 	t.Helper()
 	s := NewSite(t, SiteOptions{NoStart: true, Config: config})
+	ownLoopback(s)
 	ctlp := ctlPath(t, s)
 	conf := filepath.Join(s.Dir, "diablo-ctl.test.conf")
 	s.WriteFile(t, "diablo-ctl.test.conf", "DIABLO_BIN='"+s.Bin+"'\n"+
@@ -205,12 +219,13 @@ func TestDiabloCtlChecks(t *testing.T) {
 func TestDiabloCtlStopRemovesPid(t *testing.T) {
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true})
+	ownLoopback(s)
 	ctlp := ctlPath(t, s)
 	conf := filepath.Join(s.Dir, "diablo-ctl.test.conf")
-	_, port, _ := strings.Cut(s.Addr, ":")
+	host, port, _ := strings.Cut(s.Addr, ":")
 	s.WriteFile(t, "diablo-ctl.test.conf", "DIABLO_BIN='"+s.Bin+"'\n"+
 		"DIABLO_DAEMONS='dreaderd'\n"+
-		"DREADERD_OPTS='-p "+PathHost+" -h "+PathHost+" -P [127.0.0.1]:"+port+"'\n"+
+		"DREADERD_OPTS='-p "+PathHost+" -h "+PathHost+" -P ["+host+"]:"+port+"'\n"+
 		"DIABLO_STOP_WAIT=15\n")
 	t.Cleanup(func() { ctl(t, s, ctlp, conf, "stop") })
 	pidFile := filepath.Join(s.Dir, "log", "dreaderd.pid")
@@ -340,11 +355,37 @@ func runInit(t *testing.T, cmd *exec.Cmd) (string, int) {
 	return out.String(), code
 }
 
+// TestFeederPortTakenLogged (D-528): diablo detaches before it opens its port, so when that
+// fails the reason must be in the log. Input: a listening socket on the site's port, then
+// "diablo server" without -d. Expected: "not started: bind: <address>: Address already in use"
+// in the general log. Before, nothing was logged and diablo was just not there.
+func TestFeederPortTakenLogged(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"path_generallog": "%s/general.log"}})
+	ownLoopback(s)
+	host, _, _ := net.SplitHostPort(s.Addr)
+	l, err := net.Listen("tcp", net.JoinHostPort(host, "0")) // held until the end of the test
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	s.Addr = l.Addr().String()
+	cmd := exec.Command(filepath.Join(s.Bin, "diablo"), "-p", PathHost, "-h", PathHost, "-P", s.Addr, "server")
+	cmd.Env = append(os.Environ(), s.Env...)
+	if out, code := runInit(t, cmd); code != 0 {
+		t.Fatalf("diablo: exit %d before it detached\n%s", code, out)
+	}
+	want := "not started: bind: " + s.Addr + ": Address " // "already in use", with musl "in use"
+	testkit.WaitFor(t, 5*time.Second, "the reason in the general log", func() bool {
+		return strings.Contains(generalLog(s), want)
+	})
+}
+
 // TestInitSysV: the SysV script of samples/init starts, checks and stops diablo through
 // diablo-ctl, with DIABLO_CTL and DIABLO_CTL_OPTS from /etc/default/diablo replaced by the
 // environment.
 func TestInitSysV(t *testing.T) {
 	s := NewSite(t, SiteOptions{NoStart: true})
+	ownLoopback(s)
 	script := filepath.Join(s.Bin, "..", "samples", "init", "sysv", "diablo")
 	if _, err := os.Stat(script); err != nil {
 		t.Skip("no samples/init/sysv")
