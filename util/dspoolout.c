@@ -19,7 +19,6 @@
 #define SF_PRESBYTES	0x0040
 #define SF_NOTIFY	0x0100
 #define SF_RTONLY	0x0200	/* realtime and nobatch: a realtime-only feed */
-#define SF_RENAMED	0x0400	/* active file renamed; in pass 2: and not flushed */
 
 #define MAXLOGARTS      80   /* maximal length of the logarts string */
 
@@ -45,7 +44,7 @@ void processDnewsfeeds(const char *qFile);
 int spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags);
 DNode *FindNode(char *name);
 DNode *AddNode(char *name);
-static int FlushQueues(int doFlush);
+static void FlushQueues(int doFlush);
 
 /*
  * NewsHome plus a relative name ("dbin/dnewslink"); -1 if it does not fit,
@@ -254,7 +253,6 @@ processDnewsfeeds(const char *qFile)
     int *sfAry = malloc(sfCount * sizeof(int));
     int pass;
     int hour;
-    int flushed = 1;
 
     {
 	struct tm *tp;
@@ -357,8 +355,6 @@ processDnewsfeeds(const char *qFile)
 	    if (pass == 2 && !RestartRealTime) {
 		flags = (flags & ~SF_REALTIME) | 
 			(sfAry[count] & SF_REALTIME);
-		if (!flushed)
-		    flags |= sfAry[count] & SF_RENAMED;
 	    }
 
 	    flags = spool_file(ll->label, pass, li, flags);
@@ -368,7 +364,7 @@ processDnewsfeeds(const char *qFile)
 	    ++count;
 	}
 	if (pass == 1)
-	    flushed = FlushQueues(ForReal);
+	    FlushQueues(ForReal);
     }
 }
 
@@ -449,31 +445,7 @@ ReplaceActiveFile(const DNode *node)
     close(fd);
 }
 
-/*
- * FeederRunning() - 1 if a diablo of this site runs, or it cannot be told:
- *		     its pid file, which it removes when it exits, names a
- *		     live process (EPERM: one of another user).
- */
-static int
-FeederRunning(void)
-{
-    FILE *fi = fopen(PatLogExpand("%s/diablo.pid"), "r");
-    long pid = 0;
-
-    if (fi == NULL)
-	return(errno != ENOENT);
-    if (fscanf(fi, "%ld", &pid) != 1)
-	pid = 0;
-    fclose(fi);
-    return(pid <= 0 || kill((pid_t)pid, 0) == 0 || errno == EPERM);
-}
-
-/*
- * FlushQueues() - make diablo write out its queue lines and close the queue
- *		   files renamed in pass 1.  Returns 0 if that failed and
- *		   diablo may go on writing to them.
- */
-static int
+static void
 FlushQueues(int doFlush)
 {
     char sysline[PATH_MAX];
@@ -481,24 +453,20 @@ FlushQueues(int doFlush)
 
     if (NewsPath(sysline, sizeof(sysline), "dbin/dicmd flush") < 0) {
 	printf("dicmd flush skipped: path_home too long\n");
-	return(!FeederRunning());
+	return;
     }
     if (!doFlush)
-	return(1);
+	return;
     if (system(sysline) != 0) {
 	printf("%s failed\n", sysline);
-	if (!FeederRunning())
-	    return(1);		/* nobody has the files open */
-	logit(LOG_ERR, "%s failed: no batch dnewslink takes the queue files renamed in this run before the next one",
-	    sysline);
-	return(0);
+	logit(LOG_ERR, "%s failed", sysline);
+	return;
     }
 
     for (node = Base; node; node = node->no_Next) {
 	if (node->no_HeldSeq >= 0)
 	    ReplaceActiveFile(node);
     }
-    return(1);
 }
 
 /*
@@ -628,19 +596,6 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	if (read(fd, buf, sizeof(buf) - 1) < 0)
 	    buf[0] = 0;
 	sscanf(buf, "%d %d %lx", &begSeq, &endSeq, &newTime);
-    } else {
-	int err = errno;
-
-	/*
-	 * Skip the label: without the sequence numbers the active file would
-	 * be renamed to the first free number from 0 up, and the next good
-	 * run starts at the real ones, so nothing would send that file.
-	 */
-	logit(LOG_ERR, "label %s: cannot open %s: %s", spoolFile, seqFile,
-	    strerror(err));
-	fprintf(stderr, "dspoolout: unable to open %s: %s\n",
-	    seqFile, strerror(err));
-	return(flags);
     }
 
     /*
@@ -738,7 +693,6 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 		    ++endSeq;
 		    if (!Quiet)
 			printf("dspoolout: add %s\n", newFile);
-		    flags |= SF_RENAMED;
 		} else {
 		    if (VerboseOpt && !Quiet)
 			printf("dspoolout: nofile %s\n", newFile);
@@ -790,7 +744,6 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
     if (pass == 2 && FindNode(spoolFile) == NULL) {
 	int tries = li->li_MaxParallel;
 	int look;
-	int batchEnd = endSeq - li->li_QueueSkip;
 	/*
 	 * The realtime dnewslink is started only while the feed keeps up
 	 * (two or fewer queue files), or with -r.  A realtime-only feed
@@ -807,14 +760,6 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 
 	if (flags & SF_NOBATCH)
 	    tries = 0;
-
-	/*
-	 * The flush failed: diablo may still write to the file renamed in
-	 * this run, the last one.  A batch dnewslink would remove it once it
-	 * has sent what is in it now, so leave it for the next run.
-	 */
-	if ((flags & SF_RENAMED) && batchEnd > endSeq - 1)
-	    batchEnd = endSeq - 1;
 
 	/*
 	 * maxparallel is the number of connections to the host, and the
@@ -842,16 +787,16 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	}
 
 	for (look = 0; look < 32 && tries &&
-			begSeq + look < batchEnd; ++look) {
+			begSeq + look < endSeq - li->li_QueueSkip; ++look) {
 	    int use = begSeq + look;
 	    int fd;
 	    char numBuf[32];
 
 	    {
-		int left = batchEnd - use;
+		int left = endSeq - use - li->li_QueueSkip;
 		if (left > 32)
 		    left = 32;
-		if (left < 3 && li->li_QueueSkip == 0 && !(flags & SF_RENAMED))
+		if (left < 3 && li->li_QueueSkip == 0)
 		    left = 3;
 		else if (left < 1)
 		    left = 1;
