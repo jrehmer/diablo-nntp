@@ -382,6 +382,7 @@ TestDiabloCtlOnlyItsOwnSite 1.47
 TestDiabloCtlOptionalTrimRechecksSelectedDaemon 5.16
 TestDiabloCtlOptionsNotGlobbed 1.05
 TestDiabloCtlReader 1.46
+TestDiabloCtlRestartContinuesAfterStartupTimeout 9.26
 TestDiabloCtlRestartPreflightControls 24.65
 TestDiabloCtlRestartPreflightsAllBeforeStop 0.09
 TestDiabloCtlSnapshotInSaveDir 0.11
@@ -394,7 +395,7 @@ TestDiabloCtlStopAndRestartWithoutPIDRefuseStatusTimeout 4.10
 TestDiabloCtlStopDoesNotWaitForControlClient 6.29
 TestDiabloCtlStopRemovesPid 0.34
 TestDiabloCtlStopWithBadSettings 1.81
-TestDiabloCtlStopWithoutPIDExitClient 5.14
+TestDiabloCtlStopWithoutPIDExitClient 11.30
 TestDiabloCtlTimeoutAcrossDaemons 13.34
 TestDiabloCtlUnknownStatusSkipsOptionalTrim 4.10
 TestDiabloCtlZeroStopWaitWithoutPIDDoesNotHideRunningDaemon 2.06
