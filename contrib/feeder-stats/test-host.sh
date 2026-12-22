@@ -41,6 +41,7 @@ done <<CASES
 host news|$TS news|newslink||dreaderd
 named priority|$TS <news.notice> news|newslink||dreaderd
 numeric priority|$TS <7.5> news|newslink||dreaderd
+BusyBox priority|$TS news news.notice|newslink||dreaderd
 host diablo1|$TS diablo1|newslink||dreaderd
 host diablo-reader.example.org|$TS diablo-reader.example.org|newslink||dreaderd
 host reader1|$TS reader1|newslink||dreaderd
