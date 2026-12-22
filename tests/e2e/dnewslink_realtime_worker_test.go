@@ -352,6 +352,9 @@ func TestDnewslinkRealtimeCountUsedUp(t *testing.T) {
 // was the priority higher each time.
 func TestDnewslinkReplacementOptions(t *testing.T) {
 	requireProcessInspection(t, false)
+	if _, err := exec.LookPath("ps"); err != nil {
+		t.Skipf("reads the nice value with ps: %v", err)
+	}
 	for _, c := range []struct{ name, opts, args string }{
 		{"end of -N", "", "-N 1"},
 		{"connlife", "    connlife 1\n", ""},
