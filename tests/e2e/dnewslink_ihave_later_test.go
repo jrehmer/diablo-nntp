@@ -107,11 +107,15 @@ func (p *laterPeer) check(t *testing.T, when string, total int, want func(i int)
 	t.Helper()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	var bad []string
 	for i := 1; i <= total; i++ {
 		o, n := want(i)
 		if id := laterID(i); p.offers[id] != o || p.taken[id] != n {
-			t.Errorf("%s: article %d offered %d times and taken %d times, want %d and %d", when, i, p.offers[id], p.taken[id], o, n)
+			bad = append(bad, fmt.Sprintf("article %d offered %d times and taken %d times, want %d and %d", i, p.offers[id], p.taken[id], o, n))
 		}
+	}
+	if len(bad) > 0 {
+		t.Errorf("%s: %d of %d articles are wrong, the first ones:\n%s", when, len(bad), total, strings.Join(bad[:min(len(bad), 7)], "\n"))
 	}
 }
 
@@ -157,7 +161,7 @@ func laterFinal(t *testing.T, out string, acc, tot, deferred int) {
 func laterGone(t *testing.T, s *Site, name string) {
 	t.Helper()
 	if q := dnlQueue(t, s, name); !strings.HasPrefix(q, "<missing") {
-		t.Errorf("%s is still there, but every article was taken:\n%.500s", name, q)
+		t.Errorf("the queue file %s is still there, want none:\n%.500s", name, q)
 	}
 }
 
