@@ -1204,7 +1204,8 @@ CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, i
  *	A check is INN's docheckgroups.  The body has 'groupname description' lines
  *	(a description with "(Moderated)" is a moderated group), and every group in
  *	it that the line acts on is checked against the active file.  The description
- *	is optional (RFC 5537 section 4.2); without one the group keeps the one it has:
+ *	is optional (RFC 5537 section 4.2): a line with the name alone says that the
+ *	group exists, and one that does keeps its description and its moderated flag:
  *
  *	    - the description of a group that exists is updated;
  *	    - the moderated flag of a group that exists is corrected; any other status
@@ -1266,6 +1267,7 @@ typedef struct CgEnt {
     char *ce_Group;
     char *ce_Desc;
     char  ce_Flags;		/* 'y' or 'm' */
+    char  ce_Alone;		/* the name alone: a group that exists stays as it is */
     char  ce_Ok;		/* a newgroup of it would be executed */
 } CgEnt;
 
@@ -2016,6 +2018,7 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	ents[nEnts].ce_Group = strdup(newsgroup);
 	ents[nEnts].ce_Desc = strdup(description);
 	ents[nEnts].ce_Flags = flag;
+	ents[nEnts].ce_Alone = (description[0] == 0 && flag == 'y');
 	if (ents[nEnts].ce_Group == NULL || ents[nEnts].ce_Desc == NULL) {
 	    ++nEnts;			/* freed at out */
 	    goto out;
@@ -2030,8 +2033,8 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	goto out;
 
     /*
-     * Sorted by name, a name twice in the list counts once (the first, or the
-     * one with a description).
+     * Sorted by name, a name twice in the list counts once (the first, or one
+     * that has more than the name).
      */
     qsort(ents, nEnts, sizeof(CgEnt), CgCompare);
     {
@@ -2039,7 +2042,7 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 
 	for (i = 0; i < nEnts; ++i) {
 	    if (k > 0 && strcmp(ents[k-1].ce_Group, ents[i].ce_Group) == 0) {
-		if (ents[k-1].ce_Desc[0] == 0) {
+		if (ents[k-1].ce_Alone) {
 		    CgEnt e = ents[k-1];
 
 		    ents[k-1] = ents[i];
@@ -2097,7 +2100,7 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	    }
 	    ++nAdd;
 	    ++counts[CgLimitFor(limits, nLimits, ents[i].ce_Group)];
-	} else {
+	} else if (!ents[i].ce_Alone) {
 	    int change = CtlStatusChange(rec, recLen, ents[i].ce_Flags, status, sizeof(status));
 
 	    if (change < 0 && ctl->ct_LogFo)
@@ -2240,7 +2243,7 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 	    int wrongFlags;
 	    int wrongDesc;
 
-	    wrongFlags = (CtlStatusChange(rec, recLen, ents[i].ce_Flags, status, sizeof(status)) > 0);
+	    wrongFlags = (!ents[i].ce_Alone && CtlStatusChange(rec, recLen, ents[i].ce_Flags, status, sizeof(status)) > 0);
 	    p = KPDBGetFieldDecode(rec, recLen, "GD", NULL, NULL);
 	    wrongDesc = (ents[i].ce_Desc[0] && (p == NULL || strcmp(p, ents[i].ce_Desc) != 0));
 
@@ -2302,7 +2305,7 @@ CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const 
 		fprintf(ctl->ct_LogFo, "dgrpctl newgroup %s %c \"\" \"%s\"\n", g, ents[i].ce_Flags, ents[i].ce_Desc);
 		continue;
 	    }
-	    if (CtlStatusChange(rec, recLen, ents[i].ce_Flags, status, sizeof(status)) <= 0)
+	    if (ents[i].ce_Alone || CtlStatusChange(rec, recLen, ents[i].ce_Flags, status, sizeof(status)) <= 0)
 		continue;
 	    p = KPDBGetField(rec, recLen, "S", (int *)&plen, "n");
 	    if (p == NULL || plen != 1 || p[0] != ents[i].ce_Flags)
