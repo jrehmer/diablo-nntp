@@ -5,12 +5,13 @@ package e2e
 // xref slave; a POST with one is refused). D-466: NNAcceptArticle() reads at most 999 lines per
 // pass and asked to be called again only when the last line it had read still had a length,
 // which a dropped line does not: when the last line of a pass was such a header, a feed-only
-// process never read that connection again (no reply, no close, its slot taken until dreaderd
-// restarts, and each new try of the sender took one more), and a reader process answered a
-// POST only after its pass over all connections, about every 30 seconds (D-389). D-467: only
-// the first line of a folded one was dropped; its continuation lines were stored as a part of
-// the header before it, so after Newsgroups: they added groups and after Message-ID: the
-// article was refused as a Message-ID mismatch.
+// process (without readernocemfetch) never read that connection again (no reply, no close, its
+// slot taken until dreaderd restarts, and each new try of the sender took one more), and a
+// reader process answered a POST only after its pass over all connections, about every 30
+// seconds (D-389). D-467: only the first line of a folded one was dropped; its continuation
+// lines were stored as a part of the header before it, so after Newsgroups: they added groups
+// (of a fed article, and of a POST) and after Message-ID: the article was refused as a
+// Message-ID mismatch.
 
 import (
 	"net"
