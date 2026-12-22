@@ -111,7 +111,7 @@ void ArticleFileTrunc(int artFd, off_t bpos);
 void ArticleFileSetSize(int artFd);
 void ngAddControl(char *nglist, int ngSize, const char *ctl);
 int ngAdd(char *nglist, int ngSize, const char *s, int n, int sep, int lineEnd);
-void ngAddFolded(char *nglist, int ngSize, const char *s, int n, int lineEnd);
+int ngAddFolded(char *nglist, int ngSize, const char *s, int n, int lineEnd);
 int xrefAdd(char *xref, int *xrefLen, int xrefSize, const char *s, int n, int sep);
 int pathAdd(PathScan *ps, char *d, int dsize, const char *s, int n, int how);
 void writePath(time_t t, char *path);
@@ -482,11 +482,15 @@ static volatile sig_atomic_t SessionFd = -1;
 static volatile sig_atomic_t SessionExitReq = 0;
 
 /*
- * Spool files this session could not create in a row (a full disk, an I/O
- * error, no descriptors).  Each such article is answered try-again; after
- * SPOOL_FAIL_BACKOFF in a row the session answers 400 and ends, so the peer
- * backs off and reconnects later instead of offering one article after
- * another that cannot be stored (each costs a second in ArticleFile()).
+ * Articles this session could not write to the spool in a row: the spool
+ * file could not be created (a full disk, an I/O error, no descriptors), or
+ * writing to the open file failed (the disk filled up since).  Each such
+ * article is answered try-again; after SPOOL_FAIL_BACKOFF in a row the
+ * session answers 400 and ends, so the peer backs off and reconnects later
+ * instead of offering one article after another that cannot be stored (each
+ * costs a second, in ArticleFile() or LoadArticle()).  A stored article sets
+ * the count back to 0.  An article refused for what it is, or one the history
+ * could not record, does not change it.
  */
 #define SPOOL_FAIL_BACKOFF	10
 static int SpoolFailRun = 0;
@@ -2245,7 +2249,7 @@ DoSession(int fd, int count)
 	char *cmd;
 
 	if (SpoolFailRun >= SPOOL_FAIL_BACKOFF) {
-	    logit(LOG_NOTICE, "%s: %d spool files in a row could not be created, asking the peer to back off addr=%s",
+	    logit(LOG_NOTICE, "%s: %d articles in a row could not be written to the spool, asking the peer to back off addr=%s",
 		HName, SpoolFailRun, HAddr);
 	    xfprintf(fo, "400 %s: no space in the spool, try again later\r\n",
 		DOpts.FeederHostName);
@@ -3364,7 +3368,17 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	int arttype = ARTTYPE_DEFAULT;
 	long tbSize = -1;	/* a binary in a text article: its encoded bytes, see ArticleTypeTextBinarySize() */
 	int tbAlt = -1;		/* and the type it has without its binary types */
-	char nglist[MAXLINE];
+	/*
+	 * The Newsgroups: list, at most MAXLINE - 1 bytes: MAXLINE, not
+	 * sizeof(nglist), is the size that ngAdd() and ngAddFolded() get.
+	 * The 80 bytes more are for the group control.<name> of a control
+	 * message, so that the filters and feeds match it whatever the length
+	 * of the list.  ngAddControl(), which gets sizeof(nglist), adds
+	 * ",control." (9 bytes), the name (at most 63 letters, control[]) and
+	 * the NUL.  Its test, name + list < size - 11, can not fail:
+	 * 63 + 16383 < 16464 - 11.
+	 */
+	char nglist[MAXLINE + 80];
 	int ngPiece = 0;	/* the next piece of this line goes on in nglist (D-209) */
 	char npath[MAXLINE];
 	char xrefdata[MAXLINE];
@@ -3379,7 +3393,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 #ifdef USE_X_ORIGINAL_NPH
 	char nntpXPostingHost[DNSHOSTLEN];
 #endif
-	char control[64];
+	char control[64];	/* nglist has room for a name of this size */
 	char dist[80];
 	int bps;
 	int aflen = 0;
@@ -3624,8 +3638,10 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    bwrite(buffer, p, bytes);
 		    /* the rest of a Newsgroups: line, or of its continuation */
 		    if (ngPiece)
-			ngPiece = ngAdd(nglist, sizeof(nglist), p, bytes, 0,
+			ngPiece = ngAdd(nglist, MAXLINE, p, bytes, 0,
 									thisNl);
+		    if (ngPiece < 0)	/* the list is too long (D-368) */
+			artError |= LAERR_NOGROUPS;
 		    continue;
 		}
 		ngPiece = 0;
@@ -3652,9 +3668,12 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		 */
 		if (bytes && (p[0] == ' ' || p[0] == '\t')) {
 		    if (ngFolded && !thisNl)
-			ngPiece = ngAdd(nglist, sizeof(nglist), p, bytes, 1, 0);
+			ngPiece = ngAdd(nglist, MAXLINE, p, bytes, 1, 0);
 		    else if (ngFolded)
-			ngAddFolded(nglist, sizeof(nglist), p, bytes, thisNl);
+			ngPiece = ngAddFolded(nglist, MAXLINE, p, bytes,
+									thisNl);
+		    if (ngPiece < 0)	/* the list is too long (D-368) */
+			artError |= LAERR_NOGROUPS;
 		    if (xrefFolded &&
 			    xrefAdd(xrefdata, &xrefLen, sizeof(xrefdata),
 							p, bytes, 1) < 0)
@@ -3681,7 +3700,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		     * don't have to save the article if we don't want it
 		     */
 
-		    /* the commas of a name the limit cut (ngAdd()) */
+		    /* ngAdd() has done this at the end of each line of it */
 		    NormalizeNewsgroups(nglist);
 		    if (control[0])
 			ngAddControl(nglist, sizeof(nglist), control);
@@ -3892,10 +3911,17 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		     * white space between names separates them (D-206).  A
 		     * line longer than the input buffer comes in pieces: the
 		     * further ones are added above (D-209).
+		     *
+		     * A list that does not fit in nglist refuses the article,
+		     * here and above: the filters, the active file checks and
+		     * feed matching would see only a part of its groups, while
+		     * the stored article names them all (D-368).
 		     */
 		    nglist[0] = 0;
-		    ngPiece = ngAdd(nglist, sizeof(nglist), p + 11, bytes - 11,
+		    ngPiece = ngAdd(nglist, MAXLINE, p + 11, bytes - 11,
 								0, thisNl);
+		    if (ngPiece < 0)
+			artError |= LAERR_NOGROUPS;
 
 		    /*
 		     * FeedAdd breaks if newsgroups: header contains a
@@ -4282,9 +4308,18 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    artHdr.ArtHdrLen = headerLen;
 		    artHdr.ArtLen = bsize(buffer);
 		    artHdr.StoreLen = h.bsize + 1;
-		    if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0)
+		    /*
+		     * An article whose header is not on disk cannot be read
+		     * back (D-458).  Set as the buffer's error, a failure
+		     * here is a write error like any other: nothing more of
+		     * the article is written, and the berror() check below
+		     * tells the peer to try again.
+		     */
+		    if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0) {
+			buffer->bu_Error = errno;
 			logit(LOG_CRIT, "spool article header write failed: %s",
 							strerror(errno));
+		    }
 		    bsetfd(buffer, artFd);
 		    /*
 		     * An uncompressed body stays buffered here and goes out
@@ -4316,7 +4351,13 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	     * Write out the article
 	     */
 	    h.boffset = (uint32)bpos;
-	    if (zstore) {
+	    /*
+	     * The header of a compressed article is written again, now that
+	     * its stored length is known.  Not after a failed write: the
+	     * article is not kept, and a header written now could stay in the
+	     * file after the end that ArticleFileSetSize() notes below.
+	     */
+	    if (zstore && berror(buffer) == 0) {
 		off_t filePos;
 
 		compressedSize = btell(buffer) - bpos;
@@ -4324,9 +4365,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		filePos = lseek(artFd, 0, SEEK_CUR);
 		lseek(artFd, bpos, SEEK_SET);
 		artHdr.StoreLen = compressedSize;
-		if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0)
+		if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0) {
+		    buffer->bu_Error = errno;	/* as above */
 		    logit(LOG_CRIT, "spool article header write failed: %s",
 							strerror(errno));
+		}
 		lseek(artFd, filePos, SEEK_SET);
 	    }
 	    bwrite(buffer, &z, 1);		/* terminator (sanity check) */
@@ -4518,6 +4561,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		(void)PreCommit(msgid, PC_DELCOMM);
 		responded = 1;
 		retcode = RCTRYAGAIN;
+		++SpoolFailRun;
 	    }
 	}
 
@@ -4765,11 +4809,12 @@ ngAddControl(char *nglist, int ngSize, const char *ctl)
  * When the line has ended, the list is normalized.  A NUL byte ends the
  * line, as diablo_strlcpynl() did.
  *
- * When the list is full, the name the limit cuts is left out: its bytes
- * become commas, so a cut name is never taken for another group, and the
- * list stays full, so nothing after it is added (no later piece can join
- * a name).  LoadArticle() normalizes the list once more at the end of
- * the header.  Returns 1 when the next piece of the line is to be added.
+ * When the list is full, commas and white space are skipped: no name is
+ * lost with them.  Any other byte means that a name does not fit: the name
+ * the limit cuts is left out (its bytes become commas, so a cut name is
+ * never taken for another group) and -1 is returned.  LoadArticle() then
+ * refuses the article (D-368).  Otherwise returns 1 when the next piece of
+ * the line is to be added, 0 when the line has ended.
  */
 int
 ngAdd(char *nglist, int ngSize, const char *s, int n, int sep, int lineEnd)
@@ -4778,11 +4823,9 @@ ngAdd(char *nglist, int ngSize, const char *s, int n, int sep, int lineEnd)
     int i;
     int k;
 
-    if (sep) {
-	if (l + 2 >= ngSize)
-	    return(0);
+    /* no room for the comma: then there is none for a name after it either */
+    if (sep && l + 1 < ngSize)
 	nglist[l++] = ',';
-    }
     for (i = 0; i < n; ++i) {
 	if (s[i] == '\r' || s[i] == '\n')
 	    continue;
@@ -4791,13 +4834,13 @@ ngAdd(char *nglist, int ngSize, const char *s, int n, int sep, int lineEnd)
 	    break;
 	}
 	if (l + 1 >= ngSize) {
-	    if (s[i] != ',' && s[i] != ' ' && s[i] != '\t') {
-		for (k = l; k > 0 && nglist[k-1] != ',' &&
-			nglist[k-1] != ' ' && nglist[k-1] != '\t'; --k)
-		    nglist[k-1] = ',';
-	    }
+	    if (s[i] == ',' || s[i] == ' ' || s[i] == '\t')
+		continue;
+	    for (k = l; k > 0 && nglist[k-1] != ',' &&
+		    nglist[k-1] != ' ' && nglist[k-1] != '\t'; --k)
+		nglist[k-1] = ',';
 	    nglist[l] = 0;
-	    return(0);
+	    return(-1);
 	}
 	nglist[l++] = s[i];
     }
@@ -4814,14 +4857,14 @@ ngAdd(char *nglist, int ngSize, const char *s, int n, int sep, int lineEnd)
  * so the line holds more names of the list (D-208).  A comma goes before
  * it, as the fold may stand for one: NormalizeNewsgroups() also takes
  * white space between two names as a separator (D-206).  This is ngAdd()
- * with sep 1, so a name that does not fit whole is left out; LoadArticle()
- * calls ngAdd() itself for a continuation line longer than the input
- * buffer, to go on with its pieces (D-209).
+ * with sep 1, and returns what it does: -1 when a name does not fit.
+ * LoadArticle() calls ngAdd() itself for a continuation line longer than
+ * the input buffer, to go on with its pieces (D-209).
  */
-void
+int
 ngAddFolded(char *nglist, int ngSize, const char *s, int n, int lineEnd)
 {
-    (void)ngAdd(nglist, ngSize, s, n, 1, lineEnd);
+    return(ngAdd(nglist, ngSize, s, n, 1, lineEnd));
 }
 
 /*
