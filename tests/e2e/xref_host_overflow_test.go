@@ -49,7 +49,7 @@ func TestFeedNoXrefLongXRefHost(t *testing.T) {
 			"-P", "[127.0.0.1]:" + port, "-b", listenFDArg, "-X", longHost},
 		Env: s2.Env,
 		Dir: s2.Dir,
-	})
+	}, s2)
 
 	id2 := msgID(t)
 	feedReader(t, s2, st2, "e2e.test", newArticle(id2, "e2e.test", "long xref host", "body"))

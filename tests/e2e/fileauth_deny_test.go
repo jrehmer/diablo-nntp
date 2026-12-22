@@ -60,7 +60,7 @@ access 127.0.0.1 rf
 		Env:    s.Env,
 		Dir:    s.Dir,
 		Ulimit: []string{"-n 64"},
-	})
+	}, s)
 
 	skipIfInflight := func() {
 		t.Helper()

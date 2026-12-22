@@ -45,7 +45,7 @@ func TestReaderNewnewsManyMissingGroupsSmallStack(t *testing.T) {
 			"-b", listenFDArg},
 		Env: s.Env,
 		Dir: s.Dir,
-	})
+	}, s)
 
 	var sb strings.Builder
 	sb.WriteString("NEWNEWS x0000000")

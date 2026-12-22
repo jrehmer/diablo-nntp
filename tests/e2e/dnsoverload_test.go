@@ -388,7 +388,7 @@ func TestReaderDNSAuthFdLimit(t *testing.T) {
 			"-d", "-p", PathHost, "-h", PathHost, "-P", "[127.0.0.1]:" + port, "-b", listenFDArg},
 		Env: s.Env,
 		Dir: s.Dir,
-	})
+	}, s)
 	time.Sleep(500 * time.Millisecond) // let the reader forks come up
 
 	const n = 150

@@ -80,7 +80,7 @@ func d403Feeder(t *testing.T, host, feeds string) (*Site, string) {
 		Args: []string{"-d", "-p", PathHost, "-h", PathHost, "-P", s.Addr, "-b", listenFDArg, "server"},
 		Env:  s.Env,
 		Dir:  s.Dir,
-	})
+	}, s)
 	t.Cleanup(func() { s.shutdown(t) })
 	testkit.WaitFor(t, testkit.Deadline(), "dhosts.cache", func() bool {
 		_, err := os.Stat(filepath.Join(s.Dir, "dhosts.cache"))

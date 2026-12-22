@@ -270,7 +270,7 @@ func TestReaderForksAutoTaskset(t *testing.T) {
 			"-d", "-p", PathHost, "-h", PathHost, "-P", "[127.0.0.1]:" + port, "-b", listenFDArg},
 		Env: s.Env,
 		Dir: s.Dir,
-	})
+	}, s)
 	if n := autoForks(t, s); n != want {
 		t.Errorf("readerforks auto log line gives %d, want %d; output:\n%s", n, want, s.logOutput())
 	}
@@ -306,7 +306,7 @@ func TestReaderForksAutoCgroupQuota(t *testing.T) {
 			"-d", "-p", PathHost, "-h", PathHost, "-P", "[127.0.0.1]:"+port, "-b", listenFDArg),
 		Env: s.Env,
 		Dir: s.Dir,
-	})
+	}, s)
 	if n := autoForks(t, s); n != 2 {
 		t.Errorf("readerforks auto log line gives %d, want 2; output:\n%s", n, s.logOutput())
 	}

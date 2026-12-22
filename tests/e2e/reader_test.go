@@ -160,7 +160,7 @@ func startOnReader(tb testing.TB, s *Site, l *net.TCPListener, bind string) {
 	tb.Helper()
 	o := readerProc(s, bind)
 	o.Args = append(o.Args, "-b", listenFDArg)
-	s.Proc = startOnListener(tb, l, o)
+	s.Proc = startOnListener(tb, l, o, s)
 }
 
 // readerProc is how a reader site runs dreaderd -d with -P bind.

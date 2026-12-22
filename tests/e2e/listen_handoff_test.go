@@ -92,8 +92,9 @@ func listenOn(tb testing.TB, s *Site) *net.TCPListener {
 			tb.Fatal(err)
 		}
 		free := listenFreeOn(tb, host)
-		tb.Logf("the site's address %s is taken, it moves to %s", s.Addr, free.Addr())
-		s.Addr = free.Addr().String()
+		addr := net.JoinHostPort(host, strconv.Itoa(free.Addr().(*net.TCPAddr).Port)) // free.Addr() has no zone
+		tb.Logf("the site's address %s is taken, it moves to %s", s.Addr, addr)
+		s.Addr = addr
 		return free
 	}
 	if err != nil {
@@ -102,11 +103,11 @@ func listenOn(tb testing.TB, s *Site) *net.TCPListener {
 	return l.(*net.TCPListener)
 }
 
-// startOnListener starts the daemon of o with startSiteTCP and hands it l, its listening
-// socket: listenFDArg in o.Args becomes its descriptor (diablo and dreaderd: "-b",
+// startOnListener starts the daemon of o with startSiteTCP and hands it l, a listening
+// socket on s.Addr: listenFDArg in o.Args becomes its descriptor (diablo and dreaderd: "-b",
 // listenFDArg). o.Path may be a wrapper (/bin/sh -c '... exec "$@"', taskset) that execs
 // the daemon; the descriptor stays open across exec. l is closed when the daemon has it.
-func startOnListener(tb testing.TB, l *net.TCPListener, o proc.Options) *proc.Process {
+func startOnListener(tb testing.TB, l *net.TCPListener, o proc.Options, s *Site) *proc.Process {
 	tb.Helper()
 	defer l.Close()
 	if !slices.Contains(o.Args, listenFDArg) {
@@ -135,7 +136,7 @@ func startOnListener(tb testing.TB, l *net.TCPListener, o proc.Options) *proc.Pr
 		env = append(env, e)
 	}
 	o.Env = append(env, listenHandoffEnv+"="+sock)
-	p := startSiteTCP(tb, o, l.Addr().String())
+	p := startSiteTCP(tb, o, s.Addr)
 	// The daemon greeted on l, so the handoff is done.
 	if err := <-sent; err != nil {
 		tb.Fatalf("hand the listening socket to %s: %v", filepath.Base(o.Args[0]), err)
