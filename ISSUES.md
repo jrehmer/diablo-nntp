@@ -2676,7 +2676,7 @@ Fixed: `HistoryCloseReplaced()` (`lib/history.c`), called by `ArticleFileIdle()`
 
 ### D-464 TestDnewslinkPassesStopAfterGreetingWaits fails now and then in CI
 `tests/e2e/dnewslink_addr_fallback_test.go`, case `two`: it wants a refused connection at 127.0.0.1, on a port that nothing listens on. Two causes, both seen on 2026-12-22. The test only checked that the port was free and gave it back, so a parallel test could take it: on Ubuntu 24.04 dnewslink reached another test's server ("501 Unknown MODE variant") and still ran after 30 s. And on FreeBSD the refusal did not come within the 2 s of `-t 2` ("no answer within 2 s"), in the CI of #617 and in our fork; once it came only after 1.001 s. Perhaps FreeBSD's limit on resets per second, not shown. Who: CI only, not a fault of dnewslink. Effort: S.
-Fixed (this PR): the test keeps a socket bound, but not listening, on the port while it runs, so the port refuses connections and nobody else gets it, and `two` runs with `-t 4`, so that a second or third SYN can still be refused. The checks are the same: one connection to the silent server, the refused address still tried once, no further pass, exit within 10 s.
+Fixed (this PR): the test keeps a socket bound, but not listening, on the port while it runs, so the port refuses connections and nobody else gets it (not on NetBSD, which drops a SYN to such a socket: there a parallel test can still take the port), and `two` runs with `-t 4`, so that a second or third SYN can still be refused. The checks are the same: one connection to the silent server, the refused address still tried once, no further pass, exit within 10 s.
 
 ## Feature requests
 

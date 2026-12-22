@@ -485,12 +485,13 @@ func TestDnewslinkLookupFailsAfterConnect(t *testing.T) {
 // the addresses once the greetings it waited for in vain add up to -t, so a peer that accepts
 // connections and never greets costs one pass, not five. Input: -r, -t 2, -w 1, one queued
 // entry. "one": the peer is 127.0.0.1, where a server accepts and sends no greeting; "two":
-// the peer's name resolves to ::1, where such a server listens, and then to 127.0.0.1, where
-// a socket is bound but does not listen (connection refused); -t 4 here, because on FreeBSD
-// the refusal can stay out for a second or more (D-464). Expected: one connection to the silent server, the
-// rest of the pass still tried ("two": 127.0.0.1 refused once), "no more passes: the greeting
-// waits took 2." ("two": 4.), and dnewslink exits well within 10 s. Fails on 96f53fe1: five passes, five
-// connections to the silent server (about 14 s).
+// the peer's name resolves to ::1, where such a server listens, and then to 127.0.0.1, where a
+// socket is bound but does not listen (connection refused; on NetBSD nothing is bound); -t 4
+// here, because on FreeBSD the refusal can stay out for a second or more (D-464). Expected:
+// one connection to the silent server, the rest of the pass still tried ("two": 127.0.0.1
+// refused once), "no more passes: the greeting waits took 2." ("two": 4.), and dnewslink exits
+// well within 10 s. Fails on 96f53fe1: five passes, five connections to the silent server
+// (about 14 s, "two" 24 s).
 func TestDnewslinkPassesStopAfterGreetingWaits(t *testing.T) {
 	for _, tc := range []string{"one", "two"} {
 		t.Run(tc, func(t *testing.T) {
@@ -511,14 +512,20 @@ func TestDnewslinkPassesStopAfterGreetingWaits(t *testing.T) {
 				port := l.Addr().(*net.TCPAddr).Port
 				l.Close()
 				silent = fakeserver.New(t, fakeserver.Options{Addr: net.JoinHostPort("::1", strconv.Itoa(port)), NoGreeting: true})
-				// bound, not listening: connection refused, and no other test gets the port
+				// bound, not listening: connection refused, and no other test gets the port;
+				// but NetBSD drops a SYN to such a socket, so there the port is freed again
 				fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
 				if err != nil {
 					t.Fatal(err)
 				}
 				syscall.CloseOnExec(fd)
-				defer syscall.Close(fd)
-				if err := syscall.Bind(fd, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+				err = syscall.Bind(fd, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}})
+				if err != nil || runtime.GOOS == "netbsd" {
+					_ = syscall.Close(fd)
+				} else {
+					defer syscall.Close(fd)
+				}
+				if err != nil {
 					t.Skipf("127.0.0.1:%d is in use: %v", port, err)
 				}
 				wait = "4"
