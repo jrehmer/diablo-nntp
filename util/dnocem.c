@@ -1267,6 +1267,9 @@ UidAddress(const char *uid, size_t len, char *addr, size_t size)
  *	Good only if gpgv exits 0, says GOODSIG and the address of its user
  *	id (UidAddress()) is the notice's Issuer address, ignoring case, and
  *	no signature of the block is BADSIG, ERRSIG or of a missing key.
+ *	gpgv's NODATA (no OpenPGP data: a block without a signature) with
+ *	no GOODSIG refuses the notice too, whatever gpgv's exit status,
+ *	instead of keeping it as for a gpgv failure.
  *	Returns 1 if good.  gpgv is waited for with WaitChild(): when its
  *	exit status cannot be had, the notice is not verified (an error, as
  *	when gpgv is killed).
@@ -1291,6 +1294,7 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
     int good = 0;
     int bad = 0;
     char badWhat[128] = "";
+    char noData[128] = "";
     char goodUid[128] = "";
     char uidAddr[NCM_MAXVAL];
     size_t pos;
@@ -1362,6 +1366,7 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
     /*
      * [GNUPG:] GOODSIG <keyid> <user id>
      * [GNUPG:] BADSIG <keyid> <user id>, ERRSIG ..., NO_PUBKEY <keyid>
+     * [GNUPG:] NODATA <what>: no (more) OpenPGP data in the block
      */
     pos = 0;
     if (outLen == NCM_MAXSTATUS) {
@@ -1400,6 +1405,8 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
 	    if (!bad)
 		safeCopy(badWhat, sizeof(badWhat), l + 9, ll - 9);
 	    bad = 1;
+	} else if (linePrefix(l, ll, "[GNUPG:] NODATA") && !noData[0]) {
+	    safeCopy(noData, sizeof(noData), l + 9, ll - 9);
 	}
     }
     free(out);
@@ -1430,6 +1437,17 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
     if (WIFSIGNALED(status)) {
 	snprintf(why, whysz, "%s killed by signal %d", GpgvPath, WTERMSIG(status));
 	ExitCode = 1;
+	return(0);
+    }
+    /*
+     * NODATA and no other signature status: the block holds no
+     * signature (a blank armor, or base64 or text that is no OpenPGP
+     * packet; gpgv exits 2), the notice's fault: refused.  gpgv also
+     * says NODATA next to the status of a signature whose armor has no
+     * CRC line: then that status and the exit status decide, as before.
+     */
+    if (!good && !goodUid[0] && noData[0]) {
+	snprintf(why, whysz, "no signature: %s", noData);
 	return(0);
     }
     if (!good && !goodUid[0] &&
