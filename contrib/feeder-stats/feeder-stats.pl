@@ -1340,7 +1340,9 @@ sub ParseDiabloLogFile
 #Jun 29 10:18:27 mortti dreaderd[4928]: closed from tellus.csc.fi (193.166.1.7:38165) groups=102 arts=1 bytes=40256 posts=0 postbytes=0 postfail=0 secs=64209
 # .. dreaderd[27393]: closed from 2001:708:10:8:230:48ff:fe28:a9ee ([2001:708:10:8:230:48ff:fe28:a9ee]:59923) groups=...
 				next if $Line =~ /: (counters .* tcount=|connect to )/o;
-				if  ($Line =~ /: closed from \S+ \(([][a-zA-Z0-9.:]*)\) groups=(\d+) arts=(\d+) bytes=(\d+) posts=(\d+) postbytes=(\d+) postfail=(\d+) secs=(\d+)/o) {
+				# dreaderd writes vserv=<name> (the virtual server) between
+				# postfail= and secs=; a line without it is counted too
+				if  ($Line =~ /: closed from \S+ \(([][a-zA-Z0-9.:]*)\) groups=(\d+) arts=(\d+) bytes=(\d+) posts=(\d+) postbytes=(\d+) postfail=(\d+) (?:vserv=\S* )?secs=(\d+)/o) {
 					$this=$1;
 					$groups=$2;$arts=$3; $bytes=$4;$posts=$5;
 
@@ -2590,26 +2592,25 @@ sub PrintReaderStats
 	&PrintTableHeader ($Title);
 
 	if ($TextFormat) {
-		printf FILE "%16s %6d %6d %6d %9d %6d\n","Host", "Connections",\
-				"Groups", "Articles", "Bytes","Posts";
+		printf FILE "%16s %6s %6s %6s %9s %6s\n","Host", "Conns",
+				"Groups", "Arts", "Bytes","Posts";
 		foreach $Key (sort keys %readerconnect) {
-			printf FILE "%16s %6d %6d %6d %9d %6d\n",$Key, \
-				$readerconnect{$Key}, $readergroups{$Key}, \
-				$readerarts{$Key}, $readerbytes{$Key}, \
+			printf FILE "%16s %6d %6d %6d %9d %6d\n",$Key,
+				$readerconnect{$Key}, $readergroups{$Key},
+				$readerarts{$Key}, $readerbytes{$Key},
 				$readerposts{$Key};
-			$readerconnect+=$readerconnect{$Key};
+			# $readerconnect already holds all connections, from the parser
 			$readergroups+=$readergroups{$Key};
 			$readerarts+=$readerarts{$Key};
 			$readerbytes+=$readerbytes{$Key};
 			$readerposts+=$readerposts{$Key};
 		}
-		printf FILE "%16s %6d %6d %6d %9d %6d\n",$Key, $readerconnect,
+		printf FILE "%16s %6d %6d %6d %9d %6d\n","Total", $readerconnect,
 				$readergroups, $readerarts, $readerbytes, $readerposts,
 		print;
 	} else {
+		# PrintTableHeader has opened the table
 		print FILE <<EOT
-
-<table border=2>
 <tr>
 <td align="left"><b>Reader</b></td>
 <td align="right"><b>Connections</b></td>
@@ -2629,7 +2630,6 @@ EOT
 					$readerarts{$Key},"</td>\n<td align=\"right\">",
                                         $readerbytes{$Key},"</td>\n<td align=\"right\">",
                                         $readerposts{$Key},"</td></tr>\n";
-				$readerconnect+=$readerconnect{$Key};
 				$readergroups+=$readergroups{$Key};
 				$readerarts+=$readerarts{$Key};
 				$readerbytes+=$readerbytes{$Key};
@@ -2641,7 +2641,7 @@ EOT
 				$readerarts,"</td>\n<td align=\"right\">",
 				$readerbytes,"</td>\n<td align=\"right\">",
 				$readerposts,"</td></tr>\n";
-		print FILE "</table></P>";
+		print FILE "</table>\n";
 	}
 }
 sub PrintQueueStats
