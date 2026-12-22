@@ -472,6 +472,8 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-509](#d-509-the-dexpire-manual-gives-the-wrong-free-space-unit) | Medium | The dexpire manual gives the wrong free space unit | fixed (this PR) |
 | [D-510](#d-510-the-feed-manual-says-a-filtered-article-can-be-accepted-again) | Medium | The feed manual says a filtered article can be accepted again | fixed (this PR) |
 | [D-511](#d-511-the-feed-manual-misstates-group-rule-order-and-spellings) | Medium | The feed manual misstates group rule order and spellings | fixed (this PR) |
+| [D-526](#d-526-diablo-ctl-gives-a-new-site-the-wrong-history-creation-command) | Low | diablo-ctl gives a new site the wrong history creation command | fixed (this PR) |
+| [D-527](#d-527-biweeklyatrim-reports-a-busy-active-file-as-a-failed-trim) | Low | biweekly.atrim reports a busy active file as a failed trim | fixed (this PR) |
 
 Feature requests are at the end: [F-01 Cancel-Lock](#f-01-cancel-lock-rfc-8315), [F-02 configure script](#f-02-configure-script-for-the-build-options), [F-03 refeed a whole spool](#f-03-refeed-a-whole-spool-to-another-server), [F-04 NoCeM notices](#f-04-nocem-notices), [F-05 init scripts](#f-05-init-scripts-and-adm-script-replacements), [F-06 Perl authentication](#f-06-perl-authentication-for-dreaderd), [F-07 POST as an injecting agent](#f-07-dreaderd-post-as-an-rfc-55365537-injecting-agent), [F-08 smaller overview](#f-08-smaller-overview-overview-fields-only-one-copy-per-article).
 
@@ -2726,6 +2728,14 @@ The feeder remembers the rejection in history. The manual now explains why the s
 
 ### D-511 The feed manual misstates group rule order and spellings
 The manual now explains how a later matching `addgroup` can override `delgroupany` and lists the accepted command spellings.
+
+### D-526 diablo-ctl gives a new site the wrong history creation command
+`samples/adm/diablo-ctl`, `preflight()`: with `DIABLO_REQUIRE_HISTORY=yes` and no history, the suggested empty input to diload assumes the old hash method. With `msgidhash siphash` the load fails. The check still refuses to start the daemon. For a new site only, the message now explains how to let diablo create the file with the configured method on the first start.
+Test: `TestDiabloCtlNewHistory`.
+
+### D-527 biweekly.atrim reports a busy active file as a failed trim
+`samples/adm/biweekly.atrim` runs while the server can hold the active file open. The job now uses `dkp -t -B`, which reports a skipped trim and returns success when another process holds a conflicting lock. Other lock failures still return 1. Plain `dkp -t` still fails on contention and the script still reports a failed history rebuild.
+Test: `TestAdmBiweeklyAtrimBusy`.
 
 ## Feature requests
 

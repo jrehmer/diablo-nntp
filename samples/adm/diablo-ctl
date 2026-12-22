@@ -399,7 +399,7 @@ preflight() {
 	hist=$("$DIABLO_BIN/dpath" dhistory)
 	if [ ! -f "$hist" ]; then
 	    if [ "$DIABLO_REQUIRE_HISTORY" = yes ]; then
-		say "$d: history file $hist not found (DIABLO_REQUIRE_HISTORY=yes); a new site makes one with: dbin/diload $hist </dev/null"
+		say "$d: history file $hist not found (DIABLO_REQUIRE_HISTORY=yes); on a new site only, set DIABLO_REQUIRE_HISTORY=no for the first start so diablo creates an empty history with the configured msgidhash"
 		bad=1
 	    else
 		# adm/dumphist puts its snapshots in path_dhistory_save when set
