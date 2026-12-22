@@ -4842,11 +4842,16 @@ cdlookup(const char *path)
 	cdfault(SPOOL_GONE, ENOENT);
 	return(NULL);
     }
-    fd = cdopen(path, O_RDONLY, 0);
+    /*
+     * Not cdopen(): that changes into the article's directory to save path
+     * lookups, but diablo-ctl knows this site's dnewslinks by their working
+     * directory, the queue directory that dspoolout starts them in.
+     */
+    fd = open(path, O_RDONLY);
     if (fd < 0 && (errno == EMFILE || errno == ENFILE) && freeSlot < 0) {
 	freeSlot = random() % MAXMCACHE;
 	cdevict(freeSlot);
-	fd = cdopen(path, O_RDONLY, 0);
+	fd = open(path, O_RDONLY);
     }
     if (fd < 0) {
 	if (errno == ENOENT || errno == ENOTDIR) {
