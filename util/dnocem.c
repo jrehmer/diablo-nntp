@@ -1777,11 +1777,12 @@ SpoolRemove(char **ids, int nids, int *handed, int *status)
 	/*
 	 * No error, but dcancel left at least one spool file as it was: a
 	 * kept article would have moved in it, and queued feeds hold its
-	 * offset.  A later run would end the same way.  FeederActions() has
-	 * expired the history entries of all these Message-IDs, so diablo
-	 * serves none of the articles, and dexpire removes them with their
-	 * spool directory: done.  Without -h (by hand only, the daemons give
-	 * -h with -s) they would still be served: an error, below.
+	 * offset.  Trying again helps only once the articles after it are
+	 * gone.  FeederActions() has expired the history entries of all these
+	 * Message-IDs, so diablo serves none of the articles (a copy queued
+	 * for another server may still be sent), and dexpire removes them
+	 * with their spool directory: done.  Without -h (by hand only, diablo
+	 * gives -h with -s) they would still be served: an error, below.
 	 */
 	ncmLog(LOG_NOTICE, "%s -s left one or more articles in the spool until they expire there",
 	    DcancelPath);
