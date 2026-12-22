@@ -1,0 +1,2 @@
+- feeder-stats.pl: incoming feed totals and uptime now come from the start of a tagged log message, so a diagnostic quoting a record no longer counts as the record itself. The HTML report displays names and diagnostic text literally (D-524).
+- feeder-stats.pl: outgoing queue statistics and the per-label report (`-L`) keep dots in feed labels. Only a final `.S` and five or more digits are treated as a batch suffix (D-525).
