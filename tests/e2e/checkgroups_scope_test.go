@@ -159,7 +159,8 @@ func TestCheckgroupsScope(t *testing.T) {
 func TestCheckgroupsScopeManyNames(t *testing.T) {
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", "e2e.gone"},
-		Files: map[string]string{"dcontrol.ctl": cgLogLine + "checkgroups:*:e2e.*:doit\n" + cgGroupLines}})
+		Config: map[string]string{"readermaxartsize": "2m"}, // the article has 600 KB
+		Files:  map[string]string{"dcontrol.ctl": cgLogLine + "checkgroups:*:e2e.*:doit\n" + cgGroupLines}})
 	body := []string{"e2e.test\tTest.", "e2e.new\tNew."}
 	for i := 0; i < 20000; i++ {
 		body = append(body, fmt.Sprintf("e2e.alt.g%05d\tx", i))
