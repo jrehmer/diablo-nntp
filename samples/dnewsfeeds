@@ -170,7 +170,7 @@
 #
 #	Reject incoming articles that get a precommit hit (i.e: are
 #	currently being offered by another server) rather than the
-#	default of asking the remote server to defer (431 response).
+#	default of asking the remote server to defer (431 response, or 436 to IHAVE).
 #	This options enabled how pre-2.0 Diablo handled precommit hits
 #	and should be enabled for feeding sites that don't know what
 #	to do with a 431 response. You usually detect this by seeing

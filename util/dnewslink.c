@@ -932,7 +932,7 @@ main(int ac, char **av)
 	    int keepOld = 0;	/* queue rewrite could not be opened */
 	    int cSize = 0;
 	    int qLines = -1;
-	    /* We kept a list of defer requests (431 response) and procedd
+	    /* We kept a list of defer requests (431, 436 response) and procedd
 	     * it from time to time.
 	     */
     	    char *deferbuf[MAXDEFER];
@@ -1473,7 +1473,7 @@ main(int ac, char **av)
 		}
 
 		/*
-		 * Entries the peer deferred (431) and that were not retried
+		 * Entries the peer deferred (431, 436) and that were not retried
 		 * yet go back into the queue with the unsent ones.
 		 */
 		if (deferbegin < deferend && fo == NULL) {
@@ -2788,6 +2788,16 @@ Transact(int cfd, const char *relPath, char *msgId, off_t off, int size, int cSi
     case ERR_GOTIT:
 	r = T_REFUSED;
 	break;
+    case ERR_XFERFAIL:
+	/*
+	 * 436 asks to try this article again later (RFC 3977 6.3.2), the
+	 * connection goes on.  Handled as a 431 when streaming: defer the
+	 * article once; one that was deferred already, or is answered while
+	 * the deferred ones are sent again, is kept in the queue for a later
+	 * run (keepQueueLine()).
+	 */
+	r = (defers || again) ? T_REQUEUE : T_DEFERIT;
+	break;
     case ERR_ACCESS:
     case ERR_FAULT:
     case ERR_AUTHBAD:
@@ -2837,6 +2847,10 @@ Transact(int cfd, const char *relPath, char *msgId, off_t off, int size, int cSi
 		r = T_REJECTED;
 	    break;
 	case ERR_XFERFAIL:
+	    /* try again later, as for a 436 to the offer */
+	    if (r == 0)
+		r = (defers || again) ? T_REQUEUE : T_DEFERIT;
+	    break;
 	default:
 	    if (r == 0)
 		r = T_FAILED;
