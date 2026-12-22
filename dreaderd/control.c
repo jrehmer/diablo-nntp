@@ -1195,7 +1195,7 @@ CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, i
  *	and leaves it.
  *
  *	The arguments of the message limit it to a scope (D-472; RFC 5537 section
- *	5.2.3, CgInScope()): with "checkgroups de !de.alt" every line acts only on
+ *	5.2.3, CgParseScope()): with "checkgroups de !de.alt" every line acts only on
  *	groups of de.* that are not in de.alt.*.  A group outside the scope is left
  *	alone, whether the message lists it or not.  Without a hierarchy among the
  *	arguments the message covers the hierarchies of the groups it lists.
@@ -1282,6 +1282,25 @@ typedef struct CgGrpRule {
     char *gr_Verify;		/* the key of the last verify-<key>, or NULL */
     int   gr_Flags;		/* CTF_EXECUTE, CTF_DROP, CTF_PGPVERIFY, CTF_DGPVERIFY, CTF_BREAK */
 } CgGrpRule;
+
+/*
+ * The scope of a checkgroups: the names in its Control: header (CgParseScope()).
+ * Each group of the message and of the active file is compared with all of them, so
+ * their number is limited: the sender chooses it, and the feed process takes no
+ * other article meanwhile.  Of 2,213 messages of an archive of control.checkgroups,
+ * from many hierarchies and years, none has more than 2 names; the Big 8 hierarchies
+ * in one message are 8.
+ */
+#define CG_MAXSCOPE		64
+
+typedef struct CgScope {
+    int   sc_Count;		/* 0: no scope, every group is in it */
+    struct {
+	const char *sn_Name;	/* in the Control: value, not 0-terminated */
+	int   sn_Len;
+	int   sn_Not;		/* with "!" */
+    } sc_Names[CG_MAXSCOPE];
+} CgScope;
 
 static int
 CgCompare(const void *a, const void *b)
@@ -1689,30 +1708,25 @@ CgLimitFor(const CgLimit *limits, int nLimits, const char *group)
 }
 
 /*
- * The group is in the scope of the message (RFC 5537 section 5.2.3).  scope has the
- * arguments after "checkgroups": hierarchies, "!" before one that is left out, and
- * a serial number ("#" and digits), which is not looked at.  A hierarchy covers the
- * group of that name and all below it.  Returns 1 for a group that is in a
- * hierarchy without "!" and, whatever their order, in none with "!", and for every
- * group when there is no hierarchy at all; else 0.  So with "!" ones only no group
- * is in the scope.  Returns -1 for any group when an argument is not a group name
- * (StrictGroupName()), such as "de.alt.*": what the sender meant to leave out is not
- * known then.
+ * The scope of a message (RFC 5537 section 5.2.3) from args, what follows
+ * "checkgroups" in its Control: header: names of hierarchies, "!" before one that is
+ * left out, and a serial number ("#" and digits), which is not looked at.  The
+ * names stay in args.  Returns NULL, or the reason why the scope cannot be used: an
+ * argument that is not a group name (StrictGroupName()), such as "!de.alt.*", as
+ * what the sender meant to leave out is not known then, or too many names.
  */
-static int
-CgInScope(const char *group, const char *scope)
+static const char *
+CgParseScope(const char *args, CgScope *scope)
 {
-    int named = 0;
-    int in = 0;
-    int out = 0;
     int len;
 
-    for (scope += strspn(scope, " \t"); *scope; scope += strspn(scope, " \t")) {
-	const char *p = scope;
+    scope->sc_Count = 0;
+    for (args += strspn(args, " \t"); *args; args += strspn(args, " \t")) {
+	const char *p = args;
 	int not = 0;
 
-	len = strcspn(scope, " \t");
-	scope += len;
+	len = strcspn(args, " \t");
+	args += len;
 	if (*p == '#')
 	    continue;
 	if (*p == '!') {
@@ -1721,29 +1735,53 @@ CgInScope(const char *group, const char *scope)
 	    --len;
 	}
 	if (!StrictGroupName(p, len))
-	    return(-1);
-	named = 1;
-	if (strncmp(group, p, len) == 0 && (group[len] == 0 || group[len] == '.')) {
-	    if (not)
-		out = 1;
-	    else
-		in = 1;
-	}
+	    return("an argument is not the name of a hierarchy");
+	if (scope->sc_Count == CG_MAXSCOPE)
+	    return("too many names of hierarchies");
+	scope->sc_Names[scope->sc_Count].sn_Name = p;
+	scope->sc_Names[scope->sc_Count].sn_Len = len;
+	scope->sc_Names[scope->sc_Count].sn_Not = not;
+	++scope->sc_Count;
     }
-    return((in || !named) && !out);
+    return(NULL);
 }
 
 /*
- * The group is one a line acts on: it is in the scope of the message, matches
- * include, and neither exclude (the patterns of the later lines) nor drop (the
- * patterns of later drop lines); NULL is an empty pattern.
+ * The group is in the scope: it is under a name without "!" and, whatever their
+ * order, under none with "!".  A name covers the group of that name and all below
+ * it.  Without a name every group is in the scope, with "!" names only none is.
  */
 static int
-CgActsOn(const char *group, const char *include, const char *exclude, const char *drop, const char *scope)
+CgInScope(const char *group, const CgScope *scope)
 {
-    if (CgInScope(group, scope) <= 0)
-	return(0);
+    int in = 0;
+    int i;
+
+    for (i = 0; i < scope->sc_Count; ++i) {
+	const char *p = scope->sc_Names[i].sn_Name;
+	int len = scope->sc_Names[i].sn_Len;
+
+	if (*group != *p || strncmp(group, p, len) != 0 ||
+	    (group[len] != 0 && group[len] != '.'))
+	    continue;
+	if (scope->sc_Names[i].sn_Not)
+	    return(0);
+	in = 1;
+    }
+    return(in || scope->sc_Count == 0);
+}
+
+/*
+ * The group is one a line acts on: it matches include, is in the scope of the
+ * message, and matches neither exclude (the patterns of the later lines) nor drop
+ * (the patterns of later drop lines); NULL is an empty pattern.
+ */
+static int
+CgActsOn(const char *group, const char *include, const char *exclude, const char *drop, const CgScope *scope)
+{
     if (WildOrCmp(include, group) != 0)
+	return(0);
+    if (!CgInScope(group, scope))
 	return(0);
     if (exclude && WildOrCmp(exclude, group) == 0)
 	return(0);
@@ -1916,7 +1954,7 @@ CgCreate(const char *group, char flags, const char *description)
  * A change counts for its /maxdocheckgroups/ line.
  */
 static int
-CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const char *exclude, const char *drop, const CgLimit *limits, int nLimits, const CgRule *rule, const CgGrpRule *grules, int nGrules, const char *scope)
+CgCheck(Control *ctl, const char *body, int bodyLen, const char *include, const char *exclude, const char *drop, const CgLimit *limits, int nLimits, const CgRule *rule, const CgGrpRule *grules, int nGrules, const CgScope *scope)
 {
     int i;
     int r;
@@ -2300,7 +2338,7 @@ out:
  * are written to the control log, nothing is changed.  Returns their number.
  */
 static int
-CgReport(Control *ctl, const char *body, int bodyLen, const char *include, const char *exclude, const char *drop, const char *scope)
+CgReport(Control *ctl, const char *body, int bodyLen, const char *include, const char *exclude, const char *drop, const CgScope *scope)
 {
     int pos = 0;
     int n = 0;
@@ -2363,7 +2401,7 @@ CgOpenLog(const char *name, const char *art, int artLen)
  * missing or bad is skipped; one whose signature cannot be checked at all (no
  * pgpverify, its exit status 2, dgpverify, which is not implemented) blocks: its
  * groups are left alone, as by a log line.  ctlMsg is the value of the Control:
- * header, "checkgroups" and the scope of the message (CgInScope()).
+ * header, "checkgroups" and the scope of the message (CgParseScope()).
  */
 const char *
 CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *body, int bodyLen, const char *sender, const char *from, int hasPGP, int hasDGP, const char *ctlMsg)
@@ -2385,10 +2423,12 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
     int acted = 0;
     int mail = 0;
     int i;
-    const char *scope;
+    CgScope scope;
+    const char *badScope;
 
-    scope = ctlMsg + strspn(ctlMsg, " \t");
-    scope += strcspn(scope, " \t");
+    ctlMsg += strspn(ctlMsg, " \t");
+    ctlMsg += strcspn(ctlMsg, " \t");		/* what follows "checkgroups" */
+    badScope = CgParseScope(ctlMsg, &scope);
 
     if ((addr = CgSenderAddr(sender)) == NULL)
 	return("checkgroups: out of memory\n");
@@ -2419,11 +2459,11 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
 	    CtlLogArticle(ctl->ct_LogFo, art, artLen);
     }
 
-    if (CgInScope("", scope) < 0) {
-	/* no line is used: the scope is not known */
+    if (badScope) {
+	/* no line is used; the arguments, of any length, are in the article above */
 	if (ctl->ct_LogFo)
-	    fprintf(ctl->ct_LogFo, ">> Checkgroups: nothing done, an argument is not the name of a hierarchy:%s\n", scope);
-	bad = "checkgroups: an argument is not the name of a hierarchy\n";
+	    fprintf(ctl->ct_LogFo, ">> Checkgroups: nothing done, unusable scope in the Control: header: %s\n", badScope);
+	bad = "checkgroups: unusable scope in the Control: header\n";
     }
 
     for (i = nRules - 1; i >= 0 && bad == NULL; --i) {
@@ -2441,7 +2481,7 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
 	    int some;
 
 	    ctl->ct_LogFo = NULL;
-	    some = CgReport(ctl, body, bodyLen, rule->cr_Groups, exclude, drop, scope);
+	    some = CgReport(ctl, body, bodyLen, rule->cr_Groups, exclude, drop, &scope);
 	    if (rule->cr_Log[0] && some > 0 && (own = CgOpenLog(rule->cr_Log, art, artLen)) != NULL)
 		ctl->ct_LogFo = own;
 	}
@@ -2495,9 +2535,9 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
 		if ((rule->cr_Flags & CTFF_VERIFY) && ctl->ct_LogFo)
 		    fprintf(ctl->ct_LogFo, ">> Checkgroups: verified (newsgroups %s)\n", rule->cr_Groups);
 		if (rule->cr_Kind == CGR_CHECK)
-		    n = CgCheck(ctl, body, bodyLen, rule->cr_Groups, exclude, drop, limits, nLimits, rule, grules, nGrules, scope);
+		    n = CgCheck(ctl, body, bodyLen, rule->cr_Groups, exclude, drop, limits, nLimits, rule, grules, nGrules, &scope);
 		else
-		    n = CgReport(ctl, body, bodyLen, rule->cr_Groups, exclude, drop, scope);
+		    n = CgReport(ctl, body, bodyLen, rule->cr_Groups, exclude, drop, &scope);
 		if (n < 0 || CgAppend(&exclude, rule->cr_Groups) < 0)
 		    bad = "checkgroups: out of memory\n";
 		acted = 1;
