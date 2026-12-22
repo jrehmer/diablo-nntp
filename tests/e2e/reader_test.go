@@ -43,7 +43,7 @@ type ReaderOptions struct {
 	// runs), before dreaderd starts. A test that needs an environment variable (an LD_PRELOAD
 	// shim) in dreaderd takes it here instead of NoStart and startReader: the listening socket
 	// then stays open from the free-port search until dreaderd has it. With NoStart it is
-	// closed and opened again by startReader, and a port can be taken in between.
+	// closed and opened again by startReader, on another port if that one was taken in between.
 	Env []string
 
 	// Files are further files in the home directory, by name (e.g. dcontrol.ctl).
@@ -153,14 +153,14 @@ func NewReaderSite(tb testing.TB, o ReaderOptions) *Site {
 // the socket it is handed (-b) and binds nothing.
 func startReader(tb testing.TB, s *Site, bind string) {
 	tb.Helper()
-	startOnReader(tb, s, listenOn(tb, s.Addr), bind)
+	startOnReader(tb, s, listenOn(tb, s), bind)
 }
 
 func startOnReader(tb testing.TB, s *Site, l *net.TCPListener, bind string) {
 	tb.Helper()
 	o := readerProc(s, bind)
 	o.Args = append(o.Args, "-b", listenFDArg)
-	s.Proc = startOnListener(tb, l, o, s.Addr)
+	s.Proc = startOnListener(tb, l, o, s)
 }
 
 // readerProc is how a reader site runs dreaderd -d with -P bind.

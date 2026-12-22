@@ -778,7 +778,7 @@ func startReaderExtra(t *testing.T, s *Site, extra ...string) {
 	t.Helper()
 	o := readerProc(s, "[127.0.0.1]:"+s.Addr[strings.LastIndex(s.Addr, ":")+1:])
 	o.Args = append(append(o.Args, extra...), "-b", listenFDArg)
-	s.Proc = startOnListener(t, listenOn(t, s.Addr), o, s.Addr)
+	s.Proc = startOnListener(t, listenOn(t, s), o, s)
 }
 
 // withMsgIDForms puts the Message-ID: header of a (id) on two lines: the feed hashes the value

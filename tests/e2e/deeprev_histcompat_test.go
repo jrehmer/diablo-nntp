@@ -51,7 +51,7 @@ func TestDeepRevHistoryCompatHashRefused(t *testing.T) {
 		Args: []string{"-d", "-p", PathHost, "-h", PathHost, "-P", s.Addr, "-b", listenFDArg, "server"},
 		Env:  slices.Clone(s.Env),
 		Dir:  s.Dir,
-	}, s.Addr)
+	}, s)
 	t.Cleanup(func() { s.shutdown(t) })
 
 	p := s.Peer(t)

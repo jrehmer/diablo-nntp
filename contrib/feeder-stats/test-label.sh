@@ -66,12 +66,23 @@ line() {	# line NAME ACC
 	line host.wild.example 40
 	line 2001:db8:1::5 50
 	line 198.51.100.9 60
-	echo "$TS news newslink[200]: out.peera.example.org:/news/dqueue/peera.S00001 final secs=60 acc=7 dup=1 rej=1 tot=9 bytes=7000 (1/min) avpend=1.0 x"
+	# This host also names another queue. Only that queue contributes to its pending average.
+	echo "$TS news newslink[200]: news.a.example:/news/dqueue/peera.S00001 final secs=60 acc=7 dup=1 rej=1 tot=9 bytes=7000 (1/min) avpend=1.0 x"
 	echo "$TS news newslink[201]: 192.0.2.77:/news/dqueue/peerb.S00002 final secs=60 acc=3 dup=0 rej=0 tot=3 bytes=3000 (1/min) avpend=1.0 x"
+	echo "$TS news dnewslink[202]: out.a.example:/news/dqueue/news.a.example.S00025 final secs=60 acc=7 dup=0 rej=0 tot=7 bytes=7000 (7/min) avpend=4.5 x"
+	echo "$TS news dnewslink[203]: out.b.example:/news/dqueue/news.b.S12345.example.S100001 final secs=60 acc=3 dup=0 rej=0 tot=3 bytes=3000 (3/min) avpend=6.5 x"
+	echo "$TS news dnewslink[204]: out.live.example:/news/dqueue/news.live.example final secs=60 acc=2 dup=0 rej=0 tot=2 bytes=2000 (2/min) avpend=8.5 x"
 } > "$T/news.notice"
 
-# The script runs doutq for the queue table; use a stand-in that lists no queues.
-printf '#!/bin/sh\nexit 0\n' > "$T/doutq"
+# The outgoing queue uses the same complete labels, independent of -L.
+cat > "$T/doutq" <<'EOF'
+#!/bin/sh
+cat <<'QUEUES'
+news.a.example  25-26 (1/10 files 10% full)
+news.b.S12345.example  100001-100002 (1/10 files 10% full)
+news.live.example  1-2 (1/10 files 10% full)
+QUEUES
+EOF
 chmod 755 "$T/doutq"
 FEEDER_STATS_QUEUECMD="$T/doutq"; export FEEDER_STATS_QUEUECMD
 
@@ -101,6 +112,20 @@ nocheck "$T/label.txt" '192.0.2.5' '-L: IP replaced by label'
 check "$T/label.txt" 'peera .* 7 ' '-L: outgoing peera'
 check "$T/label.txt" 'peerb .* 3 ' '-L: outgoing peerb'
 nocheck "$T/label.txt" '192.0.2.77' '-L: outgoing host replaced by label'
+
+check "$T/label.txt" '^news\.a\.example *7 ' '-L: first dotted label has seven articles'
+check "$T/label.txt" '^news\.b\.S12345\.example *3 ' '-L: only the terminal batch suffix is removed'
+check "$T/label.txt" '^news\.live\.example *2 ' '-L: realtime queue name keeps every component'
+check "$T/plain.txt" '^out\.a\.example *7 ' 'plain: outgoing totals still use the remote host'
+for mode in plain label; do
+	if [ "$mode" = label ]; then set -- -L; else set --; fi
+	out="$T/queue-$mode.html"
+	perl "$PL" -Q -d "$D" -C "$T/cfg" -l "$T/news.notice" -o "$out" -w "$T/www" "$@" > "$T/stdout" 2>&1 ||
+		{ echo "FAIL: feeder-stats.pl queue report failed"; cat "$T/stdout"; exit 1; }
+	check "$out" 'news\.a\.example[ <].*>4\.5</td></tr>' "$mode: first dotted label has its own pending average"
+	check "$out" 'news\.b\.S12345\.example[ <].*>6\.5</td></tr>' "$mode: second dotted label has its own pending average"
+	check "$out" 'news\.live\.example[ <].*>8\.5</td></tr>' "$mode: realtime pending average"
+done
 
 if [ $fail = 0 ]; then echo "ok: feeder-stats -L"; else
 	echo "--- output with -L:"; cat "$T/label.txt"; exit 1; fi

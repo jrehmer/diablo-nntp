@@ -75,12 +75,12 @@ func d403Feeder(t *testing.T, host, feeds string) (*Site, string) {
 	s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: feeds})
 	_, port, _ := net.SplitHostPort(s.Addr)
 	s.Addr = net.JoinHostPort(host, port)
-	s.Proc = startOnListener(t, listenOn(t, s.Addr), proc.Options{
+	s.Proc = startOnListener(t, listenOn(t, s), proc.Options{
 		Path: filepath.Join(s.Bin, "diablo"),
 		Args: []string{"-d", "-p", PathHost, "-h", PathHost, "-P", s.Addr, "-b", listenFDArg, "server"},
 		Env:  s.Env,
 		Dir:  s.Dir,
-	}, s.Addr)
+	}, s)
 	t.Cleanup(func() { s.shutdown(t) })
 	testkit.WaitFor(t, testkit.Deadline(), "dhosts.cache", func() bool {
 		_, err := os.Stat(filepath.Join(s.Dir, "dhosts.cache"))

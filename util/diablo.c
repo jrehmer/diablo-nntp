@@ -593,6 +593,30 @@ sigAlrm(int sigNo)
 static char PidFile[PATH_MAX];
 static int pidFileIsOurs(void);
 
+/*
+ * The master cannot start: say why, and exit.  It has detached by then and
+ * its stderr is /dev/null (unless -d), so the reason goes to the log too.
+ * A log file this creates as root is given to news, as in a normal start:
+ * else the daemons that run as news could not write to it.
+ */
+static void
+StartFailed(const char *ctl, ...)
+{
+    char why[1024];
+    va_list va;
+    struct passwd *pw;
+    struct group *gr;
+
+    va_start(va, ctl);
+    vsnprintf(why, sizeof(why), ctl, va);
+    va_end(va);
+    fprintf(stderr, "%s\n", why);
+    logit(LOG_ERR, "not started: %s", why);
+    if ((pw = getpwnam("news")) != NULL && (gr = getgrnam("news")) != NULL)
+	ChownGeneralLog(pw->pw_uid, gr->gr_gid);
+    exit(1);
+}
+
 void
 DiabloServer(int lfd)
 {
@@ -677,14 +701,12 @@ DiabloServer(int lfd)
 	error = getaddrinfo(DOpts.FeederBindHost, DOpts.FeederPort,
 							&hints, &res);
 	if (error != 0) {
-	    fprintf(stderr, "getaddrinfo: %s:%s: %s\n",
+	    StartFailed("getaddrinfo: %s:%s: %s",
 			DOpts.FeederBindHost ? DOpts.FeederBindHost : "ALL",
 			DOpts.FeederPort, gai_strerror(error));
-	    exit(1);
 	}
 	if ((lfd = socket(res->ai_family, res->ai_socktype, res->ai_protocol)) < 0) {
-	    perror("socket");
-	    exit(1);
+	    StartFailed("socket: %s", strerror(errno));
 	}
 	if (!DOpts.FeederBindHost && res->ai_family == PF_INET6) {
 	    int on = 0;
@@ -701,8 +723,7 @@ DiabloServer(int lfd)
 	 */
 	memset(&sin, 0, sizeof(sin));
 	if ((lfd = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
-	    perror("socket");
-	    exit(1);
+	    StartFailed("socket: %s", strerror(errno));
 	}
 
 	sin.sin_family = AF_INET;
@@ -721,9 +742,7 @@ DiabloServer(int lfd)
 		if ((he = gethostbyname(DOpts.FeederBindHost)) != NULL) {
 		    sin.sin_addr = *(struct in_addr *)he->h_addr;
 		} else {
-		    fprintf(stderr, "Unknown bind host: %s\n",
-							DOpts.FeederBindHost);
-		    exit(1);
+		    StartFailed("Unknown bind host: %s", DOpts.FeederBindHost);
 		}
 	    }
 	}
@@ -741,8 +760,7 @@ DiabloServer(int lfd)
 		if ((sen = getservbyname(DOpts.FeederPort, "tcp")) != NULL) {
 		    sin.sin_port = sen->s_port;
 		} else {
-		    fprintf(stderr, "Unknown service: %s\n", DOpts.FeederPort);
-		    exit(1);
+		    StartFailed("Unknown service: %s", DOpts.FeederPort);
 		}
 	    }
 	}
@@ -769,15 +787,17 @@ DiabloServer(int lfd)
 #ifdef INET6
 	{
 	    if (bind(lfd, res->ai_addr, res->ai_addrlen) < 0) {
-		perror("bind");
-		exit(1);
+		StartFailed("bind: %s:%s: %s",
+			DOpts.FeederBindHost ? DOpts.FeederBindHost : "ALL",
+			DOpts.FeederPort, strerror(errno));
 	    }
 	    freeaddrinfo(res);
 	}
 #else
 	if (bind(lfd, (struct sockaddr *)&sin, sizeof(sin)) < 0) {
-	    perror("bind");
-	    exit(1);
+	    StartFailed("bind: %s:%s: %s",
+			DOpts.FeederBindHost ? DOpts.FeederBindHost : "ALL",
+			DOpts.FeederPort, strerror(errno));
 	}
 #endif
 	/*
@@ -808,8 +828,7 @@ DiabloServer(int lfd)
     }
 
     if (listen(lfd, 10) < 0) {
-	perror("listen");
-	exit(1);
+	StartFailed("listen: %s", strerror(errno));
     }
     if (DOpts.FeederBindHost != NULL &&
 				strchr(DOpts.FeederBindHost, ':') != NULL)
@@ -837,17 +856,20 @@ DiabloServer(int lfd)
      */
 
     {
-	struct passwd *pw = getpwnam("news");
-	struct group *gr = getgrnam("news");
+	struct passwd *pw;
+	struct group *gr;
 	gid_t gid;
 
-	if (pw == NULL) {
-	    perror("getpwnam('news')");
-	    exit(1);
+	/* a name that does not exist may leave errno as it is */
+	errno = 0;
+	if ((pw = getpwnam("news")) == NULL) {
+	    StartFailed("getpwnam('news'): %s",
+			errno ? strerror(errno) : "no such user");
 	}
-	if (gr == NULL) {
-	    perror("getgrnam('news')");
-	    exit(1);
+	errno = 0;
+	if ((gr = getgrnam("news")) == NULL) {
+	    StartFailed("getgrnam('news'): %s",
+			errno ? strerror(errno) : "no such group");
 	}
 	gid = gr->gr_gid;
 	ChownGeneralLog(pw->pw_uid, gr->gr_gid);
@@ -913,21 +935,18 @@ DiabloServer(int lfd)
 	memset(&soun, 0, sizeof(soun));
 
 	if ((ufd = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) {
-	    perror("udom-socket");
-	    exit(1);
+	    StartFailed("udom-socket: %s", strerror(errno));
 	}
 	soun.sun_family = AF_UNIX;
 
 	sockpath = PatRunExpand(DiabloSocketPat);
 	if (strlen(sockpath) >= sizeof(soun.sun_path)) {
-	    fprintf(stderr, "socket path too long: %s\n", sockpath);
-	    exit(1);
+	    StartFailed("socket path too long: %s", sockpath);
 	}
 	snprintf(soun.sun_path, sizeof(soun.sun_path), "%s", sockpath);
 	remove(soun.sun_path);
 	if (bind(ufd, (struct sockaddr *)&soun, offsetof(struct sockaddr_un, sun_path[strlen(soun.sun_path)+1])) < 0) {
-	    perror("udom-bind");
-	    exit(1);
+	    StartFailed("udom-bind: %s", strerror(errno));
 	}
 	chmod(soun.sun_path, 0770);
 
@@ -938,8 +957,7 @@ DiabloServer(int lfd)
 #endif
 
 	if (listen(ufd, 200) < 0) {
-	    perror("udom-listen");
-	    exit(1);
+	    StartFailed("udom-listen: %s", strerror(errno));
 	}
 
 	FD_SET(ufd, &RFds);
