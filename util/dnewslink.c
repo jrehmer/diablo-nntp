@@ -1216,6 +1216,11 @@ main(int ac, char **av)
 			 * or we are already handling defers
 			 */
 			if (deferbegin == 0 && deferend < MAXDEFER) {
+			    /*
+			     * The peer has answered.  An entry is deferred
+			     * only once, so this cannot go on for ever.
+			     */
+			    ++connectCount;
 			    doArtLog("defer", msgId, "deferred", stage, reason);
 			    deferbuf[deferend] = zallocStr(&SysMemPool, buf);
 			    if (deferbuf[deferend] != NULL)
