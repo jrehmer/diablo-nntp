@@ -2798,10 +2798,10 @@ Fixed (this PR): `DgrpctlArgs()` (`lib/subs.c`) writes the group and the descrip
 Fixed (this PR): `main()` refuses a list that names a header twice (compared without case, as header names are), has a name with a `:` (no header name has one, RFC 5322 3.6.8) or has more than 64 names with exit 3, as a signature that cannot be verified (`signed header Subject listed twice, can't verify`, `signed header name X-A: has a colon, can't verify`, `more than 64 signed headers, can't verify` on standard error), before anything is written; dreaderd takes exit 3 as a bad signature. The signed control messages in `tests/e2e/testdata` name six headers, and 826 recent signed control messages in the control.* groups of a news archive name 1 to 10, none twice. Tests (`tests/e2e/pgpverify_signed_list_test.go`): `TestPgpverifySignedHeaderList` runs pgpverify with `-d2` and an empty `TMPDIR`: Subject 1000 times, Message-ID 300 times, Subject and subject, `X-A` with 0 to 10 colons (a header line `X-A` with eleven colons), and 65 names are refused and leave no file; lists of 64 and 3 names are still taken (gpgv refuses the signature, the kept file is at most twice the article); testdata/pgp/good.art still verifies. `TestPgpverifySignedHeaderListReader` feeds the newgroup to dreaderd with a stand-in gpgv: it does not run for the repeated list, and runs for 3 names. They fail on afd1edc7 for the refused lists.
 
 ### D-506 Control clients can keep diablo-ctl waiting past its limits
-A stalled status or exit command could keep the script waiting indefinitely. The sample now bounds its control clients and shares each retry budget across the status requests and sleeps. A zero wait allows one status request with a one-second grace. The initial check before launching a daemon has its own budget.
+A stalled status or exit command could keep the script waiting indefinitely. The sample sends exit requests in the background and bounds its status requests, sharing each retry budget across status requests and sleeps. A zero wait allows one status request with a one-second grace. The initial check before launching a daemon has its own budget.
 
 ### D-507 A failed restart check can leave a running site stopped
-With preflight enabled, the sample now checks every selected daemon before stopping any of them. The existing force and preflight overrides still apply.
+With preflight enabled, the sample now checks every selected daemon before stopping any of them. The existing force and preflight overrides still apply. A failed stop ends the restart. After all selected daemons stop, a failed start or status check returns 1 without skipping the other daemon's start.
 
 ### D-508 dlockhistory can refuse the stored history method
 Without `-a`, the tool opened the named history with the default method and could create it if missing. It now opens the file read-only and uses the method recorded in it. This also applies after the file is replaced.
@@ -2813,7 +2813,7 @@ The `-R` target is in bytes. Only the manual changed.
 The feeder remembers the rejection in history. The manual now explains why the same article offered by another peer is refused while that entry remains.
 
 ### D-511 The feed manual misstates group rule order and spellings
-The manual now explains how a later matching `addgroup` can override `delgroupany` and lists the accepted command spellings.
+The manual now explains how a later matching `addgroup` or `delgroup` can override `delgroupany` and lists the accepted command spellings.
 
 ### D-523 Empty cache markers survive inode and daily cleanup
 `util/dexpirecache.c` and `samples/adm/daily.reader`: empty `.tmp` files mark requests in the lazy and scoring caches. When space was plentiful, they could accumulate even when the cache ran short of inodes. The inode and age checks now include them. The daily job also runs `dexpirecache -m` to remove empty cache markers at least four full days old by modification time. These checks skip a marker a writer holds locked.

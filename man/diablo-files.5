@@ -65,8 +65,8 @@ exist in the Newsgroups: line *AT ALL*, no distribution to *any* of the
 other newsgroups will occur.  i.e. if you say 'delgroupany alt.warez*', it
 means that if an article is posted to comp.sys.amiga.misc and alt.warez*,
 the article will NOT be propogated.
-A later matching addgroup rule overrides delgroupany for that group;
-put delgroupany after addgroup rules when it must take precedence.
+A later matching addgroup or delgroup rule overrides delgroupany for that
+group.  Put delgroupany after those rules when it must take precedence.
 .PP
 .B requiregroup
 An extremely exclusive filter that is the inverse of delgroupany.  The 

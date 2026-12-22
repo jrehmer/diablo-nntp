@@ -205,7 +205,6 @@ esac
 # stderr.
 ctl_status_limit=$DIABLO_START_WAIT
 ctl_status_pid=""
-ctl_exit_pid=""
 ctl_tmp=""
 
 # Control clients belong to this invocation, not to the daemon.  Redirect them
@@ -224,15 +223,7 @@ ctl_status_cleanup() {
     fi
 }
 
-ctl_exit_cleanup() {
-    if [ -n "$ctl_exit_pid" ]; then
-	kill -KILL "$ctl_exit_pid" 2>/dev/null
-	wait "$ctl_exit_pid" 2>/dev/null
-	ctl_exit_pid=""
-    fi
-}
-
-trap 'ctl_status_cleanup; ctl_exit_cleanup' 0
+trap 'ctl_status_cleanup' 0
 trap 'exit 1' HUP INT TERM
 
 # A local error preparing or reading the reply says nothing about the daemon.
@@ -241,12 +232,10 @@ status_error() {
     status_unknown
 }
 
-# An unanswered probe fails this daemon only. A restart must stop here
-# so it cannot launch another copy of a daemon whose state is unknown.
+# An unanswered probe leaves this daemon's state unknown. The caller
+# decides whether to continue with another daemon.
 status_unknown() {
     ctl_status_cleanup
-    ctl_exit_cleanup
-    [ "$action" = restart ] && exit 1
     return 2
 }
 
@@ -559,11 +548,11 @@ stop_one() {
     # children any more.
     kids=""
     [ -n "$pid" ] && kids=$(pgrep -P "$pid" 2>/dev/null | tr '\n' ' ')
+    # The exit client can finish when the daemon closes its control socket.
     case $d in
 	diablo) "$DIABLO_BIN/dicmd" exit >/dev/null 2>&1 & ;;
 	dreaderd) "$DIABLO_BIN/drcmd" exit >/dev/null 2>&1 & ;;
     esac
-    ctl_exit_pid=$!
     if [ -n "$pid" ]; then
 	if ! waitgone "$pid" "$DIABLO_STOP_WAIT"; then
 	    say "$d (pid $pid) still running after ${DIABLO_STOP_WAIT}s: SIGTERM"
@@ -571,7 +560,7 @@ stop_one() {
 	    if ! waitgone "$pid" 5; then
 		say "$d (pid $pid) still running: SIGKILL"
 		kill -KILL "$pid" 2>/dev/null
-		waitgone "$pid" 5 || { ctl_exit_cleanup; say "cannot stop $d (pid $pid)"; return 1; }
+		waitgone "$pid" 5 || { say "cannot stop $d (pid $pid)"; return 1; }
 	    fi
 	fi
     else
@@ -595,12 +584,10 @@ stop_one() {
 	    remaining=$((remaining - 1))
 	done
 	if [ "$answer" -eq 0 ]; then
-	    ctl_exit_cleanup
 	    say "$d still answers (DIABLO_STOP_WAIT=${DIABLO_STOP_WAIT}) and has no pid file in $logdir; stop it by hand"
 	    return 1
 	fi
     fi
-    ctl_exit_cleanup
     for k in $kids; do
 	kill -0 "$k" 2>/dev/null && kill -TERM "$k" 2>/dev/null
     done
@@ -653,9 +640,11 @@ case $action in
 	    [ "$rc" -eq 0 ] || { say "restart refused: a check failed; no daemon stopped"; exit 1; }
 	fi
 	for d in dreaderd diablo; do
-	    case " $daemons " in *" $d "*) stop_one "$d" || rc=1 ;; esac
+	    case " $daemons " in
+		*" $d "*) stop_one "$d" || { rc=1; break; } ;;
+	    esac
 	done
-	[ $rc -eq 0 ] && for d in $daemons; do start_one "$d" || rc=1; done ;;
+	[ "$rc" -eq 0 ] && for d in $daemons; do start_one "$d" || rc=1; done ;;
     status)
 	for d in $daemons; do
 	    status_one "$d"

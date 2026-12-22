@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	testkit "github.com/go-while/nntp-testkit"
 )
 
 // ctlFixture runs the real script with isolated stand-in control clients and
@@ -68,7 +70,8 @@ case "$1" in
   exit 0 ;;
  exit)
   [ -f "$CTL_FIXTURE/keep.$name" ] || rm -f "$CTL_FIXTURE/running.$name"
-  if [ -f "$CTL_FIXTURE/hang.exit.$name" ]; then exec sleep 30; fi ;;
+  while [ -f "$CTL_FIXTURE/hold.exit.$name" ]; do sleep 1; done
+  : >"$CTL_FIXTURE/done.exit.$name" ;;
 esac
 `, 0700)
 	}
@@ -151,6 +154,26 @@ func (f *ctlFixture) helperGone(t *testing.T, daemon, action string) {
 	}
 	if len(entries) != 0 {
 		t.Errorf("temporary status files left: %v", entries)
+	}
+}
+
+// Hold a stand-in exit client until diablo-ctl has returned. Releasing it
+// models a control socket closing and checks that the client can finish.
+func (f *ctlFixture) holdExitClient(t *testing.T, daemon string) func() {
+	t.Helper()
+	hold := "hold.exit." + daemon
+	f.put(t, hold, "", 0600)
+	path := filepath.Join(f.dir, hold)
+	t.Cleanup(func() { _ = os.Remove(path) })
+	return func() {
+		t.Helper()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WaitFor(t, 3*time.Second, daemon+" exit client to finish", func() bool {
+			_, err := os.Stat(filepath.Join(f.dir, "done.exit."+daemon))
+			return err == nil
+		})
 	}
 }
 
@@ -385,7 +408,7 @@ func TestDiabloCtlStopDoesNotWaitForControlClient(t *testing.T) {
 			f := newCtlFixture(t)
 			master, done := startSleeper(t, f.dir, daemon)
 			f.put(t, "log/"+daemon+".pid", strconv.Itoa(master.Process.Pid), 0600)
-			f.put(t, "hang.exit."+daemon, "", 0600)
+			release := f.holdExitClient(t, daemon)
 			out, code := f.run(t, "stop", daemon)
 			if code != 0 || !strings.Contains(out, "SIGTERM") {
 				t.Fatalf("stop: code %d output %q", code, out)
@@ -395,28 +418,42 @@ func TestDiabloCtlStopDoesNotWaitForControlClient(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Error("master still runs")
 			}
-			f.helperGone(t, daemon, "exit")
+			release()
 		})
 	}
 }
 
-func TestDiabloCtlStopWithoutPIDCleansControlClient(t *testing.T) {
-	for _, keep := range []bool{false, true} {
-		t.Run(strconv.FormatBool(keep), func(t *testing.T) {
+func TestDiabloCtlStopWithoutPIDExitClient(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		keep bool
+		want int
+	}{
+		{"stopped", []string{"stop", "dreaderd"}, false, 0},
+		{"still_running", []string{"stop", "dreaderd"}, true, 1},
+		{"restart_stop_failed", []string{"restart"}, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newCtlFixture(t)
-			f.put(t, "hang.exit.dreaderd", "", 0600)
-			if keep {
+			release := f.holdExitClient(t, "dreaderd")
+			if tc.keep {
 				f.put(t, "keep.dreaderd", "", 0600)
 			}
-			out, code := f.run(t, "stop", "dreaderd")
-			want := 0
-			if keep {
-				want = 1
+			out, code := f.run(t, tc.args...)
+			if code != tc.want || (tc.keep && !strings.Contains(out, "dreaderd still answers")) {
+				t.Fatalf("%v: code %d want %d output %q", tc.args, code, tc.want, out)
 			}
-			if code != want {
-				t.Fatalf("stop: code %d want %d output %q", code, want, out)
+			release()
+			if tc.args[0] == "restart" {
+				b, err := os.ReadFile(filepath.Join(f.dir, "events"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(b), "exit diablo") || strings.Contains(string(b), "start ") {
+					t.Errorf("restart continued after the reader stop failed: %q", b)
+				}
 			}
-			f.helperGone(t, "dreaderd", "exit")
 		})
 	}
 }
@@ -483,6 +520,21 @@ func TestDiabloCtlRestartPreflightControls(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDiabloCtlRestartContinuesAfterStartupTimeout(t *testing.T) {
+	f := newCtlFixture(t)
+	f.put(t, "bin/diablo", `#!/bin/sh
+echo "start diablo" >>"$CTL_FIXTURE/events"
+: >"$CTL_FIXTURE/running.diablo"
+: >"$CTL_FIXTURE/hang.status.diablo"
+`, 0700)
+	out, code := f.run(t, "restart")
+	if code != 1 || !strings.Contains(out, "diablo status timed out") ||
+		!strings.Contains(out, "dreaderd started") {
+		t.Fatalf("restart: code %d output %q", code, out)
+	}
+	f.helperGone(t, "diablo", "status")
 }
 
 // After the launcher returns, one stuck status call must consume the shared
@@ -617,7 +669,7 @@ echo "start diablo" >>"$CTL_FIXTURE/events"
 func TestDiabloCtlZeroStopWaitWithoutPIDDoesNotHideRunningDaemon(t *testing.T) {
 	f := newCtlFixture(t)
 	f.put(t, "keep.dreaderd", "", 0600)
-	f.put(t, "hang.exit.dreaderd", "", 0600)
+	release := f.holdExitClient(t, "dreaderd")
 	f.extra(t, "DIABLO_START_WAIT=0\nDIABLO_STOP_WAIT=0\n")
 	out, code := f.run(t, "stop", "dreaderd")
 	if code != 1 || !strings.Contains(out, "still answers") {
@@ -630,5 +682,5 @@ func TestDiabloCtlZeroStopWaitWithoutPIDDoesNotHideRunningDaemon(t *testing.T) {
 	if strings.Count(string(b), "status dreaderd\n") != 2 || strings.Count(string(b), "exit dreaderd\n") != 1 {
 		t.Errorf("zero stop retried or skipped a control request: %q", b)
 	}
-	f.helperGone(t, "dreaderd", "exit")
+	release()
 }
