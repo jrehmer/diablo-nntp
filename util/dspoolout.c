@@ -63,6 +63,7 @@ int ForReal = 1;
 int Quiet;
 int ForceRealTime = 0;
 int RestartRealTime = 0; /* internal real-time-only launch on connlife expiry */
+int ExitStatus = 0;	/* 1: a label was skipped, its sequence file cannot be opened */
 int  TxBufSize = 0;
 int  RxBufSize = 0;
 int  TOS = 0;
@@ -243,7 +244,7 @@ main(int ac, char **av)
 
     DNewsfeedsPat = cFile;
     processDnewsfeeds(qFile);
-    return(0);
+    return(ExitStatus);
 }
 
 void
@@ -596,6 +597,20 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	if (read(fd, buf, sizeof(buf) - 1) < 0)
 	    buf[0] = 0;
 	sscanf(buf, "%d %d %lx", &begSeq, &endSeq, &newTime);
+    } else {
+	int err = errno;
+
+	/*
+	 * Skip the label: without the sequence numbers the active file would
+	 * be renamed to the first free number from 0 up, which the next good
+	 * run does not look at, so its articles would never be sent.
+	 */
+	logit(LOG_ERR, "label %s: cannot open %s: %s", spoolFile, seqFile,
+	    strerror(err));
+	fprintf(stderr, "dspoolout: unable to open %s: %s\n",
+	    seqFile, strerror(err));
+	ExitStatus = 1;
+	return(flags);
     }
 
     /*
