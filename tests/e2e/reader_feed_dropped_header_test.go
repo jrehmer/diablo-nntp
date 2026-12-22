@@ -293,7 +293,7 @@ func TestReaderPostDroppedHeaderAtPassEnd(t *testing.T) {
 // TestReaderFeedDroppedFoldedHeaderGroups (D-467): an article for e2e.test whose Newsgroups: line
 // is followed by a header with the continuation line " ,e2e.other", fed by IHAVE, is numbered in
 // e2e.test and not in e2e.other. Controls: a Bytes: that is not folded, and a folded X-Pad:,
-// which is stored with its continuation line.
+// which does not put the article into e2e.other.
 func TestReaderFeedDroppedFoldedHeaderGroups(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -321,7 +321,7 @@ func TestReaderFeedDroppedFoldedHeaderGroups(t *testing.T) {
 // TestReaderPostDroppedFoldedHeaderGroups (D-467): a POST for e2e.test whose Newsgroups: line is
 // followed by a folded Bytes: with the continuation line " ,e2e.other" is taken (240) and goes to
 // the outgoing server with Newsgroups e2e.test only (unfolded). Controls: a Bytes: that is not
-// folded, and a folded X-Pad:, which goes out with its continuation line after Newsgroups:.
+// folded, and a folded X-Pad:, which does not change the Newsgroups.
 func TestReaderPostDroppedFoldedHeaderGroups(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -404,7 +404,7 @@ func TestReaderFeedDroppedFoldedHeaderMessageID(t *testing.T) {
 // An article for e2e.test with a folded Bytes: after its Newsgroups: line, whose continuation
 // line is " ,e2e.other", is sent on (the feeder sees only e2e.test) and must not be numbered in
 // e2e.other on the reader. Controls: a crosspost to e2e.test and e2e.other is not sent at all,
-// and a folded X-Pad: is stored as it came.
+// and a folded X-Pad: does not put the article into e2e.other.
 func TestReaderFeedDroppedFoldedHeaderFromFeeder(t *testing.T) {
 	for _, f := range dropHdrFeeds {
 		for _, tc := range []struct {
