@@ -623,6 +623,7 @@ TestFeederModeCompressTwiceRefused 0.04
 TestFeederNulCommandLine 0.04
 TestFeederOutqRunning 0.04
 TestFeederPidFileOfNewerMaster 0.03
+TestFeederPortTakenLogged 0.10
 TestFeederQuietFollowsNewHistory 10.06
 TestFeederReadOnlyTakethis 0.03
 TestFeederReadOnlyTakethisDiscardsArticle 1.06
