@@ -219,8 +219,8 @@ func coCheckLink(t *testing.T, what, home string) {
 // TestDoverctlCleanOtherLayout: `doverctl clean -o` removes the over and data files that the
 // groups of the active file have in their directory of the other hierarchy layout after a switch
 // between `hierarchy` and `hierarchy-full` made by editing readergrouphash, with dreaderd stopped;
-// nothing else. Then dexpireover retains unresolved low slots until they are filled or
-// displaced by the overview ring, even after the old layout files have gone.
+// nothing else. The higher articles here are less than a day old. Removing the old
+// layout files alone does not let dexpireover pass the unresolved lower numbers.
 //
 // Input: the coGroups (e2e.test and e2e.x: e2e/ in both layouts; e2e.x.gz: e2e/ or e2e/x/; a.b.c:
 // a.b/ or a/b/; o.1.2: o.1/ or o/1/; e2e.q.quiet: e2e/ or e2e/q/; x.y: the top or x/), dexpire.ctl

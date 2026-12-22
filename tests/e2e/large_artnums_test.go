@@ -1209,10 +1209,18 @@ func newSlaveOrderSite(t *testing.T) (*Site, string, string) {
 			t.Fatalf("legacy fixture changed data file of %d: %v", d.no, err)
 		}
 	}
+	// GROUP reports only the window selected by SelectGroup. Check the
+	// historical low number in the active file, before restarting the reader.
+	fields := kpFields(t, s, "e2e.test")
+	if fields["NB"] != "0000000001" || fields["NE"] != strconv.FormatInt(staleS, 10) {
+		t.Fatalf("legacy fixture active record: %v, want NB 1 and NE %d", fields, staleS)
+	}
 	restartReader(t, s)
 	conn := s.Reader(t)
-	if _, line := conn.Cmd("GROUP e2e.test"); line != fmt.Sprintf("211 %d 1 %d e2e.test", staleS, staleS) {
-		t.Fatalf("legacy fixture GROUP: %q, want NB 1 and NE %d", line, staleS)
+	slots := int64(o.Uint32(indexC[12:]))
+	want := fmt.Sprintf("211 %d %d %d e2e.test", slots+1, staleS-slots, staleS)
+	if _, line := conn.Cmd("GROUP e2e.test"); line != want {
+		t.Fatalf("legacy fixture GROUP: %q, want %q", line, want)
 	}
 	conn.ExpectCmd(205, "QUIT")
 	return s, idA, idC
