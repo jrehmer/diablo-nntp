@@ -150,16 +150,16 @@ func TestNewsgroupsLongLineAutoAdd(t *testing.T) {
 	p.ExpectCmd(205, "QUIT")
 }
 
-// TestNewsgroupsLongLineLimit: a Newsgroups: line longer than the feeder keeps of the list
-// (ngMaxValue) is read up to that limit, also when the line comes in pieces: e2e.ngl.mid, under
-// the limit, counts; the name the limit cuts is left out (e2e.ngl.after.missing, cut after
-// e2e.ngl.after, would put the article into e2e.ngl.after); and nothing after it is read, neither
-// the rest of the line (e2e.ngl.past) nor a continuation line (e2e.ngl.cont), so no later piece
-// can be joined to a cut name. On 4 KiB pages e2e.ngl.mid comes after the first piece; on 8 KiB
-// pages it is inside the first piece, and the old code fails there through e2e.ngl.cont (it added
-// the continuation line). On 16 KiB pages the limit falls in the second piece; with pages over
-// 16 KiB the line is one piece and the same limit applies to it. The next article is handled as
-// usual.
+// TestNewsgroupsLongLineLimit: a Newsgroups: line up to the most the feeder keeps of the list
+// (ngMaxValue) is read whole, also when the line comes in pieces: e2e.ngl.mid and e2e.ngl.after,
+// which ends at the limit, both count. A longer line refuses the article with the reason
+// NoNewsgroups (D-368; before, the names under the limit counted and the article was taken): the
+// limit cuts the name e2e.ngl.after.missing after "e2e.ngl.after", and the rest of the line
+// (e2e.ngl.past) and a continuation line (e2e.ngl.cont) follow it. On 4 KiB pages e2e.ngl.mid
+// comes after the first piece; on 8 KiB pages it is inside the first piece. On 16 KiB pages the
+// limit falls in the second piece; with pages over 16 KiB the line is one piece and the same
+// limit applies to it. The refused article takes no number in any group, and the next article is
+// handled as usual.
 func TestNewsgroupsLongLineLimit(t *testing.T) {
 	groups := []string{OpenGroup, "e2e.ngl.mid", "e2e.ngl.after", "e2e.ngl.past", "e2e.ngl.cont"}
 	s := NewSite(t, SiteOptions{
@@ -195,12 +195,19 @@ func TestNewsgroupsLongLineLimit(t *testing.T) {
 			break
 		}
 	}
-	if line := ngOffer(t, p, id, art); !strings.HasPrefix(line, "235") {
-		t.Fatalf("Newsgroups: line of %d bytes and a continuation: %q, want 235", len(line1), line)
+	if line := ngOffer(t, p, id, art); !strings.HasPrefix(line, "437") || !strings.HasSuffix(line, "NoNewsgroups") {
+		t.Errorf("Newsgroups: line of %d bytes and a continuation: %q, want 437 ... NoNewsgroups", len(line1), line)
+	}
+
+	// the same line up to the limit: it ends with "e2e.ngl.after"
+	id = msgID(t)
+	atLimit := strings.TrimPrefix(line1[:len(tag)+ngMaxValue], tag+" ")
+	if line := ngOffer(t, p, id, newArticle(id, atLimit, "long newsgroups", "body")); !strings.HasPrefix(line, "235") {
+		t.Fatalf("Newsgroups: line of %d bytes: %q, want 235", len(tag)+ngMaxValue, line)
 	}
 	p.ExpectCmd(221, "HEAD %s", id)
-	if x, want := headerValue(p.ReadDotLines(), "Xref"), PathHost+" "+OpenGroup+":1 e2e.ngl.mid:1"; x != want {
-		t.Errorf("Xref: %q, want %q (the names under the limit only; the cut name and all after it are left out)", x, want)
+	if x, want := headerValue(p.ReadDotLines(), "Xref"), PathHost+" "+OpenGroup+":1 e2e.ngl.mid:1 e2e.ngl.after:1"; x != want {
+		t.Errorf("Xref: %q, want %q (every name of the line, and no number taken by the refused article)", x, want)
 	}
 
 	// the next article is handled as usual
@@ -209,7 +216,7 @@ func TestNewsgroupsLongLineLimit(t *testing.T) {
 		t.Fatalf("next article: %q, want 235", line)
 	}
 	p.ExpectCmd(221, "HEAD %s", id)
-	if x, want := headerValue(p.ReadDotLines(), "Xref"), PathHost+" e2e.ngl.after:1 e2e.ngl.cont:1"; x != want {
+	if x, want := headerValue(p.ReadDotLines(), "Xref"), PathHost+" e2e.ngl.after:2 e2e.ngl.cont:1"; x != want {
 		t.Errorf("Xref of the next article: %q, want %q", x, want)
 	}
 	p.ExpectCmd(205, "QUIT")
