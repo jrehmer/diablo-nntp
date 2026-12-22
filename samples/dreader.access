@@ -528,7 +528,7 @@ end
 #
 # hostpattern refers to an IP address/wildcard/CIDR or a hostname/wildcard.
 #	      Multiple hostpatterns can be specified as a comma separated
-#             list.
+#             list. There must be no blanks in the list.
 #
 # readerdefname refers to a readerdef defined above.
 #
