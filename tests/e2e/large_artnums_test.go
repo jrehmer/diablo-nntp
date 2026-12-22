@@ -1184,6 +1184,8 @@ func newSlaveOrderSite(t *testing.T) (*Site, string, string) {
 		t.Fatalf("overview record sizes of 1 and %d: %q and %q, want the same (the test's premise)", int64(staleS), sizeA, sizeC)
 	}
 	s.Proc.Stop()
+	// Feeding A then C advances NB; the historical reversed-arrival image kept NB=1.
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "=1")
 	indexC, slotC, dataC := snapshot(staleS, idC)
 	recordC := indexC[slotC : slotC+32]
 	if slotA != slotC || !bytes.Equal(indexA[:276], indexC[:276]) ||
