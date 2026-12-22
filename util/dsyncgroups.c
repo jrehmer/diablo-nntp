@@ -156,7 +156,7 @@ ReadListLine(char *buf, int size, int *plen)
 /*
  * Make the record of a new group: all its fields in one append (D-316), so a
  * dsyncgroups that is killed leaves no record or the whole one, never one
- * with NB and without NE and NX (but see KPDBCreateRecord(): a record longer
+ * with NB and without NE (but see KPDBCreateRecord(): a record longer
  * than a page can be cut by a kill inside the write).  A complete record needs no lock of its own,
  * and the -v text is only collected here and printed once the record is made
  * (D-315): a stdout that does not drain held the record locked, and every
@@ -268,7 +268,7 @@ Usage(void)
     fprintf(stderr, "  -U            = Log into remotehost using this username\n");
     fprintf(stderr, "  -XE           = sync NX field - feeder sync\n");
     fprintf(stderr, "  -XX           = sync NX but only upwards\n");
-    fprintf(stderr, "  -n#           = if we sync end number then increase local value by remote+#\n");
+    fprintf(stderr, "  -n#           = add # to the remote end number when updating NE or NX\n");
     fprintf(stderr, "  -N#           = don't sync end number  more than #\n");
     fprintf(stderr, "  -v            = be more verbose about what is being done\n");
     fprintf(stderr, "  -z            = don't actually make changes\n");
@@ -1061,10 +1061,8 @@ processLine(char *cmd, char *wild, int *count, int *ok)
 	    return;
 
 	/* A malformed relevant line makes the list unsafe for deletion. */
-	if (gend == NULL || gbeg == NULL || flags == NULL || extra != NULL) {
-	    ++ListLinesDropped;
-	    return;
-	}
+	if (gend == NULL || gbeg == NULL || flags == NULL || extra != NULL)
+	    goto malformed;
 
 	/*
 	 * the name comes from the remote (or the -G file): it becomes a key
@@ -1084,15 +1082,11 @@ processLine(char *cmd, char *wild, int *count, int *ok)
 	}
 
 	endNo = strtoll(gend, &end, 10);
-	if (end == gend || *end != 0) {
-	    ++ListLinesDropped;
-	    return;
-	}
+	if (end == gend || *end != 0)
+	    goto malformed;
 	begNo = strtoll(gbeg, &end, 10);
-	if (end == gbeg || *end != 0) {
-	    ++ListLinesDropped;
-	    return;
-	}
+	if (end == gbeg || *end != 0)
+	    goto malformed;
 
 	grp = EnterGroup(
 	    2,
@@ -1112,6 +1106,12 @@ processLine(char *cmd, char *wild, int *count, int *ok)
 	if (grp)
 	    grp->gr_State |= GRF_FROMREMOTE;
 	++*count;
+	return;
+
+malformed:
+	SanitizeString(group);
+	printf("Malformed active line - skipping : %s\n", group);
+	++ListLinesDropped;
 }
 
 char *

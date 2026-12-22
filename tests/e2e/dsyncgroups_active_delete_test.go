@@ -51,6 +51,10 @@ func TestDsyncgroupsMalformedActivePreservesGroups(t *testing.T) {
 					args = append(args, "-h", "127.0.0.1", "-p", strconv.Itoa(port))
 				}
 				out := s.Run(t, "dsyncgroups", args...)
+				if (tc.name == "missing_status" || tc.name == "extra_field" || tc.name == "end_text" || tc.name == "begin_suffix") &&
+					!strings.Contains(out, "Malformed active line - skipping : "+tc.group) {
+					t.Errorf("missing group name in diagnostic:\n%s", out)
+				}
 				if !strings.Contains(out, "1 list lines were skipped: not deleting groups (-D)") {
 					t.Errorf("missing incomplete-list warning:\n%s", out)
 				}
@@ -126,7 +130,6 @@ func TestDsyncgroupsOversizedActiveKeepsNumberGuard(t *testing.T) {
 	for _, source := range []string{"file", "socket"} {
 		t.Run(source, func(t *testing.T) {
 			s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Groups: []string{"e2e.big", "e2e.gone"}, NoStart: true})
-			db := filepath.Join(s.Dir, "dactive.kp")
 			before := kpFields(t, s, "e2e.big")
 			if before == nil {
 				t.Fatal("setup: e2e.big missing")
