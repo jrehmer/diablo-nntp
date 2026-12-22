@@ -111,7 +111,7 @@ void ArticleFileTrunc(int artFd, off_t bpos);
 void ArticleFileSetSize(int artFd);
 void ngAddControl(char *nglist, int ngSize, const char *ctl);
 int ngAdd(char *nglist, int ngSize, const char *s, int n, int sep, int lineEnd);
-void ngAddFolded(char *nglist, int ngSize, const char *s, int n, int lineEnd);
+int ngAddFolded(char *nglist, int ngSize, const char *s, int n, int lineEnd);
 int xrefAdd(char *xref, int *xrefLen, int xrefSize, const char *s, int n, int sep);
 int pathAdd(PathScan *ps, char *d, int dsize, const char *s, int n, int how);
 void writePath(time_t t, char *path);
@@ -3621,6 +3621,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    if (ngPiece)
 			ngPiece = ngAdd(nglist, sizeof(nglist), p, bytes, 0,
 									thisNl);
+		    if (ngPiece < 0)	/* the list is too long (D-368) */
+			artError |= LAERR_NOGROUPS;
 		    continue;
 		}
 		ngPiece = 0;
@@ -3649,7 +3651,10 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    if (ngFolded && !thisNl)
 			ngPiece = ngAdd(nglist, sizeof(nglist), p, bytes, 1, 0);
 		    else if (ngFolded)
-			ngAddFolded(nglist, sizeof(nglist), p, bytes, thisNl);
+			ngPiece = ngAddFolded(nglist, sizeof(nglist), p, bytes,
+									thisNl);
+		    if (ngPiece < 0)	/* the list is too long (D-368) */
+			artError |= LAERR_NOGROUPS;
 		    if (xrefFolded &&
 			    xrefAdd(xrefdata, &xrefLen, sizeof(xrefdata),
 							p, bytes, 1) < 0)
@@ -3887,10 +3892,17 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		     * white space between names separates them (D-206).  A
 		     * line longer than the input buffer comes in pieces: the
 		     * further ones are added above (D-209).
+		     *
+		     * A list that does not fit in nglist refuses the article,
+		     * here and above: the filters, the active file checks and
+		     * feed matching would see only a part of its groups, while
+		     * the stored article names them all (D-368).
 		     */
 		    nglist[0] = 0;
 		    ngPiece = ngAdd(nglist, sizeof(nglist), p + 11, bytes - 11,
 								0, thisNl);
+		    if (ngPiece < 0)
+			artError |= LAERR_NOGROUPS;
 
 		    /*
 		     * FeedAdd breaks if newsgroups: header contains a
@@ -4760,11 +4772,12 @@ ngAddControl(char *nglist, int ngSize, const char *ctl)
  * When the line has ended, the list is normalized.  A NUL byte ends the
  * line, as diablo_strlcpynl() did.
  *
- * When the list is full, the name the limit cuts is left out: its bytes
- * become commas, so a cut name is never taken for another group, and the
- * list stays full, so nothing after it is added (no later piece can join
- * a name).  LoadArticle() normalizes the list once more at the end of
- * the header.  Returns 1 when the next piece of the line is to be added.
+ * When the list is full, commas and white space are skipped: no name is
+ * lost with them.  Any other byte means that a name does not fit: the name
+ * the limit cuts is left out (its bytes become commas, so a cut name is
+ * never taken for another group) and -1 is returned.  LoadArticle() then
+ * refuses the article (D-368).  Otherwise returns 1 when the next piece of
+ * the line is to be added, 0 when the line has ended.
  */
 int
 ngAdd(char *nglist, int ngSize, const char *s, int n, int sep, int lineEnd)
@@ -4773,11 +4786,9 @@ ngAdd(char *nglist, int ngSize, const char *s, int n, int sep, int lineEnd)
     int i;
     int k;
 
-    if (sep) {
-	if (l + 2 >= ngSize)
-	    return(0);
+    /* no room for the comma: then there is none for a name after it either */
+    if (sep && l + 1 < ngSize)
 	nglist[l++] = ',';
-    }
     for (i = 0; i < n; ++i) {
 	if (s[i] == '\r' || s[i] == '\n')
 	    continue;
@@ -4786,13 +4797,13 @@ ngAdd(char *nglist, int ngSize, const char *s, int n, int sep, int lineEnd)
 	    break;
 	}
 	if (l + 1 >= ngSize) {
-	    if (s[i] != ',' && s[i] != ' ' && s[i] != '\t') {
-		for (k = l; k > 0 && nglist[k-1] != ',' &&
-			nglist[k-1] != ' ' && nglist[k-1] != '\t'; --k)
-		    nglist[k-1] = ',';
-	    }
+	    if (s[i] == ',' || s[i] == ' ' || s[i] == '\t')
+		continue;
+	    for (k = l; k > 0 && nglist[k-1] != ',' &&
+		    nglist[k-1] != ' ' && nglist[k-1] != '\t'; --k)
+		nglist[k-1] = ',';
 	    nglist[l] = 0;
-	    return(0);
+	    return(-1);
 	}
 	nglist[l++] = s[i];
     }
@@ -4809,14 +4820,14 @@ ngAdd(char *nglist, int ngSize, const char *s, int n, int sep, int lineEnd)
  * so the line holds more names of the list (D-208).  A comma goes before
  * it, as the fold may stand for one: NormalizeNewsgroups() also takes
  * white space between two names as a separator (D-206).  This is ngAdd()
- * with sep 1, so a name that does not fit whole is left out; LoadArticle()
- * calls ngAdd() itself for a continuation line longer than the input
- * buffer, to go on with its pieces (D-209).
+ * with sep 1, and returns what it does: -1 when a name does not fit.
+ * LoadArticle() calls ngAdd() itself for a continuation line longer than
+ * the input buffer, to go on with its pieces (D-209).
  */
-void
+int
 ngAddFolded(char *nglist, int ngSize, const char *s, int n, int lineEnd)
 {
-    (void)ngAdd(nglist, ngSize, s, n, 1, lineEnd);
+    return(ngAdd(nglist, ngSize, s, n, 1, lineEnd));
 }
 
 /*
