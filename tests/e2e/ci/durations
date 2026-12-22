@@ -1120,9 +1120,12 @@ TestVserverAccessFileBadLastLine 0.07
 TestVserverAccessFileBadLine 0.43
 TestVserverAccessFileBadLineAtLogin 0.06
 TestVserverAccessFileCannotBeOpened 0.06
+TestVserverAccessFileDefaultReaderdef 0.35
 TestVserverAccessFileGoodLines 0.06
+TestVserverAccessFileOnlyAccessAtEnd 0.06
 TestVserverAccessFileReadError 0.21
 TestVserverAccessFileStop 0.31
+TestVserverAccessFileUnusableLine 0.95
 TestVserverdefNewsadminNone 0.11
 TestVserverdefOwnHostname 0.11
 TestVserverdefWithoutHostname 0.13

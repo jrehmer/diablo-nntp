@@ -217,11 +217,11 @@ func TestVserverAccessFileDefaultReaderdef(t *testing.T) {
 	const def = "readerdef DEFAULT\n    read yes\nend\n"
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: def + vserverAccessFileAccess,
 		Files: map[string]string{"access.own": "access * ro\n"}})
-	for _, c := range []struct{ name, lines, want string }{
+	for _, c := range []struct{ name, lines, want string }{ // no # in a name: it is in the path of a site
 		{"only |", "access * none\naccess 127.0.0.1 |\naccess * none\n", "201 own.example "},
 		{"only |, no match", "access 192.0.2.1 |\naccess * rp\n", "200 own.example "},
-		{"# for the name", "access * none\naccess 127.0.0.1 # rp\n", "201 own.example "},
-		{"# for the name, later line", "access 127.0.0.1 # none\naccess * rp\n", "200 own.example "},
+		{"hash for the name", "access * none\naccess 127.0.0.1 # rp\n", "201 own.example "},
+		{"hash for the name, later line", "access 127.0.0.1 # none\naccess * rp\n", "200 own.example "},
 		{"unknown name", "access * none\naccess 127.0.0.1 nosuch\n", "201 own.example "},
 	} {
 		t.Run(c.name, func(t *testing.T) {
