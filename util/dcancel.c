@@ -494,11 +494,10 @@ rewriteFile(HistoryList *hl_file)
     char npath[PATH_MAX];
     SpoolArtHdr artHdr;
     off_t filepos;
-    int opened = 0;
+    size_t dirlen;
     HistoryList *hl;
     History h;
     int copyArt;
-    int inHistory;
     char *msgid;
     int artSize;
     int compressed;
@@ -533,24 +532,30 @@ rewriteFile(HistoryList *hl_file)
     }
 
     /*
-     * Find a new spool filename
+     * Keep the copy out of the feeder's B.<iter> names, even between
+     * close() and rename().  The dot at offset 8 lets dexpire remove
+     * a leftover when it expires the directory.
      */
-    n = 0;
-    while (!opened) {
-	hl_file->h.iter++;
-	hl_file->h.iter &= 0x7FFF;
-	ArticleFileName(npath, sizeof(npath), &hl_file->h, ARTFILE_FILE_REL);
-	if ((newf = open(npath, O_RDWR|O_CREAT|O_EXCL, 0644)) == -1) {
-	    if (++n > 200) {
-		fprintf(stderr, "Cannot create new spool file %s : %s\n",
-							npath, strerror(errno));
-		close(oldf);
-		SpoolFailed = 1;
-		return;
-	    }
-	    continue;
+    ArticleFileName(npath, sizeof(npath), &hl_file->h, ARTFILE_DIR_REL);
+    dirlen = strlen(npath);
+    for (n = 0; n <= 200; ++n) {
+	int len = snprintf(npath + dirlen, sizeof(npath) - dirlen,
+				"/.dcancel.%ld.%d", (long)getpid(), n);
+
+	if (len < 0 || (size_t)len >= sizeof(npath) - dirlen) {
+	    errno = ENAMETOOLONG;
+	    break;
 	}
-	opened = 1;
+	newf = open(npath, O_RDWR|O_CREAT|O_EXCL, 0644);
+	if (newf >= 0 || errno != EEXIST)
+	    break;
+    }
+    if (newf < 0) {
+	fprintf(stderr, "Cannot create new spool file %s : %s\n",
+						npath, strerror(errno));
+	close(oldf);
+	SpoolFailed = 1;
+	return;
     }
 
     /*
@@ -617,19 +622,11 @@ rewriteFile(HistoryList *hl_file)
 	    if (hl->h.hv.h1 == hv.h1 && hl->h.hv.h2 == hv.h2)
 		copyArt = 0;
 	}
-	/*
-	 * A retained article can outlive its history entry. Copy it at
-	 * the same offset without storing a history record for it. A
-	 * selected article, however, had an entry when we queued it.
-	 */
-	inHistory = (HistoryLookup(msgid, &h) == 0);
-	if (!inHistory && !copyArt) {
-	    fprintf(stderr, "Cannot find %s in history - leaving %s unchanged\n",
-							msgid, opath);
-	    break;
-	}
 	if (copyArt) {
-	    /* Existing feed queues still refer to the original offsets. */
+	    /*
+	     * Feed queues still refer to this offset.  Leave history
+	     * alone: the entry may be gone or refer to a newer copy.
+	     */
 	    newpos = lseek(newf, 0, SEEK_CUR);
 	    if (newpos < 0) {
 		fprintf(stderr, "Cannot seek in %s : %s\n",
@@ -642,14 +639,13 @@ rewriteFile(HistoryList *hl_file)
 		refused = 1;
 		break;
 	    }
-	    h.boffset = newpos;
+	    printf("Copying article at offset %lld to offset %lld\n",
+					(long long)filepos, (long long)newpos);
 	    if (compressed) {
 		/* the stored record as it is: header, member, terminator */
 		static char *recBuf = NULL;
 		static size_t recBufLen = 0;
 
-	        printf("Copying article at offset %lld to offset %d\n",
-					(long long)filepos, h.boffset);
 		if ((size_t)recLen > recBufLen) {
 		    char *nb = realloc(recBuf, (size_t)recLen);
 
@@ -672,8 +668,6 @@ rewriteFile(HistoryList *hl_file)
 		    break;
 		}
 	    } else {
-	        printf("Copying article at offset %lld to offset %d\n",
-					(long long)filepos, h.boffset);
     	        if (write(newf, artBuf, artSize) != artSize) {
 		    fprintf(stderr, "Error writing article in %s (%s)\n",
 							npath, strerror(errno));
@@ -682,7 +676,12 @@ rewriteFile(HistoryList *hl_file)
 	    }
 	    filepos += recLen;
 	} else {
-	    printf("Skipped article at offset %lld in old, currently at %d in new\n", 
+	    if (HistoryLookup(msgid, &h) != 0) {
+		fprintf(stderr, "Cannot find %s in history - leaving %s unchanged\n",
+							msgid, opath);
+		break;
+	    }
+	    printf("Skipped article at offset %lld in old, currently at %d in new\n",
 					(long long)filepos, h.boffset);
 	    filepos += recLen;
 	    lseek(oldf, filepos, SEEK_SET);
@@ -692,14 +691,8 @@ rewriteFile(HistoryList *hl_file)
 	    h.gmt = 0;
 	    h.exp |= EXPF_EXPIRED;
 	    removed++;
-	}
 
-	/*
-	 * Queue the history entry or cancel, also for -s. Retained offsets
-	 * must not change. Store entries only after the rewritten file is
-	 * installed, see below.
-	 */
-	if (inHistory && ForReal) {
+	    /* Store the cancellation only after installation, also for -s. */
 	    pl = (HistoryList *)malloc(sizeof(HistoryList));
 	    if (pl == NULL) {
 		fprintf(stderr, "malloc error: %s\n", strerror(errno));
@@ -726,7 +719,11 @@ rewriteFile(HistoryList *hl_file)
 	    struct stat sb;
 	    if (stat(npath, &sb) == 0 && sb.st_size == 0) {
 		/* every article was cancelled: the old file goes */
-		if (remove(opath) == 0) {
+		if (remove(npath) < 0) {
+		    fprintf(stderr, "Cannot remove %s : %s\n", npath, strerror(errno));
+		    HistoryStoreQueue(pend, 0);
+		    SpoolFailed = 1;
+		} else if (remove(opath) == 0) {
 		    RewriteCount++;
 		    RemoveCount += removed;
 		    HistoryStoreQueue(pend, 1);
@@ -736,7 +733,6 @@ rewriteFile(HistoryList *hl_file)
 		    HistoryStoreQueue(pend, 0);
 		    SpoolFailed = 1;
 		}
-		remove(npath);
 	    } else if (rename(npath, opath) == 0) {
 		RewriteCount++;
 		RemoveCount += removed;
@@ -744,6 +740,8 @@ rewriteFile(HistoryList *hl_file)
 	    } else {
 		fprintf(stderr, "Cannot rename %s to %s : %s\n",
 				npath, opath, strerror(errno));
+		if (remove(npath) < 0 && errno != ENOENT)
+		    fprintf(stderr, "Cannot remove %s : %s\n", npath, strerror(errno));
 		HistoryStoreQueue(pend, 0);
 		SpoolFailed = 1;
 	    }
