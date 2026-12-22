@@ -346,10 +346,12 @@ func TestDnewslinkRealtimeCountUsedUp(t *testing.T) {
 // a priority. Its realtime dnewslink ends after one queue file (a script adds -N 1 to its
 // command line) or by connlife, and so does the next one: each has the command line of the
 // first and no higher nice value. The default dnewsfeeds has the label too, with another
-// maxstream. A label that dspoolout -J cannot start is named in the general log.
+// maxstream. For the third one it has lost the label, which does not matter, and the file of -f
+// has a startdelay, which is not for a replacement. A label that dspoolout -J cannot start is
+// named in the general log.
 //
-// Before, a replacement had no -B, was looked up in the default dnewsfeeds, and its nice value
-// was the priority higher each time.
+// Before, a replacement had no -B, was looked up in the default dnewsfeeds, waited startdelay
+// seconds, and its nice value was the priority higher each time.
 func TestDnewslinkReplacementOptions(t *testing.T) {
 	requireProcessInspection(t, false)
 	if _, err := exec.LookPath("ps"); err != nil {
@@ -401,6 +403,11 @@ func TestDnewslinkReplacementOptions(t *testing.T) {
 				}
 				testkit.WaitFor(t, 15*time.Second, "the next article", p.has(id))
 				time.Sleep(1100 * time.Millisecond) // connlife
+				if i == 1 {
+					s.WriteFile(t, "other.feeds", feeds("8\n    startdelay 60"))
+					s.WriteFile(t, "dnewsfeeds", GlobalLabel)
+					time.Sleep(1100 * time.Millisecond) // dnewslink looks once a second
+				}
 			}
 
 			s.Run(t, "dspoolout", "-J", "none")
