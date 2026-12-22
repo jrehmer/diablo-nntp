@@ -522,6 +522,43 @@ func TestDiabloCtlRestartPreflightControls(t *testing.T) {
 	}
 }
 
+// Hold the exit request before it reaches the socket. The old master
+// exits on SIGTERM. Only a new daemon can receive the delayed request.
+func TestDiabloCtlRestartPendingExit(t *testing.T) {
+	f := newCtlFixture(t)
+	master, done := startSleeper(t, f.dir, "diablo")
+	f.put(t, "log/diablo.pid", strconv.Itoa(master.Process.Pid), 0600)
+	f.extra(t, "DIABLO_STOP_WAIT=0\n")
+	release := f.holdExitClient(t, "diablo")
+	f.put(t, "bin/dicmd", `#!/bin/sh
+case "$1" in
+ exit)
+  while [ -f "$CTL_FIXTURE/hold.exit.diablo" ]; do sleep 1; done
+  rm -f "$CTL_FIXTURE/running.diablo"
+  : >"$CTL_FIXTURE/done.exit.diablo" ;;
+ status)
+  [ -f "$CTL_FIXTURE/log/diablo.pid" ] || [ -f "$CTL_FIXTURE/running.diablo" ] || exit 1
+  echo "ready diablo" ;;
+esac
+`, 0700)
+	// The pid file represents the original daemon. Keep the running
+	// marker for the replacement, created by the fixture launcher.
+	if err := os.Remove(filepath.Join(f.dir, "running.diablo")); err != nil {
+		t.Fatal(err)
+	}
+	out, code := f.run(t, "restart", "diablo")
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("old master still running")
+	}
+	_, err := os.Stat(filepath.Join(f.dir, "running.diablo"))
+	release()
+	if !os.IsNotExist(err) || code != 1 || !strings.Contains(out, "exit client is still running") {
+		t.Fatalf("restart with an exit request pending: replacement stat %v, code %d, output %q", err, code, out)
+	}
+}
+
 func TestDiabloCtlRestartContinuesAfterStartupTimeout(t *testing.T) {
 	f := newCtlFixture(t)
 	f.put(t, "bin/diablo", `#!/bin/sh

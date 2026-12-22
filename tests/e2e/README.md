@@ -442,6 +442,7 @@ sharing: they contain system/process names and test-site log contents.
 | `TestDiabloCtlStatusUsesOneReply` | diablo-ctl | Status uses a single reply for both the result and its first line. |
 | `TestDiabloCtlStopDoesNotWaitForControlClient` | diablo-ctl | Stop tracks the daemon while the exit client finishes independently. |
 | `TestDiabloCtlStopWithoutPIDExitClient` | diablo-ctl | With no pid file, the exit client finishes independently whether the stop succeeds or fails. A failed reader stop prevents the feeder stop and both starts during restart. |
+| `TestDiabloCtlRestartPendingExit` | diablo-ctl | A delayed exit request prevents restart from launching a replacement daemon. |
 | `TestDiabloCtlRestartPreflightsAllBeforeStop` | diablo-ctl | A failed check on either service prevents both stops. |
 | `TestDiabloCtlRestartPreflightControls` | diablo-ctl | Check the normal restart order and preflight overrides. |
 | `TestDiabloCtlRestartContinuesAfterStartupTimeout` | diablo-ctl | After both daemons stop, a feeder startup status timeout leaves restart with exit 1 and the reader still starts. |

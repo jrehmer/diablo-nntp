@@ -553,6 +553,7 @@ stop_one() {
 	diablo) "$DIABLO_BIN/dicmd" exit >/dev/null 2>&1 & ;;
 	dreaderd) "$DIABLO_BIN/drcmd" exit >/dev/null 2>&1 & ;;
     esac
+    exit_client=$!
     if [ -n "$pid" ]; then
 	if ! waitgone "$pid" "$DIABLO_STOP_WAIT"; then
 	    say "$d (pid $pid) still running after ${DIABLO_STOP_WAIT}s: SIGTERM"
@@ -608,6 +609,12 @@ stop_one() {
     # dreaderd leaves its pid file behind: only a pid file without a process
     # means that the last run did not end with a stop (see DIABLO_MAX_DOWNTIME)
     [ -n "$(masterpid "$d")" ] || rm -f "$logdir/$d.pid"
+    # An exit client delayed before connect could stop the new daemon.
+    # Check for completion on restart, without sending the client a signal.
+    if [ "$action" = restart ] && ! waitgone "$exit_client" 1; then
+	say "$d stopped but the exit client is still running; restart refused"
+	return 1
+    fi
     say "$d stopped"
 }
 
