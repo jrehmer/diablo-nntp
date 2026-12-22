@@ -1287,9 +1287,8 @@ typedef struct CgGrpRule {
  * The scope of a checkgroups: the names in its Control: header (CgParseScope()).
  * Each group of the message and of the active file is compared with all of them, so
  * their number is limited: the sender chooses it, and the feed process takes no
- * other article meanwhile.  Of 2,213 messages of an archive of control.checkgroups,
- * from many hierarchies and years, none has more than 2 names; the Big 8 hierarchies
- * in one message are 8.
+ * other article meanwhile.  None of the 2,213 messages of an archive of
+ * control.checkgroups names more than 2; the Big 8 in one message would be 8.
  */
 #define CG_MAXSCOPE		64
 
