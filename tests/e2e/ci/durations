@@ -119,6 +119,7 @@ TestDcancelHeaderOnlyOver 0.02
 TestDcancelOverviewLockFailure 0.28
 TestDcancelReaderManyLines 0.10
 TestDcancelRewriteStoresLatestRecord 0.34
+TestDcancelSpoolFileGone 12.64
 TestDcancelSpoolOnlyUpdatesHistory 0.09
 TestDcancelUnexpireLiveRecord 0.04
 TestDcanlock 0.06
@@ -474,6 +475,10 @@ TestDnewslinkTermDuringConnectNoDelay 4.75
 TestDnewslinkTermStalledPeer 6.12
 TestDnewslinkUnreadableAfterCheck 0.04
 TestDnewslinkUnreadableIHAVE 0.04
+TestDnocemNoSignatureInBlock 0.86
+TestDnocemReaderRepeatedNewsgroup 2.43
+TestDnocemSpoolExpiredArticle 25.45
+TestDnocemTempFileCloseFails 0.60
 TestDoutqRunning 0.15
 TestDoverctlCleanCrcHashCollision 0.15
 TestDoverctlCleanFollowsOldNameSymlink 0.15
@@ -592,6 +597,9 @@ TestFeederCorruptSpoolHeader 0.06
 TestFeederDeadHistoryNotReplaced 48.23
 TestFeederExitWithoutCleanupIsQuick 0.03
 TestFeederFullDiskBacksOff 10.18
+TestFeederFullDiskCountsWriteFailuresInARow 19.58
+TestFeederFullDiskOpenFileBacksOff 11.26
+TestFeederFullDiskOpenFileBacksOffCompressed 11.23
 TestFeederFullDiskTryAgain 2.16
 TestFeederFullSpoolFileKeepsLock 0.04
 TestFeederHistoryWriteFailureTryAgain 0.17
@@ -614,6 +622,7 @@ TestFeederReadOnlyTakethisDiscardsArticle 1.06
 TestFeederRepliesWithoutDelayedACK 0.04
 TestFeederReplyCodes 0.03
 TestFeederSlotAliasKeepsLock 62.06
+TestFeederSpoolHeaderWriteFailureTryAgain 12.43
 TestFeederStrictDate 0.46
 TestFeederTakethisNoArg 0.03
 TestFeederUnapprovedModerated 0.04
@@ -798,6 +807,9 @@ TestNocemReaderFetch 0.83
 TestNocemReaderFetchSpoolStalls 101.63
 TestNocemReaderFromDiablo 0.59
 TestNocemReaderHeadFeedDropLogged 0.30
+TestNocemTriggerQueueFullNoSignature 24.09
+TestNocemTriggerReaderNoSignatureInBlock 6.89
+TestNocemTriggerReaderRepeatedNewsgroup 2.55
 TestNulTakethisFraming 0.12
 TestOfflineOverviewSQLite 8.00
 TestOverGzipTruncatedHeader 0.02
