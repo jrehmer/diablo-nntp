@@ -70,7 +70,9 @@ reject "$T/out.html" 'DIABLO uptime=9:00' 'a maintenance note replaced the uptim
 reject "$T/out.html" 'archive.example.com' 'a quoted diagnostic was counted as an incoming feed'
 reject "$T/out.txt" 'archive.example.com' 'a quoted diagnostic was counted in the text report'
 check "$T/out.txt" 'legacy.example.com' 'the hostless legacy summary was lost'
-if ! awk '$1 == "peera.example.com" && $2 == 10 && $(NF-2) == 4 { found = 1 } END { exit !found }' "$T/out.txt"; then
+# In the incoming article table the host and seven totals precede
+# Check, Ihave, Spam and TooOld. Count from the start of the row.
+if ! awk '$1 == "peera.example.com" && $2 == 10 && $12 == 4 { found = 1 } END { exit !found }' "$T/out.txt"; then
 	echo "FAIL: the current feed summary or rejstats count was lost"; fail=1
 fi
 check "$T/out.html" '<a href="https://peera.example.com/status">peera.example.com</a>' 'the configured feed link was lost'
