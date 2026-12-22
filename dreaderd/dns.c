@@ -1908,6 +1908,7 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
     int accessfile;
     int firstmatch;
     FILE *af = NULL;
+    char afname[PATH_MAX];	/* accessfile, once it is set below */
     char *realm = NULL;
 
     /* This got trashed, so reset it */
@@ -1958,12 +1959,16 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
     if (*dres->dr_VServer && *dres->dr_VServerDef->vs_AccessFile) {
 	accessfile = 1;
 	strcpy(accessdef.ad_Reader, "DEFAULT");
+	/*
+	 * A copy for the messages: logit() can use the buffer of
+	 * PatLibExpand() itself, for the name of the log file.
+	 */
+	snprintf(afname, sizeof(afname), "%s",
+		PatLibExpand(dres->dr_VServerDef->vs_AccessFile));
 	if (DebugOpt)
-	    printf("Using accessfile: %s\n",
-		PatLibExpand(dres->dr_VServerDef->vs_AccessFile));
-	if ((af = fopen(PatLibExpand(dres->dr_VServerDef->vs_AccessFile), "r")) == NULL) {
-	    logit(LOG_CRIT, "Unable to open %s",	
-		PatLibExpand(dres->dr_VServerDef->vs_AccessFile));
+	    printf("Using accessfile: %s\n", afname);
+	if ((af = fopen(afname, "r")) == NULL) {
+	    logit(LOG_CRIT, "Unable to open %s", afname);
 	    accessok = 0;
 	}
     }
@@ -1993,9 +1998,7 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	stprintf("dns auth search %s", ipname);
 
 	if (accessfile == 1) {
-	    int r = readAccessLine(af,
-		    (char *)PatLibExpand(dres->dr_VServerDef->vs_AccessFile),
-		    &accessdef);
+	    int r = readAccessLine(af, afname, &accessdef);
 
 	    /*
 	     * A bad line or a read error (logged) is not the end of the
@@ -2004,7 +2007,7 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	     */
 	    if (r < 0) {
 		logit(LOG_ERR, "%s: not read to its end, client %s refused",
-			PatLibExpand(dres->dr_VServerDef->vs_AccessFile), ipname);
+			afname, ipname);
 		fclose(af);
 		dres->dr_Code = 0;
 		return;
