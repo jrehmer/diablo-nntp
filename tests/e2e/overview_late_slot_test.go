@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -95,7 +96,8 @@ func TestOverviewLateSlotKeepsNewest(t *testing.T) {
 	cases := []struct {
 		name        string
 		fresh, late int
-	}{{"control another slot", 10000, 9489}, {"late article in the same slot", 10000, 9488}}
+	}{{"control another slot", 10000, 9489}, {"late article in the same slot", 10000, 9488},
+		{"below the window with an empty slot", 10000, 9487}}
 	if strconv.IntSize > 32 {
 		wrap := int64(2147483649)
 		cases = append(cases, struct {
@@ -113,7 +115,10 @@ func TestOverviewLateSlotKeepsNewest(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			_, spool := spoolStore(t)
-			s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readerxrefslavehost": PathHost}})
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{
+				"readerxrefslavehost": PathHost,
+				"path_drincominglog":  "%s/drincoming.log",
+			}})
 			p := s.dialFrom(t, PeerIP)
 			idN, idO := msgID(t), msgID(t)
 			overviewLateIhave(t, p, idN, overviewLateXref(idN, "e2e.test", c.fresh))
@@ -138,6 +143,15 @@ func TestOverviewLateSlotKeepsNewest(t *testing.T) {
 			overviewLateIhave(t, p, idN, overviewLateXref(idN, "e2e.test", c.fresh))
 			_, o = overviewLateOver(t, s, "e2e.test", c.fresh, c.fresh)
 			t.Logf("article %d offered again: in OVER %v", c.fresh, o[c.fresh] == idN)
+			log, err := os.ReadFile(s.Dir + "/log/drincoming.log")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf(" s %s e2e.test:%d Xref number too old for overview", idO, c.late)
+			if strings.Contains(string(log), want) != (c.fresh-c.late >= 512) ||
+				!strings.Contains(string(log), " d "+idN+" ") {
+				t.Errorf("wrong classification of late article or duplicate:\n%s", log)
+			}
 		})
 	}
 }

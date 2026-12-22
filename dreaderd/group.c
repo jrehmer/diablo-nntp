@@ -1093,6 +1093,17 @@ LogOverviewDuplicate(Connection *conn, char *logbuf)
 	LogIncoming("%s d %s%s", conn->co_Auth.dr_Host, "", logbuf);
 }
 
+static void
+LogOverviewLate(Connection *conn, char *logbuf)
+{
+    char msg[1088];
+
+    snprintf(msg, sizeof(msg), "%s Xref number too old for overview", logbuf);
+    LogCmd(conn, 's', msg);
+    if (DRIncomingLogPat != NULL)
+	LogIncoming("%s s %s%s", conn->co_Auth.dr_Host, "", msg);
+}
+
 /*
  * The active record has the full article number. Take its lock before
  * the slot lock, as dgrpctl masscancel does. Sample NE after acquiring
@@ -1273,7 +1284,10 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	    newer = OverviewSlotNewer(ov, artNo, endNo);
 	    hflock(ov->ov_OFd, 0, XLOCK_UN);
 	    if (duplicate || newer) {
-		LogOverviewDuplicate(conn, logbuf);
+		if (newer)
+		    LogOverviewLate(conn, logbuf);
+		else
+		    LogOverviewDuplicate(conn, logbuf);
 		PutOverInfo(ov);
 		return(0);
 	    }
@@ -1370,7 +1384,7 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 			logit(LOG_ERR, "error rolling back overview data for %s: %s",
 			    group, strerror(errno));
 		    hflock(ov->ov_OFd, 0, XLOCK_UN);
-		    LogOverviewDuplicate(conn, logbuf);
+		    LogOverviewLate(conn, logbuf);
 		    hflock(hfd, 0, XLOCK_UN);
 		    PutOverInfo(ov);
 		    if (xtmp)
