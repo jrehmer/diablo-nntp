@@ -16,8 +16,8 @@ import (
 )
 
 // Hold the third map of the selected index: getFirstArtAge and ResizeGroup
-// mapped it already, and expiry is about to map it. Both mmap spellings are
-// intercepted because large-file builds can use mmap64. The marker proves
+// mapped it already, and expiry is about to map it. On glibc, large-file
+// builds can call mmap64 instead of mmap. The marker proves
 // the synchronization point was reached; the release file bounds the pause.
 const expiryMapPauseSource = `#define _GNU_SOURCE
 #include <dlfcn.h>
@@ -47,12 +47,14 @@ void *mmap(void *a, size_t n, int p, int f, int fd, off_t o) {
     pause_map(fd);
     return real(a,n,p,f,fd,o);
 }
+#ifdef __GLIBC__
 void *mmap64(void *a, size_t n, int p, int f, int fd, off64_t o) {
     static void *(*real)(void *, size_t, int, int, int, off64_t);
     if (!real) real = dlsym(RTLD_NEXT, "mmap64");
     pause_map(fd);
     return real(a,n,p,f,fd,o);
 }
+#endif
 `
 
 func expiryPausedRun(t *testing.T, s *Site, index string, args ...string) (release func(), wait func() (string, error)) {
