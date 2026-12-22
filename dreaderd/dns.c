@@ -2589,9 +2589,16 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 		MatchedAuthenticated = Authenticated;
 		MatchedAuthNeeded = AuthNeeded;
 	    }
+	    /*
+	     * "|readerdef" ends the search when the line matches and its auth,
+	     * if it has one, does too.  An auth that says nothing about this
+	     * login (Authenticated 0: the user is of another realm) does not
+	     * match: a later line may be the one for this user.
+	     */
+	    if (matchedalp->ad_MatchExit &&
+			!(AuthNeeded && Authenticated == 0 && *dreq->dr_AuthPass))
+		break;
 	}
-	if (matchedalp && matchedalp->ad_MatchExit)
-	    break;
 #ifdef AUTH_CALLS
 	continue;
 
