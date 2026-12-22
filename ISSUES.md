@@ -466,6 +466,12 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-461](#d-461-a-dicmd-connection-that-gets-descriptor-0-is-neither-served-nor-closed) | Medium | A dicmd connection that gets descriptor 0 is neither served nor closed | fixed (this PR) |
 | [D-462](#d-462-a-queue-file-that-cannot-be-opened-makes-diablo-close-its-descriptor-0) | Medium | A queue file that cannot be opened makes diablo close its descriptor 0 | fixed (this PR) |
 | [D-471](#d-471-dnewslink-takes-a-436-reply-to-ihave-for-a-lost-connection) | Medium | dnewslink takes a 436 reply to IHAVE for a lost connection | fixed (this PR) |
+| [D-506](#d-506-control-clients-can-keep-diablo-ctl-waiting-past-its-limits) | Medium | Control clients can keep diablo-ctl waiting past its limits | fixed (this PR) |
+| [D-507](#d-507-a-failed-restart-check-can-leave-a-running-site-stopped) | Medium | A failed restart check can leave a running site stopped | fixed (this PR) |
+| [D-508](#d-508-dlockhistory-can-refuse-the-stored-history-method) | Medium | dlockhistory can refuse the stored history method | fixed (this PR) |
+| [D-509](#d-509-the-dexpire-manual-gives-the-wrong-free-space-unit) | Medium | The dexpire manual gives the wrong free space unit | fixed (this PR) |
+| [D-510](#d-510-the-feed-manual-says-a-filtered-article-can-be-accepted-again) | Medium | The feed manual says a filtered article can be accepted again | fixed (this PR) |
+| [D-511](#d-511-the-feed-manual-misstates-group-rule-order-and-spellings) | Medium | The feed manual misstates group rule order and spellings | fixed (this PR) |
 
 Feature requests are at the end: [F-01 Cancel-Lock](#f-01-cancel-lock-rfc-8315), [F-02 configure script](#f-02-configure-script-for-the-build-options), [F-03 refeed a whole spool](#f-03-refeed-a-whole-spool-to-another-server), [F-04 NoCeM notices](#f-04-nocem-notices), [F-05 init scripts](#f-05-init-scripts-and-adm-script-replacements), [F-06 Perl authentication](#f-06-perl-authentication-for-dreaderd), [F-07 POST as an injecting agent](#f-07-dreaderd-post-as-an-rfc-55365537-injecting-agent), [F-08 smaller overview](#f-08-smaller-overview-overview-fields-only-one-copy-per-article).
 
@@ -2702,6 +2708,24 @@ Fixed (this PR): `fe_NotifyFd` is -1 from the start, also when the open fails. `
 ### D-471 dnewslink takes a 436 reply to IHAVE for a lost connection
 `util/dnewslink.c`, `Transact()` (at main afd1edc7): 436 asks to try one article again later (RFC 3977 6.3.2), but the switch for the reply to the offer had no case for it, so the default gave `T_FAILED` (`:2797-2800`), and 436 after the article gave `T_FAILED` too (`:2839-2843`). `main()` then took the connection for lost (`:1301-1333`): it closed it, connected again, set the count of its transactions to 0 and offered the same article at once; a second 436 ended the run (`:1342`), as did a 436 to the first article on a connection. The streaming code defers the one article on the matching 431 (`StreamTransact()`, `:3325-3374`). A peer answers 436 in normal operation: Diablo's feeder does when another connection offers the same article at that moment (`util/diablo.c:2332`, `:2351`; unless the label of the peer has `precomreject`), and after the article for a temporary error such as a full disk (`:2388`). Triggering input: a peer without MODE STREAM and one queued article it answers 436 twice. Who: any outgoing feed that uses IHAVE. Crash: none. Effect: nothing is lost, the entries stay in the queue file, but each 436 cost a new connection, and the articles behind that one were not sent. A batch run began with the same article the next time, so the queue stood still for as long as the peer deferred it; a realtime dnewslink ended, and dspoolout started it again. Effort: S.
 Fixed (this PR): a 436, to the offer or after the article, is handled as the 431 of a streaming peer, on the same connection. The article is deferred once: a batch run offers it again at the end of its queue, a realtime one after dspoolout has rotated the queue file (after 80 deferred articles both offer them again before they read on). An article that gets 436 again then, or that had a 431 before the connection was lost, is kept in the queue for a later run (feedlog "kept"); a realtime feed keeps its rotated queue file for it (D-257). A lost connection, a 400 and any other unknown reply are handled as before. A run against a peer that answers 436 to every article now offers each one twice instead of ending at the first, as a streaming run does with 431. Tests: `TestDnewslinkIhaveTryAgainLater`, `TestDnewslinkIhaveTryAgainLaterRealtime` (`tests/e2e/dnewslink_ihave_later_test.go`).
+
+### D-506 Control clients can keep diablo-ctl waiting past its limits
+A stalled status or exit command could keep the script waiting indefinitely. The sample now bounds its control clients and shares each retry budget across the status requests and sleeps. A zero wait allows one status request with a one-second grace. The initial check before launching a daemon has its own budget.
+
+### D-507 A failed restart check can leave a running site stopped
+With preflight enabled, the sample now checks every selected daemon before stopping any of them. The existing force and preflight overrides still apply.
+
+### D-508 dlockhistory can refuse the stored history method
+Without `-a`, the tool opened the named history with the default method and could create it if missing. It now opens the file read-only and uses the method recorded in it. This also applies after the file is replaced.
+
+### D-509 The dexpire manual gives the wrong free space unit
+The `-R` target is in bytes. Only the manual changed.
+
+### D-510 The feed manual says a filtered article can be accepted again
+The feeder remembers the rejection in history. The manual now explains why the same article offered by another peer is refused while that entry remains.
+
+### D-511 The feed manual misstates group rule order and spellings
+The manual now explains how a later matching `addgroup` can override `delgroupany` and lists the accepted command spellings.
 
 ## Feature requests
 
