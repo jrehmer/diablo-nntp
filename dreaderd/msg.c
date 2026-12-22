@@ -91,6 +91,18 @@ SendMsgPart(int to_fd, int send_fd, DnsRes *dres, size_t *off)
 	}
 	if (errno == EINTR)
 	    continue;
+#ifdef __NetBSD__
+	/*
+	 * NetBSD lowers the sender's buffer limit by what the peer has not
+	 * read yet, and checks a message against that limit first: a queue
+	 * that is nearly full gives EMSGSIZE, not EAGAIN.  poll() and
+	 * select() say writable again only when a whole message fits, as
+	 * long as a DnsRes is smaller than the socket's low-water mark
+	 * (at least 2048 bytes).
+	 */
+	if (errno == EMSGSIZE)
+	    errno = EAGAIN;
+#endif
 	if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS)
 	    return(0);
 	{
