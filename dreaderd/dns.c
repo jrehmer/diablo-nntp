@@ -40,6 +40,7 @@
 Prototype void DnsTask(int fd, const char *id);
 Prototype const char *AuthTimeoutName(int how);
 Prototype void InstallAccessCache(void);
+Prototype int AccessStart;
 Prototype int AccessRetryMs(int maxMs);
 Prototype int ReadAccessCache(void);
 Prototype int ProxyFromOk(const ReaderDef *rd, const struct sockaddr_storage *peer);
@@ -94,6 +95,12 @@ char *PamAuthenticate(char *user, char *pass, char *conf, const char *rhost);
 
 int DFd = -1;
 MemPool	*DnsMemPool;
+
+/*
+ * 1 until dreaderd has read dreader.access for the first time.  -1: it has
+ * errors, there are no rules to go on with, and main() ends dreaderd (D-529).
+ */
+int AccessStart = 1;
 
 time_t Access_LastUpdate = 0;
 static long Access_LastNsec = 0;	/* the nanoseconds of that mtime */
@@ -173,7 +180,7 @@ AccessMap oldaccessmap;
 
 /*
  * Fallbacks for an empty access map - e.g. a fresh start where dreader.access
- * was refused, so no cache was ever installed and ReadAccessCache() left every
+ * could not be read, so no cache was ever installed and ReadAccessCache() left every
  * list NULL.  SetAuthDetails() points the dr_*Def pointers at these instead of
  * NULL: every rd_* flag is off and the names are empty, so the reader gets no
  * service (deny, like an unknown client) rather than crashing the daemon.
@@ -3094,7 +3101,7 @@ readerdefNumber(const char *opt, const char *val, int linecount, int *dst)
 	if (ParseIntRange(num, 10, 0, INT_MAX, dst) == 0)
 	    return(0);
     }
-    logit(LOG_ERR, "dreader.access: bad value '%s' for '%s' in line %d (a number from 0 to %d); the file is not installed, and a first start without an older access cache gives no service",
+    logit(LOG_ERR, "dreader.access: bad value '%s' for '%s' in line %d (a number from 0 to %d); the file is not installed",
 					val, opt, linecount, INT_MAX);
     return(-1);
 }
@@ -3895,7 +3902,7 @@ checkAuthRefs(GroupListRef *refs, int nrefs, char **names, int nnames)
 
 /*
  * addDefName() - add the name of a definition to the list for the checks
- * above.  Returns -1 (logged) without memory for it.
+ * above.  Returns -1 without memory for it.
  */
 static int
 addDefName(char ***names, int *count, const char *name)
@@ -3904,10 +3911,8 @@ addDefName(char ***names, int *count, const char *name)
 
     if (n != NULL)
 	*names = n;
-    if (n == NULL || (n[*count] = strdup(name)) == NULL) {
-	logit(LOG_ERR, "dreader.access: out of memory");
+    if (n == NULL || (n[*count] = strdup(name)) == NULL)
 	return(-1);
-    }
     ++*count;
     return(0);
 }
@@ -4037,7 +4042,8 @@ InstallAccessCache(void) {
 
     logit(LOG_INFO, "Installing access cache");
 #ifndef REJECT_DB
-    rejectDbUnchecked();
+    if (AccessStart)
+	rejectDbUnchecked();
 #endif
 
     seen = time(NULL);	/* when we read the file, for the settled check at the parse-error bail */
@@ -4284,8 +4290,10 @@ InstallAccessCache(void) {
 			fseek(grf, fpos, SEEK_SET);
 		    }
 		    fwrite(groupdef.gr_Name, strlen(groupdef.gr_Name) + 1, 1, grf);
-		    if (addDefName(&grNames, &grNameCount, groupdef.gr_Name) < 0)
-			parseError = 1;
+		    if (addDefName(&grNames, &grNameCount, groupdef.gr_Name) < 0) {
+			readError = 1;	/* no memory: no fault of the file */
+			readErrno = ENOMEM;
+		    }
 		    zfreeStr(&DnsMemPool, &groupdef.gr_Name);
 		    {
 			char buf[10];
@@ -4306,8 +4314,10 @@ InstallAccessCache(void) {
 		    bzero(&groupdef, sizeof(groupdef));
 		    break;
 		case OPT_AUTH:
-		    if (addDefName(&auNames, &auNameCount, authdef.au_Name) < 0)
-			parseError = 1;
+		    if (addDefName(&auNames, &auNameCount, authdef.au_Name) < 0) {
+			readError = 1;
+			readErrno = ENOMEM;
+		    }
 		    if (strcmp(authdef.au_Name, "DEFAULT") == 0) {
 			long fpos;
 			fpos = ftell(auf);
@@ -4327,8 +4337,8 @@ InstallAccessCache(void) {
 			GroupListRef *r = realloc(glRefs, (glRefCount + 1) * sizeof(*glRefs));
 
 			if (r == NULL) {
-			    logit(LOG_ERR, "dreader.access: out of memory");
-			    parseError = 1;
+			    readError = 1;
+			    readErrno = ENOMEM;
 			} else {
 			    glRefs = r;
 			    r += glRefCount++;
@@ -5086,6 +5096,11 @@ InstallAccessCache(void) {
 	 * the unchanged check skips it silently until it is edited; a changed
 	 * file is parsed again.  Transient failures below still retry.
 	 */
+	if (AccessStart) {
+	    logit(LOG_ERR, "Errors in dreader.access file - not starting");
+	    AccessStart = -1;
+	    return;
+	}
 	logit(LOG_ERR, "Errors in dreader.access file - not updating");
 	/*
 	 * The file is settled only if it was already older than the moment we
@@ -5356,14 +5371,14 @@ ReadAccessCache(void) {
      * Check the header of each file before anything of the map in use is
      * let go.  A set with a file that another build wrote (an older one
      * without a header: its records were read with our sizes) is not used.
-     * This matters when the rebuild after an upgrade failed (an error in
-     * dreader.access) and the files of the old dreaderd are still there:
+     * This matters when the rebuild after an upgrade failed (dreader.access
+     * cannot be read) and the files of the old dreaderd are still there:
      * they must not give access.  The process keeps the map it has (-1);
      * without one it has none (-2), and every client is refused, as on a
-     * first start with a refused dreader.access.  The main process builds
+     * first start without a dreader.access.  The main process builds
      * the cache from dreader.access again on its next pass, also when the
      * file did not change (Access_LastUpdate); if that fails as well, it
-     * stays so until dreader.access is fixed.  Logged once per process and
+     * stays so until dreader.access can be read.  Logged once per process and
      * set (Cache_RefusedStamp).
      */
     {

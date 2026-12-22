@@ -1,10 +1,8 @@
 package e2e
 
 import (
-	testkit "github.com/go-while/nntp-testkit"
 	"strings"
 	"testing"
-	"time"
 )
 
 // dreader.access values went into fixed-size fields with strncpy(), cut without a word. A cut
@@ -25,20 +23,7 @@ func TestAccessLongClusterNameRefused(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true,
 		Access: vserverWith("clustername " + strings.Repeat("c", 248) + ".example"),
 		Config: map[string]string{"path_generallog": "%s/general.log"}})
-	startReaderNoWait(t, s)
-	var log string
-	// the refusal comes first, "not updating" after it: wait for both
-	testkit.WaitFor(t, 5*time.Second, "the refusal in the log", func() bool {
-		log = generalLog(s)
-		return strings.Contains(log, "value of clustername in line 2 is too long") &&
-			strings.Contains(log, "not updating")
-	})
-	if !strings.Contains(log, "not updating") {
-		t.Errorf("dreader.access with the long clustername was not refused:\n%s", log)
-	}
-	if g := readerGreeting(s.Addr); isService(g) {
-		t.Errorf("dreaderd gave service with a cut cluster name: %q", strings.TrimSpace(g))
-	}
+	wantNoStart(t, s, nil, "value of clustername in line 2 is too long")
 }
 
 // TestAccessLongWelcomeCut: free text (welcome, 256 bytes) is still cut, with a warning, and

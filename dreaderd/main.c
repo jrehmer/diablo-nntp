@@ -229,6 +229,7 @@ static int ReaderOutSend(ForkDesc *reader, int fd, DnsRes *dres);
  * counted.  While the spare cannot be opened, the readers are not read.
  */
 static int HandbackSpareFd = -1;
+static void StartResult(int fd);
 static int HandbackSpareOpen(void);
 static void HandbackSpareMask(ForkDesc *desc);
 static fd_set *HandbackMaskFds;
@@ -352,6 +353,7 @@ main(int ac, char **av)
 {
     int i;
     int passedfd = -1;
+    int startfd = -1;	/* to the parent, until the access rules are read */
 
     /*
      * dreaderd waits for its child processes (reader forks, pgpverify, the
@@ -821,17 +823,29 @@ main(int ac, char **av)
     if (DebugOpt == 0) {
 	pid_t pid;
 	int fd;
+	int fds[2];
 
 	fflush(stdout);
 	fflush(stderr);
+
+	/* above 2: the child points 0 to 2 to /dev/null */
+	if (pipe(fds) < 0 || (startfd = fcntl(fds[1], F_DUPFD, 3)) < 0) {
+	    perror("pipe");
+	    exit(1);
+	}
+	close(fds[1]);
 
 	if ((pid = fork()) != 0) {
 	    if (pid < 0) {
 		perror("fork");
 		exit(1);
 	    }
-	    exit(0);
+	    close(startfd);
+	    StartResult(fds[0]);
 	}
+	close(fds[0]);
+	(void)fcntl(startfd, F_SETFD, FD_CLOEXEC);	/* not for a log program */
+	LogCopyFd = startfd;
 	/*
 	 * child continues, close stdin, stdout, stderr, detach tty,
 	 * detach process group.
@@ -854,6 +868,8 @@ main(int ac, char **av)
 	}
 #endif
 	setpgid(0, 0);
+    } else if (strcmp(GeneralLogPat, "SYSLOG") != 0) {
+	LogCopyFd = 2;	/* syslog() does it itself (LOG_PERROR) */
     }
 
     /*
@@ -1009,6 +1025,18 @@ main(int ac, char **av)
     InitCancelCache();
 
     InstallAccessCache();
+    if (AccessStart < 0) {
+	/* told on the terminal and in the log (D-529) */
+	remove(PidFile);
+	remove(RTStatus);
+	exit(1);
+    }
+    AccessStart = 0;
+    LogCopyFd = -1;
+    if (startfd >= 0) {
+	(void)WriteAll(startfd, "", 1);	/* for StartResult(): dreaderd goes on */
+	close(startfd);
+    }
 
 #ifdef	READER_BAN_LISTS
     bzero(&UserBan, sizeof(UserBan));
@@ -2200,6 +2228,38 @@ DnsRefuseFlush(void)
 	DnsRefuseLogs[r].last = now;
 	DnsRefuseLogs[r].skipped = 0;
     }
+}
+
+/*
+ * StartResult() - the process that the admin started, once it has forked the
+ * daemon: print the error lines that come through the pipe fd (LogCopyFd of the
+ * daemon) and exit.  The status is 0 when a 0 byte comes: the daemon has read
+ * dreader.access and goes on.  The end of the pipe without one means that it
+ * has ended: 1.
+ */
+static void
+StartResult(int fd)
+{
+    char buf[1024];
+    int printed = 0;
+    int n;
+
+    while ((n = read(fd, buf, sizeof(buf))) != 0) {
+	if (n < 0) {
+	    if (errno == EINTR)
+		continue;
+	    break;
+	}
+	if (buf[n - 1] == 0) {
+	    fwrite(buf, 1, n - 1, stderr);
+	    exit(0);
+	}
+	fwrite(buf, 1, n, stderr);
+	printed = 1;
+    }
+    if (!printed)
+	fprintf(stderr, "dreaderd: not started, see the log\n");
+    exit(1);
 }
 
 /*

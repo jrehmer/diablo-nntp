@@ -2,13 +2,15 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
-
-	testkit "github.com/go-while/nntp-testkit"
 )
 
 // Rules of dreader.access that gave a client more access than the file says, or less.
@@ -35,27 +37,106 @@ func wantGroups(t *testing.T, s *Site, want ...string) {
 	}
 }
 
-// TestAccessAuthNotDefined (D-512): a readerdef whose auth names no authdef makes dreader.access
-// invalid. It was installed without a word, and its clients needed no login.
+// runDreaderd runs dreaderd with args on a socket on the port of s (-b), for at most 10 seconds,
+// and returns what it wrote and its exit status, -1 when it had to be killed.
+func runDreaderd(t *testing.T, s *Site, args ...string) (string, int) {
+	t.Helper()
+	l := listenOn(t, s)
+	defer l.Close()
+	f, err := l.File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dreaderd"), append(args, "-b", "3")...)
+	cmd.Dir = s.Dir
+	cmd.Env = append(os.Environ(), s.Env...)
+	cmd.ExtraFiles = []*os.File{f}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) } // its children too
+	cmd.WaitDelay = 3 * time.Second
+	out, err := cmd.CombinedOutput()
+	if cmd.ProcessState == nil {
+		t.Fatal(err)
+	}
+	return string(out), cmd.ProcessState.ExitCode()
+}
+
+// wantNoStart checks that dreaderd does not start with the dreader.access of s, a site written
+// with NoStart (D-529): exit status 1, and each of lines, and the reason, both in what it writes
+// and in the general log. args are its options, -d and the names of the host when there are none.
+func wantNoStart(t *testing.T, s *Site, args []string, lines ...string) {
+	t.Helper()
+	if args == nil {
+		args = []string{"-d", "-p", PathHost, "-h", PathHost}
+	}
+	out, code := runDreaderd(t, s, args...)
+	if code != 1 {
+		t.Errorf("dreaderd with an error in dreader.access: exit status %d, want 1 (-1: it runs)", code)
+	}
+	for _, l := range append(lines, "Errors in dreader.access file - not starting") {
+		if !strings.Contains(out, l) {
+			t.Errorf("dreaderd does not write %q:\n%s", l, out)
+		}
+		if logLines(s, l) == 0 {
+			t.Errorf("no log line with %q:\n%s", l, generalLog(s))
+		}
+	}
+}
+
+// TestAccessErrorNoStart (D-529): dreaderd, started as an admin starts it (it detaches), with an
+// error in dreader.access and a good access cache of an earlier run: the error is on the terminal,
+// the exit status is 1, and no process, pid file or status file is left. The command had the
+// status 0 and said nothing, and the daemon served the rules of the earlier run. With the error
+// corrected the same command starts dreaderd, with status 0 and without a word.
+func TestAccessErrorNoStart(t *testing.T) {
+	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1"})
+	s.Proc.Stop()
+	stop := func() {
+		pids, _ := trySitePids(s, "dreaderd")
+		for _, pid := range pids {
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+	t.Cleanup(stop)
+	args := []string{"-p", PathHost, "-h", PathHost}
+
+	s.WriteFile(t, "dreader.access", DefaultReaderAccess+"acess 192.0.2.1 rp\n")
+	out, code := runDreaderd(t, s, args...)
+	want := "dreaderd: dreader.access: Invalid access definition : acess in line 13\n" +
+		"dreaderd: Errors in dreader.access file - not starting\n"
+	if code != 1 || out != want {
+		t.Errorf("start with an error in dreader.access: exit status %d and %q, want 1 and %q", code, out, want)
+	}
+	if n := logLines(s, "Errors in dreader.access file - not starting"); n != 1 {
+		t.Errorf("%d log lines that dreaderd does not start, want 1:\n%s", n, generalLog(s))
+	}
+	if pids, err := trySitePids(s, "dreaderd"); err == nil && len(pids) > 0 {
+		t.Errorf("dreaderd processes %v are left", pids)
+	}
+	for _, name := range []string{"dreaderd.pid", "dreaderd.status"} {
+		if _, err := os.Stat(filepath.Join(s.Dir, "log", name)); !os.IsNotExist(err) {
+			t.Errorf("%s is left (%v)", name, err)
+		}
+	}
+	stop()
+
+	s.WriteFile(t, "dreader.access", DefaultReaderAccess)
+	if out, code := runDreaderd(t, s, args...); code != 0 || out != "" {
+		t.Errorf("start with the error corrected: exit status %d and %q, want 0 and nothing", code, out)
+	}
+	wantVserverGreeting(t, s, "200 ", "greeting with the error corrected")
+}
+
+// TestAccessAuthNotDefined (D-512): a readerdef whose auth names no authdef is an error in
+// dreader.access. It was installed without a word, and its clients needed no login.
 func TestAccessAuthNotDefined(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true, Access: accessRulesHead +
 		"authdef staff\n    user u\n    pass p\nend\n" +
 		"readerdef members\n    read yes\n    auth staffx\nend\naccess 127.0.0.1 members\n"})
-	startReaderNoWait(t, s)
-	var g string
-	testkit.WaitFor(t, testkit.Deadline(), "dreader.access to be refused or installed", func() bool {
-		g = readerGreeting(s.Addr)
-		return served(g) || logLines(s, "Errors in dreader.access file - not updating") > 0
-	})
-	if served(g) {
-		c := s.Reader(t)
-		defer c.Close()
-		_, line := c.Cmd("GROUP e2e.test")
-		t.Fatalf("dreader.access is installed; GROUP e2e.test without a login: %q", line)
-	}
-	if want := "readerdef members (line 12): auth staffx is not an authdef"; logLines(s, want) == 0 {
-		t.Errorf("no log line with %q:\n%s", want, generalLog(s))
-	}
+	wantNoStart(t, s, nil, "dreader.access: readerdef members (line 12): auth staffx is not an authdef")
 }
 
 // TestAccessGroupdefDefault (D-513): a groupdef DEFAULT is the list of a readerdef without a

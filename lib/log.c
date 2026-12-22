@@ -22,6 +22,7 @@ Prototype void ClosePathLog(int killit);
 Prototype void WriteArtLog(char *path, int size, char *arttype, char *nglist);
 Prototype void CloseArtLog(int killit);
 Prototype int LogSyslogOnly;
+Prototype int LogCopyFd;
 
 static LogInfo GeneralLog = { &GeneralLogPat, NULL, NULL, 0, 0, 0, 0, 0, {0} };
 static LogInfo IncomingLog = { &IncomingLogPat, NULL, NULL, 0, 0, 0, 0, 0, {0} };
@@ -36,6 +37,12 @@ static LogInfo PostLog = { &PostLogPat, NULL, NULL, 0, 0, 0, 0, 0, {0} };
  * program would inherit and could write into.
  */
 int LogSyslogOnly = 0;
+
+/*
+ * While dreaderd starts: the descriptor that gets a copy of the error lines
+ * (LOG_ERR and worse) of the general log, for the terminal.  Else -1.
+ */
+int LogCopyFd = -1;
 
 #if USE_INTERNAL_VSYSLOG
 void
@@ -424,6 +431,20 @@ logit(int priority, const char *ctl, ...)
 void
 vlogit(int priority, const char *ctl, va_list va)
 {
+    if (LogCopyFd >= 0 && priority <= LOG_ERR) {
+	char buf[1024];
+	va_list cp;
+	size_t n;
+
+	n = snprintf(buf, sizeof(buf), "%s: ", GeneralLog.Ident);
+	va_copy(cp, va);
+	vsnprintf(buf + n, sizeof(buf) - n - 1, ctl, cp);
+	va_end(cp);
+	n = strlen(buf);
+	if (buf[n - 1] != '\n')		/* some messages end in one */
+	    strcpy(buf + n, "\n");
+	(void)WriteAll(LogCopyFd, buf, strlen(buf));
+    }
     VLog(&GeneralLog, priority, ctl, va);
 }
 
