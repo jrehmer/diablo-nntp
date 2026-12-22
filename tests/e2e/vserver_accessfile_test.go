@@ -191,8 +191,8 @@ func TestVserverAccessFileUnusableLine(t *testing.T) {
 			if t.Failed() {
 				return // no use in waiting for the log
 			}
-			waitLogLines(t, s, 2, "access.own: "+c.log, "in line 2")
-			waitLogLines(t, s, 2, "access.own: "+c.log, "in line 4")
+			waitLogLines(t, s, 2, "access.own: ", c.log, "in line 2")
+			waitLogLines(t, s, 2, "access.own: ", c.log, "in line 4")
 			if c.logMain != "" {
 				main := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: vserverAccessDefs("") + lines})
 				wantVserverGreeting(t, main, "201 own.example ", "the same lines in dreader.access")
