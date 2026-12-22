@@ -860,6 +860,80 @@ groupGone(Group *group, const char *what)
     group->gr_State &= ~GRF_MODIFIED;
 }
 
+/* Recheck the beginning under the structural, active-record and slot locks.
+ * Unknown slots may belong to a numbered article whose writer has not reached
+ * the index yet.  Only explicit expiry/cancel markers can be passed. */
+static int
+refreshGroupBegin(Group *group, int commit)
+{
+    char name[PATH_MAX];
+    char path[PATH_MAX];
+    char value[32];
+    int fd, recLen, iter, r = -1;
+    const char *rec;
+    OverHead oh;
+    struct stat st;
+    artno_t begin, end, target;
+
+    snprintf(name, sizeof(name), "%s", GFName(group->gr_GroupName,
+	GRPFTYPE_OVER, 0, 1, group->gr_Iter, &DOpts.ReaderGroupHashMethod));
+    if (snprintf(path, sizeof(path), "%s/%s", PatExpand(GroupHomePat), name)
+						>= (int)sizeof(path))
+	return(-1);
+    fd = open(path, O_RDONLY);
+    if (fd < 0)
+	return(-1);
+    if (hflock(fd, 4, XLOCK_SH) < 0 ||
+	fstat(fd, &st) < 0 || st.st_nlink == 0 ||
+	pread(fd, &oh, sizeof(oh), 0) != sizeof(oh) ||
+	oh.oh_Version > OH_VERSION || oh.oh_ByteOrder != OH_BYTEORDER ||
+	oh.oh_MaxArts <= 0 || oh.oh_HeadSize < 16 ||
+	(st.st_size - oh.oh_HeadSize) / (long long)sizeof(OverArt) < oh.oh_MaxArts)
+	goto done;
+    rec = KPDBReadRecord(KDBActive, group->gr_GroupName, KP_LOCK, &recLen);
+    if (rec == NULL) {
+	groupGone(group, "not updated");
+	goto done;
+    }
+    iter = strtol(KPDBGetField(rec, recLen, "ITER", NULL, "0"), NULL, 10);
+    begin = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
+    end = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
+    if (iter != group->gr_Iter || hflock(fd, 0, XLOCK_SH) < 0) {
+	KPDBUnlock(KDBActive, rec);
+	goto done;
+    }
+    if (end - begin >= oh.oh_MaxArts)
+	begin = end - oh.oh_MaxArts + 1;
+    target = group->gr_StartNo;
+    if (target > end + 1)
+	target = end + 1;
+    while (begin < target) {
+	OverArt oa;
+	off_t pos = oh.oh_HeadSize +
+	    ((begin & 0x7FFFFFFFFFFFFFFFLL) % oh.oh_MaxArts) * sizeof(OverArt);
+
+	if (pread(fd, &oa, sizeof(oa), pos) != sizeof(oa)) {
+	    KPDBUnlock(KDBActive, rec);
+	    goto done;
+	}
+	if (oa.oa_ArtNo != -1 && oa.oa_ArtNo != -2)
+	    break;
+	++begin;
+    }
+    group->gr_StartNo = begin;
+    group->gr_EndNo = end;
+    if (commit) {
+	snprintf(value, sizeof(value), "%010lld", (long long)begin);
+	KPDBWriteEncode(KDBActive, group->gr_GroupName, "NB", value, KP_UNLOCK);
+    } else {
+	KPDBUnlock(KDBActive, rec);
+    }
+    r = 0;
+done:
+    close(fd);	/* also releases both locks */
+    return(r);
+}
+
 /*
  * writeActiveField() - update a field of the group's record, which must
  * still exist.  The record stays locked from the check through the write,
@@ -871,6 +945,8 @@ writeActiveField(Group *group, const char *tok, const char *data)
 {
     int recLen;
 
+    if (strcmp(tok, "NB") == 0)
+	return(refreshGroupBegin(group, 1));
     if (KPDBReadRecord(KDBActive, group->gr_GroupName, KP_LOCK, &recLen) == NULL) {
 	groupGone(group, "not updated");
 	return(-1);
@@ -1947,6 +2023,7 @@ ProcessOverviewFile(const char *dirPath, const char *name, int type, int top)
 	 */
 	int fd;
 	int retry = 0;
+	int resized = 0;
 
 again:
 	if ((fd = open(path, O_RDWR)) >= 0) {
@@ -2104,7 +2181,7 @@ again:
 		 * power of 2 divided by 3.
 		 *
 		 */
-		if (ResizeOpt > 0 || rewrite) {
+		if (!resized && (ResizeOpt > 0 || rewrite)) {
 		    int numArts = group->gr_EndNo - group->gr_StartNo + 1;
 		    int maxArts = oh.oh_MaxArts;
 		    int artAge;
@@ -2155,6 +2232,11 @@ again:
 		     * we save a considerable amount of space.
 		     */
 
+		    /* An automatic step down must fit the unexpired range.
+		     * An explicit maximum below that range still takes effect. */
+		    if (numArts < group->gr_EndNo - group->gr_StartNo + 1)
+			numArts = group->gr_EndNo - group->gr_StartNo + 1;
+
 		    if (save.oe_MaxArts > 0 && numArts > save.oe_MaxArts)
 			numArts = save.oe_MaxArts;
 		    if (save.oe_MinArts >= 0 && numArts < save.oe_MinArts)
@@ -2173,9 +2255,19 @@ again:
 				needResize = 1;
 			if (numArts >= 1000 && d > 200)
 				needResize = 1;
-			if (needResize &&
-			    ResizeGroup(group, fd, &oh, numArts, OldDataEntries, &fdLocked) < 0)
-			    gone = 1;
+			if (needResize) {
+			    int rr = ResizeGroup(group, fd, &oh, numArts,
+						OldDataEntries, &fdLocked);
+			    if (rr < 0)
+				gone = 1;
+			    else if (rr > 0) {
+				/* Replacement committed: drop the old inode's
+				 * lock, reopen and validate the current one. */
+				close(fd);
+				resized = 1;
+				goto again;
+			    }
+			}
 		    }
 		}
 
@@ -2382,8 +2474,11 @@ dataFileStale(Group *group, artno_t artBase, const char *path, int *dataEntries)
     int n;
     char ovname[PATH_MAX];
     char ovpath[PATH_MAX];
-    const char *rec = KPDBReadRecord(KDBActive, group->gr_GroupName,
-                                                        KP_LOCK, &recLen);
+    const char *rec;
+
+    if (refreshGroupBegin(group, 0) < 0)
+	return(-1);
+    rec = KPDBReadRecord(KDBActive, group->gr_GroupName, KP_LOCK, &recLen);
 
     /* the group left the active file after the scan began: skip it */
     if (rec == NULL) {
@@ -2972,7 +3067,7 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
 
 	    if (VerboseOpt > 2)
 		printf("test %d vs %lld (i = %lld)\n", oa->oa_ArtNo, group->gr_StartNo, i);
-	    if (OA_ARTNOEQ(group->gr_StartNo, oa->oa_ArtNo))
+	    if (oa->oa_ArtNo != -1 && oa->oa_ArtNo != -2)
 		break;
 	    ++group->gr_StartNo;
 	    switch(oa->oa_ArtNo) {
@@ -3084,7 +3179,7 @@ ExpireBySpool(Group *group, int fd, OverHead *oh)
 
 	    if (VerboseOpt > 2)
 		printf("test %d vs %lld (i = %lld)\n", oa->oa_ArtNo, group->gr_StartNo, i);
-	    if (OA_ARTNOEQ(group->gr_StartNo, oa->oa_ArtNo))
+	    if (oa->oa_ArtNo != -1 && oa->oa_ArtNo != -2)
 		break;
 	    ++group->gr_StartNo;
 	    switch(oa->oa_ArtNo) {
@@ -3197,7 +3292,7 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
 
 	    if (VerboseOpt > 2)
 		printf("test %d vs %lld (i = %lld)\n", oa->oa_ArtNo, group->gr_StartNo, i);
-	    if (OA_ARTNOEQ(group->gr_StartNo, oa->oa_ArtNo))
+	    if (oa->oa_ArtNo != -1 && oa->oa_ArtNo != -2)
 		break;
 	    ++group->gr_StartNo;
 	    switch(oa->oa_ArtNo) {
@@ -3341,6 +3436,14 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
     }
     if (group->gr_State & GRF_MODIFIED)
 	startNo = group->gr_StartNo;
+    /* NE may have advanced while the resize or expiry was in progress.
+     * A ring holds at most n consecutive article numbers. */
+    if (endNo - startNo >= n) {
+	startNo = endNo - n + 1;
+	group->gr_StartNo = startNo;
+	group->gr_State |= GRF_EDITEDBEG | GRF_MODIFIED;
+    }
+
 
     /*
      * Scan entire overview index, building replacement data.* files on the
@@ -3361,8 +3464,10 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 		continue;
 
 	    if (! OA_ARTNOEQ(artNo, oa->oa_ArtNo)) {
-		printf("artNo != oa_ArtNo, panic XXXXXXXXXXXX\n");
-		exit(1);
+		printf("Overview slot changed for %s:%lld, group not rewritten\n",
+				group->gr_GroupName, (long long)artNo);
+		ok = 0;
+		break;
 	    }
 
 	    if (cacheArtBase == -1 ||
@@ -3957,6 +4062,9 @@ int
 ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries, int *fdl)
 {
     int oldSize = oh->oh_MaxArts;
+    artno_t oldStart = group->gr_StartNo;
+    int oldState = group->gr_State;
+    int replaced = 0;
     struct stat st;
 
     if (*fdl==0) {
@@ -3999,7 +4107,9 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
      * Resize a group.  We 'own' the overview index file (because other 
      * processes must get a shared lock on offset 4 and we got the exclusive
      * lock).  We can do anything we want with it, but we must rewrite the
-     * file in-place to maintain lock consistancy.
+     * replacement completely before publishing it.  A reader already
+     * waiting on this inode checks st_nlink after obtaining its lock and
+     * reopens it; the caller likewise reopens before using the new slots.
      *
      * Resize the group by copying the existing data into an array, validating
      * it based on known information, then putting it back.
@@ -4075,9 +4185,50 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 #endif
 	    return(-1);
 	}
+	if (strtol(KPDBGetField(rec, recLen, "ITER", NULL, "0"), NULL, 10)
+						!= group->gr_Iter) {
+	    KPDBUnlock(KDBActive, rec);
+	    groupGone(group, "iteration changed, not resized");
+	    ++NoResizedGroups;
+	    free(ob);
+#ifdef READOA
+	    free(oa);
+#else
+	    xunmap((void *)oa, n * sizeof(OverArt));
+#endif
+	    return(-1);
+	}
 	group->gr_EndNo = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"),
 								NULL, 10);
 	KPDBUnlock(KDBActive, rec);
+
+	/* The range may have grown while we waited for the structural
+	 * lock.  Keep it unless the administrator explicitly capped it. */
+	{
+	    OverExpire limits;
+	    artno_t keep = group->gr_EndNo - group->gr_StartNo + 1;
+	    GetOverExpire(group->gr_GroupName, &limits);
+	    if (limits.oe_MaxArts > 0 && keep > limits.oe_MaxArts)
+		keep = limits.oe_MaxArts;
+	    if (keep > oldSize)
+		keep = oldSize;
+	    if (newSize < keep) {
+		OverArt *larger = calloc((size_t)keep, sizeof(OverArt));
+		if (larger == NULL) {
+		    free(ob);
+#ifdef READOA
+		    free(oa);
+#else
+		    xunmap((void *)oa, n * sizeof(OverArt));
+#endif
+		    ++RewriteFailed;
+		    return(-1);
+		}
+		free(ob);
+		ob = larger;
+		newSize = keep;
+	    }
+	}
 
 	if (group->gr_EndNo - group->gr_StartNo >= newSize) {
 	    if (VerboseOpt)
@@ -4122,45 +4273,59 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 	 */
 
 	if (ForReal) {
-	    long long obsize;
+	    OverHead next = *oh;
+	    char name[PATH_MAX];
+	    char temp[] = ".resize-XXXXXX";
+	    int tfd = -1;
+	    int ok = 1;
+	    long long obsize = (long long)newSize * sizeof(OverArt);
 
-	    /* Take this opportunity to set the correct version */
-	    if (oh->oh_Version < OH_VERSION) {
-		printf("Upgrading overinfo header version %d->%d\n",
-						oh->oh_Version, OH_VERSION);
-		oh->oh_Version = OH_VERSION;
-		strncpy(oh->oh_Gname, group->gr_GroupName,
-						sizeof(oh->oh_Gname) - 1);
-		oh->oh_Gname[sizeof(oh->oh_Gname) - 1] = '\0';
-		oh->oh_HeadSize = sizeof(OverHead);
-		oh->oh_DataEntries = OldDataEntries;
+	    /* The caller is in the scanned directory, including a legacy
+	     * hierarchy directory; only the basename is generated here. */
+	    snprintf(name, sizeof(name), "%s", GFName(group->gr_GroupName,
+		GRPFTYPE_OVER, 0, 0, group->gr_Iter, &DOpts.ReaderGroupHashMethod));
+	    if (next.oh_Version < OH_VERSION) {
+		next.oh_Version = OH_VERSION;
+		strncpy(next.oh_Gname, group->gr_GroupName, sizeof(next.oh_Gname) - 1);
+		next.oh_Gname[sizeof(next.oh_Gname) - 1] = '\0';
+		next.oh_HeadSize = sizeof(OverHead);
+		next.oh_DataEntries = OldDataEntries;
 	    }
-	    lseek(fd, 0L, 0);
-	    if (ftruncate(fd, oh->oh_HeadSize + newSize * sizeof(OverArt)) < 0) {
-	        fprintf(stderr, "ftruncate of new group over.* file failed (%s): %s\n", 
-						group->gr_GroupName,
-						strerror(errno));
+	    next.oh_MaxArts = newSize;
+	    tfd = mkstemp(temp);
+	    if (tfd < 0)
+		ok = 0;
+	    else {
+		/* Retain the original access mode and ownership. */
+		if (fchown(tfd, st.st_uid, st.st_gid) < 0 ||
+		    fchmod(tfd, st.st_mode & 07777) < 0 ||
+		    x64write(tfd, &next, sizeof(next)) != sizeof(next) ||
+		    lseek(tfd, next.oh_HeadSize, SEEK_SET) != next.oh_HeadSize ||
+		    x64write(tfd, ob, obsize) != obsize || fsync(tfd) < 0)
+		    ok = 0;
+		if (close(tfd) < 0)
+		    ok = 0;
+		if (ok && rename(temp, name) < 0)
+		    ok = 0;
 	    }
-	    oh->oh_MaxArts = newSize;
-	    if (x64write(fd, oh, sizeof(OverHead)) != sizeof(OverHead)) {
-		fprintf(stderr, "write of new group over.* OverHead failed (%s): %s\n",
-						group->gr_GroupName,
-						strerror(errno));
+	    if (!ok) {
+		fprintf(stderr, "Resize of group %s failed, original index retained: %s\n",
+		    group->gr_GroupName, strerror(errno));
+		if (tfd >= 0)
+		    unlink(temp);
+		free(ob);
+#ifdef READOA
+		free(oa);
+#else
+		xunmap((void *)oa, n * sizeof(OverArt));
+#endif
+		group->gr_StartNo = oldStart;
+		group->gr_State = oldState;
+		++RewriteFailed;
+		return(-1);	/* no expiry or rewrite of this group */
 	    }
-
-	    /*
-	     * This is no longer an atomic write.  We do hold
-	     * a write lock, in theory this should be OK.  Have
-	     * to write chunks because write can't handle > 32bit
-	     */
-
-	    obsize = newSize * sizeof(OverArt);
-	    if (x64write(fd, ob, obsize) != obsize) {
-		fprintf(stderr, "write of new group over.* data failed (%s, %lld): %s\n",
-						group->gr_GroupName,
-						obsize,
-						strerror(errno));
-	    }
+	    *oh = next;
+	    replaced = 1;
 	}
 
 	free(ob);
@@ -4170,12 +4335,19 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
         xunmap((void *)oa, n * sizeof(OverArt));
 #endif
     }
+    /* Expiry only needs the shared structural lock.  RewriteData()
+     * upgrades it itself when the administrator requested -R. */
+    if (!replaced && hflock(fd, 4, XLOCK_SH) < 0) {
+	++RewriteFailed;
+	return(-1);
+    }
+    *fdl = 0;
     ++ResizedGroups;
 
     if (VerboseOpt && oldSize != newSize) {
 	printf("resized maxArts from %d to %d grp=%s\n", oldSize, newSize, group->gr_GroupName);
     }
-    return(0);
+    return(replaced);
 }
 
 int
