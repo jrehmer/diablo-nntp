@@ -972,10 +972,11 @@ sub ParseDiabloLogFile
 			# The process that wrote the line ("diablo" in "... host diablo[123]: ..."),
 			# independent of the syslog hostname. A tag immediately after the
 			# time takes precedence because the hostname may be omitted.
+			# BusyBox can write a priority such as news.notice after the host.
 			# Only tagged records supply a message for feeder totals and uptime.
 			($Proc, $Message) = ("", "");
 			if ($Line =~ /^... .. ..:..:..(?:\.\d+)?\s+(?:<\S+>\s+)?([A-Za-z0-9_.-]+)\[\d+\]:[ \t]*(.*)\z/o ||
-			    $Line =~ /^... .. ..:..:..(?:\.\d+)?\s+(?:<\S+>\s+)?\S+\s+([A-Za-z0-9_.-]+)\[\d+\]:[ \t]*(.*)\z/o) {
+			    $Line =~ /^... .. ..:..:..(?:\.\d+)?\s+(?:<\S+>\s+)?\S+\s+(?:[a-z0-9]+\.[a-z]+\s+)?([A-Za-z0-9_.-]+)\[\d+\]:[ \t]*(.*)\z/o) {
 				($Proc, $Message) = ($1, $2);
 			}
 			$IsDiablo = $Proc ne "" ? $Proc =~ /diablo/io : $Line =~ /diablo|DIABLO/o;
