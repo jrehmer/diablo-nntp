@@ -77,6 +77,9 @@ func TestVserverAccessFileCannotBeOpened(t *testing.T) {
 	}
 	s.WriteFile(t, "access.own", "access * ro\n")
 	wantVserverGreeting(t, s, "201 own.example ", "with the accessfile again")
+	if t.Failed() {
+		return // no use in waiting for the log
+	}
 	waitLogLines(t, s, conns, "Unable to open", "access.own")
 	if n := strings.Count(s.logOutput(), "Lost dns resolver"); n != 0 {
 		t.Errorf("%d DNS workers were lost, want none", n)
@@ -109,7 +112,7 @@ var vserverAccessBadLines = []struct{ name, line, log string }{
 	{"misspelled access", "acess 192.0.2.1 rp\n", "Invalid command"},
 	{"other definition", "readerdef x\n", "Invalid command"},
 	{"no readerdef", "access 192.0.2.1\n", "Invalid readerdef"},
-	{"stop without readerdef", "access 192.0.2.1 |\n", "Invalid readerdef"},
+	{"no readerdef after |", "access 192.0.2.1 |\n", "Invalid readerdef"},
 	{"long readerdef", "access 192.0.2.1 " + strings.Repeat("r", 200) + "\n", "readerdef name too long"},
 	{"long ident user", "access abcdefghijklmnopqrst@192.0.2.1 rp\n", "Bad length for ident user"},
 	{"long pattern", "access " + strings.Repeat("a", 200) + " rp\n", "Bad length for access"},
