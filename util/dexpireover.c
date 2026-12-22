@@ -863,7 +863,8 @@ expireOverArt(int fd, off_t pos, OverArt *snapshot, artno_t receipt)
 
 /*
  * createTempFile() - temporary file of ResizeGroup() or RewriteData() (the new
- * over. file or a new data. file under its ".<name>"), opened read-write.
+ * over. file or a new data. file under its ".<name>", or ".r0.<group>"
+ * for a full-length hierarchy index), opened read-write.
  * Whatever is at path is unlinked first, a regular file left by an
  * interrupted -R or a symlink, and the file is created with O_EXCL, so a
  * symlink there is not followed and its target, wherever it points, is
@@ -1312,6 +1313,32 @@ scanDirectory(const char *dirpath, char *dirname, int *level, int noLinks,
 }
 
 /*
+ * A resize or rewrite owns the live index exclusively until it publishes
+ * its replacement. A second run can skip that busy index in the first pass
+ * and still see the temporary file in the second. Hold a shared lock through
+ * removal, checking that the index was not replaced while we got the lock.
+ */
+static int
+lockTempIndex(const char *live)
+{
+    struct stat named, locked;
+    int fd;
+
+    if (lstat(live, &named) < 0 || !S_ISREG(named.st_mode))
+	return(-1);
+    fd = open(live, O_RDONLY | O_NONBLOCK);
+    if (fd < 0)
+	return(-1);
+    if (hflock(fd, 4, XLOCK_SH | XLOCK_NB) < 0 ||
+	fstat(fd, &locked) < 0 || lstat(live, &named) < 0 ||
+	locked.st_dev != named.st_dev || locked.st_ino != named.st_ino) {
+	close(fd);
+	return(-1);
+    }
+    return(fd);
+}
+
+/*
  * scanFiles() - the two passes over the entries of the current directory,
  * whose path is path: first the over files (and, unless top, the
  * subdirectories, by scanDirectory()), then the temporary files of an
@@ -1368,11 +1395,20 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 	}
 	rewinddir(dir2);
 	while ((den2 = readdir(dir2)) != NULL) {
-	    /*
-	     * delete junk files from previously interrupted
-	     * dexpireover resize or rewrite
-	     */
-	    if (tempRewriteName(path, den2->d_name)) {
+	    const char *temp = den2->d_name;
+	    char expanded[HIER_FILE_NAME_MAX + 2];
+
+	    /* Restore the usual ".<index>" spelling for the same group,
+	     * directory and layout checks. Remove only the name we found. */
+	    if (DOpts.ReaderGroupHashMethod.gh_type == HASHGRP_HIER &&
+		strncmp(temp, ".r0.", 4) == 0 && strlen(temp) == HIER_FILE_NAME_MAX) {
+		memcpy(expanded + 1, temp, sizeof(expanded) - 1);
+		memcpy(expanded, ".o.", 3);
+		temp = expanded;
+	    }
+	    if (tempRewriteName(path, temp)) {
+		int fd = -1;
+
 		/*
 		 * a symlink was reported by the first pass; a directory
 		 * is not a temporary file, whatever its name; at the top
@@ -1380,9 +1416,15 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 		 */
 		if (top && !topRegular(path, den2->d_name, 1))
 		    continue;
-		if (!(noLinks && EntryIsLink(den2->d_name)) &&
-		    !(stat(den2->d_name, &st) == 0 && S_ISDIR(st.st_mode)))
-		    DeleteJunkFile(path, den2->d_name);
+		if ((noLinks && EntryIsLink(den2->d_name)) ||
+		    (stat(den2->d_name, &st) == 0 && S_ISDIR(st.st_mode)))
+		    continue;
+		if (overFileType(temp + 1) == 1 &&
+		    (fd = lockTempIndex(temp + 1)) < 0)
+		    continue;
+		DeleteJunkFile(path, den2->d_name);
+		if (fd >= 0)
+		    close(fd);
 		continue;
 	    }
 
@@ -3296,14 +3338,25 @@ saveMarker(ReceiptScan *scan, int fd, long long index, OverArt *oa)
 static void
 findGapProof(Group *group, int fd, const OverArt *map, ReceiptScan *scan, time_t now)
 {
+    const char *rec;
+    int recLen;
     int slots = scan->oh->oh_MaxArts;
     artno_t no;
 
-    if (now <= GAP_WAIT_SECS || hflock(fd, 0, XLOCK_SH) < 0)
+    if (now <= GAP_WAIT_SECS)
 	return;
-    /* Use the range already read under the active record lock. A writer
-     * waiting on the structural lock may have advanced NE since then.
-     * Only the highest old receipt in this index matters. */
+    rec = KPDBReadRecord(KDBActive, group->gr_GroupName, KP_LOCK, &recLen);
+    if (rec == NULL)
+	return;
+    if (strtol(KPDBGetField(rec, recLen, "ITER", NULL, "0"), NULL, 10) !=
+	group->gr_Iter || hflock(fd, 0, XLOCK_SH) < 0) {
+	KPDBUnlock(KDBActive, rec);
+	return;
+    }
+    /* A writer waiting on the structural lock may already have advanced
+     * NE. Keep the range that was actually copied during a resize. */
+    KPDBUnlock(KDBActive, rec);
+    /* Search from the high end. Only the highest old receipt matters. */
     for (no = group->gr_EndNo; no > 0 && group->gr_EndNo - no < slots; --no) {
 	const OverArt *oa = &map[no % slots];
 
@@ -4665,7 +4718,13 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 		next.oh_DataEntries = OldDataEntries;
 	    }
 	    next.oh_MaxArts = newSize;
-	    snprintf(temp, sizeof(temp), ".%s", name);
+	    /* An existing hierarchy index may already use all 255 bytes.
+	     * Replace "o." with ".r" when there is no room for a dot. */
+	    if (DOpts.ReaderGroupHashMethod.gh_type == HASHGRP_HIER &&
+		strlen(name) == HIER_FILE_NAME_MAX)
+		snprintf(temp, sizeof(temp), ".r%s", name + 2);
+	    else
+		snprintf(temp, sizeof(temp), ".%s", name);
 	    tfd = createTempFile(temp);
 	    if (tfd < 0)
 		ok = 0;
