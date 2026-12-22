@@ -1853,8 +1853,9 @@ CgLocalGroups(char **ppat)
  * line has the name alone) and in *pflag 'm' for a line with "(Moderated)", else
  * 'y'.  Of a line too long for line only the end of the description is lost, the
  * group is listed all the same (D-474).  Returns 0 at the end of the body, -1 for a
- * line to skip: also for a word alone that no active group has as its name and no
- * new group may have (RFC 5537 section 5.2), such as a MIME boundary with a dot.
+ * line to skip: also for a word alone that no active group has as its name, when no
+ * new group may have it (RFC 5537 section 5.2) or it starts with "--", as every MIME
+ * boundary line does.
  */
 static int
 CgNextLine(const char *body, int bodyLen, int *pi, char *line, char *group, char **pdesc, char *pflag)
@@ -1896,7 +1897,8 @@ CgNextLine(const char *body, int bodyLen, int *pi, char *line, char *group, char
 	return(-1);
     if ((description = strtok(NULL, "\r\n")) == NULL)
 	description = newsgroup + strlen(newsgroup);
-    if (description[0] == 0 && !StrictGroupName(newsgroup, strlen(newsgroup)) &&
+    if (description[0] == 0 &&
+	(strncmp(newsgroup, "--", 2) == 0 || !StrictGroupName(newsgroup, strlen(newsgroup))) &&
 	KPDBReadRecord(KDBActive, newsgroup, 0, &recLen) == NULL)
 	return(-1);
     strcpy(group, newsgroup);

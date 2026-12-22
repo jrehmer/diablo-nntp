@@ -952,10 +952,11 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    /*
 	     * The name alone: the description is optional (RFC 5537 section
 	     * 4.2), the group is listed (D-474).  Not a word that no active
-	     * group has as its name and no new group may have, such as a
-	     * MIME boundary with a dot.
+	     * group has as its name, when no new group may have it or it
+	     * starts with "--", as every MIME boundary line does.
 	     */
-	    if (!StrictGroupName(newsgroup, strlen(newsgroup)) &&
+	    if ((strncmp(newsgroup, "--", 2) == 0 ||
+		!StrictGroupName(newsgroup, strlen(newsgroup))) &&
 		KPDBReadRecord(KDBActive, newsgroup, 0, &recLen) == NULL)
 		continue;
 	    description = newsgroup + strlen(newsgroup);
