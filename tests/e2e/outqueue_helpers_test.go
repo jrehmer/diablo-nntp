@@ -61,14 +61,6 @@ func outqKillLinks(t *testing.T, s *Site) {
 	})
 }
 
-// outqLinksDone waits until no dnewslink of the site is running.
-func outqLinksDone(t *testing.T, s *Site) {
-	t.Helper()
-	testkit.WaitFor(t, 30*time.Second, "the site's dnewslinks to end", func() bool {
-		return len(sitePids(t, s, "dnewslink")) == 0
-	})
-}
-
 // outqCheck fails the test for every article of ids that the peer did not take once, and
 // names the queue files it is in.
 func outqCheck(t *testing.T, s *Site, got *collector, what string, ids []string) {

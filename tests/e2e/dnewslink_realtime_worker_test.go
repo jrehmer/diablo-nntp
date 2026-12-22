@@ -24,12 +24,14 @@ import (
 )
 
 // idlePeer is a transit peer that takes every article. It closes a connection without a word
-// when nothing came for idle (0: never), and at the first offer if atOffer is set.
+// when nothing came for idle (0: never), and at the first offer if atOffer is set. It answers
+// no offer before hold is closed (nil: at once).
 type idlePeer struct {
 	port    int
 	idle    time.Duration
 	atOffer bool
 	stream  bool // takes MODE STREAM
+	hold    chan struct{}
 
 	mu     sync.Mutex
 	conns  int // accepted
@@ -101,6 +103,9 @@ func (p *idlePeer) serve(c net.Conn) {
 		cmd := strings.ToUpper(f[0])
 		if p.atOffer && (cmd == "CHECK" || cmd == "IHAVE") {
 			return
+		}
+		if p.hold != nil && (cmd == "CHECK" || cmd == "IHAVE") {
+			<-p.hold
 		}
 		switch {
 		case cmd == "MODE" && p.stream:
