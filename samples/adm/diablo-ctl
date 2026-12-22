@@ -235,6 +235,12 @@ ctl_exit_cleanup() {
 trap 'ctl_status_cleanup; ctl_exit_cleanup' 0
 trap 'exit 1' HUP INT TERM
 
+# A local error preparing or reading the reply says nothing about the daemon.
+status_error() {
+    say "cannot check $1 status: cannot create or read the temporary reply in ${TMPDIR:-/tmp}" >&2
+    exit 1
+}
+
 # up_ticks counts the one-second waits so retry loops can share their existing
 # deadline with the status request.  A standalone request uses START_WAIT.
 # Zero means one status request with a one-second grace and no retries.
@@ -251,7 +257,7 @@ up() {
     ctl_tmp=${TMPDIR:-/tmp}/diablo-ctl.$$
     if ! (umask 077 && mkdir "$ctl_tmp"); then
 	ctl_tmp=""
-	return 1
+	status_error "$1"
     fi
     "$DIABLO_BIN/$cmd" status >"$ctl_tmp/reply" 2>/dev/null &
     ctl_status_pid=$!
@@ -260,10 +266,11 @@ up() {
 	    kill -KILL "$ctl_status_pid" 2>/dev/null
 	    wait "$ctl_status_pid" 2>/dev/null
 	    ctl_status_pid=""
-	    reply=$(cat "$ctl_tmp/reply")
+	    reply=$(cat "$ctl_tmp/reply") || status_error "$1"
 	    ctl_status_cleanup
-	    [ -n "$reply" ]
-	    return $?
+	    [ -n "$reply" ] && return 0
+	    say "$1 status timed out without a reply after ${ctl_probe_limit}s (DIABLO_START_WAIT=$DIABLO_START_WAIT, DIABLO_STOP_WAIT=$DIABLO_STOP_WAIT)" >&2
+	    exit 1
 	fi
 	sleep 1
 	up_ticks=$((up_ticks + 1))
@@ -271,7 +278,7 @@ up() {
     ctl_status_rc=0
     wait "$ctl_status_pid" || ctl_status_rc=$?
     ctl_status_pid=""
-    reply=$(cat "$ctl_tmp/reply")
+    reply=$(cat "$ctl_tmp/reply") || status_error "$1"
     ctl_status_cleanup
     [ "$ctl_status_rc" -eq 0 ] || [ -n "$reply" ]
 }
@@ -501,6 +508,7 @@ start_one() {
 	remaining=$((remaining - up_ticks))
 	[ "$answer" -eq 0 ] && break
 	[ "$remaining" -le 0 ] && break
+	[ "$up_ticks" -gt 0 ] && continue
 	sleep 1
 	remaining=$((remaining - 1))
     done
@@ -552,6 +560,7 @@ stop_one() {
 	    remaining=$((remaining - up_ticks))
 	    [ "$answer" -ne 0 ] && break
 	    [ "$remaining" -le 0 ] && break
+	    [ "$up_ticks" -gt 0 ] && continue
 	    sleep 1
 	    remaining=$((remaining - 1))
 	done
