@@ -31,7 +31,8 @@ int SpoolCancel = 0;
 HistoryList *CancelList = NULL;
 int CancelCount = 0;
 int HistoryFailed = 0;	/* a history update failed: exit 1 */
-int SpoolFailed = 0;	/* a spool file was not rewritten: exit 1 */
+int SpoolFailed = 0;	/* a spool operation failed: exit 1 */
+int SpoolRefused = 0;	/* a retained article would move: exit 2 unless an error wins */
 int RewriteCount = 0;
 int RemoveCount = 0;
 int ReaderCount = 0;
@@ -202,7 +203,9 @@ main(int ac, char **av)
     if (VerboseOpt)
 	printf("Rewrote %d spool files with %d articles removed\n",
 						RewriteCount, RemoveCount);
-    exit((HistoryFailed || SpoolFailed) ? 1 : 0);
+    if (HistoryFailed || SpoolFailed)
+	exit(1);
+    exit(SpoolRefused ? 2 : 0);
 }
 
 /*
@@ -502,6 +505,7 @@ rewriteFile(HistoryList *hl_file)
     off_t recLen;
     off_t newpos;
     int removed = 0;
+    int refused = 0;		/* this file only */
     hash_t hv;
     HistoryList *pend = NULL;	/* history entries to store after the rename */
     HistoryList *pl;
@@ -598,25 +602,22 @@ rewriteFile(HistoryList *hl_file)
 	    break;
 	hv = msgidhash(msgid);
 
-	/*
-	 * Lookup the msgid in history for later modification
-	 */
-	inHistory = (HistoryLookup(msgid, &h) == 0);
-	if (!inHistory && HistoryCancel) {
-	    fprintf(stderr, "Cannot find %s in history - leaving %s unchanged\n",
-							msgid, opath);
-	    break;
-	}
-
-
-	/*
-	 * Copy the article unless the offset matches the history entry
-	 * for the skipped article(s)
-	 */
+	/* Select the requested articles in this spool file. */
 	copyArt = 1;
 	for (hl = hl_file; hl != NULL; hl = hl->nextent) {
 	    if (hl->h.hv.h1 == hv.h1 && hl->h.hv.h2 == hv.h2)
 		copyArt = 0;
+	}
+	/*
+	 * A retained article can outlive its history entry. Copy it at
+	 * the same offset without storing a history record for it. A
+	 * selected article, however, had an entry when we queued it.
+	 */
+	inHistory = (HistoryLookup(msgid, &h) == 0);
+	if (!inHistory && !copyArt) {
+	    fprintf(stderr, "Cannot find %s in history - leaving %s unchanged\n",
+							msgid, opath);
+	    break;
 	}
 	if (copyArt) {
 	    /* Existing feed queues still refer to the original offsets. */
@@ -629,6 +630,7 @@ rewriteFile(HistoryList *hl_file)
 	    if (newpos != filepos) {
 		fprintf(stderr, "Refusing to rewrite %s: retained article at %lld would move to %lld; spool file unchanged\n",
 		    opath, (long long)filepos, (long long)newpos);
+		refused = 1;
 		break;
 	    }
 	    h.boffset = newpos;
@@ -701,13 +703,14 @@ rewriteFile(HistoryList *hl_file)
 	}
     }
     close(oldf);
-    if (close(newf) < 0 && eof == 1) {
+    if (close(newf) < 0) {
 	/*
 	 * A failed close can mean that the copy is incomplete (EIO, a
 	 * deferred NFS write error): handle it like a failed copy below.
 	 */
 	fprintf(stderr, "Cannot write %s : %s\n", npath, strerror(errno));
 	eof = 0;
+	SpoolFailed = 1;
     }
     if (eof == 1) {
 	if (ForReal) {
@@ -737,16 +740,16 @@ rewriteFile(HistoryList *hl_file)
 	    }
 	}
     } else {
-	/*
-	 * The copy stopped at an error (reported above: a read, a damaged
-	 * or uncompressable article, no Message-ID, a write or the close of
-	 * the copy, memory, or an offset change): the old file stays, its
-	 * articles were not removed.
-	 */
-	if (ForReal)
-	    remove(npath);
+	/* On refusal or error the original file and offsets stay in place. */
+	if (ForReal && remove(npath) < 0) {
+	    fprintf(stderr, "Cannot remove %s : %s\n", npath, strerror(errno));
+	    SpoolFailed = 1;
+	}
 	HistoryStoreQueue(pend, 0);
-	SpoolFailed = 1;
+	if (refused)
+	    SpoolRefused = 1;
+	else
+	    SpoolFailed = 1;
     }
 }
 

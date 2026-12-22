@@ -118,6 +118,7 @@ TestDcancelEqualSizeRefusal 5.00
 TestDcancelFailedRewriteKeepsHistory 0.04
 TestDcancelFailedTempWritePreservesSpool 5.00
 TestDcancelHeaderOnlyOver 0.02
+TestDcancelOffsetStatus 5.00
 TestDcancelOverviewLockFailure 0.28
 TestDcancelPreservesQueuedOffsets 20.00
 TestDcancelReaderManyLines 0.10
