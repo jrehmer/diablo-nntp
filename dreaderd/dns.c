@@ -2914,8 +2914,8 @@ isReaderDef(const char *name)
  *
  * Returns 1 with the line in *adef, 0 at the end of the file, or -1 (logged)
  * for a line that is no access line or when the file cannot be read.  An
- * access line that cannot be used is logged and left out: InstallAccessCache()
- * does the same with those of dreader.access.
+ * access line that cannot be used is logged and left out; in dreader.access
+ * such a line is an error (InstallAccessCache()).
  */
 int
 readAccessLine(FILE *af, char *fname, AccessDef *adef)
@@ -3065,9 +3065,9 @@ nextline:
  * locks, the others only make keys, for secrets that were rotated out).
  * Trailing white space is not part of the secret.  A secret that doesn't
  * fit is refused, never truncated: it would make locks nobody can answer.
- * The secret is never logged.
+ * The secret is never logged.  Returns -1 for an error in the file.
  */
-static void
+static int
 addCanLockSecret(char secrets[][CANLOCK_SECRETLEN], const char *opt, const char *val, int linecount)
 {
     int len = strlen(val);
@@ -3076,26 +3076,27 @@ addCanLockSecret(char secrets[][CANLOCK_SECRETLEN], const char *opt, const char 
 #ifndef	CANLOCK_ENABLED
     logit(LOG_ERR, "dreader.access: %s in line %d ignored: this build has no libcanlock (CANLOCK_ENABLED)",
 				opt, linecount);
-    return;
+    return(0);
 #endif
     while (len > 0 && isspace((unsigned char)val[len - 1]))
 	--len;
     if (len == 0)
-	return;
+	return(0);
     if (len >= CANLOCK_SECRETLEN) {
-	logit(LOG_ERR, "dreader.access: %s in line %d is longer than %d characters, ignored",
+	logit(LOG_ERR, "dreader.access: %s in line %d is longer than %d characters",
 				opt, linecount, CANLOCK_SECRETLEN - 1);
-	return;
+	return(-1);
     }
     for (i = 0; i < CANLOCK_MAXSECRETS; ++i) {
 	if (secrets[i][0] == 0) {
 	    memcpy(secrets[i], val, len);
 	    secrets[i][len] = 0;
-	    return;
+	    return(0);
 	}
     }
-    logit(LOG_ERR, "dreader.access: more than %d %s lines, line %d ignored",
+    logit(LOG_ERR, "dreader.access: more than %d %s lines in line %d",
 				CANLOCK_MAXSECRETS, opt, linecount);
+    return(-1);
 }
 
 /*
@@ -4272,7 +4273,8 @@ InstallAccessCache(void) {
 	if (strcmp(opt, "end") == 0) {
 	    switch (copt) {
 		case OPT_NONE:
-		    logit(LOG_ERR, "Found 'end' without define in line %d", linecount);
+		    logit(LOG_ERR, "dreader.access: Found 'end' without define in line %d", linecount);
+		    parseError = 1;
 		    break;
 		case OPT_VSERVER:
 		    /*
@@ -4326,9 +4328,11 @@ InstallAccessCache(void) {
 			for (i = 0; i < CANLOCK_MAXSECRETS; ++i)
 			    for (j = 0; j < CANLOCK_MAXSECRETS; ++j)
 				if (vserver.vs_CanLockUser[i][0] &&
-				    strcmp(vserver.vs_CanLockUser[i], vserver.vs_CanLockAdmin[j]) == 0)
+				    strcmp(vserver.vs_CanLockUser[i], vserver.vs_CanLockAdmin[j]) == 0) {
 				    logit(LOG_ERR, "dreader.access: vserverdef %s: a canlockuser secret is also a canlockadmin secret, they must differ",
 						vserver.vs_Name);
+				    parseError = 1;
+				}
 		    }
 		    if (addDefName(&vsNames, &vsNameCount, vserver.vs_Name) < 0) {
 			readError = 1;	/* no memory: no fault of the file */
@@ -4505,12 +4509,15 @@ InstallAccessCache(void) {
 			    break;
 		    }
 		    if (ac == MAXVSINTERFACE) {
-			logit(LOG_ERR, "interface %s: too many interfaces\n",
-					val);
+			logit(LOG_ERR, "dreader.access: interface %s in line %d: too many interfaces",
+					val, linecount);
+			parseError = 1;
 			continue;
 		    }
 		    if (!IsIpAddr(val)) {
-			logit(LOG_ERR, "interface %s: invalid address\n", val);
+			logit(LOG_ERR, "dreader.access: interface %s in line %d: invalid address",
+					val, linecount);
+			parseError = 1;
 			continue;
 		    }
 		    if (accessValue(vserver.vs_Interface[ac], sizeof(vserver.vs_Interface[0]), val, opt, linecount, 0) < 0)
@@ -4532,11 +4539,13 @@ InstallAccessCache(void) {
 		    continue;
 		}
 		if (*val && strcmp(opt, "canlockadmin") == 0) {
-		    addCanLockSecret(vserver.vs_CanLockAdmin, opt, val, linecount);
+		    if (addCanLockSecret(vserver.vs_CanLockAdmin, opt, val, linecount) < 0)
+			parseError = 1;
 		    continue;
 		}
 		if (*val && strcmp(opt, "canlockuser") == 0) {
-		    addCanLockSecret(vserver.vs_CanLockUser, opt, val, linecount);
+		    if (addCanLockSecret(vserver.vs_CanLockUser, opt, val, linecount) < 0)
+			parseError = 1;
 		    continue;
 		}
 		/*
@@ -4856,9 +4865,8 @@ InstallAccessCache(void) {
 			/* MBFlush() takes random % (high - low) */
 			readerdef.rd_RateLimitRangeHigh <=
 					readerdef.rd_RateLimitRangeLow) {
-			    logit(LOG_NOTICE, "dreader.access: bad 'ratelimitrange' in line %d", linecount);
-			    readerdef.rd_RateLimitRangeLow = 0;
-			    readerdef.rd_RateLimitRangeHigh = 0;
+			    logit(LOG_ERR, "dreader.access: bad 'ratelimitrange' in line %d", linecount);
+			    parseError = 1;
 		    }
 		    continue;
 		}
@@ -5003,8 +5011,10 @@ InstallAccessCache(void) {
 			readerdef.rd_AddCanLockUser = CANLOCK_USER_IP;
 		    else if (strcasecmp(val, "none") == 0)
 			readerdef.rd_AddCanLockUser = CANLOCK_USER_NONE;
-		    else
+		    else {
 			logit(LOG_ERR, "dreader.access: addcanlockuser must be username, ip or none, line %d\n", linecount);
+			parseError = 1;
+		    }
 		    continue;
 		}
 		if (*val && strcmp(opt, "turnoffnnph") == 0) {
@@ -5083,12 +5093,14 @@ InstallAccessCache(void) {
 	    p = strtok(NULL, " \t");
 	    if (p == NULL) {
 		logit(LOG_ERR, "dreader.access: Invalid readerdef for access %s in line %d", val, linecount);
+		parseError = 1;
 		continue;
 	    }
 	    while (*p == ' ' || *p == '\t')
 		p++;
 	    if (!*p || strlen(p) >= sizeof(accessdef.ad_Reader)) {
 		logit(LOG_ERR, "dreader.access: Invalid readerdef for access %s in line %d", val, linecount);
+		parseError = 1;
 		continue;
 	    }
 	    if (*p == '|') {
@@ -5121,6 +5133,7 @@ InstallAccessCache(void) {
 		    /* ad_IdentUser is 16 bytes: a cut user name would match another user */
 		    if (!*pp || strlen(pp) >= sizeof(accessdef.ad_IdentUser)) {
 			logit(LOG_ERR, "dreader.access: Bad length for ident user %s in line %d", pp, linecount);
+			parseError = 1;
 			continue;
 		    }
 		    strncpy(accessdef.ad_IdentUser, pp,
@@ -5130,6 +5143,7 @@ InstallAccessCache(void) {
 		}
 		if (!*q || strlen(q) >= sizeof(accessdef.ad_Pattern)) {
 		    logit(LOG_ERR, "dreader.access: Bad length for access %s in line %d", q, linecount);
+		    parseError = 1;
 		    continue;
 		}
 		strncpy(accessdef.ad_Pattern, q, sizeof(accessdef.ad_Pattern) - 1);

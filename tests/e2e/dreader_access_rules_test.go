@@ -153,6 +153,38 @@ func TestAccessUndefinedNames(t *testing.T) {
 	wantVserverGreeting(t, s, "201 late.example ", "definitions after their use")
 }
 
+// TestAccessLoggedErrorsNoStart (D-529): mistakes in dreader.access that were logged, while the
+// rest of the file was installed without the line, keep dreaderd from starting too. (The access
+// lines that cannot be used are in TestVserverAccessFileUnusableLine, ratelimitrange is in
+// TestDeepRevRatelimitRangeEqualBounds.)
+func TestAccessLoggedErrorsNoStart(t *testing.T) {
+	secret := strings.Repeat("s", 40)
+	for _, c := range []struct{ name, lines, log string }{
+		{"stray end", "end\n", "Found 'end' without define in line 9"},
+		{"interface that is no address", "vserverdef v\n    interface news.example.com\nend\n",
+			"interface news.example.com in line 10: invalid address"},
+		{"fifth interface", "vserverdef v\n" + strings.Repeat("    interface 192.0.2.1\n", 5) + "end\n",
+			"interface 192.0.2.1 in line 14: too many interfaces"},
+		{"addcanlockuser", "readerdef r\n    addcanlockuser user\nend\n",
+			"addcanlockuser must be username, ip or none, line 10"},
+		{"canlock secret too long", "vserverdef v\n    canlockadmin " + strings.Repeat("s", 128) + "\nend\n",
+			"canlockadmin in line 10 is longer than 127 characters"},
+		{"fifth canlock secret", "vserverdef v\n" + strings.Repeat("    canlockuser "+secret+"\n", 5) + "end\n",
+			"more than 4 canlockuser lines in line 14"},
+		{"the same canlock secret twice", "vserverdef v\n    canlockuser " + secret + "\n    canlockadmin " + secret + "\nend\n",
+			"a canlockuser secret is also a canlockadmin secret"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if strings.Contains(c.name, "canlock secret") {
+				skipWithoutCanLockGenerate(t)
+			}
+			s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true,
+				Access: accessRulesHead + "access 127.0.0.1 rp\n" + c.lines})
+			wantNoStart(t, s, nil, "dreader.access: ", c.log)
+		})
+	}
+}
+
 // TestAccessGroupdefDefault (D-513): a groupdef DEFAULT is the list of a readerdef without a
 // groups line, in place of the built-in one with every group. It had no effect.
 func TestAccessGroupdefDefault(t *testing.T) {

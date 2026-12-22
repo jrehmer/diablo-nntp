@@ -157,17 +157,16 @@ func TestVserverAccessFileBadLastLine(t *testing.T) {
 }
 
 // vserverAccessUnusableLines are access lines dreaderd cannot use, and what the log says of them
-// in an accessfile and in dreader.access. Without the latter, dreader.access is not installed with
-// such a line.
+// in an accessfile and in dreader.access.
 var vserverAccessUnusableLines = []struct{ name, line, log, logMain string }{
-	{"access alone", "access\n", "Invalid readerdef in", ""},
-	{"access alone, CRLF", "access\r\n", "Invalid readerdef in", ""},
+	{"access alone", "access\n", "Invalid readerdef in", "Missing value/label for access"},
+	{"access alone, CRLF", "access\r\n", "Invalid readerdef in", "Invalid access definition : access"},
 	{"no readerdef", "access 127.0.0.1\n", "Invalid readerdef in", "Invalid readerdef for access 127.0.0.1"},
 	{"no readerdef, CRLF", "access 127.0.0.1\r\n", "Invalid readerdef in", "Invalid readerdef for access 127.0.0.1"},
-	{"hash for the readerdef", "access 127.0.0.1 # rp\n", "Invalid readerdef in", ""},
-	{"unknown readerdef", "access 127.0.0.1 nosuch\n", `readerdef "nosuch" is not defined`, ""},
-	{"unknown readerdef after |", "access 127.0.0.1 |nosuch\n", `readerdef "nosuch" is not defined`, ""},
-	{"no readerdef after |", "access 127.0.0.1 |\n", `readerdef "" is not defined`, ""},
+	{"hash for the readerdef", "access 127.0.0.1 # rp\n", "Invalid readerdef in", `readerdef "#" is not defined`},
+	{"unknown readerdef", "access 127.0.0.1 nosuch\n", `readerdef "nosuch" is not defined`, `readerdef "nosuch" is not defined`},
+	{"unknown readerdef after |", "access 127.0.0.1 |nosuch\n", `readerdef "nosuch" is not defined`, `readerdef "nosuch" is not defined`},
+	{"no readerdef after |", "access 127.0.0.1 |\n", `readerdef "" is not defined`, `readerdef "" is not defined`},
 	{"long readerdef", "access 127.0.0.1 " + strings.Repeat("r", 128) + "\n",
 		"readerdef name too long in", "Invalid readerdef for access 127.0.0.1"},
 	{"long readerdef after |", "access 127.0.0.1 |" + strings.Repeat("r", 127) + "\n",
@@ -177,9 +176,9 @@ var vserverAccessUnusableLines = []struct{ name, line, log, logMain string }{
 	{"long pattern", "access " + strings.Repeat("a", 100) + " none\n", "Bad length for access aaa", "Bad length for access aaa"},
 }
 
-// TestVserverAccessFileUnusableLine (D-477): an access line that cannot be used is logged and
-// left out, and the lines after it count, as in dreader.access. Such a line ended the reading of
-// an accessfile.
+// TestVserverAccessFileUnusableLine (D-477, D-529): an access line that cannot be used is logged
+// and left out of an accessfile, and the lines after it count. Such a line ended the reading of
+// an accessfile. With the same line in dreader.access dreaderd does not start.
 func TestVserverAccessFileUnusableLine(t *testing.T) {
 	for _, c := range vserverAccessUnusableLines {
 		t.Run(c.name, func(t *testing.T) {
@@ -193,11 +192,8 @@ func TestVserverAccessFileUnusableLine(t *testing.T) {
 			}
 			waitLogLines(t, s, 2, "access.own: ", c.log, "in line 2")
 			waitLogLines(t, s, 2, "access.own: ", c.log, "in line 4")
-			if c.logMain != "" {
-				main := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: vserverAccessDefs("") + lines})
-				wantVserverGreeting(t, main, "201 own.example ", "the same lines in dreader.access")
-				waitLogLines(t, main, 2, "dreader.access: "+c.logMain)
-			}
+			main := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true, Access: vserverAccessDefs("") + lines})
+			wantNoStart(t, main, nil, c.logMain)
 		})
 	}
 }

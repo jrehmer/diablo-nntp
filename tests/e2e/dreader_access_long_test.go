@@ -43,15 +43,10 @@ func TestAccessLongWelcomeCut(t *testing.T) {
 // TestAccessLongIdentUserRefused: the ident user of an access entry is a 16-byte field, but
 // its length was checked against the 100-byte pattern field: a 20-character user name was cut
 // to 15 characters, and the entry then matched a client whose ident reply was that shorter
-// name. Such an entry is now skipped with "Bad length"; the other entries still apply.
+// name. Such an entry is now an error, and dreaderd does not start with it (D-529).
 func TestAccessLongIdentUserRefused(t *testing.T) {
-	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1",
+	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true,
 		Access: DefaultReaderAccess + "access abcdefghijklmnopqrst@127.0.0.3 rp\n",
 		Config: map[string]string{"path_generallog": "%s/general.log"}})
-	if g := readerGreeting(s.Addr); !isService(g) {
-		t.Errorf("no service for 127.0.0.1: %q", g)
-	}
-	if log := generalLog(s); !strings.Contains(log, "Bad length for ident user abcdefghijklmnopqrst") {
-		t.Errorf("the long ident user was not refused:\n%s", log)
-	}
+	wantNoStart(t, s, nil, "Bad length for ident user abcdefghijklmnopqrst")
 }
