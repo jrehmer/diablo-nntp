@@ -3988,7 +3988,6 @@ InstallAccessCache(void) {
     char **auNames = NULL;	/* the authdef names */
     int auNameCount = 0;
     int rdLine = 0;		/* line of the current readerdef */
-    int grLine = 0;		/* line of the current groupdef */
     time_t seen;
     char vsnewbuf[PATH_MAX];
     char grnewbuf[PATH_MAX];
@@ -4270,18 +4269,6 @@ InstallAccessCache(void) {
 		    bzero(&vserver, sizeof(vserver));
 		    break;
 		case OPT_GROUPS:
-		    /*
-		     * No group line: no group.  Written without a pattern the
-		     * list would restrict nothing (its gr_Groups is NULL).
-		     */
-		    if (groupdef.gr_Count == 0) {
-			logit(LOG_ERR, "dreader.access: groupdef %s (line %d) has no group line: it allows no group",
-				groupdef.gr_Name, grLine);
-			groupdef.gr_Groups = zalloc(&DnsMemPool, sizeof(GroupList));
-			groupdef.gr_Groups->group = zallocStr(&DnsMemPool, "!*");
-			groupdef.gr_Groups->next = NULL;
-			groupdef.gr_Count = 1;
-		    }
 		    if (strcmp(groupdef.gr_Name, "DEFAULT") == 0) {
 			long fpos;
 
@@ -4966,7 +4953,6 @@ InstallAccessCache(void) {
 	}
 	if (strcmp(opt, "groupdef") == 0) {
 	    copt = OPT_GROUPS;
-	    grLine = linecount;
 	    bzero(&groupdef, sizeof(groupdef));
 	    groupdef.gr_Name = zallocStr(&DnsMemPool, val);
 	    groupdef.gr_Count = 0;

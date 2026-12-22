@@ -196,8 +196,8 @@
 #
 ###################################################
 # This defines a group access list.
-# - A default of !* is implied at the beginning of the list if a list
-#   is defined.
+# - A default of !* is implied at the beginning of the list if it has a
+#   'group' option. A groupdef without one allows every group.
 # - The value is a wildmat pattern.
 # - Use a single wildmat value per 'group' option.
 #
