@@ -15,10 +15,13 @@ package e2e
 import (
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	testkit "github.com/go-while/nntp-testkit"
 	"github.com/go-while/nntp-testkit/client"
+	"github.com/go-while/nntp-testkit/fakeserver"
 )
 
 // dropHdrLines returns n copies of line.
@@ -309,6 +312,60 @@ func TestReaderFeedDroppedFoldedHeaderGroups(t *testing.T) {
 			waitCount(t, c, "e2e.test", 1)
 			if got, _ := readerIds(t, c, "e2e.other"); hasString(got, id) {
 				t.Errorf("the article (Newsgroups: e2e.test) is numbered in e2e.other too")
+			}
+		})
+	}
+}
+
+// TestReaderPostDroppedFoldedHeaderGroups (D-467): a POST for e2e.test whose Newsgroups: line is
+// followed by a folded Bytes: with the continuation line " ,e2e.other" is taken (240) and goes to
+// the outgoing server with Newsgroups e2e.test only (unfolded). Controls: a Bytes: that is not
+// folded, and a folded X-Pad:, which goes out with its continuation line after Newsgroups:.
+func TestReaderPostDroppedFoldedHeaderGroups(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lines []string
+	}{
+		{"control Bytes not folded", []string{"Bytes: 1"}},
+		{"control X-Pad folded", []string{"X-Pad: 1", " ,e2e.other"}},
+		{"Bytes folded", []string{"Bytes: 1", " ,e2e.other"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var arts [][]string
+			post := fakeserver.New(t, fakeserver.Options{Handler: fakeserver.PeerHandler(&fakeserver.PeerOptions{
+				OnArticle: func(id string, wire []string) {
+					mu.Lock()
+					defer mu.Unlock()
+					arts = append(arts, wire)
+				},
+			})})
+			_, spool := spoolStore(t)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Post: post})
+			c := s.Reader(t)
+			c.ExpectCmd(340, "POST")
+			c.MustSend(client.Stuff(dropHdrInsert(t, []string{
+				"From: E2E Poster <poster@example.invalid>",
+				"Newsgroups: e2e.test",
+				"Subject: folded",
+				"Message-ID: " + msgID(t),
+				"",
+				"body",
+			}, "Newsgroups:", tc.lines...)))
+			c.ExpectStatus(240, "POST article")
+			var got []string
+			testkit.WaitFor(t, 15*time.Second, "the outgoing server to receive the post", func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				if len(arts) == 0 {
+					return false
+				}
+				got = arts[0]
+				return true
+			})
+			head, _ := splitArticle(got)
+			if ng := unfolded(head, "Newsgroups"); strings.Join(strings.Fields(ng), "") != "e2e.test" {
+				t.Errorf("the post goes out with Newsgroups %q, want e2e.test", ng)
 			}
 		})
 	}
