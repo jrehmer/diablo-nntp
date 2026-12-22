@@ -603,12 +603,16 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	/*
 	 * Skip the label: without the sequence numbers the active file would
 	 * be renamed to the first free number from 0 up, which the next good
-	 * run does not look at, so its articles would never be sent.
+	 * run does not look at, so its articles would never be sent.  Pass
+	 * 2 finds the label on the list and does not say it again.
 	 */
-	logit(LOG_ERR, "label %s: cannot open %s: %s", spoolFile, seqFile,
-	    strerror(err));
-	fprintf(stderr, "dspoolout: unable to open %s: %s\n",
-	    seqFile, strerror(err));
+	if (FindNode(spoolFile) == NULL) {
+	    AddNode(spoolFile);
+	    logit(LOG_ERR, "label %s: cannot open %s: %s", spoolFile, seqFile,
+		strerror(err));
+	    fprintf(stderr, "dspoolout: unable to open %s: %s\n",
+		seqFile, strerror(err));
+	}
 	ExitStatus = 1;
 	return(flags);
     }
