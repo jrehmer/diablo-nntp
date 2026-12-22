@@ -13,8 +13,8 @@ import (
 // "spool: 1 to dcancel -s, which failed (exit 1)". The history part reports the history
 // alone. Before, the line said "spool: 0 to dcancel -s" (as if nothing had been handed over) and
 // "history: ..., errors" though every history update had worked. Here dcancel -s stops at a
-// damaged spool header of the third article in the file (as in D-108's test), after it left the
-// listed first article out of its copy; the notice stays queued (exit 1), as before.
+// damaged spool header of the listed third article in the file, after copying the first two
+// records unchanged; the notice stays queued (exit 1), as before.
 func TestDnocemSpoolFailureSummary(t *testing.T) {
 	k := newNocemKeys(t)
 	s := nocemFeeder(t, k, nil)
@@ -42,7 +42,7 @@ func TestDnocemSpoolFailureSummary(t *testing.T) {
 	}
 	path := filepath.Join(dir, "0000000001.0000000001.0000000001")
 	if err := os.WriteFile(path, []byte(nocemArticle(k.clearsign(t, nocemIssuer,
-		nocemText(nocemFields{}, ids[0]+" e2e.test")))), 0o640); err != nil {
+		nocemText(nocemFields{}, ids[2]+" e2e.test")))), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	out, code := runQueue(t, s, "-G", k.gpgv, "-Q", dir, "-h", "-s")

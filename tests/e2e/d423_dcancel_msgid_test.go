@@ -233,19 +233,19 @@ func TestDcancelSpoolMessageIDPlace(t *testing.T) {
 }
 
 // TestDnocemSpoolMessageIDLast (D-423): dnocem -Q -h -s for a notice that lists an article stored
-// with a short Message-ID last in its header: dcancel -s removes it from the spool (the other
-// articles stay), dnocem reports "spool: 1 to dcancel -s", exits 0 and the notice leaves the
+// with a short Message-ID last in its header, in the final spool record: dcancel -s removes
+// it without moving retained articles. dnocem reports "spool: 1 to dcancel -s", exits 0 and the notice leaves the
 // queue. Before, dcancel -s stopped with "Cannot find Message-ID header!", and the notice stayed
 // queued (exit 1) and was worked again on every later run.
 func TestDnocemSpoolMessageIDLast(t *testing.T) {
 	k := newNocemKeys(t)
 	s := nocemFeeder(t, k, nil)
 	id := idOfLen(t, 20)
-	ids := []string{msgID(t), id, msgID(t)}
+	ids := []string{msgID(t), msgID(t), id}
 	feedLines(t, s, ids, [][]string{
 		newArticle(ids[0], "e2e.test", "neighbour", "body of "+ids[0]),
+		newArticle(ids[1], "e2e.test", "neighbour", "body of "+ids[1]),
 		msgIDLastArticle(id, "listed"),
-		newArticle(ids[2], "e2e.test", "neighbour", "body of "+ids[2]),
 	})
 	dir := filepath.Join(s.Dir, "nocem", "feeder")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -266,10 +266,59 @@ func TestDnocemSpoolMessageIDLast(t *testing.T) {
 	if spoolHas(t, s, "body of "+id) {
 		t.Errorf("the spool still has the listed article %s", id)
 	}
-	for _, other := range []string{ids[0], ids[2]} {
+	for _, other := range []string{ids[0], ids[1]} {
 		if !spoolHas(t, s, "body of "+other) {
 			t.Errorf("the spool lost %s, which the notice does not list", other)
 		}
+	}
+}
+
+// TestDnocemSpoolRefusalKeepsNotice: a valid queued notice targets the middle
+// of a spool file. History cancellation succeeds, physical removal fails,
+// and the caller returns failure and retains the notice for a later retry.
+func TestDnocemSpoolRefusalKeepsNotice(t *testing.T) {
+	k := newNocemKeys(t)
+	s := nocemFeeder(t, k, nil)
+	ids := s.Inject(t, "e2e.test", 3)
+	file := onlySpoolFile(t, s)
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recs := spoolRecs(t, before); len(recs) != 3 {
+		t.Fatalf("spool has %d records, want 3", len(recs))
+	}
+	dir, path := queueFeederNotice(t, s, k, "feeder-refusal", "spool-refusal", ids[1])
+	notice, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, code := runQueue(t, s, "-G", k.gpgv, "-Q", dir, "-h", "-s")
+	want := "history: 1 expired, 0 not in history, 0 refused ahead; spool: 1 to dcancel -s, which failed (exit 1)"
+	if code != 1 || !strings.Contains(out, want) || !strings.Contains(out, "Refusing to rewrite") {
+		t.Errorf("middle-record removal: exit %d, want 1, offset refusal and %q:\n%s", code, want, out)
+	}
+	if !strings.Contains(out, "Rewrote 0 spool files with 0 articles removed") {
+		t.Errorf("refused removal reported physical changes:\n%s", out)
+	}
+	if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, before) {
+		t.Errorf("refused caller operation changed spool bytes: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, notice) {
+		t.Errorf("failed operation did not retain the unchanged notice: %v", err)
+	}
+	if g := generalLog(s); !strings.Contains(g, want) {
+		t.Errorf("general log has no failed-spool summary:\n%s", g)
+	}
+	expectArticle(t, s, ids[1], 430) // the successful history cancellation stays in effect
+	for _, id := range []string{ids[0], ids[2]} {
+		p := s.Peer(t)
+		p.ExpectCmd(220, "ARTICLE %s", id)
+		lines := p.ReadDotLines()
+		if !containsLine(lines, "Message-ID: "+id) || !containsLine(lines, "body of "+id) {
+			t.Errorf("retained article %s returned another article: %q", id, lines)
+		}
+		p.ExpectCmd(205, "QUIT")
 	}
 }
 
