@@ -493,6 +493,9 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-525](#d-525-feeder-stats-combines-dotted-queue-labels) | Low | feeder-stats combines dotted queue labels | fixed (this PR) |
 | [D-528](#d-528-diablo-exits-without-a-word-when-it-cannot-open-its-port) | Low | diablo exits without a word when it cannot open its port | fixed (this PR) |
 | [D-530](#d-530-four-dexpire-test-files-fail-when-a-run-crosses-a-ten-minute-boundary) | Low | Four dexpire test files fail when a run crosses a ten-minute boundary | fixed (this PR) |
+| [D-531](#d-531-dcancel-uses-a-feeder-spool-name-for-its-temporary-copy) | Low | dcancel uses a feeder spool name for its temporary copy | fixed (this PR) |
+| [D-532](#d-532-dcancel-can-change-the-history-offset-of-a-newer-copy) | Low | dcancel can change the history offset of a newer copy | fixed (this PR) |
+| [D-533](#d-533-dcancel-manual-omits-the-risk-of-reusing-an-offset) | Low | dcancel manual omits the risk of reusing an offset | fixed (this PR) |
 
 Feature requests are at the end: [F-01 Cancel-Lock](#f-01-cancel-lock-rfc-8315), [F-02 configure script](#f-02-configure-script-for-the-build-options), [F-03 refeed a whole spool](#f-03-refeed-a-whole-spool-to-another-server), [F-04 NoCeM notices](#f-04-nocem-notices), [F-05 init scripts](#f-05-init-scripts-and-adm-script-replacements), [F-06 Perl authentication](#f-06-perl-authentication-for-dreaderd), [F-07 POST as an injecting agent](#f-07-dreaderd-post-as-an-rfc-55365537-injecting-agent), [F-08 smaller overview](#f-08-smaller-overview-overview-fields-only-one-copy-per-article).
 
@@ -2851,6 +2854,15 @@ The last one was seen on illumos in CI. Test only, no program is wrong.
 
 Fixed (this PR): `articleSpoolDir()` takes the newest directory, which has the article; the
 last test, which removes the directories of a spool, removes all of them.
+
+### D-531 dcancel uses a feeder spool name for its temporary copy
+In `util/dcancel.c`, `rewriteFile()` used an unlocked `B.*` file for the copy. A feeder could append an article to it before dcancel removed or renamed the copy. The copy now has a separate name in the same directory. This does not protect the original file from concurrent writes.
+
+### D-532 dcancel can change the history offset of a newer copy
+When two copies of a Message-ID remain on disk, history can point to the newer copy. Rewriting the file containing the older one could replace the newer copy's offset with the older one's. `rewriteFile()` now updates history only for the articles it removes.
+
+### D-533 dcancel manual omits the risk of reusing an offset
+Outgoing queue entries specify a file and byte offset. The manual now explains that if the feeder reuses a removed article's offset in that file, a queued reference can point to a different article.
 
 ## Feature requests
 
