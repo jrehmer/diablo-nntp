@@ -1,13 +1,22 @@
+TestAccessAuthNotDefined 1.27
+TestAccessAuthNotDefinedReload 0.24
 TestAccessCacheAuthDefLayout 0.07
 TestAccessCacheOldLDAPAuthdefRefused 0.08
 TestAccessCacheWithStdinClosed 0.27
 TestAccessDefUnknownOption 0.79
 TestAccessErrorFixedInPlaceSameSecond 5.27
 TestAccessErrorLoggedOncePerChange 14.29
+TestAccessGroupPatternBlank 1.64
+TestAccessGroupdefDefault 1.17
+TestAccessGroupdefEmpty 0.71
+TestAccessIPv6Capitals 0.33
+TestAccessLineUnusable 3.24
 TestAccessLongClusterNameRefused 0.26
 TestAccessLongIdentUserRefused 0.05
 TestAccessLongWelcomeCut 0.05
 TestAccessMapEmptyDeniesNoCrash 0.28
+TestAccessPatternList 2.09
+TestAccessStopOtherRealm 0.82
 TestAdmActsync 0.04
 TestAdmBiweeklyAtrim 0.15
 TestAdmDailyAtrim 0.15
@@ -98,6 +107,8 @@ TestChecksumListNotRejectedAsBinary 0.05
 TestConfigLongLine 0.00
 TestConfigPathPercent 0.01
 TestConfigWhitespaceBeforeComment 0.02
+TestConfigureDbOff 1.25
+TestConfigureRadcliVersion 2.89
 TestControlConnectionNotInherited 32.04
 TestControlDuplicateHeadersRefused 1.30
 TestControlHeaderOwnership 0.13
@@ -594,6 +605,7 @@ TestFeederFullDiskTryAgain 2.16
 TestFeederFullSpoolFileKeepsLock 0.04
 TestFeederHistoryWriteFailureTryAgain 0.17
 TestFeederIdleClosesRemovedSpoolFiles 10.07
+TestFeederInhostIPv6Capitals 0.16
 TestFeederLogFrequency 3.11
 TestFeederLogFrequencyDicmd 1.09
 TestFeederLogProgramNoHistory 0.07
@@ -1081,6 +1093,7 @@ TestReaderWelcomeLong 0.22
 TestReaderXPatUnterminatedClass 0.06
 TestRejectArtsWithBareCR 0.10
 TestRejectArtsWithNul 0.11
+TestRejectDbNotBuilt 0.06
 TestSignedArticleNotRejectedAsBinary 0.31
 TestSitesOwnTheirPorts 0.00
 TestSoutOverlongLine 0.04
