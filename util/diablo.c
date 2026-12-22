@@ -6013,7 +6013,8 @@ ArticleFileCacheFlush(time_t t)
  * in a lookup or an update.  A quiet connection does neither, nor does one
  * whose offers are all refused from the precommit cache, so it kept the
  * removed history open.  Look before every command, and every FEED_IDLE_CLOSE
- * seconds while waiting for one.
+ * seconds while waiting for one.  A peer that stops in the middle of a command
+ * or an article is not covered: bgets() waits for the rest without a limit.
  */
 #define FEED_IDLE_CLOSE	10	/* seconds */
 

@@ -9,7 +9,8 @@ import (
 )
 
 // feedOne sends one article over p with IHAVE and returns its message-id. The session has
-// used the history for it, and the precommit cache knows the id for the next 30 seconds.
+// used the history for it, and where the precommit cache keeps stored articles too
+// (needPostCache) a CHECK for the id is refused from there (postcommittime, 45 minutes).
 func feedOne(t *testing.T, p *client.Conn, subject string) string {
 	t.Helper()
 	id := msgID(t)
@@ -17,6 +18,17 @@ func feedOne(t *testing.T, p *client.Conn, subject string) string {
 	p.MustSend(client.Stuff(newArticle(id, "e2e.test", subject, "body")))
 	p.ExpectStatus(235, "IHAVE "+subject)
 	return id
+}
+
+// needPostCache skips the test where CHECK looks in the history before the precommit cache:
+// lib/config.h sets DO_PCOMMIT_POSTCACHE for these systems only.
+func needPostCache(t *testing.T) {
+	t.Helper()
+	switch runtime.GOOS {
+	case "linux", "freebsd", "illumos", "solaris":
+	default:
+		t.Skip("DO_PCOMMIT_POSTCACHE is off here: a CHECK always uses the history")
+	}
 }
 
 // replaceHistory runs dhisexpire -a without a backup and checks that a feed child still has
@@ -82,22 +94,37 @@ func TestFeederCachedChecksFollowNewHistory(t *testing.T) {
 }
 
 // TestFeederDeadHistoryNotReplaced: dhisexpire without -a leaves the history marked dead at its
-// name. A session that looks for a new history must not wait for one then: the commands that do
-// not use the history are answered as before, and dhisexpire -u makes the old one usable again.
+// name. A session that looks for a new history must not wait for one then, or end: the commands
+// that do not use the history are answered as before, and after dhisexpire -u the session has a
+// usable history again. "own": the dead file is the one the session has open. "newer": it is a
+// new one, installed by dhisexpire -a just before, that the session has not switched to yet.
 func TestFeederDeadHistoryNotReplaced(t *testing.T) {
-	s := NewSite(t, SiteOptions{})
-	p := s.Peer(t)
-	id := feedOne(t, p, "history dead")
-	hist := s.Dir + "/dhistory"
-	if out, err := s.TryRun("dhisexpire", hist, hist+".new"); err != nil {
-		t.Fatalf("dhisexpire: %v\n%s", err, out)
+	needPostCache(t)
+	for _, c := range []struct {
+		name  string
+		newer bool
+	}{{"own", false}, {"newer", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{})
+			p := s.Peer(t)
+			id := feedOne(t, p, "history dead")
+			hist := s.Dir + "/dhistory"
+			if c.newer {
+				if out, err := s.TryRun("dhisexpire", "-a", "-o", "0", hist); err != nil {
+					t.Fatalf("dhisexpire -a: %v\n%s", err, out)
+				}
+			}
+			if out, err := s.TryRun("dhisexpire", hist, hist+".new"); err != nil {
+				t.Fatalf("dhisexpire: %v\n%s", err, out)
+			}
+			p.ExpectCmd(438, "CHECK %s", id)
+			time.Sleep(12 * time.Second) // one pass of the 10 s wait
+			p.ExpectCmd(438, "CHECK %s", id)
+			if out, err := s.TryRun("dhisexpire", "-u", hist); err != nil {
+				t.Fatalf("dhisexpire -u: %v\n%s", err, out)
+			}
+			p.ExpectCmd(223, "STAT %s", id)
+			p.ExpectCmd(205, "QUIT")
+		})
 	}
-	p.ExpectCmd(438, "CHECK %s", id)
-	time.Sleep(12 * time.Second) // one pass of the 10 s wait
-	p.ExpectCmd(438, "CHECK %s", id)
-	if out, err := s.TryRun("dhisexpire", "-u", hist); err != nil {
-		t.Fatalf("dhisexpire -u: %v\n%s", err, out)
-	}
-	p.ExpectCmd(223, "STAT %s", id)
-	p.ExpectCmd(205, "QUIT")
 }

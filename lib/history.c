@@ -668,22 +668,31 @@ historyReOpen(void)
  * or an update, which are what notices a dead history otherwise: until then
  * it keeps the old file open, and the space of the removed file is not freed.
  *
- * Never waits for dhisexpire: a history that is marked dead but still at its
- * name (dhisexpire is copying the last records, or ran without -a) stays
- * open, and a later call looks again.  The file at the name is only compared
- * with stat(), as closing a second descriptor of the open file would drop our
- * locks on it.
+ * Does not wait for a dhisexpire: while the file at the name is still the
+ * open one (dhisexpire is copying the last records, or ran without -a), or
+ * is a newer one that is marked dead itself, the old history stays open, and
+ * a later call looks again.
  */
 void
 HistoryFollow(void)
 {
-    struct stat st;
+    int dead;
+    int fd;
 
     if (HFd < 0 || HHeadMap == NULL || (HFlags & HGF_FAST) != 0 ||
 	HHeadMap->hmagic == HMagic)
 	return;
-    /* fileReplaced() is also true when no file is at the name */
-    if (stat(HistoryFileName, &st) == 0 && fileReplaced(HFd, HistoryFileName))
+    /*
+     * Compared before the open: closing a second descriptor of the history
+     * we have open would drop our locks on it.
+     */
+    if (!fileReplaced(HFd, HistoryFileName))
+	return;
+    if ((fd = open(HistoryFileName, O_RDONLY)) < 0)
+	return;
+    dead = stillDead(fd);
+    close(fd);
+    if (!dead)
 	historyReOpen();
 }
 
