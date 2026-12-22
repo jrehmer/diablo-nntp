@@ -123,6 +123,8 @@ int FileCopy = 0;
 int ActiveSeq = -1;		/* append count of dactive.kp when it was last scanned */
 int CleanOther = 0;		/* clean -o: remove the other hierarchy layout's files (D-337) */
 int ConvLeftovers = 0;		/* files convert named and left in the old layout (D-407) */
+static int ConvMissing;		/* nonempty groups skipped for lack of a source over file */
+static int ConvFound;		/* source or identified destination of a nonempty group */
 #define READER_CONNECT_WAIT 3	/* s: ReaderRunning() waits at most this for its connect() */
 
 void
@@ -169,6 +171,7 @@ main(int ac, char **av)
 {
     int i;
     int cleanSkipped = 0;
+    int noOverview;
     char *dbfile = NULL;
 
     LoadDiabloConfig(ac, av);
@@ -339,6 +342,19 @@ main(int ac, char **av)
     ScanActive(Action & ACT_CONVERT, 0);
 
     /*
+     * An active range alone does not mean a reader ever wrote an over
+     * file.  Judge the selected groups together, after the whole scan.
+     * A destination naming the group can explain a rerun, but it cannot
+     * rule out old files under a different source method.
+     */
+    noOverview = ConvMissing && !ConvFound;
+    if (ConvMissing) {
+	printf("Skipped %d nonempty group(s) without a source over file; check the source method and skipped groups before switching methods or running clean\n", ConvMissing);
+	if (noOverview && !Failures)
+	    printf("Conversion failed: no selected nonempty group matched a source or destination over file\n");
+    }
+
+    /*
      * A group that convert refused or did not reach keeps its files in the
      * old layout, and clean, which looks them up in the new one (DstHash),
      * would remove them as files of no group (#537 r4): clean runs only
@@ -355,6 +371,9 @@ main(int ac, char **av)
     } else if ((Action & ACT_CLEAN) && (Action & ACT_CONVERT) && GroupMatch) {
 	printf("Clean skipped: -w limited the conversion, the files of the groups it does not name are still in the old layout; run clean after a conversion of every group\n");
 	cleanSkipped = 1;
+    } else if ((Action & ACT_CLEAN) && (Action & ACT_CONVERT) && ConvMissing) {
+	printf("Clean skipped: a nonempty group had no source over file; clean could remove its old files\n");
+	cleanSkipped = 1;
     } else if ((Action & ACT_CLEAN) && (Action & ACT_CONVERT) && ConvLeftovers) {
 	/*
 	 * #568 r3: an old directory can have a name of the new layout (a
@@ -370,12 +389,12 @@ main(int ac, char **av)
     if (KDBActive)
 	KPDBClose(KDBActive);
 
-    if ((Action & ACT_CONVERT) && ForReal)
+    if ((Action & ACT_CONVERT) && ForReal && !ConvMissing)
 	printf("Don't forget to set the new hash method in diablo.config\n");
     if (Failures)
 	printf("%d file operations failed\n", Failures);
 
-    return((Failures || cleanSkipped) ? 1 : 0);
+    return((Failures || noOverview || cleanSkipped) ? 1 : 0);
 }
 
 /*
@@ -1299,11 +1318,9 @@ ConvertHash(const char *group, GroupHashType *srcHash, GroupHashType *dstHash, i
      * L1: another group's, as dreaderd would still see it): the group's
      * files are those of the first iteration that has no such file (also
      * when a dreaderd killed before its ITER write left them above the ITER,
-     * D-319).  No file there: an empty group has none to convert.  A
-     * nonempty group must already have its over file at the current
-     * destination name, or the source method may be wrong.  A header of
-     * version 1 has no group name and
-     * tells nothing: the file is taken as the group's, as dreaderd takes it.
+     * D-319).  A missing file can mean a quiet group, a previous conversion
+     * or a wrong source method.  A version 1 header has no group name:
+     * the file is taken as the group's, as dreaderd takes it.
      */
     for (srcIter = iter; ; ++srcIter) {
 	snprintf(path1, sizeof(path1), "%s", GFName(group, GRPFTYPE_OVER, 0, 1, srcIter, srcHash));
@@ -1357,23 +1374,18 @@ ConvertHash(const char *group, GroupHashType *srcHash, GroupHashType *dstHash, i
 		    return;
 		}
 	    }
-	    /*
-	     * A wrong source method can miss a nonempty group's files.  Treat
-	     * that as a failure so a combined clean cannot remove them.  A
-	     * completed conversion is safe to repeat: data moves before the
-	     * over file, and its header must name this group at its current
-	     * destination iteration.  A path alone (or a version 1 header)
-	     * does not establish ownership.  Do not search for or reconstruct
-	     * missing files here.
-	     */
 	    if (endNo > 0 && begNo <= endNo) {
+		++ConvMissing;
 		snprintf(ovDst, sizeof(ovDst), "%s", GFName(group, GRPFTYPE_OVER, 0, 1, iter, dstHash));
-		if (OverPathGroup(ovDst, group, NULL, 0, NULL, 0) != 1) {
-		    printf("Cannot convert %s: source over file %s not found and no destination over file naming the group at %s, nothing moved: check the source method and the group's active range\n",
+		if (OverPathGroup(ovDst, group, NULL, 0, NULL, 0) == 1) {
+		    ConvFound = 1;
+		    printf("Skipping %s: source over file %s not found; destination over file %s names the group\n",
 							group, path1, ovDst);
-		    ++Failures;
-		    return;
+		} else {
+		    printf("Skipping %s: source over file %s not found and no destination over file naming the group at %s\n",
+							group, path1, ovDst);
 		}
+		return;
 	    }
 	    if (VerboseOpt && srcIter > iter)
 		printf("no over file of %s past %d over file name(s) of other groups - skipping conversion\n",
@@ -1408,6 +1420,8 @@ ConvertHash(const char *group, GroupHashType *srcHash, GroupHashType *dstHash, i
 	if (srcHash->gh_type == HASHGRP_HIER || OverHeadGroup(&oh, group, NULL, 0) != 0)
 	    break;
     }
+    if (endNo > 0 && begNo <= endNo)
+	ConvFound = 1;
     /*
      * A group name too long for the hierarchy layouts (D-334) has data file
      * names there above the file name limit: lstat() fails on them with
@@ -1605,8 +1619,9 @@ ConvertHash(const char *group, GroupHashType *srcHash, GroupHashType *dstHash, i
      * The new ITER is written after the files have moved, as dreaderd writes
      * it after it made the files of a new iteration.  If doverctl dies in
      * between, the group has its files under the new iteration and the old
-     * ITER: a second convert does not find its over file in the old place
-     * and skips it, and dreaderd, which goes up from ITER past the over files
+     * ITER: a second convert that finds no source cannot confirm the
+     * destination at the old ITER.  It skips the group and, for a nonempty
+     * range, skips a combined clean.  dreaderd goes up from ITER past files
      * that name other groups, finds the files and writes the ITER itself;
      * clean and dexpireover keep files of an iteration at or above the ITER
      * (IterInProgress(), D-285, D-319).  ITER written first and the files
