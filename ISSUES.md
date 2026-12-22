@@ -478,6 +478,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-473](#d-473-a-checkgroups-overwrites-a-local-group-status) | Medium | A checkgroups overwrites a local group status | fixed (this PR) |
 | [D-474](#d-474-a-checkgroups-removes-groups-listed-without-a-description-or-on-a-long-line) | Medium | A checkgroups removes groups listed without a description or on a long line | fixed (this PR) |
 | [D-479](#d-479-a-newgroup-overwrites-the-local-status-of-an-existing-group) | Medium | A newgroup overwrites the local status of an existing group | fixed (this PR) |
+| [D-530](#d-530-four-dexpire-test-files-fail-when-a-run-crosses-a-ten-minute-boundary) | Low | Four dexpire test files fail when a run crosses a ten-minute boundary | fixed (this PR) |
 
 Feature requests are at the end: [F-01 Cancel-Lock](#f-01-cancel-lock-rfc-8315), [F-02 configure script](#f-02-configure-script-for-the-build-options), [F-03 refeed a whole spool](#f-03-refeed-a-whole-spool-to-another-server), [F-04 NoCeM notices](#f-04-nocem-notices), [F-05 init scripts](#f-05-init-scripts-and-adm-script-replacements), [F-06 Perl authentication](#f-06-perl-authentication-for-dreaderd), [F-07 POST as an injecting agent](#f-07-dreaderd-post-as-an-rfc-55365537-injecting-agent), [F-08 smaller overview](#f-08-smaller-overview-overview-fields-only-one-copy-per-article).
 
@@ -2768,6 +2769,18 @@ Fixed (this PR): `CgNextLine()` returns a name alone with an empty description, 
 ### D-479 A newgroup overwrites the local status of an existing group
 `dreaderd/control.c`, `CtlNewGroup()` (`:1078` at main 6077b03a): for a group that exists the status (field S) is written without a look at the one it has, `y`, or `m` when the message says so. A group the admin set to `n` or `x`, or that dsyncgroups copied as `j` or `=other.group`, is `y` afterwards. `localgroups` is read for a checkgroups only. Triggering input: a group with status `x`, and a newgroup for it that `dcontrol.ctl` accepts. Who: readers that act on newgroup messages. Crash: none. Effect: the group takes posts again. Effort: S. The same in a checkgroups is D-473.
 Fixed (this PR): with `CtlStatusChange()` (D-473) a newgroup changes the status of an existing group only from `y` to `m` and back; any other status stays and the control log says so. The description and the moderator are updated as before. Test: `TestNewgroupLocalStatus` (`tests/e2e/control_local_status_test.go`). Not covered: `localgroups` still does not hold for a newgroup.
+
+### D-530 Four dexpire test files fail when a run crosses a ten-minute boundary
+The feeder makes the spool directory (`D.*`) of the current `reallocint`, ten minutes by
+default, at every connection, also at the greeting check of the start. When a new ten minutes
+began between the start and the article, a site had two, an older empty one and the one with
+the article, and five tests that want exactly one failed
+(`TestDexpireKeepsNewestDir`, `TestDexpireKeepsHistoryOfUnremovedDir`,
+`TestDeepRevDexpireDryRunList`, `TestDeepRevDexpireStatFail`, `TestDexpireUnreadableSpoolDir`).
+Seen on illumos in CI. Test only, no program is wrong.
+
+Fixed (this PR): `articleSpoolDir()` takes the newest directory, which has the article; the
+last test, which removes the directories of a spool, removes all of them.
 
 ## Feature requests
 
