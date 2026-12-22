@@ -580,10 +580,12 @@ TestDsyncgroupsShortActiveLine 0.01
 TestFeederAgeRefusalReleasesArticle 4.51
 TestFeederArticleKeepsSpoolLock 0.04
 TestFeederBareLFDotIsData 0.06
+TestFeederCachedChecksFollowNewHistory 0.59
 TestFeederChildSighupAfterQuit 4.96
 TestFeederCompressedSpoolKeepsLock 0.04
 TestFeederCorruptGzipData 0.05
 TestFeederCorruptSpoolHeader 0.06
+TestFeederDeadHistoryNotReplaced 48.23
 TestFeederExitWithoutCleanupIsQuick 0.03
 TestFeederFullDiskBacksOff 10.18
 TestFeederFullDiskTryAgain 2.16
@@ -592,6 +594,7 @@ TestFeederHistoryWriteFailureTryAgain 0.17
 TestFeederIdleClosesRemovedSpoolFiles 10.07
 TestFeederLogFrequency 3.11
 TestFeederLogFrequencyDicmd 1.09
+TestFeederLogProgramNoHistory 0.07
 TestFeederLogsPrivate 0.03
 TestFeederMasterSigtermEndsSessions 0.03
 TestFeederMaxAcceptAge 1.49
@@ -601,6 +604,7 @@ TestFeederModeCompressTwiceRefused 0.04
 TestFeederNulCommandLine 0.04
 TestFeederOutqRunning 0.04
 TestFeederPidFileOfNewerMaster 0.03
+TestFeederQuietFollowsNewHistory 10.06
 TestFeederReadOnlyTakethis 0.03
 TestFeederReadOnlyTakethisDiscardsArticle 1.06
 TestFeederRepliesWithoutDelayedACK 0.04
