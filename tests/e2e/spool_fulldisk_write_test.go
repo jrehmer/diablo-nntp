@@ -148,7 +148,8 @@ func testFullDiskOpenFile(t *testing.T, spoolCtl string) {
 // the open spool file fail. Nine such articles, each followed by one that is refused for what
 // it is (a missing header, a filtered group, too large, a duplicate), do not end the session:
 // the refused ones do not count. An article stored then sets the count back to 0, so the
-// session ends (400) only after ten more.
+// session ends (400) only after ten more, again with a refused one after each: those do not
+// set the count back.
 // **Fails** on main 77569938: no 400 at all.
 func TestFeederFullDiskCountsWriteFailuresInARow(t *testing.T) {
 	s, full := fullSpoolSite(t, SiteOptions{
@@ -197,6 +198,9 @@ func TestFeederFullDiskCountsWriteFailuresInARow(t *testing.T) {
 	full(true)
 	for i := 1; i <= spoolBackOffAfter; i++ {
 		noRoom(i)
+		if i < spoolBackOffAfter {
+			refused(i)
+		}
 	}
 	fullSpoolEnded(t, p)
 }
