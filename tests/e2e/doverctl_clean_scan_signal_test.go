@@ -361,13 +361,13 @@ func TestDoverctlConvertSignalDuringActiveScan(t *testing.T) {
 // the last group was handled said "every group was handled" without the "-n: nothing was moved"
 // that the message of a cut has. Input as last_group of TestDoverctlConvertSignalDuringActiveScan
 // with `doverctl -n convert hierarchy crc`. Expected: exit status 1, `every group was handled
-// (-n: nothing was moved)` on stderr, the reminder on stdout, the files below the group home
+// (-n: nothing was moved)` on stderr, no configuration reminder on stdout, the files below the group home
 // unchanged. **Fails** on c5de1d87 (the PR head): the old message, no reminder.
 func TestDoverctlConvertSignalDryRunLastGroup(t *testing.T) {
 	so := preloadShim(t, "scanhold", holdOpendirSource+scanHoldPart)
 	convertSignal(t, so, convertSignalCase{name: "dry_run_last_group", held: "e2e.zz",
 		args:   []string{"-n", "convert", "hierarchy", "crc"},
-		stderr: "every group was handled (-n: nothing was moved)", stdout: "Don't forget to set the new hash method in diablo.config"})
+		stderr: "every group was handled (-n: nothing was moved)", notStdout: "Don't forget to set the new hash method in diablo.config"})
 }
 
 // TestDoverctlConvertSignalMessages (D-311, #536 review r4, Haiku F1/F4, Opus N1): the message of
@@ -424,6 +424,7 @@ type convertSignalCase struct {
 	moved  bool // the over file of e2e.test is converted (else the files stay as they were)
 
 	notStderr  string                          // must not be on stderr
+	notStdout  string                          // must not be on stdout
 	moreStdout []string                        // also on stdout
 	anyFiles   bool                            // the files below the group home are not checked
 	setup      func(t *testing.T, home string) // more files, before the run
@@ -508,6 +509,9 @@ func convertSignal(t *testing.T, so string, tc convertSignalCase) {
 	}
 	if tc.stdout != "" && !strings.Contains(stdout.String(), tc.stdout) {
 		t.Errorf("%s: no %q on stdout", cmdline, tc.stdout)
+	}
+	if tc.notStdout != "" && strings.Contains(stdout.String(), tc.notStdout) {
+		t.Errorf("%s: unexpected %q on stdout", cmdline, tc.notStdout)
 	}
 	for _, m := range tc.moreStdout {
 		if !strings.Contains(stdout.String(), m) {

@@ -82,6 +82,12 @@ or
 .BR \-w )
 that exited 0, and set readergrouphash in diablo.config to the new
 method.
+Before switching methods or running
+.BR clean ,
+check each skipped group with a nonempty article range.
+Make sure it had no overview or that all its files have been converted.
+Even an over file at the new name that names the group does not prove
+that the old files were moved.
 A failed
 .BR convert ,
 or one run with
@@ -111,8 +117,8 @@ of groups) and
 Do not forget to set the new hash method in diablo.config. This change
 can be made before or after doverctl is run, but dreaderd must not run
 with the new method before the conversion: the over files it makes name
-their groups, and doverctl refuses a group whose new over file name holds
-such a file (see below).
+their groups, and when doverctl finds the source over file it refuses
+a group whose new over file name holds such a file (see below).
 When the destination is crc or md5 and a group's over file name in the
 new layout is already taken (by a group with the same hash, or by another
 file), the group gets the next free iteration, as dreaderd gives it: its
@@ -195,21 +201,44 @@ With a crc or md5 source, when the header names another group with the
 same hash (the group was never fed, or a second run looks for it under
 an iteration number that the first run raised), doverctl goes up to the next
 iteration, as dreaderd does, and converts the over file that names the
-group (one without a name, of version 1, is taken as the group's); a
-group with no such file has nothing to convert and is skipped.
+group (one without a name, of version 1, is taken as the group's).
+With any source method, a group with no source over file is skipped,
+subject to the check for files at higher iterations below.
+If the active file gives the group a nonempty article range (NE above
+zero and NB no greater than NE), doverctl reports the group even without
+.B \-v
+and counts it in the summary after a complete scan.
+A quiet group may have article numbers but no overview.
+If any such group is skipped and no selected group with a nonempty range
+has either a source over file or a destination over file naming it at
+its current iteration, doverctl exits 1.
+Check that you gave the right source method.
+Otherwise these skips alone do not make
+.B convert
+fail.
+A missing over file for an empty range needs no action.
 A signal while the active file is being read stops the conversion with
 status 1; the groups before the cut were handled, and a second run
 converts the rest.
 .B convert
 with
 .B clean
-skips the clean when a group was not converted, the run was
-interrupted, the conversion left a file that no group reads in the old
+skips the clean when a group was refused, a group with a nonempty range
+had no source over file (even on a repeat run with an over file at the
+destination), the run was interrupted, the conversion left a file that
+no group reads in the old
 layout (see above), or
 .B \-w
-limited the conversion to some groups, says so and exits 1: the files
-of the other groups are still in the old layout, and clean would remove
-them.
+limited the conversion to some groups, says so and exits 1.
+Files left in the old layout could be removed by the clean.
+Groups already converted stay converted.
+After checking the skipped groups, run
+.B convert
+without
+.B clean
+and follow the checks above before running
+.B clean
+on its own.
 A group without an over file at its iteration number but with one that
 names it a few iterations higher (left by a dreaderd killed before it
 wrote the iteration number, behind a colliding group that an earlier,

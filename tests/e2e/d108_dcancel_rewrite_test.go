@@ -30,11 +30,9 @@ func spoolFileOf(tb testing.TB, s *Site, id string) string {
 	return found
 }
 
-// D-108: dcancel stores the history offsets of the copied articles while it writes the rewritten
-// spool file, before that file is renamed over the old one. If the rewrite then fails, history
-// points into the old file at offsets of the rewritten one. Here the third article's spool header
-// is corrupted, so the rewrite stops after the second article was copied to offset 0, where the
-// cancelled first article is. The second article must still be read from its own data.
+// D-108: a failed rewrite must discard pending history stores. The third article's
+// header is corrupted; requesting its removal copies the first two unchanged, then
+// stops at the damaged header. The retained article must still read at its original offset.
 func TestDcancelFailedRewriteKeepsHistory(t *testing.T) {
 	s := NewSite(t, SiteOptions{})
 	ids := s.Inject(t, "e2e.test", 3)
@@ -56,7 +54,7 @@ func TestDcancelFailedRewriteKeepsHistory(t *testing.T) {
 	}
 
 	// the failed rewrite is an error: exit 1 (#538; dnocem -s keeps its notice then)
-	out, code := dcancelStatus(t, s, ids[0]+"\n", "-a")
+	out, code := dcancelStatus(t, s, ids[2]+"\n", "-a")
 	t.Logf("dcancel -a (exit %d):\n%s", code, out)
 	if code != 1 {
 		t.Errorf("dcancel -a with a failed spool rewrite: exit %d, want 1", code)

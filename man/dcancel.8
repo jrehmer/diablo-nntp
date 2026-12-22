@@ -6,13 +6,13 @@ dcancel \- Diablo program to cancel articles by hand
 .B \-a
 |
 .B \-h
+[
+.B \-u
+]
 |
 .B \-s
 |
 .B \-r
-[
-.B \-u
-]
 [
 .B \-n
 ]
@@ -53,12 +53,22 @@ Leading blanks are ignored, and anything after the first blank is ignored.
 marks the article's entry in the feeder's dhistory as expired, so the
 feeder no longer serves it and refuses it if it is offered again.
 .B \-s
-removes the article from the spool: every spool file that holds a
-cancelled article is rewritten without it (an emptied file is removed),
-and the history entry is updated to the new location.  Rewriting spool
+removes the article from the spool only if every retained article (one
+not being cancelled) keeps its original byte offset (position counted
+from the start of the file).  A rewrite that would move a retained
+article is refused: the original spool file and its history entries stay
+unchanged.  See EXIT STATUS below.  A retained article no longer in
+history is copied at its original offset without adding a history entry.
+Removing only final articles or emptying
+a file is allowed when no retained article moves.  An emptied file is
+removed, and history entries are updated after a successful rewrite or
+removal.  Rewriting spool
 files while diablo is writing to them is not recommended.
 .B \-a
-does both, and is the normal way to cancel on a feeder.
+does both, changing the history first, and is the normal way to cancel
+on a feeder.  If spool removal is refused or fails, the history
+cancellation remains in effect.  Copies already
+queued for an outgoing feed may still be sent.
 .PP
 .B \-r
 cancels the article in the reader's overview (header index) for the
@@ -80,11 +90,14 @@ Cancel in the reader overview; input lines are \fIgroup\fP:\fInumber\fP.
 .TP
 .B \-u
 Uncancel: clear the expired mark of the history entries instead
-(with \fB\-h\fP).
+(with \fB\-h\fP only).  Cannot be combined with \fB\-a\fP,
+\fB\-s\fP or \fB\-r\fP; these combinations exit 1 before changing
+history, spool files or reader overview.
 .TP
 .B \-n
-Report what would be cancelled ("Would cancel ...") without changing
-the history or the spool.
+Report the cancellations requested without changing the history,
+spool or reader overview.  With \fB\-a\fP or \fB\-s\fP, list candidate
+spool files without checking whether a retained article would move.
 .TP
 .BR \-v [\fIn\fP]
 Be more verbose, optionally with a level.
@@ -98,14 +111,25 @@ Use this diablo.config instead of the default.
 .B \-V
 Print the version and exit.
 .SH "EXIT STATUS"
-0 when every input line was handled; 1 for an illegal option or argument,
+0 if there was no error or refusal.  1 for an illegal option, argument
+or option combination,
 when a history entry could not be updated, when the spool directory could
 not be entered, and when a spool file could not be rewritten: it could
 not be opened, the new file could not be created, an article in it could
 not be read, uncompressed or written, or had no Message-ID, or the
-rewritten file could not be renamed into place (or the emptied one
-removed).  The old file then stays as it was, and its articles are not
-removed.  A Message-ID that is not in the history, and a
+rewritten file could not be renamed into place
+(or the emptied one removed).  If a selected article cannot be
+found in history when its spool record is read, dcancel also exits 1.
+The old file then stays as it was, and
+its articles are not removed.  These spool failures do not undo history
+cancellation already done by \fB\-a\fP.
+.PP
+2 when at least one spool file was left unchanged because a retained
+article would move and no other error occurred.  This applies with
+or without \fB\-h\fP, including \fB\-a\fP.  An error that gives
+status 1 takes precedence over a refusal in any file.
+.PP
+An input Message-ID not found in the initial history lookup, and a
 .B \-r
 line that cannot be cancelled, do not change it.
 Nor does a spool file that no longer exists (as when
