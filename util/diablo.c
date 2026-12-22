@@ -5156,7 +5156,8 @@ DoCommand(int ufd)
 	FILE *fi;
 	FILE *fo;
 
-	if ((fd = accept(ufd, (struct sockaddr *)&asin, &alen)) <= 0)
+	/* -1 is the error; 0 is a connection like any other (D-461) */
+	if ((fd = accept(ufd, (struct sockaddr *)&asin, &alen)) < 0)
 	    break;
 	fcntl(fd, F_SETFL, 0);
 	/*
