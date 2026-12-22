@@ -3287,6 +3287,82 @@ SendArticle(const char *data, int fsize, FILE *fo, int doHead, int doBody)
 #define	LAERR_DISTTAB		0x1000000	/* TAB in Distribution: where RFC 5536 allows none */
 #define	LAERR_BADDATE		0x2000000
 
+/*
+ * WireBodySpan() - after a line that ended with CRLF, return the length of
+ * the whole CRLF lines at the start of p and add their number to *lines.
+ * It stops at the end of the article, a line ended by a bare LF or a line
+ * that is not complete: those are left to the loop in LoadArticle().
+ */
+static int
+WireBodySpan(const char *p, int bytes, int *lines)
+{
+    const char *start = p;
+    const char *end = p + bytes;
+    const char *nl;
+
+    while ((nl = memchr(p, '\n', end - p)) != NULL) {
+	if (nl == p || nl[-1] != '\r' || (nl - p == 2 && *p == '.'))
+	    break;
+	++*lines;
+	p = nl + 1;
+    }
+    return(p - start);
+}
+
+/*
+ * WireBody() - after a body line that ended with CRLF, move the whole lines
+ * that follow in the input buffer to the article in one piece.  While bgets()
+ * would have to read more, read into the free space of the article instead;
+ * what follows the last whole line goes back to the input buffer.  Returns
+ * -1 if the read fails or the peer has closed, as for bgets().
+ */
+static int
+WireBody(Buffer *bi, Buffer *buffer, int *size, int *lines)
+{
+    int n = bi->bu_End - bi->bu_Beg;
+
+    /* the line that passes the limit is for LoadArticle() */
+    if (n > DOpts.FeederMaxArtSize - *size)
+	n = DOpts.FeederMaxArtSize - *size;
+    n = WireBodySpan(bi->bu_Data + bi->bu_Beg, n, lines);
+    bwrite(buffer, bi->bu_Data + bi->bu_Beg, n);
+    *size += n;
+    bi->bu_Beg += n;
+    bi->bu_NLScan = bi->bu_Beg;
+
+    while (bi->bu_CBuf == NULL) {
+	const char *tail = bi->bu_Data + bi->bu_Beg;
+	int tailLen = bi->bu_End - bi->bu_Beg;
+	char *dst = buffer->bu_Data + buffer->bu_End;
+	/* one byte stays free: only bwrite() handles a full buffer */
+	int room = buffer->bu_DataMax - buffer->bu_End - 1;
+
+	if (room > DOpts.FeederMaxArtSize - *size)
+	    room = DOpts.FeederMaxArtSize - *size;
+	if (room > bi->bu_DataMax)
+	    room = bi->bu_DataMax;	/* all of it may have to go back */
+	if (room - tailLen < 64 * 1024 || tailLen > 1024 ||
+				memchr(tail, '\n', tailLen) != NULL)
+	    break;
+
+	memcpy(dst, tail, tailLen);
+	errno = 0;
+	n = read(bi->bu_Fd, dst + tailLen, room - tailLen);
+	if (n <= 0)
+	    return(-1);
+	tailLen += n;
+	n = WireBodySpan(dst, tailLen, lines);
+	buffer->bu_End += n;
+	*size += n;
+	bi->bu_Beg = bi->bu_NLScan = 0;
+	bi->bu_End = tailLen - n;
+	memcpy(bi->bu_Data, dst + n, bi->bu_End);
+	if (n == 0)
+	    break;	/* a long line, or one that comes in small parts */
+    }
+    return(0);
+}
+
 int
 LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *rejBuf, char *artType)
 {
@@ -4019,6 +4095,17 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    bodyLines++;
 		}
 		bwrite(buffer, p, bytes);
+		/*
+		 * No option needs to see each line of a wire format body:
+		 * take the lines after this one together.
+		 */
+		if (!inHeader && thisCrlf && DOpts.WireFormat && !headerOnly &&
+			!DOpts.FeederArtTypes && BodyFilterFd == -1 &&
+			!delay_counter_max && !DOpts.RejectArtsWithNul &&
+			!DOpts.RejectArtsWithBareCR &&
+			DOpts.FeederMaxArtSize > 0 &&
+			WireBody(bi, buffer, &size, &artLines) < 0)
+		    break;
 	    }
 	} /* while bgets */
 
