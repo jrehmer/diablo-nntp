@@ -31,16 +31,17 @@ func needPostCache(t *testing.T) {
 	}
 }
 
-// replaceHistory runs dhisexpire -a without a backup and checks that a feed child still has
-// the old, removed history open right after it.
+// replaceHistory runs dhisexpire -a without a backup, after a check that a feed child has the
+// history open: a removed history that no child has open later was closed by it. (Whether it
+// is still open right after dhisexpire is not checked: the child may have looked by then.)
 func replaceHistory(t *testing.T, s *Site) (hist string) {
 	t.Helper()
 	hist = s.Dir + "/dhistory"
+	if got := childFds(t, s.Proc.Pid(), func(file string) bool { return file == hist }); len(got) == 0 {
+		t.Fatal("the feed child does not have the history open; the test does not see what it should")
+	}
 	if out, err := s.TryRun("dhisexpire", "-a", "-o", "0", hist); err != nil {
 		t.Fatalf("dhisexpire -a: %v\n%s", err, out)
-	}
-	if got := deletedSpoolFds(t, s.Proc.Pid(), hist); len(got) == 0 {
-		t.Fatal("the feed child has no removed history open after dhisexpire -a; the test does not see what it should")
 	}
 	return hist
 }
@@ -97,7 +98,7 @@ func TestFeederCachedChecksFollowNewHistory(t *testing.T) {
 // name. A session that looks for a new history must not wait for one then, or end: the commands
 // that do not use the history are answered as before, and after dhisexpire -u the session has a
 // usable history again. "own": the dead file is the one the session has open. "newer": it is a
-// new one, installed by dhisexpire -a just before, that the session has not switched to yet.
+// new one, installed by dhisexpire -a just before, that the session has not used yet.
 func TestFeederDeadHistoryNotReplaced(t *testing.T) {
 	needPostCache(t)
 	for _, c := range []struct {
