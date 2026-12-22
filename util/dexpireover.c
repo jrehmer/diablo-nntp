@@ -803,25 +803,24 @@ rescanActive(void)
 /*
  * An expired or cancelled row can carry a full receipt. Both markers
  * remain negative and retain their receive time and Message-ID hash.
+ * dnocem also needs the cancelled header's offset and length on retry.
+ * Store the low 31 bits in a negative oa_Lines (never written by the
+ * feed) and bias the high 32 bits into the signed range of oa_ArtSize.
  */
 static void
 tagReceipt(OverArt *oa, artno_t no)
 {
-    oa->oa_Bytes = -1;
-    oa->oa_SeekPos = -1 - (no >> 62);
-    oa->oa_ArtSize = no & OA_ARTNOMASK;
-    oa->oa_Lines = (no >> 31) & OA_ARTNOMASK;
+    oa->oa_Lines = -1 - OA_ARTNOSET(no);
+    oa->oa_ArtSize = (no >> 31) + INT_MIN;
 }
 
 static artno_t
 expiredReceiptNo(const OverArt *oa)
 {
-    if ((oa->oa_ArtNo != -2 && oa->oa_ArtNo != -1) || oa->oa_Bytes != -1 ||
-	(oa->oa_SeekPos != -1 && oa->oa_SeekPos != -2) ||
-	oa->oa_ArtSize < 0 || oa->oa_Lines < 0)
+    if ((oa->oa_ArtNo != -2 && oa->oa_ArtNo != -1) || oa->oa_Lines >= 0)
 	return(0);
-    return(((artno_t)(-1 - oa->oa_SeekPos) << 62) |
-	   ((artno_t)oa->oa_Lines << 31) | oa->oa_ArtSize);
+    return((((artno_t)oa->oa_ArtSize - INT_MIN) << 31) |
+	   (-1 - oa->oa_Lines));
 }
 
 /*
@@ -863,7 +862,7 @@ expireOverArt(int fd, off_t pos, OverArt *snapshot, artno_t receipt)
 }
 
 /*
- * createTempFile() - create a temporary file of RewriteData() (the new
+ * createTempFile() - temporary file of ResizeGroup() or RewriteData() (the new
  * over. file or a new data. file under its ".<name>"), opened read-write.
  * Whatever is at path is unlinked first, a regular file left by an
  * interrupted -R or a symlink, and the file is created with O_EXCL, so a
@@ -1361,7 +1360,7 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 	while ((den2 = readdir(dir2)) != NULL) {
 	    /*
 	     * delete junk files from previously interrupted
-	     * dexpireover -R
+	     * dexpireover resize or rewrite
 	     */
 	    if (tempRewriteName(path, den2->d_name)) {
 		/*
@@ -1763,7 +1762,7 @@ tempNameIs(const char *group, int gftype, artno_t artBase, int iter, int gz,
  * tempRewriteName() - name, in the directory dirPath below the group home,
  * is a temporary file of dexpireover: a '.' followed by exactly the name of
  * an over or data file of the configured layout in that directory, as
- * RewriteData() and rewriteDataFile() create them (createTempFile(),
+ * ResizeGroup(), RewriteData() and rewriteDataFile() create them (createTempFile(),
  * "." + GFName()), or by a data file name and ".gz", as diablo_minigzip()
  * writes the compressed copy of a data file:
  *
@@ -2581,19 +2580,17 @@ dataFileStale(Group *group, artno_t artBase, const char *path, int *dataEntries,
     if (dataEntries)
 	*dataEntries = de;
     if (removeFile && ForReal) {
-	struct stat named;
-
-	dataFd = open(path, O_RDONLY | O_NONBLOCK);
-	if (dataFd < 0) {
-	    /* A dangling data link has no writer to lock. Keep the old
-	     * stale-name cleanup for the link itself. */
-	    if (errno != ENOENT || lstat(path, &opened) < 0 || !S_ISLNK(opened.st_mode))
-		goto done;
-	} else if (hflock(dataFd, 0, XLOCK_SH | XLOCK_NB) < 0 ||
-	    fstat(dataFd, &opened) < 0 || !S_ISREG(opened.st_mode) ||
-	    stat(path, &named) < 0 || opened.st_dev != named.st_dev ||
-	    opened.st_ino != named.st_ino)
+	if (lstat(path, &opened) < 0)
 	    goto done;
+	if (S_ISREG(opened.st_mode)) {
+	    struct stat locked;
+
+	    dataFd = open(path, O_RDONLY | O_NONBLOCK);
+	    if (dataFd < 0 || hflock(dataFd, 0, XLOCK_SH | XLOCK_NB) < 0 ||
+		fstat(dataFd, &locked) < 0 || opened.st_dev != locked.st_dev ||
+		opened.st_ino != locked.st_ino)
+		goto done;
+	}
     }
     rec = KPDBReadRecord(KDBActive, group->gr_GroupName, KP_LOCK, &recLen);
     if (rec == NULL) {
@@ -2646,7 +2643,7 @@ stale:
 
 	/* Compression or restoration may have changed the name while
 	 * we waited for the active record and slot locks. */
-	if (!ForReal || ((dataFd < 0 ? lstat(path, &named) : stat(path, &named)) == 0 &&
+	if (!ForReal || (lstat(path, &named) == 0 &&
 	    opened.st_dev == named.st_dev && opened.st_ino == named.st_ino))
 	    removeStaleDataFile(group, artBase, path);
     }
@@ -3224,7 +3221,7 @@ hasReceipt(ReceiptScan *scan, const OverArt *oa, artno_t no)
 	    return(1);
     } else if (oa->oa_ArtNo != -1 && oa->oa_ArtNo != -2) {
 	return(0);
-    } else if (len == -1) {
+    } else if (oa->oa_Lines < 0) {
 	return(expiredReceiptNo(oa) == no);
     }
     if (pos < 0 || len <= 0 || len > OVER_HMAPSIZE / 2)
@@ -3277,7 +3274,7 @@ static void
 saveMarker(ReceiptScan *scan, int fd, long long index, OverArt *oa)
 {
     if (ForReal && (oa->oa_ArtNo == -1 || oa->oa_ArtNo == -2) &&
-	oa->oa_Bytes > 0) {
+	oa->oa_Lines >= 0 && oa->oa_Bytes > 0) {
 	artno_t no = slotReceiptNo(scan, oa, index);
 
 	if (no > 0)
@@ -3289,25 +3286,14 @@ saveMarker(ReceiptScan *scan, int fd, long long index, OverArt *oa)
 static void
 findGapProof(Group *group, int fd, const OverArt *map, ReceiptScan *scan, time_t now)
 {
-    const char *rec;
-    int recLen;
     int slots = scan->oh->oh_MaxArts;
     artno_t no;
 
-    if (now <= GAP_WAIT_SECS)
+    if (now <= GAP_WAIT_SECS || hflock(fd, 0, XLOCK_SH) < 0)
 	return;
-    rec = KPDBReadRecord(KDBActive, group->gr_GroupName, KP_LOCK, &recLen);
-    if (rec == NULL)
-	return;
-    if (strtol(KPDBGetField(rec, recLen, "ITER", NULL, "0"), NULL, 10) !=
-	group->gr_Iter || hflock(fd, 0, XLOCK_SH) < 0) {
-	KPDBUnlock(KDBActive, rec);
-	return;
-    }
-    /* A writer waiting on the structural lock may already have advanced
-     * NE. Keep the range that was actually copied during a resize. */
-    KPDBUnlock(KDBActive, rec);
-    /* Search from the high end. Only the highest old receipt matters. */
+    /* Use the range already read under the active record lock. A writer
+     * waiting on the structural lock may have advanced NE since then.
+     * Only the highest old receipt in this index matters. */
     for (no = group->gr_EndNo; no > 0 && group->gr_EndNo - no < slots; --no) {
 	const OverArt *oa = &map[no % slots];
 
@@ -3821,6 +3807,9 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 		if (hasReceipt(&scan, oa, artNo)) {
 		    oaBaseNew[i] = *oa;
 		    tagReceipt(&oaBaseNew[i], artNo);
+		    /* The rewrite omits cancelled and expired headers. */
+		    oaBaseNew[i].oa_SeekPos = -1;
+		    oaBaseNew[i].oa_Bytes = -1;
 		}
 		continue;
 	    }
@@ -4649,7 +4638,7 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 	if (ForReal) {
 	    OverHead next = *oh;
 	    char name[PATH_MAX];
-	    char temp[] = ".resize-XXXXXX";
+	    char temp[PATH_MAX + 1];
 	    int tfd = -1;
 	    int ok = 1;
 	    long long obsize = (long long)newSize * sizeof(OverArt);
@@ -4666,7 +4655,8 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 		next.oh_DataEntries = OldDataEntries;
 	    }
 	    next.oh_MaxArts = newSize;
-	    tfd = mkstemp(temp);
+	    snprintf(temp, sizeof(temp), ".%s", name);
+	    tfd = createTempFile(temp);
 	    if (tfd < 0)
 		ok = 0;
 	    else {
