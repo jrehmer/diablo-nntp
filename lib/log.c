@@ -435,15 +435,22 @@ vlogit(int priority, const char *ctl, va_list va)
 	char buf[1024];
 	va_list cp;
 	size_t n;
+	char *q;
 
 	n = snprintf(buf, sizeof(buf), "%s: ", GeneralLog.Ident);
 	va_copy(cp, va);
 	vsnprintf(buf + n, sizeof(buf) - n - 1, ctl, cp);
 	va_end(cp);
+	/* one line for each message, as in the log file (VLog()) */
 	n = strlen(buf);
-	if (buf[n - 1] != '\n')		/* some messages end in one */
-	    strcpy(buf + n, "\n");
-	(void)WriteAll(LogCopyFd, buf, strlen(buf));
+	while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
+	    buf[--n] = 0;
+	for (q = buf; *q; ++q) {
+	    if (*q == '\n' || *q == '\r')
+		*q = ' ';
+	}
+	strcpy(buf + n, "\n");
+	(void)WriteAll(LogCopyFd, buf, n + 1);
     }
     VLog(&GeneralLog, priority, ctl, va);
 }

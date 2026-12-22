@@ -160,7 +160,7 @@ func TestVserverAccessFileBadLastLine(t *testing.T) {
 // in an accessfile and in dreader.access.
 var vserverAccessUnusableLines = []struct{ name, line, log, logMain string }{
 	{"access alone", "access\n", "Invalid readerdef in", "Missing value/label for access"},
-	{"access alone, CRLF", "access\r\n", "Invalid readerdef in", "Invalid access definition : access"},
+	{"access alone, CRLF", "access\r\n", "Invalid readerdef in", "Missing value/label for access  in"},
 	{"no readerdef", "access 127.0.0.1\n", "Invalid readerdef in", "Invalid readerdef for access 127.0.0.1"},
 	{"no readerdef, CRLF", "access 127.0.0.1\r\n", "Invalid readerdef in", "Invalid readerdef for access 127.0.0.1"},
 	{"hash for the readerdef", "access 127.0.0.1 # rp\n", "Invalid readerdef in", `readerdef "#" is not defined`},
