@@ -828,6 +828,7 @@ TestOverToolsTopLevelRemovedGroup 1.14
 TestOverToolsTopLevelSwitch 1.40
 TestOverToolsTopLevelSymlinks 0.60
 TestOverviewActiveBeforeSlot 0.28
+TestOverviewExpiryAdvancesQuietCanceledGroup 0.11
 TestOverviewExpiryBoundsMissingNumber 7.07
 TestOverviewExpiryChecksEachDataRange 0.30
 TestOverviewExpiryGapProofSurvivesShortRetention 0.22
@@ -836,6 +837,7 @@ TestOverviewExpiryKeepsLateArticle 0.82
 TestOverviewExpiryKeepsPendingWriter 0.40
 TestOverviewExpiryLeavesBusyDataFile 0.08
 TestOverviewExpiryPassesOldNumberGap 0.86
+TestOverviewExpiryProvesWrappedReceipt 0.29
 TestOverviewLargeForwardJumpStored 0.06
 TestOverviewLateBacklogKeepsNewest 2.61
 TestOverviewLateSlotAfterCancel 0.07
