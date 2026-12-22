@@ -443,7 +443,7 @@ TestDnewslinkGoneNoCheck 0.04
 TestDnewslinkGoneStreaming 0.04
 TestDnewslinkGreetingRefusedFallback 3.64
 TestDnewslinkGreetingWaitTerminated 0.16
-TestDnewslinkIdleConnectionClosed 3.62
+TestDnewslinkIdleConnectionClosed 9.11
 TestDnewslinkIhave437Rejects 0.01
 TestDnewslinkIHAVEFallback 0.04
 TestDnewslinkIHAVERefusedNotRead 0.04
@@ -475,6 +475,7 @@ TestDnewslinkReconnectAfterAllAddressesFailed 2.07
 TestDnewslinkRefileKeepsFlags 0.01
 TestDnewslinkRejectsExcessiveBatchTemplateWidth 0.00
 TestDnewslinkRejectsInvalidBatchTemplate 0.00
+TestDnewslinkReplacementOptions 8.00
 TestDnewslinkSkippedInFailedPass 0.20
 TestDnewslinkSmallMaxstream 5.02
 TestDnewslinkSocketModeFailure 1.71
