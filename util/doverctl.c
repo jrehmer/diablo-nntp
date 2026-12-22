@@ -1299,8 +1299,10 @@ ConvertHash(const char *group, GroupHashType *srcHash, GroupHashType *dstHash, i
      * L1: another group's, as dreaderd would still see it): the group's
      * files are those of the first iteration that has no such file (also
      * when a dreaderd killed before its ITER write left them above the ITER,
-     * D-319).  No file there: the group has none to convert, it is
-     * skipped (#537 r1 F1).  A header of version 1 has no group name and
+     * D-319).  No file there: an empty group has none to convert.  A
+     * nonempty group must already have its over file at the current
+     * destination name, or the source method may be wrong.  A header of
+     * version 1 has no group name and
      * tells nothing: the file is taken as the group's, as dreaderd takes it.
      */
     for (srcIter = iter; ; ++srcIter) {
@@ -1351,6 +1353,24 @@ ConvertHash(const char *group, GroupHashType *srcHash, GroupHashType *dstHash, i
 		if (rh < 0) {
 		    printf("Cannot convert %s: no over file at iteration %d, and the owner of %s above it cannot be told (%s), nothing moved: if it is the group's, set its ITER to %06d in the active file (dkp), else move it away, and run convert again\n",
 							group, srcIter, ovDst, why, n);
+		    ++Failures;
+		    return;
+		}
+	    }
+	    /*
+	     * A wrong source method can miss a nonempty group's files.  Treat
+	     * that as a failure so a combined clean cannot remove them.  A
+	     * completed conversion is safe to repeat: data moves before the
+	     * over file, and its header must name this group at its current
+	     * destination iteration.  A path alone (or a version 1 header)
+	     * does not establish ownership.  Do not search for or reconstruct
+	     * missing files here.
+	     */
+	    if (endNo > 0 && begNo <= endNo) {
+		snprintf(ovDst, sizeof(ovDst), "%s", GFName(group, GRPFTYPE_OVER, 0, 1, iter, dstHash));
+		if (OverPathGroup(ovDst, group, NULL, 0, NULL, 0) != 1) {
+		    printf("Cannot convert %s: source over file %s not found and no destination over file naming the group at %s, nothing moved: check the source method and the group's active range\n",
+							group, path1, ovDst);
 		    ++Failures;
 		    return;
 		}
