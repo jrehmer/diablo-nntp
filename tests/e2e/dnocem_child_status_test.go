@@ -151,7 +151,7 @@ func TestDnocemSigchldIgnoredChildStatus(t *testing.T) {
 	ids := s.Inject(t, "e2e.test", 3)
 
 	t.Run("gpgv exit 0 and dcancel -s", func(t *testing.T) {
-		dir, path := queueFeederNotice(t, s, k, "feeder-exit0", "e2e-1", ids[2])
+		dir, path := queueFeederNotice(t, s, k, "feeder-exit0", "e2e-1", ids[0])
 		out, code := runQueueWrapped(t, s, wrapper, "-G", goodsigGpgv(t, s, 0), "-Q", dir, "-h", "-s")
 		want := "history: 1 expired, 0 not in history, 0 refused ahead; spool: 1 to dcancel -s\n"
 		if code != 0 || !strings.Contains(out, want) {
@@ -163,10 +163,10 @@ func TestDnocemSigchldIgnoredChildStatus(t *testing.T) {
 		if exists(path) {
 			t.Errorf("the accepted notice is still queued")
 		}
-		if spoolHas(t, s, "body of "+ids[2]) {
-			t.Errorf("the spool still has %s", ids[2])
+		if spoolHas(t, s, "body of "+ids[0]) {
+			t.Errorf("the spool still has %s", ids[0])
 		}
-		expectArticle(t, s, ids[2], 430)
+		expectArticle(t, s, ids[0], 430)
 	})
 
 	t.Run("gpgv exit 1", func(t *testing.T) {

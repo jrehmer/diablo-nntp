@@ -2730,7 +2730,7 @@ Fixed (this PR): a 436, to the offer or after the article, is handled as the 431
 The `-n` manual paragraph now says that the value is added to the remote article number before storing, subject to the existing percentage limit. A small addition does not limit a large remote jump; `-P` limits the increase. Documentation only; no new runtime test.
 
 ### D-504 dcancel spool rewrite can move queued article offsets
-`rewriteFile()` now refuses a spool rewrite if any retained article would move from its original offset. A safe tail or whole-file removal can still finish. On refusal the old spool file stays intact and the temporary copy is removed. With `-a`, requested history entries are expired first even if physical removal is refused; a queued canceled copy may still be sent. Tests: `TestDcancelPreservesQueuedOffsets`, `TestDcancelEqualSizeRefusal`, `TestDcancelFailedTempWritePreservesSpool`, `TestDnocemSpoolRefusalKeepsNotice`.
+`rewriteFile()` now refuses a spool rewrite if any retained article would move from its original offset. A safe tail or whole-file removal can still finish. On refusal the old spool file stays intact and the temporary copy is removed. With `-a`, requested history entries are expired first even if physical removal is refused; a queued canceled copy may still be sent. Tests: `TestDcancelPreservesQueuedOffsets`, `TestDcancelEqualSizeRefusal`, `TestDcancelFailedTempWritePreservesSpool`.
 
 ### D-505 dcancel unexpire can be combined with spool or reader cancellation
 `main()` now refuses `-u` with `-a`, `-s`, or `-r` before opening history or changing files. `-h -u` remains the history-only form. Tests: `TestDcancelUnexpireRejectsSpool`, `TestDcancelUnexpireRejectsReader`.

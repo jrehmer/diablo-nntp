@@ -631,24 +631,24 @@ func TestDnocemFeeder(t *testing.T) {
 
 	p.ExpectCmd(205, "QUIT")
 
-	// -s: dcancel -s removes the final article without moving retained articles (a new connection: a feeder
+	// -s: dcancel -s removes the second article from the spool (a new connection: a feeder
 	// child may keep the spool file it read open, and dcancel renames a new file over it)
-	notice2 := nocemArticle(k.clearsign(t, nocemIssuer, nocemText(nocemFields{id: "e2e-2"}, ids[2]+" e2e.test")))
+	notice2 := nocemArticle(k.clearsign(t, nocemIssuer, nocemText(nocemFields{id: "e2e-2"}, ids[1]+" e2e.test")))
 	out = mustDnocem(t, s, k, notice2, "-h", "-s", "-v")
 	if !strings.Contains(out, "spool: 1 to dcancel -s") {
 		t.Errorf("dnocem -h -s: want 1 to dcancel -s")
 	}
-	if spoolHas(t, s, "body of "+ids[2]) {
-		t.Errorf("with -s the spool still has %s", ids[2])
+	if spoolHas(t, s, "body of "+ids[1]) {
+		t.Errorf("with -s the spool still has %s", ids[1])
 	}
 	p = s.Peer(t)
-	if code, line := p.Cmd("ARTICLE %s", ids[2]); code != 430 {
-		t.Errorf("ARTICLE %s after dnocem -h -s: %s, want 430", ids[2], line)
+	if code, line := p.Cmd("ARTICLE %s", ids[1]); code != 430 {
+		t.Errorf("ARTICLE %s after dnocem -h -s: %s, want 430", ids[1], line)
 	}
-	if code, line := p.Cmd("ARTICLE %s", ids[1]); code != 220 {
-		t.Errorf("ARTICLE %s (not listed): %s, want 220", ids[1], line)
-	} else if body := p.ReadDotLines(); !containsLine(body, "body of "+ids[1]) {
-		t.Errorf("ARTICLE %s: %q", ids[1], body)
+	if code, line := p.Cmd("ARTICLE %s", ids[2]); code != 220 {
+		t.Errorf("ARTICLE %s (not listed): %s, want 220", ids[2], line)
+	} else if body := p.ReadDotLines(); !containsLine(body, "body of "+ids[2]) {
+		t.Errorf("ARTICLE %s: %q", ids[2], body)
 	}
 	p.ExpectCmd(205, "QUIT")
 }
