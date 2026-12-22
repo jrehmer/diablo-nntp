@@ -254,7 +254,7 @@ func TestPgpverifyPathHome(t *testing.T) {
 				o := readerProc(s, "[127.0.0.1]:"+port)
 				o.Env = nil // proc adds Env to the test's environment: no DIABLO_CONFIG_PATH
 				o.Args = append(o.Args, "-C", "diablo.config", "-b", listenFDArg)
-				s.Proc = startOnListener(t, listenOn(t, s.Addr), o, s.Addr)
+				s.Proc = startOnListener(t, listenOn(t, s), o, s)
 			} else {
 				startReader(t, s, "[127.0.0.1]:"+port)
 			}

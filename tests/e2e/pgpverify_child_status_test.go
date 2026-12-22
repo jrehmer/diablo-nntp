@@ -122,7 +122,7 @@ func pgpvStartReaderSigchldIgnored(t *testing.T, s *Site, wrapper string) {
 	o := readerProc(s, "[127.0.0.1]:"+port)
 	o.Args = append(append([]string{o.Path}, o.Args...), "-b", listenFDArg)
 	o.Path = wrapper
-	s.Proc = startOnListener(t, listenOn(t, s.Addr), o, s.Addr)
+	s.Proc = startOnListener(t, listenOn(t, s), o, s)
 }
 
 // pgpvWant checks the result of the newgroup: e2e.new made or not, and that the control log

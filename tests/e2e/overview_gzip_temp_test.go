@@ -106,7 +106,7 @@ func TestCompressedOverviewFullTempKeepsReader(t *testing.T) {
 			}
 			t.Logf("compressed blocks: %d", len(gz))
 
-			l := listenOn(t, s.Addr)
+			l := listenOn(t, s)
 			o := readerProc(s, "[127.0.0.1]:"+s.Addr[strings.LastIndex(s.Addr, ":")+1:])
 			o.Args = append(o.Args, "-b", listenFDArg)
 			// root of the namespace for the mount only, then the same user as before (dreaderd as
@@ -114,7 +114,7 @@ func TestCompressedOverviewFullTempKeepsReader(t *testing.T) {
 			o.Args = append([]string{"-Urm", "sh", "-c", tc.tmp + ` && exec "$0" "$@"`, un, "-U",
 				"--map-user=" + strconv.Itoa(os.Getuid()), "--map-group=" + strconv.Itoa(os.Getgid()), o.Path}, o.Args...)
 			o.Path = un
-			s.Proc = startOnListener(t, l, o, s.Addr)
+			s.Proc = startOnListener(t, l, o, s)
 			pid := readerPids(t, s, 1)[0]
 			mi, _ := os.ReadFile(fmt.Sprintf("/proc/%d/mountinfo", pid))
 			for _, m := range strings.Split(string(mi), "\n") {
