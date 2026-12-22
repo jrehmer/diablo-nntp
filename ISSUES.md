@@ -2716,8 +2716,8 @@ Fixed (this PR): a 436, to the offer or after the article, is handled as the 431
 Tests: `TestOverviewResizeKeepsLiveRange`.
 
 ### D-492 Overview expiry can advance the first number past a pending article
-`util/dexpireover.c`, `ExpireByDays(), ExpireBySpool(), ExpireFromFile() and active writeback`: Expiry could pass an unfilled slot while its article was being written, then publish a first article number above the accepted article. It now retains unresolved gaps and rechecks the current range before writeback and stale-data decisions. Unresolved gaps can keep the first number lower and delay cleanup until filled or displaced by the index capacity.
-Tests: `TestOverviewExpiryKeepsLateArticle and TestOverviewExpiryKeepsPendingWriter`.
+`util/dexpireover.c`, `ExpireByDays(), ExpireBySpool(), ExpireFromFile() and active writeback`: Expiry could pass an unfilled slot while its article was being written, then publish a first article number above the accepted article. It now retains unresolved gaps and rechecks the current range before writeback and stale-data decisions. A gap holds up cleanup until it is filled, falls outside the index or a higher article is known to have arrived more than a day ago. Expiry keeps that number and receipt time in the expired slot even for groups with shorter retention.
+Tests: `TestOverviewExpiryKeepsLateArticle`, `TestOverviewExpiryKeepsPendingWriter`, `TestOverviewExpiryPassesOldNumberGap`, `TestOverviewExpiryIgnoresMarkerFromPreviousRing`, `TestOverviewExpiryGapProofSurvivesShortRetention` and `TestOverviewExpiryBoundsMissingNumber`.
 
 ### D-493 Overview resizing keeps its exclusive lock during ordinary expiry
 `util/dexpireover.c`, `ResizeGroup() and ProcessOverviewFile()`: The exclusive structural lock remained held after resizing, blocking readers that opened the group during ordinary expiry. Ordinary expiry reopens the completed replacement with a shared structural lock. For a requested data rewrite the new index is locked exclusively before publication and stays locked through the rewrite.

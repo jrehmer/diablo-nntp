@@ -852,6 +852,10 @@ sharing: they contain system/process names and test-site log contents.
 | `TestOverviewResizeKeepsLiveRange` | dexpireover | D-491: automatic reductions preserve live entries after 100 more articles arrive, including at non-power-of-two capacities and with an explicit minimum. |
 | `TestOverviewExpiryKeepsLateArticle` | dexpireover | D-492, Linux /proc locks: a late slave article arrives while expiry is busy with another group; its accepted overview entry remains visible. |
 | `TestOverviewExpiryKeepsPendingWriter` | dexpireover | D-492: a numbered article waits before writing its slot during expiry; its accepted entry remains visible. |
+| `TestOverviewExpiryPassesOldNumberGap` | dexpireover | D-492: a higher old receipt lets expiry pass a missing number with and without a rewrite. |
+| `TestOverviewExpiryIgnoresMarkerFromPreviousRing` | dexpireover | D-492: a marker from a previous turn of the index cannot hide a late article. |
+| `TestOverviewExpiryGapProofSurvivesShortRetention` | dexpireover | D-492: after a six-hour expiry and rewrite, the next expiry can still tell when a higher article arrived. |
+| `TestOverviewExpiryBoundsMissingNumber` | dexpireover | D-492: 40 daily runs with a permanent gap keep five days of live articles and reclaim old data files. |
 | `TestOverviewResizeReleasesExclusiveLock` | dexpireover | D-493, Linux: a bounded mapping barrier checks the shared structural lock after a real resize. |
 | `TestOverviewResizeFailureRetainsIndex` | dexpireover | D-494: marked ENOSPC injection targets index replacement writes; failure preserves original bytes and accepted articles; success control. |
 | `TestOverviewRewriteContinuesAfterNumberAssigned` | dexpireover | D-495, Linux: a bounded mapping barrier admits another number before rewrite and requires the rebuild message and checks that the assigned article survives. |
