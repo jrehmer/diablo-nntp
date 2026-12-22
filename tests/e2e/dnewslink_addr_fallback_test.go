@@ -490,7 +490,7 @@ func TestDnewslinkLookupFailsAfterConnect(t *testing.T) {
 // on FreeBSD when it is over its limit of resets per second; D-464). Expected: one connection
 // to the silent server, the rest of the pass still tried ("two": one failed connect to
 // 127.0.0.1), "no more passes: the greeting waits took 2.", and dnewslink exits well within 10
-// s. Fails on 96f53fe1: five passes, five connections to the silent server (about 14 s).
+// s. Fails on 96f53fe1: five passes, five connections to the silent server (about 14 s; "two" about 24 s where 127.0.0.1 gives no answer).
 func TestDnewslinkPassesStopAfterGreetingWaits(t *testing.T) {
 	for _, tc := range []string{"one", "two"} {
 		t.Run(tc, func(t *testing.T) {
