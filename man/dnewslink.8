@@ -190,7 +190,8 @@ to feed out.  DSpoolout usually specifies 32 here.  If there are more then
 32 batch files or if dnewslink gets interrupted before completion, dspoolout
 will simply start another one.  For realtime batches dspoolout specifies a
 higher number which reflects the number of new queue files it is allowed to
-rotate through before exiting.  For queue-delayed batches (queueskip option in
+rotate through before exiting.  A realtime dnewslink that exits for this
+reason has dspoolout start its replacement at once.  For queue-delayed batches (queueskip option in
 dnewsfeeds), dspoolout will specify an appropriate number based on the
 number of queue files.
 
