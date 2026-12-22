@@ -484,6 +484,7 @@ TestDnewslinkUnreadableIHAVE 0.04
 TestDnocemNoSignatureInBlock 0.86
 TestDnocemReaderRepeatedNewsgroup 2.43
 TestDnocemSpoolExpiredArticle 25.45
+TestDnocemSpoolRefusal 1.77
 TestDoutqRunning 0.15
 TestDoverctlCleanCrcHashCollision 0.15
 TestDoverctlCleanFollowsOldNameSymlink 0.15
@@ -819,6 +820,7 @@ TestNocemReaderFetch 0.83
 TestNocemReaderFetchSpoolStalls 101.63
 TestNocemReaderFromDiablo 0.59
 TestNocemReaderHeadFeedDropLogged 0.30
+TestNocemTriggerFeederSpoolRefusal 0.70
 TestNocemTriggerQueueFullNoSignature 24.09
 TestNocemTriggerReaderNoSignatureInBlock 6.89
 TestNocemTriggerReaderRepeatedNewsgroup 2.55
