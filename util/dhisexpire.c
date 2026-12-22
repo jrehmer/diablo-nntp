@@ -733,12 +733,27 @@ CopyNew(void)
     close(nfd);
 }
 
-/* Put the new history (or its -m copy) at FileName. */
+/*
+ * Put the new history (or its -m copy) at FileName.
+ *
+ * Once the rename succeeds the old history must stay dead: only the dead
+ * magic tells the processes that have it open to switch to the new one.
+ * Alive again it would get their adds, and those would be lost.  So the
+ * signals that mark it alive (sigDead()) are ignored from before the
+ * rename on.  One that came earlier has ended the run with the old history
+ * in place; after the rename the new one is installed, and the run goes on
+ * to its normal end.  A rename that fails still marks the old history
+ * alive, in Fail().
+ */
 void
 InstallNew(void)
 {
+    rsignal(SIGINT, SIG_IGN);
+    rsignal(SIGHUP, SIG_IGN);
+    rsignal(SIGTERM, SIG_IGN);
     if (rename(FileCopy ? InstallTmp : NewFileName, FileName) == -1)
 	Fail(NewFileName, "Unable to rename new history");
+    DeadFd = -1;	/* replaced: not for Fail() to mark alive either */
     InstallTmp[0] = 0;
     if (FileCopy)
 	remove(NewFileName);
