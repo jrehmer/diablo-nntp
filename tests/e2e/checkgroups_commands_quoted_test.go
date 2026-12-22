@@ -30,6 +30,7 @@ var cmdQuoteCases = []struct{ name, group, desc, gone string }{
 	{"single quote", "e2e.first", `It's the first group.`, "e2e.gone"},
 	{"all at once", "e2e.first", "Say \"hi\", pay $5 for `id` and it's done.", "e2e.gone"},
 	{"names with a semicolon", "e2e.first;echo", "A plain description.", "e2e.gone;echo"},
+	{"description starting with -C", "e2e.first", "-C programming.", "e2e.gone"},
 }
 
 // cmdQuoteModes: the dcontrol.ctl lines after the checkgroups line. With cgGroupLines the 13
@@ -137,10 +138,13 @@ func TestCheckgroupsCommandsQuoted(t *testing.T) {
 // list has them: the new group with its description, e2e.flip moderated with its description,
 // gone removed. The plain case passes before the quoting too; the others fail: the shell
 // dropped the double quotes and $5 and put the output of id in the descriptions, and the
-// semicolon ended the commands, which made e2e.first and left e2e.gone;echo.
+// semicolon ended the commands, which made e2e.first and left e2e.gone;echo. The description
+// "-C programming." fails there too, and with the quoting alone: dgrpctl took it for its -C
+// option and could not open " programming." as its diablo.config.
 func TestCheckgroupsCommandsRunByDgrpctl(t *testing.T) {
 	for _, tc := range cmdQuoteCases {
-		if tc.name != "plain" && tc.name != "all at once" && tc.name != "names with a semicolon" {
+		if tc.name != "plain" && tc.name != "all at once" && tc.name != "names with a semicolon" &&
+			tc.name != "description starting with -C" {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
@@ -191,6 +195,75 @@ func TestDgrpctlCheckgroupsCommandsQuoted(t *testing.T) {
 			cmdWantArgs(t, cmdLines(out), cmdQuoteWant(tc.group, tc.desc, tc.gone))
 			if t.Failed() {
 				t.Logf("dgrpctl checkgroups:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestDgrpctlArgsStartingWithC: dgrpctl reads -C (its diablo.config) only among its options,
+// before the command word. A group or a description that starts with -C, as a logged command
+// can have it, is an argument of the command; "-C file" and "-Cfile" before the command still
+// name the diablo.config (DIABLO_CONFIG_PATH names a file that does not exist) and print no
+// usage. Fails before: LoadDiabloConfig() took any argument that starts with -C as the file
+// ("Unable to open diablo.config"), and dgrpctl's own option loop did not know -C: it printed
+// its usage, and "-C file" ran no command.
+func TestDgrpctlArgsStartingWithC(t *testing.T) {
+	// the logged forms, run in a shell with dgrpctl in PATH, and what LIST NEWSGROUPS of
+	// dgrpctl must then have ("" for a group that must not be there)
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		group string
+		desc  string
+	}{
+		{"description -C programming.", []string{`dgrpctl newgroup 'e2e.cdesc' y "" '-C programming.'`}, "e2e.cdesc", "-C programming."},
+		{"description -Cfoo", []string{`dgrpctl newgroup 'e2e.cdesc' y "" '-Cfoo'`}, "e2e.cdesc", "-Cfoo"},
+		{"group -C.x", []string{`dgrpctl newgroup '-C.x' y "" 'Starts with -C.'`}, "-C.x", "Starts with -C."},
+		{"group -C.x removed", []string{`dgrpctl newgroup '-C.x' y "" 'Starts with -C.'`, `dgrpctl rmgroup '-C.x'`}, "-C.x", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := dgrpctlReaderSite(t)
+			for _, l := range tc.lines {
+				cmd := exec.Command("/bin/sh", "-c", l)
+				cmd.Dir = s.Dir
+				cmd.Env = append(append(os.Environ(), s.Env...), "PATH="+s.Bin+":/usr/bin:/bin")
+				out, err := cmd.CombinedOutput()
+				t.Logf("%s\n    %v: %s", l, err, strings.TrimSpace(string(out)))
+			}
+			got := iscDescriptions(strings.Split(s.Run(t, "dgrpctl", "listnewsgroups"), "\n"))
+			d, ok := got[tc.group]
+			switch {
+			case tc.desc == "" && ok:
+				t.Errorf("%s is still there (description %q)", tc.group, d)
+			case tc.desc != "" && d != tc.desc:
+				t.Errorf("%s: description %q (there: %v), want %q", tc.group, d, ok, tc.desc)
+			}
+			if t.Failed() {
+				t.Logf("listnewsgroups: %v", got)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, group string }{
+		{"-C file", "e2e.cspace"},
+		{"-Cfile", "e2e.cjoined"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := dgrpctlReaderSite(t)
+			conf := filepath.Join(s.Dir, "diablo.config")
+			args := []string{"-C", conf, "newgroup", tc.group, "y"}
+			if tc.name == "-Cfile" {
+				args = []string{"-C" + conf, "newgroup", tc.group, "y"}
+			}
+			cmd := exec.Command(filepath.Join(s.Bin, "dgrpctl"), args...)
+			cmd.Dir = s.Dir
+			cmd.Env = append(os.Environ(), "DIABLO_CONFIG_PATH="+filepath.Join(s.Dir, "no-such-diablo.config"))
+			out, err := cmd.CombinedOutput()
+			t.Logf("dgrpctl %s\n    %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+			if strings.Contains(string(out), "Usage:") {
+				t.Errorf("dgrpctl printed its usage for %s", tc.name)
+			}
+			if _, ok := iscDescriptions(strings.Split(s.Run(t, "dgrpctl", "listnewsgroups"), "\n"))[tc.group]; !ok {
+				t.Errorf("%s was not made", tc.group)
 			}
 		})
 	}
