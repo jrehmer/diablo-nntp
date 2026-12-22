@@ -6013,9 +6013,10 @@ ArticleFileCacheFlush(time_t t)
  * in a lookup or an update.  A quiet connection does neither, nor does one
  * whose offers are all refused from the precommit cache, so it kept the
  * removed history open.  Look before every command, and every FEED_IDLE_CLOSE
- * seconds while waiting for one.  Not covered is a wait inside bgets(), which
- * has no limit: for the rest of a command or an article, or in a compressed
- * session when the input at hand gives no byte of one (the end of a flush).
+ * seconds while waiting for one.  Not covered are the waits elsewhere, which
+ * have no limit: in bgets() for the rest of a command or an article, or in a
+ * compressed session when the input at hand gives no byte of one (the end of
+ * a flush), and in a write while the peer does not read our replies.
  */
 #define FEED_IDLE_CLOSE	10	/* seconds */
 

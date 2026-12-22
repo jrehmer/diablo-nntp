@@ -232,6 +232,12 @@ HistoryOpen(const char *fileName, int hflags)
 	exit(1);
     }
 
+    /*
+     * Not for the programs we start: a log program (path_incominglog |prog)
+     * would keep a replaced history open as long as it runs.
+     */
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+
     if (fstat(fd, &st) < 0) {
 	logit(LOG_ERR, "fstat %s failed", fileName);
 	exit(1);
@@ -664,10 +670,10 @@ historyReOpen(void)
 
 /*
  * HistoryCloseReplaced() - close the open history if dhisexpire has marked
- * it dead and another file is at its name.  For a process that can go a long
- * time without a lookup or an update, which are what notices a dead history
- * otherwise: until then it keeps the old file open, and a removed file's
- * space is not freed.
+ * it dead and it is no longer the file at its name.  For a process that can
+ * go a long time without a lookup or an update, which are what notices a dead
+ * history otherwise: until then it keeps the old file open, and a removed
+ * file's space is not freed.
  *
  * Nothing is opened here: the next lookup or update opens the file at the
  * name, as it does when it finds the history dead, and only that waits for a

@@ -4,6 +4,8 @@ import (
 	testkit "github.com/go-while/nntp-testkit"
 	"github.com/go-while/nntp-testkit/client"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -128,4 +130,35 @@ func TestFeederDeadHistoryNotReplaced(t *testing.T) {
 			p.ExpectCmd(205, "QUIT")
 		})
 	}
+}
+
+// TestFeederLogProgramNoHistory: the program of a piped incoming log is started by the feed
+// session, after it has opened the history. It inherited the descriptor, so a removed history
+// stayed open in the program even when the session had closed it.
+func TestFeederLogProgramNoHistory(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads /proc/<pid>/fd (Linux)")
+	}
+	prog, out := d429LogProgram(t, t.TempDir(), false)
+	s := NewSite(t, SiteOptions{Config: map[string]string{"path_incominglog": "|" + prog}})
+	p := s.Peer(t)
+	fedArticle(t, p, "history log program")
+
+	hist := s.Dir + "/dhistory"
+	isHist := func(file string) bool { return file == hist }
+	session := childFds(t, s.Proc.Pid(), isHist)
+	if len(session) == 0 {
+		t.Fatal("no feed child has the history open; the test does not see what it should")
+	}
+	pid, err := strconv.Atoi(strings.SplitN(session[0], ":", 2)[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.WaitFor(t, 10*time.Second, "the log program started by the feed session", func() bool {
+		return len(childFds(t, pid, func(file string) bool { return file == out })) > 0
+	})
+	if got := childFds(t, pid, isHist); len(got) > 0 {
+		t.Fatalf("the log program has the history open: %v", got)
+	}
+	p.ExpectCmd(205, "QUIT")
 }
