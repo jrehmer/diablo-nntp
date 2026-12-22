@@ -962,8 +962,9 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
  * to the status (S) of a group that exists, rec being its record: 1 the status
  * becomes the flag, 0 it says the same already, -1 it stays as it is.  Only y and m
  * change into each other: n, x, j and "=group" were set on this server (D-473,
- * D-479).  As in diablo-files(5) no status is y, and "ym" is m.  The status is
- * copied to status (size bytes) for the log.
+ * D-479), and "ym" is m (diablo-files(5)).  A group without a status gets the flag
+ * (LIST ACTIVE shows it as n).  The status is copied to status (size bytes) for the
+ * log.
  */
 static int
 CtlStatusChange(const char *rec, int recLen, char flag, char *status, int size)
@@ -989,7 +990,7 @@ CtlStatusChange(const char *rec, int recLen, char flag, char *status, int size)
     status[len] = 0;
     if (local)
 	return(-1);
-    return(now != flag);
+    return(len == 0 || now != flag);
 }
 
 /*
