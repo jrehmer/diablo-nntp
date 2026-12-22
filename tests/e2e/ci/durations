@@ -383,6 +383,7 @@ TestDiabloCtlOptionalTrimRechecksSelectedDaemon 5.16
 TestDiabloCtlOptionsNotGlobbed 1.05
 TestDiabloCtlReader 1.46
 TestDiabloCtlRestartContinuesAfterStartupTimeout 9.26
+TestDiabloCtlRestartPendingExit 3.17
 TestDiabloCtlRestartPreflightControls 24.65
 TestDiabloCtlRestartPreflightsAllBeforeStop 0.09
 TestDiabloCtlSnapshotInSaveDir 0.11
