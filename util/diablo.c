@@ -1822,6 +1822,12 @@ writeFeedOut(const char *label, const char *file, const char *msgid, const char 
 	fe->fe_Label = (char *)(fe + 1);
 	strcpy(fe->fe_Label, label);
 	/*
+	 * No notify socket yet, also when the open below fails: flushFeeds()
+	 * closes any fe_NotifyFd >= 0, and zalloc() leaves 0, the master's
+	 * stdin (D-462).
+	 */
+	fe->fe_NotifyFd = -1;
+	/*
 	 * label is a dnewsfeeds label, which has no '/' (LoadNewsFeed()
 	 * rejects it, D-432): the queue file is right in the queue directory
 	 */
@@ -1837,7 +1843,6 @@ writeFeedOut(const char *label, const char *file, const char *msgid, const char 
 	    fe->fe_Lost = 0;
 	    fe->fe_Partial = 0;
 	    fe->fe_Delayed = IsDelayed(label);
-	    fe->fe_NotifyFd = -1;
 #if 0
 	    if (1) {
 		int fds[2];
@@ -5151,7 +5156,8 @@ DoCommand(int ufd)
 	FILE *fi;
 	FILE *fo;
 
-	if ((fd = accept(ufd, (struct sockaddr *)&asin, &alen)) <= 0)
+	/* -1 is the error; 0 is a connection like any other (D-461) */
+	if ((fd = accept(ufd, (struct sockaddr *)&asin, &alen)) < 0)
 	    break;
 	fcntl(fd, F_SETFL, 0);
 	/*
