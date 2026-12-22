@@ -946,6 +946,12 @@ TestReaderEOFBeforeFirstCommand 0.20
 TestReaderFeedAndRead 0.06
 TestReaderFeedBareLFControlInBody 0.06
 TestReaderFeedBareLFDotIsData 0.06
+TestReaderFeedDroppedFoldedHeaderFromFeeder 6.21
+TestReaderFeedDroppedFoldedHeaderGroups 2.76
+TestReaderFeedDroppedFoldedHeaderMessageID 1.84
+TestReaderFeedDroppedHeaderAtPassEnd 1.47
+TestReaderFeedDroppedHeaderFreesSlot 1.66
+TestReaderFeedDroppedHeaderFromFeeder 3.36
 TestReaderFeedNulHeaderMemory 1.24
 TestReaderFeedRepeatedHeadersMemory 6.07
 TestReaderFileAuthRejectString 3.60
@@ -1032,6 +1038,8 @@ TestReaderPostBytesCountedOnce 0.27
 TestReaderPostDate 0.08
 TestReaderPostDateDefault 0.21
 TestReaderPostDateWindowConfig 0.12
+TestReaderPostDroppedFoldedHeaderGroups 0.82
+TestReaderPostDroppedHeaderAtPassEnd 0.56
 TestReaderPostEmptyDistribution 0.19
 TestReaderPostHeaderLength 0.19
 TestReaderPostHeaderPreservation 0.11
