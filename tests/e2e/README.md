@@ -880,7 +880,7 @@ sharing: they contain system/process names and test-site log contents.
 | `TestOverviewExpiryBoundsMissingNumber` | dexpireover | D-492: 40 daily runs with a permanent gap keep five days of live articles and reclaim old data files. |
 | `TestOverviewResizeReleasesExclusiveLock` | dexpireover | D-493, Linux: a bounded mapping barrier checks the shared structural lock after a real resize. |
 | `TestOverviewResizeFailureRetainsIndex` | dexpireover | D-494: marked ENOSPC injection targets index replacement writes; failure preserves original bytes and accepted articles; success control. |
-| `TestOverviewResizeCleansInterruptedIndex` | dexpireover | Interrupts resize at index replacement, with and without `-R`. The next ordinary run removes the staged index and leaves the old index and accepted articles intact. |
+| `TestOverviewResizeCleansInterruptedIndex` | dexpireover | Interrupts resize at index replacement, with and without `-R`. The next ordinary run removes the staged index and leaves the old index and accepted articles intact. While a resize is paused before publication, a second run skips the locked index and leaves the staged index for the first run to publish. |
 | `TestOverviewRewriteContinuesAfterNumberAssigned` | dexpireover | D-495, Linux: a bounded mapping barrier admits another number before rewrite and requires the rebuild message and checks that the assigned article survives. |
 | `TestOverviewLateSlotKeepsNewest` | dreaderd | D-496: an older same-slot Xref slave article preserves the newer row; another-slot and rollover cases. |
 | `TestOverviewLargeForwardJumpStored` | dreaderd | D-496: a fresh Xref number more than half the stored-number range ahead is stored despite an older same-slot row. |

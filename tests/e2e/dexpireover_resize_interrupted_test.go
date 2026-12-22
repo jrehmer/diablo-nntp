@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -9,12 +10,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
-// Stop at the publication of the replacement index. The distinct exit status
-// proves this run reached the checkpoint without relying on process timing.
+// Stop or pause immediately before publishing the replacement index.
 const interruptResizeRename = `#define _GNU_SOURCE
+#define __EXTENSIONS__
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -23,18 +27,104 @@ int rename(const char *from, const char *to)
     static int (*real_rename)(const char *, const char *);
     const char *name = strrchr(to, '/');
 
-    if (strcmp(name ? name + 1 : to, "o.0.e2e.test") == 0)
-        _exit(77);
     if (!real_rename)
         real_rename = dlsym(RTLD_NEXT, "rename");
+    if (strcmp(name ? name + 1 : to, "o.0.e2e.test") == 0) {
+        const char *ready = getenv("RESIZE_RENAME_READY");
+        const char *release = getenv("RESIZE_RENAME_RELEASE");
+        int fd;
+
+        if (!ready)
+            _exit(77);
+        if (!release || (fd = open(ready, O_CREAT|O_EXCL|O_WRONLY, 0600)) < 0)
+            _exit(78);
+        close(fd);
+        for (int n = 0; n < 6000; ++n) {
+            if (access(release, F_OK) == 0)
+                return real_rename(from, to);
+            usleep(10000);
+        }
+        _exit(79);
+    }
     return real_rename(from, to);
 }
 `
 
+func pauseResizeRename(t *testing.T, s *Site, so string, args ...string) func() (string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	ready, release := filepath.Join(dir, "ready"), filepath.Join(dir, "release")
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dexpireover"), args...)
+	cmd.Dir = s.Dir
+	cmd.Env = append(append(os.Environ(), s.Env...), lockFaultEnv(so),
+		"RESIZE_RENAME_READY="+ready, "RESIZE_RENAME_RELEASE="+release)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var waited bool
+	var waitErr error
+	resume := func() (string, error) {
+		if !waited {
+			waited = true
+			releaseErr := os.WriteFile(release, nil, 0o600)
+			if releaseErr != nil {
+				cancel()
+			}
+			waitErr = errors.Join(releaseErr, cmd.Wait())
+			cancel()
+		}
+		return out.String(), waitErr
+	}
+	t.Cleanup(func() { _, _ = resume() })
+	if !expiryEventually(15, func() bool { _, err := os.Stat(ready); return err == nil }) {
+		out, err := resume()
+		t.Fatalf("resize did not reach the rename checkpoint: %v\n%s", err, out)
+	}
+	return resume
+}
+
+func runResizeCleanupWhilePaused(t *testing.T, s *Site, dir string) string {
+	t.Helper()
+
+	// The data-file scan waits on the publisher's index lock without a
+	// timeout. Park the fixture's data file while testing the staged-index
+	// cleanup, then restore it before the publisher resumes.
+	data := filepath.Join(dir, "d.0.e2e.test")
+	parked := filepath.Join(dir, "held-data")
+	if err := os.Rename(data, parked); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dexpireover"), "-a", "-v", "-l1")
+	cmd.Dir = s.Dir
+	cmd.Env = append(os.Environ(), s.Env...)
+	out, err := cmd.CombinedOutput()
+	if restoreErr := os.Rename(parked, data); restoreErr != nil {
+		t.Fatalf("restore overview data: %v", restoreErr)
+	}
+	if err != nil {
+		t.Fatalf("concurrent cleanup: %v\n%s", err, out)
+	}
+	return string(out)
+}
+
 func TestOverviewResizeCleansInterruptedIndex(t *testing.T) {
 	so := preloadShim(t, "interrupt-resize-rename", interruptResizeRename)
-	for _, opt := range [][]string{{"-a", "-v"}, {"-a", "-v", "-R"}} {
-		t.Run(strings.Join(opt, " "), func(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		live bool
+	}{
+		{"-a -v", []string{"-a", "-v"}, false},
+		{"-a -v -R", []string{"-a", "-v", "-R"}, false},
+		{"overlapping cleanup", []string{"-a", "-v"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			const group = "e2e.test"
 			const originalPolicy = "*:x30:a512:i512:j512\n"
 			_, spool := spoolStore(t)
@@ -62,13 +152,18 @@ func TestOverviewResizeCleansInterruptedIndex(t *testing.T) {
 				t.Fatal("setup: initial index does not have 512 slots")
 			}
 			s.WriteFile(t, "dexpire.ctl", "*:x30:a512:i1000:j1000\n")
-			out, err := runWith(t, s, "", []string{lockFaultEnv(so)}, "dexpireover", opt...)
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != 77 {
-				t.Fatalf("resize did not reach the rename checkpoint: %v\n%s", err, out)
+			var resume func() (string, error)
+			if tc.live {
+				resume = pauseResizeRename(t, s, so, tc.args...)
+			} else {
+				out, err := runWith(t, s, "", []string{lockFaultEnv(so)}, "dexpireover", tc.args...)
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 77 {
+					t.Fatalf("resize did not reach the rename checkpoint: %v\n%s", err, out)
+				}
 			}
 			if !bytes.Equal(readIndex(index), before) {
-				t.Fatal("interrupted resize changed the live index")
+				t.Fatal("resize changed the live index before publication")
 			}
 			entries, err := os.ReadDir(dir)
 			if err != nil {
@@ -84,25 +179,48 @@ func TestOverviewResizeCleansInterruptedIndex(t *testing.T) {
 				}
 			}
 			if staged == "" {
-				t.Fatal("interrupted resize left no staging file")
+				t.Fatal("resize left no staging file at the rename checkpoint")
 			}
 			replacement := readIndex(staged)
 			if len(replacement) <= len(before) || binary.NativeEndian.Uint32(replacement[12:16]) != 1000 {
 				t.Fatalf("staging file %s does not contain the resized index", staged)
 			}
 
-			// Restore the old policy so cleanup runs without another resize
-			// opening the same temporary path.
-			s.WriteFile(t, "dexpire.ctl", originalPolicy)
-			out = s.Run(t, "dexpireover", "-a", "-v")
-			if _, err := os.Lstat(staged); !os.IsNotExist(err) {
-				t.Errorf("staging file not removed: %s (%v)\n%s", staged, err, out)
-			}
-			if !strings.Contains(out, "Removing old temp file: "+staged) {
-				t.Errorf("cleanup did not report removing %s\n%s", staged, out)
-			}
-			if !bytes.Equal(readIndex(index), before) {
-				t.Error("cleanup changed the live index")
+			if tc.live {
+				out := runResizeCleanupWhilePaused(t, s, dir)
+				if !strings.Contains(out, "over file in use, skipped grp="+group) {
+					t.Errorf("concurrent run did not skip the locked index\n%s", out)
+				}
+				if data, err := os.ReadFile(staged); err != nil || !bytes.Equal(data, replacement) {
+					t.Errorf("concurrent cleanup changed or removed staging file %s: %v\n%s", staged, err, out)
+				}
+				if !bytes.Equal(readIndex(index), before) {
+					t.Error("concurrent cleanup changed the live index")
+				}
+				out, err := resume()
+				if err != nil {
+					t.Fatalf("publish resized index: %v\n%s", err, out)
+				}
+				if data := readIndex(index); len(data) <= len(before) || binary.NativeEndian.Uint32(data[12:16]) != 1000 {
+					t.Fatalf("publisher did not install the resized index\n%s", out)
+				}
+				if _, err := os.Lstat(staged); !os.IsNotExist(err) {
+					t.Errorf("staging path remains after publication: %s (%v)", staged, err)
+				}
+			} else {
+				// Restore the old policy so cleanup runs without another resize
+				// opening the same temporary path.
+				s.WriteFile(t, "dexpire.ctl", originalPolicy)
+				out := s.Run(t, "dexpireover", "-a", "-v")
+				if _, err := os.Lstat(staged); !os.IsNotExist(err) {
+					t.Errorf("staging file not removed: %s (%v)\n%s", staged, err, out)
+				}
+				if !strings.Contains(out, "Removing old temp file: "+staged) {
+					t.Errorf("cleanup did not report removing %s\n%s", staged, out)
+				}
+				if !bytes.Equal(readIndex(index), before) {
+					t.Error("cleanup changed the live index")
+				}
 			}
 			restartReader(t, s)
 			_, rows := expiryOver(t, s, group, 1, len(ids))
