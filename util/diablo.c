@@ -4281,9 +4281,18 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    artHdr.ArtHdrLen = headerLen;
 		    artHdr.ArtLen = bsize(buffer);
 		    artHdr.StoreLen = h.bsize + 1;
-		    if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0)
+		    /*
+		     * An article whose header is not on disk cannot be read
+		     * back (D-458).  Set as the buffer's error, a failure
+		     * here is a write error like any other: nothing more of
+		     * the article is written, and the berror() check below
+		     * tells the peer to try again.
+		     */
+		    if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0) {
+			buffer->bu_Error = errno;
 			logit(LOG_CRIT, "spool article header write failed: %s",
 							strerror(errno));
+		    }
 		    bsetfd(buffer, artFd);
 		    /*
 		     * An uncompressed body stays buffered here and goes out
@@ -4315,7 +4324,13 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	     * Write out the article
 	     */
 	    h.boffset = (uint32)bpos;
-	    if (zstore) {
+	    /*
+	     * The header of a compressed article is written again, now that
+	     * its stored length is known.  Not after a failed write: the
+	     * article is not kept, and a header written now could stay in the
+	     * file after the end that ArticleFileSetSize() notes below.
+	     */
+	    if (zstore && berror(buffer) == 0) {
 		off_t filePos;
 
 		compressedSize = btell(buffer) - bpos;
@@ -4323,9 +4338,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		filePos = lseek(artFd, 0, SEEK_CUR);
 		lseek(artFd, bpos, SEEK_SET);
 		artHdr.StoreLen = compressedSize;
-		if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0)
+		if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0) {
+		    buffer->bu_Error = errno;	/* as above */
 		    logit(LOG_CRIT, "spool article header write failed: %s",
 							strerror(errno));
+		}
 		lseek(artFd, filePos, SEEK_SET);
 	    }
 	    bwrite(buffer, &z, 1);		/* terminator (sanity check) */
