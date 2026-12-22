@@ -44,15 +44,18 @@ func TestOverviewResizeKeepsLiveRange(t *testing.T) {
 			}
 			t.Logf("record: %s", expiryRecord(t, s, "e2e.test"))
 			restartReader(t, s)
-			line, o = expiryOver(t, s, "e2e.test", 1, c.arts)
+			// A ring shrunk to exactly the live span loses old articles
+			// immediately when new ones arrive before the next expiry.
+			ids = append(ids, expiryFeed(t, s, "e2e.test", 100)...)
+			line, o = expiryOver(t, s, "e2e.test", 1, len(ids))
 			t.Logf("after: %s", line)
 			if miss, n := expiryMissing(o, 1, ids); n != 0 {
-				t.Errorf("%d of %d articles, all minutes old with x30, are no longer in OVER: %s", n, c.arts, miss)
+				t.Errorf("%d of %d articles, all minutes old with x30, are no longer in OVER: %s", n, len(ids), miss)
 				// the way back outside slave mode: offered again, they get new numbers
 				p := s.dialFrom(t, PeerIP)
 				expiryIhave(t, p, ids[0], newArticle(ids[0], "e2e.test", "article 1", "body"))
-				_, o = expiryOver(t, s, "e2e.test", c.arts+1, c.arts+1)
-				t.Logf("article 1 offered again: now number %d: %v", c.arts+1, o[c.arts+1] == ids[0])
+				_, o = expiryOver(t, s, "e2e.test", len(ids)+1, len(ids)+1)
+				t.Logf("article 1 offered again: now number %d: %v", len(ids)+1, o[len(ids)+1] == ids[0])
 			}
 		})
 	}

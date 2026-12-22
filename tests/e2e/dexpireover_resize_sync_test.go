@@ -167,6 +167,9 @@ func TestOverviewRewriteContinuesAfterNumberAssigned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rewrite stopped after concurrent numbering: %v\n%s", err, out)
 	}
+	if !strings.Contains(out, "Rebuilt ") || !strings.Contains(out, "data file(s) for e2e.test") {
+		t.Errorf("requested rewrite did not complete:\n%s", out)
+	}
 	if strings.Contains(out, "panic") {
 		t.Errorf("rewrite panicked:\n%s", out)
 	}

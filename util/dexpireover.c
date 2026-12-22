@@ -213,7 +213,7 @@ void ExpireBySpool(Group *group, int fd, OverHead *oh);
 void ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs);
 int RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldDataEntries, int newDataEntries, int *fdl);
 int rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverArt *oa, OverArt *ob, const char *dirPath, int oldDataEntriesMask, int newDataEntriesMask, artno_t artNo);
-int ResizeGroup(Group *group, int fd, OverHead *oh, int maxArts, int OldDataEntries, int *fdl);
+int ResizeGroup(Group *group, int fd, OverHead *oh, int maxArts, int OldDataEntries, int *fdl, int *rewriteFd);
 static int rangeHasRecords(const OverArt *oa, long long n, artno_t base, int entries, artno_t startNo, artno_t endNo);
 static int rangeHasData(const OverArt *oa, long long n, artno_t base, int entries, artno_t startNo, artno_t endNo);
 static void groupGone(Group *group, const char *what);
@@ -1843,6 +1843,23 @@ DeleteJunkFile(const char *dirPath, const char *name)
 	remove(path);
 }
 
+/* Do not shrink straight into the next growth step (two thirds full).
+ * The administrator's explicit maximum is applied after this floor. */
+static int
+resizeFloor(const Group *group, int oldSize)
+{
+    artno_t span;
+
+    if (group->gr_EndNo < group->gr_StartNo)
+	return(0);
+    if ((unsigned long long)group->gr_EndNo - group->gr_StartNo >=
+						(unsigned int)oldSize)
+	return(oldSize);
+    span = group->gr_EndNo - group->gr_StartNo + 1;
+    span += (span + 1) / 2;
+    return(span < oldSize ? (int)span : oldSize);
+}
+
 /*
  * ProcessOverviewFile() - process over. and data. files.  All over. files
  *			   are processed first. 
@@ -2263,10 +2280,11 @@ again:
 		     * we save a considerable amount of space.
 		     */
 
-		    /* An automatic step down must fit the unexpired range.
-		     * An explicit maximum below that range still takes effect. */
-		    if (numArts < group->gr_EndNo - group->gr_StartNo + 1)
-			numArts = group->gr_EndNo - group->gr_StartNo + 1;
+		    if (numArts < maxArts) {
+			int floor = resizeFloor(group, maxArts);
+			if (numArts < floor)
+			    numArts = floor;
+		    }
 
 		    if (save.oe_MaxArts > 0 && numArts > save.oe_MaxArts)
 			numArts = save.oe_MaxArts;
@@ -2287,11 +2305,17 @@ again:
 			if (numArts >= 1000 && d > 200)
 				needResize = 1;
 			if (needResize) {
+			    int rewriteFd = -1;
 			    int rr = ResizeGroup(group, fd, &oh, numArts,
-						OldDataEntries, &fdLocked);
+					OldDataEntries, &fdLocked,
+					rewrite ? &rewriteFd : NULL);
 			    if (rr < 0)
 				gone = 1;
-			    else if (rr > 0) {
+			    else if (rewriteFd >= 0) {
+				/* The new index is already locked for -R. */
+				close(fd);
+				fd = rewriteFd;
+			    } else if (rr > 0) {
 				/* Replacement committed: drop the old inode's
 				 * lock, reopen and validate the current one. */
 				close(fd);
@@ -3399,6 +3423,7 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
     artno_t endNo;
     artno_t artNo;
     int rblt;
+    int lockedThroughResize = *fdl;
     long long n;
     int ok = 1;
     char ovPath1[PATH_MAX];
@@ -3496,7 +3521,13 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 	endNo = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
 	KPDBUnlock(KDBActive, rec);
     }
-    if (group->gr_State & GRF_MODIFIED)
+    /* A writer can assign a number while waiting for the new index,
+     * but cannot have written its slot while we hold the exclusive lock.
+     * Rebuild exactly the resized snapshot, including its oldest slot. */
+    if (lockedThroughResize) {
+	startNo = group->gr_StartNo;
+	endNo = group->gr_EndNo;
+    } else if (group->gr_State & GRF_MODIFIED)
 	startNo = group->gr_StartNo;
     /* NE may have advanced while the resize or expiry was in progress.
      * A ring holds at most n consecutive article numbers. */
@@ -4121,7 +4152,7 @@ rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverAr
  */
 
 int
-ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries, int *fdl)
+ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries, int *fdl, int *rewriteFd)
 {
     int oldSize = oh->oh_MaxArts;
     artno_t oldStart = group->gr_StartNo;
@@ -4171,7 +4202,8 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
      * lock).  We can do anything we want with it, but we must rewrite the
      * replacement completely before publishing it.  A reader already
      * waiting on this inode checks st_nlink after obtaining its lock and
-     * reopens it; the caller likewise reopens before using the new slots.
+     * reopens it. For -R the caller keeps the new index locked instead
+     * of reopening it and racing an incoming feed for a second lock.
      *
      * Resize the group by copying the existing data into an array, validating
      * it based on known information, then putting it back.
@@ -4226,9 +4258,8 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 #endif
 
 	/*
-	 * We need to get the NE field again now that we have locked the
-	 * over.* file because it could have been adjusted by dreaderd
-	 * since we originally got it.
+	 * Read both ends again. A late slave article can lower NB
+	 * while we wait for the index lock.
 	 *
 	 * If the group has left the active file meanwhile, do not resize:
 	 * with no range, nothing would be copied and the index would be
@@ -4260,20 +4291,24 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 #endif
 	    return(-1);
 	}
+	group->gr_StartNo = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"),
+								NULL, 10);
 	group->gr_EndNo = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"),
 								NULL, 10);
 	KPDBUnlock(KDBActive, rec);
+	if (group->gr_EndNo - group->gr_StartNo >= oldSize) {
+	    group->gr_StartNo = group->gr_EndNo - oldSize + 1;
+	    group->gr_State |= GRF_EDITEDBEG | GRF_MODIFIED;
+	}
 
 	/* The range may have grown while we waited for the structural
 	 * lock.  Keep it unless the administrator explicitly capped it. */
 	{
 	    OverExpire limits;
-	    artno_t keep = group->gr_EndNo - group->gr_StartNo + 1;
+	    int keep = resizeFloor(group, oldSize);
 	    GetOverExpire(group->gr_GroupName, &limits);
 	    if (limits.oe_MaxArts > 0 && keep > limits.oe_MaxArts)
 		keep = limits.oe_MaxArts;
-	    if (keep > oldSize)
-		keep = oldSize;
 	    if (newSize < keep) {
 		OverArt *larger = calloc((size_t)keep, sizeof(OverArt));
 		if (larger == NULL) {
@@ -4365,10 +4400,20 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 		    lseek(tfd, next.oh_HeadSize, SEEK_SET) != next.oh_HeadSize ||
 		    x64write(tfd, ob, obsize) != obsize || fsync(tfd) < 0)
 		    ok = 0;
-		if (close(tfd) < 0)
+		if (rewriteFd) {
+		    if (ok && hflock(tfd, 4, XLOCK_EX) < 0)
+			ok = 0;
+		} else if (close(tfd) < 0) {
 		    ok = 0;
+		}
 		if (ok && rename(temp, name) < 0)
 		    ok = 0;
+		if (rewriteFd) {
+		    if (ok)
+			*rewriteFd = tfd;
+		    else
+			close(tfd);
+		}
 	    }
 	    if (!ok) {
 		fprintf(stderr, "Resize of group %s failed, original index retained: %s\n",
@@ -4397,13 +4442,13 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
         xunmap((void *)oa, n * sizeof(OverArt));
 #endif
     }
-    /* Expiry only needs the shared structural lock.  RewriteData()
-     * upgrades it itself when the administrator requested -R. */
+    /* Ordinary expiry reopens the replacement shared. For -R the
+     * replacement stays locked exclusively through the data rebuild. */
     if (!replaced && hflock(fd, 4, XLOCK_SH) < 0) {
 	++RewriteFailed;
 	return(-1);
     }
-    *fdl = 0;
+    *fdl = replaced && rewriteFd != NULL;
     ++ResizedGroups;
 
     if (VerboseOpt && oldSize != newSize) {

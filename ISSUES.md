@@ -2712,7 +2712,7 @@ Fixed (this PR): `fe_NotifyFd` is -1 from the start, also when the open fails. `
 Fixed (this PR): a 436, to the offer or after the article, is handled as the 431 of a streaming peer, on the same connection. The article is deferred once: a batch run offers it again at the end of its queue, a realtime one after dspoolout has rotated the queue file (after 80 deferred articles both offer them again before they read on). An article that gets 436 again then, or that had a 431 before the connection was lost, is kept in the queue for a later run (feedlog "kept"); a realtime feed keeps its rotated queue file for it (D-257). A lost connection, a 400 and any other unknown reply are handled as before. A run against a peer that answers 436 to every article now offers each one twice instead of ending at the first, as a streaming run does with 431. Tests: `TestDnewslinkIhaveTryAgainLater`, `TestDnewslinkIhaveTryAgainLaterRealtime` (`tests/e2e/dnewslink_ihave_later_test.go`).
 
 ### D-491 Automatic overview downsizing can discard live entries
-`util/dexpireover.c`, `ProcessOverviewFile() and ResizeGroup()`: An automatic index reduction could choose fewer slots than the current article-number span. It now preserves the live span, including a range refreshed after taking the structural lock; an explicit maximum in dexpire.ctl still applies.
+`util/dexpireover.c`, `ProcessOverviewFile() and ResizeGroup()`: An automatic index reduction could choose fewer slots than the current article-number span. An automatic reduction now leaves room for half the current span again, up to the existing capacity, and checks both ends of the range under the structural lock; an explicit maximum in dexpire.ctl still applies.
 Tests: `TestOverviewResizeKeepsLiveRange`.
 
 ### D-492 Overview expiry can advance the first number past a pending article
@@ -2720,7 +2720,7 @@ Tests: `TestOverviewResizeKeepsLiveRange`.
 Tests: `TestOverviewExpiryKeepsLateArticle and TestOverviewExpiryKeepsPendingWriter`.
 
 ### D-493 Overview resizing keeps its exclusive lock during ordinary expiry
-`util/dexpireover.c`, `ResizeGroup() and ProcessOverviewFile()`: The exclusive structural lock remained held after resizing, blocking readers that opened the group during ordinary expiry. A successful resize now reopens the completed replacement with the normal shared structural lock; a requested data rewrite takes its own exclusive lock.
+`util/dexpireover.c`, `ResizeGroup() and ProcessOverviewFile()`: The exclusive structural lock remained held after resizing, blocking readers that opened the group during ordinary expiry. Ordinary expiry reopens the completed replacement with a shared structural lock. For a requested data rewrite the new index is locked exclusively before publication and stays locked through the rewrite.
 Tests: `TestOverviewResizeReleasesExclusiveLock`.
 
 ### D-494 An overview resize write failure can damage the old index
@@ -2728,7 +2728,7 @@ Tests: `TestOverviewResizeReleasesExclusiveLock`.
 Tests: `TestOverviewResizeFailureRetainsIndex`.
 
 ### D-495 Overview rewrite exits when a new number moves beyond a full index
-`util/dexpireover.c`, `RewriteData()`: An article numbered between resize and rewrite could move the range beyond the index capacity and trigger a process-wide panic exit. The refreshed range is now bounded by the ring capacity; an unexpected slot mismatch stops that group rewrite with normal cleanup instead of exiting immediately.
+`util/dexpireover.c`, `RewriteData()`: An article numbered between resize and rewrite could move the range beyond the index capacity and trigger a process-wide panic exit. The rewrite uses the locked index snapshot, so a number assigned while the writer waits does not displace a live record from that snapshot; an unexpected slot mismatch stops that group rewrite with normal cleanup instead of exiting immediately.
 Tests: `TestOverviewRewriteContinuesAfterNumberAssigned`.
 
 ### D-496 An older Xref slave article can replace a newer overview slot
