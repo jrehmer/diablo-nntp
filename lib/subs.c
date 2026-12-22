@@ -39,6 +39,7 @@ Prototype void SanitizeString(char *name);
 Prototype void SanitizeDescString(char *name);
 Prototype char *StrnCpyNull(char *dst, const char *src, size_t maxlen);
 Prototype const char *ftos(double d);
+Prototype const char *DgrpctlArgs(const char *group, int flag, const char *desc);
 Prototype long bsizetol(char *p);
 Prototype double bsizektod(char *p);
 Prototype long btimetol(char *p);
@@ -901,6 +902,76 @@ StrnCpyNull(char *dst, const char *src, size_t maxlen)
     	}
     }
     return dst;
+}
+
+/*
+ * ShellWordAt() - s in single quotes at buf + n, as DgrpctlArgs() describes;
+ *		   returns the new length.  The text is cut where the rest
+ *		   would not fit in size, always with the closing quote and
+ *		   the NUL.
+ */
+static size_t
+ShellWordAt(char *buf, size_t size, size_t n, const char *s)
+{
+    if (n + 3 > size)
+	return(n);
+    buf[n++] = '\'';
+    for (; *s; ++s) {
+	if (*s == '\'') {
+	    if (n + 4 + 2 > size)
+		break;
+	    memcpy(buf + n, "'\\''", 4);
+	    n += 4;
+	} else {
+	    if (n + 1 + 2 > size)
+		break;
+	    buf[n++] = *s;
+	}
+    }
+    buf[n++] = '\'';
+    buf[n] = 0;
+    return(n);
+}
+
+/*
+ * DgrpctlArgs() - the arguments of a dgrpctl command that makes a change a
+ *		   checkgroups did not make, for the admin to run in a shell:
+ *		   dreaderd writes such "dgrpctl newgroup", "modgroup" and
+ *		   "rmgroup" lines to the control log (and so to the mail), and
+ *		   "dgrpctl checkgroups" without exec prints them.  The group,
+ *		   and when desc is not NULL also the flag (y or m), an empty
+ *		   moderator and the description:
+ *			'<group>'
+ *			'<group>' <flag> "" '<desc>'
+ *
+ *		   The group and the description come from the checkgroups
+ *		   text, and ValidGroupName() and SanitizeDescString() leave
+ *		   characters such as " $ ` \ ; and ' in them.  So each is
+ *		   written in single quotes, inside which sh(1) takes every
+ *		   character as it is, and a single quote in it as '\'' (the
+ *		   quotes closed, a quote after a backslash, the quotes opened
+ *		   again): the shell gives dgrpctl each of them as one
+ *		   argument, exactly as it was.
+ *
+ *		   A group shorter than MAXGNAME and a description of at most
+ *		   255 bytes (as dreaderd and dgrpctl keep them) always fit;
+ *		   longer text would be cut, still in its quotes.  The result
+ *		   is good until the next DgrpctlArgs() call.
+ */
+const char *
+DgrpctlArgs(const char *group, int flag, const char *desc)
+{
+    /* each byte quoted takes at most 4, a single quote */
+    static char buf[16 + 4 * (MAXGNAME + 256)];
+    size_t n;
+
+    n = ShellWordAt(buf, sizeof(buf), 0, group);
+    if (desc != NULL) {
+	snprintf(buf + n, sizeof(buf) - n, " %c \"\" ", flag);
+	n += strlen(buf + n);
+	n = ShellWordAt(buf, sizeof(buf), n, desc);
+    }
+    return(buf);
 }
 
 #define ONE_K	1024.0	

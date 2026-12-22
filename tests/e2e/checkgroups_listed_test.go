@@ -79,12 +79,12 @@ func TestDgrpctlCheckgroupsNameAlone(t *testing.T) {
 	if strings.Contains(out, "e2e.alone") || strings.Contains(out, "extPart") {
 		t.Errorf("dgrpctl checkgroups wants to change a group that needs no change:\n%s", out)
 	}
-	for _, want := range []string{"dgrpctl newgroup e2e.new y ", "dgrpctl rmgroup e2e.gone", "dgrpctl modgroup e2e.twice m ", "dgrpctl newgroup e2e.newtwice m "} {
+	for _, want := range []string{"dgrpctl newgroup 'e2e.new' y ", "dgrpctl rmgroup 'e2e.gone'", "dgrpctl modgroup 'e2e.twice' m ", "dgrpctl newgroup 'e2e.newtwice' m "} {
 		if !strings.Contains(out, want) {
 			t.Errorf("dgrpctl checkgroups: no %q in\n%s", want, out)
 		}
 	}
-	for _, g := range []string{"modgroup e2e.twice", "newgroup e2e.newtwice"} {
+	for _, g := range []string{"modgroup 'e2e.twice'", "newgroup 'e2e.newtwice'"} {
 		if n := strings.Count(out, "dgrpctl "+g+" "); n != 1 {
 			t.Errorf("dgrpctl checkgroups: %d commands %q, want 1, for the line with a description:\n%s", n, g, out)
 		}
