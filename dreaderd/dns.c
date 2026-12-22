@@ -5028,6 +5028,9 @@ InstallAccessCache(void) {
 	    p = strtok(NULL, ",");
 	    for (q = val; q != NULL; q = p, p = strtok(NULL, ",")) {
 		char *pp = q;
+
+		/* the ident user belongs to one pattern of the list (D-516) */
+		bzero(accessdef.ad_IdentUser, sizeof(accessdef.ad_IdentUser));
 		if ((q = strchr(pp, '@')) != NULL) {
 		    *q++ = '\0';
 		    /* ad_IdentUser is 16 bytes: a cut user name would match another user */
