@@ -6,9 +6,9 @@ package e2e
 //     carry, with another such group sorting after it: the second pass's list of groups was
 //     freed wrongly (one name twice), and dnocem aborted with the notice still first in the
 //     queue.
-//   - a notice whose signature block holds no signature (an empty armor, base64 or text that is
-//     no OpenPGP packet): gpgv says NODATA and exits 2; dnocem took that for a gpgv failure and
-//     kept the notice queued.
+//   - a notice whose signature block holds no signature (a blank line only, base64 or text that
+//     is no OpenPGP packet): gpgv says NODATA and exits 2; dnocem took that for a gpgv failure
+//     and kept the notice queued.
 //   - dnocem -h -s and an article whose spool file dexpire has removed: dcancel -s failed at the
 //     open of the old file (exit 1), so dnocem kept the notice queued.
 
