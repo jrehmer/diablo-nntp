@@ -2001,9 +2001,10 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	    int r = readAccessLine(af, afname, &accessdef);
 
 	    /*
-	     * A bad line or a read error (logged) is not the end of the
-	     * file: the last match wins, so the lines read so far must not
-	     * decide without the rest, which may restrict this client.
+	     * Another line than access or a read error (logged) is not the
+	     * end of the file: the last match wins, so the lines read so far
+	     * must not decide without the rest, which may restrict this
+	     * client.
 	     */
 	    if (r < 0) {
 		logit(LOG_ERR, "%s: not read to its end, client %s refused",
@@ -2852,7 +2853,9 @@ sigSegVDNS(int sigNo)
  * readAccessLine() - read the next access line of a vserver accessfile
  *
  * Returns 1 with the line in *adef, 0 at the end of the file, or -1 (logged)
- * for a line that is no valid access line or when the file cannot be read.
+ * for a line that is no access line or when the file cannot be read.  An
+ * access line that cannot be used is logged and left out: InstallAccessCache()
+ * does the same with those of dreader.access.
  */
 int
 readAccessLine(FILE *af, char *fname, AccessDef *adef)
@@ -2868,6 +2871,7 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
     if (ftell(af) == 0)
 	linecount = 0;
 
+nextline:
     while (needread) {
     	if (fgets(buf, sizeof(buf), af) == NULL) {
 	    if (ferror(af)) {
@@ -2908,39 +2912,35 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
 	logit(LOG_ERR, "%s: Missing wildmat in line %d",
 				fname, linecount);
 	needread = 1;
-	return(-1);
+	goto nextline;
     }
     if (needread) {
+	p = strchr(opt, '\n');
+	if (p)
+	    *p = '\0';
 	val = strtok(opt, " \t");
 	val = strtok(NULL, " \t");
 	if (val == NULL) {
 	    logit(LOG_ERR, "%s: Invalid readerdef in line %d",
 					fname, linecount);
 	    needread = 1;
-	    return(-1);
+	    goto nextline;
 	}
-	while (isspace((unsigned char)*val))
-	    val++;
-	/* "|readerdef": no later line counts, as in dreader.access */
-	if (*val == '|') {
-	    val++;
-	    adef->ad_MatchExit = 1;
-	}
-	if (*val == '#' || *val == '\n' || *val == '\0') {
-	    logit(LOG_ERR, "%s: Invalid readerdef in line %d",
-					fname, linecount);
-	    needread = 1;
-	    return(-1);
-	}
-	p = strchr(val, '\n');
-	if (p)
-	    *p = '\0';
 	/* not cut: a cut name is another readerdef, or none */
 	if (strlen(val) >= sizeof(adef->ad_Reader)) {
 	    logit(LOG_ERR, "%s: readerdef name too long in line %d",
 					fname, linecount);
 	    needread = 1;
-	    return(-1);
+	    goto nextline;
+	}
+	/*
+	 * "|readerdef": no later line counts, as in dreader.access.  As
+	 * there, "|" alone or a "#" in place of the name gives a name that
+	 * no readerdef has: SetAuthDetails() takes the first one, DEFAULT.
+	 */
+	if (*val == '|') {
+	    val++;
+	    adef->ad_MatchExit = 1;
 	}
 	strcpy(adef->ad_Reader, val);
     }
@@ -2958,12 +2958,15 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
 	char *q;
 	if (*opt && (q = strchr(opt, '@')) != NULL) {
 	    *q++ = '\0';
-	    /* not cut: a cut ident user name would match another user */
-	    if (strlen(opt) >= sizeof(adef->ad_IdentUser)) {
+	    /*
+	     * not cut: a cut ident user name would match another user, and
+	     * an empty one every user
+	     */
+	    if (!*opt || strlen(opt) >= sizeof(adef->ad_IdentUser)) {
 		logit(LOG_ERR, "%s: Bad length for ident user %s in line %d",
 					fname, opt, linecount);
 		needread = 1;
-		return(-1);
+		goto nextline;
 	    }
 	    snprintf(adef->ad_IdentUser, sizeof(adef->ad_IdentUser), "%s", opt);
 	    opt = q;
@@ -2978,7 +2981,7 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
     logit(LOG_ERR, "%s: Bad length for access %s in line %d",
 					fname, opt, linecount);
     needread = 1;
-    return(-1);
+    goto nextline;
 }
 
 /*
