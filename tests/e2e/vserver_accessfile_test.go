@@ -111,8 +111,15 @@ func TestVserverAccessFileStop(t *testing.T) {
 
 // vserverAccessBadLines are lines an accessfile must not have, and what the log says of them.
 var vserverAccessBadLines = []struct{ name, line, log string }{
-	{"misspelled access", "acess 192.0.2.1 rp\n", "Invalid command"},
-	{"other definition", "readerdef x\n", "Invalid command"},
+	{"misspelled access", "acess 192.0.2.1 rp\n", "Invalid command acess in"},
+	{"accesses", "accesses 127.0.0.1 none\n", "Invalid command accesses in"},
+	{"accessx", "accessx\t192.0.2.1\tnone\n", "Invalid command accessx in"},
+	{"comma after access", "access, 192.0.2.1 none\n", "Invalid command access, in"},
+	{"no space after access", "access127.0.0.1 none\n", "Invalid command access127.0.0.1 in"},
+	{"other definition", "readerdef x\n", "Invalid command readerdef in"},
+	{"other word alone", "end\n", "Invalid command end in"},
+	{"access alone", "access\n", "Invalid readerdef"},
+	{"access alone, CRLF", "access\r\n", "Invalid readerdef"},
 	{"no readerdef", "access 192.0.2.1\n", "Invalid readerdef"},
 	{"no readerdef after |", "access 192.0.2.1 |\n", "Invalid readerdef"},
 	{"long readerdef", "access 192.0.2.1 " + strings.Repeat("r", 200) + "\n", "readerdef name too long"},
@@ -123,7 +130,9 @@ var vserverAccessBadLines = []struct{ name, line, log string }{
 // TestVserverAccessFileBadLine (D-477): a bad line ended the reading of the accessfile like the
 // end of the file, and the lines before it decided: here "access * rp", although the last line
 // gives 127.0.0.1 no rights. Now the client is refused. The number of the bad line in the log is
-// right for each client (it went on counting from the client before).
+// right for each client (it went on counting from the client before). A longer word that starts
+// with "access" is a bad line too: only its first six letters were looked at, and the rest was
+// read as another pattern, without a word in the log.
 func TestVserverAccessFileBadLine(t *testing.T) {
 	for _, c := range vserverAccessBadLines {
 		t.Run(c.name, func(t *testing.T) {
@@ -179,10 +188,10 @@ func TestVserverAccessFileBadLineAtLogin(t *testing.T) {
 }
 
 // TestVserverAccessFileGoodLines: what an accessfile may have besides plain access lines:
-// comments, empty lines, white space, a note after the readerdef, and a last line without a
-// newline.
+// comments and empty lines (also with CRLF), white space, a note after the readerdef, and a
+// last line without a newline.
 func TestVserverAccessFileGoodLines(t *testing.T) {
-	s := vserverAccessFileSite(t, "\n  \n# access * none\n\taccess\t*\t\trp\n   # note\n"+
+	s := vserverAccessFileSite(t, "\n  \n\r\n# access * none\n# note\r\n\taccess\t*\t\trp\n   # note\n"+
 		"access 127.0.0.1 none # note\naccess 192.0.2.1 none\naccess 127.0.0.0/8 ro")
 	wantVserverGreeting(t, s, "201 own.example ", "first client")
 	wantVserverGreeting(t, s, "201 own.example ", "second client")
