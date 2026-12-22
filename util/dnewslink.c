@@ -155,6 +155,8 @@ rewriteBatchFile(const char *path, int pipeMode)
 #define THEIR_DELAY	2
 #define DDTIME		30
 #define CACHEFLUSHTIME	300
+#define IDLECLOSE	2	/* seconds a connection was idle before its first
+				 * offer: the peer may have closed it for that */
 
 #define OK_CANPOST      200     /* Hello; you can post */
 #define OK_NOPOST       201     /* Hello; you can't post */
@@ -394,6 +396,8 @@ int IdleRetire = 0;
 int OrphanRetire = 0;	/* our label left dnewsfeeds (or isn't realtime) */
 time_t ProcessStarted = 0;
 time_t LastHandoff = 0;	/* last kept queue rotation (or session start) */
+time_t ConnectedAt = 0;	/* connectTo(): when it made the connection */
+int FirstOffer = -1;	/* its age in seconds at the first offer, -1: none yet */
 int HeaderSize = 0;
 int NotifyFd = -1;
 int NotifyLockFd = -1;
@@ -564,6 +568,8 @@ main(int ac, char **av)
     int retire = 0;
     const char *configOverride = NULL;
     time_t cdflushTime;		/* runs on from one queue file to the next */
+    int connectCount = 0;	/* transactions on this connection, which -K
+				 * keeps from one queue file to the next */
 
     TimeNow = time(NULL);
     cdflushTime = TimeNow;
@@ -908,6 +914,7 @@ main(int ac, char **av)
 	    retainedCfd = -1;
 	} else {
 	    cfd = connectTo(HostName, NULL, Port);
+	    connectCount = 0;
 	    if (cfd >= 0 && ConnLife > 0 && ProcessStarted == 0)
 		ProcessStarted = monotonicSeconds();
 	}
@@ -923,7 +930,6 @@ main(int ac, char **av)
 	    int headOnly = 0;
 	    time_t queuedTime = 0;
 	    FILE *fo = NULL;
-	    int connectCount = 0;
 	    int bufInval = 1;
 	    int bufAgain = 0;	/* buf is a deferred entry kept for a retry */
 	    int loggedMark = 0;
@@ -1138,7 +1144,9 @@ main(int ac, char **av)
 			    bufInval = 1;
 
 			    continue;
-			} else 
+			}
+			if (FirstOffer < 0)
+			    FirstOffer = (int)(monotonicSeconds() - ConnectedAt);
 			t = Transact(cfd, relPath, msgId, fileOff, fileSize,
 				     cSize, qLines,
 				     (deferbegin > 0), bufAgain, stage, reason, buf,
@@ -1296,11 +1304,16 @@ main(int ac, char **av)
 		     * certain period of time.  Thus, a failure could be a
 		     * normal occurance.  If we have already had at least one
 		     * successfull transaction, we attempt to reconnect when
-		     * this case occurs.
+		     * this case occurs.  Also without one, if the connection
+		     * had been idle before its first offer, as on a quiet
+		     * realtime feed.  A new connection gets its offer at once:
+		     * if that fails too, we give up, so a peer that closes
+		     * every connection is not tried again and again.
 		     */
 
 		    if (t == T_FAILED || t == T_FAILEDEXIT) {
-			if (connectCount > 0 && t != T_FAILEDEXIT && TermFlag == 0) {
+			if ((connectCount > 0 || FirstOffer >= IDLECLOSE) &&
+				t != T_FAILEDEXIT && TermFlag == 0) {
 			    dl_logit("Remote EOF, attempting to reconnect");
 			    logStats("mark");
 			    loggedMark = 1;
@@ -2620,6 +2633,9 @@ connectTo(const char *hostName, const char *serviceName, int defPort)
 	SavedNba = usedNba;
 	ba = NULL;
 	HaveSaved = 1;
+
+	ConnectedAt = monotonicSeconds();
+	FirstOffer = -1;
     }
     free(ba);
 
