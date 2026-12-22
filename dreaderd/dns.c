@@ -2884,6 +2884,11 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
 	}
 	while (isspace((unsigned char)*val))
 	    val++;
+	/* "|readerdef": no later line counts, as in dreader.access */
+	if (*val == '|') {
+	    val++;
+	    adef->ad_MatchExit = 1;
+	}
 	if (*val == '#' || *val == '\n' || *val == '\0') {
 	    logit(LOG_ERR, "%s: Invalid readerdef in line %d",
 					fname, linecount);
