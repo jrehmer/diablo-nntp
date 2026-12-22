@@ -1852,6 +1852,11 @@ ReaderActions(Notice *n, NcmStats *st)
 /*
  * RunGroups() - sort the (group, Message-ID) pairs by group, drop the
  *		 doubles, and run ReaderGroup() once per group.
+ *
+ *	The doubles are moved behind the pairs kept, not overwritten: all
+ *	np entries stay in pairs[], each with its own np_Group.  The caller
+ *	frees the strings of phase 2 (each queuePhase2() made one) over its
+ *	own count, so each is freed once; in phase 1 they are the notice's.
  */
 static void
 RunGroups(Notice *n, NcmPair *pairs, int np, int phase, NcmPair **p2, int *np2, NcmStats *st)
@@ -1865,10 +1870,16 @@ RunGroups(Notice *n, NcmPair *pairs, int np, int phase, NcmPair **p2, int *np2, 
     qsort(pairs, np, sizeof(NcmPair), cmpPair);
     /* a group named twice for a Message-ID counts once */
     for (i = 1, o = 0; i < np; ++i) {
+	NcmPair keep;
+
 	if (strcmp(pairs[i].np_Group, pairs[o].np_Group) == 0 &&
 	    pairs[i].np_Idx == pairs[o].np_Idx)
 	    continue;
-	pairs[++o] = pairs[i];
+	/* swapped: a double at o goes to i, after the kept ones */
+	++o;
+	keep = pairs[i];
+	pairs[i] = pairs[o];
+	pairs[o] = keep;
     }
     np = o + 1;
     for (i = 0; i < np; i = g) {
