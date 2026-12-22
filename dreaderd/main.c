@@ -780,6 +780,8 @@ main(int ac, char **av)
 	    }
 #endif
 	    listen(lfd, READER_LISTEN_BACKLOG);
+	    /* a log program does not hold the port when dreaderd has ended */
+	    (void)fcntl(lfd, F_SETFD, FD_CLOEXEC);
 	    if (bl->bl_Host != NULL && strchr(bl->bl_Host, ':') != NULL)
 		logit(LOG_INFO, "Listening on [%s]:%s",
 					bl->bl_Host ? bl->bl_Host : "ALL",
@@ -813,6 +815,7 @@ main(int ac, char **av)
 	        }
 
 	    listen(passedfd, READER_LISTEN_BACKLOG);
+	    (void)fcntl(passedfd, F_SETFD, FD_CLOEXEC);	/* as above */
 	    AddThread("acceptor", passedfd, -1, THREAD_LISTEN, -1, 0);
     }
 
