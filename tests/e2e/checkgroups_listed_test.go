@@ -13,6 +13,7 @@ func TestCheckgroupsListedGroupsStay(t *testing.T) {
 	const ours = "Our description."
 	d := func(n int) string { return strings.Repeat("d", n) }
 	const boundary = "------=_NextPart_000_0001.0002"
+	const boundary2 = "--nextPart1548293.LvFx2qVVIh" // only characters a group name may have
 	const oursMod = "Our description. (Moderated)"
 	groups := []struct {
 		name, before string   // the group and its status, "" when it is not there
@@ -33,6 +34,7 @@ func TestCheckgroupsListedGroupsStay(t *testing.T) {
 		{"e2e", "y", []string{"e2e\tTheirs."}, "y", ours}, // its line is not used
 		{"e2e.new", "", []string{"e2e.new"}, "y", "?"},
 		{boundary, "", []string{boundary}, "", ""},
+		{boundary2, "", []string{boundary2}, "", ""},
 	}
 	body := []string{"e2e.test\tTest."}
 	for _, g := range groups {
@@ -68,12 +70,12 @@ func TestDgrpctlCheckgroupsNameAlone(t *testing.T) {
 	s.Run(t, "dgrpctl", "newgroup", "e2e.alone", "y", "", "Our description.")
 	s.Run(t, "dgrpctl", "newgroup", "e2e.alonemod", "m", "", "Our description. (Moderated)")
 	s.Run(t, "dgrpctl", "newgroup", "e2e.twice", "y", "", "Our description.")
-	s.WriteFile(t, "checkgroups", "------=_NextPart_000_0001.0002\ne2e.test\tTest.\ne2e.alone\ne2e.alonemod\ne2e.new\n"+
+	s.WriteFile(t, "checkgroups", "--nextPart1548293.LvFx2qVVIh\n------=_NextPart_000_0001.0002\ne2e.test\tTest.\ne2e.alone\ne2e.alonemod\ne2e.new\n"+
 		"e2e.twice\tTheirs. (Moderated)\ne2e.twice\ne2e.newtwice\tNew. (Moderated)\ne2e.newtwice\n")
 	cg := s.Dir + "/checkgroups"
 
 	out := s.Run(t, "dgrpctl", "checkgroups", cg)
-	if strings.Contains(out, "e2e.alone") || strings.Contains(out, "NextPart") {
+	if strings.Contains(out, "e2e.alone") || strings.Contains(out, "extPart") {
 		t.Errorf("dgrpctl checkgroups wants to change a group that needs no change:\n%s", out)
 	}
 	for _, want := range []string{"dgrpctl newgroup e2e.new y ", "dgrpctl rmgroup e2e.gone", "dgrpctl modgroup e2e.twice m ", "dgrpctl newgroup e2e.newtwice m "} {
@@ -99,7 +101,8 @@ func TestDgrpctlCheckgroupsNameAlone(t *testing.T) {
 			t.Errorf("%s: status %q, want m: a line with the name alone says nothing about it\n%s", g, got, out)
 		}
 	}
-	if kpFields(t, s, "e2e.new")["S"] != "y" || kpFields(t, s, "e2e.gone") != nil || kpFields(t, s, "------=_NextPart_000_0001.0002") != nil {
-		t.Errorf("want e2e.new made, e2e.gone deleted and no group from the other line:\n%s", out)
+	if kpFields(t, s, "e2e.new")["S"] != "y" || kpFields(t, s, "e2e.gone") != nil || kpFields(t, s, "------=_NextPart_000_0001.0002") != nil ||
+		kpFields(t, s, "--nextPart1548293.LvFx2qVVIh") != nil {
+		t.Errorf("want e2e.new made, e2e.gone deleted and no group from the two boundary lines:\n%s", out)
 	}
 }
