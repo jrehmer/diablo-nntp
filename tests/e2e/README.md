@@ -52,6 +52,7 @@ sharing: they contain system/process names and test-site log contents.
 | `TestDcancelPreservesQueuedOffsets` | diablo, dcancel, dnewslink | First or middle removal is refused when a retained queued article would move; tail and whole-file removal remain possible. |
 | `TestDcancelEqualSizeRefusal` | diablo, dcancel | Equal-length records do not make an offset-moving rewrite safe. |
 | `TestDcancelFailedTempWritePreservesSpool` | diablo, dcancel | A temporary-copy write failure leaves the original spool and history intact. |
+| `TestDnocemSpoolRefusalKeepsNotice` | dnocem, dcancel, diablo | A valid notice whose middle-record removal is refused returns failure and stays queued; history cancellation remains and retained articles stay readable. |
 | `TestDoverctlConversionMissingSource` | doverctl, dreaderd | A missing source overview for a nonempty group is reported and combined cleaning is skipped. |
 | `TestDoverctlConversionRepeatDestination` | doverctl, dreaderd | A completed conversion can be repeated when the destination overview names the group. |
 | `TestDoverctlConversionEmptyWithoutIndex` | doverctl, dreaderd | An empty group without overview files does not block conversion. |
