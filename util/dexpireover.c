@@ -2565,6 +2565,7 @@ dataFileStale(Group *group, artno_t artBase, const char *path, int *dataEntries,
 		int removeFile)
 {
     int fd, dataFd = -1, recLen, de, r = -1;
+    struct stat opened;
     OverHead oh;
     const char *rec;
     artno_t begin, end, first, limit, fileLast;
@@ -2578,10 +2579,15 @@ dataFileStale(Group *group, artno_t artBase, const char *path, int *dataEntries,
     if (dataEntries)
 	*dataEntries = de;
     if (removeFile && ForReal) {
-	struct stat opened, named;
+	struct stat named;
 
 	dataFd = open(path, O_RDONLY | O_NONBLOCK);
-	if (dataFd < 0 || hflock(dataFd, 0, XLOCK_SH | XLOCK_NB) < 0 ||
+	if (dataFd < 0) {
+	    /* A dangling data link has no writer to lock. Keep the old
+	     * stale-name cleanup for the link itself. */
+	    if (errno != ENOENT || lstat(path, &opened) < 0 || !S_ISLNK(opened.st_mode))
+		goto done;
+	} else if (hflock(dataFd, 0, XLOCK_SH | XLOCK_NB) < 0 ||
 	    fstat(dataFd, &opened) < 0 || !S_ISREG(opened.st_mode) ||
 	    stat(path, &named) < 0 || opened.st_dev != named.st_dev ||
 	    opened.st_ino != named.st_ino)
@@ -2634,13 +2640,12 @@ dataFileStale(Group *group, artno_t artBase, const char *path, int *dataEntries,
 
 stale:
     if (r && removeFile) {
-	struct stat opened, named;
+	struct stat named;
 
 	/* Compression or restoration may have changed the name while
 	 * we waited for the active record and slot locks. */
-	if (!ForReal || (fstat(dataFd, &opened) == 0 &&
-	    stat(path, &named) == 0 && opened.st_dev == named.st_dev &&
-	    opened.st_ino == named.st_ino))
+	if (!ForReal || ((dataFd < 0 ? lstat(path, &named) : stat(path, &named)) == 0 &&
+	    opened.st_dev == named.st_dev && opened.st_ino == named.st_ino))
 	    removeStaleDataFile(group, artBase, path);
     }
 unlock:
