@@ -116,7 +116,7 @@ On Linux, zlib and OpenSSL are the only packages `make` needs; the optional ones
 
 **Reject database.** A build without the option `db` cannot check `<path_home>/db/reject.db`: dreaderd then refuses every AUTHINFO login while that file is there, and logs why.
 
-**RADIUS.** On FreeBSD and SmartOS it uses the BSD `radlib.h` library; on Linux it uses radcli. The `radius <file>` of an authdef is a BSD `radius.conf` (`auth host[:port] secret [timeout [tries]]`) with either library; with radcli the file can also be a radcli `radiusclient.conf` (a line `authserver ...`), and a line `dictionary <path>` names the radcli dictionary if it is not where `./configure` found it. A secret with `:` or `,` is not supported with radcli.
+**RADIUS.** On FreeBSD and SmartOS it uses the BSD `radlib.h` library; on Linux it uses radcli. The `radius <file>` of an authdef is a BSD `radius.conf` (`auth host[:port] secret [timeout [tries]]`) with either library; with radcli the file can also be a radcli `radiusclient.conf` (a line `authserver ...`), and a line `dictionary <path>` names the radcli dictionary if it is not where `./configure` found it. A secret with `:` or `,` is not supported with radcli. radcli must be 1.4.0 or later: with an older one (Debian 13 has 1.2.11) `./configure` leaves RADIUS off, and dreaderd refuses the logins of an authdef `radius`.
 
 ## Building Diablo
 

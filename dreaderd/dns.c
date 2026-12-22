@@ -898,6 +898,15 @@ radiusAuthenticate(char *user, char *pass, const char *ipname, int is_proxied, c
 
     if (!radiusPassFits(user, pass))
 	return(NULL);
+#ifndef RADIUS_MSGAUTH
+    /*
+     * ./configure sets it for a radcli that puts a Message-Authenticator in
+     * the request and wants one in the reply by itself (1.4.0 or later).
+     * This one does neither: no login through it, as INSTALL says.
+     */
+    logit(LOG_ERR, "radius: this radcli cannot add a Message-Authenticator (1.4.0 or later is needed), RADIUS login refused");
+    return(NULL);
+#endif
     if ((rh = radiusConfig(conf)) == NULL)
 	return(NULL);
     if (rc_avpair_add(rh, &send, PW_USER_NAME, user, -1, 0) == NULL ||
