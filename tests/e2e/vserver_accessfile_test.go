@@ -170,13 +170,12 @@ var vserverAccessUnusableLines = []struct{ name, line, log, logMain string }{
 		"readerdef name too long in", "Invalid readerdef for access 127.0.0.1"},
 	{"long ident user", "access abcdefghijklmnop@127.0.0.1 none\n",
 		"Bad length for ident user abcdefghijklmnop in", "Bad length for ident user abcdefghijklmnop in"},
-	{"empty ident user", "access @127.0.0.1 none\n", "Bad length for ident user  in", "Bad length for ident user  in"},
 	{"long pattern", "access " + strings.Repeat("a", 100) + " none\n", "Bad length for access aaa", "Bad length for access aaa"},
 }
 
 // TestVserverAccessFileUnusableLine (D-477): an access line that cannot be used is logged and
 // left out, and the lines after it count, as in dreader.access. Such a line ended the reading of
-// an accessfile, and an empty ident user stood for any user.
+// an accessfile.
 func TestVserverAccessFileUnusableLine(t *testing.T) {
 	for _, c := range vserverAccessUnusableLines {
 		t.Run(c.name, func(t *testing.T) {
@@ -197,6 +196,16 @@ func TestVserverAccessFileUnusableLine(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestVserverAccessFileEmptyIdentUser: "@" without an ident user before the host pattern of an
+// accessfile stands for any user: the line counts as one without the "@", whether it restricts the
+// client or lets it in (passes on main too).
+func TestVserverAccessFileEmptyIdentUser(t *testing.T) {
+	s := vserverAccessFileSite(t, "access * rp\naccess @127.0.0.1 none\n")
+	wantVserverGreeting(t, s, "502 own.example", "the last line gives no rights")
+	s.WriteFile(t, "access.own", "access * none\naccess @127.0.0.1 ro\n")
+	wantVserverGreeting(t, s, "201 own.example ", "the last line lets the client read")
 }
 
 // TestVserverAccessFileOnlyAccessAtEnd (D-477): a last line that is only "access", without a

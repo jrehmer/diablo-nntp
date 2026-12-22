@@ -2959,10 +2959,10 @@ nextline:
 	if (*opt && (q = strchr(opt, '@')) != NULL) {
 	    *q++ = '\0';
 	    /*
-	     * not cut: a cut ident user name would match another user, and
-	     * an empty one every user
+	     * not cut: a cut ident user name would match another user.  An
+	     * empty one ("@host") stands for any user.
 	     */
-	    if (!*opt || strlen(opt) >= sizeof(adef->ad_IdentUser)) {
+	    if (strlen(opt) >= sizeof(adef->ad_IdentUser)) {
 		logit(LOG_ERR, "%s: Bad length for ident user %s in line %d",
 					fname, opt, linecount);
 		needread = 1;
