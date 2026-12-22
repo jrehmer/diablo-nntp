@@ -1011,7 +1011,12 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 		    if (ForReal && fork() == 0) {
 			char binPath[PATH_MAX];
 
-			if (li->li_StartDelay > 0)
+			/*
+			 * Not with -J: the feed is running, and a rotation
+			 * during the wait would find nobody on the active
+			 * file.
+			 */
+			if (li->li_StartDelay > 0 && !RestartRealTime)
 			    sleep(li->li_StartDelay);
 
 			/*
