@@ -16,6 +16,14 @@ import (
 // children) that point at a removed file under spool (Linux: /proc/<pid>/fd).
 func deletedSpoolFds(t *testing.T, pid int, spool string) []string {
 	t.Helper()
+	return childFds(t, pid, func(file string) bool {
+		return strings.HasPrefix(file, spool) && strings.HasSuffix(file, " (deleted)")
+	})
+}
+
+// childFds lists the open files of the children of pid whose name in /proc match accepts.
+func childFds(t *testing.T, pid int, match func(file string) bool) []string {
+	t.Helper()
 	var found []string
 	ents, _ := os.ReadDir("/proc")
 	for _, e := range ents {
@@ -35,7 +43,7 @@ func deletedSpoolFds(t *testing.T, pid int, spool string) []string {
 		fds, _ := os.ReadDir(filepath.Join("/proc", e.Name(), "fd"))
 		for _, fd := range fds {
 			l, err := os.Readlink(filepath.Join("/proc", e.Name(), "fd", fd.Name()))
-			if err == nil && strings.HasPrefix(l, spool) && strings.HasSuffix(l, " (deleted)") {
+			if err == nil && match(l) {
 				found = append(found, e.Name()+": "+l)
 			}
 		}
