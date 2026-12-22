@@ -264,13 +264,13 @@ func TestReaderForksAutoTaskset(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true,
 		Config: map[string]string{"readerforks": "auto", "readerfeedforks": "0"}})
 	port := strings.TrimPrefix(s.Addr, "127.0.0.1:")
-	s.Proc = startOnListener(t, listenOn(t, s.Addr), proc.Options{
+	s.Proc = startOnListener(t, listenOn(t, s), proc.Options{
 		Path: taskset,
 		Args: []string{"-c", cpus[0] + "," + cpus[1], filepath.Join(s.Bin, "dreaderd"),
 			"-d", "-p", PathHost, "-h", PathHost, "-P", "[127.0.0.1]:" + port, "-b", listenFDArg},
 		Env: s.Env,
 		Dir: s.Dir,
-	}, s.Addr)
+	}, s)
 	if n := autoForks(t, s); n != want {
 		t.Errorf("readerforks auto log line gives %d, want %d; output:\n%s", n, want, s.logOutput())
 	}
@@ -300,13 +300,13 @@ func TestReaderForksAutoCgroupQuota(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true,
 		Config: map[string]string{"readerforks": "auto", "readerfeedforks": "0"}})
 	port := strings.TrimPrefix(s.Addr, "127.0.0.1:")
-	s.Proc = startOnListener(t, listenOn(t, s.Addr), proc.Options{
+	s.Proc = startOnListener(t, listenOn(t, s), proc.Options{
 		Path: sdrun,
 		Args: append(scope, filepath.Join(s.Bin, "dreaderd"),
 			"-d", "-p", PathHost, "-h", PathHost, "-P", "[127.0.0.1]:"+port, "-b", listenFDArg),
 		Env: s.Env,
 		Dir: s.Dir,
-	}, s.Addr)
+	}, s)
 	if n := autoForks(t, s); n != 2 {
 		t.Errorf("readerforks auto log line gives %d, want 2; output:\n%s", n, s.logOutput())
 	}

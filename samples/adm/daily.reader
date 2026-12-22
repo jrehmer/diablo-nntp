@@ -28,6 +28,9 @@ status=0
 # Cached articles over 3 days old.
 if [ -d "$cache" ]; then
     find "$cache" -type f -name '????????.????????' -mtime +3 -exec rm -f {} + || status=$?
+    # Empty lazy and scoring cache markers at least four full days old.
+    # Check the cache writer's lock before removing a .tmp file.
+    "$dbin/dexpirecache" -m -d "$cache" || status=$?
 fi
 
 # Expire overview information.  The commented entry does a second pass to

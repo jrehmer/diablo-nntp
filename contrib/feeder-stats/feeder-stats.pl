@@ -922,7 +922,7 @@ sub IPv6Cidr {
 
 sub ParseDiabloLogFile
 {
-	my ($Error, $Line, $FullDate, $LineDate, $LineYear, $Proc, $IsDiablo, $IsNewslink, $IsReader);
+	my ($Error, $Line, $FullDate, $LineDate, $LineYear, $Proc, $Message, $IsDiablo, $IsNewslink, $IsReader);
 
 	printf STDERR "Parsing %s for $BegDate - $EndDate ...\n",
 		 ($LogFile eq "-" ? "STDIN" : $LogFile) if $Verbose;
@@ -967,16 +967,18 @@ sub ParseDiabloLogFile
 			# Clean up after Solaris 8
 			$Line =~ s/: \[ID \d+ \w+\.\w+\]/:/;
 
-			chop $Line;
+			chomp $Line;
 
 			# The process that wrote the line ("diablo" in "... host diablo[123]: ..."),
-			# so that a host called diablo1 or diablo-reader doesn't make every line of
-			# it, dnewslink's too, a line of diablo.  It is the "name[pid]:" tag (Diablo's
-			# programs log with their pid) right after the time, or after the time and a
-			# host; a syslog may leave the host out.  Without one (another format) the
-			# line is looked at as a whole, as before.
-			$Proc = ($Line =~ /^... .. ..:..:..(?:\.\d+)?\s+([A-Za-z0-9_.-]+)\[\d+\]:/o ||
-				 $Line =~ /^... .. ..:..:..(?:\.\d+)?\s+\S+\s+([A-Za-z0-9_.-]+)\[\d+\]:/o) ? $1 : "";
+			# independent of the syslog hostname. A tag immediately after the
+			# time takes precedence because the hostname may be omitted.
+			# BusyBox can write a priority such as news.notice after the host.
+			# Only tagged records supply a message for feeder totals and uptime.
+			($Proc, $Message) = ("", "");
+			if ($Line =~ /^... .. ..:..:..(?:\.\d+)?\s+(?:<\S+>\s+)?([A-Za-z0-9_.-]+)\[\d+\]:[ \t]*(.*)\z/o ||
+			    $Line =~ /^... .. ..:..:..(?:\.\d+)?\s+(?:<\S+>\s+)?\S+\s+(?:[a-z0-9]+\.[a-z]+\s+)?([A-Za-z0-9_.-]+)\[\d+\]:[ \t]*(.*)\z/o) {
+				($Proc, $Message) = ($1, $2);
+			}
 			$IsDiablo = $Proc ne "" ? $Proc =~ /diablo/io : $Line =~ /diablo|DIABLO/o;
 			$IsNewslink = $Proc ne "" ? $Proc =~ /newslink/o : $Line =~ /newslink/o;
 			# dreaderd and its children reader, feed, reader-dns and reader-sdns
@@ -985,65 +987,32 @@ sub ParseDiabloLogFile
 			if ($IsDiablo) {
 
 
-				# ... diablo[230]: news.foo.org stats acc=0 ctl=0 failsafe=0 misshdrs=0 tooold=0 grpfilt=0 spamfilt=0 earlyexp=0 instantexp=0 notinactv=0 ioerr=0
-				#if ($Line =~ /(.*)\s+diablo\[(\d+)\]:\s+(.*)\s+stats acc=(\d+)\s+ctl=(\d+)\s+failsafe=(\d+)\s+misshdrs=(\d+)\s+tooold=(\d+)\s+.*\s+grpfilt=(\d+)\s+spamfilt=(\d+)\s+earlyexp=(\d+)\s+instantexp=(\d+)\s+notinactv=(\d+)\s+ioerr=(\d+)/o)
-				if ($Line =~ /(.*)\s+diablo\[(\d+)\]:\s+(\S+).* tooold=(\d+)/o)
-				{
-#					$DiabloHost = $1;
-#					$DiabloPid = $2;
-					$InHost = &FeedName ($3);
-					$TooOld = $4;
-					# $Acc = $4;
-					# $Ctl = $5;
-					# $FailSafe = $6;
-					# $MissHdr = $7;
-					# $TooOld = $8;
-					# $GrpFilt = $9;
-					# $SpamFilt = $10;
-					# $EarlyExp = $11;
-					# $InstantExp = $12;
-					# $NotInActiv = $13;
-					# $IOErr = $14;
+				# The older "stats" and current "rejstats" records both
+				# carry the count of articles that were too old.
+				if ($Message =~ /^(\S+)\s+(?:stats|rejstats)\s+(?:\S+=\S+\s+)*tooold=(\d+)(?:\s|$)/o) {
+					$InHost = &FeedName ($1);
+					$TooOld = $2;
 
 					$BegTime = $LineDate if !$BegTime;
 					$EndTime = $LineDate;
-
 					$Feeds{$InHost}->{TooOld} += $TooOld;
-
-					# $Feeds{$InHost}->{InAccepted} += $Acc;
-					# $Feeds{$InHost}->{Control} += $Ctl;
-					# $Feeds{$InHost}->{FailSafe} += $FailSafe;
-					# $Feeds{$InHost}->{MissHdr} += $MissHdr;
-					# $Feeds{$InHost}->{GrpFilt} += $GrpFilt;
-					# $Feeds{$InHost}->{SpamFilt} += $SpamFilt;
-					# $Feeds{$InHost}->{EarlyExp} += $EarlyExp;
-					# $Feeds{$InHost}->{InstantExp} += $InstantExp;
-					# $Feeds{$InHost}->{NotInActiv} += $NotInActiv;
-					# $Feeds{$InHost}->{IOErr} += $IOErr;
-
-					# printf STDERR "IN  [%s] %4d %4d %4d %4d %4d %4d %4d %4d %4d %4d\n",
-						# $Acc, $Ctl, $FailSafe, $MissHdr, $TooOld, $GrpFilt,
-						# $SpamFilt, $EarlyExp, $InstantExp, $NotInActiv, $IOErr; # if $Debug
 
 					printf STDERR "IN  [%s] %4d\n",
 						$InHost, $TooOld if $Debug;
-
 				}
 				# ... diablo[230]: news.foo.org secs=15 ihave=0 chk=19 rec=3 rej=0 predup=0 posdup=0 pcoll=101 spam=0 err=0 added=3 bytes=2137 (1/sec)
-				elsif ($Line =~ /(.*)\s+diablo\[(\d+)\]:\s+(\S+)\s+secs=(\d+)\s+ihave=(\d+)\s+chk=(\d+)\s+rec=(\d+)\s+rej=(\d+)\s+.*\s+err=(\d+)\s+added=(\d+)/o) {
-#					$DiabloHost = $1;
-#					$DiabloPid = $2;
-					$InHost = &FeedName ($3);
-					$InSecs = $4;
-					$InIhave = $5;
-					$InChk = $6;
-					$InRec = $7;
-					$InRej = $8;
-					$InErr = $9;
-					$InAdded = $10;
+				elsif ($Message =~ /^(\S+)\s+secs=(\d+)\s+ihave=(\d+)\s+chk=(\d+)\s+rec=(\d+)\s+rej=(\d+)\s+.*\s+err=(\d+)\s+added=(\d+)/o) {
+					$InHost = &FeedName ($1);
+					$InSecs = $2;
+					$InIhave = $3;
+					$InChk = $4;
+					$InRec = $5;
+					$InRej = $6;
+					$InErr = $7;
+					$InAdded = $8;
 
 					# Diablo >= 1.10  ... predup=25 posdup=0 pcoll=10 spam=0 ... bytes=18908
-					if ($Line =~ /predup=(\d+)\s+posdup=(\d+)\s+pcoll=(\d+)\s+spam=(\d+).*\s+bytes=(\d+)/o) {
+					if ($Message =~ /predup=(\d+)\s+posdup=(\d+)\s+pcoll=(\d+)\s+spam=(\d+).*\s+bytes=(\d+)/o) {
 						$InPredup = $1;
 						$InPosdup = $2;
 						$InPcoll = $3;
@@ -1052,7 +1021,7 @@ sub ParseDiabloLogFile
 
 					}
 					# Diablo >= 1.99 ... precom=0 postcom=0
-					if ($Line =~ /predup=(\d+)\s+posdup=(\d+)\s+precom=(\d+)\s+postcom=(\d+)\s+his=(\d+)\s+spam=(\d+).*\s+bytes=(\d+)/o) {
+					if ($Message =~ /predup=(\d+)\s+posdup=(\d+)\s+precom=(\d+)\s+postcom=(\d+)\s+his=(\d+)\s+spam=(\d+).*\s+bytes=(\d+)/o) {
 						$InPredup = $1;
 						$InPosdup = $2;
 						$InPcoll = $3 + $4;
@@ -1092,20 +1061,18 @@ sub ParseDiabloLogFile
 
 				}
 				# diablo[57520]: news.foo.org  secs=62 ihave=0 chk=503 takethis=496 rec=496 acc=355 ref=0 precom=0 postcom=0 his=0 badmsgid=0 rej=141 ctl=8 spam=0 err=0 recbytes=789201 accbytes=537433 rejbytes=251768 (8/sec)
-                                elsif ($Line =~ /(.*)\s+diablo\[(\d+)\]:\s+(\S+)\s+secs=(\d+)\s+ihave=(\d+)\s+chk=(\d+)\s+.*\s+rec=(\d+)\s+acc=(\d+)\s+.*\s+rej=(\d+)\s+.*\s+spam=(\d+)\s+err=(\d+)\s+.*\s+accbytes=(\d+)\s+rejbytes=(\d+)/o) {
-#					$DiabloHost = $1;
-#					$DiabloPid = $2;
-					$InHost = &FeedName ($3);
-					$InSecs = $4;
-					$InIhave = $5;
-					$InChk = $6;
-					$InRec = $7;
-					$InAdded = $8;
-					$InRej = $9;
-					$InSpam = $10;
-					$InErr = $11;
-					$InBytes = $12;
-					$InRejBytes=$13;
+                                elsif ($Message =~ /^(\S+)\s+secs=(\d+)\s+ihave=(\d+)\s+chk=(\d+)\s+.*\s+rec=(\d+)\s+acc=(\d+)\s+.*\s+rej=(\d+)\s+.*\s+spam=(\d+)\s+err=(\d+)\s+.*\s+accbytes=(\d+)\s+rejbytes=(\d+)/o) {
+					$InHost = &FeedName ($1);
+					$InSecs = $2;
+					$InIhave = $3;
+					$InChk = $4;
+					$InRec = $5;
+					$InAdded = $6;
+					$InRej = $7;
+					$InSpam = $8;
+					$InErr = $9;
+					$InBytes = $10;
+					$InRejBytes=$11;
 
 					$BegTime = $LineDate if !$BegTime;
 					$EndTime = $LineDate;
@@ -1128,7 +1095,7 @@ sub ParseDiabloLogFile
 						$InHost, $InSecs, $InIhave, $InChk, $InRec, $InRej,
 						$InSpam, $InErr, $InAdded, $InBytes, $InRejBytes if $Debug;
 
-				} elsif ($Line =~ /diablo.*SpamFilter\/(.*)/o) {
+				} elsif ($Message =~ /^SpamFilter\/(.*)/o) {
 
 					&AddToSpamList ($1, $FullDate, $LineDate);
 
@@ -1242,24 +1209,30 @@ sub ParseDiabloLogFile
 					# ignore
 
 				# ... diablo[134]: DIABLO uptime=3:44 arts=83.000K tested=0 bytes=895.835M fed=4.074M
-				} elsif ($Line =~ /(DIABLO uptime=.*)/o) {
+				} elsif ($Message =~ /^(DIABLO uptime=.*)/o) {
 
 					$DiabloUptime = $1;
 				}
 			} elsif ($IsNewslink) {
 				# ... newslink[7390]: article batch corrupted:
 
-				if ($Line =~ /newslink\[(\d+)\]:\s+(\S+):(.*)\s+final\s+secs=(\d+)\s+acc=(\d+)\s+dup=(\d+)\s+rej=(\d+)\s+tot=(\d+)/o) {
+				# dl_logit puts host:batch directly before the record type.
+				# A queue directory may contain spaces. Do not read through
+				# a diagnostic prefix such as "connect:" to reach a filename.
+				if ($Message =~ /^(\S+):(\S+|[^:\n]+\/\S+)\s+final\s+secs=(\d+)\s+acc=(\d+)\s+dup=(\d+)\s+rej=(\d+)\s+tot=\d+/o) {
 
-#					$NewslinkPid = $1;
-					$OutHost = $Aliases{lc $2} ? $Aliases{lc $2} : $2 ;
-					$OutBatch = $3;
-					($OutLabel, $OutBatchPath, $OutBatchNum) = fileparse($OutBatch,'\..*?') ;
+					$OutHost = $Aliases{lc $1} ? $Aliases{lc $1} : $1 ;
+					$OutBatch = $2;
+					$OutSecs = $3;
+					$OutAccepted = $4;
+					$OutDup = $5;
+					$OutRej = $6;
+
+					# Numbered batches end in .S plus at least five digits.
+					# The active realtime queue uses the bare label.
+					$OutLabel = basename ($OutBatch);
+					$OutLabel =~ s/\.S[0-9]{5,}\z//;
 					$OutHost = $OutLabel if $ByLabel;
-					$OutSecs = $4;
-					$OutAccepted = $5;
-					$OutDup = $6;
-					$OutRej = $7;
 
 					$BegTime = $LineDate if !$BegTime;
 					$EndTime = $LineDate;
@@ -1283,7 +1256,8 @@ sub ParseDiabloLogFile
 
 					if ($Line =~ /\s+avpend=(\d+\.\d+)\s+.*/o) {
 						$OutAvPend = $1;
-						$Feeds{$OutLabel}->{AvPend} = ($OutAvPend + (($Feeds{$OutLabel}->{OutCons} - 1 ) * $Feeds{$OutLabel}->{AvPend})) / $Feeds{$OutLabel}->{OutCons};
+						my $n = ++$Feeds{$OutLabel}->{AvPendCount};
+						$Feeds{$OutLabel}->{AvPend} = ($OutAvPend + ($n - 1) * $Feeds{$OutLabel}->{AvPend}) / $n;
 					}
 
 					&AddToOutTimeList (
@@ -1340,7 +1314,9 @@ sub ParseDiabloLogFile
 #Jun 29 10:18:27 mortti dreaderd[4928]: closed from tellus.csc.fi (193.166.1.7:38165) groups=102 arts=1 bytes=40256 posts=0 postbytes=0 postfail=0 secs=64209
 # .. dreaderd[27393]: closed from 2001:708:10:8:230:48ff:fe28:a9ee ([2001:708:10:8:230:48ff:fe28:a9ee]:59923) groups=...
 				next if $Line =~ /: (counters .* tcount=|connect to )/o;
-				if  ($Line =~ /: closed from \S+ \(([][a-zA-Z0-9.:]*)\) groups=(\d+) arts=(\d+) bytes=(\d+) posts=(\d+) postbytes=(\d+) postfail=(\d+) secs=(\d+)/o) {
+				# dreaderd writes vserv=<name> (the virtual server) between
+				# postfail= and secs=; a line without it is counted too
+				if  ($Line =~ /: closed from \S+ \(([][a-zA-Z0-9.:]*)\) groups=(\d+) arts=(\d+) bytes=(\d+) posts=(\d+) postbytes=(\d+) postfail=(\d+) (?:vserv=\S* )?secs=(\d+)/o) {
 					$this=$1;
 					$groups=$2;$arts=$3; $bytes=$4;$posts=$5;
 
@@ -2590,26 +2566,25 @@ sub PrintReaderStats
 	&PrintTableHeader ($Title);
 
 	if ($TextFormat) {
-		printf FILE "%16s %6d %6d %6d %9d %6d\n","Host", "Connections",\
-				"Groups", "Articles", "Bytes","Posts";
+		printf FILE "%16s %6s %6s %6s %9s %6s\n","Host", "Conns",
+				"Groups", "Arts", "Bytes","Posts";
 		foreach $Key (sort keys %readerconnect) {
-			printf FILE "%16s %6d %6d %6d %9d %6d\n",$Key, \
-				$readerconnect{$Key}, $readergroups{$Key}, \
-				$readerarts{$Key}, $readerbytes{$Key}, \
+			printf FILE "%16s %6d %6d %6d %9d %6d\n",$Key,
+				$readerconnect{$Key}, $readergroups{$Key},
+				$readerarts{$Key}, $readerbytes{$Key},
 				$readerposts{$Key};
-			$readerconnect+=$readerconnect{$Key};
+			# $readerconnect already holds all connections, from the parser
 			$readergroups+=$readergroups{$Key};
 			$readerarts+=$readerarts{$Key};
 			$readerbytes+=$readerbytes{$Key};
 			$readerposts+=$readerposts{$Key};
 		}
-		printf FILE "%16s %6d %6d %6d %9d %6d\n",$Key, $readerconnect,
+		printf FILE "%16s %6d %6d %6d %9d %6d\n","Total", $readerconnect,
 				$readergroups, $readerarts, $readerbytes, $readerposts,
 		print;
 	} else {
+		# PrintTableHeader has opened the table
 		print FILE <<EOT
-
-<table border=2>
 <tr>
 <td align="left"><b>Reader</b></td>
 <td align="right"><b>Connections</b></td>
@@ -2623,13 +2598,12 @@ EOT
 		foreach $Key (sort {$readerarts{$b}  <=> $readerarts{$a}} keys %readerarts) {
                         $RowColor = &GetRowColor ($RowColor);
 			print FILE "<tr bgcolor=\"$RowColor\"><td align=\"left\">",
-					$Key,"</td><td align=\"right\">",
+					&HtmlText ($Key),"</td><td align=\"right\">",
 					$readerconnect{$Key},"</td>\n<td align=\"right\">",
 					$readergroups{$Key},"</td>\n<td align=\"right\">",
 					$readerarts{$Key},"</td>\n<td align=\"right\">",
                                         $readerbytes{$Key},"</td>\n<td align=\"right\">",
                                         $readerposts{$Key},"</td></tr>\n";
-				$readerconnect+=$readerconnect{$Key};
 				$readergroups+=$readergroups{$Key};
 				$readerarts+=$readerarts{$Key};
 				$readerbytes+=$readerbytes{$Key};
@@ -2641,7 +2615,7 @@ EOT
 				$readerarts,"</td>\n<td align=\"right\">",
 				$readerbytes,"</td>\n<td align=\"right\">",
 				$readerposts,"</td></tr>\n";
-		print FILE "</table></P>";
+		print FILE "</table>\n";
 	}
 }
 sub PrintQueueStats
@@ -2712,8 +2686,8 @@ EOT
 
 				$Feeds{$Host}->{AvPend} = "&#133;" unless ( $Feeds{$Host}->{AvPend} > 0) ;
 				print "AVPDBG: ", $Host, $Feeds{$Host}->{AvPend}, "\n" if $Debug ;
-				printf FILE "<tr>%s%s %s%d-%d%s %s%d%s %s%d%s %s%d%s %s%3.1f%s</tr>\n",
-					$TDL, &GetQueueHost ($Host),
+				printf FILE "<tr>%s%s%s %s%d-%d%s %s%d%s %s%d%s %s%d%s %s%3.1f%s</tr>\n",
+					$TDL, &HtmlText (&GetQueueHost ($Host)), "</td>",
 					$TDR, $Feeds{$Host}->{BatchBeg}, $Feeds{$Host}->{BatchEnd}, "</td>",
 					$TDR, $Feeds{$Host}->{BatchNum}, "</td>",
 					$TDR, $Feeds{$Host}->{BatchMax}, "</td>",
@@ -2743,10 +2717,7 @@ sub PrintCuriousActivity
 
 	foreach $Key (reverse sort keys %OrderByErrorTotal) {
 		$Msg = $OrderByErrorTotal{$Key};
-		$HTMLMsg = $Msg;
-		$HTMLMsg =~ s/</\&lt\;/g;
-		$HTMLMsg =~ s/>/\&gt\;/g;
-		
+
 		if ($ErrorList{$Msg}->{Tot}) {
 
 			$BegTime = $EndTime = "";
@@ -2762,7 +2733,7 @@ sub PrintCuriousActivity
 					$TDL, $BegTime, "</td>",
 					$TDL, $EndTime, "</td>",
 					$TDR, $ErrorList{$Msg}->{Tot}, "</td>",
-					$TDL, $HTMLMsg, "</td>";
+					$TDL, &HtmlText ($Msg), "</td>";
 			}
 		}
 	}
@@ -2803,7 +2774,7 @@ sub PrintSpamActivity
 				} else {	
 					$RowColor = &GetRowColor ($RowColor);
 					printf FILE "<tr bgcolor=\"$RowColor\">%s&nbsp;%s%s %s%d%s %s%d%s %s%d%s</tr>\n",
-						$TDL, $Host, "</td>",
+						$TDL, &HtmlText ($Host), "</td>",
 						$TDR, $ByRate, "</td>",
 						$TDR, $ByDups, "</td>",
 						$TDR, $Total, "</td>";
@@ -2946,11 +2917,12 @@ EOT
 			$SysInfo = "$OutputUptime\n\n$OutputDf";
 		}
 
+		my $HtmlSysInfo = &HtmlText ($SysInfo);
 		print FILE <<EOT
 <hr>
 <p>
 <pre>
-$SysInfo
+$HtmlSysInfo
 </pre>
 EOT
 ;
@@ -3269,17 +3241,17 @@ sub AddToSpamList
 	# ... by-post-rate copy #33: <5rplh4$12p@ron.ipa.com> 206.1.57.29
 	# ... by-dup-body copy #1: <5rpvin$8ro$1@telemedia.de> essn.mediaways.net
 	# ... dnewsfeeds copy #-1: <5r4dpg$le8$1@news.utu.fi> apus.astro.utu.fi
-	if ($Spam =~ /by-post-rate copy #([\-0-9]*):\s+([A-z0-9\.\-_\<>\$@]*)\s+([A-z0-9\.\-_]*)/) {
+	if ($Spam =~ /^by-post-rate copy #([\-0-9]*):\s+([A-z0-9\.\-_\<>\$@]*)\s+([A-z0-9\.\-_]*)/) {
 		$Num = $1;
 		$MsgId = $2;
 		$Host = $3;
 		$ByRate = 1;
-	} elsif ($Spam =~ /by-dup-body copy #([\-0-9]*):\s+([A-z0-9\.\-_\<>\$@]*)\s+([A-z0-9\.\-_]*)/) {
+	} elsif ($Spam =~ /^by-dup-body copy #([\-0-9]*):\s+([A-z0-9\.\-_\<>\$@]*)\s+([A-z0-9\.\-_]*)/) {
 		$Num = $1;
 		$MsgId = $2;
 		$Host = $3;
 		$ByDups = 1;
-	} elsif ($Spam =~ /dnewsfeeds copy #([\-0-9]*):\s+([A-z0-9\.\-_\<>\$@]*)\s+([A-z0-9\.\-_]*)/) {
+	} elsif ($Spam =~ /^dnewsfeeds copy #([\-0-9]*):\s+([A-z0-9\.\-_\<>\$@]*)\s+([A-z0-9\.\-_]*)/) {
 		$Num = $1;
 		$MsgId = $2;
 		$Host = $3;
@@ -3437,17 +3409,32 @@ printf STDERR " AFTER: Bytes=$Bytes, Num=$Num\n" if $Debug;
 }
 
 
+sub HtmlText
+{
+	my ($Text) = @_;
+
+	return "" unless defined $Text;
+	$Text =~ s/&/&amp;/g;
+	$Text =~ s/</&lt;/g;
+	$Text =~ s/>/&gt;/g;
+	$Text =~ s/"/&quot;/g;
+	$Text =~ s/'/&#39;/g;
+	return $Text;
+}
+
+
 sub GetHostLink
 {
 	my ($Host) = @_;
-	my ($Link, $HostLink, $Pos1000);
+	my ($Link, $HostLink);
 
-	$HostLink = $Host;
-	if ($HostLink) {
+	return $Host if $TextFormat;
+	$HostLink = &HtmlText ($Host);
+	if ($Host) {
 		$Link = $HostLinkList{lc $Host};
 
 		if ($Link) {
-			$HostLink = sprintf ("<a href=\"%s\">%s</a>", $Link, $Host);
+			$HostLink = sprintf ("<a href=\"%s\">%s</a>", &HtmlText ($Link), $HostLink);
 		}
 		print "HOST:  Host=[$Host]  Link=[$Link]  HostLink=[$HostLink]\n" if $Debug;
 	}

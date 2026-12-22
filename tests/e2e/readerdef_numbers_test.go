@@ -71,12 +71,12 @@ func runDetached(tb testing.TB, s *Site, cmd *exec.Cmd) {
 // (-b 3, its first descriptor after stderr). dreaderd used to bind the port itself, only
 // after it had started and read its configuration: in that gap a socket of a parallel test
 // could take the port, and dreaderd exited with "bind: Address already in use" before it
-// logged anything. The gap left is the one startReader has, between NoStart closing the
-// site's socket and this listen, and losing the port there fails the test at once.
+// logged anything. When the port was taken before that, between NoStart closing the site's
+// socket and this listen, the site moves to another one (listenOn).
 func startReaderNoWait(tb testing.TB, s *Site) {
 	tb.Helper()
 	port := s.Addr[strings.LastIndex(s.Addr, ":")+1:]
-	l := listenOn(tb, s.Addr)
+	l := listenOn(tb, s)
 	defer l.Close()
 	f, err := l.File() // a copy of the descriptor, inherited by dreaderd
 	if err != nil {
