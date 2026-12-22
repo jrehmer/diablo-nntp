@@ -18,10 +18,12 @@ import (
 
 // vserverAccessDefs is dreader.access without its access lines: the vserver "own" is on
 // 127.0.0.1, vs are further lines of its vserverdef. none has no rights, ro greets with 201, rp
-// with 200.
+// with 200, and joe has to log in.
 func vserverAccessDefs(vs string) string {
 	return "vserverdef own\n    hostname own.example\n    interface 127.0.0.1\n" + vs + "end\n" +
+		"authdef joe\n    user joe\n    pass pw\nend\n" +
 		"readerdef none\nend\n" +
+		"readerdef joe\n    read yes\n    auth joe\nend\n" +
 		"readerdef ro\n    read yes\nend\n" +
 		"readerdef rp\n    read yes\n    post yes\nend\n"
 }
@@ -153,6 +155,27 @@ func TestVserverAccessFileBadLastLine(t *testing.T) {
 	wantVserverGreeting(t, s, "502 own.example", "only access, no newline")
 	s.WriteFile(t, "access.own", "access * |ro\n"+vserverAccessBadLines[0].line)
 	wantVserverGreeting(t, s, "201 own.example ", "bad line after a matching | line")
+}
+
+// TestVserverAccessFileBadLineAtLogin (D-477): the accessfile is read again when a client logs
+// in: a right password got 281 although a bad line follows the line of its readerdef. Now the
+// login is refused.
+func TestVserverAccessFileBadLineAtLogin(t *testing.T) {
+	s := vserverAccessFileSite(t, "access * joe\n")
+	for _, c := range []struct {
+		lines string
+		want  int
+	}{
+		{"access * joe\n", 281},
+		{"access * joe\n" + vserverAccessBadLines[0].line, 481},
+	} {
+		s.WriteFile(t, "access.own", "access * joe\n")
+		r := s.Reader(t)
+		s.WriteFile(t, "access.own", c.lines)
+		r.ExpectCmd(381, "AUTHINFO USER joe")
+		r.ExpectCmd(c.want, "AUTHINFO PASS pw")
+		r.Close()
+	}
 }
 
 // TestVserverAccessFileGoodLines: what an accessfile may have besides plain access lines:
