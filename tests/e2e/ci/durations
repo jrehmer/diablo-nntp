@@ -373,6 +373,7 @@ TestDiabloCtlStopWithBadSettings 1.81
 TestDicmdConfig 0.04
 TestDicmdConfigInternalFilter 0.15
 TestDicmdConfigRejectArtsWithBareCR 0.03
+TestDicmdDescriptor0 0.15
 TestDicmdLongLine 0.03
 TestDicmdWaitingBehindFlush 0.09
 TestDidumpFollowReadError 0.27

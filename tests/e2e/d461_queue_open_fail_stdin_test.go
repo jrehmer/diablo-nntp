@@ -127,6 +127,82 @@ func TestDicmdWaitingBehindFlush(t *testing.T) {
 	}
 }
 
+// acceptZeroSource is an LD_PRELOAD shim: accept() on a unix domain socket returns the new
+// connection as descriptor 0, whatever 0 was before, and adds a line to the file named by
+// SHIM_ACCEPT_LOG.
+const acceptZeroSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+/* the types of the system's own prototype */
+#if defined(__sun)
+#define ADDR_T struct sockaddr *
+#define LEN_T Psocklen_t
+#elif defined(__GLIBC__)
+#define ADDR_T __SOCKADDR_ARG
+#define LEN_T socklen_t *
+#else
+#define ADDR_T struct sockaddr *
+#define LEN_T socklen_t *
+#endif
+
+int
+accept(int s, ADDR_T addr, LEN_T len)
+{
+    static int (*real)(int, ADDR_T, LEN_T);
+    struct sockaddr_storage ss;
+    socklen_t sl = sizeof(ss);
+    const char *p = getenv("SHIM_ACCEPT_LOG");
+    int fd;
+    int lf;
+
+    if (real == NULL)
+	real = (int (*)(int, ADDR_T, LEN_T))dlsym(RTLD_NEXT, "accept");
+    fd = real(s, addr, len);
+    if (fd <= 0)
+	return(fd);
+    memset(&ss, 0, sizeof(ss));
+    if (getsockname(s, (struct sockaddr *)&ss, &sl) < 0 || ss.ss_family != AF_UNIX)
+	return(fd);
+    if (dup2(fd, 0) != 0)
+	return(fd);
+    close(fd);
+    if (p != NULL && (lf = open(p, O_WRONLY|O_CREAT|O_APPEND, 0644)) >= 0) {
+	if (write(lf, "0\n", 2) != 2)
+	    ;	/* the test sees that the line is missing */
+	close(lf);
+    }
+    return(0);
+}
+`
+
+// TestDicmdDescriptor0 (D-461): a preloaded accept() gives diablo each connection to its
+// command socket as descriptor 0. "version" on one must be answered within 10 s, and so must
+// a second connection after it. Unlike TestDicmdWaitingBehindFlush this does not need D-462:
+// it fails whenever DoCommand() takes 0 for an accept() error.
+func TestDicmdDescriptor0(t *testing.T) {
+	so := preloadShim(t, "acceptzero", acceptZeroSource)
+	acceptLog := filepath.Join(t.TempDir(), "accept.log")
+	s := NewSite(t, SiteOptions{Env: []string{lockFaultEnv(so), "SHIM_ACCEPT_LOG=" + acceptLog}})
+	for i := 1; i <= 2; i++ {
+		c := dialControl(t, s)
+		out, err := controlCommand(c, "version")
+		c.Close()
+		if b, _ := os.ReadFile(acceptLog); len(b) == 0 {
+			t.Fatalf("diablo got no connection as descriptor 0; the test does not see what it should (version: %q, %v)", out, err)
+		}
+		if err != nil || !strings.HasPrefix(out, "211 DIABLO Version ") {
+			t.Fatalf("version on connection %d, descriptor 0 in diablo: %q, %v; want 211 DIABLO Version", i, out, err)
+		}
+	}
+}
+
 // TestFeederNewPeerBrokenQueue (D-462): one session feeds an article for the label broken,
 // the queues are flushed, and it feeds another one. A peer that connects then must get its
 // 200 greeting and an answer to MODE STREAM. The incoming log is off: the master opens it
