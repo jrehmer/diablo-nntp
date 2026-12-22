@@ -87,6 +87,7 @@ Usage(void)
     printf("       - perform one-pass cancellation of a list of message-id's\n");
     printf("         provided on stdin in a single newsgroup's overview data\n");
     printf("  -s  option makes command act on *server* instead of *reader* active file\n");
+    printf("  -C file  option reads that diablo.config; it goes before the command too\n");
     printf("\n");
 }
 
