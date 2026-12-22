@@ -132,9 +132,10 @@ func TestFeederDeadHistoryNotReplaced(t *testing.T) {
 	}
 }
 
-// TestFeederLogProgramNoHistory: the program of a piped incoming log is started by the feed
-// session, after it has opened the history. It inherited the descriptor, so a removed history
-// stayed open in the program even when the session had closed it.
+// TestFeederLogProgramNoHistory: a feed session logs a refused article itself, and with a piped
+// incoming log it starts the log program for that, after it has opened the history. The program
+// inherited the descriptor, so a removed history stayed open in it even when the session had
+// closed it.
 func TestFeederLogProgramNoHistory(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("reads /proc/<pid>/fd (Linux)")
@@ -142,7 +143,10 @@ func TestFeederLogProgramNoHistory(t *testing.T) {
 	prog, out := d429LogProgram(t, t.TempDir(), false)
 	s := NewSite(t, SiteOptions{Config: map[string]string{"path_incominglog": "|" + prog}})
 	p := s.Peer(t)
-	fedArticle(t, p, "history log program")
+	id := fedArticle(t, p, "history log program")
+	// a duplicate: the session logs it (an accepted article is logged by the master)
+	p.MustSend("TAKETHIS " + id + "\r\n" + client.Stuff(newArticle(id, "e2e.test", "history log program", "body")))
+	p.ExpectStatus(439, "TAKETHIS of a duplicate")
 
 	hist := s.Dir + "/dhistory"
 	isHist := func(file string) bool { return file == hist }
