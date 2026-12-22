@@ -2017,17 +2017,19 @@ flushFeedOut(Feed *fe)
      * failed write is logged once below.
      */
     /*
-     * The file ends in the first part of a line (fe_Partial bytes) and
-     * has been removed since: dspoolout renamed it and dnewslink was done
-     * with it.  Nothing reads the rest of the line there, so the line is
-     * written again as a whole, with the lines after it, to the queue file
-     * of now.
+     * The file has been removed since: dspoolout renamed it and dnewslink
+     * was done with it, but the flush that makes us let go of it has not
+     * come (dicmd failed).  Nothing reads what is written there now, so the
+     * lines go to the queue file of now.  If the file ends in the first part
+     * of a line (fe_Partial bytes), that line is written again as a whole.
      */
-    if (fe->fe_Partial && fe->fe_Fd >= 0) {
+    if (fe->fe_BufIdx && fe->fe_Fd >= 0) {
 	struct stat st;
 
 	if (fstat(fe->fe_Fd, &st) == 0 && st.st_nlink == 0) {
-	    logit(LOG_NOTICE, "%s: queue file was removed with a line cut, writing the line again",
+	    logit(LOG_NOTICE, fe->fe_Partial ?
+		"%s: queue file was removed with a line cut, writing the line again" :
+		"%s: queue file was removed before a flush, going on in a new one",
 								fe->fe_Label);
 	    close(fe->fe_Fd);
 	    fe->fe_Fd = -1;
