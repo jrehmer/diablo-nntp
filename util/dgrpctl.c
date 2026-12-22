@@ -967,8 +967,18 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    continue;
 	if (strchr(newsgroup, '.') == NULL)             /* sanity check */
 	    continue;
-	if ((description = strtok(NULL, "\r\n")) == NULL)
-	    continue;
+	if ((description = strtok(NULL, "\r\n")) == NULL) {
+	    /*
+	     * The name alone: the description is optional (RFC 5537 section
+	     * 4.2), the group is listed (D-474).  Not a word that no active
+	     * group has as its name and no new group may have, such as a
+	     * MIME boundary with a dot.
+	     */
+	    if (!StrictGroupName(newsgroup, strlen(newsgroup)) &&
+		KPDBReadRecord(KDBActive, newsgroup, 0, &recLen) == NULL)
+		continue;
+	    description = newsgroup + strlen(newsgroup);
+	}
      
 	if (hierarchy == NULL) {
 	    char *p;
@@ -1018,6 +1028,17 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	}
 
 	rec = KPDBReadRecord(KDBActive, newsgroup, KP_LOCK, &recLen);
+	if (rec == NULL && description[0] == 0) {
+	    GrpList *gl;
+
+	    /* its newgroup command was printed for an earlier line */
+	    for (gl = grpList->next; gl != NULL; gl = gl->next) {
+		if (strcmp(gl->group, newsgroup) == 0)
+		    break;
+	    }
+	    if (gl != NULL)
+		continue;
+	}
 	if (rec == NULL) {
 	    const char *why;
 
@@ -1069,6 +1090,11 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    int needdesc = 0;
 	    int modline = 0;
 
+	    if (description[0] == 0) {
+		/* the name alone changes nothing of a group that exists */
+		KPDBUnlock(KDBActive, rec);
+		continue;
+	    }
 	    p = KPDBGetField(rec, recLen, "S", (int *)&plen, "n");
 	    if (plen >= sizeof(buf))
 		plen = sizeof(buf) - 1;
