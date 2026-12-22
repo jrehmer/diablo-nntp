@@ -2584,7 +2584,7 @@ authtimeout:
 	return;
 #endif
     }
-    if (accessfile == 1)
+    if (af != NULL)	/* NULL: no accessfile, or it could not be opened */
 	fclose(af);
     if (matchedalp == NULL) {
 	if (DebugOpt)
