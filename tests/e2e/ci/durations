@@ -609,6 +609,7 @@ TestFeederReadOnlyTakethisDiscardsArticle 1.06
 TestFeederRepliesWithoutDelayedACK 0.04
 TestFeederReplyCodes 0.03
 TestFeederSlotAliasKeepsLock 62.06
+TestFeederSpoolHeaderWriteFailureTryAgain 12.43
 TestFeederStrictDate 0.46
 TestFeederTakethisNoArg 0.03
 TestFeederUnapprovedModerated 0.04

@@ -14,14 +14,15 @@ import (
 )
 
 // TestFeederSpoolHeaderWriteFailureTryAgain (D-458): the write of the small header that diablo
-// puts in front of each article in the spool fails once (ENOSPC), nothing else. The article
-// cannot be read back without it, so it is not taken: 431 (TAKETHIS) or 436 (IHAVE), not in the
-// history (STAT 430), and the spool file is cut back to where the article began. Offered again
-// it is taken, and it and the articles before and after it are read back whole. A compressed
-// spool (compresslvl) writes the header twice, before the article and again when the stored
-// length is known: each of the two fails in a case of its own. In the "short" cases the first
-// 10 bytes of the header are written before the failure.
-// **Fails** on main 77569938: 239 to the TAKETHIS, and ARTICLE then answers 430.
+// puts in front of each article in the spool fails once (ENOSPC), nothing else. The article is
+// not taken: 431 (TAKETHIS) or 436 (IHAVE), not in the history (STAT 430), and the spool file is
+// cut back to where the article began. Offered again it is taken, and it and the articles before
+// and after it are read back whole. A compressed spool (compresslvl) writes the header twice,
+// before the article and again when the stored length is known: each of the two fails in a case
+// of its own. In the "short" cases the first 10 bytes of the header are written before the
+// failure.
+// **Fails** on main 77569938: 239 to the TAKETHIS. ARTICLE then answers 430, except where only
+// the second header of a compressed article failed: that one keeps a wrong stored length.
 func TestFeederSpoolHeaderWriteFailureTryAgain(t *testing.T) {
 	so := preloadShim(t, "spoolheader", spoolHeaderFaultSource)
 	for _, tc := range []struct {
