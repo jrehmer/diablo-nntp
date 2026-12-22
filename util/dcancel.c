@@ -500,6 +500,8 @@ rewriteFile(HistoryList *hl_file)
     int artSize;
     int compressed;
     off_t recLen;
+    off_t newpos;
+    int removed = 0;
     hash_t hv;
     HistoryList *pend = NULL;	/* history entries to store after the rename */
     HistoryList *pl;
@@ -601,10 +603,9 @@ rewriteFile(HistoryList *hl_file)
 	 */
 	inHistory = (HistoryLookup(msgid, &h) == 0);
 	if (!inHistory && HistoryCancel) {
-	    fprintf(stderr, "Cannot find %s in history - skipping\n",
-								msgid);
-	    filepos += recLen;
-	    continue;
+	    fprintf(stderr, "Cannot find %s in history - leaving %s unchanged\n",
+							msgid, opath);
+	    break;
 	}
 
 
@@ -618,7 +619,19 @@ rewriteFile(HistoryList *hl_file)
 		copyArt = 0;
 	}
 	if (copyArt) {
-	    h.boffset = lseek(newf, 0, 1);
+	    /* Existing feed queues still refer to the original offsets. */
+	    newpos = lseek(newf, 0, SEEK_CUR);
+	    if (newpos < 0) {
+		fprintf(stderr, "Cannot seek in %s : %s\n",
+						npath, strerror(errno));
+		break;
+	    }
+	    if (newpos != filepos) {
+		fprintf(stderr, "Refusing to rewrite %s: retained article at %lld would move to %lld; spool file unchanged\n",
+		    opath, (long long)filepos, (long long)newpos);
+		break;
+	    }
+	    h.boffset = newpos;
 	    if (compressed) {
 		/* the stored record as it is: header, member, terminator */
 		static char *recBuf = NULL;
@@ -667,13 +680,13 @@ rewriteFile(HistoryList *hl_file)
 	    h.bsize = 0;
 	    h.gmt = 0;
 	    h.exp |= EXPF_EXPIRED;
-	    RemoveCount++;
+	    removed++;
 	}
 
 	/*
-	 * Queue the history entry with the new location or cancel, also
-	 * for -s: the later articles moved. It is stored only after the
-	 * rewritten file is installed, see below.
+	 * Queue the history entry or cancel, also for -s. Retained offsets
+	 * must not change. Store entries only after the rewritten file is
+	 * installed, see below.
 	 */
 	if (inHistory && ForReal) {
 	    pl = (HistoryList *)malloc(sizeof(HistoryList));
@@ -697,12 +710,13 @@ rewriteFile(HistoryList *hl_file)
 	eof = 0;
     }
     if (eof == 1) {
-	RewriteCount++;
 	if (ForReal) {
 	    struct stat sb;
 	    if (stat(npath, &sb) == 0 && sb.st_size == 0) {
 		/* every article was cancelled: the old file goes */
 		if (remove(opath) == 0) {
+		    RewriteCount++;
+		    RemoveCount += removed;
 		    HistoryStoreQueue(pend, 1);
 		} else {
 		    fprintf(stderr, "Cannot remove %s : %s\n",
@@ -712,6 +726,8 @@ rewriteFile(HistoryList *hl_file)
 		}
 		remove(npath);
 	    } else if (rename(npath, opath) == 0) {
+		RewriteCount++;
+		RemoveCount += removed;
 		HistoryStoreQueue(pend, 1);
 	    } else {
 		fprintf(stderr, "Cannot rename %s to %s : %s\n",
@@ -724,8 +740,8 @@ rewriteFile(HistoryList *hl_file)
 	/*
 	 * The copy stopped at an error (reported above: a read, a damaged
 	 * or uncompressable article, no Message-ID, a write or the close of
-	 * the copy, memory): the old file stays, its articles were not
-	 * removed.
+	 * the copy, memory, or an offset change): the old file stays, its
+	 * articles were not removed.
 	 */
 	if (ForReal)
 	    remove(npath);
