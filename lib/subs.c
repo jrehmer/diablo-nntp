@@ -398,7 +398,7 @@ IsIpAddr(char *a)
 
 #ifdef INET6
     if (strchr(a, ':') != NULL)
-	spanstr = "0123456789abcdefgh.:/*?[]";
+	spanstr = "0123456789abcdefghABCDEF.:/*?[]";	/* RFC 4291 writes capitals */
     else
 #endif
 	spanstr = "0123456789./*?";

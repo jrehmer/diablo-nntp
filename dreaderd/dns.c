@@ -2032,7 +2032,8 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	 */
 
 	MatchType = 0;
-	if (IsIpAddr(alp->ad_Pattern)) {
+	/* db:/path is no address, also when the path has only the characters of one */
+	if (strncmp(alp->ad_Pattern, "db:/", 4) != 0 && IsIpAddr(alp->ad_Pattern)) {
 	    if (!ipname || !*ipname)
 		continue;
 	    if (strchr(alp->ad_Pattern, '*') ||
