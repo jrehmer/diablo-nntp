@@ -948,7 +948,9 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    continue;
 	if (strchr(newsgroup, '.') == NULL)             /* sanity check */
 	    continue;
-	if ((description = strtok(NULL, "\r\n")) == NULL) {
+	if ((description = strtok(NULL, "\r\n")) != NULL)
+	    description += strspn(description, " \t");
+	if (description == NULL || description[0] == 0) {
 	    /*
 	     * The name alone: the description is optional (RFC 5537 section
 	     * 4.2), the group is listed (D-474).  Not a word that no active

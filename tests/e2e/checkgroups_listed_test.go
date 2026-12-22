@@ -25,6 +25,7 @@ func TestCheckgroupsListedGroupsStay(t *testing.T) {
 		{"e2e.alone", "y", []string{"e2e.alone"}, "y", ours},
 		{"e2e.alonemod", "m", []string{"e2e.alonemod"}, "m", oursMod}, // says nothing about moderation
 		{"e2e.tab", "y", []string{"e2e.tab\t"}, "y", ours},
+		{"e2e.blanks", "m", []string{"e2e.blanks\t \t"}, "m", oursMod},
 		{"e2e.long", "y", []string{"e2e.long\t" + d(590)}, "y", d(255)},
 		{"e2e.longmod", "m", []string{"e2e.longmod\t" + d(590) + " (Moderated)"}, "m", d(255)},
 		{"e2e.midmod", "m", []string{"e2e.midmod\t" + d(300) + " (Moderated)"}, "m", d(255)},
@@ -34,7 +35,7 @@ func TestCheckgroupsListedGroupsStay(t *testing.T) {
 		{"e2e", "y", []string{"e2e\tTheirs."}, "y", ours}, // its line is not used
 		{"e2e.new", "", []string{"e2e.new"}, "y", "?"},
 		{boundary, "", []string{boundary}, "", ""},
-		{boundary2, "", []string{boundary2}, "", ""},
+		{boundary2, "", []string{boundary2, boundary2 + "\t\t"}, "", ""}, // also with blanks after it
 	}
 	body := []string{"e2e.test\tTest."}
 	for _, g := range groups {
@@ -70,7 +71,7 @@ func TestDgrpctlCheckgroupsNameAlone(t *testing.T) {
 	s.Run(t, "dgrpctl", "newgroup", "e2e.alone", "y", "", "Our description.")
 	s.Run(t, "dgrpctl", "newgroup", "e2e.alonemod", "m", "", "Our description. (Moderated)")
 	s.Run(t, "dgrpctl", "newgroup", "e2e.twice", "y", "", "Our description.")
-	s.WriteFile(t, "checkgroups", "--nextPart1548293.LvFx2qVVIh\n------=_NextPart_000_0001.0002\ne2e.test\tTest.\ne2e.alone\ne2e.alonemod\ne2e.new\n"+
+	s.WriteFile(t, "checkgroups", "--nextPart1548293.LvFx2qVVIh\t\t\n--nextPart1548293.LvFx2qVVIh\n------=_NextPart_000_0001.0002\ne2e.test\tTest.\ne2e.alone\ne2e.alonemod\ne2e.new\n"+
 		"e2e.twice\tTheirs. (Moderated)\ne2e.twice\ne2e.newtwice\tNew. (Moderated)\ne2e.newtwice\n")
 	cg := s.Dir + "/checkgroups"
 

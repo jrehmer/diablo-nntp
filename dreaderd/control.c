@@ -1897,6 +1897,7 @@ CgNextLine(const char *body, int bodyLen, int *pi, char *line, char *group, char
 	return(-1);
     if ((description = strtok(NULL, "\r\n")) == NULL)
 	description = newsgroup + strlen(newsgroup);
+    description += strspn(description, " \t");	/* blanks only: the name alone */
     if (description[0] == 0 &&
 	(strncmp(newsgroup, "--", 2) == 0 || !StrictGroupName(newsgroup, strlen(newsgroup))) &&
 	KPDBReadRecord(KDBActive, newsgroup, 0, &recLen) == NULL)
