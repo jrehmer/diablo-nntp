@@ -447,7 +447,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-437](#d-437-old-settings-that-the-docs-call-replaced-are-still-read) | Low | Old settings that the docs call replaced are still read | fixed (#589) |
 | [D-438](#d-438-two-spellings-added-and-replaced-on-main-after-the-last-tag) | Low | Two spellings added and replaced on main after the last tag | fixed (#588) |
 | [D-439](#d-439-old-platforms-build-files-and-tools-kept-from-earlier-diablo) | Low | Old platforms, build files and tools kept from earlier Diablo | (1) fixed (#586); (2) fixed (#585); (3) fixed (#587); (4) to (6) fixed (this PR) |
-| [D-440](#d-440-the-e2e-package-does-not-compile-for-goarch386) | Low | The e2e package does not compile for GOARCH=386 | open |
+| [D-440](#d-440-the-e2e-package-does-not-compile-for-goarch386) | Low | The e2e package does not compile for GOARCH=386 | fixed (this PR) |
 | [D-441](#d-441-dexpirescoring-adds-the-whole-high-mark-to-the-scoreboards-32-bit-count) | Low | dexpirescoring adds the whole high mark to the scoreboard's 32-bit count | open |
 | [D-442](#d-442-a-feed-write-into-a-compressed-overview-block-hides-the-older-articles-of-that-block) | Low | A feed write into a compressed overview block hides the older articles of that block | open |
 | [D-443](#d-443-the-idle-and-session-timeout-replies-can-be-lost) | Low | The idle and session timeout replies can be lost | fixed (this PR) |
@@ -2666,6 +2666,7 @@ Fixed (this PR), parts (4) to (6), as Jesse decided: (4) diconvhist is removed: 
 
 ### D-440 The e2e package does not compile for GOARCH=386
 `tests/e2e/msgidhash_test.go:473` (lines at main 96b09602) declares `const hmagic3, hdead = 0xa1b2c3d5, 0xdeadf5e6` as untyped constants. Passed to `t.Fatalf` and `t.Errorf` (`:483`, `:491`, `:497`, `:511`) they become `int`, which has 32 bits on 386, so `GOARCH=386 go test -c` stops with "cannot use hmagic3 (untyped int constant 2712847317) as int value in argument ... (overflows)". The suite cannot be built with a 32-bit Go. Plan: give the constants the type of `histMagic()`'s result (`uint32`). Found while fixing the same problem in the D-344 tests. Who: anyone running the e2e suite on a 32-bit platform.
+Fixed (this PR): both constants now have type `uint32`, matching the value read from the history file by `histMagic()`.
 
 ### D-441 dexpirescoring adds the whole high mark to the scoreboard's 32-bit count
 `util/dexpirescoring.c:196` and `:202` (lines at main 96b09602) compute `new = che->che_NewArt+endNo-che->che_LastHi`, with `endNo` the group's NE as `artno_t` (long long) and the two `che_` fields `uint32`. For an NE within NewArt of 2^63-1 the sum overflows long long (undefined behaviour; a `-fwrapv` build wraps). Above 2^32 the result is right only because the long long result is narrowed into `int`, which is implementation-defined (the usual low-32-bit truncation gives the intended count). The open D-344 PR (#596) changes dreaderd's copy of this sum (`dreaderd/cache.c`) to count in `uint32`: `(int)(che_NewArt + (uint32)endNo - che_LastHi)`; main still has the original sum in both places. Plan: the same in dexpirescoring. Who: sites with the scoreboard cache and groups numbered above 2^32.
