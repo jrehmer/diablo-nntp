@@ -2883,18 +2883,19 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
 	    opt++;
 	if (*opt == '#' || *opt == '\n' || *opt == '\0')
 	    continue;
-	p = opt + 6;
-	/* only "access", no newline: what follows is left from another line */
-	if (*p == '\0')
-	    p[1] = '\0';
-	*p = '\0';
-	if (strcmp(opt, "access") == 0) {
-	   opt += 7;
+	/*
+	 * The whole word: "accesses" or "access192.0.2.1" is not "access".
+	 * It can also be all that is left of the file, without a newline.
+	 */
+	if (strncmp(opt, "access", 6) == 0 &&
+		(opt[6] == '\0' || isspace((unsigned char)opt[6]))) {
+	   opt += 6;
 	   while (isspace((unsigned char)*opt))
 		opt++;
 	   bzero(adef, sizeof(AccessDef));
 	   break;
 	} else {
+	    opt[strcspn(opt, " \t\r\n")] = '\0';	/* log the word only */
 	    logit(LOG_ERR, "%s: Invalid command %s in line %d",
 				fname, opt, linecount);
 	    return(-1);
