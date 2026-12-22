@@ -934,6 +934,19 @@ openGroupOverview(Group *group, OverHead *oh)
     return(fd);
 }
 
+/* A tagged trackonly row can rule out a match from another turn.
+ * Keep protecting older rows when only the low bits are available. */
+static int
+matchesLiveSlot(const OverArt *oa, artno_t no)
+{
+    if (!OA_ARTVALID(oa) || !OA_ARTNOEQ(no, oa->oa_ArtNo))
+	return(0);
+    if (oa->oa_SeekPos == -1 && oa->oa_Bytes == 0)
+	return(oa->oa_Lines == OA_ARTNOSET(no) &&
+	       oa->oa_ArtSize == (no >> 31) + INT_MIN);
+    return(1);
+}
+
 /* Call under the slot lock. Read contiguous entries without crossing a
  * ring boundary. A matching live slot always stops advancement. */
 static int
@@ -959,7 +972,7 @@ advancePastExpired(int fd, const OverHead *oh, const Group *group,
 	    /* Protect a slot that became live since the expiry pass. Below
 	     * the checked interval only a proven old higher receipt lets
 	     * us pass a missing number. */
-	    if ((OA_ARTVALID(&slots[i]) && OA_ARTNOEQ(*begin, slots[i].oa_ArtNo)) ||
+	    if (matchesLiveSlot(&slots[i], *begin) ||
 		(*begin >= group->gr_GapThrough &&
 		 (group->gr_CheckedStart <= 0 || *begin < group->gr_CheckedStart)))
 		return(0);
@@ -3389,7 +3402,7 @@ static int
 stepExpiredPrefix(Group *group, artno_t first, long long step, const OverArt *oa)
 {
     artno_t no = group->gr_StartNo;
-    int matches = OA_ARTVALID(oa) && OA_ARTNOEQ(no, oa->oa_ArtNo);
+    int matches = matchesLiveSlot(oa, no);
 
     if (no - first != step || no > group->gr_EndNo || no == LLONG_MAX)
 	return(0);

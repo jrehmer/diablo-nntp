@@ -134,12 +134,16 @@ func TestOverviewExpiryWrappedTrackonly(t *testing.T) {
 		name   string
 		old    int64
 		cancel bool
+		retain bool
 		wantNB int64
 	}{
-		{"current", first, false, last},
-		{"canceled", first, true, last},
-		{"previous turn", 1<<31 + 1, false, first - 1},
-		{"untagged", 1, false, first - 1},
+		{"current", first, false, false, last},
+		{"canceled", first, true, false, last},
+		{"previous turn", 1<<31 + 1, false, false, first - 1},
+		{"untagged", 1, false, false, first - 1},
+		{"retained earlier turn", 1<<31 + 1, false, true, last},
+		{"retained untagged", 1, false, true, first},
+		{"retained current", first, false, true, first},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, spool := spoolStore(t)
@@ -162,7 +166,12 @@ func TestOverviewExpiryWrappedTrackonly(t *testing.T) {
 				dcancelRun(t, s, fmt.Sprintf("e2e.test:%d\n", first), "-r")
 			}
 			index := overFilePath(t, s)
-			ageOverviewGapSlots(t, index, []int{1}, 40*24*time.Hour, tc.cancel)
+			if tc.retain {
+				// The last receipt proves the gap is old. Both rows are still live.
+				ageOverviewGapSlots(t, index, []int{1, 2}, 48*time.Hour, false)
+			} else {
+				ageOverviewGapSlots(t, index, []int{1}, 40*24*time.Hour, tc.cancel)
+			}
 			out := s.Run(t, "dexpireover", "-y", "-NB", "-v")
 			checkOverviewGapRange(t, s, tc.wantNB, last, out)
 			if tc.old == first {
