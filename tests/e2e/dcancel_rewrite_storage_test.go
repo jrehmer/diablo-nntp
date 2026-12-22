@@ -52,12 +52,15 @@ func TestDcancelPrivateRewriteCopy(t *testing.T) {
 func TestDcancelKeepsNewerCopy(t *testing.T) {
 	s := NewSite(t, SiteOptions{})
 	ids := []string{"<old@e2e.test>", "<end@e2e.test>", "<pad@e2e.test>", "<new@e2e.test>"}
-	for _, pair := range [][]string{ids[:2], ids[2:]} {
-		feedLines(t, s, pair, [][]string{
-			newArticle(pair[0], "e2e.test", "first", "first record"),
-			newArticle(pair[1], "e2e.test", "second", "second record"),
-		})
-	}
+	// Keep the first spool file locked until the second peer has written
+	// its pair. A later connection could otherwise append to the first file.
+	first, second := s.Peer(t), s.Peer(t)
+	ihave(t, first, newArticle(ids[0], "e2e.test", "first", "first record"))
+	ihave(t, first, newArticle(ids[1], "e2e.test", "second", "second record"))
+	ihave(t, second, newArticle(ids[2], "e2e.test", "first", "first record"))
+	ihave(t, second, newArticle(ids[3], "e2e.test", "second", "second record"))
+	first.ExpectCmd(205, "QUIT")
+	second.ExpectCmd(205, "QUIT")
 	s.shutdown(t)
 	path := spoolFileOf(t, s, ids[1])
 	newer := spoolFileOf(t, s, ids[3])
