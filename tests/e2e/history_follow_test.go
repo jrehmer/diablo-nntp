@@ -8,10 +8,10 @@ import (
 	"time"
 )
 
-// feedOne sends one article over p with IHAVE and returns its message-id. The session has
+// fedArticle sends one article over p with IHAVE and returns its message-id. The session has
 // used the history for it, and where the precommit cache keeps stored articles too
 // (needPostCache) a CHECK for the id is refused from there (postcommittime, 45 minutes).
-func feedOne(t *testing.T, p *client.Conn, subject string) string {
+func fedArticle(t *testing.T, p *client.Conn, subject string) string {
 	t.Helper()
 	id := msgID(t)
 	p.ExpectCmd(335, "IHAVE %s", id)
@@ -54,7 +54,7 @@ func TestFeederQuietFollowsNewHistory(t *testing.T) {
 	}
 	s := NewSite(t, SiteOptions{})
 	p := s.Peer(t)
-	first := feedOne(t, p, "history follow first")
+	first := fedArticle(t, p, "history follow first")
 	hist := replaceHistory(t, s)
 
 	// nothing is sent: the session has to notice it by itself
@@ -63,7 +63,7 @@ func TestFeederQuietFollowsNewHistory(t *testing.T) {
 	})
 
 	p.ExpectCmd(223, "STAT %s", first)
-	second := feedOne(t, p, "history follow second")
+	second := fedArticle(t, p, "history follow second")
 	p.ExpectCmd(223, "STAT %s", second)
 	p.ExpectCmd(205, "QUIT")
 }
@@ -77,7 +77,7 @@ func TestFeederCachedChecksFollowNewHistory(t *testing.T) {
 	}
 	s := NewSite(t, SiteOptions{})
 	p := s.Peer(t)
-	id := feedOne(t, p, "history follow cached")
+	id := fedArticle(t, p, "history follow cached")
 	hist := replaceHistory(t, s)
 
 	closed := false
@@ -107,7 +107,7 @@ func TestFeederDeadHistoryNotReplaced(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{})
 			p := s.Peer(t)
-			id := feedOne(t, p, "history dead")
+			id := fedArticle(t, p, "history dead")
 			hist := s.Dir + "/dhistory"
 			if c.newer {
 				if out, err := s.TryRun("dhisexpire", "-a", "-o", "0", hist); err != nil {
