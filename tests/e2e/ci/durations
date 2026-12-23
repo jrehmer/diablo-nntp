@@ -371,6 +371,7 @@ TestDgrpctlMasscancelSlaveOrder 0.08
 TestDgrpctlMasscancelStaleRecord 0.10
 TestDgrpctlMasscancelUnreadableBlock 0.20
 TestDgrpctlNewgroupLongDescription 0.01
+TestDgrpctlOptionAfterCommand 0.05
 TestDhisbenchNeedsScratchHistory 0.01
 TestDhisexpireBadRecordSize 0.05
 TestDhisexpireCopyMode 0.02
@@ -401,6 +402,7 @@ TestDiabloCtlOptionsNotGlobbed 1.05
 TestDiabloCtlReader 1.46
 TestDiabloCtlSnapshotInSaveDir 0.11
 TestDiabloCtlStopRemovesPid 0.34
+TestDiabloCtlStopsBusyWorker 9.35
 TestDiabloCtlStopWithBadSettings 1.81
 TestDicmdConfig 0.04
 TestDicmdConfigInternalFilter 0.15
@@ -453,6 +455,7 @@ TestDnewslinkBatchTemplatePercentLabel 0.04
 TestDnewslinkBindAddressPerFamily 0.31
 TestDnewslinkCheck431DuringReplay 0.02
 TestDnewslinkCheck431Twice 5.01
+TestDnewslinkClosesOldSpoolFiles 5.29
 TestDnewslinkConnlife 33.00
 TestDnewslinkConnlifeNearest 28.46
 TestDnewslinkDeferMarkSurvivesReconnect 5.01
@@ -465,6 +468,7 @@ TestDnewslinkGoneNoCheck 0.04
 TestDnewslinkGoneStreaming 0.04
 TestDnewslinkGreetingRefusedFallback 3.64
 TestDnewslinkGreetingWaitTerminated 0.16
+TestDnewslinkIdleConnectionClosed 9.11
 TestDnewslinkIhave437Rejects 0.01
 TestDnewslinkIHAVEFallback 0.04
 TestDnewslinkIHAVERefusedNotRead 0.04
@@ -475,6 +479,7 @@ TestDnewslinkLiteralPercentLabel 0.04
 TestDnewslinkLogAfterMarks 0.08
 TestDnewslinkLogAfterMarksTwoPasses 0.05
 TestDnewslinkLongLineKeptInQueueRest 0.01
+TestDnewslinkLookAheadBeforeFlush 4.64
 TestDnewslinkLookupFailsAfterConnect 0.24
 TestDnewslinkManyAddresses 0.19
 TestDnewslinkModeReplyOutOfStep 0.03
@@ -483,16 +488,19 @@ TestDnewslinkPassesNoTimeout 5.70
 TestDnewslinkPassesStopAfterGreetingWaits 4.09
 TestDnewslinkPassesStopEarlyTimer 2.30
 TestDnewslinkPassesStopLaterPass 8.32
+TestDnewslinkPeerClosesAtOffer 10.00
 TestDnewslinkPeerHas 0.04
 TestDnewslinkPipePreservesPreviousQueue 0.01
 TestDnewslinkPipeQueueReplacedWhileWaiting 0.03
 TestDnewslinkQueueFieldsPerLine 0.01
+TestDnewslinkRealtimeCountUsedUp 1.47
 TestDnewslinkRealtimeDeferRotation 33.88
 TestDnewslinkRealtimeReconnectLookupFails 1.20
 TestDnewslinkReconnectAfterAllAddressesFailed 2.07
 TestDnewslinkRefileKeepsFlags 0.01
 TestDnewslinkRejectsExcessiveBatchTemplateWidth 0.00
 TestDnewslinkRejectsInvalidBatchTemplate 0.00
+TestDnewslinkReplacementOptions 8.00
 TestDnewslinkSkippedInFailedPass 0.20
 TestDnewslinkSmallMaxstream 5.02
 TestDnewslinkSocketModeFailure 1.71
@@ -600,6 +608,9 @@ TestDserverHostsLongLineSkipped 0.21
 TestDserverHostsNumbers 0.05
 TestDspaminfoClearNeedsCache 0.00
 TestDspoolHashfeedSelectsSpoolByMessageID 0.31
+TestDspooloutGrouprefNoGlobal 0.03
+TestDspooloutGrouprefOptions 0.22
+TestDspooloutLabelLikeOption 4.60
 TestDspooloutLeftoverSpoolCtlIgnored 0.03
 TestDspooloutLongLabel 0.00
 TestDspooloutNobatchFlushBeforeCreate 0.11
@@ -613,6 +624,7 @@ TestDspooloutNobatchRealtimeRestart 6.67
 TestDspooloutNobatchSlowWorkerKeepsActive 16.15
 TestDspooloutNobatchUnsetOptions 3.37
 TestDspooloutSeqLockFailure 0.14
+TestDspooloutUnknownOption 0.26
 TestDspoolrefeed 0.53
 TestDsyncgroupsAuthinfoUser281 0.01
 TestDsyncgroupsAuthinfoUser381NoPassword 0.01

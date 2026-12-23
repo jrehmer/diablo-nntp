@@ -155,6 +155,8 @@ rewriteBatchFile(const char *path, int pipeMode)
 #define THEIR_DELAY	2
 #define DDTIME		30
 #define CACHEFLUSHTIME	300
+#define IDLECLOSE	2	/* seconds a connection was idle before its first
+				 * offer: the peer may have closed it for that */
 
 #define OK_CANPOST      200     /* Hello; you can post */
 #define OK_NOPOST       201     /* Hello; you can't post */
@@ -394,6 +396,8 @@ int IdleRetire = 0;
 int OrphanRetire = 0;	/* our label left dnewsfeeds (or isn't realtime) */
 time_t ProcessStarted = 0;
 time_t LastHandoff = 0;	/* last kept queue rotation (or session start) */
+time_t ConnectedAt = 0;	/* connectTo(): when it made the connection */
+int FirstOffer = -1;	/* its age in seconds at the first offer, -1: none yet */
 int HeaderSize = 0;
 int NotifyFd = -1;
 int NotifyLockFd = -1;
@@ -563,10 +567,18 @@ main(int ac, char **av)
     int retainedCfd = -1;
     int retire = 0;
     const char *configOverride = NULL;
+    time_t cdflushTime;		/* runs on from one queue file to the next */
+    int connectCount = 0;	/* transactions on this connection, which -K
+				 * keeps from one queue file to the next */
 
     TimeNow = time(NULL);
+    cdflushTime = TimeNow;
     OpenLog("newslink", (DebugOpt > 0? LOG_PERROR: 0) | LOG_NDELAY | LOG_PID);
     LoadDiabloConfig(ac, av);
+
+    /* the file of dspoolout -f, for FeedLabelGone() */
+    if (getenv("DSPOOLOUT_DNEWSFEEDS") != NULL)
+	DNewsfeedsPat = getenv("DSPOOLOUT_DNEWSFEEDS");
 
     for (i = 1; i < ac; ++i) {
 	char *ptr = av[i];
@@ -758,9 +770,10 @@ main(int ac, char **av)
     while (ConnLife > 0 || --NumBatches >= 0) {
 	time_t ddTime;
 	time_t ddCount = 0;
-	time_t cdflushTime;
 	int fd;
 	int cfd = -1;
+	/* a realtime feed without -K at the last of its -N queue files */
+	int lastBatch = (RealTimeOpt && ConnLife == 0 && NumBatches == 0);
 
 	HeaderSize = 0;
 	RotatedBatch = 0;
@@ -891,7 +904,7 @@ main(int ac, char **av)
 	WouldHaveRefiled = 0;
 
 	Stats->SentStats.TimeStart = Stats->SentStats.DeltaStart =
-					ddTime = cdflushTime = time(NULL);
+					ddTime = time(NULL);
 	if (HostStats != NULL && HostStats->SentStats.TimeStart == 0) {
 	    LockFeedRegion(HostStats, XLOCK_EX, FSTATS_OUT);
 	    HostStats->SentStats.TimeStart = Stats->SentStats.TimeStart;
@@ -907,6 +920,7 @@ main(int ac, char **av)
 	    retainedCfd = -1;
 	} else {
 	    cfd = connectTo(HostName, NULL, Port);
+	    connectCount = 0;
 	    if (cfd >= 0 && ConnLife > 0 && ProcessStarted == 0)
 		ProcessStarted = monotonicSeconds();
 	}
@@ -922,7 +936,6 @@ main(int ac, char **av)
 	    int headOnly = 0;
 	    time_t queuedTime = 0;
 	    FILE *fo = NULL;
-	    int connectCount = 0;
 	    int bufInval = 1;
 	    int bufAgain = 0;	/* buf is a deferred entry kept for a retry */
 	    int loggedMark = 0;
@@ -1137,7 +1150,9 @@ main(int ac, char **av)
 			    bufInval = 1;
 
 			    continue;
-			} else 
+			}
+			if (FirstOffer < 0)
+			    FirstOffer = (int)(monotonicSeconds() - ConnectedAt);
 			t = Transact(cfd, relPath, msgId, fileOff, fileSize,
 				     cSize, qLines,
 				     (deferbegin > 0), bufAgain, stage, reason, buf,
@@ -1205,6 +1220,11 @@ main(int ac, char **av)
 			 * or we are already handling defers
 			 */
 			if (deferbegin == 0 && deferend < MAXDEFER) {
+			    /*
+			     * The peer has answered.  An entry is deferred
+			     * only once, so this cannot go on for ever.
+			     */
+			    ++connectCount;
 			    doArtLog("defer", msgId, "deferred", stage, reason);
 			    deferbuf[deferend] = zallocStr(&SysMemPool, buf);
 			    if (deferbuf[deferend] != NULL)
@@ -1295,11 +1315,16 @@ main(int ac, char **av)
 		     * certain period of time.  Thus, a failure could be a
 		     * normal occurance.  If we have already had at least one
 		     * successfull transaction, we attempt to reconnect when
-		     * this case occurs.
+		     * this case occurs.  Also without one, if the connection
+		     * had been idle before its first offer, as on a quiet
+		     * realtime feed.  A new connection gets its offer at once:
+		     * if that fails too, we give up, so a peer that closes
+		     * every connection is not tried again and again.
 		     */
 
 		    if (t == T_FAILED || t == T_FAILEDEXIT) {
-			if (connectCount > 0 && t != T_FAILEDEXIT && TermFlag == 0) {
+			if ((connectCount > 0 || FirstOffer >= IDLECLOSE) &&
+				t != T_FAILEDEXIT && TermFlag == 0) {
 			    dl_logit("Remote EOF, attempting to reconnect");
 			    logStats("mark");
 			    loggedMark = 1;
@@ -1336,10 +1361,13 @@ main(int ac, char **av)
 			}
 
 			/*
-			 * reopen failed: termination, cleanup
+			 * reopen failed: termination, cleanup.  No replacement
+			 * (lastBatch): the next dspoolout run tries the peer
+			 * again.
 			 */
 
 			NumBatches = 0;
+			lastBatch = 0;
 
 			if (RealTimeOpt == 0) {
 			    if (fo == NULL)
@@ -1667,6 +1695,16 @@ main(int ac, char **av)
 		    else
 			dl_logit("connlife expired; retiring with empty queue");
 		}
+		/*
+		 * -N has run out at a rotation.  A replacement goes on with
+		 * the active file at once, as after connlife: until the next
+		 * dspoolout run nothing would read it, and that run renames
+		 * it, so with nobatch its articles would never be sent.
+		 */
+		if (lastBatch && RotatedBatch && !TermFlag) {
+		    retire = 1;
+		    dl_logit("last queue file of this run (-N) done; retiring after queue rotation");
+		}
 		if (retainedCfd < 0)
 		    closeOutboundSession(cfd);
 		/* Preserve the original nonnegative cfd for outer-loop flow. */
@@ -1694,19 +1732,20 @@ main(int ac, char **av)
 	CloseNotify(&NotifyFd, &NotifyLockFd, NotifyOpt);
     }
 
-    /* A clean, time-based retirement should not leave a realtime feed
-     * unattended until the next cron invocation of dspoolout.  The queue
+    /* A clean retirement (connlife, or the end of -N) should not leave a
+     * realtime feed unattended until the next run of dspoolout.  The queue
      * lock and connection have already been released.  Ask dspoolout to
      * launch just this label's realtime worker, rereading dnewsfeeds and
      * using its normal nonblocking queue-lock check.  Its -J mode does
      * not rotate queues or launch batch workers; cron remains the fallback
      * if fork/exec fails.  Never respawn on signals or failed connections.
      */
-    if (retire && ConnLife > 0 && RealTimeOpt && !TermFlag && !OrphanRetire &&
+    if (retire && RealTimeOpt && !TermFlag && !OrphanRetire &&
 	BatchSeq < 0 && !PipeOpt) {
 	pid_t pid = fork();
 	if (pid == 0) {
 	    char binPath[1024];
+	    char label[1024];
 	    long fdLimit = sysconf(_SC_OPEN_MAX);
 	    long inheritedFd;
 	    DIR *fdDir;
@@ -1751,20 +1790,22 @@ main(int ac, char **av)
 
 	    n = snprintf(binPath, sizeof(binPath),
 		"%s/dbin/dspoolout", NewsHome);
+	    /* in one argument: a label may start with "-" */
+	    snprintf(label, sizeof(label), "-J%s", BatchFileCtl);
 	    if (n > 0 && (size_t)n < sizeof(binPath)) {
 		if (configOverride != NULL)
 		    execl(binPath, "dspoolout", "-C", configOverride,
-			"-J", BatchFileCtl, (char *)NULL);
+			label, (char *)NULL);
 		else
-		    execl(binPath, "dspoolout", "-J", BatchFileCtl, (char *)NULL);
+		    execl(binPath, "dspoolout", label, (char *)NULL);
 	    } else {
 		errno = ENAMETOOLONG;
 	    }
-	    dl_logit("connlife replacement failed: %s", strerror(errno));
+	    dl_logit("realtime replacement failed: %s", strerror(errno));
 	    _exit(127);
 	}
 	if (pid < 0)
-	    dl_logit("connlife replacement fork failed: %s", strerror(errno));
+	    dl_logit("realtime replacement fork failed: %s", strerror(errno));
     }
     exit(0);
 }
@@ -2619,6 +2660,9 @@ connectTo(const char *hostName, const char *serviceName, int defPort)
 	SavedNba = usedNba;
 	ba = NULL;
 	HaveSaved = 1;
+
+	ConnectedAt = monotonicSeconds();
+	FirstOffer = -1;
     }
     free(ba);
 
@@ -4842,11 +4886,16 @@ cdlookup(const char *path)
 	cdfault(SPOOL_GONE, ENOENT);
 	return(NULL);
     }
-    fd = cdopen(path, O_RDONLY, 0);
+    /*
+     * Not cdopen(): that changes into the article's directory to save path
+     * lookups, but diablo-ctl knows this site's dnewslinks by their working
+     * directory, the queue directory that dspoolout starts them in.
+     */
+    fd = open(path, O_RDONLY);
     if (fd < 0 && (errno == EMFILE || errno == ENFILE) && freeSlot < 0) {
 	freeSlot = random() % MAXMCACHE;
 	cdevict(freeSlot);
-	fd = cdopen(path, O_RDONLY, 0);
+	fd = open(path, O_RDONLY);
     }
     if (fd < 0) {
 	if (errno == ENOENT || errno == ENOTDIR) {
