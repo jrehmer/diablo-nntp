@@ -97,11 +97,13 @@ func TestLocalspoolBlankFirstLine(t *testing.T) {
 // TestLocalspoolReadError (D-553): read() of the spool file fails (EIO), or finds its end too
 // early, after nothing or 128 KiB of the article have been read. The client gets one answer: with
 // nothing sent yet the article from the next spool server, or 430 when there is none, else a reply
-// that ends with a line of its own that says so. By number the headers come from the overview: with
-// a header of over 64 KiB in the file and an error after that, nothing of the file has been sent
-// either. The spool server is asked once, with WHEREIS and not with ARTICLE after it, the log names
-// the article, and another article comes over the same connection to the spool server. Fails before the fix: the client gets no answer, or
-// (after 128 KiB) no end of it.
+// that ends with a line of its own that says so: byte for byte the 128 KiB, the end of their last
+// line, and that line, also when a file with CRLF line ends is cut between the two. By number the
+// headers come from the overview: with a header of over 64 KiB in the file and an error after that,
+// nothing of the file has been sent either. The spool server is asked once, with WHEREIS and not
+// with ARTICLE after it, the log names the article, and another article comes over the same
+// connection to the spool server. Fails before the fix: the client gets no answer, or (after
+// 128 KiB) no end of it.
 func TestLocalspoolReadError(t *testing.T) {
 	so := preloadShim(t, "readfail", readFailSource)
 	const cut = "(spool server died prior to completion of the article dump)"
@@ -112,6 +114,7 @@ func TestLocalspoolReadError(t *testing.T) {
 		{"long header, next server", "2", "", "ARTICLE 1", "body of server 2"},
 		{"after 128 KiB", "3", "", "ARTICLE <id>", cut},
 		{"end of file after 128 KiB", "3", "READFAIL_EOF=1", "ARTICLE <id>", cut},
+		{"after 128 KiB, CR of a CRLF", "3", "", "ARTICLE <id>", cut},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -119,14 +122,21 @@ func TestLocalspoolReadError(t *testing.T) {
 			_, port, _ := net.SplitHostPort(px.Addr)
 			bad := newArticle(msgID(t), "e2e.test", "bad", strings.Split(strings.Repeat(strings.Repeat("x", 63)+"\n", 5000), "\n")...)
 			good := newArticle(msgID(t), "e2e.test", "good", "body")
-			var ids []string
+			var ids, texts []string
 			for _, a := range [][]string{bad, good} {
 				id := headerValue(a, "Message-ID")
 				ids = append(ids, id)
 				if strings.Contains(tc.name, "long header") {
 					a = append(slices.Repeat([]string{"X-Pad: " + strings.Repeat("x", 70)}, 1000), a...)
 				}
-				if err := os.WriteFile(filepath.Join(dir, strings.Trim(id, "<>")+".art"), []byte(strings.Join(a, "\n")+"\n"), 0o644); err != nil {
+				text := strings.Join(a, "\n") + "\n"
+				if strings.Contains(tc.name, "CRLF") && len(ids) == 1 {
+					// a longer Subject moves the last CR of the first 128 KiB to their end
+					text = strings.ReplaceAll(text, "\n", "\r\n")
+					text = strings.Replace(text, "bad\r\n", "bad"+strings.Repeat("d", 128<<10-1-strings.LastIndex(text[:128<<10], "\r"))+"\r\n", 1)
+				}
+				texts = append(texts, text)
+				if err := os.WriteFile(filepath.Join(dir, strings.Trim(id, "<>")+".art"), []byte(text), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -163,8 +173,21 @@ func TestLocalspoolReadError(t *testing.T) {
 
 			code, last := c.Cmd("%s", strings.Replace(tc.cmd, "<id>", ids[0], 1))
 			if code == 220 {
-				lines := c.ReadDotLines()
+				raw := string(c.RawUntilDot())
+				lines := strings.Split(strings.TrimSuffix(raw, "\r\n.\r\n"), "\r\n")
 				last = lines[len(lines)-1]
+				if tc.want == cut {
+					sent := strings.ReplaceAll(strings.ReplaceAll(texts[0][:128<<10], "\r", ""), "\n", "\r\n")
+					if !strings.HasSuffix(sent, "\r\n") {
+						sent += "\r\n"
+					}
+					// the header is not compared: the reader puts its name into the Path
+					_, body, _ := strings.Cut(raw, "\r\n\r\n")
+					_, want, _ := strings.Cut(sent, "\r\n\r\n")
+					if want += cut + "\r\n.\r\n"; body != want {
+						t.Errorf("the body has %d octets and ends %q, want %d and %q", len(body), body[max(0, len(body)-80):], len(want), want[max(0, len(want)-80):])
+					}
+				}
 			}
 			if last != tc.want {
 				t.Errorf("the last line of the reply to %s is %q, want %q", tc.cmd, last, tc.want)
