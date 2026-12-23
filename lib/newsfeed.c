@@ -14,6 +14,7 @@
 Prototype int FeedAdd(const char *msgid, time_t t, History *h, const char *nglist, const char *npath, const char *dist, int headerOnly, const char *artType, int lines, long tbSize, int tbAlt, const char *cSize);
 Prototype int FeedWrite(int logIt, int (*callback)(const char *hlabel, const char *msgid, const char *path, const char *offsize, int plfo, int headOnly, const char *artType, int lines, const char *cSize), const char *msgid, const char *path, const char *offsize, const char *nglist, const char *npath, const char *dist, const char *headOnly, const char *artType, int spamArt, int lines, long tbSize, int tbAlt, const char *cSize);
 Prototype void FeedFlush(void);
+Prototype int NewsFeedFailed;
 Prototype void LoadNewsFeed(time_t t, int force, const char *hlabel);
 Prototype void TouchNewsFeed(void);
 Prototype int FeedValid(const char *hlabel, int *pcount);
@@ -122,6 +123,7 @@ static int textBinaryLoaded(void);
 static int textBinarySize(char *p);
 int FeedDebug = 0;
 int UseSpamAlias = 0;
+int NewsFeedFailed = 0;		/* the last load could not read a file, see LoadNewsFeed() */
 
 static int RecurCount = 0;
 static int RecurWarn = 0;
@@ -175,8 +177,6 @@ FeedAdd(const char *msgid, time_t t, History *h, const char *nglist, const char 
 {
     int r = 0;
     char tbfield[48] = "";
-
-    LoadNewsFeed(t, 0, NULL);
 
     if (FeedFo) {
 	char path[256];
@@ -1253,11 +1253,16 @@ TouchNewsFeed(void)
 
 /*
  * LoadNewsFeed() - [re]load dnewsfeeds file
+ *
+ *	When the file, one it includes or a feeds/<label> cannot be read,
+ *	NewsFeedFailed is set and the feeds loaded before stay (D-536), also
+ *	when there were none.  At the first load, what could be read is used.
  */
 
 void
 LoadNewsFeed(time_t t, int force, const char *hlabel)
 {
+    static int loaded = 0;	/* a load has succeeded before */
 
     /*
      * check for dnewsfeeds file modified once a minute
@@ -1279,23 +1284,35 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 	 * A label-only load (a connection's process) keeps what the last
 	 * complete load found for TextBinaryAll: when the file changed since
 	 * that one, the first complete check loads it again, although
-	 * NFMTime has the new mtime.
+	 * NFMTime has the new mtime.  A load that failed is tried again.
 	 */
 	if ((istat(0, &st) == 0 &&
-		(st.st_mtime != NFMTime ||
+		(st.st_mtime != NFMTime || NewsFeedFailed ||
 			(SaveHLabel == NULL && st.st_mtime != TBAllMTime)) &&
 		!TooNear(st.st_mtime)) ||
 	    force ||
 	    NFMTime == 0
 	) {
 	    char buf[MAXGNAME+256];
+	    /* the feeds loaded before */
+	    MemPool *oldPool = NFMemPool;
+	    NewsFeed *old[6] = { NFGlob, NFBase, IFBase, GRBase, ISBase, ESBase };
+	    int oldSpamAlias = UseSpamAlias;
+	    int oldMaxPerRemote = DOpts.MaxPerRemote;
+	    time_t oldMTime = NFMTime;
 
 	    if (DebugOpt > 1)
 	        printf("Opening dnewsfeeds file: %s\n", PatLibExpand(DNewsfeedsPat));
 	    fi = iopen(PatLibExpand(DNewsfeedsPat), "r");
 
-	    if (fi == NULL)
-	        logit(LOG_CRIT, "%s: %s", PatLibExpand(DNewsfeedsPat), strerror(errno));
+	    NewsFeedFailed = (fi == NULL);
+	    if (fi == NULL) {
+		int err = errno;
+
+		/* logit() reuses the static buffer of PatLibExpand() */
+		snprintf(buf, sizeof(buf), "%s", PatLibExpand(DNewsfeedsPat));
+		logit(LOG_CRIT, "%s: %s", buf, strerror(err));
+	    }
 
 	    NFMTime = st.st_mtime;	/* may be 0 if file failed to open */
 
@@ -1312,10 +1329,10 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 	    FeedFlush();
 
 	    /*
-	     * free up feed structures
+	     * start new feed structures; the old ones are freed below
 	     */
 
-	    freePool(&NFMemPool);
+	    NFMemPool = NULL;
 	    NFCache = NULL;
 	    NFGlob = NULL;
 	    NFBase = NULL;
@@ -1362,6 +1379,15 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 		    int err = 1;
 
 		    ++lineNo;
+
+		    /* igets() could not follow it, and has logged why */
+		    if (strncmp(buf, "%include", 8) == 0) {
+			NewsFeedFailed = 1;
+			if (loaded) {
+			    nf = NULL;
+			    break;
+			}
+		    }
 
 		    /*
 		     * The rest of a rejected label's block (D-432): its lines
@@ -1481,8 +1507,12 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 
 			    /* a cut name would be another feed's file */
 			    if (snprintf(path, sizeof(path), "%s/%s", PatExpand(FeedsHomePat),
-					s2) < (int)sizeof(path))
-				altFi = fopen(path, "r");
+					s2) < (int)sizeof(path) &&
+				(altFi = fopen(path, "r")) == NULL && errno != ENOENT) {
+				/* there is one: as for a missing include (D-536) */
+				logit(LOG_CRIT, "%s: %s", path, strerror(errno));
+				NewsFeedFailed = 1;
+			    }
 			    err = 0;
 			    if (strcmp(nf->nf_Label, "GLOBAL") == 0) {
 				NFGlob = nf;
@@ -2123,6 +2153,28 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 		    altFi = NULL;
 		}
 	    }
+
+	    if (IgetsError)
+		NewsFeedFailed = 1;
+	    if (!NewsFeedFailed)
+		loaded = 1;
+	    if (NewsFeedFailed && loaded) {
+		freePool(&NFMemPool);
+		NFMemPool = oldPool;
+		NFCache = NULL;
+		NFGlob = old[0];
+		NFBase = old[1];
+		IFBase = old[2];
+		GRBase = old[3];
+		ISBase = old[4];
+		ESBase = old[5];
+		UseSpamAlias = oldSpamAlias;
+		DOpts.MaxPerRemote = oldMaxPerRemote;
+		NFMTime = oldMTime;
+		logit(LOG_ERR, "dnewsfeeds not loaded because of the error above, keeping the old feeds");
+	    } else {
+		freePool(&oldPool);
+	    }
 	}
 	if (fi)
 	    iclose(fi);
@@ -2177,9 +2229,10 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 	     * The largest 'textbinary' of a load of every label.  A
 	     * connection's process loads only its own label, but measures
 	     * its articles for the feeds (FeedTextBinaryMax()), and keeps
-	     * what the master saw.
+	     * what the master saw: also at a check that loads nothing, or
+	     * when the load failed (D-560).
 	     */
-	    if (SaveHLabel == NULL) {
+	    if (SaveHLabel == NULL && fi != NULL && !NewsFeedFailed) {
 		TextBinaryAll = textBinaryLoaded();
 		TBAllMTime = NFMTime;
 	    }
@@ -2327,6 +2380,11 @@ AltFeed(NewsFeed *nf, FILE *fi)
 	} else if (strcmp(s1, "minsize") == 0) {
 	    nf->nf_MinArtSize = bsizetol(s2);
 	}
+    }
+    if (ferror(fi)) {
+	logit(LOG_ERR, "read error in the feeds file of %s: %s",
+	    nf->nf_Label, strerror(errno));
+	NewsFeedFailed = 1;
     }
     *pgNode = NULL;
     *psNode = NULL;
@@ -2788,17 +2846,21 @@ FeedConfigTime(void)
 void
 FeedConfigAtLeast(time_t gen)
 {
+    static time_t tried = 0;
     struct stat st = { 0 };
 
     /*
      * As the once-a-minute check does: the file is there, is not older than
      * the generation (restored with an old mtime: no load per article) and
      * has settled (the process's own load at its fork did not wait for
-     * that); until then the next line with a generation asks again.
+     * that); until then the next line with a generation asks again.  When
+     * the load fails, the next try is that of the once-a-minute check.
      */
-    if (gen > NFMTime && istat(0, &st) == 0 && st.st_mtime >= gen &&
-							!TooNear(st.st_mtime))
-	LoadNewsFeed(0, 1, NULL);
+    if (gen > NFMTime && gen != tried && istat(0, &st) == 0 &&
+			st.st_mtime >= gen && !TooNear(st.st_mtime)) {
+	tried = gen;
+	LoadNewsFeed(0, 0, NULL);
+    }
 }
 
 int

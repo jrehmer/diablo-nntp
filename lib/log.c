@@ -16,7 +16,7 @@ Prototype void logit(int priority, const char *ctl, ...);
 Prototype void vlogit(int priority, const char *ctl, va_list va);
 Prototype void LogPost(int priority, const char *ctl, ...);
 Prototype void LogIncoming(const char *format, char *label, const char *msgid, char *err);
-Prototype void CloseIncomingLog(void);
+Prototype void CloseIncomingLog(int killit);
 Prototype void WritePath(char *path);
 Prototype void ClosePathLog(int killit);
 Prototype void WriteArtLog(char *path, int size, char *arttype, char *nglist);
@@ -232,7 +232,7 @@ openLog(LogInfo *LI)
 }
 
 /*
- * The feeder opens its general log as root during startup, then drops
+ * diablo and dreaderd open the general log as root during startup, then drop
  * privileges to news.  Make a root-created regular log writable by the
  * runtime user before the privilege change.  Use the open descriptor to
  * avoid races with log rotation or pathname substitution.  Do not change
@@ -483,9 +483,9 @@ LogIncoming(const char *format, char *label, const char *msgid, char *err)
 }
 
 void
-CloseIncomingLog(void)
+CloseIncomingLog(int killit)
 {
-    CloseLog(&IncomingLog, 1);
+    CloseLog(&IncomingLog, killit);
 }
 
 void

@@ -185,6 +185,7 @@ MemPool	*ParProcMemPool;
 int	ReadOnlyCxn = 0;		/* Read-only client connection */
 int	ReadOnlyMode = 0;		/* Server switched to RO mode */
 pid_t	HostCachePid = 0;
+int	HostCacheFailed = 0;	/* exit status of the last rebuild */
 time_t	SpoolAllocTime = 0;
 
 FILE	*PathFd = NULL;
@@ -238,6 +239,12 @@ main(int ac, char **av)
 {
     char *op = NULL;
     int passedfd = -1;
+
+    /*
+     * diablo waits for its child processes (sessions, the host cache, the
+     * check of dspool.ctl), so it uses the default SIGCHLD handling
+     */
+    signal(SIGCHLD, SIG_DFL);
 
     /*
      * On many modern UNIX systems, buffers for stdio are not allocated
@@ -986,16 +993,26 @@ DiabloServer(int lfd)
 
     LoadSpoolCtl(0, 1);		/* check spool partitions if specified */ 
     LoadNewsFeed(0, 1, NULL);
+    if (NewsFeedFailed)
+	StartFailed("dnewsfeeds, or a file it includes, cannot be read");
 
     {
 	struct stat st;
 
 	HostCachePid = LoadHostAccess(time(NULL), 1, DOpts.HostCacheRebuildTime);
 	if (stat(PatDbExpand(DHostsCachePat), &st) < 0) {
+	    int status = -1;	/* no child, or its status is not known */
+
 	    logit(LOG_INFO, "No host cache - waiting for build to complete");
-	    waitpid(HostCachePid, NULL, 0);
+	    while (HostCachePid > 0 &&
+			waitpid(HostCachePid, &status, 0) < 0 && errno == EINTR)
+		;
+	    if (status != 0)
+		StartFailed("no host cache, and it cannot be made");
 	    HostCachePid = 0;	/* reaped here; let the main loop rebuild again */
-	    logit(LOG_INFO, "Host cache rebuild complete");
+	    /* if not, another process makes it now; the main loop looks again */
+	    if (stat(PatDbExpand(DHostsCachePat), &st) == 0)
+		logit(LOG_INFO, "Host cache rebuild complete");
 	}
     }
 
@@ -1036,8 +1053,15 @@ DiabloServer(int lfd)
 
 	LoadSpoolCtl(t, 0);	/* check spool partitions if specified */ 
 	LoadNewsFeed(t, 0, NULL);
+	/* a rebuild that failed is tried again after a minute (D-536) */
+	if (HostCachePid < 0) {		/* fork() failed: no child */
+	    HostCachePid = 0;
+	    HostCacheFailed = 1;
+	}
 	if (HostCachePid == 0)
-	    HostCachePid = LoadHostAccess(t, 0, DOpts.HostCacheRebuildTime);
+	    HostCachePid = LoadHostAccess(t, 0,
+		(HostCacheFailed && DOpts.HostCacheRebuildTime > 60) ?
+					60 : DOpts.HostCacheRebuildTime);
 
 	n = select(MaxFds, &rfds, NULL, NULL, &tv);
 
@@ -1073,12 +1097,14 @@ DiabloServer(int lfd)
 
 	{
 	    pid_t pid;
+	    int status;
 
-	    while ((pid = wait3(NULL, WNOHANG, NULL)) > 0) {
+	    while ((pid = wait3(&status, WNOHANG, NULL)) > 0) {
 		int i;
 
 		if (pid == HostCachePid) {
 		    HostCachePid = 0;
+		    HostCacheFailed = status;
 		    continue;
 		}
 
@@ -1443,7 +1469,8 @@ DoAccept(int lfd)
 		    sigprocmask(SIG_SETMASK, &forkSaved, NULL);
 
 		flushFeeds(1);	/* close feed descriptors without flushing */
-		CloseIncomingLog();
+		/* 0: a "|prog" log program belongs to the master (D-539) */
+		CloseIncomingLog(0);
 		ClosePathLog(0);
 		CloseArtLog(0);
 		DiabFilterClose(0);
@@ -1451,7 +1478,13 @@ DoAccept(int lfd)
 		if (HasStatusLine)
 		    stprintf("%s", addrst);
 
-		CloseLog(NULL, 1);
+		CloseLog(NULL, 0);
+		/*
+		 * The loop below closes the descriptor of syslog() too: without
+		 * closelog() a later syslog() writes to whatever has its number
+		 * then, such as the peer's connection (D-540).
+		 */
+		closelog();
 		CloseRetain();
 
 		for (i = 0; i < MaxFds; ++i) {
@@ -2337,16 +2370,33 @@ DoSession(int fd, int count)
 	/*
 	 * A long-lived connection takes dnewsfeeds changes (GLOBAL and
 	 * IFILTER entries, its own label) within a minute, before this
-	 * command is answered.  Until now the process reloaded only when
-	 * it received an article (LoadArticle(), FeedAdd()), so a peer
-	 * whose offers are all refused kept the rules of its connect time.
-	 * The same load as LoadArticle() and FeedAdd() make (all labels,
-	 * hlabel NULL): a label-only load here would use up the minute's
-	 * check, and the article would be measured with the largest
-	 * textbinary limit of the master's older file.  LoadNewsFeed()
-	 * uses strtok(): call it before the command line is split.
+	 * command is answered, also when all its offers are refused.  It
+	 * is loaded only here, so one version of it decides about the
+	 * whole command and its article.  All labels (hlabel NULL): a
+	 * label-only load would use up the minute's check, and an article
+	 * would be measured with the largest textbinary limit of the
+	 * master's older file.  LoadNewsFeed() uses strtok(): call it
+	 * before the command line is split.
 	 */
 	LoadNewsFeed(time(NULL), 0, NULL);
+
+	/*
+	 * Without its label the connection has no filter and offerfilter
+	 * lines left.  A new connection is refused then, so this one ends
+	 * (D-478).
+	 */
+	{
+	    int none = 0;	/* maxconnect was checked at the start */
+
+	    if (FeedValid(HLabel, &none) == FEED_MISSINGLABEL) {
+		logit(LOG_NOTICE, "%s: label %s is no longer in dnewsfeeds, closing the connection addr=%s",
+		    HName, HLabel, HAddr);
+		xfprintf(fo, "400 %s: feed configuration changed, closing the connection\r\n",
+		    DOpts.FeederHostName);
+		fflush(fo);
+		break;
+	    }
+	}
 
 	cmd = strtok(buf, " \t\r\n");
 
@@ -3497,11 +3547,6 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 
 	if (DOpts.FeederArtTypes && artType != NULL) {
 	    arttype = ARTTYPE_DEFAULT;
-	    /*
-	     * The limits of dnewsfeeds as they are now, not as they were
-	     * at the last article: FeedAdd() reloads it only after one
-	     */
-	    LoadNewsFeed(t, 0, NULL);
 	    ArticleTypeTextBinary(FeedTextBinaryMax());
 	    InitArticleType();
 	}
@@ -5294,6 +5339,8 @@ DoStats(FILE *fo, int dt, int raw)
  * DOCOMMAND() - handles a control connection
  */
 
+#define DICMD_TIMEOUT	5	/* seconds to wait for a command */
+
 void
 DoCommand(int ufd)
 {
@@ -5322,6 +5369,16 @@ DoCommand(int ufd)
 	 * open until done, and a copy would keep the client waiting.
 	 */
 	fcntl(fd, F_SETFD, FD_CLOEXEC);
+	/*
+	 * This is the main loop: a client that sends no command must not
+	 * stop the feeder (D-538).  The read fails then, and the
+	 * connection is closed.
+	 */
+	{
+	    struct timeval tv = { DICMD_TIMEOUT, 0 };
+
+	    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (void *)&tv, sizeof(tv));
+	}
 	fo = fdopen(dup(fd), "w");
 	fi = fdopen(fd, "r");
 	if (fo)
@@ -5350,7 +5407,7 @@ DoCommand(int ufd)
 		    fprintf(fo, "211 Flushing feeds\n");
 		    fflush(fo);
 		    flushFeeds(0);
-		    CloseIncomingLog();
+		    CloseIncomingLog(1);
 		    ClosePathLog(1);
 		    CloseArtLog(1);
 		} else if (strcmp(s1, "pause") == 0) {

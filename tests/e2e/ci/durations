@@ -437,6 +437,7 @@ TestDicmdConfig 0.04
 TestDicmdConfigInternalFilter 0.15
 TestDicmdConfigRejectArtsWithBareCR 0.03
 TestDicmdDescriptor0 0.15
+TestDicmdIdle 14.00
 TestDicmdLongLine 0.03
 TestDicmdWaitingBehindFlush 0.09
 TestDidumpFollowReadError 0.27
@@ -503,6 +504,7 @@ TestDnewslinkIHAVEFallback 0.04
 TestDnewslinkIHAVERefusedNotRead 0.04
 TestDnewslinkIhaveTryAgainLater 10.16
 TestDnewslinkIhaveTryAgainLaterRealtime 0.20
+TestDnewslinkIncludeMissing 64.00
 TestDnewslinkKeptLongLineKeepsNewline 0.01
 TestDnewslinkLiteralPercentLabel 0.04
 TestDnewslinkLogAfterMarks 0.08
@@ -702,10 +704,12 @@ TestFeederMaxAcceptAge 1.49
 TestFeederMaxHeaderSize 0.04
 TestFeederModeCompressRepeated 0.07
 TestFeederModeCompressTwiceRefused 0.04
+TestFeederNeedsNewsfeeds 0.02
 TestFeederNulCommandLine 0.04
 TestFeederOutqRunning 0.04
 TestFeederPidFileOfNewerMaster 0.03
 TestFeederPieceBoundaryHeaderArtType 0.11
+TestFeederPipedLogsKept 0.40
 TestFeederPortTakenLogged 0.10
 TestFeederQuietFollowsNewHistory 10.06
 TestFeederReadOnlyTakethis 0.03
@@ -715,6 +719,7 @@ TestFeederReplyCodes 0.03
 TestFeederSlotAliasKeepsLock 62.06
 TestFeederSpoolHeaderWriteFailureTryAgain 12.43
 TestFeederStrictDate 0.46
+TestFeederSyslogNotToPeer 0.30
 TestFeederTakethisNoArg 0.03
 TestFeederUnapprovedModerated 0.04
 TestFeederWriteFeedOutQueueLine 0.05
@@ -806,6 +811,7 @@ TestHostCacheDNSFailureKeepsPeers 67.44
 TestHostCacheDNSFailureNoDuplicates 27.27
 TestHostCacheEndEndsLabel 0.01
 TestHostCacheLongLabel 0.01
+TestHostCacheNoLockFile 0.02
 TestIncomingFilterTextBinary 1.44
 TestInitRcdFreeBSD 0.00
 TestInitSysV 2.52
@@ -893,6 +899,8 @@ TestNewgroupsGMTAnyCase 0.06
 TestNewgroupsLegacyDistributions 0.08
 TestNewnewsDates 0.14
 TestNewnewsLegacyDistributions 0.06
+TestNewsfeedsGoneNewConnection 0.30
+TestNewsfeedsReload 115.00
 TestNewsfeedsReloadOnIdleOffers 48.91
 TestNewsgroupsEmptyEntry 0.06
 TestNewsgroupsEmptyEntryActive 0.05
@@ -1050,6 +1058,7 @@ TestReaderControlLogLockFailure 0.47
 TestReaderEqualPostsMemory 1.55
 TestReaderExitRefusesNothing 1.00
 TestReaderForksZeroTakesFeeds 0.36
+TestReaderGeneralLogOwner 0.00
 TestReaderGroupsHeaderDotLine 2.25
 TestReaderLargeArtnums 0.30
 TestReaderLargeArtnumsAlias 0.14
@@ -1276,6 +1285,7 @@ TestSpoolArticleReplyCode 30.18
 TestSpoolCtlBadReloadKeepsRunning 103.30
 TestSpoolCtlBadReloadRetried 83.65
 TestSpoolCtlDontstoreWithoutSpools 0.04
+TestSpoolCtlIncomplete 45.00
 TestSpoolCtlSizeSuffix 0.05
 TestSpoolCtlTooManySpoolLines 0.00
 TestSpoolCtlUnknownOption 0.01

@@ -1814,7 +1814,8 @@ main(int ac, char **av)
  * FeedLabelGone() - 1 if our label (the queue name) is no longer a realtime
  *		     feed in dnewsfeeds.  The file is reparsed only when its
  *		     mtime or inode changed; the first call just records them,
- *		     since dspoolout started us from the current file.
+ *		     since dspoolout started us from the current file.  While
+ *		     a file it includes is missing, it is tried once a minute.
  */
 static int
 FeedLabelGone(void)
@@ -1822,6 +1823,7 @@ FeedLabelGone(void)
     static time_t lastMtime = 0;
     static ino_t lastIno = 0;
     static int gone = 0;
+    static time_t loaded = 0;
     struct stat st;
 
     if (BatchFileCtl == NULL ||
@@ -1832,14 +1834,19 @@ FeedLabelGone(void)
 	lastIno = st.st_ino;
 	return(0);
     }
-    if (st.st_mtime != lastMtime || st.st_ino != lastIno) {
+    if (st.st_mtime != lastMtime || st.st_ino != lastIno ||
+	(NewsFeedFailed && monotonicSeconds() - loaded >= 60)) {
 	NewslinkInfo *li;
 
 	lastMtime = st.st_mtime;
 	lastIno = st.st_ino;
+	loaded = monotonicSeconds();
 	LoadNewsFeed(0, 1, NULL);
-	li = FeedLinkInfo(BatchFileCtl);
-	gone = (li == NULL || !li->li_RealTime);
+	/* without one of its files dnewsfeeds may just not show the label */
+	if (!NewsFeedFailed) {
+	    li = FeedLinkInfo(BatchFileCtl);
+	    gone = (li == NULL || !li->li_RealTime);
+	}
     }
     return(gone);
 }

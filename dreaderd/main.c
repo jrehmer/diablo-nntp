@@ -907,6 +907,7 @@ main(int ac, char **av)
             exit(1);
         }
         gid = gr->gr_gid;
+        ChownGeneralLog(pw->pw_uid, gr->gr_gid);
         /*
          * Only root can change identity.  A non-root start keeps running
          * as the invoking user, as it always has; a failure while root
