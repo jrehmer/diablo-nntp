@@ -225,7 +225,7 @@ openLog(LogInfo *LI)
 }
 
 /*
- * The feeder opens its general log as root during startup, then drops
+ * diablo and dreaderd open the general log as root during startup, then drop
  * privileges to news.  Make a root-created regular log writable by the
  * runtime user before the privilege change.  Use the open descriptor to
  * avoid races with log rotation or pathname substitution.  Do not change
