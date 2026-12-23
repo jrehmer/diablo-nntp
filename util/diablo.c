@@ -5233,6 +5233,8 @@ DoStats(FILE *fo, int dt, int raw)
  * DOCOMMAND() - handles a control connection
  */
 
+#define DICMD_TIMEOUT	5	/* seconds to wait for a command */
+
 void
 DoCommand(int ufd)
 {
@@ -5261,6 +5263,16 @@ DoCommand(int ufd)
 	 * open until done, and a copy would keep the client waiting.
 	 */
 	fcntl(fd, F_SETFD, FD_CLOEXEC);
+	/*
+	 * This is the main loop: a client that sends no command must not
+	 * stop the feeder (D-538).  The read fails then, and the
+	 * connection is closed.
+	 */
+	{
+	    struct timeval tv = { DICMD_TIMEOUT, 0 };
+
+	    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (void *)&tv, sizeof(tv));
+	}
 	fo = fdopen(dup(fd), "w");
 	fi = fdopen(fd, "r");
 	if (fo)
