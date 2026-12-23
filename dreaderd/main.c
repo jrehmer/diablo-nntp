@@ -3339,7 +3339,8 @@ HandleDnsThread(ForkDesc *desc)
 	    }
 	}
 	if (dres.dr_ReaderDef->rd_MaxConnPerGroup ||
-			dres.dr_ReaderDef->rd_MaxConnPerUser) {
+			dres.dr_ReaderDef->rd_MaxConnPerUser ||
+			dres.dr_ReaderDef->rd_MaxConnPerVs) {
 	    for (hmi=0; hmi < DRHSIZE; hmi++) 
 		for (dr = DnsResHash[hmi]; dr; dr = dr->dr_HNext) {
 		    /* we count per-vserver, not global! */
