@@ -14,6 +14,7 @@
 Prototype int FeedAdd(const char *msgid, time_t t, History *h, const char *nglist, const char *npath, const char *dist, int headerOnly, const char *artType, int lines, long tbSize, int tbAlt, const char *cSize);
 Prototype int FeedWrite(int logIt, int (*callback)(const char *hlabel, const char *msgid, const char *path, const char *offsize, int plfo, int headOnly, const char *artType, int lines, const char *cSize), const char *msgid, const char *path, const char *offsize, const char *nglist, const char *npath, const char *dist, const char *headOnly, const char *artType, int spamArt, int lines, long tbSize, int tbAlt, const char *cSize);
 Prototype void FeedFlush(void);
+Prototype int NewsFeedReadable(void);
 Prototype void LoadNewsFeed(time_t t, int force, const char *hlabel);
 Prototype void TouchNewsFeed(void);
 Prototype int FeedValid(const char *hlabel, int *pcount);
@@ -1252,6 +1253,34 @@ TouchNewsFeed(void)
 }
 
 /*
+ * NewsFeedReadable() - 1 when dnewsfeeds and all files it includes can be
+ *			opened, else 0, and the reason is logged.  igets()
+ *			returns an %include line that it cannot follow.
+ */
+int
+NewsFeedReadable(void)
+{
+    char buf[MAXGNAME+256];
+    FILE *fi;
+    int r = 1;
+
+    if ((fi = iopen(PatLibExpand(DNewsfeedsPat), "r")) == NULL) {
+	int err = errno;
+
+	/* logit() reuses the static buffer of PatLibExpand() */
+	snprintf(buf, sizeof(buf), "%s", PatLibExpand(DNewsfeedsPat));
+	logit(LOG_CRIT, "%s: %s", buf, strerror(err));
+	return(0);
+    }
+    while (r && igets(buf, sizeof(buf), fi) != NULL) {
+	if (strncmp(buf, "%include", 8) == 0)
+	    r = 0;
+    }
+    iclose(fi);
+    return(r);
+}
+
+/*
  * LoadNewsFeed() - [re]load dnewsfeeds file
  */
 
@@ -1292,7 +1321,17 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 
 	    if (DebugOpt > 1)
 	        printf("Opening dnewsfeeds file: %s\n", PatLibExpand(DNewsfeedsPat));
-	    fi = iopen(PatLibExpand(DNewsfeedsPat), "r");
+	    /*
+	     * A running diablo keeps the feeds it has when it cannot read
+	     * the changed file (D-536).  NFMTime stays as it is, so the
+	     * check of the next minute tries again.
+	     */
+	    if (force || NewsFeedReadable())
+		fi = iopen(PatLibExpand(DNewsfeedsPat), "r");
+	    if (fi == NULL && !force) {
+		logit(LOG_ERR, "dnewsfeeds not reloaded because of the error above, keeping the old feeds");
+		return;
+	    }
 
 	    if (fi == NULL)
 	        logit(LOG_CRIT, "%s: %s", PatLibExpand(DNewsfeedsPat), strerror(errno));
@@ -2788,17 +2827,21 @@ FeedConfigTime(void)
 void
 FeedConfigAtLeast(time_t gen)
 {
+    static time_t tried = 0;
     struct stat st = { 0 };
 
     /*
      * As the once-a-minute check does: the file is there, is not older than
      * the generation (restored with an old mtime: no load per article) and
      * has settled (the process's own load at its fork did not wait for
-     * that); until then the next line with a generation asks again.
+     * that); until then the next line with a generation asks again.  When
+     * the load fails, the next try is that of the once-a-minute check.
      */
-    if (gen > NFMTime && istat(0, &st) == 0 && st.st_mtime >= gen &&
-							!TooNear(st.st_mtime))
-	LoadNewsFeed(0, 1, NULL);
+    if (gen > NFMTime && gen != tried && istat(0, &st) == 0 &&
+			st.st_mtime >= gen && !TooNear(st.st_mtime)) {
+	tried = gen;
+	LoadNewsFeed(0, 0, NULL);
+    }
 }
 
 int

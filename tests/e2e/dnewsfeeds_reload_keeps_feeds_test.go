@@ -1,0 +1,156 @@
+package e2e
+
+// A running diablo and a changed dnewsfeeds: the master and each open connection look at the
+// file once a minute.
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// newsfeedsLoaded returns when a dnewsfeeds written just now has been looked at: at the first
+// turn of a minute at which it is at least 10 s old, plus the 5 s an idle master sleeps.
+func newsfeedsLoaded(t *testing.T) {
+	t.Helper()
+	sleepUntilWall(t, newsfeedsCheck().Add(7*time.Second))
+}
+
+func newsfeedsCheck() time.Time {
+	now := time.Now()
+	at := now.Truncate(time.Minute).Add(time.Minute)
+	if at.Sub(now) < 11*time.Second {
+		at = at.Add(time.Minute)
+	}
+	return at
+}
+
+func queueLabel(name string) string {
+	return "label " + name + "\n    hostname 127.0.0.1\n    alias e2e." + name + "\n    addgroup *\nend\n"
+}
+
+// expectQueued feeds an article on a new connection and wants it in dqueue/label.
+func expectQueued(t *testing.T, s *Site, label string) {
+	t.Helper()
+	p := s.Peer(t)
+	id := feedQueueArticle(t, p)
+	p.ExpectCmd(205, "QUIT")
+	if q := deepRevWaitQueue(t, s, label, 1, 5*time.Second); len(deepRevMissing(q, []string{id})) > 0 {
+		t.Errorf("article %s is not in dqueue/%s: %q", id, label, q)
+	}
+}
+
+// TestNewsfeedsReload: takes up to a minute and a quarter.
+func TestNewsfeedsReload(t *testing.T) {
+	const include = "%include \"@home@/more.feeds\"\n"
+
+	// D-478: the label of an open connection is removed. Its filter and offerfilter lines are
+	// gone then, so the connection must end; one of another label goes on.
+	t.Run("label removed", func(t *testing.T) {
+		t.Parallel()
+		other := "label other\n    inhost 127.0.0.1\n    addgroup *\n    offerfilter <blocked.*\nend\n"
+		s := NewSite(t, SiteOptions{Newsfeeds: GlobalLabel + other +
+			"label peer\n    inhost " + PeerIP + "\n    addgroup *\n    offerfilter <blocked.*\nend\n"})
+		blocked := func() string { return fmt.Sprintf("<blocked.%d@%s>", time.Now().UnixNano(), PathHost) }
+		p, o := s.Peer(t), s.Stranger(t)
+		p.ExpectCmd(438, "CHECK %s", blocked())
+		o.ExpectCmd(438, "CHECK %s", blocked())
+		time.Sleep(1100 * time.Millisecond) // a new modification time
+		s.WriteFile(t, "dnewsfeeds", GlobalLabel+other)
+		newsfeedsLoaded(t)
+		p.ExpectCmd(400, "CHECK %s", blocked())
+		if line, err := p.ReadLine(); err == nil {
+			t.Errorf("the connection is still open after the 400: %q", line)
+		}
+		o.ExpectCmd(438, "CHECK %s", blocked())
+	})
+
+	// D-488: an %include line is taken out, its file deleted, and a label added.
+	t.Run("include removed", func(t *testing.T) {
+		t.Parallel()
+		s := NewSite(t, SiteOptions{Newsfeeds: outqFeeds(9, "", "", include),
+			Files: map[string]string{"more.feeds": queueLabel("old")}})
+		expectQueued(t, s, "old")
+		time.Sleep(1100 * time.Millisecond)
+		s.WriteFile(t, "dnewsfeeds", outqFeeds(9, "", "", queueLabel("new")))
+		if err := os.Remove(filepath.Join(s.Dir, "more.feeds")); err != nil {
+			t.Fatal(err)
+		}
+		newsfeedsLoaded(t)
+		expectQueued(t, s, "new")
+	})
+
+	// The same without taking the line out: the feeds of the deleted file stay in use.
+	t.Run("include missing", func(t *testing.T) {
+		t.Parallel()
+		s := NewSite(t, SiteOptions{Newsfeeds: outqFeeds(9, "", "", include),
+			Files: map[string]string{"more.feeds": queueLabel("old")}})
+		time.Sleep(1100 * time.Millisecond)
+		s.WriteFile(t, "dnewsfeeds", s.expand(outqFeeds(9, "", "", include+queueLabel("new"))))
+		if err := os.Remove(filepath.Join(s.Dir, "more.feeds")); err != nil {
+			t.Fatal(err)
+		}
+		newsfeedsLoaded(t)
+		expectQueued(t, s, "old")
+		if log := generalLog(s); !strings.Contains(log, "dnewsfeeds not reloaded") {
+			t.Errorf("the general log does not say that dnewsfeeds was not reloaded:\n%s", log)
+		}
+	})
+
+	// D-536: dnewsfeeds has changed and the master has no free descriptor to open it with.
+	t.Run("no descriptor", func(t *testing.T) {
+		t.Parallel()
+		if _, err := exec.LookPath("prlimit"); err != nil {
+			t.Skip("no prlimit(1)")
+		}
+		s := NewSite(t, SiteOptions{Newsfeeds: outqFeeds(9, "", "", "")})
+		limit := func(soft string) string {
+			t.Helper()
+			out, err := exec.Command("prlimit", append([]string{"--pid", strconv.Itoa(s.Proc.Pid()),
+				"--noheadings", "--output", "SOFT"}, soft)...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("prlimit %s: %v\n%s", soft, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		old := limit("--nofile")
+		time.Sleep(1100 * time.Millisecond)
+		s.WriteFile(t, "dnewsfeeds", outqFeeds(9, "", "", queueLabel("new")))
+		at := newsfeedsCheck()
+		sleepUntilWall(t, at.Add(-2*time.Second))
+		limit("--nofile=3:")
+		sleepUntilWall(t, at.Add(7*time.Second))
+		limit("--nofile=" + old + ":")
+		if log := generalLog(s); !strings.Contains(log, "Too many open files") {
+			t.Fatalf("setup: the master could open its files:\n%s", log)
+		}
+		expectQueued(t, s, OutLabel)
+	})
+}
+
+// TestFeederNeedsNewsfeeds (D-536): without dnewsfeeds, or without a file it includes, diablo
+// does not start, and the general log says why.
+func TestFeederNeedsNewsfeeds(t *testing.T) {
+	for name, feeds := range map[string]string{"no file": "", "include missing": DefaultNewsfeeds + "%include \"@home@/more.feeds\"\n"} {
+		t.Run(name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: feeds})
+			if feeds == "" {
+				if err := os.Remove(filepath.Join(s.Dir, "dnewsfeeds")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := s.TryRun("diablo", "-d", "-p", PathHost, "-h", PathHost, "-P", s.Addr, "server")
+			if err == nil {
+				t.Errorf("diablo: exit 0\n%s", out)
+			}
+			if log := generalLog(s); !strings.Contains(log, "not started: dnewsfeeds") {
+				t.Errorf("general log:\n%s", log)
+			}
+		})
+	}
+}

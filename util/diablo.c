@@ -984,6 +984,8 @@ DiabloServer(int lfd)
      */
 
     LoadSpoolCtl(0, 1);		/* check spool partitions if specified */ 
+    if (!NewsFeedReadable())
+	StartFailed("dnewsfeeds, or a file it includes, cannot be read");
     LoadNewsFeed(0, 1, NULL);
 
     {

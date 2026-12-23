@@ -266,7 +266,9 @@ istat(int fd, struct stat *st)
 	int i;
 
 	/*
-	 * Pick the newest stat time.
+	 * Pick the newest stat time.  Only the main file has to be there: an
+	 * included file may be gone because the main file does not name it any
+	 * more, and that change must be seen (D-488).
 	 */
 
 	bzero((char *)st, sizeof(struct stat));
@@ -274,7 +276,8 @@ istat(int fd, struct stat *st)
 	for (i = 0; i < inc_nfiles; i++) {
 		if (stat(inc_files[i], &sb) < 0) {
 			logit(LOG_ERR, "error stating %%include: %s", inc_files[i]);
-			rval = -1;
+			if (i == 0)
+				rval = -1;
 		} else {
 			if (sb.st_mtime > st->st_mtime) {
 				bcopy((char *)&sb, (char *)st, sizeof(sb));
