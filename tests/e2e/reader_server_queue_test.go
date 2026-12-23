@@ -66,19 +66,22 @@ func TestReaderRequestNoServerMayTake(t *testing.T) {
 		statusIn(t, a, atOnce, 423, "ARTICLE 1 in a group outside groups=")
 		a.ExpectCmd(111, "DATE")
 	})
-	t.Run("post", func(t *testing.T) {
-		_, spool := spoolStore(t)
-		sink, post := newPostSink(t, nil)
-		s := serverSite(t, spool, fmt.Sprintf("127.0.0.1\ts1p%d\n127.0.0.1\to1p%d groupdef=no.such\n", spool.Port(), post.Port()))
-		c := s.Reader(t)
-		c.ExpectCmd(340, "POST")
-		c.MustSend(requeuePostHead(msgID(t), "no post server") + "body\r\n.\r\n")
-		statusIn(t, c, atOnce, 441, "POST of a client outside groupdef=")
-		c.ExpectCmd(111, "DATE")
-		if len(sink.got()) > 0 {
-			t.Errorf("the post server got the article")
-		}
-	})
+	// one line for both kinds of server: the post server gets the whole list too
+	for list, want := range map[string]int{"no.such": 441, "no.such,own": 240} {
+		t.Run(fmt.Sprintf("post %d", want), func(t *testing.T) {
+			sink, post := newPostSink(t, nil)
+			s := NewReaderSite(t, ReaderOptions{Spool: post, Access: "groupdef own\n    group *\nend\n" + accessWith("groups own"),
+				Files: map[string]string{"dserver.hosts": fmt.Sprintf("127.0.0.1\ts1o1p%d groupdef=%s\n", post.Port(), list)}})
+			c := s.Reader(t)
+			c.ExpectCmd(340, "POST")
+			c.MustSend(requeuePostHead(msgID(t), "groupdef") + "body\r\n.\r\n")
+			statusIn(t, c, atOnce, want, "POST of a client with groupdef own")
+			c.ExpectCmd(111, "DATE")
+			if n := len(sink.got()); (n > 0) != (want == 240) {
+				t.Errorf("the post server got %d article(s)", n)
+			}
+		})
+	}
 	t.Run("server down", func(t *testing.T) {
 		rp := reservePort(t, "127.0.0.2")
 		s, spool, a, ids := start(t, func(port int) string {
