@@ -780,6 +780,8 @@ typedef struct ServReq {
     int		sr_TimeRcvd;	/* article received time (NNRetrieveHead) */
     int		sr_Rolodex;	/* see server.c		*/
     int		sr_NoPass;	/* see server.c		*/
+    int		sr_Pri;		/* priority of the first server asked	*/
+    int		sr_MaxPri;	/* > 0: only servers of a better priority, see server.c */
     int		sr_MaxAge;	/* Maximum age allowed	*/
     int		sr_HeadOnly;	/* HDR/XHDR fallback: HEAD, not ARTICLE */
     char	*sr_AccHdr;	/* D-195: its Xref and Newsgroups lines, for the groups check */
