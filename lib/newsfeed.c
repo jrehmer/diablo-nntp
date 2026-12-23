@@ -2216,7 +2216,8 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 	     * IFILTER, ISPAM and ESPAM take the limits of a groupdef they
 	     * refer to (arttypes, maxsize, maxcross and so on) as they take
 	     * its groups (D-554).  Not from the first node, the implicit
-	     * groupref to GLOBAL: its limits are defaults for the feeds.
+	     * groupref to GLOBAL: its limits are meant for the feeds and
+	     * count here only when a groupref names GLOBAL.
 	     */
 	    if (IFBase)
 		resolveDefaults(IFBase, IFBase->nf_FilterBase->no_Next);
