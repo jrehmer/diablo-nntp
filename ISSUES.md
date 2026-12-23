@@ -272,7 +272,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-256](#d-256-a-power-loss-can-leave-history-chain-heads-past-the-end-of-the-file) | Low | A power loss can leave history chain heads past the end of the file | open |
 | [D-257](#d-257-dnewslink-removes-a-rotated-queue-file-before-its-deferred-entries-are-sent) | Medium | dnewslink removes a rotated queue file before its deferred entries are sent | fixed (#570) |
 | [D-258](#d-258-a-look-ahead-dnewslink-takes-a-queue-file-before-the-master-flushes-it) | Low | A look-ahead dnewslink takes a queue file before the master flushes it | open |
-| [D-259](#d-259-one-failed-fork-stops-host-cache-rebuilds-until-a-restart) | Low | One failed fork stops host cache rebuilds until a restart | open |
+| [D-259](#d-259-one-failed-fork-stops-host-cache-rebuilds-until-a-restart) | Low | One failed fork stops host cache rebuilds until a restart | fixed (this PR) |
 | [D-260](#d-260-a-peer-that-repeats-feedrset-and-feedcommit-starves-the-dnewsfeeds-reload) | Low | A peer that repeats feedrset and feedcommit starves the dnewsfeeds reload | open |
 | [D-261](#d-261-altfeed-clears-the-labels-requiregroup-list) | Low | AltFeed clears the label's requiregroup list | fixed (#477) |
 | [D-262](#d-262-groupref-inside-ifilter-ispam-and-espam-is-ignored) | Low | groupref inside IFILTER, ISPAM and ESPAM is ignored | fixed (#477) |
@@ -1842,7 +1842,7 @@ Plan: rename to a name outside the sequence, flush, then rename to `label.S<k>`.
 
 ### D-259 One failed fork stops host cache rebuilds until a restart
 `lib/hostauth.c:103-107` and `util/diablo.c:989-990`: a failed `fork()` leaves `HostCachePid` at -1, and the cache is never rebuilt again, so diablo.hosts and DNS changes are ignored. Who: nobody (one fork failure under resource pressure). Crash: none. Effect: changed peers are not picked up. Conditions: a fork failure. Found in go-while's deep review round 2 of main 1c80d48f; shown from the code, not run. Effort: S.
-Plan: reset `HostCachePid` on a failed fork.
+Fixed (this PR, with D-536): the main loop takes -1 as "no child, failed", the failure is logged, and the rebuild is tried again after a minute.
 
 ### D-260 A peer that repeats feedrset and feedcommit starves the dnewsfeeds reload
 `util/diablo.c:5084`, `lib/newsfeed.c:1233-1241`, `:1270-1277` and `lib/hostauth.c:67-86`: each feedcommit touches dnewsfeeds, so its mtime stays younger than 10 s: no reload, and a host cache rebuild every 10 s. Who: a peer allowed those commands. Crash: none. Effect: mild: CPU and DNS load, and the reload waits. Conditions: a peer allowed feedrset/feedcommit. Found in go-while's deep review round 2 of main 1c80d48f; shown from the code, not run. Effort: M.
