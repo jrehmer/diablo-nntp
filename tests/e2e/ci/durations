@@ -454,6 +454,7 @@ TestDnewslinkIHAVEFallback 0.04
 TestDnewslinkIHAVERefusedNotRead 0.04
 TestDnewslinkIhaveTryAgainLater 10.16
 TestDnewslinkIhaveTryAgainLaterRealtime 0.20
+TestDnewslinkIncludeMissing 5.00
 TestDnewslinkKeptLongLineKeepsNewline 0.01
 TestDnewslinkLiteralPercentLabel 0.04
 TestDnewslinkLogAfterMarks 0.08
@@ -818,7 +819,8 @@ TestNewgroupsGMTAnyCase 0.06
 TestNewgroupsLegacyDistributions 0.08
 TestNewnewsDates 0.14
 TestNewnewsLegacyDistributions 0.06
-TestNewsfeedsReload 60.00
+TestNewsfeedsGoneNewConnection 0.30
+TestNewsfeedsReload 115.00
 TestNewsfeedsReloadOnIdleOffers 48.91
 TestNewsgroupsEmptyEntry 0.06
 TestNewsgroupsEmptyEntryActive 0.05

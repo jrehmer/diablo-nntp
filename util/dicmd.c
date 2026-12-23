@@ -47,6 +47,55 @@ connectMaster(void)
     fi = fdopen(ufd, "r");
 }
 
+/*
+ * readReply() - read a reply, close the connection, and print the reply;
+ *		 the "." line that ends it only with dot.  Returns 0 when
+ *		 that line came, else 1.
+ */
+static int
+readReply(int dot)
+{
+    char buf[256];
+    int tty = isatty(fileno(stdout));
+    int bol = 1;	/* a line longer than buf comes in pieces (D-127) */
+    int r = 1;
+    char *reply = NULL;
+    size_t len = 0;
+
+    while (r && fgets(buf, sizeof(buf), fi) != NULL) {
+	size_t n = strlen(buf);
+
+	stprintf("received %s", buf);
+	if (bol && strcmp(buf, ".\n") == 0) {
+	    r = 0;
+	    if (!dot)
+		break;
+	}
+	bol = (n > 0 && buf[n - 1] == '\n');
+	if (tty) {
+	    printf("%s", buf);
+	    continue;
+	}
+	/*
+	 * For a pager or a file: read it all first.  diablo does nothing
+	 * else until its reply is taken (D-538).
+	 */
+	if ((reply = realloc(reply, len + n + 1)) == NULL) {
+	    perror("dicmd");
+	    exit(1);
+	}
+	memcpy(reply + len, buf, n + 1);
+	len += n;
+    }
+    fclose(fi);
+    fclose(fo);
+    fo = NULL;
+    if (reply != NULL)
+	printf("%s", reply);
+    free(reply);
+    return(r);
+}
+
 int
 main(int ac, char **av)
 {
@@ -58,13 +107,14 @@ main(int ac, char **av)
     if (ac == 1) {
 	/*
 	 * A line longer than buf comes in pieces (D-127): send them all
-	 * before reading the reply, and take ".\n" as the end of the reply
-	 * only when it is a whole line.
+	 * before reading the reply.
 	 */
 	while(fgets(buf, sizeof(buf), stdin) != NULL) {
 	    size_t n = strlen(buf);
-	    int bol = 1;
 
+	    /* diablo gives no reply to an empty line */
+	    if (fo == NULL && buf[strspn(buf, " \t\r\n")] == 0)
+		continue;
 	    r = 1;
 	    /*
 	     * A connection for each command: diablo does nothing else
@@ -76,21 +126,8 @@ main(int ac, char **av)
 	    stprintf("sending %s", buf);
 	    fprintf(fo, "%s", buf);
 	    fflush(fo);
-	    if (n == 0 || buf[n - 1] != '\n')
-		continue;
-	    while (fgets(buf, sizeof(buf), fi) != NULL) {
-	        stprintf("received %s", buf);
-		printf("%s", buf);
-		if (bol && strcmp(buf, ".\n") == 0) {
-		    r = 0;
-		    break;
-		}
-		n = strlen(buf);
-		bol = (n > 0 && buf[n - 1] == '\n');
-	    }
-	    fclose(fi);
-	    fclose(fo);
-	    fo = NULL;
+	    if (n > 0 && buf[n - 1] == '\n')
+		r = readReply(1);
 	}
     } else {
 	int i;
@@ -111,40 +148,7 @@ main(int ac, char **av)
 	fprintf(fo, "\n");
 	fprintf(fo, "quit\n");
 	fflush(fo);
-	r = 1;
-	{
-	    int bol = 1;	/* see above: a long reply line comes in pieces */
-	    int tty = isatty(fileno(stdout));
-	    char *reply = NULL;
-	    size_t len = 0;
-
-	    while (fgets(buf, sizeof(buf), fi) != NULL) {
-		size_t n = strlen(buf);
-
-		stprintf("received %s", buf);
-		if (bol && strcmp(buf, ".\n") == 0) {
-		    r = 0;
-		    break;
-		}
-		bol = (n > 0 && buf[n - 1] == '\n');
-		if (tty) {
-		    printf("%s", buf);
-		    continue;
-		}
-		/*
-		 * For a pager or a file: read it all first.  diablo does
-		 * nothing else until its reply is taken (D-538).
-		 */
-		if ((reply = realloc(reply, len + n + 1)) == NULL) {
-		    perror("dicmd");
-		    exit(1);
-		}
-		memcpy(reply + len, buf, n + 1);
-		len += n;
-	    }
-	    if (reply != NULL)
-		printf("%s", reply);
-	}
+	r = readReply(0);
     }
     return(r);
 }

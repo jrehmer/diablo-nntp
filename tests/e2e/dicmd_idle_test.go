@@ -14,7 +14,7 @@ import (
 // TestDicmdIdle (D-538): diablo's main process serves the control socket itself. A peer that
 // connects must get its greeting although a client of that socket sends nothing (within 15 s:
 // diablo closes that connection after 5), dicmd waits at its prompt, or nobody reads what
-// "dicmd dumpfeed" prints, as with a pager. dicmd then still gives a complete reply. Before,
+// "dicmd dumpfeed" or "echo dumpfeed | dicmd" prints, as with a pager. dicmd then still gives a complete reply. Before,
 // diablo stood still until the client was gone.
 func TestDicmdIdle(t *testing.T) {
 	greeted := func(t *testing.T, s *Site, within time.Duration) {
@@ -60,11 +60,12 @@ func TestDicmdIdle(t *testing.T) {
 		in, finish := start(t, s)
 		greeted(t, s, 3*time.Second)
 		time.Sleep(6 * time.Second)
-		if _, err := io.WriteString(in, "status\nversion\n"); err != nil {
+		begin := time.Now()
+		if _, err := io.WriteString(in, "\nstatus\nversion\n"); err != nil {
 			t.Error(err)
 		}
-		if out := finish(); !strings.Contains(out, "211 Paused=0") || !strings.Contains(out, "211 DIABLO Version ") {
-			t.Errorf("the replies to status and version: %q", out)
+		if out := finish(); time.Since(begin) > 3*time.Second || !strings.Contains(out, "211 Paused=0") || !strings.Contains(out, "211 DIABLO Version ") {
+			t.Errorf("the replies to an empty line, status and version after %v: %q", time.Since(begin), out)
 		}
 	})
 	t.Run("reply not read", func(t *testing.T) {
@@ -73,10 +74,17 @@ func TestDicmdIdle(t *testing.T) {
 			feeds += queueLabel("l" + strconv.Itoa(i))
 		}
 		s := NewSite(t, SiteOptions{Newsfeeds: feeds})
-		_, finish := start(t, s, "dumpfeed")
+		_, asArgument := start(t, s, "dumpfeed")
 		greeted(t, s, 3*time.Second)
-		if out := finish(); strings.Count(out, "\nend\n") < 300 {
-			t.Errorf("dumpfeed printed %d of 300 labels", strings.Count(out, "\nend\n"))
+		in, asLine := start(t, s)
+		if _, err := io.WriteString(in, "dumpfeed\n"); err != nil {
+			t.Fatal(err)
+		}
+		greeted(t, s, 3*time.Second)
+		for _, finish := range []func() string{asArgument, asLine} {
+			if out := finish(); strings.Count(out, "\nend\n") < 300 {
+				t.Errorf("dumpfeed printed %d of 300 labels", strings.Count(out, "\nend\n"))
+			}
 		}
 	})
 }

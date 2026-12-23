@@ -1835,8 +1835,11 @@ FeedLabelGone(void)
 	lastMtime = st.st_mtime;
 	lastIno = st.st_ino;
 	LoadNewsFeed(0, 1, NULL);
-	li = FeedLinkInfo(BatchFileCtl);
-	gone = (li == NULL || !li->li_RealTime);
+	/* without one of its files dnewsfeeds may just not show the label */
+	if (!NewsFeedFailed) {
+	    li = FeedLinkInfo(BatchFileCtl);
+	    gone = (li == NULL || !li->li_RealTime);
+	}
     }
     return(gone);
 }
