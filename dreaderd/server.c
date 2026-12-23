@@ -1465,6 +1465,12 @@ NNServerTerminate(Connection *conn)
     conn->co_Flags |= COF_INPROGRESS;
 
     QueueServerRequests();	/* try to requeue requests */
+    /*
+     * What the server has not taken yet stays unsent.  A post server that
+     * has stopped reading would keep the connection open, and it must not
+     * get the rest of a post that goes to another connection now.
+     */
+    MBFree(&conn->co_TMBuf);
     NNTerminate(conn);
 }
 
