@@ -136,19 +136,24 @@ func TestAccessErrorNoStart(t *testing.T) {
 }
 
 // TestAccessErrorPortFree (D-529): after a refused start nobody holds the port: a log program
-// (path_generallog |prog) that is still running had inherited the listening socket.
+// (path_generallog |prog) that is still running had inherited the listening socket. With the old
+// setting path_dnntpspool it is started by a warning while diablo.config is read.
 func TestAccessErrorPortFree(t *testing.T) {
-	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true,
-		Access: DefaultReaderAccess + "acess 192.0.2.1 rp\n",
-		Config: map[string]string{"path_generallog": "|" + pgpvScript(t, t.TempDir(), "logprog", "exec sleep 5")}})
-	if out, code := runDreaderd(t, s, "-p", PathHost, "-h", PathHost); code != 1 {
-		t.Fatalf("start with an error in dreader.access: exit status %d and %q, want 1", code, out)
+	for name, config := range map[string]map[string]string{"plain": {}, "old_setting": {"path_dnntpspool": "%s/old.ctl"}} {
+		t.Run(name, func(t *testing.T) {
+			config["path_generallog"] = "|" + pgpvScript(t, t.TempDir(), "logprog", "exec sleep 5")
+			s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true,
+				Access: DefaultReaderAccess + "acess 192.0.2.1 rp\n", Config: config})
+			if out, code := runDreaderd(t, s, "-p", PathHost, "-h", PathHost); code != 1 {
+				t.Fatalf("start with an error in dreader.access: exit status %d and %q, want 1", code, out)
+			}
+			l, err := net.Listen("tcp", s.Addr)
+			if err != nil {
+				t.Fatalf("the port after a refused start: %v", err)
+			}
+			l.Close()
+		})
 	}
-	l, err := net.Listen("tcp", s.Addr)
-	if err != nil {
-		t.Fatalf("the port after a refused start: %v", err)
-	}
-	l.Close()
 }
 
 // TestAccessAuthNotDefined (D-512): a readerdef whose auth names no authdef is an error in

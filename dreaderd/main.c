@@ -361,6 +361,15 @@ main(int ac, char **av)
      */
     signal(SIGCHLD, SIG_DFL);
 
+    /*
+     * The socket of -b must not be held by a log program, which the first
+     * log line starts: LoadDiabloConfig() can log one already.
+     */
+    for (i = 1; i < ac; ++i) {
+	if (strncmp(av[i], "-b", 2) == 0 && (av[i][2] || i + 1 < ac))
+	    (void)fcntl(strtol(av[i][2] ? av[i] + 2 : av[i + 1], NULL, 0), F_SETFD, FD_CLOEXEC);
+    }
+
     LoadDiabloConfig(ac, av);
 
 #ifdef DEBUG_ZALLOC
@@ -423,8 +432,6 @@ main(int ac, char **av)
 	    break;
 	case 'b':
 	    passedfd = strtol(((*ptr) ? ptr : av[++i]), NULL, 0);
-	    /* a log program, which a log line can start, must not hold the port */
-	    (void)fcntl(passedfd, F_SETFD, FD_CLOEXEC);
 	    break;
 	case 'C':
 	    if (*ptr == 0)
