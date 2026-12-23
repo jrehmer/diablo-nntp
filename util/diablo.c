@@ -3419,8 +3419,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 #endif
 	int responded = 0;
 	int headerEndLine;
-	int bodyLines = 0;
-	int artLines = 0;	/* body lines, for the queue's L<lines> */
+	int artLines = 0;	/* body lines, for the queue's L<lines> and the spam filter */
 	int addRejectToHistory = 0;
 	int hdrReferences = 0;	/* a References: header (no NoCeM notice) */
 	char ncmTmp[PATH_MAX];	/* a NoCeM notice saved for dnocem (F-04) */
@@ -4093,10 +4092,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		++artLines;
 
 	    if (buffer != NULL && !skipHeader && !artError) {
-		if (BodyFilterFd != -1 && !inHeader && !headerEndLine) {
+		if (BodyFilterFd != -1 && !inHeader && !headerEndLine)
 		    bhash_update(p, bytes);
-		    bodyLines++;
-		}
 		bwrite(buffer, p, bytes);
 	    }
 	} /* while bgets */
@@ -4262,7 +4259,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    memcpy(&spamInfo.PostingHostHash, md5hash(nntpPostingHost),
 					sizeof(spamInfo.PostingHostHash));
 		}
-		spamInfo.Lines = bodyLines;
+		spamInfo.Lines = artLines;
 		spamInfo.MsgIdHash = msgidhash(msgid);
 		/*
 		 * The time now, not t (when the article began to come in):
@@ -4282,7 +4279,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 			((how == 0) ? "dnewsfeeds" : ((how == 1) ?
 					"by-post-rate" : "by-dup-body")),
 			((how == 0) ? -1 : -rv),
-			msgid, bodyLines, nntpPostingHost, subject
+			msgid, artLines, nntpPostingHost, subject
 		    );
 		}
 		if (DebugOpt > 1)
