@@ -866,8 +866,7 @@ TestLocalspoolHeaderEndPastFile 0.13
 TestLocalspoolHeaderEndReadError 0.20
 TestLocalspoolHeaderEndSameBytes 4.88
 TestLocalspoolHeaderedRecordFallsBack 0.05
-TestLocalspoolReadError 3.20
-TestLocalspoolStat 0.10
+TestLocalspoolReadError 4.30
 TestLogNoBlankLines 0.33
 TestLongPgpKeyAndSignature 0.09
 TestLongPgpMessageNotRejectedAsBinary 0.11

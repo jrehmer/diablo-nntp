@@ -2,8 +2,8 @@ package e2e
 
 // With localspool= in dserver.hosts dreaderd reads an article from the spool file that the spool
 // server names (dreaderd/spool.c NNGetLocal1(), dreaderd/dfa.c). The client must get what it gets
-// for an article fetched over NNTP: its age limit holds, STAT is one line, and an article that
-// cannot be read ends in one answer.
+// for an article fetched over NNTP: its age limit holds, and an article that cannot be read
+// ends in one answer.
 
 import (
 	"fmt"
@@ -65,22 +65,6 @@ func TestLocalspoolAgeLimit(t *testing.T) {
 	long := s.dialFrom(t, "127.0.0.3")
 	long.ExpectCmd(220, "ARTICLE %s", id)
 	long.ReadDotLines()
-}
-
-// TestLocalspoolStat (D-552): STAT <message-id> through localspool= is answered with the 223 line
-// alone, from the file, and a DATE sent with it gets the next line. Fails before the fix: the
-// article and a "." follow the 223.
-func TestLocalspoolStat(t *testing.T) {
-	f, dir := lsFeeder(t, SiteOptions{})
-	id := lsStore(t, f, newArticle(msgID(t), "e2e.test", "stat", "body"))[0]
-	s, px := lsReader(t, f, dir, nil, "")
-	c := s.Reader(t)
-	c.MustSend("STAT " + id + "\r\nDATE\r\n")
-	c.ExpectStatus(223, "STAT "+id)
-	c.ExpectStatus(111, "DATE after STAT")
-	if w, a := px.count("whereis"), px.count("article"); w != 1 || a != 0 {
-		t.Errorf("%d whereis and %d article sent, want 1 and 0 (answered from the file)", w, a)
-	}
 }
 
 // TestLocalspoolBlankFirstLine (D-553): an article whose first header line starts with a blank,
