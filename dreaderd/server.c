@@ -196,8 +196,9 @@ CheckServerConfig(time_t t, int force)
 	    int linecount = 0;
 
 	    ServersTerminated = 0;
-	    SpoolServersAway = 0;
-	    PostServersAway = 0;
+	    /* 1 until the pass is over: before, it does not know them all */
+	    SpoolServersAway = 1;
+	    PostServersAway = 1;
 
 	    ScanThreads(THREAD_SPOOL, setServerMaybeCloseFlag);
 	    ScanThreads(THREAD_POST, setServerMaybeCloseFlag);
@@ -421,6 +422,8 @@ CheckServerConfig(time_t t, int force)
 	    fclose(fi);
 	    ScanThreads(THREAD_SPOOL, setServerClosedRemovals);
 	    ScanThreads(THREAD_POST, setServerClosedRemovals);
+	    --SpoolServersAway;
+	    --PostServersAway;
 	}
     }
 }
@@ -700,13 +703,8 @@ cbQueueReqFindThread(void *cbData, void *data)
     if (sreq->sr_CConn == NULL)
 	return(0);
 
-    /*
-     * Asked again (requeueServerRequest()): only the servers of a better
-     * priority, and only while they are connected.
-     */
-    if (sreq->sr_MaxPri > 0 &&
-	    (conn->co_Desc->d_Pri >= sreq->sr_MaxPri ||
-	    (conn->co_Flags & (COF_ININIT|COF_CLOSESERVER))))
+    /* only servers of a better priority: see requeueServerRequest() */
+    if (sreq->sr_MaxPri > 0 && conn->co_Desc->d_Pri >= sreq->sr_MaxPri)
 	return(0);
 
     if (conn->co_GroupDef && sreq->sr_CConn->co_Auth.dr_GroupDef->gr_Name &&
@@ -769,10 +767,7 @@ notAvailableReply(ServReq *sreq)
  *			   wait: return 0.  When all servers are there and
  *			   none may be asked (hash=, groups=, groupdef=,
  *			   retention=) no wait helps: the client gets its
- *			   answer, the request is freed, return 1.  The same
- *			   for a request that is asked again (sr_MaxPri) when
- *			   the servers it waits for are gone: the others
- *			   have refused it.
+ *			   answer, the request is freed, return 1.
  */
 static int
 refuseServerRequest(ServReq *sreq, int type)
@@ -784,11 +779,9 @@ refuseServerRequest(ServReq *sreq, int type)
 
     if (FindLeastUsedThread(type, INT_MAX, 0, NULL, -1, cbQueueReqFindThread, sreq) != NULL)
 	return(0);
-    if (sreq->sr_MaxPri == 0) {
-	if (away || servers == 0)
-	    return(0);
-	logit(LOG_INFO, "No server of dserver.hosts may take request %s", sreq->sr_MsgId);
-    }
+    if (away || servers == 0)
+	return(0);
+    logit(LOG_INFO, "No server of dserver.hosts may take request %s", sreq->sr_MsgId);
     if (type == THREAD_POST)
 	PostLogRefused(cconn, sreq->sr_MsgId, reply);
     MBFree(&cconn->co_ArtBuf);
@@ -864,11 +857,12 @@ requeueDropCache(ServReq *sreq)
  *
  *	When requeueing a request, queue limits are relaxed in order to
  *	ensure that the request does not skip to higher priority queues
- *	due to high load.
+ *	due to high load.  maxq is THREAD_ANYSIZE: a server that is only busy
+ *	is never the reason to tell a client that there is no such article.
  *
  *	The first server asked can be one of a higher priority number, when
  *	those before it were full or not connected.  They have not refused
- *	the request: when no other server is left it waits for the ones that
+ *	the request: when no other server is left it goes to the ones that
  *	are connected now (sr_MaxPri).  Every such round is limited to better
  *	priorities than the one before, so there is a last one.
  */
@@ -887,7 +881,7 @@ requeueServerRequest(Connection *conn, ServReq *sreq, int type, int maxq)
 
     desc = FindLeastUsedThread(
 	type,
-	maxq * 2,
+	maxq,
 	conn->co_Desc->d_Pri,
 	&sreq->sr_Rolodex, 
 	sreq->sr_NoPass,
@@ -898,7 +892,7 @@ requeueServerRequest(Connection *conn, ServReq *sreq, int type, int maxq)
     if (desc == NULL) {
 	desc = FindLeastUsedThread(
 	    type, 
-	    maxq * 2, 
+	    maxq, 
 	    conn->co_Desc->d_Pri + 1, 
 	    &Randex2, 
 	    -1,
@@ -917,20 +911,18 @@ requeueServerRequest(Connection *conn, ServReq *sreq, int type, int maxq)
 	if (DebugOpt)
 	    printf("Requeue %s to priority %d\n", sreq->sr_MsgId, desc->d_Pri);
     }
+    if (desc == NULL && sreq->sr_Pri > 0) {
+	sreq->sr_MaxPri = sreq->sr_Pri;
+	desc = FindLeastUsedThread(type, maxq, 0, &Randex2, -1, cbQueueReqFindThread, sreq);
+	if (desc) {
+	    sreq->sr_NoPass = desc->d_Fd;
+	    sreq->sr_Pri = desc->d_Pri;
+	}
+    }
     if (desc) {
 	queueDesc(sreq, desc);
 	return(0);
     } 
-    if (type == THREAD_SPOOL && sreq->sr_Pri > 0) {
-	sreq->sr_MaxPri = sreq->sr_Pri;
-	if (FindLeastUsedThread(type, INT_MAX, 0, NULL, -1, cbQueueReqFindThread, sreq) != NULL) {
-	    sreq->sr_SConn = NULL;
-	    *PSRead = sreq;
-	    PSRead = &sreq->sr_Next;
-	    QueueServerRequests();
-	    return(0);
-	}
-    }
     return(-1);
 }
 
@@ -1057,9 +1049,9 @@ NNFinishSReq(Connection *conn, const char *ctl, int requeue)
 
 	if (requeue) {
 	    if (conn->co_Desc->d_Type == THREAD_POST)
-		requeue= requeueServerRequest(conn, sreq, THREAD_POST, THREAD_PSIZE);
+		requeue= requeueServerRequest(conn, sreq, THREAD_POST, THREAD_ANYSIZE);
 	    else
-		requeue= requeueServerRequest(conn, sreq, THREAD_SPOOL,THREAD_QSIZE);
+		requeue= requeueServerRequest(conn, sreq, THREAD_SPOOL, THREAD_ANYSIZE);
 	    requeue = !requeue;
 	}
 
@@ -1420,6 +1412,7 @@ NNServerTerminate(Connection *conn)
 	    requeueDropCache(sreq);
 	    sreq->sr_Next = NULL;
 	    sreq->sr_SConn = NULL;
+	    sreq->sr_MaxPri = 0;	/* starts over */
 	    sreq->sr_Time = time(NULL);
 	    if (conn->co_Desc->d_Type == THREAD_POST) {
 	        *PSWrite = sreq;
@@ -1466,6 +1459,12 @@ NNServerTerminate(Connection *conn)
     conn->co_Flags |= COF_INPROGRESS;
 
     QueueServerRequests();	/* try to requeue requests */
+    /*
+     * What the server has not taken yet stays unsent.  A post server that
+     * has stopped reading would keep the connection open, and it must not
+     * get the rest of a post that goes to another connection now.
+     */
+    MBFree(&conn->co_TMBuf);
     NNTerminate(conn);
 }
 

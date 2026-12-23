@@ -50,11 +50,18 @@ struct DnsRes;
  *
  * THREAD_PSIZE is the number of post requests that can be queued to
  * a spool thread before we back off to a higher d_Pri.
+ *
+ * THREAD_LIMSIZE is the count of a server that takes no request: it is
+ * not ready yet, or is being closed.
+ *
+ * THREAD_ANYSIZE lets a request go to any server that is connected,
+ * however many it has: one that another server has refused.
  */
 
 #define THREAD_QSIZE	16	/* for spool access		*/
 #define THREAD_PSIZE	2	/* for posting			*/
-#define THREAD_LIMSIZE	(((THREAD_QSIZE > THREAD_PSIZE) ? THREAD_QSIZE : THREAD_PSIZE) * 2)
+#define THREAD_LIMSIZE	0x40000000
+#define THREAD_ANYSIZE	(THREAD_LIMSIZE / 2)
 
 #ifndef INET6
 typedef struct sockaddr sockaddr_storage;

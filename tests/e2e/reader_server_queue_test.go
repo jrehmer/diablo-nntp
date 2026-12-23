@@ -82,6 +82,19 @@ func TestReaderRequestNoServerMayTake(t *testing.T) {
 			}
 		})
 	}
+	t.Run("waiting post", func(t *testing.T) {
+		_, post := newPostSink(t, nil)
+		rp := reservePort(t, "127.0.0.2")
+		s := NewReaderSite(t, ReaderOptions{Spool: post, Access: "groupdef own\n    group *\nend\n" + accessWith("groups own"),
+			Files: map[string]string{"dserver.hosts": fmt.Sprintf("127.0.0.1\ts1o1p%d groupdef=no.such\n127.0.0.2\ts1o1p%d groupdef=own\n", post.Port(), rp.port)}})
+		defer keepBusy(t, s)()
+		c := s.Reader(t)
+		c.ExpectCmd(340, "POST")
+		c.MustSend(requeuePostHead(msgID(t), "waits") + "body\r\n.\r\n")
+		time.Sleep(12 * time.Second) // dreaderd reads dserver.hosts and tries to connect again
+		rp.up(t, post.Addr())
+		statusIn(t, c, 150*time.Second, 240, "POST once its server is up")
+	})
 	t.Run("server down", func(t *testing.T) {
 		rp := reservePort(t, "127.0.0.2")
 		s, spool, a, ids := start(t, func(port int) string {
@@ -150,36 +163,69 @@ func prioServer(t *testing.T, ip string, has bool, before func()) *fakeserver.Se
 		})})
 }
 
-// TestReaderBusyServerOfBetterPriority: 20 clients of one reader process ask for articles only
-// the priority 1 server has. It is slow, and dreaderd gives a server no more than 16 requests:
-// the rest go to the priority 2 server, which has none of them. Every client gets its article.
-func TestReaderBusyServerOfBetterPriority(t *testing.T) {
-	var once sync.Once
-	a := prioServer(t, "127.0.0.1", true, func() { once.Do(func() { time.Sleep(3 * time.Second) }) })
-	b := prioServer(t, "127.0.0.2", false, func() {})
-	s := serverSite(t, a, fmt.Sprintf("127.0.0.1\ts1p%d\n127.0.0.2\ts2p%d\n", a.Port(), b.Port()))
-	testkit.WaitFor(t, 30*time.Second, "both spool servers to be connected", func() bool {
-		return a.Count("MODE") > 0 && b.Count("MODE") > 0
-	})
-	time.Sleep(500 * time.Millisecond) // their replies to MODE
-	conns := make([]*client.Conn, 20)
-	for i := range conns {
-		conns[i] = s.Reader(t)
-	}
-	for _, c := range conns {
-		c.MustSend("ARTICLE " + msgID(t) + "\r\n")
-	}
-	for i, c := range conns {
-		statusIn(t, c, 30*time.Second, 220, fmt.Sprintf("client %d", i+1))
-	}
-	if b.Count("ARTICLE") == 0 {
-		t.Fatalf("no request went to the priority 2 server: the test has lost its trigger")
-	}
-	// an article nobody has: each server is asked once
-	na, nb := a.Count("ARTICLE"), b.Count("ARTICLE")
-	conns[0].ExpectCmd(430, "ARTICLE <missing.%d@example.com>", time.Now().UnixNano())
-	if na, nb = a.Count("ARTICLE")-na, b.Count("ARTICLE")-nb; na != 1 || nb != 1 {
-		t.Errorf("an article no server has: %d and %d ARTICLE commands, want 1 and 1", na, nb)
+// TestReaderBusySpoolServerIsAsked: only one of the spool servers has the articles, and it is
+// slow. The clients of one reader process that ask at once all get theirs, however many
+// requests that server has: dreaderd gives a server up to 16 before it uses the next priority,
+// and gave one that another server had refused only to servers with fewer than 32.
+func TestReaderBusySpoolServerIsAsked(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		pri     []int // of each server
+		has     int   // the one with the articles
+		clients int
+	}{
+		{"better priority", []int{1, 2}, 0, 20},
+		{"worse priority", []int{1, 2}, 1, 40},
+		{"same priority", []int{1, 1, 1}, 1, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var once sync.Once
+			var srv []*fakeserver.Server
+			hosts := ""
+			for i, pri := range tc.pri {
+				before := func() {}
+				if i == tc.has {
+					before = func() { once.Do(func() { time.Sleep(3 * time.Second) }) }
+				}
+				ip := fmt.Sprintf("127.0.0.%d", i+1)
+				srv = append(srv, prioServer(t, ip, i == tc.has, before))
+				hosts += fmt.Sprintf("%s\ts%dp%d\n", ip, pri, srv[i].Port())
+			}
+			s := NewReaderSite(t, ReaderOptions{Spool: srv[0], Access: accessWith("maxconnperhost 0"),
+				Config: map[string]string{"readerthreads": "50"}, Files: map[string]string{"dserver.hosts": hosts}})
+			testkit.WaitFor(t, 30*time.Second, "the spool servers to be connected", func() bool {
+				for _, f := range srv {
+					if f.Count("MODE") == 0 {
+						return false
+					}
+				}
+				return true
+			})
+			time.Sleep(500 * time.Millisecond) // their replies to MODE
+			conns := make([]*client.Conn, tc.clients)
+			for i := range conns {
+				conns[i] = s.Reader(t)
+			}
+			for _, c := range conns {
+				c.MustSend("ARTICLE " + msgID(t) + "\r\n")
+				time.Sleep(10 * time.Millisecond) // in this order
+			}
+			for i, c := range conns {
+				statusIn(t, c, 30*time.Second, 220, fmt.Sprintf("client %d", i+1))
+			}
+			// an article nobody has: each server is asked once
+			var before, asked []int
+			for _, f := range srv {
+				before = append(before, f.Count("ARTICLE"))
+			}
+			conns[0].ExpectCmd(430, "ARTICLE <missing.%d@example.com>", time.Now().UnixNano())
+			for i, f := range srv {
+				asked = append(asked, f.Count("ARTICLE")-before[i])
+				if before[i] == 0 || asked[i] != 1 {
+					t.Errorf("server %d got %d requests, and %d for an article no server has; want some, and 1", i+1, before[i], asked[i])
+				}
+			}
+		})
 	}
 }
 
@@ -208,14 +254,16 @@ func TestReaderServerTimeoutAfterOutage(t *testing.T) {
 }
 
 // TestReaderPostServerStopsAnswering: the first connection to the post server hangs, after its
-// banner (limit 60 s for the whole start of a connection), after IHAVE or after the article (T
-// of dserver.hosts): it is closed and the post goes out over a new one. Control: a server that
-// takes longer than T to read a large article gets it over one connection.
+// banner (limit 60 s for the whole start of a connection), after IHAVE, after its 335 without
+// reading, or after the article (T of dserver.hosts): it is closed and the post goes out over a
+// new one. A server that reads on later does not find the whole article. Control: a server
+// that takes longer than T to read a large article gets it over one connection.
 func TestReaderPostServerStopsAnswering(t *testing.T) {
-	const size = 400 // KiB of the slow article
-	for _, where := range []string{"banner", "ihave", "article", "slow"} {
+	const size = 400 // KiB of the article for "noread" and "slow"
+	for _, where := range []string{"banner", "ihave", "noread", "article", "slow"} {
 		t.Run(where, func(t *testing.T) {
 			t.Parallel()
+			answered, cut := make(chan struct{}), make(chan error, 1)
 			post := fakeserver.New(t, fakeserver.Options{Deadline: 5 * time.Minute, Handler: func(c *fakeserver.Conn) {
 				hang := func(at string) bool {
 					if c.ID() != 1 || where != at {
@@ -227,7 +275,7 @@ func TestReaderPostServerStopsAnswering(t *testing.T) {
 						}
 					}
 				}
-				if where == "slow" {
+				if where == "slow" || where == "noread" {
 					_ = c.Raw().(*net.TCPConn).SetReadBuffer(8192)
 				}
 				if hang("banner") {
@@ -246,6 +294,12 @@ func TestReaderPostServerStopsAnswering(t *testing.T) {
 						return
 					}
 					_ = c.WriteLines("335 send it")
+					if where == "noread" && c.ID() == 1 {
+						<-answered
+						_, err := c.ReadDotBlock()
+						cut <- err
+						return
+					}
 					for n := 1; where == "slow" && line != "."; n++ {
 						if line, err = c.ReadLine(); err != nil {
 							return
@@ -268,11 +322,19 @@ func TestReaderPostServerStopsAnswering(t *testing.T) {
 			c := s.Reader(t)
 			c.ExpectCmd(340, "POST")
 			lines := 1
-			if where == "slow" {
+			if where == "slow" || where == "noread" {
 				lines = size
 			}
 			c.MustSend(requeuePostHead(msgID(t), "post "+where) + strings.Repeat(strings.Repeat("x", 1022)+"\r\n", lines) + ".\r\n")
-			statusIn(t, c, 150*time.Second, 240, "POST")
+			func() {
+				defer close(answered)
+				statusIn(t, c, 150*time.Second, 240, "POST")
+			}()
+			if where == "noread" {
+				if err := <-cut; err == nil {
+					t.Errorf("the first connection got the whole article too")
+				}
+			}
 			want := 2
 			if where == "slow" {
 				want = 1

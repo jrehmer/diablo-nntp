@@ -95,7 +95,7 @@ typedef struct ServReq {
     struct ServReq *sr_Next;
     Connection *sr_CConn, *sr_SConn;
     time_t sr_Time, sr_SentTime;
-    int sr_SpoolOutput, cacheOpen, sr_Denied;
+    int sr_SpoolOutput, cacheOpen, sr_Denied, sr_MaxPri;
     FILE *sr_Cache;
     const char *sr_MsgId;
 } ServReq;
@@ -141,8 +141,8 @@ static void requeueDropCache(ServReq *r) { r->cacheOpen = 0; }
 static void QueueServerRequests(void) {}
 static void NNTerminate(Connection *c) {}
 static void serverAway(int type) { ++ServersTerminated; }
+static void MBFree(Buf *b) { b->mh_Bytes = 0; }
 /* only for a line that is too long (mh_RError) */
-static void MBFree(Buf *b) { abort(); }
 static const char *notAvailableReply(ServReq *r) { abort(); }
 `
 
