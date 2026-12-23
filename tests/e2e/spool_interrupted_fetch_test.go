@@ -95,7 +95,7 @@ typedef struct ServReq {
     struct ServReq *sr_Next;
     Connection *sr_CConn, *sr_SConn;
     time_t sr_Time, sr_SentTime;
-    int sr_SpoolOutput, cacheOpen, sr_Denied;
+    int sr_SpoolOutput, cacheOpen, sr_Denied, sr_MaxPri;
     FILE *sr_Cache;
     const char *sr_MsgId;
 } ServReq;
