@@ -528,6 +528,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-531](#d-531-dcancel-uses-a-feeder-spool-name-for-its-temporary-copy) | Low | dcancel uses a feeder spool name for its temporary copy | fixed (this PR) |
 | [D-532](#d-532-dcancel-can-change-the-history-offset-of-a-newer-copy) | Low | dcancel can change the history offset of a newer copy | fixed (this PR) |
 | [D-533](#d-533-dcancel-manual-omits-the-risk-of-reusing-an-offset) | Low | dcancel manual omits the risk of reusing an offset | fixed (this PR) |
+| [D-535](#d-535-diablo-ctl-restart-stops-dreaderd-before-it-looks-at-dreaderaccess) | Medium | diablo-ctl restart stops dreaderd before it looks at dreader.access | fixed (this PR) |
 
 Feature requests are at the end: [F-01 Cancel-Lock](#f-01-cancel-lock-rfc-8315), [F-02 configure script](#f-02-configure-script-for-the-build-options), [F-03 refeed a whole spool](#f-03-refeed-a-whole-spool-to-another-server), [F-04 NoCeM notices](#f-04-nocem-notices), [F-05 init scripts](#f-05-init-scripts-and-adm-script-replacements), [F-06 Perl authentication](#f-06-perl-authentication-for-dreaderd), [F-07 POST as an injecting agent](#f-07-dreaderd-post-as-an-rfc-55365537-injecting-agent), [F-08 smaller overview](#f-08-smaller-overview-overview-fields-only-one-copy-per-article).
 
@@ -3018,6 +3019,10 @@ When two copies of a Message-ID remain on disk, history can point to the newer c
 
 ### D-533 dcancel manual omits the risk of reusing an offset
 Outgoing queue entries specify a file and byte offset. The manual now explains that if the feeder reuses a removed article's offset in that file, a queued reference can point to a different article.
+
+### D-535 diablo-ctl restart stops dreaderd before it looks at dreader.access
+`samples/adm/diablo-ctl`, `preflight()` (`:400`; line at 8f2141ed): the checks before a start look at mount points, the active file, the history and the pid file, but not at dreader.access. Since D-529 dreaderd does not start with an error in that file. `diablo-ctl check` says "checks passed" all the same, and `restart` stops the running dreaderd, which had kept its rules, and then cannot start it again. Triggering input: a typing error in dreader.access, then `diablo-ctl restart`. Who: every reader site that uses diablo-ctl, after an admin's mistake. Crash: none. Effect: the reader is down until the file is corrected. Not in 6-CUR-20261024-BWH, which has no diablo-ctl and whose dreaderd starts with such a file. Found by reading the code, shown by a test. Effort: S.
+Fixed (this PR): `dreaderd -t` reads dreader.access as a start does, after the same options and diablo.config and as the user news when root starts it, with the same function (`InstallAccessCache()`, `dreaderd/dns.c`). It prints the same error lines to stderr and ends with status 1, or prints one line to stdout and ends with status 0. A `readerhostname`, `readerpath` or `newsadmin` that is too long is an error here too. It opens no port, does not detach, writes the access cache to `/dev/null` and no pid or status file, and logs nothing, so no log program runs: a check is not an event of the running site. `preflight()` runs it for dreaderd with `DREADERD_OPTS` in path_home, so `check`, `start` and `restart` have it, and `restart` before a daemon is stopped. `-F` and `DIABLO_PREFLIGHT=no` skip it. A file that cannot be read gives status 1, because nothing was checked; a start goes on then and tries again. Tests: `TestAccessCheckOption`, `TestDiabloCtlAccessCheck`. Not part of it: the accessfile of a vserverdef, which is read at each connection.
 
 ## Feature requests
 
