@@ -183,7 +183,7 @@ func TestReaderdefNumbersRejectedReload(t *testing.T) {
 	if g := readerGreeting(s.Addr); !strings.HasPrefix(g, "200") && !strings.HasPrefix(g, "201") {
 		t.Fatalf("no service before the change: %q", g)
 	}
-	s.WriteFile(t, "dreader.access", accessWith("maxconnperhost 1x"))
+	writeAccessAtomic(t, s, accessWith("maxconnperhost 1x"))
 	// a new connection makes dreaderd look at dreader.access
 	var log string
 	testkit.WaitFor(t, 10*time.Second, "bad value in the log", func() bool {

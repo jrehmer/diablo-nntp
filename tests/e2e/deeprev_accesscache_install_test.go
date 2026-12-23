@@ -486,7 +486,9 @@ func TestDeepRevAccessCacheSourceFstatFails(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	writeAccessAtomic(t, s, accessSetB)
+	// in place: fstat() is refused before an install, and on illumos the injector may not find
+	// the name of a file just renamed (see FDPATH_TRACK in installFaultSource)
+	s.WriteFile(t, "dreader.access", accessSetB)
 	n := hammer(s.Addr, retryWindow)
 	wantTries(t, "Unable to stat dreader.access", logLines(s, "Unable to stat", "dreader.access"), n)
 	wantTries(t, "refused fstat of dreader.access", len(shimMarked(mark, "refused fstat of")), n)
