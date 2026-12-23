@@ -16,7 +16,8 @@
 #  - Lines starting with a '#' are skipped
 #  - Multiple of all definitions are allowed.
 #  - If you use 2 of the same name, the first one will be used.
-#  - A maximum of 128 characters is allowed for the name of each definition
+#  - A maximum of 127 characters is allowed for the name of each definition.
+#    The name is the whole rest of the line, so put no note after it.
 #  - A name of DEFAULT is reserved for each definition and using it
 #    will override the defaults. Use with caution.
 #
