@@ -964,6 +964,18 @@ loadSpoolCtl(FILE *fi)
 	    }
 	}
     }
+    /*
+     * An empty file, or one cut off before its end (D-537).  Without an
+     * expire line every article is refused as NoSpool for good.
+     */
+    if (ferror(fi) || status != EXSTAT_NONE || ExBase == NULL) {
+	logit(LOG_ERR, "dspool.ctl: %s (%d lines read)",
+	    ferror(fi) ? "read error" :
+	    status != EXSTAT_NONE ? "the last definition has no 'end'" :
+				    "no expire line, no article could be stored",
+	    line);
+	exit(1);
+    }
 }
 
 /*
