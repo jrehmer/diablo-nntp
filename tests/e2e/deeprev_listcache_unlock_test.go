@@ -89,7 +89,9 @@ GTOD(struct timeval *tv, void *tz)
 // NNTerminate() gave the read lock back, but left the connection marked as a reader of the
 // cache. When the idle and the session timeout end a connection in the same pass, it runs
 // twice, and the lock count went to -1: from then on the cache was never built again (and a
-// rebuild could free it under a connection that reads it).
+// rebuild could free it under a connection that reads it). Since D-443 it runs only once here:
+// the test shows that a connection closed in the middle of the answer gives the lock back, not
+// that a second NNTerminate() does no harm.
 //
 // The cache answers NEWGROUPS in the order of creation time (groups of the same second in
 // the reverse order), a scan of the group list in its own order: that tells the answers
@@ -103,7 +105,7 @@ GTOD(struct timeval *tv, void *tz)
 // moves the reader's clock an hour on, past both limits, the reader's next check of all
 // descriptors must find the client past both limits and log one timeout (since D-443 a session
 // past both limits gets one 400, the idle one, after the reply going out, and the connection
-// is closed once its output is out; NNTerminate() runs again on each pass until then). The
+// is closed once its output is out). The
 // answer is still going out, so the session goes on; the clock moves another hour on, the
 // client has taken none of its output in that time, and the next check closes the connection
 // ("timeout output", NNTerminate() with the read lock still held). The client, reading again,
