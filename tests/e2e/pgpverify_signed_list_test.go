@@ -74,20 +74,22 @@ func pgpvDistinctNames(n int) string {
 	return strings.Join(names, ",")
 }
 
-// pgpvListCases: the lists, and for a refused one what pgpverify says on standard error.
+// pgpvListCases: the lists, and for a refused one what pgpverify says on standard error. The two
+// that TestPgpverifySignedHeaderListReader feeds name Control and From: dreaderd refuses a list
+// without them before it runs pgpverify.
 var pgpvListCases = []struct {
 	name    string
 	names   string
 	header  string // a header line added to the article, or ""
 	refused string // "" for a list pgpverify takes (the signature is still bad)
 }{
-	{"Subject 1000 times", pgpvRepeatNames("Subject", 1000), "", "signed header Subject listed twice"},
+	{"Subject 1000 times", "Control,From," + pgpvRepeatNames("Subject", 1000), "", "signed header Subject listed twice"},
 	{"Message-ID 300 times", pgpvRepeatNames("Message-ID", 300), "", "signed header Message-ID listed twice"},
 	{"Subject and subject", "Subject,Control,subject", "", "signed header subject listed twice"},
 	{"X-A with colons", pgpvColonNames(11), pgpvColonHeader, "signed header name X-A: has a colon"},
 	{"65 names", pgpvDistinctNames(65), "", "more than 64 signed headers"},
 	{"64 names", pgpvDistinctNames(64), "", ""},
-	{"3 names", "Subject,Control,Message-ID", "", ""},
+	{"3 names", "Subject,Control,From", "", ""},
 }
 
 // TestPgpverifySignedHeaderList: pgpverify with -d2 (it keeps its temporary files) and TMPDIR

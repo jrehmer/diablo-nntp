@@ -409,6 +409,23 @@ PathPosted(const char *p, int len)
 #define CANLOCK_LISTMAX	(CANLOCK_HDRMAX + 2 * CANLOCK_MAXSECRETS * 2 * 2 * 64)
 
 /*
+ * cancelWordEnds() - 1 if the word "cancel" of a Control or Also-Control
+ *		      header ends at p (n bytes of the header, its line end
+ *		      included, follow the word).  A CR ends it only at the
+ *		      end of a line: the feeder and dreaderd leave out any
+ *		      other CR and read "cancel", CR and "x" as "cancelx".
+ */
+static int
+cancelWordEnds(const char *p, int n)
+{
+    if (n < 1)
+	return(0);
+    if (*p == '\r')
+	return(n > 1 && p[1] == '\n');
+    return(isspace((unsigned char)*p) != 0);
+}
+
+/*
  * canLockTarget() - copy the Message-ID that the value of a "Control: cancel"
  * or "Supersedes" header names (n bytes at v) into buf, which must hold
  * MAXMSGIDLEN + 1 bytes.  buf is empty when the value is not a Message-ID.
@@ -842,6 +859,19 @@ NNPostBuffer(Connection *conn)
 	}
 
 	/*
+	 * A post is still dot-stuffed here (NNAcceptArticle() leaves it as
+	 * it goes to the post server), and the server takes a first dot off
+	 * each line (RFC 3977 3.1.1).  So a header line that starts with a
+	 * dot is another line there than the one the checks below see:
+	 * ".Control: x" is a Control header, a dot and a TAB start a
+	 * continuation line.  A continuation line starts with a space or
+	 * TAB, and though RFC 5322 3.6.8 allows a dot in a field name, no
+	 * standard header has a name that starts with one: refused.
+	 */
+	if (*base == '.' && errMsg == NULL)
+	    errMsg = "441 Header line starts with a dot\r\n";
+
+	/*
 	 * check against specials
 	 */
 	if (HeaderCmp(base, "Subject", &errMsg) == 0) {
@@ -1045,7 +1075,9 @@ NNPostBuffer(Connection *conn)
 				isspace((unsigned char)p[5])) ||
 			       (end - p > 6 && strncasecmp(p, "sendme", 6) == 0 &&
 				isspace((unsigned char)p[6])));
-		if (strncasecmp(base, "Control: cancel", 15)) {
+		/* the whole word: "cancelx" is another command (RFC 5536 3.2.3) */
+		if (strncasecmp(base, "Control: cancel", 15) ||
+		    !cancelWordEnds(base + 15, l - 15)) {
 			if (! (conn->co_Auth.dr_Flags & DF_CONTROLPOST)) {
 				errMsg = "441 Illegal \"Control\" message rejected\r\n";
 			}
@@ -1061,7 +1093,8 @@ NNPostBuffer(Connection *conn)
 #endif
 		}
 	} else if (HeaderCmp(base, "Also-Control", &errMsg) == 0) {
-		if (strncasecmp(base, "Also-Control: cancel", 20)) {
+		if (strncasecmp(base, "Also-Control: cancel", 20) ||
+		    !cancelWordEnds(base + 20, l - 20)) {
 			if (! (conn->co_Auth.dr_Flags & DF_CONTROLPOST))
 				errMsg = "441 Illegal \"Control\" message rejected\r\n";
 		} else {
@@ -1142,7 +1175,7 @@ NNPostBuffer(Connection *conn)
 	       (refused = PostReservedGroup(newsGrps2, controlPurpose, pointPurpose)) != NULL) {
 	/* RFC 5537 3.5 step 4; the legacy opt-out permits local agreements. */
 	snprintf(refusedMsg, sizeof(refusedMsg),
-	    "441 Reserved newsgroup name: %s\r\n", refused);
+	    "441 Reserved newsgroup name: %s\r\n", ReplyEcho(refused));
 	errMsg = refusedMsg;
     } else if ((refused = PostRefusedGroup(newsGrps2, &refusedStatus)) != NULL) {
 	/*

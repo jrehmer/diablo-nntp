@@ -76,19 +76,21 @@ func pgpHomeRunIn(t *testing.T, dir string, env []string, args ...string) (strin
 // temporary directory, not /news, and holds the test keyring as pgp/trustedkeys.gpg; nothing
 // names the keyring (no -k, no pgpverifyargs).
 //   - pgpverify run on testdata/pgp/good.art with DIABLO_CONFIG_PATH naming that
-//     diablo.config, with -C naming it, and with -C<file> attached: it prints
-//     news.announce.newgroups and exits 0.
+//     diablo.config, with -C naming it, and with -C<file> attached: it prints the key's
+//     fingerprint and news.announce.newgroups and exits 0.
 //   - -C and then -k: -k names the keyring, as before (a good one elsewhere: exit 0; an
 //     empty one: exit 3, the keyring of path_home is not used).
 //   - -C, --, then a stand-in verifier with a -C of its own: the verifier's -C is not taken
-//     for pgpverify's (it names a file that does not exist); the stand-in's signer is printed.
+//     for pgpverify's (it names a file that does not exist); the stand-in's key fingerprint
+//     and signer are printed.
 //   - DIABLO_CONFIG_PATH, then -k -Cring.gpg (a relative keyring whose name starts with -C,
 //     the only keyring there is): it is the keyring, not a -C for the reading of diablo.config
 //     (there is no file ring.gpg); exit 0.
 //   - path_generallog "|prog" with a program that copies its input to its standard output
 //     (as tee does) and a line that makes the reading of diablo.config log a warning (a
 //     leftover path_dnntpspool): pgpverify logs to syslog only, so the program is not started,
-//     nothing but the signer is on standard output (dreaderd's answer pipe), and exit 0.
+//     nothing but the fingerprint and the signer are on standard output (dreaderd's answer
+//     pipe), and exit 0.
 //   - DIABLO_CONFIG_PATH naming a diablo.config that does not exist, or one with an unknown
 //     line: pgpverify exits 2 (cannot verify) and prints nothing.
 //   - Linux only: DIABLO_CONFIG_PATH naming a directory, which opens there, and reading it
@@ -107,32 +109,37 @@ func pgpHomeRunIn(t *testing.T, dir string, env []string, args ...string) (strin
 // started and the warning was on pgpverify's standard output. The -k -Cring.gpg and
 // directory subtests also fail on f13eb3f4: the reading of diablo.config took -Cring.gpg for
 // -C (exit 2, "Unable to open"), and a read error ended the file as its end does (path_home
-// stayed /news: exit 3). Skipped without gpgv.
+// stayed /news: exit 3). Those results are from before pgpverify printed the key's
+// fingerprint first; with the fingerprint now expected, the -k -Cring.gpg subtest also
+// fails on dd7a3d2e, on its output (exit 0, the signer alone). Skipped without gpgv.
 func TestPgpverifyPathHome(t *testing.T) {
 	if !haveGpgv() {
 		t.Skip("no gpgv")
 	}
 	const signer = "news.announce.newgroups"
+	// pgpverify's answer for good.art: the fingerprint of the key in testdata/pgp/trustedkeys.gpg,
+	// then its whole user ID as a name
+	const answer = "5796CC52EA2C06C8DD524466655E2D42909E98BC\n" + signer + "\n"
 
 	t.Run("pgpverify, DIABLO_CONFIG_PATH", func(t *testing.T) {
 		_, conf := pgpHome(t, "")
 		out, errb, rc := pgpHomeRun(t, pgpHomeEnv("DIABLO_CONFIG_PATH="+conf))
-		if rc != 0 || out != signer+"\n" {
-			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, signer+"\n", errb)
+		if rc != 0 || out != answer {
+			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, answer, errb)
 		}
 	})
 	t.Run("pgpverify -C", func(t *testing.T) {
 		_, conf := pgpHome(t, "")
 		out, errb, rc := pgpHomeRun(t, pgpHomeEnv(), "-C", conf)
-		if rc != 0 || out != signer+"\n" {
-			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, signer+"\n", errb)
+		if rc != 0 || out != answer {
+			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, answer, errb)
 		}
 	})
 	t.Run("pgpverify -Cfile", func(t *testing.T) {
 		_, conf := pgpHome(t, "")
 		out, errb, rc := pgpHomeRun(t, pgpHomeEnv(), "-C"+conf)
-		if rc != 0 || out != signer+"\n" {
-			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, signer+"\n", errb)
+		if rc != 0 || out != answer {
+			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, answer, errb)
 		}
 	})
 	for _, tc := range []struct {
@@ -141,7 +148,7 @@ func TestPgpverifyPathHome(t *testing.T) {
 		code  int
 		out   string
 	}{
-		{"pgpverify -C, -k good keyring", false, 0, signer + "\n"},
+		{"pgpverify -C, -k good keyring", false, 0, answer},
 		{"pgpverify -C, -k empty keyring", true, 3, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -166,8 +173,8 @@ func TestPgpverifyPathHome(t *testing.T) {
 		home, conf := pgpHome(t, "")
 		gpgv := pgpvGoodsigGpgv(t, t.TempDir(), 0)
 		out, errb, rc := pgpHomeRun(t, pgpHomeEnv(), "-C", conf, "--", gpgv, "-C", filepath.Join(home, "missing.config"))
-		if rc != 0 || out != "e2e-key\n" {
-			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, "e2e-key\n", errb)
+		if want := pgpvKeyFpr + "\ne2e-key\n"; rc != 0 || out != want {
+			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, want, errb)
 		}
 	})
 	t.Run("pgpverify, -k -Cring.gpg", func(t *testing.T) {
@@ -180,8 +187,8 @@ func TestPgpverifyPathHome(t *testing.T) {
 			t.Fatal(err)
 		}
 		out, errb, rc := pgpHomeRunIn(t, dir, pgpHomeEnv("DIABLO_CONFIG_PATH="+conf), "-k", "-Cring.gpg")
-		if rc != 0 || out != signer+"\n" {
-			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, signer+"\n", errb)
+		if rc != 0 || out != answer {
+			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, answer, errb)
 		}
 	})
 	t.Run("pgpverify, path_generallog |prog", func(t *testing.T) {
@@ -190,8 +197,8 @@ func TestPgpverifyPathHome(t *testing.T) {
 			"exec tee -a "+filepath.Join(dir, "log"))
 		_, conf := pgpHome(t, "path_generallog |"+prog+"\npath_dnntpspool %s/dnntpspool.ctl\n")
 		out, errb, rc := pgpHomeRun(t, pgpHomeEnv("DIABLO_CONFIG_PATH="+conf))
-		if rc != 0 || out != signer+"\n" {
-			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, signer+"\n", errb)
+		if rc != 0 || out != answer {
+			t.Errorf("exit status %d, stdout %q, want 0 and %q (stderr %q)", rc, out, answer, errb)
 		}
 		if !strings.Contains(errb, "path_dnntpspool is no longer used") {
 			t.Errorf("stderr %q, want the path_dnntpspool warning (the line has no effect otherwise)", errb)

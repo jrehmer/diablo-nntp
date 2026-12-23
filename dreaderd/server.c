@@ -793,7 +793,11 @@ refuseServerRequest(ServReq *sreq, int type)
 
     if (FindLeastUsedThread(type, INT_MAX, 0, NULL, -1, cbQueueReqFindThread, sreq) != NULL)
 	return(0);
-    if (away || servers == 0)
+    /*
+     * When the process ends, the main loop deletes the connections one after
+     * the other: that a server is gone says nothing then.
+     */
+    if (TerminatePending || away || servers == 0)
 	return(0);
     logit(LOG_INFO, "No server of dserver.hosts may take request %s", sreq->sr_MsgId);
     if (type == THREAD_POST) {
@@ -1141,10 +1145,11 @@ NNFinishSReq(Connection *conn, const char *ctl, int requeue)
 }
 
 /*
- * checkSetupTime() - close a server that is not ready 60 seconds after the
- *		      connect was started: it has not connected, or not sent
- *		      its banner or a reply NNServerPrime1() and the
- *		      functions after it wait for.
+ * checkSetupTime() - close a server that has not sent its banner 60 seconds
+ *		      after the connect was started, or is not ready 60
+ *		      seconds after its banner (NNServerConnect() sets the
+ *		      time anew): NNServerPrime1() and the functions after it
+ *		      wait for its replies.
  */
 static void
 checkSetupTime(Connection *conn)
@@ -1482,9 +1487,10 @@ NNServerTerminate(Connection *conn)
 
     QueueServerRequests();	/* try to requeue requests */
     /*
-     * What the server has not taken yet stays unsent.  A post server that
-     * has stopped reading would keep the connection open, and it must not
-     * get the rest of a post that goes to another connection now.
+     * What is still in our own buffer stays unsent: a post server that has
+     * stopped reading would keep the connection open for it, while the post
+     * goes to another connection now.  What the system has taken already may
+     * still be delivered, and that can be the whole post.
      */
     MBFree(&conn->co_TMBuf);
     NNTerminate(conn);
@@ -1530,6 +1536,7 @@ NNServerConnect(Connection *conn)
 	NNServerTerminate(conn);
 	return;
     }
+    conn->co_SessionStartTime = time(NULL);	/* for checkSetupTime() */
     NNServerPrime1(conn);
 }
 

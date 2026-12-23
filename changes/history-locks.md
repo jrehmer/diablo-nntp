@@ -1,5 +1,0 @@
-- history: every opener holds a shared lock on bytes 0-3 while it has the history open; fast mode (`diload -f -u`, `diloadfromspool -f -u`) takes it exclusively and refuses a history in use, other openers wait for a fast-mode writer, and an opener that finds the history marked dead waits for the new one while dhisexpire is at work (it holds a lock on bytes 8-11) and otherwise fails at once, telling to run `dhisexpire -u`.
-- history: HistoryStore, HistoryStoreExp, HistoryExpire and dexpire update records under the record's hash chain lock and reopen a history that dhisexpire replaced; a late `dcancel -s` store keeps an expired flag and the link it finds on disk; a lock that keeps failing is reported and dcancel, dhisctl and diloadfromspool exit 1.
-- dhisexpire: after marking the old history dead it waits (at most `-w` seconds, default 60) for adds and updates in progress; adds reach the new history, and an update in progress is done again there.
-- history: HGF_MLOCK is its own flag bit, so dlockhistory no longer opens the history in fast mode.
-- dcancel: `-h -u` (unexpire) no longer expires a record that is not expired.

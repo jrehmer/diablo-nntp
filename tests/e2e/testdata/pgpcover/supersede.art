@@ -1,0 +1,13 @@
+Path: example.invalid!not-for-mail
+From: sigcover-test <control@cover.example>
+Newsgroups: e2e.test
+Subject: A new version
+Message-ID: <supersede-unlisted@cover.example>
+Date: Tue, 22 Dec 2026 12:00:00 +0000
+Sender: sigcover-test <control@cover.example>
+X-PGP-Sig: GnuPG2 Subject,Message-ID,Date,From,Sender
+	iIwEARYKADQWIQQzh1f7/T2HjkI3UjfGV5RRrVg2+AUCayqKBhYcY29udHJvbEBj
+	b3Zlci5leGFtcGxlAAoJEMZXlFGtWDb4ZHMBAJq/4sP+s+FcFVHyAh4X9XPzeAPZ
+	o4HFdU6lhH81uQSBAQCny1D0WjJt0z3UE5K2ow9qJDmFpZW97jW42aYBtNVYAw==
+	=xP1F
+

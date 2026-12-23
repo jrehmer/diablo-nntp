@@ -11,6 +11,7 @@
  */
 
 #include <dreaderd/defs.h>
+#include <limits.h>
 
 char * allocTmpCopy(const char *buf, int bufLen);
 int GroupIter(const char *group);
@@ -315,6 +316,19 @@ DReadOver(char *data)
 		close(fd1);
 		continue;
 	    }
+	}
+
+	/* The size and line fields carry a number, not article counts. */
+	if (oa.oa_SeekPos == -1 && oa.oa_Bytes == 0) {
+	    if (oa.oa_ArtSize != (artNo >> 31) + INT_MIN && !ForceOpt) {
+		printf("\t(Article not found)(%lld)\n", artNo);
+		close(fd1);
+		continue;
+	    }
+	    printf("\t(trackonly)\treceived=%d\thash=%x.%x\n",
+		oa.oa_TimeRcvd, oa.oa_MsgHash.h1, oa.oa_MsgHash.h2);
+	    close(fd1);
+	    continue;
 	}
 
         /*

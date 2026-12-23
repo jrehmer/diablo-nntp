@@ -108,7 +108,7 @@ func (f *fakeRadius) answer(p []byte) []byte {
 		}
 	}
 	if wantMA {
-		// Message-Authenticator (BlastRADIUS), which radcli 1.4 and later wants as the first
+		// Message-Authenticator (BlastRADIUS), which radcli 1.5 and later wants as the first
 		// attribute: HMAC-MD5 over the reply with the request's authenticator in the header
 		// and zeros in the attribute itself
 		attrs = append([]byte{80, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, attrs...)
@@ -176,16 +176,18 @@ func radiusBuild(tb testing.TB) (ok, radcli bool) {
 	return bytes.Contains(b, []byte("dns auth radius")), bytes.Contains(b, []byte("rc_read_config"))
 }
 
-// radiusNoMsgAuth is true for a libradius build whose libradius cannot add a Message-Authenticator
-// (configure found no rad_put_message_authentic(), e.g. the old pkgsrc libradius of SmartOS):
-// such a dreaderd refuses every RADIUS login.
+// radiusNoMsgAuth is true for a build whose RADIUS library cannot add a Message-Authenticator: a
+// libradius without rad_put_message_authentic() (e.g. the old pkgsrc one of SmartOS), or a radcli
+// before 1.5.0, where RADIUS_ENABLED was set by hand (./configure leaves RADIUS off for it). Such
+// a dreaderd refuses every RADIUS login.
 func radiusNoMsgAuth(tb testing.TB) bool {
 	tb.Helper()
 	b, err := os.ReadFile(filepath.Join(bin(tb), "dreaderd"))
 	if err != nil {
 		tb.Fatal(err)
 	}
-	return bytes.Contains(b, []byte("this libradius cannot add a Message-Authenticator, RADIUS login refused"))
+	return bytes.Contains(b, []byte("this libradius cannot add a Message-Authenticator")) ||
+		bytes.Contains(b, []byte("this radcli cannot add a Message-Authenticator"))
 }
 
 func radiusSite(tb testing.TB, conf string) *Site {
@@ -201,12 +203,11 @@ func radiusSite(tb testing.TB, conf string) *Site {
 // the user, the password (encrypted with the shared secret) and the client address in
 // Calling-Station-Id. Skipped when dreaderd is built without RADIUS_ENABLED.
 func TestReaderRadiusAuth(t *testing.T) {
-	ok, radcli := radiusBuild(t)
-	if !ok {
+	if ok, _ := radiusBuild(t); !ok {
 		t.Skip("dreaderd is built without RADIUS support (RADIUS_ENABLED)")
 	}
-	if !radcli && radiusNoMsgAuth(t) {
-		t.Skip("this libradius cannot add a Message-Authenticator: every RADIUS login is refused (TestReaderRadiusMessageAuthenticator checks that)")
+	if radiusNoMsgAuth(t) {
+		t.Skip("this RADIUS library cannot add a Message-Authenticator: every RADIUS login is refused (TestReaderRadiusMessageAuthenticator checks that)")
 	}
 	srv := startFakeRadius(t, "testing123", map[string]radiusUser{
 		"pat": {pass: "patspass"},
@@ -304,6 +305,9 @@ func TestReaderRadiusNativeConfig(t *testing.T) {
 	if !ok || !radcli {
 		t.Skip("dreaderd is not built with the radcli adapter (RADIUS_RADCLI)")
 	}
+	if radiusNoMsgAuth(t) {
+		t.Skip("this radcli cannot add a Message-Authenticator: every RADIUS login is refused")
+	}
 	// the dictionary of the radcli package: /etc/radcli on Debian, Ubuntu and Fedora,
 	// /usr/share/radcli on Arch, elsewhere on others
 	dict := ""
@@ -329,13 +333,12 @@ func TestReaderRadiusNativeConfig(t *testing.T) {
 
 // TestReaderRadiusMessageAuthenticator: every Access-Request carries a Message-Authenticator and
 // an Access-Accept without one is refused (Blast-RADIUS, CVE-2024-3596): dreaderd adds it with
-// libradius, which checks one in the reply but would accept a reply without it; radcli 1.4 and
-// later add and require it themselves (an older radcli sends none: then the test is skipped for
-// it). A server that answers with one logs the user in. A build whose libradius cannot add one
-// (configure found no rad_put_message_authentic()) refuses every RADIUS login.
+// libradius, which checks one in the reply but would accept a reply without it; radcli 1.5 and
+// later add and require it themselves. A server that answers with one logs the user in. A build
+// whose library cannot add one (a libradius without rad_put_message_authentic(), a radcli before
+// 1.5.0) refuses every RADIUS login (D-520: with such a radcli the login went through).
 func TestReaderRadiusMessageAuthenticator(t *testing.T) {
-	ok, radcli := radiusBuild(t)
-	if !ok {
+	if ok, _ := radiusBuild(t); !ok {
 		t.Skip("dreaderd is built without RADIUS support (RADIUS_ENABLED)")
 	}
 	for _, noMA := range []bool{false, true} {
@@ -357,11 +360,13 @@ func TestReaderRadiusMessageAuthenticator(t *testing.T) {
 			c.ExpectCmd(381, "AUTHINFO USER pat")
 			code, line := c.Cmd("AUTHINFO PASS patspass")
 			reqs := srv.requests()
-			if !radcli && radiusNoMsgAuth(t) {
-				// a libradius without rad_put_message_authentic(): every login is refused,
-				// before a request is sent
+			if radiusNoMsgAuth(t) {
+				// every login is refused, before a request is sent
 				if code == 281 || len(reqs) != 0 {
-					t.Errorf("a libradius without Message-Authenticator: %s, %d request(s); want a refusal and none", line, len(reqs))
+					t.Errorf("a RADIUS library without Message-Authenticator: %s, %d request(s); want a refusal and none", line, len(reqs))
+				}
+				if log := generalLog(s); !strings.Contains(log, "cannot add a Message-Authenticator") {
+					t.Errorf("the log does not say why the login is refused:\n%s", log)
 				}
 				return
 			}
@@ -369,10 +374,7 @@ func TestReaderRadiusMessageAuthenticator(t *testing.T) {
 				t.Fatalf("the server got no request (%s)", line)
 			}
 			if !reqs[0].msgAuth {
-				if radcli {
-					t.Skip("this radcli sends no Message-Authenticator (before 1.4)")
-				}
-				t.Fatalf("the Access-Request has no Message-Authenticator")
+				t.Fatalf("the Access-Request has no Message-Authenticator; the login got %s", line)
 			}
 			if noMA && code == 281 {
 				t.Errorf("an Access-Accept without Message-Authenticator logged in: %s", line)

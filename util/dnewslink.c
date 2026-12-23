@@ -155,6 +155,8 @@ rewriteBatchFile(const char *path, int pipeMode)
 #define THEIR_DELAY	2
 #define DDTIME		30
 #define CACHEFLUSHTIME	300
+#define IDLECLOSE	2	/* seconds a connection was idle before its first
+				 * offer: the peer may have closed it for that */
 
 #define OK_CANPOST      200     /* Hello; you can post */
 #define OK_NOPOST       201     /* Hello; you can't post */
@@ -394,6 +396,8 @@ int IdleRetire = 0;
 int OrphanRetire = 0;	/* our label left dnewsfeeds (or isn't realtime) */
 time_t ProcessStarted = 0;
 time_t LastHandoff = 0;	/* last kept queue rotation (or session start) */
+time_t ConnectedAt = 0;	/* connectTo(): when it made the connection */
+int FirstOffer = -1;	/* its age in seconds at the first offer, -1: none yet */
 int HeaderSize = 0;
 int NotifyFd = -1;
 int NotifyLockFd = -1;
@@ -563,10 +567,18 @@ main(int ac, char **av)
     int retainedCfd = -1;
     int retire = 0;
     const char *configOverride = NULL;
+    time_t cdflushTime;		/* runs on from one queue file to the next */
+    int connectCount = 0;	/* transactions on this connection, which -K
+				 * keeps from one queue file to the next */
 
     TimeNow = time(NULL);
+    cdflushTime = TimeNow;
     OpenLog("newslink", (DebugOpt > 0? LOG_PERROR: 0) | LOG_NDELAY | LOG_PID);
     LoadDiabloConfig(ac, av);
+
+    /* the file of dspoolout -f, for FeedLabelGone() */
+    if (getenv("DSPOOLOUT_DNEWSFEEDS") != NULL)
+	DNewsfeedsPat = getenv("DSPOOLOUT_DNEWSFEEDS");
 
     for (i = 1; i < ac; ++i) {
 	char *ptr = av[i];
@@ -758,9 +770,10 @@ main(int ac, char **av)
     while (ConnLife > 0 || --NumBatches >= 0) {
 	time_t ddTime;
 	time_t ddCount = 0;
-	time_t cdflushTime;
 	int fd;
 	int cfd = -1;
+	/* a realtime feed without -K at the last of its -N queue files */
+	int lastBatch = (RealTimeOpt && ConnLife == 0 && NumBatches == 0);
 
 	HeaderSize = 0;
 	RotatedBatch = 0;
@@ -891,7 +904,7 @@ main(int ac, char **av)
 	WouldHaveRefiled = 0;
 
 	Stats->SentStats.TimeStart = Stats->SentStats.DeltaStart =
-					ddTime = cdflushTime = time(NULL);
+					ddTime = time(NULL);
 	if (HostStats != NULL && HostStats->SentStats.TimeStart == 0) {
 	    LockFeedRegion(HostStats, XLOCK_EX, FSTATS_OUT);
 	    HostStats->SentStats.TimeStart = Stats->SentStats.TimeStart;
@@ -907,6 +920,7 @@ main(int ac, char **av)
 	    retainedCfd = -1;
 	} else {
 	    cfd = connectTo(HostName, NULL, Port);
+	    connectCount = 0;
 	    if (cfd >= 0 && ConnLife > 0 && ProcessStarted == 0)
 		ProcessStarted = monotonicSeconds();
 	}
@@ -922,7 +936,6 @@ main(int ac, char **av)
 	    int headOnly = 0;
 	    time_t queuedTime = 0;
 	    FILE *fo = NULL;
-	    int connectCount = 0;
 	    int bufInval = 1;
 	    int bufAgain = 0;	/* buf is a deferred entry kept for a retry */
 	    int loggedMark = 0;
@@ -1137,7 +1150,9 @@ main(int ac, char **av)
 			    bufInval = 1;
 
 			    continue;
-			} else 
+			}
+			if (FirstOffer < 0)
+			    FirstOffer = (int)(monotonicSeconds() - ConnectedAt);
 			t = Transact(cfd, relPath, msgId, fileOff, fileSize,
 				     cSize, qLines,
 				     (deferbegin > 0), bufAgain, stage, reason, buf,
@@ -1205,6 +1220,11 @@ main(int ac, char **av)
 			 * or we are already handling defers
 			 */
 			if (deferbegin == 0 && deferend < MAXDEFER) {
+			    /*
+			     * The peer has answered.  An entry is deferred
+			     * only once, so this cannot go on for ever.
+			     */
+			    ++connectCount;
 			    doArtLog("defer", msgId, "deferred", stage, reason);
 			    deferbuf[deferend] = zallocStr(&SysMemPool, buf);
 			    if (deferbuf[deferend] != NULL)
@@ -1295,11 +1315,16 @@ main(int ac, char **av)
 		     * certain period of time.  Thus, a failure could be a
 		     * normal occurance.  If we have already had at least one
 		     * successfull transaction, we attempt to reconnect when
-		     * this case occurs.
+		     * this case occurs.  Also without one, if the connection
+		     * had been idle before its first offer, as on a quiet
+		     * realtime feed.  A new connection gets its offer at once:
+		     * if that fails too, we give up, so a peer that closes
+		     * every connection is not tried again and again.
 		     */
 
 		    if (t == T_FAILED || t == T_FAILEDEXIT) {
-			if (connectCount > 0 && t != T_FAILEDEXIT && TermFlag == 0) {
+			if ((connectCount > 0 || FirstOffer >= IDLECLOSE) &&
+				t != T_FAILEDEXIT && TermFlag == 0) {
 			    dl_logit("Remote EOF, attempting to reconnect");
 			    logStats("mark");
 			    loggedMark = 1;
@@ -1336,10 +1361,13 @@ main(int ac, char **av)
 			}
 
 			/*
-			 * reopen failed: termination, cleanup
+			 * reopen failed: termination, cleanup.  No replacement
+			 * (lastBatch): the next dspoolout run tries the peer
+			 * again.
 			 */
 
 			NumBatches = 0;
+			lastBatch = 0;
 
 			if (RealTimeOpt == 0) {
 			    if (fo == NULL)
@@ -1667,6 +1695,16 @@ main(int ac, char **av)
 		    else
 			dl_logit("connlife expired; retiring with empty queue");
 		}
+		/*
+		 * -N has run out at a rotation.  A replacement goes on with
+		 * the active file at once, as after connlife: until the next
+		 * dspoolout run nothing would read it, and that run renames
+		 * it, so with nobatch its articles would never be sent.
+		 */
+		if (lastBatch && RotatedBatch && !TermFlag) {
+		    retire = 1;
+		    dl_logit("last queue file of this run (-N) done; retiring after queue rotation");
+		}
 		if (retainedCfd < 0)
 		    closeOutboundSession(cfd);
 		/* Preserve the original nonnegative cfd for outer-loop flow. */
@@ -1694,19 +1732,20 @@ main(int ac, char **av)
 	CloseNotify(&NotifyFd, &NotifyLockFd, NotifyOpt);
     }
 
-    /* A clean, time-based retirement should not leave a realtime feed
-     * unattended until the next cron invocation of dspoolout.  The queue
+    /* A clean retirement (connlife, or the end of -N) should not leave a
+     * realtime feed unattended until the next run of dspoolout.  The queue
      * lock and connection have already been released.  Ask dspoolout to
      * launch just this label's realtime worker, rereading dnewsfeeds and
      * using its normal nonblocking queue-lock check.  Its -J mode does
      * not rotate queues or launch batch workers; cron remains the fallback
      * if fork/exec fails.  Never respawn on signals or failed connections.
      */
-    if (retire && ConnLife > 0 && RealTimeOpt && !TermFlag && !OrphanRetire &&
+    if (retire && RealTimeOpt && !TermFlag && !OrphanRetire &&
 	BatchSeq < 0 && !PipeOpt) {
 	pid_t pid = fork();
 	if (pid == 0) {
 	    char binPath[1024];
+	    char label[1024];
 	    long fdLimit = sysconf(_SC_OPEN_MAX);
 	    long inheritedFd;
 	    DIR *fdDir;
@@ -1751,20 +1790,22 @@ main(int ac, char **av)
 
 	    n = snprintf(binPath, sizeof(binPath),
 		"%s/dbin/dspoolout", NewsHome);
+	    /* in one argument: a label may start with "-" */
+	    snprintf(label, sizeof(label), "-J%s", BatchFileCtl);
 	    if (n > 0 && (size_t)n < sizeof(binPath)) {
 		if (configOverride != NULL)
 		    execl(binPath, "dspoolout", "-C", configOverride,
-			"-J", BatchFileCtl, (char *)NULL);
+			label, (char *)NULL);
 		else
-		    execl(binPath, "dspoolout", "-J", BatchFileCtl, (char *)NULL);
+		    execl(binPath, "dspoolout", label, (char *)NULL);
 	    } else {
 		errno = ENAMETOOLONG;
 	    }
-	    dl_logit("connlife replacement failed: %s", strerror(errno));
+	    dl_logit("realtime replacement failed: %s", strerror(errno));
 	    _exit(127);
 	}
 	if (pid < 0)
-	    dl_logit("connlife replacement fork failed: %s", strerror(errno));
+	    dl_logit("realtime replacement fork failed: %s", strerror(errno));
     }
     exit(0);
 }
@@ -1773,7 +1814,8 @@ main(int ac, char **av)
  * FeedLabelGone() - 1 if our label (the queue name) is no longer a realtime
  *		     feed in dnewsfeeds.  The file is reparsed only when its
  *		     mtime or inode changed; the first call just records them,
- *		     since dspoolout started us from the current file.
+ *		     since dspoolout started us from the current file.  While
+ *		     a file it includes is missing, it is tried once a minute.
  */
 static int
 FeedLabelGone(void)
@@ -1781,6 +1823,7 @@ FeedLabelGone(void)
     static time_t lastMtime = 0;
     static ino_t lastIno = 0;
     static int gone = 0;
+    static time_t loaded = 0;
     struct stat st;
 
     if (BatchFileCtl == NULL ||
@@ -1791,14 +1834,19 @@ FeedLabelGone(void)
 	lastIno = st.st_ino;
 	return(0);
     }
-    if (st.st_mtime != lastMtime || st.st_ino != lastIno) {
+    if (st.st_mtime != lastMtime || st.st_ino != lastIno ||
+	(NewsFeedFailed && monotonicSeconds() - loaded >= 60)) {
 	NewslinkInfo *li;
 
 	lastMtime = st.st_mtime;
 	lastIno = st.st_ino;
+	loaded = monotonicSeconds();
 	LoadNewsFeed(0, 1, NULL);
-	li = FeedLinkInfo(BatchFileCtl);
-	gone = (li == NULL || !li->li_RealTime);
+	/* without one of its files dnewsfeeds may just not show the label */
+	if (!NewsFeedFailed) {
+	    li = FeedLinkInfo(BatchFileCtl);
+	    gone = (li == NULL || !li->li_RealTime);
+	}
     }
     return(gone);
 }
@@ -2619,6 +2667,9 @@ connectTo(const char *hostName, const char *serviceName, int defPort)
 	SavedNba = usedNba;
 	ba = NULL;
 	HaveSaved = 1;
+
+	ConnectedAt = monotonicSeconds();
+	FirstOffer = -1;
     }
     free(ba);
 
@@ -2957,7 +3008,8 @@ UnmapArticle(ArtMap *am)
  * wireWrite() - send art[b..e) of a wire format article as stored, the
  *		 rest of the article and its terminator, except that each
  *		 bare LF a "." follows goes out as CRLF and the "." is
- *		 stuffed (see WireBareLF()), and a bare LF before the
+ *		 stuffed (see WireBareLF()), so does a line of "." and a
+ *		 bare LF (WireLoneDot()), and a bare LF before the
  *		 terminator goes out as CRLF.  stuffFirst: art[b] starts a
  *		 line after a bare LF that went out as CRLF, so a "." there
  *		 is stuffed too.  Returns 0 or -1.
@@ -2973,9 +3025,10 @@ wireWrite(int cfd, const char *art, int b, int e, int stuffFirst)
 	return(-1);
     while ((i = WireBareLF(art, b, t, 1)) >= 0) {
 	if (commandWrite(cfd, art + b, i - b, 1) < 0 ||
-		commandWrite(cfd, "\r\n.", 3, 1) < 0)
+		(WireLoneDot(art, i) && commandWrite(cfd, ".", 1, 1) < 0) ||
+		commandWrite(cfd, "\r\n.", (i + 1 < t && art[i + 1] == '.') ? 3 : 2, 1) < 0)
 	    return(-1);
-	b = i + 1;		/* the "." after the LF goes out next */
+	b = i + 1;		/* a "." after the LF goes out next */
     }
     if (t < e && t > b && WireBareLF(art, t - 1, t, 0) >= 0) {
 	if (commandWrite(cfd, art + b, t - 1 - b, 1) < 0 ||
@@ -3077,12 +3130,16 @@ DumpArticle(int cfd, ArtMap *am)
 
 	    /*
 	     * if first character is a '.', escape it.  A wire format
-	     * article is stuffed already, but not after a bare LF: a "."
-	     * there is data (RFC 3977 3.1.1), and the bare LF goes out as
-	     * CRLF.
+	     * article is stuffed already, except in two places: after a
+	     * bare LF, where a "." is data (RFC 3977 3.1.1), and a line of
+	     * "." and a bare LF, in an article stored before the feeder
+	     * took the dot off it.  The bare LF goes out as CRLF, so that
+	     * "." would end the article; it goes out as ".." (not dropped:
+	     * the feeder counted the line as a header line).
 	     */
 
-	    if (ptr[i] == '.' && (!wireFormat || bareLF))
+	    if (ptr[i] == '.' && (!wireFormat || bareLF ||
+				(i + 1 < artSize && ptr[i + 1] == '\n')))
 		if (commandWrite(cfd, ".", 1, 1) < 0)
 		    goto failed;
 
@@ -3103,7 +3160,8 @@ DumpArticle(int cfd, ArtMap *am)
 	    if (inHeaders) {
 		HeaderSize += e - b;
 
-		if (e - b > 8 && strncasecmp(ptr + b, "Control:", 8) == 0)
+		/* "Control:" alone: the command is on the next line */
+		if (e - b >= 8 && strncasecmp(ptr + b, "Control:", 8) == 0)
 		    wasControl = 1;
 		if (e - b > 6 && strncasecmp(ptr + b, "Lines:", 6) == 0)
 		    haveLines = 1;
@@ -4842,11 +4900,16 @@ cdlookup(const char *path)
 	cdfault(SPOOL_GONE, ENOENT);
 	return(NULL);
     }
-    fd = cdopen(path, O_RDONLY, 0);
+    /*
+     * Not cdopen(): that changes into the article's directory to save path
+     * lookups, but diablo-ctl knows this site's dnewslinks by their working
+     * directory, the queue directory that dspoolout starts them in.
+     */
+    fd = open(path, O_RDONLY);
     if (fd < 0 && (errno == EMFILE || errno == ENFILE) && freeSlot < 0) {
 	freeSlot = random() % MAXMCACHE;
 	cdevict(freeSlot);
-	fd = cdopen(path, O_RDONLY, 0);
+	fd = open(path, O_RDONLY);
     }
     if (fd < 0) {
 	if (errno == ENOENT || errno == ENOTDIR) {

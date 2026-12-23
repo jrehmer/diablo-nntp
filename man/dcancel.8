@@ -64,6 +64,8 @@ a file is allowed when no retained article moves.  An emptied file is
 removed, and history entries are updated after a successful rewrite or
 removal.  Rewriting spool
 files while diablo is writing to them is not recommended.
+If the feeder reuses a removed article's offset in the same spool file,
+an outgoing queue entry for the removed article can point to the new one.
 .B \-a
 does both, changing the history first, and is the normal way to cancel
 on a feeder.  If spool removal is refused or fails, the history

@@ -1108,11 +1108,12 @@ func TestDgrpctlMasscancelUnreadableBlock(t *testing.T) {
 	}
 }
 
-// newSlaveOrderSite: in xref slave mode the numbers come from the Xref: and can arrive out of
-// order. C = 2^31+1 is fed first, then A = 1 on the same slot (A's record replaces C's); both
-// are the first in their data files and the same length (dreadover), so C's data file holds
-// C's own header at A's offset, with C in its Xref:. NB stays 1 and NE is C. It returns the
-// site and the Message-IDs of A and C.
+// newSlaveOrderSite constructs the legacy on-disk result of feeding C = 2^31+1 and then
+// A = 1 in xref slave mode, when the older arrival could replace the newer slot. The current
+// writer correctly keeps C, so capture A's real record first, feed C, then restore only A's
+// record with the reader stopped. Both headers are first in their data files and the same
+// length: C's own header lies at A's offset in C's data file. NB stays 1 and NE is C.
+// The native v4 layout follows dreaderd/defs.h, GetOverArt(), and overHeadMax().
 func newSlaveOrderSite(t *testing.T) (*Site, string, string) {
 	t.Helper()
 	_, spool := spoolStore(t)
@@ -1124,13 +1125,104 @@ func newSlaveOrderSite(t *testing.T) (*Site, string, string) {
 		newArticle(idC, "e2e.test", "subject 0", "body C")...)
 	a := append([]string{"Xref: " + PathHost + " e2e.test:1"},
 		newArticle(idA, "e2e.test", "subject 0"+pad, "body A")...)
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "=0")
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "=1")
+	feedRaw(t, s, []string{idA}, [][]string{a}, false)
+	largeGroupHigh(t, s, 1)
+	sizeA := largeRecordSize(t, s, "e2e.test", 1)
+	s.Proc.Stop()
+	home := strings.TrimSpace(s.Run(t, "dpath", "group"))
+	f := strings.Fields(s.Run(t, "dgrpctl", "listgrouphashfile", "e2e.test"))
+	if len(f) != 2 {
+		t.Fatalf("dgrpctl listgrouphashfile e2e.test: %q", f)
+	}
+	over := filepath.Join(home, f[0])
+	o := binary.NativeEndian
+	// Read actual writer records, not invented identity metadata. Reject a different
+	// layout rather than silently writing a guessed offset into the fixture.
+	snapshot := func(no int64, id string) ([]byte, int, []byte) {
+		t.Helper()
+		b, err := os.ReadFile(over)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) < 276 || o.Uint32(b[0:]) != 4 || o.Uint32(b[4:]) != 0xF1E2D3C4 ||
+			o.Uint32(b[8:]) != 276 || o.Uint32(b[272:]) != 256 ||
+			string(bytes.TrimRight(b[16:272], "\x00")) != "e2e.test" {
+			t.Fatalf("legacy fixture requires a native v4 e2e.test overview header")
+		}
+		n := int64(o.Uint32(b[12:]))
+		if n == 0 || int64(len(b))-276 != n*32 || 1%n != staleS%n {
+			t.Fatalf("legacy fixture needs colliding slots and matching header/file capacity: %d slots, %d bytes", n, len(b))
+		}
+		at := 276 + int(no%n)*32
+		r := b[at : at+32]
+		if o.Uint32(r[0:]) != uint32(no&0x7fffffff) || o.Uint32(r[4:]) != 0 || o.Uint32(r[24:]) == 0 {
+			t.Fatalf("record for %d must be valid and first in its data file: %x", no, r)
+		}
+		data, err := os.ReadFile(largeDataFile(t, s, no))
+		if err != nil {
+			t.Fatal(err)
+		}
+		size := uint64(o.Uint32(r[8:]))
+		if size == 0 || size >= uint64(len(data)) || data[int(size)] != 0 {
+			t.Fatalf("record for %d must name a complete NUL-terminated header: size %d, file %d", no, size, len(data))
+		}
+		header := data[:int(size)]
+		if !bytes.Contains(header, []byte("Message-ID: "+id+"\r\n")) ||
+			!bytes.Contains(header, []byte(fmt.Sprintf("Xref: %s e2e.test:%d\r\n", PathHost, no))) {
+			t.Fatalf("record for %d does not point to its own Message-ID and Xref: %q", no, header)
+		}
+		return b, at, data
+	}
+	indexA, slotA, dataA := snapshot(1, idA)
+	recordA := append([]byte(nil), indexA[slotA:slotA+32]...)
+	restartReader(t, s)
 	feedRaw(t, s, []string{idC}, [][]string{c}, false)
 	largeGroupHigh(t, s, staleS)
-	sizeC := largeRecordSize(t, s, "e2e.test", staleS)
-	feedRaw(t, s, []string{idA}, [][]string{a}, false) // the 235 comes after the overview write
-	if sizeA := largeRecordSize(t, s, "e2e.test", 1); sizeC == "" || sizeA != sizeC {
-		t.Fatalf("overview record sizes of %d and 1: %q and %q, want the same (the test's premise)", int64(staleS), sizeC, sizeA)
+	if sizeC := largeRecordSize(t, s, "e2e.test", staleS); sizeA == "" || sizeA != sizeC {
+		t.Fatalf("overview record sizes of 1 and %d: %q and %q, want the same (the test's premise)", int64(staleS), sizeA, sizeC)
 	}
+	s.Proc.Stop()
+	// Feeding A then C advances NB; the historical reversed-arrival image kept NB=1.
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "=1")
+	indexC, slotC, dataC := snapshot(staleS, idC)
+	recordC := indexC[slotC : slotC+32]
+	if slotA != slotC || !bytes.Equal(indexA[:276], indexC[:276]) ||
+		!bytes.Equal(recordA[4:12], recordC[4:12]) || bytes.Equal(recordA[12:20], recordC[12:20]) {
+		t.Fatal("legacy fixture needs one slot, equal seek/size, and distinct writer-supplied identity metadata")
+	}
+	// Preserve C's header/data and every other index byte, reproducing the old writer's
+	// slot replacement without asking the fixed writer to lose the newer arrival.
+	copy(indexC[slotC:slotC+32], recordA)
+	writeOver(t, over, indexC)
+	installed, err := os.ReadFile(over)
+	if err != nil || !bytes.Equal(installed, indexC) {
+		t.Fatalf("legacy overview image not installed exactly: %v", err)
+	}
+	for _, d := range []struct {
+		no   int64
+		want []byte
+	}{{1, dataA}, {staleS, dataC}} {
+		got, err := os.ReadFile(largeDataFile(t, s, d.no))
+		if err != nil || !bytes.Equal(got, d.want) {
+			t.Fatalf("legacy fixture changed data file of %d: %v", d.no, err)
+		}
+	}
+	// GROUP reports only the window selected by SelectGroup. Check the
+	// historical low number in the active file, before restarting the reader.
+	fields := kpFields(t, s, "e2e.test")
+	if fields["NB"] != "0000000001" || fields["NE"] != strconv.FormatInt(staleS, 10) {
+		t.Fatalf("legacy fixture active record: %v, want NB 1 and NE %d", fields, staleS)
+	}
+	restartReader(t, s)
+	conn := s.Reader(t)
+	slots := int64(o.Uint32(indexC[12:]))
+	want := fmt.Sprintf("211 %d %d %d e2e.test", slots+1, staleS-slots, staleS)
+	if _, line := conn.Cmd("GROUP e2e.test"); line != want {
+		t.Fatalf("legacy fixture GROUP: %q, want %q", line, want)
+	}
+	conn.ExpectCmd(205, "QUIT")
 	return s, idA, idC
 }
 

@@ -471,6 +471,73 @@
     only, with the same values as readercanlock; cancels stay under
     readercanlock.  Not set, supersedes follow readercanlock.
 
+    A cancel or supersede searches each group in its Newsgroups header once,
+    in the order listed, and within each group from its highest article
+    number down.  These searches check no more than one million article
+    numbers in all the groups together (the lookups by Xref: number below
+    are not counted), shared out so that every group is searched: if all
+    the groups fit within the million, each is searched to its end;
+    otherwise each group gets an equal share, a group that needs less gets
+    what it needs and leaves the rest to the others, and what a group does
+    not use (the article was found early in it) goes to the groups after it.
+    A group is searched within the article numbers it had when the cancel
+    began: an article another feed process numbered after that (above that
+    range) is not searched, only looked up by number as below, and so is a
+    group that was empty then; one whose number was already in the range is
+    found by the search if its record is written before the search, which
+    goes from the highest number down, passes it, and otherwise only by
+    number as below.  Once a copy
+    of the article is found, its Xref: header lists the groups the article
+    was stored in and its numbers there (the reader's own numbers: the
+    Xref: dreaderd wrote, or in xref slave mode the feed's Xref: it numbered
+    the article by); a group counts as named by any word of the Xref: that
+    starts with its name and a colon.  A group listed after that copy that
+    the Xref: does not name is skipped, not searched, as this article is
+    not there (a separate article with the same Message-ID there is not
+    looked for), and its share goes to the groups after it; a group listed before
+    it that was searched in part and that the Xref: does not name no longer
+    counts as searched in part.  A group the Xref: names is looked up, in
+    every mode, at the number a feed in xref slave mode would number the
+    article by (the first word after a space that starts with the group's
+    name and a colon, taken as the feed takes it: only a positive decimal
+    that fits an article number, ended by a space, a tab or the end; with
+    anything else today's feed gives the group no number, and the number a
+    feed before that rule read there, strtoll() and 1 if below 1, is used
+    instead, for an article it stored before an upgrade; such numbers are
+    only stored in xref slave mode, and outside it, where dreaderd writes
+    plain numbers, only a group name with a colon leads here), and at the
+    number written there as plain digits, the form dreaderd writes, when
+    that is another: listed after that copy, it is searched as above only where
+    the Xref: gives it no number or none of them is the article; listed
+    before it with no copy found there (searched in part, searched to its
+    end, or empty when the cancel began), it is looked up and not searched
+    again.  These lookups check one or two article numbers per group, once,
+    are not counted against the million, and are taken only if
+    the article there has the Message-ID (its full Message-ID when that
+    group's stored header can be read, else the stored Message-ID hash, as
+    the scan does).  All this needs the stored
+    header of a copy found: there is none with readerxover trackonly, for a
+    copy older than the header age limit of its group (the dexpire.ctl l
+    option), or for a header larger than half the overview header map
+    (OVER_HMAPSIZE / 2, 512 KB by default); then every group is searched
+    within its share.  So, when the header is kept, a cancel whose article
+    lies within its share in any one of the groups (usually the one with
+    the fewest articles since) removes it, where its Cancel-Lock check
+    passes, from every group it names that the Xref: lists; a group of the
+    Xref: that the cancel does not name keeps its copy, and a separate
+    article with the same Message-ID in a group named after the copy's
+    group that the Xref: does not list is not looked for.
+    The general log notes the groups whose share ran out
+    without the article being found ("cancel <id>: lookup limit of 1000000
+    overview index records reached, <n> group(s) searched in part, the
+    first <group>", for a supersede "supersede <old id> by <new id>: lookup
+    limit ...").  If no copy was found, the result then reads "lookup limit
+    reached" instead of "target not here yet"; with readercanlock all (for
+    a supersede: readersupersedelock all, when that is set) it still goes
+    into the pre-cancel cache, as a cancel of an article not here does, so
+    a copy fed later is refused.  This only affects very large groups, or
+    cancels that list several of them.
+
     The locks and keys are computed by libcanlock, the library INN uses, so
     articles posted through INN with the same secrets stay cancellable.
     Checking needs no secret.  The build needs libcanlock 3.3.0 or later
@@ -532,5 +599,5 @@
     dreaderd checks the signatures of control messages with dbin/pgpverify,
     which runs GnuPG's gpgv (1.x or 2.x).  README.PGP explains how to install
     gpgv, build the keyring /news/pgp/trustedkeys.gpg from ISC's PGPKEYS,
-    and test it.  PGP 2.x is no longer needed.
+    and test it.  PGP 2.x is no longer supported (README.PGP, "PGP 2.x").
 

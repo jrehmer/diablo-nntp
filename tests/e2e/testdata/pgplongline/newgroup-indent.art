@@ -1,0 +1,18 @@
+Path: example.invalid!not-for-mail
+From: longline-indent <control@long.example>
+Newsgroups: e2e.test
+Subject: cmsg newgroup long.indent
+Control: newgroup long.indent
+Message-ID: <newgroup-long.indent@long.example>
+Date: Tue, 08 Dec 2026 12:00:00 +0000
+Sender: longline-indent <control@long.example>
+X-PGP-Sig: GnuPG2 Subject,Control,Message-ID,Date,From,Sender
+	iIsEABYIADMWIQQDbwioeJK7y5C8TyjA4I86+H+sMgUCaxhLUhUcY29udHJvbEBs
+	b25nLmV4YW1wbGUACgkQwOCPOvh/rDLybAEApVOck2TEB5+kWV7V9kn8p6HoCcF5
+	1uBSdBrPe6TatxkA/ifEK5/xZ6RO47m7QN7LzQQzFIZcqnvY3nO1Hfe4HjAE
+	=6Ohy
+
+  long.indent is an unmoderated group for tests; this line starts with spaces.
+
+For your newsgroups file:
+long.indent	An indented group.

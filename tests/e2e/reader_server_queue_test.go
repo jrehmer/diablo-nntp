@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -343,10 +344,12 @@ func TestReaderServerTimeoutAfterOutage(t *testing.T) {
 }
 
 // TestReaderPostServerStopsAnswering: the first connection to the post server hangs, after its
-// banner (limit 60 s for the whole start of a connection), after IHAVE, after its 335 without
+// banner (it has 60 s from there to be ready), after IHAVE, after its 335 without
 // reading, or after the article (T of dserver.hosts): it is closed and the post goes out over a
-// new one. A server that reads on later does not find the whole article. Control: a server
-// that takes longer than T to read a large article gets it over one connection.
+// new one. A server that reads on later does not find the whole
+// article (400 KiB, with small socket buffers). Control: a server
+// that takes longer than T to read a large article gets it over one connection. A server whose
+// banner takes more than 60 s, but comes before dreaderd gives up, is used.
 func TestReaderPostServerStopsAnswering(t *testing.T) {
 	const size = 400 // KiB of the article for "noread" and "slow"
 	for _, where := range []string{"banner", "ihave", "noread", "article", "slow"} {
@@ -432,5 +435,81 @@ func TestReaderPostServerStopsAnswering(t *testing.T) {
 				t.Errorf("%d connections to the post server, want %d", n, want)
 			}
 		})
+	}
+	// The banner of the second connection takes 64 s. dreaderd looks at its connections every 30 s
+	// or so and closes one without a banner after 60 s: the second connection starts soon after
+	// such a pass (it ended the idle client), so the banner is there before the third one from then.
+	t.Run("late banner", func(t *testing.T) {
+		t.Parallel()
+		end := make(chan struct{})
+		first := make(chan net.Conn, 1)
+		spool := fakeserver.New(t, fakeserver.Options{Deadline: 5 * time.Minute, NoGreeting: true, Handler: func(c *fakeserver.Conn) {
+			if c.ID() == 1 {
+				first <- c.Raw()
+			} else {
+				select {
+				case <-end:
+					return
+				case <-time.After(64 * time.Second):
+				}
+			}
+			err := c.WriteLines("200 ready")
+			for err == nil {
+				var line string
+				if line, err = c.ReadLine(); err != nil {
+					return
+				}
+				if f := strings.Fields(line); len(f) == 2 && strings.EqualFold(f[0], "article") {
+					err = c.WriteLines("220 0 article "+f[1], "Path: a!b", "Message-ID: "+f[1], "", "body", ".")
+				} else {
+					err = c.WriteLines("500 unknown command")
+				}
+			}
+		}})
+		t.Cleanup(func() { close(end) })
+		s := NewReaderSite(t, ReaderOptions{Spool: spool,
+			Access: DefaultReaderAccess + "readerdef idle\n    read yes\n    idletimeout 1\nend\naccess 127.0.0.3 idle\n"})
+		defer keepBusy(t, s)()
+		idle := s.dialFrom(t, "127.0.0.3")
+		idle.ExpectCmd(111, "DATE")
+		testkit.WaitFor(t, 60*time.Second, "the idle client to be closed", func() bool {
+			return strings.Contains(generalLog(s), "timeout idle")
+		})
+		(<-first).Close()
+		c := s.Reader(t)
+		c.MustSend("ARTICLE " + msgID(t) + "\r\n")
+		statusIn(t, c, 100*time.Second, 220, "ARTICLE from a server whose banner took 64 s")
+		if n := spool.Accepted(); n != 2 {
+			t.Errorf("%d connections to the spool server, want 2", n)
+		}
+	})
+}
+
+// TestReaderExitRefusesNothing: "drcmd exit" sends SIGHUP to the reader processes, and a process
+// that ends deletes its spool connections before its clients. Clients whose ARTICLE has come in,
+// but was not read yet, get no 430 then: their connection is closed. The process is stopped
+// while the commands and the signal are sent, so that it finds both when it goes on.
+func TestReaderExitRefusesNothing(t *testing.T) {
+	spool := prioServer(t, "127.0.0.1", true, func() {})
+	s := serverSite(t, spool, fmt.Sprintf("127.0.0.1\ts1p%d\n", spool.Port()))
+	conns := make([]*client.Conn, 10)
+	for i := range conns {
+		conns[i] = s.Reader(t)
+		conns[i].ExpectCmd(220, "ARTICLE %s", msgID(t)) // the spool server is connected
+		conns[i].ReadDotLines()
+	}
+	reader := readerPids(t, s, 1)[0]
+	signalReader(t, s, reader, syscall.SIGSTOP)
+	for _, c := range conns {
+		c.MustSend("ARTICLE " + msgID(t) + "\r\n")
+	}
+	signalReader(t, s, reader, syscall.SIGHUP)
+	signalReader(t, s, reader, syscall.SIGCONT)
+	for i, c := range conns {
+		if code, line, err := c.ReadStatus(); err == nil && code != 220 {
+			t.Errorf("client %d: %q while the reader process ends, want the article or no reply", i+1, line)
+		} else if isTimeout(err) {
+			t.Errorf("client %d: the connection was not closed: %v", i+1, err)
+		}
 	}
 }

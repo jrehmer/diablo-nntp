@@ -87,6 +87,39 @@ func wmCC(t *testing.T) string {
 
 func TestWildmatUnterminatedClass(t *testing.T) {
 	cc := wmCC(t)
+	prog := "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n" +
+		"#define Prototype\n" + wildmatMatcher(t) + wildmatDriverTail
+	dir := t.TempDir()
+	csrc := filepath.Join(dir, "wm.c")
+	if err := os.WriteFile(csrc, []byte(prog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "wm")
+	out, err := exec.Command(cc, "-O1", "-g", "-fsanitize=address",
+		"-fno-omit-frame-pointer", "-std=gnu99", "-o", bin, csrc).CombinedOutput()
+	if err != nil {
+		wmSkipf(t, "no AddressSanitizer support: %v\n%s", err, out)
+	}
+	if runtime.GOOS == "netbsd" {
+		// NetBSD's ASan refuses to run with ASLR on: turn it off for this binary.
+		if out, err := exec.Command("paxctl", "+a", bin).CombinedOutput(); err != nil {
+			t.Skipf("ASan needs ASLR off, and paxctl +a failed: %v\n%s", err, out)
+		}
+	}
+	got, err := exec.Command(bin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("wildmat driver failed (over-read or wrong result): %v\n%s", err, got)
+	}
+	if !strings.Contains(string(got), "cases=84 fails=0") {
+		t.Fatalf("wildmat driver output %q, want cases=84 fails=0", got)
+	}
+}
+
+// wildmatMatcher returns the matcher of lib/wildmat.c (DoMatch() and
+// wildmat()) without the project include and the TEST main, for a C driver
+// to be appended to.
+func wildmatMatcher(t *testing.T) string {
+	t.Helper()
 	root := wildmatSource(t)
 	b, err := os.ReadFile(filepath.Join(root, "lib", "wildmat.c"))
 	if err != nil {
@@ -114,33 +147,7 @@ func TestWildmatUnterminatedClass(t *testing.T) {
 	if !strings.Contains(body, "DoMatch") {
 		t.Fatalf("lib/wildmat.c: the extracted matcher has no DoMatch")
 	}
-
-	prog := "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n" +
-		"#define Prototype\n" + body + wildmatDriverTail
-	dir := t.TempDir()
-	csrc := filepath.Join(dir, "wm.c")
-	if err := os.WriteFile(csrc, []byte(prog), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(dir, "wm")
-	out, err := exec.Command(cc, "-O1", "-g", "-fsanitize=address",
-		"-fno-omit-frame-pointer", "-std=gnu99", "-o", bin, csrc).CombinedOutput()
-	if err != nil {
-		wmSkipf(t, "no AddressSanitizer support: %v\n%s", err, out)
-	}
-	if runtime.GOOS == "netbsd" {
-		// NetBSD's ASan refuses to run with ASLR on: turn it off for this binary.
-		if out, err := exec.Command("paxctl", "+a", bin).CombinedOutput(); err != nil {
-			t.Skipf("ASan needs ASLR off, and paxctl +a failed: %v\n%s", err, out)
-		}
-	}
-	got, err := exec.Command(bin).CombinedOutput()
-	if err != nil {
-		t.Fatalf("wildmat driver failed (over-read or wrong result): %v\n%s", err, got)
-	}
-	if !strings.Contains(string(got), "cases=84 fails=0") {
-		t.Fatalf("wildmat driver output %q, want cases=84 fails=0", got)
-	}
+	return body
 }
 
 const wildmatDriverTail = `
