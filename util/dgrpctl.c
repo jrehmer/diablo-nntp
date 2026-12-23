@@ -142,7 +142,8 @@ main(int ac, char **av)
     /*
      * The last release read a -C after the command word too.  Dropped
      * without a word it would leave the command to change the default site:
-     * stop.  Only a group and a description can start with -C (see above).
+     * stop.  A longer word that starts with -C is data as the first argument
+     * (a group, a pattern) and as the description of newgroup and modgroup.
      */
     if (i < ac) {
 	int desc = (strcmp(av[i], "newgroup") == 0 || strcmp(av[i], "modgroup") == 0) ? i + 4 : 0;

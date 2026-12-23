@@ -2870,7 +2870,7 @@ last test, which removes the directories of a spool, removes all of them.
 
 ### D-559 dgrpctl ignores -C after the command
 `util/dgrpctl.c`, `main()`, since D-481: only the arguments before the command word go to `LoadDiabloConfig()`, so `dgrpctl rmgroup some.group -C other.config` removed the group from the active file of the default site, without a message. The last release, 6-CUR-20261024-BWH, read a `-C` anywhere, so a script can have it there. Who: the local admin. Effort: S.
-Fixed (this PR): a `-C` after the command word is an error, `dgrpctl: -C goes before the command: dgrpctl -C FILE rmgroup ...`, exit status 1, and nothing is changed. A group or a description that starts with `-C` is still an argument of the command; a description that is only `-C` is refused. Test: `TestDgrpctlOptionAfterCommand`.
+Fixed (this PR): a `-C` after the command word is an error, `dgrpctl: -C goes before the command: dgrpctl -C FILE rmgroup ...`, exit status 1, and nothing is changed. A `-C` that stands alone is refused anywhere after the command. A longer word that starts with `-C` is still data as the first argument (a group, a pattern) and as the description of newgroup and modgroup; there it never names a diablo.config. Test: `TestDgrpctlOptionAfterCommand`.
 
 ## Feature requests
 
