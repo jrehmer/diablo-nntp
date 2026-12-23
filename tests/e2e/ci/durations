@@ -439,6 +439,7 @@ TestDiabloCtlRestartPreflightsAllBeforeStop 0.09
 TestDiabloCtlSnapshotInSaveDir 0.11
 TestDiabloCtlStartRetriesAfterStatusTick 2.11
 TestDiabloCtlStartSharesStatusDeadline 3.08
+TestDiabloCtlStartWhileExiting 5.20
 TestDiabloCtlStatusDeadline 4.10
 TestDiabloCtlStatusDistinguishesUnavailable 1.07
 TestDiabloCtlStatusUsesOneReply 2.13
@@ -835,7 +836,7 @@ TestHostCacheDNSFailureNoDuplicates 27.27
 TestHostCacheEndEndsLabel 0.01
 TestHostCacheLongLabel 0.01
 TestHostCacheNoLockFile 0.02
-TestHostCacheRebuildReleasesListeners 0.10
+TestHostCacheRebuildReleasesListeners 0.14
 TestIncomingFilterTextBinary 1.44
 TestInitRcdFreeBSD 0.00
 TestInitSysV 2.52

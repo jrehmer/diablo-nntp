@@ -80,7 +80,7 @@ sharing: they contain system/process names and test-site log contents.
 | `TestHistoryFullRefused` | diablo | D-204: after a first article the dhistory is grown (sparse, about 112GB on tmpfs) to 2^32 - 2 records. The article that gets the last record number (2^32 - 2) is stored (235), found (435) and cancelled by `dcancel -h` (its record is found through the hash chain). The next one is refused with 436 twice (not stored, not in the history), the one before is still found, one record is appended, and "dhistory is full" is logged once. Skipped where the file system cannot hold such a sparse file. **Fails** on main: the next article is taken (235) under record number 0 |
 | `TestGeneralLogNotWritable` | diablo | with an unwritable `path_generallog`, diablo reports it and keeps accepting articles instead of crashing |
 | `TestHostCacheLastPeerRemoved` | diablo, dprimehostcache | removing the last `inhost` empties `dhosts.cache`, and the former peer gets a permission denial, not "label missing" |
-| `TestHostCacheRebuildReleasesListeners` | diablo, dicmd | After the feeder exits, its port can be reused and its control socket no longer accepts connections even while the cache rebuild waits for input. |
+| `TestHostCacheRebuildReleasesListeners` | diablo, dicmd, dprimehostcache | After the feeder exits, its port can be reused and its control socket no longer accepts connections even while the cache rebuild waits for input. SIGTERM releases the rebuild lock and leaves the previous cache in place. A fresh rebuild picks up the changed host. |
 | `TestHostCacheNoLockFile` | dprimehostcache, diablo | D-536: `dprimehostcache -prime` fails when it cannot open the lock file of the host cache; the rebuild in diablo tells by the same status that it has to be tried again, and a diablo without a host cache does not start (`not started: no host cache`). **Fails** before this fix (exit status 0; diablo runs) |
 | `TestHostCacheRebuildAfterFreshStart` | diablo | after a start without `dhosts.cache`, a peer added to `dnewsfeeds` is let in once the cache is rebuilt |
 | `TestDnewslinkStreaming` | diablo, dicmd, dnewslink | queued articles reach a streaming peer (fake) in order, with TAKETHIS and no IHAVE |
@@ -532,6 +532,7 @@ sharing: they contain system/process names and test-site log contents.
 | `TestDiabloCtlRestartPreflightControls` | diablo-ctl | Check the normal restart order and preflight overrides. |
 | `TestDiabloCtlRestartContinuesAfterStartupTimeout` | diablo-ctl | After both daemons stop, a feeder startup status timeout leaves restart with exit 1 and the reader still starts. |
 | `TestDiabloCtlStartSharesStatusDeadline` | diablo-ctl | Startup probes share the remaining wait. |
+| `TestDiabloCtlStartWhileExiting` | diablo-ctl | If the feeder reports `Exiting=1` on the first check, before an optional trim or after launch, `start` warns that shutdown is in progress and returns 1. |
 | `TestDiabloCtlStartRetriesAfterStatusTick` | diablo-ctl | A failed probe that uses one of two startup ticks leaves time for one retry. |
 | `TestDiabloCtlZeroWaitAllowsOneStatusRequest` | diablo-ctl | A zero wait accepts a prompt reply and limits a stalled probe. |
 | `TestDiabloCtlZeroWaitDoesNotRetryHungStartup` | diablo-ctl | Check once before launch and once after launch with no retry. |
