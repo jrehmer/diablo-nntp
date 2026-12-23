@@ -1349,9 +1349,9 @@ func tlRunArgv(s *Site, limit time.Duration, argv ...string) (out string, hung b
 // Input: the tlGroups (hierarchy, hierarchy-full), 12 articles crossposted to all, dexpire.ctl
 // "*:x30:e4", dreaderd stopped, `dgrpctl rmgroup` x.y and e2etop; the tool run as `unshare -rm sh
 // -c 'mount --bind <copy> <home>/o.0.e2etop && exec <tool> ...'`. Subtests <layout>/dexpireover
-// (`-a -v`), <layout>/doverctl (`-v clean`, exit 1). Expected: "Unable to remove <home>/o.0.e2etop:
-// Device or resource busy" (dexpireover said nothing before), o.0.e2etop and e2etop's four data
-// files there unchanged, each data file with the F3 "left alone" line; x.y's files removed. Fails
+// (`-a -v`), <layout>/doverctl (`-v clean`, exit 1). Expected: "Unable to remove <home>/o.0.e2etop: "
+// and libc's text for EBUSY, musl's or the other one (dexpireover said nothing before), o.0.e2etop
+// and e2etop's four data files there unchanged, each data file with the F3 "left alone" line; x.y's files removed. Fails
 // on 3956bf30: e2etop's data files are removed. Skipped where `unshare -rm` with a bind mount does
 // not work (no unshare, unprivileged user namespaces off).
 func TestOverToolsTopLevelRemoveBusy(t *testing.T) {
@@ -1389,8 +1389,10 @@ func TestOverToolsTopLevelRemoveBusy(t *testing.T) {
 				if err != nil && tool == "dexpireover" {
 					t.Errorf("dexpireover: %v\n%s", err, out)
 				}
-				if l := "Unable to remove " + over + ": Device or resource busy"; !strings.Contains(out, l) {
-					t.Errorf("%s: no %q", tool, l)
+				prefix := "Unable to remove " + over + ": "
+				lines := strings.Split(out, "\n")
+				if !slices.Contains(lines, prefix+"Device or resource busy") && !slices.Contains(lines, prefix+"Resource busy") {
+					t.Errorf("%s: no EBUSY diagnostic for %q", tool, over)
 				}
 				h.checkKept(t, "after "+tool, snap)
 				for _, d := range h.data("e2etop") {

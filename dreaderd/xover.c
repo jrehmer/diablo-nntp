@@ -411,7 +411,8 @@ NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const ch
 		    NNServerRequest(conn, NULL, mid,
 			conn->co_Auth.dr_ReaderDef->rd_MaxAgePolicy,
 			SREQ_HDR, 0, -1, 0);
-		    NNWaitThread(conn);
+		    if (conn->co_SReq != NULL)
+			NNWaitThread(conn);
 		}
 		return;
 	    }

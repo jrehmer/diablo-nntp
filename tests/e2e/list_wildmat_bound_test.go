@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1011,13 +1012,16 @@ func closedLetGo(t *testing.T, s *Site, c *client.Conn) time.Duration {
 //     rest unread; its system answers with a reset, and the next write fails.
 //   - over: e2e.test has one article, number 1, and NE 100,000,000, so OVER 2- walks 10,000
 //     passes without writing anything before its final ".". A client that waits for that "."
-//     shows how long the walk takes. A client that sends OVER 2- and closes without reading the
-//     224 (its system answers it, or the close itself, with a reset) must be let go within a
-//     quarter of that time, at the next peek. A client that reads the 224 and then closes
-//     cleanly gets no reset before the final ".", which is the next thing written to it; until
+//     shows how long the walk takes. A client that sends OVER 2- and closes before the
+//     224 is written (the reader is stopped until then; the client's system answers the 224
+//     with a reset) must be let go within a quarter of that time, at the next peek. With the
+//     224 in its buffer unread, Linux answers the close itself with a reset, but FreeBSD and
+//     NetBSD send only an EOF: such a client is let go after the final ".", like the next one, so the order
+//     must not be left to chance. A client that reads the 224 and then closes cleanly gets no
+//     reset before the final ".", which is the next thing written to it; until
 //     then it looks like a half-closed client, which is owed that "."; it is let go after it.
 //     Before, the peek let it go on its EOF within 50 passes. Without the SO_ERROR look of
-//     peekGone() the client with the 224 unread was let go after 2.08 s of a 2.34 s walk.
+//     peekGone() the client that closed before the 224 was let go after 2.08 s of a 2.34 s walk.
 //     The bound is relative to the walk on the same host, not a fixed time: a slow or loaded
 //     host makes both slower. It tells "at the next peek" (a few passes) from "at the end of
 //     the walk" only while the walk is long against the time from the close to the log line
@@ -1053,18 +1057,24 @@ func TestReaderClosedClientLetGo(t *testing.T) {
 		c.ExpectCmd(205, "QUIT")
 		c.Close()
 
+		// the client must have closed before the 224 is written (see above)
 		c = dial()
+		reader := readerPids(t, s, 1)[0]
+		signalReader(t, s, reader, syscall.SIGSTOP)
+		defer syscall.Kill(reader, syscall.SIGCONT) // also when the test stops below
 		c.MustSend("OVER 2-\r\n")
+		c.Close()
+		signalReader(t, s, reader, syscall.SIGCONT)
 		unread := closedLetGo(t, s, c)
 
 		c = dial()
 		c.ExpectCmd(224, "OVER 2-")
 		read := closedLetGo(t, s, c)
 
-		t.Logf("OVER 2- took %v for a client that waits; a client that closed was let go within %v (224 unread), %v (224 read)",
+		t.Logf("OVER 2- took %v for a client that waits; a client that closed was let go within %v (before the 224), %v (224 read)",
 			walk, unread, read)
 		if unread >= walk/4 {
-			t.Errorf("a client that closed with the 224 of OVER 2- unread was let go within %v, a quarter or more of the walk's %v: not at the peek",
+			t.Errorf("a client that closed before the 224 of OVER 2- was let go within %v, a quarter or more of the walk's %v: not at the peek",
 				unread, walk)
 		}
 	})
