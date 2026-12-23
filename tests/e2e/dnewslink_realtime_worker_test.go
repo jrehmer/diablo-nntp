@@ -258,6 +258,9 @@ func TestDnewslinkIncludeMissing(t *testing.T) {
 	s.WriteFile(t, "more.feeds", "# no label\n")
 	select {
 	case <-done:
+		if log := generalLog(s) + out.String(); !strings.Contains(log, "label rt no longer a realtime feed in dnewsfeeds; retiring") {
+			t.Errorf("dnewslink ended, but not because its label is gone:\n%s", log)
+		}
 	case <-time.After(70 * time.Second):
 		t.Errorf("dnewslink still runs 70 s after the file is back without its label\n%s", out.String())
 	}
