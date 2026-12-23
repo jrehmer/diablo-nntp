@@ -496,6 +496,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-525](#d-525-feeder-stats-combines-dotted-queue-labels) | Low | feeder-stats combines dotted queue labels | fixed (this PR) |
 | [D-528](#d-528-diablo-exits-without-a-word-when-it-cannot-open-its-port) | Low | diablo exits without a word when it cannot open its port | fixed (this PR) |
 | [D-530](#d-530-four-dexpire-test-files-fail-when-a-run-crosses-a-ten-minute-boundary) | Low | Four dexpire test files fail when a run crosses a ten-minute boundary | fixed (this PR) |
+| [D-559](#d-559-dgrpctl-ignores--c-after-the-command) | Low | dgrpctl ignores -C after the command | fixed (this PR) |
 
 Feature requests are at the end: [F-01 Cancel-Lock](#f-01-cancel-lock-rfc-8315), [F-02 configure script](#f-02-configure-script-for-the-build-options), [F-03 refeed a whole spool](#f-03-refeed-a-whole-spool-to-another-server), [F-04 NoCeM notices](#f-04-nocem-notices), [F-05 init scripts](#f-05-init-scripts-and-adm-script-replacements), [F-06 Perl authentication](#f-06-perl-authentication-for-dreaderd), [F-07 POST as an injecting agent](#f-07-dreaderd-post-as-an-rfc-55365537-injecting-agent), [F-08 smaller overview](#f-08-smaller-overview-overview-fields-only-one-copy-per-article).
 
@@ -2866,6 +2867,10 @@ The last one was seen on illumos in CI. Test only, no program is wrong.
 
 Fixed (this PR): `articleSpoolDir()` takes the newest directory, which has the article; the
 last test, which removes the directories of a spool, removes all of them.
+
+### D-559 dgrpctl ignores -C after the command
+`util/dgrpctl.c`, `main()`, since D-481: only the arguments before the command word go to `LoadDiabloConfig()`, so `dgrpctl rmgroup some.group -C other.config` removed the group from the active file of the default site, without a message. The last release, 6-CUR-20261024-BWH, read a `-C` anywhere, so a script can have it there. Who: the local admin. Effort: S.
+Fixed (this PR): a `-C` after the command word is an error, `dgrpctl: -C goes before the command: dgrpctl -C FILE rmgroup ...`, exit status 1, and nothing is changed. A group or a description that starts with `-C` is still an argument of the command; a description that is only `-C` is refused. Test: `TestDgrpctlOptionAfterCommand`.
 
 ## Feature requests
 
