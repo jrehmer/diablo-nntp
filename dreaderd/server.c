@@ -32,6 +32,7 @@ Prototype int	NWriteServAct;
 
 void NNServerStart(Connection *conn);
 void QueueServerRequests(void);
+static void queueRequestList(ServReq **base, ServReq ***tail, int type, int maxq);
 int queueServerRequest(ServReq *sreq, int type, int maxq);
 void queueDesc(ServReq *sreq, ForkDesc *desc);
 static int refuseServerRequest(ServReq *sreq, int type);
@@ -425,6 +426,14 @@ CheckServerConfig(time_t t, int force)
 	    --PostServersAway;
 	}
     }
+
+    /*
+     * Look at every waiting request, also when all servers are busy: it can
+     * have become one that no server may take, as the servers are all there
+     * again, one has gone from the file, or the article is too old by now.
+     */
+    queueRequestList(&SReadBase, &PSRead, THREAD_SPOOL, 0);
+    queueRequestList(&SWriteBase, &PSWrite, THREAD_POST, 0);
 }
 
 /*
@@ -636,6 +645,9 @@ AddServer(char *bindinfo, int txbufsize, int rxbufsize, const char *host, int ty
  *	not hold up the ones behind it: another server may take those (hash=,
  *	groups=, groupdef=, retention=).  Each request is tried once per call,
  *	and no further one when no server has room at all.
+ *
+ *	With maxq 0 no request goes to a server: the call only answers those
+ *	that no server may take, wherever they are in the list.
  */
 
 static void
@@ -662,11 +674,11 @@ queueRequestList(ServReq **base, ServReq ***tail, int type, int maxq)
 	if (queueServerRequest(sreq, type, maxq) < 0) {
 	    if (refuseServerRequest(sreq, type))
 		continue;
-	    if (logged++ == 0)
+	    if (maxq > 0 && logged++ == 0)
 		logit(LOG_ERR, "Unable to find any spools (or spool threads too busy) for request %s ", sreq->sr_MsgId);
 	    **tail = sreq;
 	    *tail = &sreq->sr_Next;
-	    if (FindLeastUsedThread(type, maxq, 0, NULL, -1, NULL, NULL) == NULL)
+	    if (maxq > 0 && FindLeastUsedThread(type, maxq, 0, NULL, -1, NULL, NULL) == NULL)
 		break;		/* no server has room */
 	}
     }
@@ -762,11 +774,13 @@ notAvailableReply(ServReq *sreq)
 
 /*
  * refuseServerRequest() - sreq, in no list now, has found no server.  When
- *			   one is only busy, connecting or away it has to
- *			   wait: return 0.  When all servers are there and
- *			   none may be asked (hash=, groups=, groupdef=,
- *			   retention=) no wait helps: the client gets its
- *			   answer, the request is freed, return 1.
+ *			   one that may take it is only busy or connecting,
+ *			   or any server has no connection, it has to
+ *			   wait: return 0.  When all servers are connected
+ *			   or connecting and none may be asked (hash=,
+ *			   groups=, groupdef=, retention=) no wait helps:
+ *			   the client gets its answer, the request is freed,
+ *			   return 1.
  */
 static int
 refuseServerRequest(ServReq *sreq, int type)
