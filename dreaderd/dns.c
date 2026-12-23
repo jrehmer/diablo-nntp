@@ -2989,6 +2989,11 @@ nextline:
 	    needread = 1;
 	    goto nextline;
 	}
+	/* "|readerdef": no later line counts, as in dreader.access */
+	if (*val == '|') {
+	    val++;
+	    adef->ad_MatchExit = 1;
+	}
 	while (isspace((unsigned char)*val))
 	    val++;
 	if (*val == '#' || *val == '\n' || *val == '\0') {
@@ -3004,11 +3009,6 @@ nextline:
 					fname, linecount);
 	    needread = 1;
 	    goto nextline;
-	}
-	/* "|readerdef": no later line counts, as in dreader.access */
-	if (*val == '|') {
-	    val++;
-	    adef->ad_MatchExit = 1;
 	}
 	strcpy(adef->ad_Reader, val);
 	/* an unknown name got the rights of the readerdef DEFAULT (D-529) */
@@ -5129,14 +5129,14 @@ InstallAccessCache(void) {
 	    }
 	    while (*p == ' ' || *p == '\t')
 		p++;
+	    if (*p == '|') {	/* not part of the name, nor of its length */
+		p++;
+		accessdef.ad_MatchExit = 1;
+	    }
 	    if (!*p || strlen(p) >= sizeof(accessdef.ad_Reader)) {
 		logit(LOG_ERR, "dreader.access: Invalid readerdef for access %s in line %d", val, linecount);
 		parseError = 1;
 		continue;
-	    }
-	    if (*p == '|') {
-		p++;
-		accessdef.ad_MatchExit = 1;
 	    }
 	    strncpy(accessdef.ad_Reader, p, sizeof(accessdef.ad_Reader) - 1);
 	    {
