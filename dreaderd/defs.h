@@ -774,7 +774,8 @@ typedef struct ServReq {
     int		sr_GrpIter;	/* Group iteration, for cachehits hash */
     artno_t	sr_endNo;	/* last group article, for cachehits */
     char	*sr_MsgId;	/* request related to messageid	*/
-    time_t	sr_Time;	/* time of request for timeout calc	*/
+    time_t	sr_Time;	/* time of request, for the slow answer log (d_Timewarn) */
+    time_t	sr_SentTime;	/* when its server got it, for d_Timeout */
     FILE	*sr_Cache;	/* cache write (locked for duration)	*/
     int		sr_TimeRcvd;	/* article received time (NNRetrieveHead) */
     int		sr_Rolodex;	/* see server.c		*/

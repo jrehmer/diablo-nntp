@@ -1221,6 +1221,7 @@ NNServerIdle(Connection *conn)
     }
     if (conn->co_SReq) {
 	conn->co_Flags |= COF_INPROGRESS;
+	conn->co_SReq->sr_SentTime = time(NULL);
 
 	if (conn->co_Desc->d_Type == THREAD_POST)
 	    NNPostCommand1(conn);
