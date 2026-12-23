@@ -97,17 +97,14 @@ func TestDeepRevDexpireStatFail(t *testing.T) {
 	so := preloadShim(t, "statfail", statFailSource)
 	s := NewSite(t, SiteOptions{SpoolCtl: "spool 00\n    minfree 1m\n    keeptime 1\nend\nmetaspool trad\n    spool 00\nend\nexpire * trad\n"})
 	id := s.Inject(t, "e2e.test", 1)[0]
-	dirs, _ := filepath.Glob(filepath.Join(s.Dir, "spool", "news", "D.*"))
-	if len(dirs) != 1 {
-		t.Fatalf("spool directories: %q, want one", dirs)
-	}
+	dir := articleSpoolDir(t, s)
 	time.Sleep(2 * time.Second) // past keeptime 1 (seconds)
 	newerSpoolDir(t, s)
 	all, _ := filepath.Glob(filepath.Join(s.Dir, "spool", "news", "D.*"))
 
 	mark := filepath.Join(t.TempDir(), "stat")
 	base := s.Env
-	s.Env = append(slices.Clone(base), lockFaultEnv(so), "STATFAIL_PATH="+filepath.Base(dirs[0]), "STATFAIL_MARK="+mark)
+	s.Env = append(slices.Clone(base), lockFaultEnv(so), "STATFAIL_PATH="+filepath.Base(dir), "STATFAIL_MARK="+mark)
 	out, err := s.TryRun("dexpire", "-a", "-h", "-v")
 	s.Env = base
 	if b, err := os.ReadFile(mark); err != nil || len(b) == 0 {

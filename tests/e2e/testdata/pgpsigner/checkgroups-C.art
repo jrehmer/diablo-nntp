@@ -1,0 +1,16 @@
+Path: example.invalid!not-for-mail
+From: Control Something <foo-control@example.org>
+Newsgroups: e2e.test
+Subject: cmsg checkgroups
+Control: checkgroups
+Message-ID: <checkgroups-sig-C@example.org>
+Date: Tue, 08 Dec 2026 12:00:00 +0000
+Sender: Control Something <foo-control@example.org>
+X-PGP-Sig: GnuPG2 Subject,Control,Message-ID,Date,From,Sender
+	iHUEABYKAB0WIQTOmeJULXqgjPe1Vs8NQDOJj/gzQwUCaxiMiAAKCRANQDOJj/gz
+	Q8NMAQCB2ZIHeA46NPyf7SVV3m3uKS0vzWRfqDgOvyTwv9FDlwEA/Ix2AHVD88uA
+	UP5MhCrrPU4NxGak8YcxURsgB+u2vgU=
+	=OzQj
+
+sig.test	The test group.
+sig.new	A new group.

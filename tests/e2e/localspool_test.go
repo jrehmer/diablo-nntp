@@ -128,3 +128,17 @@ func TestReaderLocalSpoolShortFile(t *testing.T) {
 	// The connection is still usable afterwards.
 	c.ExpectCmd(205, "QUIT")
 }
+
+// TestReaderLocalSpoolStat: STAT by message-id is answered with the status line alone (RFC 3977
+// 6.2.4), also when dreaderd reads the article from a file (localspool=).  Fails on main: the
+// article and a "." line follow the 223, and the client takes their lines for the replies to its
+// next commands.
+func TestReaderLocalSpoolStat(t *testing.T) {
+	s, id, _ := localSpoolSite(t, 0, 50)
+	c := s.Reader(t)
+	for range 2 {
+		c.ExpectCmd(223, "STAT %s", id)
+		c.ExpectCmd(111, "DATE")
+	}
+	c.ExpectCmd(205, "QUIT")
+}

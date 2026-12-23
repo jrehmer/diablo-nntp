@@ -266,13 +266,40 @@ EOT
 }
 
 # radcli: the RADIUS client library of Linux distributions; its dictionary file is found here
-# too, as the adapter in dreaderd/dns.c reads it
+# too, as the adapter in dreaderd/dns.c reads it.  Only from 1.5.0 on does it put a
+# Message-Authenticator in every request and want one in the reply (see INSTALL)
 probe_radcli() {
+    radcli_why=""
     cat > "$tmp/c.c" <<'EOT'
 #include <radcli/radcli.h>
+#include <radcli/version.h>
+#if RADCLI_VERSION_MAJOR < 1 || (RADCLI_VERSION_MAJOR == 1 && RADCLI_VERSION_MINOR < 5)
+#error "radcli 1.5.0 or later is needed"
+#endif
 int main(void) { rc_handle *rh = rc_new(); return rh == 0; }
 EOT
-    try_link radcli "$tmp/c.c" "-lradcli" || return 1
+    if ! try_link radcli "$tmp/c.c" "-lradcli"; then
+	# Not usable: when the header is there, say which version it has (preprocess only)
+	cat > "$tmp/cv.c" <<'EOT'
+#include <radcli/version.h>
+diablo_radcli_version RADCLI_VERSION
+EOT
+	for p in "" $prefixes; do
+	    if [ -z "$p" ]; then cpp=""; else [ -d "$p/include" ] || continue; cpp="-I$p/include"; fi
+	    # shellcheck disable=SC2086
+	    v=$($CC -E $cpp "$tmp/cv.c" 2>/dev/null | sed -n '/diablo_radcli_version/,$p' | grep -v '^#' | tr '\n' ' ' | sed -n 's/.*"\([0-9][^" ]*\)".*/\1/p')
+	    if [ -n "$v" ]; then
+		maj=${v%%.*}; min=${v#*.}; min=${min%%.*}
+		if [ "$maj" -lt 1 ] || { [ "$maj" -eq 1 ] && [ "$min" -lt 5 ]; }; then
+		    radcli_why="radcli $v found, 1.5.0 or later is needed"
+		else
+		    radcli_why="radcli $v headers found but -lradcli does not link"
+		fi
+		break
+	    fi
+	done
+	return 1
+    fi
     radcli_dict=$(ls /etc/radcli/dictionary /usr/local/etc/radcli/dictionary /opt/local/etc/radcli/dictionary \
 	/usr/share/radcli/dictionary /usr/local/share/radcli/dictionary /usr/etc/radcli/dictionary 2>/dev/null | head -1)
     if [ -z "$radcli_dict" ]; then
@@ -318,12 +345,15 @@ add_flags() {
     [ -z "$b" ] || echo "LDLIBS += $b" >> "$tmp/mk"
 }
 
+# What a build without the option does, for its "off" line (<feature>_off)
+db_off="; the reject database (<path_home>/db/reject.db) is not checked, the users in it can log in"
+
 # decide FEATURE PROBE: apply the mode of FEATURE; return 0 when it ends up on
 decide() {
     f=$1; probe=$2
-    eval "mode=\$mode_$f"
+    eval "mode=\$mode_$f; off=\$${f}_off"
     case $mode in
-	off) note "$f: off (--without-$f)"; return 1 ;;
+	off) note "$f: off (--without-$f)$off"; return 1 ;;
 	on|auto)
 	    if "$probe"; then return 0; fi
 	    eval "why=\$${f}_why"
@@ -331,7 +361,7 @@ decide() {
 		note "configure: --with-$f: cannot build $f here${why:+ ($why)}" >&2
 		rc=1
 	    else
-		note "$f: ${why:-not found}, off"
+		note "$f: ${why:-not found}, off$off"
 	    fi
 	    return 1 ;;
     esac
@@ -379,10 +409,10 @@ elif [ "$radcli_only" = 0 ] && probe_radlib; then
 elif probe_radcli; then
     radius=radcli; note "radius: on (radcli)"
 elif [ "$mode_radius" = on ]; then
-    echo "configure: --with-radius: neither libradius (radlib.h) nor radcli found" >&2
+    echo "configure: --with-radius: ${radcli_why:-neither libradius (radlib.h) nor radcli found}" >&2
     rc=1
 else
-    note "radius: not found, off"
+    note "radius: ${radcli_why:-not found}, off"
 fi
 case $radius in
     off) set_option RADIUS_ENABLED off; set_option RADIUS_RADCLI off ;;
@@ -395,6 +425,7 @@ case $radius in
 	fi ;;
     radcli)
 	set_option RADIUS_ENABLED on; set_option RADIUS_RADCLI on; add_flags radcli
+	echo "CPPFLAGS += -DRADIUS_MSGAUTH" >> "$tmp/mk"
 	[ -z "$radcli_dict" ] || echo "CPPFLAGS += -DRADCLI_DICTIONARY=\\\"$radcli_dict\\\"" >> "$tmp/mk" ;;
 esac
 

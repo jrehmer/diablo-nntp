@@ -1254,9 +1254,9 @@ TouchNewsFeed(void)
 /*
  * LoadNewsFeed() - [re]load dnewsfeeds file
  *
- *	When the file, or one it includes, cannot be read, NewsFeedFailed is
- *	set and the feeds loaded before stay (D-536), also when there were
- *	none.  At the first load, what could be read is used.
+ *	When the file, one it includes or a feeds/<label> cannot be read,
+ *	NewsFeedFailed is set and the feeds loaded before stay (D-536), also
+ *	when there were none.  At the first load, what could be read is used.
  */
 
 void
@@ -1507,8 +1507,12 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 
 			    /* a cut name would be another feed's file */
 			    if (snprintf(path, sizeof(path), "%s/%s", PatExpand(FeedsHomePat),
-					s2) < (int)sizeof(path))
-				altFi = fopen(path, "r");
+					s2) < (int)sizeof(path) &&
+				(altFi = fopen(path, "r")) == NULL && errno != ENOENT) {
+				/* there is one: as for a missing include (D-536) */
+				logit(LOG_CRIT, "%s: %s", path, strerror(errno));
+				NewsFeedFailed = 1;
+			    }
 			    err = 0;
 			    if (strcmp(nf->nf_Label, "GLOBAL") == 0) {
 				NFGlob = nf;
@@ -2390,6 +2394,11 @@ AltFeed(NewsFeed *nf, FILE *fi)
 	} else if (strcmp(s1, "minsize") == 0) {
 	    nf->nf_MinArtSize = bsizetol(s2);
 	}
+    }
+    if (ferror(fi)) {
+	logit(LOG_ERR, "read error in the feeds file of %s: %s",
+	    nf->nf_Label, strerror(errno));
+	NewsFeedFailed = 1;
     }
     *pgNode = NULL;
     *psNode = NULL;

@@ -4,7 +4,7 @@ Diablo 6 supports building with GNU Make on Linux, Debian GNU/Hurd, FreeBSD, and
 
 This build system replaces the requirement for Matt Dillon's `xmake`.
 
-**Current tested build identifier:** `6-CUR-20261024-BWH` (`VERS=6`, `SUBREV=CUR-20261024-BWH`). This denotes the selected build version, not confirmation of a published Git release or tag.
+**Current tested build identifier:** `7.0-REL` (`VERS=7.0`, `SUBREV=REL`). The release is tagged `7.0-REL` in Git when it is published.
 
 ## Supported Platforms
 
@@ -114,7 +114,9 @@ On Linux, zlib and OpenSSL are the only packages `make` needs; the optional ones
 
 **Cancel-Lock.** Without libcanlock no Cancel-Key can be verified: the default `readercanlock require-auth` then refuses every cancel and supersede (dreaderd logs a warning at start), `readercanlock all` executes them unchecked, and the Cancel-Lock tests skip.
 
-**RADIUS.** On FreeBSD and SmartOS it uses the BSD `radlib.h` library; on Linux it uses radcli. The `radius <file>` of an authdef is a BSD `radius.conf` (`auth host[:port] secret [timeout [tries]]`) with either library; with radcli the file can also be a radcli `radiusclient.conf` (a line `authserver ...`), and a line `dictionary <path>` names the radcli dictionary if it is not where `./configure` found it. A secret with `:` or `,` is not supported with radcli.
+**Reject database.** A build without the option `db` does not check `<path_home>/db/reject.db`: the users listed there can log in. dreaderd logs this at its start and at each login while that file is there.
+
+**RADIUS.** On FreeBSD and SmartOS it uses the BSD `radlib.h` library; on Linux it uses radcli. The `radius <file>` of an authdef is a BSD `radius.conf` (`auth host[:port] secret [timeout [tries]]`) with either library; with radcli the file can also be a radcli `radiusclient.conf` (a line `authserver ...`), and a line `dictionary <path>` names the radcli dictionary if it is not where `./configure` found it. A secret with `:` or `,` is not supported with radcli. radcli must be 1.5.0 or later: with an older one (Debian 13 has 1.2.11) `./configure` leaves RADIUS off, and dreaderd refuses the logins of an authdef `radius`.
 
 ## Building Diablo
 
@@ -182,29 +184,29 @@ Both build systems read the shared `build-version.mk` file, replacing the previo
 For the current build, configure the file as:
 
 ```makefile
-VERS ?= 6
-SUBREV ?= CUR-20261024-BWH
+VERS ?= 7.0
+SUBREV ?= REL
 ```
 
-These values produce the version identifier **`6-CUR-20261024-BWH`**. The same definitions are used by GNU `Makefile` and FreeBSD `BSDmakefile`.
+These values produce the version identifier **`7.0-REL`**. The same definitions are used by GNU `Makefile` and FreeBSD `BSDmakefile`.
 
-`-BWH` is a site suffix and stays only on `6-CUR-20261024-BWH`. Later release identifiers have none. The identifier is `VERS`, a hyphen, then `SUBREV`: the next release, **`7.0-REL`**, sets `VERS ?= 7.0` and `SUBREV ?= REL` in `build-version.mk` when it is cut. A site that wants its own mark in the reported version adds it at build time with a `SUBREV` override, as shown below.
+`-BWH` is a site suffix and stays only on `6-CUR-20261024-BWH`. Later release identifiers have none. The identifier is `VERS`, a hyphen, then `SUBREV`: this release, **`7.0-REL`**, sets `VERS ?= 7.0` and `SUBREV ?= REL` in `build-version.mk`. A site that wants its own mark in the reported version adds it at build time with a `SUBREV` override, as shown below.
 
 To override the version without editing the file:
 
 ```sh
 # GNU Make (SmartOS, OmniOS, Linux, or optional FreeBSD GNU Make)
-gmake VERS=6 SUBREV=CUR-20261024-BWH -j4
+gmake VERS=7.0 SUBREV=REL-MYSITE -j4
 
 # Native FreeBSD BSD Make
-make VERS=6 SUBREV=CUR-20261024-BWH -j4
+make VERS=7.0 SUBREV=REL-MYSITE -j4
 ```
 
 On Linux, substitute `make` for `gmake` where appropriate. Editing `build-version.mk` causes object files to rebuild because both Makefiles declare it as a prerequisite. **When changing `VERS` or `SUBREV` only via command-line overrides, perform a clean build first**, since a variable-value change alone does not trigger recompilation:
 
 ```sh
 gmake clean
-gmake VERS=6 SUBREV=CUR-20261024-BWH -j4
+gmake VERS=7.0 SUBREV=REL-MYSITE -j4
 ```
 
 The shared configuration and selected version have been reported to compile cleanly. Version tagging and release publication are separate steps.

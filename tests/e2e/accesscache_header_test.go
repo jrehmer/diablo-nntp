@@ -188,7 +188,7 @@ func wantAccessCacheHeaders(t *testing.T, dir string, counts map[string]int, gro
 // TestAccessCacheHeader (D-393): each access cache file starts with the header of its kind,
 // followed by whole records (cache.groupdef: its strings). A change of dreader.access is
 // installed with the header, and the client gets the new groups. A start whose rebuild fails
-// (an unknown option in dreader.access) loads the files with the header that are there: the
+// (dreader.access cannot be opened) loads the files with the header that are there: the
 // client keeps the groups of the last good dreader.access. **Fails** on 5c613306: the files
 // have no header.
 func TestAccessCacheHeader(t *testing.T) {
@@ -210,15 +210,12 @@ func TestAccessCacheHeader(t *testing.T) {
 
 	// a start whose rebuild fails loads the valid files that are there
 	s.Proc.Stop()
-	bad := filepath.Join(s.Dir, "dreader.access")
-	s.WriteFile(t, "dreader.access", fredAccess(s.Dir, "otheronly", true)+"bogusoption yes\n")
-	old := time.Now().Add(-10 * time.Second)
-	if err := os.Chtimes(bad, old, old); err != nil {
+	if err := os.Remove(filepath.Join(s.Dir, "dreader.access")); err != nil {
 		t.Fatal(err)
 	}
 	restartReader(t, s)
-	testkit.WaitFor(t, 10*time.Second, "the refused dreader.access in the log", func() bool {
-		return strings.Contains(generalLog(s), "Errors in dreader.access file - not updating")
+	testkit.WaitFor(t, 10*time.Second, "the failure to open dreader.access in the log", func() bool {
+		return logLines(s, "Unable to open", "dreader.access") > 0
 	})
 	if got := loginList(t, s); !slices.Equal(got, []string{"e2e.other"}) {
 		t.Errorf("after a start whose rebuild failed: groups %q, want those of the last good dreader.access [e2e.other]", got)
@@ -360,11 +357,11 @@ func isAccessCacheRefusal(g string) bool {
 	return g == accessCacheRefusal || g == accessCacheRefusal+"."
 }
 
-// TestAccessCacheOtherBuildRefused (D-393): after an upgrade, the start-up rebuild fails (an
-// unknown option in dreader.access) and the access cache files of another build are there.
+// TestAccessCacheOtherBuildRefused (D-393): after an upgrade, the start-up rebuild fails
+// (dreader.access cannot be opened) and the access cache files of another build are there.
 // They must not be read: the refusal is logged (once per process, naming the file and why),
 // and clients are refused (accessCacheRefusal); dreaderd builds the cache from dreader.access
-// once more, which fails again. Once dreader.access is fixed, the cache is built (with the
+// once more, which fails again. Once dreader.access is there, the cache is built (with the
 // header), and the client needs the login again. **Fails** on 5c613306: the files are read; with
 // the larger AuthDef the client reads without a login (GROUP 211).
 func TestAccessCacheOtherBuildRefused(t *testing.T) {
@@ -374,9 +371,7 @@ func TestAccessCacheOtherBuildRefused(t *testing.T) {
 			s.Proc.Stop()
 			file, why := ob.plant(t, s.Dir)
 			good := fredAccess(s.Dir, "testonly", false)
-			s.WriteFile(t, "dreader.access", good+"bogusoption yes\n")
-			old := time.Now().Add(-10 * time.Second)
-			if err := os.Chtimes(filepath.Join(s.Dir, "dreader.access"), old, old); err != nil {
+			if err := os.Remove(filepath.Join(s.Dir, "dreader.access")); err != nil {
 				t.Fatal(err)
 			}
 			restartReader(t, s)
@@ -402,7 +397,7 @@ func TestAccessCacheOtherBuildRefused(t *testing.T) {
 				readerGreeting(s.Addr) // a connection: the main process looks at dreader.access
 				log = generalLog(s)
 				at := strings.Index(log, line)
-				return at >= 0 && strings.Contains(log[at:], "Errors in dreader.access file - not updating")
+				return at >= 0 && strings.Contains(log[at:], "Unable to open")
 			})
 			n := strings.Count(log, line)
 			if n > 3 {
@@ -413,11 +408,11 @@ func TestAccessCacheOtherBuildRefused(t *testing.T) {
 			}
 
 			s.WriteFile(t, "dreader.access", good)
-			testkit.WaitFor(t, 15*time.Second, "service once dreader.access is fixed", func() bool {
+			testkit.WaitFor(t, 15*time.Second, "service once dreader.access is there", func() bool {
 				return strings.HasPrefix(readerGreeting(s.Addr), "201") // read, no post
 			})
 			if got := loginList(t, s); !slices.Equal(got, []string{"e2e.test"}) {
-				t.Errorf("after the fix: groups %q, want [e2e.test]", got)
+				t.Errorf("with dreader.access: groups %q, want [e2e.test]", got)
 			}
 			wantAccessCacheHeaders(t, s.Dir, map[string]int{"cache.vserverdef": 1, "cache.authdef": 2,
 				"cache.readerdef": 2, "cache.readeraccess": 1}, "DEFAULT\x001\x00*\x00testonly\x001\x00e2e.test\x00")

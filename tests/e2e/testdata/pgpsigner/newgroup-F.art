@@ -1,0 +1,16 @@
+Path: example.invalid!not-for-mail
+From: Control Again <foo-control@example.org>
+Newsgroups: e2e.test
+Subject: cmsg newgroup sig.new
+Control: newgroup sig.new
+Message-ID: <newgroup-sig.new-F@example.org>
+Date: Tue, 08 Dec 2026 12:00:00 +0000
+Sender: Control Again <foo-control@example.org>
+X-PGP-Sig: GnuPG2 Subject,Control,Message-ID,Date,From,Sender
+	iHUEABYKAB0WIQS1nIDWL3NQsv2opn3jZY9P6o2WOgUCaxiW3QAKCRDjZY9P6o2W
+	OsrrAQDxntjkqD/9/VXSC4Tnh0iwJPHDBHhHfSnVO/W41t4NmgD9E5C/amlCS5sI
+	pDu2LOJZVt9imWx2JNfcW8lrD+INgAY=
+	=q7ak
+
+For your newsgroups file:
+sig.new	A new group.

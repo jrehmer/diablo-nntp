@@ -1,0 +1,17 @@
+Path: example.invalid!not-for-mail
+From: longline-indent <control@long.example>
+Newsgroups: e2e.test
+Subject: cmsg checkgroups
+Control: checkgroups
+Message-ID: <checkgroups-indent@long.example>
+Date: Tue, 08 Dec 2026 12:00:00 +0000
+Sender: longline-indent <control@long.example>
+X-PGP-Sig: GnuPG2 Subject,Control,Message-ID,Date,From,Sender
+	iIsEABYIADMWIQQDbwioeJK7y5C8TyjA4I86+H+sMgUCaxhLUhUcY29udHJvbEBs
+	b25nLmV4YW1wbGUACgkQwOCPOvh/rDLxmgEA2yPUOOwlcQ27T9opVIo25LOTRDQB
+	7MZVA7RdZXvWJ08BALI1a5XGY3v4Pjd9vHeMTubnswkjNJS2iWIr/my9BfQP
+	=aWy0
+
+	long.a	Group a.
+long.b	Group b.
+long.c	Group c.

@@ -235,7 +235,8 @@ func TestNewsfeedsReload(t *testing.T) {
 		limit("--nofile=3:")
 		sleepUntilWall(t, at.Add(7*time.Second))
 		limit("--nofile=" + old + ":")
-		if log := generalLog(s); !strings.Contains(log, "Too many open files") {
+		if log := generalLog(s); !strings.Contains(log, "Too many open files") &&
+			!strings.Contains(log, "No file descriptors available") { // musl
 			t.Fatalf("setup: the master could open its files:\n%s", log)
 		}
 		expectQueued(t, s, OutLabel)
@@ -247,12 +248,21 @@ func TestNewsfeedsReload(t *testing.T) {
 func TestFeederNeedsNewsfeeds(t *testing.T) {
 	for name, feeds := range map[string]string{"no file": "",
 		"include missing": DefaultNewsfeeds + "%include \"@home@/more.feeds\"\n",
-		"read error":      DefaultNewsfeeds + "%include \"@home@/log\"\n", // a directory
+		"read error":      DefaultNewsfeeds + "%include \"@home@/log\"\n",        // a directory
+		"feeds file":      DefaultNewsfeeds + "label tbl\n    addgroup *\nend\n", // feeds/tbl: a directory
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: feeds})
+			if (name == "read error" || name == "feeds file") && !dirReadFails(t) {
+				t.Skip("read() of a directory works here, so it gives no read error")
+			}
 			if feeds == "" {
 				if err := os.Remove(filepath.Join(s.Dir, "dnewsfeeds")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "feeds file" {
+				if err := os.MkdirAll(filepath.Join(s.Dir, "feeds", "tbl"), 0o755); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -27,9 +27,49 @@ pgpverify \- verify the PGP signature of a control message
 reads a news article on standard input, rebuilds the text signed by its
 .B X-PGP-Sig
 header (as created by signcontrol) and checks the signature.
-On success it prints the first word of the signer's user id, for example
+On success it prints the fingerprint of the signing key (of its primary
+key when a subkey signed), in upper-case hex without spaces, and exits 0;
+dcontrol.ctl names keys that way, as
+.BR verify-<fingerprint> .
+It comes from gpgv's VALIDSIG status line; a good signature without one
+is not verified (exit 2).
+It has 40 or 64 hex digits: a good signature by a version 3 (PGP 2.x) key,
+whose fingerprint has 32, or one made with MD5 (hash algorithm 1 in the
+VALIDSIG line) is refused (exit 2) whatever the verifier, as both are
+insecure; gpgv 1.x still checks them.
+Two signatures in one X-PGP-Sig are refused (exit 3).
+.PP
+Then follows a line for each name a
+.B verify-<name>
+line of dcontrol.ctl can give the key, at most two: the whole user id
+that gpgv reports for the signing key (its GOODSIG status line: the
+primary user id unless that is revoked or expired), for example
 .BR news.announce.newgroups ,
-and exits 0.
+and the e-mail address between "<" and ">" at the end of that user id,
+for example
+.B control@eternal-september.org
+for "Control <control@eternal-september.org>".
+The whole user id is a name only when it has no space; a name, the user
+id or the address, is not used when it is empty, has a byte that is not
+printable ASCII (a space, a control character, an 8-bit byte), a '"', a
+"%", a ",", a ":" or a "=", or is longer than 255 bytes, and an address
+also when the user id has no "<", more than one "<" or ">", or text
+after the ">", or when it does not have exactly one "@" with text on
+both sides.
+.PP
+Each of these lines holds the name alone.
+dreaderd acts on a
+.B verify-<name>
+line when its name is one of them, compared whole, upper and lower case
+differing, whichever key in the keyring signed: every key in the keyring
+is trusted for the names of the user id gpgv reports for it, so the old
+and the new key of a hierarchy both work while both are in the keyring.
+Import only keys you trust, and remove retired ones.
+A
+.B verify-<fingerprint>
+line accepts that one key.
+pgpverify does not list the keyring: it needs only gpgv.
+.PP
 .B dreaderd
 runs it for control messages that dcontrol.ctl marks
 .BR verify-<signer> ,
@@ -74,7 +114,19 @@ A
 .I program
 named
 .B pgp
-is run as PGP 2.x ("pgp \-f") instead.
+(PGP 2.x) is refused (exit 2): PGP 2.x is no longer supported, it is
+insecure (MD5, short RSA keys).
+So is any
+.I program
+whose name does not start with "gpg".
+.B gpg
+as the
+.I program
+also trusts the keys in its own keyrings in path_home/.gnupg and follows its
+gpg.conf there (pgpverify runs the program with HOME=path_home), as well as
+the keyring below;
+.B gpgv
+trusts only that keyring, so use gpgv.
 .SH OPTIONS
 .TP
 .B \-C diablo.config
@@ -96,6 +148,12 @@ runnable, the verifier's exit status cannot be read, bad options, or
 diablo.config cannot be read; 3 bad
 signature or signer key not in the keyring, or an article that pgpverify
 refuses (README.PGP lists what it refuses).
+Exit 2 also for a verifier that is not GnuPG (PGP 2.x), and for a good
+signature without a VALIDSIG status line (no key fingerprint), by a
+version 3 key, made with MD5, or whose VALIDSIG line gives no hash
+algorithm.
+Exit 3 also for a VALIDSIG line whose fingerprint cannot be read, and
+for two signatures in one X-PGP-Sig.
 .SH FILES
 /news/pgp/trustedkeys.gpg
 (path_home/pgp/trustedkeys.gpg)

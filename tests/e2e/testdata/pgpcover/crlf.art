@@ -1,0 +1,19 @@
+Path: example.invalid!not-for-mail
+From: sigcover-test <control@cover.example>
+Newsgroups: e2e.test
+Subject: cmsg newgroup cover.crlfreal
+Control: newgroup cover.crlfreal
+Message-ID: <newgroup-cover.crlfreal@cover.example>
+Date: Tue, 22 Dec 2026 12:00:00 +0000
+Sender: sigcover-test <control@cover.example>
+X-PGP-Sig: GnuPG2 Subject,Control,Message-ID,Date,From,Sender
+	iIwEARYKADQWIQQzh1f7/T2HjkI3UjfGV5RRrVg2+AUCayqKBhYcY29udHJvbEBj
+	b3Zlci5leGFtcGxlAAoJEMZXlFGtWDb4e5gA/jo7gpunuho+PEQYQK3SdPRL6Mnu
+	VRlE+y3aSEdUnrdqAQDkZM6yfhHyXfWIDKOMKY1ngFyiIdEnf1hlzvWtza5AAw==
+	=lTb/
+
+
+Control: newgroup cover.crlfbody
+
+For your newsgroups file:
+cover.crlfreal	The real group.

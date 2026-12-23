@@ -63,17 +63,27 @@ func pgpvScript(t *testing.T, dir, name string, lines ...string) string {
 	return path
 }
 
-// pgpvGoodsigGpgv writes a stand-in gpgv into dir that prints a GOODSIG status line for the
-// signer e2e-key, then exits with code, and returns its path.
+// pgpvKeyFpr is the fingerprint of the stand-in key e2e-key: the stand-in verifiers report it,
+// and pgpvNewgroupCtl names it (a verify- line names the key by its fingerprint).
+const pgpvKeyFpr = "E2E2E2E2E2E2E2E2E2E2E2E2E2E2E2E2E2E2E2E2"
+
+// pgpvEchoSigner is the line of a stand-in pgpverify that answers as pgpverify does for a good
+// signature by e2e-key: its fingerprint, then its user ID as a name.
+const pgpvEchoSigner = "echo " + pgpvKeyFpr + "; echo e2e-key"
+
+// pgpvGoodsigGpgv writes a stand-in gpgv into dir that prints a GOODSIG and a VALIDSIG status
+// line for the signer e2e-key, then exits with code, and returns its path.
 func pgpvGoodsigGpgv(t *testing.T, dir string, code int) string {
 	t.Helper()
 	return pgpvScript(t, dir, fmt.Sprintf("gpgv-goodsig-exit%d", code),
-		"echo '[GNUPG:] GOODSIG 0123456789ABCDEF e2e-key'", fmt.Sprintf("exit %d", code))
+		"echo '[GNUPG:] GOODSIG 0123456789ABCDEF e2e-key'",
+		"echo '[GNUPG:] VALIDSIG "+pgpvKeyFpr+" 2026-12-08 1796731200 0 4 0 22 10 01 "+pgpvKeyFpr+"'",
+		fmt.Sprintf("exit %d", code))
 }
 
 // pgpvNewgroupCtl is the dcontrol.ctl of these tests: a newgroup is acted on when pgpverify
-// names the signer e2e-key, and logged to log/cg.log (cgDone).
-const pgpvNewgroupCtl = "newgroup:*:*:verify-e2e-key=cg.log\n"
+// names the key e2e-key (pgpvKeyFpr), and logged to log/cg.log (cgDone).
+const pgpvNewgroupCtl = "newgroup:*:*:verify-" + pgpvKeyFpr + "=cg.log\n"
 
 // pgpvSite writes a reader site whose dbin/pgpverify is a shell script with the given lines
 // (dreaderd runs path_home/dbin/pgpverify), with config added to diablo.config, and does not
@@ -92,11 +102,12 @@ func pgpvSite(t *testing.T, dcontrol string, config map[string]string, pgpverify
 }
 
 // pgpvNewgroup is a newgroup control message for e2e.new with an X-PGP-Sig header (the
-// verifiers of these tests do not check the signature itself).
+// verifiers of these tests do not check the signature itself). Its list of signed headers is
+// signcontrol's: dreaderd runs pgpverify only when the list names Control and From.
 func pgpvNewgroup(t *testing.T) []string {
 	t.Helper()
 	a := controlArticle(t, "newgroup e2e.new", "For your newsgroups file:", "e2e.new\tNew.")
-	return append(a[:4:4], append([]string{"X-PGP-Sig: 1.0 Subject,Control,Message-ID e2e"}, a[4:]...)...)
+	return append(a[:4:4], append([]string{"X-PGP-Sig: 1.0 Subject,Control,Message-ID,Date,From,Sender e2e"}, a[4:]...)...)
 }
 
 // pgpvFeed feeds art to dreaderd of s and returns the control log once the message is
@@ -139,7 +150,7 @@ func pgpvWant(t *testing.T, s *Site, log string, made bool, want string) {
 	}
 }
 
-// TestPgpverifyExitStatusDecides: dreaderd acts on a newgroup with a verify-e2e-key line only
+// TestPgpverifyExitStatusDecides: dreaderd acts on a newgroup with a verify- line for e2e-key only
 // when the verifier names e2e-key and exits 0.
 //   - path_home/dbin/pgpverify is a stand-in that prints e2e-key and exits 0: e2e.new is made;
 //     exits 3: not made ("pgp signature bad"); is killed (SIGKILL) after printing e2e-key: not
@@ -161,7 +172,7 @@ func TestPgpverifyExitStatusDecides(t *testing.T) {
 		{"pgpverify killed", "kill -KILL $$", false, "Unable to exec pgp verification program"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, st := pgpvSite(t, pgpvNewgroupCtl, nil, "cat > /dev/null", "echo e2e-key", tc.last)
+			s, st := pgpvSite(t, pgpvNewgroupCtl, nil, "cat > /dev/null", pgpvEchoSigner, tc.last)
 			pgpvStartReader(t, s)
 			pgpvWant(t, s, pgpvFeed(t, s, st, pgpvNewgroup(t)), tc.made, tc.log)
 		})
@@ -179,8 +190,8 @@ func TestPgpverifyExitStatusDecides(t *testing.T) {
 // TestPgpverifySigchldIgnored: pgpverify started with SIGCHLD ignored (through a C wrapper the
 // test compiles, which sets SIG_IGN and execs it) gets gpgv's exit status, as when it is started
 // with the default handling. A stand-in gpgv prints a GOODSIG line for e2e-key and exits 0 or 1.
-//   - pgpverify run on testdata/pgp/good.art: with exit 0 it prints e2e-key and exits 0; with
-//     exit 1 it prints nothing and exits 3.
+//   - pgpverify run on testdata/pgp/good.art: with exit 0 it prints e2e-key's fingerprint and
+//     user ID and exits 0; with exit 1 it prints nothing and exits 3.
 //   - dreaderd runs dbin/pgpverify, which execs the wrapper and pgpverify: with exit 0 the
 //     newgroup is verified and e2e.new made; with exit 1 it is not ("pgp signature bad").
 //
@@ -205,7 +216,8 @@ func TestPgpverifySigchldIgnored(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			wantCode, wantOut := 0, "e2e-key\n"
+			// the fingerprint, then the name
+			wantCode, wantOut := 0, pgpvKeyFpr+"\ne2e-key\n"
 			if code != 0 {
 				wantCode, wantOut = 3, ""
 			}
@@ -231,39 +243,53 @@ func TestPgpverifySigchldIgnored(t *testing.T) {
 	}
 }
 
-// pgpvPgp2 writes a stand-in PGP 2.x into dir/pgp (pgpverify runs a verifier named pgp as
-// "pgp -f") that reads the message, says it has a good signature from e2e-key on standard
-// error, as PGP 2.x does, then runs last, and returns its path.
-func pgpvPgp2(t *testing.T, dir, last string) string {
+// pgpvPgp2 writes a stand-in PGP 2.x into dir/name that answers as PGP 2.x does: asked for a key
+// ("pgp -kvc ...") it lists e2e-key with the fingerprint pgpvPgp2Fpr; else it reads the message
+// and says on standard error that it has a good signature from e2e-key, then exits 0. Returns its
+// path.
+func pgpvPgp2(t *testing.T, dir, name string) string {
 	t.Helper()
-	return pgpvScript(t, dir, "pgp", "cat > /dev/null",
-		`echo 'Good signature from user "e2e-key <e2e@example.invalid>".' >&2`, last)
+	return pgpvScript(t, dir, name,
+		`if [ "$1" = "-kvc" ]; then`,
+		`  echo 'Type bits/keyID    Date       User ID'`,
+		`  echo 'pub  1024/0AFC7476 1999/02/10 e2e-key <e2e@example.invalid>'`,
+		`  echo '          Key fingerprint =  5E 5E 5E 5E 5E 5E 5E 5E  5E 5E 5E 5E 5E 5E 5E 5E '`,
+		`  echo '1 matching key found.'`,
+		`  exit 0`,
+		`fi`,
+		"cat > /dev/null",
+		`echo 'Good signature from user "e2e-key <e2e@example.invalid>".' >&2`,
+		`echo 'Signature made 2026/12/08 12:00 GMT using 1024-bit key, key ID 0AFC7476' >&2`,
+		"exit 0")
 }
 
-// TestPgpverifyPgp2ExitStatus: with PGP 2.x (a verifier named pgp) pgpverify uses the
-// verifier's exit status, as it does with gpgv. A stand-in pgp (pgpvPgp2) says "Good signature
-// from user" for e2e-key and then exits 0, exits 1 or is killed (SIGKILL).
-//   - pgpverify run on testdata/pgp/good.art: with exit 0 it prints e2e-key and exits 0; with
-//     exit 1 or killed it prints nothing and exits 3.
-//   - dreaderd runs the real pgpverify with the stand-in that exits 1 (pgpverifyargs): the
-//     newgroup is not acted on ("pgp signature bad"), e2e.new is not made.
+// pgpvPgp2Fpr is the fingerprint the stand-in PGP 2.x (pgpvPgp2) lists for e2e-key.
+const pgpvPgp2Fpr = "5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E"
+
+// TestPgpverifyPgp2Refused: PGP 2.x is not supported (MD5, short RSA keys): pgpverify refuses a
+// verifier named pgp, and any other whose name does not start with "gpg", with exit 2 and the
+// reason on standard error, and prints nothing. The stand-in (pgpvPgp2) says it has a good
+// signature from e2e-key and lists that key's fingerprint.
+//   - pgpverify run on testdata/pgp/good.art with the stand-in named pgp: exit 2, "PGP 2.x is not
+//     supported: insecure (MD5, short RSA keys); use gpgv"; named verify-wrapper (run as before
+//     like gpgv, it says nothing on its status fd): exit 2, "is not GnuPG's gpgv or gpg".
+//   - dreaderd runs the real pgpverify with the stand-in named pgp (pgpverifyargs): a newgroup
+//     whose verify- line names the stand-in key's fingerprint is not acted on ("pgp header parsing
+//     failed, or verifier not runnable"), and a checkgroups line leaves its groups alone, so an
+//     earlier doit line does not act on them.
 //
-// The exit 1, killed and dreaderd subtests fail on 2bd31622 (pgpverify prints e2e-key and
-// exits 0; e2e.new is made); the exit 0 subtest passes there too.
-func TestPgpverifyPgp2ExitStatus(t *testing.T) {
+// On 6dbb63ff the pgp subtests fail: pgpverify ran PGP 2.x (exit 0, the word "e2e-key", the
+// fingerprint and the address), and the newgroup was acted on and the checkgroups verified; the
+// verify-wrapper subtest fails there too (exit 3: no GOODSIG).
+func TestPgpverifyPgp2Refused(t *testing.T) {
 	pgpverify := filepath.Join(bin(t), "pgpverify")
 
-	for _, tc := range []struct {
-		name, last string
-		code       int
-		out        string
-	}{
-		{"exit 0", "exit 0", 0, "e2e-key\n"},
-		{"exit 1", "exit 1", 3, ""},
-		{"killed", "kill -KILL $$", 3, ""},
+	for _, tc := range []struct{ name, stderr string }{
+		{"pgp", "pgpverify: PGP 2.x is not supported: insecure (MD5, short RSA keys); use gpgv"},
+		{"verify-wrapper", "is not GnuPG's gpgv or gpg: not supported"},
 	} {
-		t.Run("pgpverify, pgp "+tc.name, func(t *testing.T) {
-			cmd := exec.Command(pgpverify, pgpvPgp2(t, t.TempDir(), tc.last))
+		t.Run("pgpverify, verifier "+tc.name, func(t *testing.T) {
+			cmd := exec.Command(pgpverify, pgpvPgp2(t, t.TempDir(), tc.name))
 			cmd.Env = append(os.Environ(), pgpverifyConfig(t))
 			cmd.Stdin = bytes.NewReader(pgpGoodArt)
 			var out, errb bytes.Buffer
@@ -276,18 +302,166 @@ func TestPgpverifyPgp2ExitStatus(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			if got != tc.code || out.String() != tc.out {
-				t.Errorf("exit status %d, stdout %q, want %d and %q (stderr %q)", got, out.String(), tc.code, tc.out, errb.String())
+			if got != 2 || out.Len() != 0 || !strings.Contains(errb.String(), tc.stderr) {
+				t.Errorf("exit status %d, stdout %q, stderr %q; want 2, nothing and %q", got, out.String(), errb.String(), tc.stderr)
 			}
 		})
 	}
 
-	t.Run("dreaderd, pgp exit 1", func(t *testing.T) {
-		pgp := pgpvPgp2(t, t.TempDir(), "exit 1")
-		s, st := pgpvSite(t, pgpvNewgroupCtl, map[string]string{"pgpverifyargs": pgp},
+	t.Run("dreaderd newgroup", func(t *testing.T) {
+		pgp := pgpvPgp2(t, t.TempDir(), "pgp")
+		s, st := pgpvSite(t, "newgroup:*:*:verify-"+pgpvPgp2Fpr+"=cg.log\n", map[string]string{"pgpverifyargs": pgp},
 			fmt.Sprintf("exec %s \"$@\"", pgpverify))
 		pgpvStartReader(t, s)
-		pgpvWant(t, s, pgpvFeed(t, s, st, pgpvNewgroup(t)), false, "pgp signature bad, or signer key not in keyring")
+		pgpvWant(t, s, pgpvFeed(t, s, st, pgpvNewgroup(t)), false, "pgp header parsing failed, or verifier not runnable")
+	})
+
+	t.Run("dreaderd checkgroups", func(t *testing.T) {
+		pgp := pgpvPgp2(t, t.TempDir(), "pgp")
+		s, st := pgpvSite(t, cgLogLine+"checkgroups:*:*:doit\ncheckgroups:*:e2e.*:verify-"+pgpvPgp2Fpr+"\n"+cgGroupLines,
+			map[string]string{"pgpverifyargs": pgp}, fmt.Sprintf("exec %s \"$@\"", pgpverify))
+		pgpvStartReader(t, s)
+		log := pgpvFeed(t, s, st, cgArticle(t, "", []string{"X-PGP-Sig: 1.0 Subject,Control,Message-ID,Date,From,Sender e2e"},
+			"e2e.test\tThe test group.", "e2e.new\tNew."))
+		cgWant(t, s, log, []string{"e2e.test"}, []string{"e2e.new"})
+		if !strings.Contains(log, "cannot verify, groups left alone (newsgroups e2e.*)") {
+			t.Errorf("control log:\n%s", log)
+		}
+	})
+}
+
+// pgpvGpgv1 writes a stand-in gpgv 1.4 into a new directory, named gpgv1,
+// that reports a good signature by e2e-key with a VALIDSIG status line of the given fields and
+// exits 0, and returns its path. The fields are those of GnuPG's doc/DETAILS, the same in GnuPG
+// 1.4 and 2.x: signing key fingerprint, date, timestamp, expiry, signature version, reserved,
+// public key algorithm, hash algorithm, signature class, primary key fingerprint.
+func pgpvGpgv1(t *testing.T, fields string) string {
+	t.Helper()
+	return pgpvScript(t, t.TempDir(), "gpgv1",
+		"echo '[GNUPG:] GOODSIG 0123456789ABCDEF e2e-key'",
+		"echo '[GNUPG:] VALIDSIG "+fields+"'",
+		"exit 0")
+}
+
+const (
+	// pgpvV3Valid: a PGP 2.x signature by a version 3 RSA key (32-digit fingerprint): signature
+	// version 3, RSA (1), MD5 (1), class 00.
+	pgpvV3Valid = pgpvPgp2Fpr + " 2026-12-08 1796731200 0 3 0 1 1 00 " + pgpvPgp2Fpr
+	// pgpvV3SHA1Valid: a version 3 key, the signature made with SHA-1 (2).
+	pgpvV3SHA1Valid = pgpvPgp2Fpr + " 2026-12-08 1796731200 0 3 0 1 2 00 " + pgpvPgp2Fpr
+	// pgpvMD5Valid: an MD5 signature (hash algorithm 1) by e2e-key, a version 4 RSA key.
+	pgpvMD5Valid = pgpvKeyFpr + " 2026-12-08 1796731200 0 4 0 1 1 00 " + pgpvKeyFpr
+	// pgpvSHA256Valid: a SHA-256 (8) signature by e2e-key, a version 4 RSA key.
+	pgpvSHA256Valid = pgpvKeyFpr + " 2026-12-08 1796731200 0 4 0 1 8 00 " + pgpvKeyFpr
+)
+
+// TestPgpverifyV3KeyMD5Refused: signatures by version 3 (PGP 2.x) keys and signatures made with
+// MD5 are insecure. gpgv 2.1 and later check neither, but gpgv 1.4 checks both, so pgpverify
+// refuses them whatever the verifier: exit 2, nothing printed, the reason on standard error.
+// The test host has no gpgv1, so a stand-in gpgv1 (pgpvGpgv1) prints the status lines GnuPG 1.4
+// writes (its VALIDSIG line has the fields of 2.x's: doc/DETAILS and g10/mainproc.c of 1.4).
+//   - pgpverify: a version 3 key (32-digit fingerprint) with MD5 or with SHA-1: "v3 key not
+//     supported"; MD5 by a version 4 key: "MD5 signature not supported"; a VALIDSIG line with the
+//     fingerprint only: "gave no hash algorithm"; SHA-256 by a version 4 key: exit 0 and the
+//     fingerprint (a control).
+//   - dreaderd with the real pgpverify and the stand-in (pgpverifyargs): a newgroup by the v3
+//     key, whose verify- line names its 32 digits, and an MD5 newgroup, named by its 40 digits,
+//     are not acted on ("pgp header parsing failed, or verifier not runnable"); a checkgroups
+//     line for the v3 key leaves its groups alone.
+//   - dreaderd with a stand-in pgpverify that answers with the v3 key's fingerprint (as the
+//     pgpverify before this change did with gpgv1): a verify-<32 digits> line is refused ("names
+//     a version 3 (PGP 2.x) key fingerprint"), the group is not made, and a checkgroups line
+//     leaves its groups alone; with an answer by a version 4 key the line is refused the same way.
+//
+// On c15f143e every refused case was acted on (exit 0 and the fingerprint; the group made, the
+// checkgroups verified), but the 32-digit line with a version 4 answer, which was refused there
+// with another text ("key fingerprint did not match"); the control passes there too.
+func TestPgpverifyV3KeyMD5Refused(t *testing.T) {
+	pgpverify := filepath.Join(bin(t), "pgpverify")
+
+	for _, tc := range []struct{ name, fields, stderr string }{
+		{"v3 key, MD5", pgpvV3Valid, "pgpverify: v3 key not supported: insecure"},
+		{"v3 key, SHA-1", pgpvV3SHA1Valid, "pgpverify: v3 key not supported: insecure"},
+		{"v4 key, MD5", pgpvMD5Valid, "pgpverify: MD5 signature not supported: insecure"},
+		{"VALIDSIG without the hash algorithm", pgpvKeyFpr, "gave no hash algorithm"},
+		{"v4 key, SHA-256", pgpvSHA256Valid, ""},
+	} {
+		t.Run("pgpverify, "+tc.name, func(t *testing.T) {
+			cmd := exec.Command(pgpverify, pgpvGpgv1(t, tc.fields))
+			cmd.Env = append(os.Environ(), pgpverifyConfig(t))
+			cmd.Stdin = bytes.NewReader(pgpGoodArt)
+			var out, errb bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &errb
+			err := cmd.Run()
+			got := 0
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				got = ee.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if tc.stderr == "" {
+				// the fingerprint, then the name
+				if want := pgpvKeyFpr + "\ne2e-key\n"; got != 0 || out.String() != want {
+					t.Errorf("exit status %d, stdout %q, stderr %q; want 0 and %q", got, out.String(), errb.String(), want)
+				}
+				return
+			}
+			if got != 2 || out.Len() != 0 || !strings.Contains(errb.String(), tc.stderr) {
+				t.Errorf("exit status %d, stdout %q, stderr %q; want 2, nothing and %q", got, out.String(), errb.String(), tc.stderr)
+			}
+		})
+	}
+
+	for _, tc := range []struct{ name, fields, key string }{
+		{"v3 key", pgpvV3Valid, pgpvPgp2Fpr},
+		{"v4 key, MD5", pgpvMD5Valid, pgpvKeyFpr},
+	} {
+		t.Run("dreaderd newgroup, "+tc.name, func(t *testing.T) {
+			s, st := pgpvSite(t, "newgroup:*:*:verify-"+tc.key+"=cg.log\n", map[string]string{"pgpverifyargs": pgpvGpgv1(t, tc.fields)},
+				fmt.Sprintf("exec %s \"$@\"", pgpverify))
+			pgpvStartReader(t, s)
+			pgpvWant(t, s, pgpvFeed(t, s, st, pgpvNewgroup(t)), false, "pgp header parsing failed, or verifier not runnable")
+		})
+	}
+
+	v3Checkgroups := cgLogLine + "checkgroups:*:*:doit\ncheckgroups:*:e2e.*:verify-" + pgpvPgp2Fpr + "\n" + cgGroupLines
+	cgArt := func(t *testing.T) []string {
+		return cgArticle(t, "", []string{"X-PGP-Sig: 1.0 Subject,Control,Message-ID,Date,From,Sender e2e"}, "e2e.test\tThe test group.", "e2e.new\tNew.")
+	}
+	t.Run("dreaderd checkgroups, v3 key", func(t *testing.T) {
+		s, st := pgpvSite(t, v3Checkgroups, map[string]string{"pgpverifyargs": pgpvGpgv1(t, pgpvV3Valid)},
+			fmt.Sprintf("exec %s \"$@\"", pgpverify))
+		pgpvStartReader(t, s)
+		log := pgpvFeed(t, s, st, cgArt(t))
+		cgWant(t, s, log, []string{"e2e.test"}, []string{"e2e.new"})
+		if !strings.Contains(log, "cannot verify, groups left alone (newsgroups e2e.*)") {
+			t.Errorf("control log:\n%s", log)
+		}
+	})
+
+	v3Line := ">> verify-" + pgpvPgp2Fpr + " names a version 3 (PGP 2.x) key fingerprint (32 hex digits): not supported"
+	for _, tc := range []struct{ name, fpr string }{
+		{"answer by the v3 key", pgpvPgp2Fpr},
+		{"answer by a v4 key", pgpvKeyFpr},
+	} {
+		t.Run("dreaderd newgroup, verify-<32 digits>, "+tc.name, func(t *testing.T) {
+			s, st := pgpvSite(t, "newgroup:*:*:verify-"+pgpvPgp2Fpr+"=cg.log\n", nil,
+				"cat > /dev/null", "echo "+tc.fpr, "echo e2e-key", "exit 0")
+			pgpvStartReader(t, s)
+			pgpvWant(t, s, pgpvFeed(t, s, st, pgpvNewgroup(t)), false, v3Line)
+		})
+	}
+	t.Run("dreaderd checkgroups, verify-<32 digits>, answer by the v3 key", func(t *testing.T) {
+		s, st := pgpvSite(t, v3Checkgroups, nil, "cat > /dev/null", "echo "+pgpvPgp2Fpr, "echo e2e-key", "exit 0")
+		pgpvStartReader(t, s)
+		log := pgpvFeed(t, s, st, cgArt(t))
+		cgWant(t, s, log, []string{"e2e.test"}, []string{"e2e.new"})
+		for _, w := range []string{v3Line, "cannot verify, groups left alone (newsgroups e2e.*)"} {
+			if !strings.Contains(log, w) {
+				t.Errorf("control log without %q:\n%s", w, log)
+			}
+		}
 	})
 }
 
@@ -309,7 +483,7 @@ func TestPgpverifyReaderSigchldIgnored(t *testing.T) {
 		{3, false, "pgp signature bad, or signer key not in keyring"},
 	} {
 		t.Run(fmt.Sprintf("pgpverify exit %d", tc.code), func(t *testing.T) {
-			s, st := pgpvSite(t, pgpvNewgroupCtl, nil, "cat > /dev/null", "echo e2e-key", fmt.Sprintf("exit %d", tc.code))
+			s, st := pgpvSite(t, pgpvNewgroupCtl, nil, "cat > /dev/null", pgpvEchoSigner, fmt.Sprintf("exit %d", tc.code))
 			pgpvStartReaderSigchldIgnored(t, s, wrapper)
 			pgpvWant(t, s, pgpvFeed(t, s, st, pgpvNewgroup(t)), tc.made, tc.log)
 		})
@@ -374,7 +548,7 @@ func pgpvWaitFault(t *testing.T) ([]string, string) {
 // pgpvBuiltinsOnly are the lines of a stand-in pgpverify that reads the article and prints
 // e2e-key with shell builtins only, so the shell itself never waits for a child (the preloaded
 // waitpid() acts in every process that loads it).
-var pgpvBuiltinsOnly = []string{"while IFS= read -r l; do :; done", "echo e2e-key", "exit 0"}
+var pgpvBuiltinsOnly = []string{"while IFS= read -r l; do :; done", pgpvEchoSigner, "exit 0"}
 
 // TestPgpverifyWaitStatusUnreadable: a verifier run whose exit status cannot be read is not
 // verified. A preloaded waitpid() (pgpvWaitFaultSource) reaps the child and then reports ECHILD
@@ -396,7 +570,8 @@ func TestPgpverifyWaitStatusUnreadable(t *testing.T) {
 
 	t.Run("pgpverify", func(t *testing.T) {
 		env, mark := pgpvWaitFault(t)
-		gpgv := pgpvScript(t, t.TempDir(), "gpgv-goodsig", "echo '[GNUPG:] GOODSIG 0123456789ABCDEF e2e-key'", "exit 0")
+		gpgv := pgpvScript(t, t.TempDir(), "gpgv-goodsig", "echo '[GNUPG:] GOODSIG 0123456789ABCDEF e2e-key'",
+			"echo '[GNUPG:] VALIDSIG "+pgpvKeyFpr+" 2026-12-08 1796731200 0 4 0 22 10 01 "+pgpvKeyFpr+"'", "exit 0")
 		cmd := exec.Command(filepath.Join(bin(t), "pgpverify"), gpgv)
 		cmd.Env = append(append(os.Environ(), env...), pgpverifyConfig(t))
 		cmd.Stdin = bytes.NewReader(pgpGoodArt)
@@ -438,7 +613,7 @@ func TestPgpverifyWaitStatusUnreadable(t *testing.T) {
 		s, st := pgpvSite(t, cgLogLine+"checkgroups:*:*:verify-e2e-key\n"+cgGroupLines, nil, pgpvBuiltinsOnly...)
 		s.Env = append(s.Env, env...)
 		pgpvStartReader(t, s)
-		log := pgpvFeed(t, s, st, cgArticle(t, "", []string{"X-PGP-Sig: 1.0 Subject,Control,Message-ID e2e"},
+		log := pgpvFeed(t, s, st, cgArticle(t, "", []string{"X-PGP-Sig: 1.0 Subject,Control,Message-ID,Date,From,Sender e2e"},
 			"e2e.test\tThe test group.", "e2e.new\tNew."))
 		cgWant(t, s, log, []string{"e2e.test"}, []string{"e2e.new"})
 		if !strings.Contains(log, "cannot verify, groups left alone (newsgroups *): "+why) {

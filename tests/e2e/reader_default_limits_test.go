@@ -710,7 +710,8 @@ func TestReaderInitialTimeoutSessionTimeout(t *testing.T) {
 func TestReaderInitialTimeoutProxyLine(t *testing.T) {
 	const proxy = "127.0.0.3"
 	_, spool := spoolStore(t)
-	access := DefaultReaderAccess + "readerdef hp\n    read yes\n    haproxy yes\nend\naccess " + proxy + " hp\n"
+	access := DefaultReaderAccess + "readerdef hp\n    read yes\n    haproxy yes\n    proxyfrom " + proxy +
+		"\nend\naccess " + proxy + " hp\n"
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access,
 		Config: map[string]string{"readerinitialtimeout": "1", "readerforks": "1"}})
 	c := s.Reader(t)

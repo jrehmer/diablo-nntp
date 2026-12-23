@@ -38,7 +38,7 @@ func activeNames(lines []string) []string {
 
 // TestReaderdefUnknownGroupList (D-164): a readerdef whose groups, listgroups or postgroups
 // names a group list that dreader.access does not define makes the file invalid: it is not
-// installed (logged), and on a first start dreaderd gives no service. Before, the name was
+// installed (logged), and dreaderd does not start with it (D-529). Before, the name was
 // looked up at login, not found, and the first group list ("everything") was used, so a typo
 // gave the clients every group. A known name still works, and the readerdef default (no
 // setting, "DEFAULT") still falls back to the first list.
@@ -47,20 +47,7 @@ func TestReaderdefUnknownGroupList(t *testing.T) {
 		t.Run(opt, func(t *testing.T) {
 			s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: groupListAccess(opt + " testonlx"),
 				NoStart: true, Config: map[string]string{"path_generallog": "%s/general.log"}})
-			startReaderNoWait(t, s)
-			var log string
-			testkit.WaitFor(t, 5*time.Second, "the unknown group list in the log", func() bool {
-				log = generalLog(s)
-				// the error comes first, "not installed"/"not updating" after it: wait for both
-				return strings.Contains(log, "testonlx") &&
-					(strings.Contains(log, "not installed") || strings.Contains(log, "not updating"))
-			})
-			if !strings.Contains(log, "not installed") && !strings.Contains(log, "not updating") {
-				t.Errorf("the log does not say the file was refused:\n%s", log)
-			}
-			if g := readerGreeting(s.Addr); strings.HasPrefix(g, "200") || strings.HasPrefix(g, "201") {
-				t.Errorf("dreaderd with %q in dreader.access gave service: %q", opt+" testonlx", strings.TrimSpace(g))
-			}
+			wantNoStart(t, s, nil, opt+" testonlx is not a groupdef")
 		})
 	}
 	t.Run("known name", func(t *testing.T) {
@@ -94,19 +81,7 @@ func TestReaderdefUnknownOption(t *testing.T) {
 	t.Run("misspelled", func(t *testing.T) {
 		s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: accessWith("maxconperhost 1"),
 			NoStart: true, Config: map[string]string{"path_generallog": "%s/general.log"}})
-		startReaderNoWait(t, s)
-		var log string
-		testkit.WaitFor(t, 5*time.Second, "the invalid option in the log", func() bool {
-			log = generalLog(s)
-			// the error comes first, "not updating" after it: wait for both
-			return strings.Contains(log, "maxconperhost") && strings.Contains(log, "not updating")
-		})
-		if !strings.Contains(log, "not updating") {
-			t.Errorf("the log does not say the file was refused:\n%s", log)
-		}
-		if g := readerGreeting(s.Addr); strings.HasPrefix(g, "200") || strings.HasPrefix(g, "201") {
-			t.Errorf("dreaderd with a misspelled readerdef option gave service: %q", strings.TrimSpace(g))
-		}
+		wantNoStart(t, s, nil, "Invalid readerdef option : maxconperhost")
 	})
 	t.Run("xzver", func(t *testing.T) {
 		s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: accessWith("xzver 1"),
@@ -121,8 +96,8 @@ func TestReaderdefUnknownOption(t *testing.T) {
 }
 
 // TestAccessDefUnknownOption: a misspelled option in a vserverdef, groupdef or authdef makes
-// dreader.access invalid too, as in a readerdef (D-166): logged, not installed, and on a first
-// start no service. Before, it was logged and the definition used without the setting.
+// dreader.access invalid too, as in a readerdef (D-166): logged, not installed, and dreaderd
+// does not start. Before, it was logged and the definition used without the setting.
 func TestAccessDefUnknownOption(t *testing.T) {
 	for _, tc := range []struct{ name, access string }{
 		{"vserverdef", strings.Replace(DefaultReaderAccess, "vserverdef DEFAULT\n", "vserverdef DEFAULT\n    hostnmae x.example\n", 1)},
@@ -132,19 +107,7 @@ func TestAccessDefUnknownOption(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: tc.access, NoStart: true,
 				Config: map[string]string{"path_generallog": "%s/general.log"}})
-			startReaderNoWait(t, s)
-			var log string
-			testkit.WaitFor(t, 5*time.Second, "the invalid option in the log", func() bool {
-				log = generalLog(s)
-				// the error comes first, "not updating" after it: wait for both
-				return strings.Contains(log, "Invalid "+tc.name+" option") && strings.Contains(log, "not updating")
-			})
-			if !strings.Contains(log, "not updating") {
-				t.Errorf("the log does not say the file was refused:\n%s", log)
-			}
-			if g := readerGreeting(s.Addr); strings.HasPrefix(g, "200") || strings.HasPrefix(g, "201") {
-				t.Errorf("dreaderd with a misspelled %s option gave service: %q", tc.name, strings.TrimSpace(g))
-			}
+			wantNoStart(t, s, nil, "Invalid "+tc.name+" option")
 		})
 	}
 }

@@ -31,8 +31,9 @@ import (
 // (the rows after the "." were not read, e2e.late not made), `dot_middle_and_end` and
 // `dot_then_blank_*` (they deleted nothing), `dot_then_line` (another note), `dot_first`,
 // `appended_noD` (the rows after the "." not read, as without -D on main they are) and
-// `read_error` (the note is about the "." line). The `dot_end*`, `no_dot_without_D` and
-// `dot_nul_{junk,eol,crlf}` subtests are controls that pass on all three.
+// `read_error` (the note is about the "." line). The `dot_end*` and `no_dot_without_D`
+// subtests are controls that pass on all three. The `dot_nul_{junk,eol,crlf}` cases
+// now also require the malformed row to disable deletion.
 func TestDsyncgroupsFileDelete(t *testing.T) {
 	const note = "has no \".\" line at its end: not deleting groups (-D)"
 	local := []string{"e2e.keep", "e2e.gone", "e2e.ctl", "e2e.other"}
@@ -297,8 +298,8 @@ func TestDsyncgroupsFileDelete(t *testing.T) {
 
 	// a line of "." and a NUL byte is not the "." that ends the list: the line is read by its
 	// length, not as the C string ".". It is a line of its own that has no group name and is
-	// skipped (as on main), the rows after it are read (e2e.new is made), and the "." at the end
-	// is the last non-blank line: e2e.gone and e2e.ctl are deleted, no note. Both forms: with
+	// skipped, the rows after it are read (e2e.new is made), and the "." at the end
+	// is the last non-blank line. The malformed row disables deletion with a note. Both forms: with
 	// more bytes after the NUL, and NUL then the line end.
 	// Fails on 3892b341 (strcmp() takes ".\0junk" for "."): the list ends there, e2e.new is not
 	// made, and "2 groups found".
@@ -309,12 +310,12 @@ func TestDsyncgroupsFileDelete(t *testing.T) {
 			s, db := setup(t)
 			out := run(t, s, db, "e2e.keep 10 1 y\ne2e.other 20 1 y\n"+nul.line+"e2e.new 5 1 y\n.\n",
 				"-g", "-NE", "-D")
-			have(t, db, out, []string{"e2e.keep", "e2e.other", "e2e.new"}, []string{"e2e.gone", "e2e.ctl"})
+			have(t, db, out, append(local, "e2e.new"), nil)
 			if !strings.Contains(out, "3 groups found") {
 				t.Errorf("want 3 groups found (the rows after the NUL line are read):\n%s", out)
 			}
-			if strings.Contains(out, "not deleting") {
-				t.Errorf("a note for a file that ends with \".\":\n%s", out)
+			if !strings.Contains(out, "1 list lines were skipped: not deleting groups (-D)") {
+				t.Errorf("want the malformed-row deletion warning:\n%s", out)
 			}
 		})
 	}
