@@ -1,6 +1,6 @@
 # Build Conversion and First Portability Patches (October 2026)
 
-This file is the part of README.md that recorded how the build changed from `xmake` to standard make, and the patches that followed, up to `6-CUR-20261024-BWH`. It is kept as it was written, so some of it no longer holds: for example, `./configure` has replaced `compat/detect-db185.sh` and `compat/detect-vendor-option.awk`, and the automatic checks it asks for exist now. For the current state see [README.md](README.md) and [CHANGELOG.md](CHANGELOG.md).
+This file is the part of README.md that recorded how the build changed from `xmake` to standard make, and the patches that followed, up to `6-CUR-20261024-BWH`. It is kept as it was written, so some of it no longer holds: for example, `./configure` has replaced `compat/detect-db185.sh` and `compat/detect-vendor-option.awk`, and the automatic checks it asks for exist now. "This guide" and "as documented above" in it mean README.md. For the current state see [README.md](README.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Validation Status
 

@@ -36,7 +36,7 @@ Some of what is new since 6-CUR:
 | [README.SERVER](README.SERVER) | How the feeder works and how to set it up |
 | [README.READER](README.READER) | How the reader works and how to set it up |
 | [README.PGP](README.PGP) | Verifying signed control messages |
-| [samples/](samples) | Commented examples of all configuration files; [samples/init/README](samples/init/README) for starting at boot |
+| [samples/](samples) | Commented examples of the configuration files; [samples/init/README](samples/init/README) for starting at boot |
 | `man/` | Manual pages of all programs, and `diablo-files(5)` for the files |
 | [ISSUES.md](ISSUES.md) | Known problems, open and fixed |
 | [SECURITY.md](SECURITY.md) | Supported versions, and how to report a security problem |
@@ -62,7 +62,9 @@ Please report bugs as [GitHub issues](https://github.com/jrehmer/diablo-nntp/iss
 | NetBSD | GNU Make | GCC | `gmake -j4` | Tested |
 | Debian GNU/Hurd amd64 | GNU Make | GCC | `make -j1` | C build and `tests/portability/d18.sh`; no Go, so no e2e |
 
-**Tested** means that the [automatic checks on GitHub](.github/workflows/ci-matrix.yml) build Diablo there and run the test suite once a day; that file also has the versions. **Validated** means that it was built and run there by hand.
+**Tested** means that the [automatic checks on GitHub](.github/workflows/ci-matrix.yml) build Diablo there and run the test suite once a day; that file also has the versions, except for OmniOS. **Validated** means that it was built and run there by hand.
+
+On NetBSD, `./configure` does not look in `/usr/pkg`, where pkgsrc installs its packages. If there is no `/opt/local` yet, make it a link to that directory first (`mkdir -p /opt && ln -s /usr/pkg /opt/local`), as the automatic checks do, and look that `./configure` then says `canlock: on`. Without Cancel-Lock the default setting refuses every cancel.
 
 Traditional Solaris Make is not supported. On illumos systems, use GNU Make (`gmake`) rather than the system's native `make` when it is Solaris Make.
 
@@ -102,7 +104,7 @@ On RPM-based systems, add `gcc` and `make` to the `dnf` line if they aren't inst
 
 These supply the zlib, Berkeley DB, Cancel-Lock and OpenSSL headers and libraries of the tested Linux configuration. Other Linux distributions may use different package names. The optional libraries are listed under "Optional Features" below.
 
-**The news user:** create the `news` user and group, home `/news`, before `make install`; see `INSTALL`.
+**The news user:** create the `news` user and group and the directory `/news`, owned by them, before `make install`; see `INSTALL`.
 
 ### SmartOS Build Packages
 
@@ -114,7 +116,7 @@ pkgin -y install gcc13 gmake db4 openssl libcanlock
 
 `db4` (Berkeley DB) and `libcanlock` (Cancel-Lock) are optional: `./configure` turns on the features whose libraries are installed. `cdb` and `p5-*` are not in the list, nor is `libradius`: the pkgsrc version cannot send the Message-Authenticator that Diablo requires, so every RADIUS login would be refused (see `INSTALL`).
 
-This list was tested on a fresh `base-64-lts` 25.4.0 zone: `gmake -j8` built all programs with no warnings.
+This list was tested in a `base-64-lts` 25.4.0 zone without `libradius`: `gmake -j8` built all programs of 7.0-REL. The only warning came from Perl's own header file.
 
 After `gmake install`, two SmartOS details:
 
@@ -151,11 +153,11 @@ All of these options are `#undef` in `lib/vendor.h` as shipped, and `make` stops
 | `CDB_ENABLED` | `cdb` | a cdb library with `cdb_seek()`: tinycdb (`libcdb-dev` on Debian and Ubuntu); the cdb of FreeBSD ports and pkgsrc no longer has it | CDB authentication |
 | `PAM_ENABLED` | `pam` | `security/pam_appl.h`, `-lpam` | PAM authentication |
 | `PERL_ENABLED` | `perl` | an embeddable perl (`perl.h`, `libperl`; Debian `libperl-dev`) | Perl authentication (an authdef `perl <script>`) |
-| `RADIUS_ENABLED`, `RADIUS_RADCLI` | `radius` | the BSD `radlib.h` with `libradius` (FreeBSD base; the one in pkgsrc is too old), or radcli 1.5.0 or later (`radcli/radcli.h`; Debian and Ubuntu `libradcli-dev`, Fedora `radcli-devel`, openSUSE `radcli radcli-devel`, Alpine `radcli-dev`, Arch `radcli`) | RADIUS authentication |
+| `RADIUS_ENABLED`, `RADIUS_RADCLI` | `radius` | the BSD `radlib.h` with `libradius` (FreeBSD base; the one in pkgsrc is too old), or radcli 1.5.0 or later (`radcli/radcli.h`; Fedora `radcli-devel`, Arch `radcli`; the packages of Debian 13, Ubuntu 22.04 to 26.04, openSUSE Leap 16 and Alpine 3.24 are older) | RADIUS authentication |
 
 `./configure --without-NAME` leaves an option off without looking, `./configure --with-NAME` stops with an error if the host cannot build it, `./configure --with-radcli` uses radcli even where libradius is found, and `./configure -n` only reports. For example `./configure --without-perl --without-pam`.
 
-On Linux, zlib and OpenSSL are the only packages `make` needs; the optional ones you install are picked up. A typical Debian or Ubuntu set is `libdb-dev libcanlock-dev libradcli-dev libpam0g-dev libperl-dev libcdb-dev`.
+On Linux, zlib and OpenSSL are the only libraries `make` needs besides the compiler and the system headers (on Alpine also `linux-headers`); the optional ones you install are picked up. A typical Debian or Ubuntu set is `libdb-dev libcanlock-dev libpam0g-dev libperl-dev libcdb-dev`.
 
 **Perl authentication against an htpasswd file.** `contrib/htpasswd-auth.pl` is a ready-made `perl` script for an authdef (`PERL_ENABLED`): it checks the user and password against an Apache `htpasswd` file, which it reads again on every login attempt, so a new user, a changed password or a removed one counts at once. It checks `$apr1$` (Apache MD5), `{SHA}` and `{SSHA}` itself and gives everything else to the C library's `crypt(3)`, so the schemes of the platform work: DES, `$1$`, `$5$`, `$6$`, bcrypt (`$2y$`, `htpasswd -B`) and yescrypt where the library has them. Copy it to `/news` and use `authdef webusers` / `perl /news/htpasswd-auth.pl -f /news/htpasswd` in `dreader.access`: the words after the script are its arguments (`-f FILE`, and `--plaintext` to accept plain text entries; double quotes keep a path with spaces together), and an authdef with another `-f` file has its own interpreter. The header of the script has an example. A change of the script itself needs a restart of dreaderd. DES crypt looks at the first 8 characters of the password only.
 
@@ -163,7 +165,7 @@ On Linux, zlib and OpenSSL are the only packages `make` needs; the optional ones
 
 **Reject database.** A build without the option `db` does not check `<path_home>/db/reject.db`: the users listed there can log in. dreaderd logs this at its start and at each login while that file is there.
 
-**RADIUS.** On FreeBSD it uses the BSD `radlib.h` library; on Linux it uses radcli. On SmartOS it needs radcli 1.5.0 or later, built from source (see `INSTALL`). The `radius <file>` of an authdef is a BSD `radius.conf` (`auth host[:port] secret [timeout [tries]]`) with either library; with radcli the file can also be a radcli `radiusclient.conf` (a line `authserver ...`), and a line `dictionary <path>` names the radcli dictionary if it is not where `./configure` found it. A secret with `:` or `,` is not supported with radcli. radcli must be 1.5.0 or later: with an older one (Debian 13 has 1.2.11) `./configure` leaves RADIUS off, and dreaderd refuses the logins of an authdef `radius`.
+**RADIUS.** On FreeBSD it uses the BSD `radlib.h` library; on Linux it uses radcli. On SmartOS use radcli 1.5.0 or later, built from source, or a newer libradius that has `rad_put_message_authentic()` (see `INSTALL`). If the old pkgsrc libradius is installed as well, run `./configure --with-radcli`. The `radius <file>` of an authdef is a BSD `radius.conf` (`auth host[:port] secret [timeout [tries]]`) with either library; with radcli the file can also be a radcli `radiusclient.conf` (a line `authserver ...`), and a line `dictionary <path>` names the radcli dictionary if it is not where `./configure` found it. A secret with `:` or `,` is not supported with radcli. radcli must be 1.5.0 or later: with an older one (Debian 13 has 1.2.11) `./configure` leaves RADIUS off, and dreaderd refuses the logins of an authdef `radius`.
 
 ## Building Diablo
 
@@ -260,7 +262,7 @@ Compilation generates files in two directories:
 
 | Directory | Contents |
 |---|---|
-| `obj/` | Object files, static libraries, generated prototype headers, dependency files, and detected build configuration |
+| `obj/` | Object files, static libraries, generated prototype headers, and dependency files |
 | `dbin/` | Compiled Diablo executables |
 
 Generated files are not intended to be committed to Git.
