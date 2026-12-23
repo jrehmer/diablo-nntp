@@ -1000,10 +1000,18 @@ DiabloServer(int lfd)
 
 	HostCachePid = LoadHostAccess(time(NULL), 1, DOpts.HostCacheRebuildTime);
 	if (stat(PatDbExpand(DHostsCachePat), &st) < 0) {
+	    int status = -1;	/* no child, or its status is not known */
+
 	    logit(LOG_INFO, "No host cache - waiting for build to complete");
-	    waitpid(HostCachePid, NULL, 0);
+	    while (HostCachePid > 0 &&
+			waitpid(HostCachePid, &status, 0) < 0 && errno == EINTR)
+		;
+	    if (status != 0)
+		StartFailed("no host cache, and it cannot be made");
 	    HostCachePid = 0;	/* reaped here; let the main loop rebuild again */
-	    logit(LOG_INFO, "Host cache rebuild complete");
+	    /* if not, another process makes it now; the main loop looks again */
+	    if (stat(PatDbExpand(DHostsCachePat), &st) == 0)
+		logit(LOG_INFO, "Host cache rebuild complete");
 	}
     }
 

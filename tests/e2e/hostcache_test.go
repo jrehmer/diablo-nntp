@@ -50,7 +50,8 @@ func TestHostCacheDiabloHostsForms(t *testing.T) {
 
 // TestHostCacheNoLockFile (D-536): the lock file of the host cache cannot be opened (a directory
 // has its name). dprimehostcache fails; diablo tells by the same exit status that its rebuild has
-// to be tried again. It was 0, as after a rebuild.
+// to be tried again. It was 0, as after a rebuild. Without a host cache diablo does not start
+// then: it would refuse every peer.
 func TestHostCacheNoLockFile(t *testing.T) {
 	s := NewSite(t, SiteOptions{NoStart: true})
 	if err := os.Mkdir(filepath.Join(s.Dir, ".hostslock"), 0o755); err != nil {
@@ -58,5 +59,9 @@ func TestHostCacheNoLockFile(t *testing.T) {
 	}
 	if out, err := s.TryRun("dprimehostcache", "-prime"); err == nil || !strings.Contains(out, "Unable to create lockfile") {
 		t.Errorf("dprimehostcache -prime: %v\n%s", err, out)
+	}
+	out, err := s.TryRun("diablo", "-d", "-p", PathHost, "-h", PathHost, "-P", s.Addr, "server")
+	if log := generalLog(s); err == nil || !strings.Contains(log, "not started: no host cache") {
+		t.Errorf("diablo: %v\n%s\ngeneral.log:\n%s", err, out, log)
 	}
 }
