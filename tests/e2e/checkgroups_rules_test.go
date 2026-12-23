@@ -102,7 +102,7 @@ func TestCheckgroupsLaterLineWins(t *testing.T) {
 	)
 	log := cgDone(t, s)
 	cgWant(t, s, log, []string{"e2e.test", "e2e.keep.old"}, []string{"e2e.obsolete", "e2e.keep.new"})
-	if !strings.Contains(log, ">> Checkgroups: not acted on (newsgroups e2e.keep.*):\ne2e.keep.new\tOnly reported.\n") {
+	if !strings.Contains(log, ">> Checkgroups: not acted on (newsgroups e2e.keep.*):\n>> e2e.keep.new\tOnly reported.\n") {
 		t.Errorf("the log line did not report its group:\n%s", log)
 	}
 }

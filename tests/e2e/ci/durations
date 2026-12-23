@@ -360,6 +360,7 @@ TestDgrpctlMasscancelSlaveOrder 0.08
 TestDgrpctlMasscancelStaleRecord 0.10
 TestDgrpctlMasscancelUnreadableBlock 0.20
 TestDgrpctlNewgroupLongDescription 0.01
+TestDgrpctlOptionAfterCommand 0.05
 TestDhisbenchNeedsScratchHistory 0.01
 TestDhisexpireBadRecordSize 0.05
 TestDhisexpireCopyMode 0.02
