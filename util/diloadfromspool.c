@@ -13,7 +13,8 @@
  *
  *	NOTE:  File specifications must be in the form of D.directory for
  *	a spool directory, or D.directory/B.file for a spool file in order
- *	for diloadfromspool to figure out the history file fields.
+ *	for diloadfromspool to figure out the history file fields.  On a
+ *	spool object with spooldirs N.xx/ may come before either.
  *
  * (c)Copyright 1998, Matthew Dillon, All Rights Reserved.  Refer to
  *    the COPYRIGHT file in the base directory of this distribution 
@@ -54,6 +55,8 @@ void DoArticle(History *h, const char *id, char *nglist, char *dist,
 		char *npath, int headOnly, char *artType, char *cSize);
 int strSort(const void *s1, const void *s2);
 static void addFile(char *name);
+static int spoolName(const char *name, int *gmt, int *iter);
+static uint16 spoolOfName(const char *name, int gmt);
 static void readFailed(const char *path, uint16 spoolobj);
 
 void
@@ -247,6 +250,36 @@ main(int ac, char **av)
 
     LoadSpoolCtl(0, 1);
 
+    if (spoolObj != (uint16)-1 &&
+			GetSpoolPath(spoolObj, 0, ARTFILE_DIR) == NULL) {
+	fprintf(stderr, "There is no spool object %d in dspool.ctl\n",
+							(int)spoolObj);
+	exit(1);
+    }
+
+    /*
+     * The name D.xxxxxxxx does not say which spool object the directory
+     * belongs to, and a history entry with the wrong one leads nowhere.
+     * Without -S the object is looked up, and that before the history is
+     * opened: nothing is written when it cannot be told for one name.
+     */
+    if (spoolObj == (uint16)-1) {
+	int i;
+
+	for (i = 0; i < FileIdx; ++i) {
+	    struct stat st;
+	    int gmt;
+
+	    if (stat(FileAry[i], &st) == 0 &&
+			spoolName(FileAry[i], &gmt, NULL) &&
+			spoolOfName(FileAry[i], gmt) == (uint16)-1) {
+		fprintf(stderr, "Unable to tell the spool object of %s: it is not in the directory of one in dspool.ctl. Nothing was loaded. To load this time from a spool object, use -S <object> -tb D.%08x -te D.%08x\n",
+			FileAry[i], gmt, gmt);
+		exit(1);
+	    }
+	}
+    }
+
     if (RequeueOpt) {
 	ForReal = 0;
 	QuietOpt = 1;
@@ -264,16 +297,25 @@ main(int ac, char **av)
 
 	for (i = 0; i < FileIdx; ++i) {
 	    struct stat st;
+	    uint16 so = spoolObj;
+	    int t;
 
 	    if (VerboseOpt > 1)
 		printf("Check: %s\n", FileAry[i]);
 
+	    if (so == (uint16)-1 && spoolName(FileAry[i], &t, NULL))
+		so = spoolOfName(FileAry[i], t);
 	    if (stat(FileAry[i], &st) == 0) {
-		if (S_ISDIR(st.st_mode)) {
+		if (so == (uint16)-1 && spoolName(FileAry[i], &t, NULL)) {
+		    /* moved here since it was looked up above */
+		    fprintf(stderr, "Unable to tell the spool object of %s\n",
+								FileAry[i]);
+		    LoadFailed = 1;
+		} else if (S_ISDIR(st.st_mode)) {
 		    int gmt;
 
-		    if (sscanf(FileAry[i], "D.%x", &gmt) == 1) {
-			ScanSpoolDirectory(FileAry[i], gmt, spoolObj);
+		    if (spoolName(FileAry[i], &gmt, NULL)) {
+			ScanSpoolDirectory(FileAry[i], gmt, so);
 		    } else {
 			fprintf(stderr, "Illegal path format for dir: %s\n",
 								FileAry[i]);
@@ -283,8 +325,8 @@ main(int ac, char **av)
 		    int gmt;
 		    int iter;
 
-		    if (sscanf(FileAry[i], "D.%x/B.%x", &gmt, &iter) == 2) {
-			ScanSpoolFile(FileAry[i], gmt, iter, spoolObj);
+		    if (spoolName(FileAry[i], &gmt, &iter)) {
+			ScanSpoolFile(FileAry[i], gmt, iter, so);
 		    } else {
 			fprintf(stderr, "Illegal path format for file: %s\n",
 								FileAry[i]);
@@ -338,6 +380,62 @@ addFile(char *name)
 	exit(1);
     }
     FileAry[FileIdx++] = name;
+}
+
+/*
+ * spoolName() - get the time from the name of a spool directory on the
+ *		 command line: D.xxxxxxxx or, on a spool object with
+ *		 spooldirs, N.xx/D.xxxxxxxx.  With iter the name is that of a
+ *		 spool file in it (/B.xxxx).  Returns 0 for any other form.
+ */
+static int
+spoolName(const char *name, int *gmt, int *iter)
+{
+    const char *p;
+    int sd;
+
+    if (sscanf(name, "N.%x", &sd) == 1 && (p = strchr(name, '/')) != NULL)
+	name = p + 1;
+    if (iter == NULL)
+	return(sscanf(name, "D.%x", gmt) == 1);
+    return(sscanf(name, "D.%x/B.%x", gmt, iter) == 2);
+}
+
+/*
+ * spoolOfName() - the spool object of a directory, or of a file in it, that
+ *		   is named on the command line.  It is the one whose directory
+ *		   for the time gmt, where the feeder looks for the articles
+ *		   (below N.xx with spooldirs), is that same directory.
+ *		   Returns (uint16)-1 if there is none.
+ */
+static uint16
+spoolOfName(const char *name, int gmt)
+{
+    char path[PATH_MAX];
+    struct stat st;
+    struct stat st2;
+    uint16 spoolnum;
+    char *p;
+    int i;
+
+    snprintf(path, sizeof(path), "%s", name);
+    if (stat(path, &st) == 0 && !S_ISDIR(st.st_mode) &&
+					(p = strrchr(path, '/')) != NULL)
+	*p = 0;
+    if (stat(path, &st) != 0)
+	return((uint16)-1);
+    for (i = GetFirstSpool(&spoolnum, NULL, NULL, NULL, NULL, NULL, NULL); i;
+	    i = GetNextSpool(&spoolnum, NULL, NULL, NULL, NULL, NULL, NULL)) {
+	History h = { 0 };
+
+	h.exp = 100 + spoolnum;
+	h.gmt = gmt;
+	ArticleFileName(path, sizeof(path), &h, ARTFILE_DIR);
+	if (stat(path, &st2) == 0 && st2.st_dev == st.st_dev &&
+						st2.st_ino == st.st_ino)
+	    return(spoolnum);
+    }
+    return((uint16)-1);
 }
 
 /*
