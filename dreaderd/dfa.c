@@ -452,7 +452,6 @@ NNCopyLocalArticle(Connection *conn, int rs)
                       if (dfa->dfa_LF < 0) {
                           dfa->dfa_InHdr = dfa->dfa_LF ;
                       } else { /* no header before it, the article starts so: just copy the line */
-                          dfa->dfa_LF = 0 ;
                           dfa->dfa_InHdr = HDRCPY ;
                       }
                       break ;
