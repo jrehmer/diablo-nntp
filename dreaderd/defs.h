@@ -662,7 +662,7 @@ typedef struct Connection {
     int		co_Retention;
     struct GroupList *co_GroupDef;
     struct timeval co_RateTv;
-    int		co_RateCounter;
+    long long	co_RateCounter;
     int		co_RateLimitRangeCurrentRandom;
     HashFeed_MatchList	*co_RequestHash;
 

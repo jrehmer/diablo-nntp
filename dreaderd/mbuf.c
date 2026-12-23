@@ -100,9 +100,8 @@ MBFlush(Connection *conn, MBufHead *mh)
 		    rl = 100;
 
 		if (n > rl - conn->co_RateCounter) {
-		    n = rl - conn->co_RateCounter;
-		    if (n < 0)
-			n = 0;	/* n shouldn't be < zero, but be check anyway */
+		    /* the counter can be past a limit of another command */
+		    n = (rl > conn->co_RateCounter) ? rl - conn->co_RateCounter : 0;
 		    AddTimer(desc, (1000000 - CurTime.tv_usec) / 1000, TIF_WRITE);
 		}
 	    }
