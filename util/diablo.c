@@ -4249,16 +4249,16 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	    if (nntpPostingHost[0])
 		rv = FeedQuerySpam(HLabel, nntpPostingHost);
 
-	    if (rv == 0) {
+	    /*
+	     * A header-only article has no body and no body lines to
+	     * compare, so the filter does not count it (D-555).
+	     */
+	    if (rv == 0 && !headerOnly) {
 		SpamInfo spamInfo;
 
 		bzero(&spamInfo, sizeof(spamInfo));
 		bhash_final(&spamInfo.BodyHash);
-		/*
-		 * A header-only article has no body lines to compare, so the
-		 * posting host filter leaves it out (D-555).
-		 */
-		if (nntpPostingHost[0] && !headerOnly) {
+		if (nntpPostingHost[0]) {
 		    spamInfo.PostingHost = nntpPostingHost;
 		    memcpy(&spamInfo.PostingHostHash, md5hash(nntpPostingHost),
 					sizeof(spamInfo.PostingHostHash));
