@@ -246,7 +246,7 @@ NNSLA_Loop(Connection *conn)
                   NNFinishSReq(conn, ".\r\n", 0) ;
                   return;
               }
-              if (FastCopyOpt && sreq->sr_CConn) {
+              if (FastCopyOpt && sreq->sr_CConn && sreq->sr_CConn->co_ArtBuf.mh_Bytes) {
                   sreq->sr_SpoolOutput = 1 ;
                   MBCopy(&sreq->sr_CConn->co_ArtBuf, &sreq->sr_CConn->co_TMBuf);
               }
