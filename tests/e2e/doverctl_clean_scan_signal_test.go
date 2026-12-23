@@ -339,10 +339,12 @@ func TestDoverctlCleanSignalBeforeRescan(t *testing.T) {
 //   - dry_run_cut: e2e.a (NB 4242), then e2e.b; `doverctl -n convert hierarchy crc`. Expected:
 //     exit status 1, `the groups before the cut were handled (-n: nothing was moved)` on
 //     stderr, the files below the group home unchanged.
-//   - last_group: e2e.zz (NB 4242) is the last record; `doverctl convert hierarchy crc`.
+//   - last_group: e2e.zz (NB 4242, empty range) is the last record; `doverctl convert hierarchy crc`.
 //     Expected: exit status 1, `every group was handled` on stderr, `Don't forget to set the
 //     new hash method in diablo.config` on stdout, the over file of e2e.test moved to its crc
 //     name (`over.0.<hash>`, the only file below the group home, same bytes).
+//   - missing_source: same signal, but e2e.zz has a nonempty range and no over file.
+//     Check skipped groups first, without the reminder to switch methods.
 //
 // **Fails** on c5de1d87: `the groups before are converted` in both, no reminder.
 func TestDoverctlConvertSignalDuringActiveScan(t *testing.T) {
@@ -350,8 +352,11 @@ func TestDoverctlConvertSignalDuringActiveScan(t *testing.T) {
 	for _, tc := range []convertSignalCase{
 		{name: "dry_run_cut", held: "e2e.a", after: []string{"e2e.b"}, args: []string{"-n", "convert", "hierarchy", "crc"},
 			stderr: "the groups before the cut were handled (-n: nothing was moved)"},
-		{name: "last_group", held: "e2e.zz", args: []string{"convert", "hierarchy", "crc"},
+		{name: "last_group", held: "e2e.zz", emptyHeld: true, args: []string{"convert", "hierarchy", "crc"},
 			stderr: "every group was handled", stdout: "Don't forget to set the new hash method in diablo.config", moved: true},
+		{name: "missing_source", held: "e2e.zz", args: []string{"convert", "hierarchy", "crc"},
+			stderr: "every group was handled", stdout: "Check the skipped groups before switching methods",
+			notStdout: "Don't forget to set the new hash method", moved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) { convertSignal(t, so, tc) })
 	}
@@ -361,13 +366,13 @@ func TestDoverctlConvertSignalDuringActiveScan(t *testing.T) {
 // the last group was handled said "every group was handled" without the "-n: nothing was moved"
 // that the message of a cut has. Input as last_group of TestDoverctlConvertSignalDuringActiveScan
 // with `doverctl -n convert hierarchy crc`. Expected: exit status 1, `every group was handled
-// (-n: nothing was moved)` on stderr, the reminder on stdout, the files below the group home
+// (-n: nothing was moved)` on stderr, no configuration reminder on stdout, the files below the group home
 // unchanged. **Fails** on c5de1d87 (the PR head): the old message, no reminder.
 func TestDoverctlConvertSignalDryRunLastGroup(t *testing.T) {
 	so := preloadShim(t, "scanhold", holdOpendirSource+scanHoldPart)
 	convertSignal(t, so, convertSignalCase{name: "dry_run_last_group", held: "e2e.zz",
 		args:   []string{"-n", "convert", "hierarchy", "crc"},
-		stderr: "every group was handled (-n: nothing was moved)", stdout: "Don't forget to set the new hash method in diablo.config"})
+		stderr: "every group was handled (-n: nothing was moved)", notStdout: "Don't forget to set the new hash method in diablo.config"})
 }
 
 // TestDoverctlConvertSignalMessages (D-311, #536 review r4, Haiku F1/F4, Opus N1): the message of
@@ -415,15 +420,17 @@ func TestDoverctlConvertSignalMessages(t *testing.T) {
 
 // convertSignalCase is one case of the convert signal tests.
 type convertSignalCase struct {
-	name   string
-	held   string   // the group with NB 4242
-	after  []string // groups created after it
-	args   []string
-	stderr string
-	stdout string
-	moved  bool // the over file of e2e.test is converted (else the files stay as they were)
+	name      string
+	held      string   // the group with NB 4242
+	emptyHeld bool     // the held group has no articles
+	after     []string // groups created after it
+	args      []string
+	stderr    string
+	stdout    string
+	moved     bool // the over file of e2e.test is converted (else the files stay as they were)
 
 	notStderr  string                          // must not be on stderr
+	notStdout  string                          // must not be on stdout
 	moreStdout []string                        // also on stdout
 	anyFiles   bool                            // the files below the group home are not checked
 	setup      func(t *testing.T, home string) // more files, before the run
@@ -440,6 +447,9 @@ func convertSignal(t *testing.T, so string, tc convertSignalCase) {
 		nb, ne := "=1", "=300"
 		if g == tc.held {
 			nb, ne = "="+scanHoldNB, "=4300"
+			if tc.emptyHeld {
+				ne = "=4241"
+			}
 		}
 		s.Run(t, "dgrpctl", "newgroup", g, "y")
 		s.Run(t, "dgrpctl", "adjust", g, "NB", nb)
@@ -508,6 +518,9 @@ func convertSignal(t *testing.T, so string, tc convertSignalCase) {
 	}
 	if tc.stdout != "" && !strings.Contains(stdout.String(), tc.stdout) {
 		t.Errorf("%s: no %q on stdout", cmdline, tc.stdout)
+	}
+	if tc.notStdout != "" && strings.Contains(stdout.String(), tc.notStdout) {
+		t.Errorf("%s: unexpected %q on stdout", cmdline, tc.notStdout)
 	}
 	for _, m := range tc.moreStdout {
 		if !strings.Contains(stdout.String(), m) {

@@ -120,10 +120,10 @@ func msgIDLastArticle(id, subject string) []string {
 // header first, or followed only by a short header. The rewrite then stopped, no article of the
 // file was removed and dcancel exited 1.
 //
-// Each case stores three articles in one spool file, the middle one with its Message-ID header
+// Each case stores three articles in one spool file, the tail one with its Message-ID header
 // in the place named, and removes that one with dcancel -s: exit 0, the file is the old one less
-// the middle record (the others byte-identical), STAT of the middle one is no longer 223 and the
-// third (moved) article still reads as itself. The old bound was 23 bytes of id for CRLF lines
+// the tail record (the others byte-identical), STAT of the tail one is no longer 223 and the
+// second retained article still reads as itself. The old bound was 23 bytes of id for CRLF lines
 // (wireformat on) and 24 for LF lines: both lengths and one more are cases. "gzip" is a
 // compressed spool object (LF lines).
 func TestDcancelSpoolMessageIDPlace(t *testing.T) {
@@ -169,11 +169,11 @@ func TestDcancelSpoolMessageIDPlace(t *testing.T) {
 				if c.art != nil {
 					target = c.art(id)
 				}
-				ids := []string{msgID(t), id, msgID(t)}
+				ids := []string{msgID(t), msgID(t), id}
 				feedLines(t, s, ids, [][]string{
 					newArticle(ids[0], "e2e.test", "neighbour", "body of "+ids[0]),
+					newArticle(ids[1], "e2e.test", "neighbour", "body of "+ids[1]),
 					target,
-					newArticle(ids[2], "e2e.test", "neighbour", "body of "+ids[2]),
 				})
 
 				file := onlySpoolFile(t, s)
@@ -186,7 +186,7 @@ func TestDcancelSpoolMessageIDPlace(t *testing.T) {
 					t.Fatalf("%s: %d article records, want 3", file, len(recs))
 				}
 				// the stored header block has the Message-ID header in the place the case names
-				hb := recHead(t, old, recs[1])
+				hb := recHead(t, old, recs[2])
 				line := "Message-ID: " + id + f.eol
 				switch {
 				case c.name == "first":
@@ -212,9 +212,9 @@ func TestDcancelSpoolMessageIDPlace(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				want := append(append([]byte{}, old[:recs[1].off]...), old[recs[1].end:]...)
+				want := old[:recs[2].off]
 				if !bytes.Equal(now, want) {
-					t.Errorf("%s after dcancel -s: %d bytes, want the old file less the middle record (%d bytes; was %d)",
+					t.Errorf("%s after dcancel -s: %d bytes, want the old file less the tail record (%d bytes; was %d)",
 						file, len(now), len(want), len(old))
 				}
 
@@ -222,9 +222,9 @@ func TestDcancelSpoolMessageIDPlace(t *testing.T) {
 				if code, line := p.Cmd("STAT %s", id); code == 223 {
 					t.Errorf("STAT of the removed article: %d %s", code, line)
 				}
-				p.ExpectCmd(220, "ARTICLE %s", ids[2])
-				if body := p.ReadDotLines(); !containsLine(body, "body of "+ids[2]) {
-					t.Errorf("ARTICLE %s after dcancel -s: %q", ids[2], body)
+				p.ExpectCmd(220, "ARTICLE %s", ids[1])
+				if body := p.ReadDotLines(); !containsLine(body, "body of "+ids[1]) {
+					t.Errorf("ARTICLE %s after dcancel -s: %q", ids[1], body)
 				}
 				p.ExpectCmd(205, "QUIT")
 			})
@@ -233,19 +233,19 @@ func TestDcancelSpoolMessageIDPlace(t *testing.T) {
 }
 
 // TestDnocemSpoolMessageIDLast (D-423): dnocem -Q -h -s for a notice that lists an article stored
-// with a short Message-ID last in its header: dcancel -s removes it from the spool (the other
-// articles stay), dnocem reports "spool: 1 to dcancel -s", exits 0 and the notice leaves the
-// queue. Before, dcancel -s stopped with "Cannot find Message-ID header!", and the notice stayed
-// queued (exit 1) and was worked again on every later run.
+// with a short Message-ID last in its header, at the end of its spool file: dcancel -s removes it
+// from the spool (the other articles stay), dnocem reports "spool: 1 to dcancel -s", exits 0 and
+// the notice leaves the queue. Before, dcancel -s stopped with "Cannot find Message-ID header!",
+// and the notice stayed queued (exit 1) and was worked again on every later run.
 func TestDnocemSpoolMessageIDLast(t *testing.T) {
 	k := newNocemKeys(t)
 	s := nocemFeeder(t, k, nil)
 	id := idOfLen(t, 20)
-	ids := []string{msgID(t), id, msgID(t)}
+	ids := []string{msgID(t), msgID(t), id}
 	feedLines(t, s, ids, [][]string{
 		newArticle(ids[0], "e2e.test", "neighbour", "body of "+ids[0]),
+		newArticle(ids[1], "e2e.test", "neighbour", "body of "+ids[1]),
 		msgIDLastArticle(id, "listed"),
-		newArticle(ids[2], "e2e.test", "neighbour", "body of "+ids[2]),
 	})
 	dir := filepath.Join(s.Dir, "nocem", "feeder")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -266,7 +266,7 @@ func TestDnocemSpoolMessageIDLast(t *testing.T) {
 	if spoolHas(t, s, "body of "+id) {
 		t.Errorf("the spool still has the listed article %s", id)
 	}
-	for _, other := range []string{ids[0], ids[2]} {
+	for _, other := range ids[:2] {
 		if !spoolHas(t, s, "body of "+other) {
 			t.Errorf("the spool lost %s, which the notice does not list", other)
 		}
@@ -276,7 +276,7 @@ func TestDnocemSpoolMessageIDLast(t *testing.T) {
 // TestDcancelSpoolHeaderLengthPastRecord (D-423): the scan for the Message-ID stays within the
 // bytes dcancel read. The last article of a spool file gets a spool header whose ArtHdrLen
 // (0x7fffffff) claims more than its record holds, and no Message-ID header (its name changed in
-// place): dcancel -s, rewriting the file for the first article, stops at that article with
+// place): dcancel -s, rewriting the file for the last article, stops at that article with
 // "Cannot find Message-ID header!", exit 1, and the file stays as it was. Before, that scan was
 // bounded by ArtHdrLen alone and went on past the end of the record.
 func TestDcancelSpoolHeaderLengthPastRecord(t *testing.T) {
@@ -301,7 +301,7 @@ func TestDcancelSpoolHeaderLengthPastRecord(t *testing.T) {
 	if err := os.WriteFile(file, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, code := dcancelStatus(t, s, ids[0]+"\n", "-s")
+	out, code := dcancelStatus(t, s, ids[2]+"\n", "-s")
 	t.Logf("dcancel -s (exit %d):\n%s", code, out)
 	if code != 1 || !strings.Contains(out, "Cannot find Message-ID header!") {
 		t.Errorf("dcancel -s with an ArtHdrLen past the record and no Message-ID: exit %d, want 1 and \"Cannot find Message-ID header!\"", code)

@@ -1000,6 +1000,7 @@ DeleteConnection(Connection *conn)
     }
 
     FreeControl(conn);
+    MZFree(conn);
     freePool(&conn->co_BufPool);
     freePool(&mpool);		/* includes Connection structure itself */
 }
