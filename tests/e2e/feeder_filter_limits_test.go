@@ -60,17 +60,18 @@ func TestFilterLabelsGrouprefLimits(t *testing.T) {
 
 // TestSpamFilterPostingHostLines (D-555): internalfilter N4 without a B part counts the articles
 // of one posting host that have the same number of body lines. 8 articles of 1 to 8 lines are
-// all stored; of 5 more with 9 lines each the first 3 are. 8 articles of a header-only feed, which
-// have no body, are all stored. The same with B4 alone, which counts copies of a body. Fails before
-// the fix: with N4 the number of lines was always 0, so the filter refused a host's articles from
-// the 4th on, and B4 took the header-only articles for copies, as they have the same Subject.
+// all stored; of 5 more with 9 lines each the first 3 are. An article with an empty body after 3 of
+// one line is stored, and so are 8 articles of a header-only feed, which have no body. The same with
+// B4 alone, which counts copies of a body. Fails before the fix: with N4 the number of lines was
+// always 0, which matched any number, so the filter refused a host's articles from the 4th on, and
+// B4 took the header-only articles for copies, as they have the same Subject.
 func TestSpamFilterPostingHostLines(t *testing.T) {
 	for _, filter := range []string{"N4", "B4"} {
 		s := spamSite(t, filter)
 		p := s.Peer(t)
 		offer := func(host string, lines int) int {
 			id := msgID(t)
-			art := newArticle(id, "e2e.test", "posting host", slices.Repeat([]string{"a line"}, lines)...)
+			art := newArticle(id, "e2e.test", host, slices.Repeat([]string{"a line"}, lines)...)
 			p.ExpectCmd(335, "IHAVE %s", id)
 			p.MustSend(client.Stuff(slices.Insert(art, 1, "NNTP-Posting-Host: "+host, "Bytes: 1000")))
 			code, _, err := p.ReadStatus()
@@ -79,12 +80,18 @@ func TestSpamFilterPostingHostLines(t *testing.T) {
 			}
 			return code
 		}
-		var full, head []int
+		var full, empty, head []int
 		for i := range 13 {
 			full = append(full, offer("gateway.example.com", min(i+1, 9)))
 		}
 		if want := append(slices.Repeat([]int{235}, 11), 437, 437); !slices.Equal(full, want) {
 			t.Errorf("%s: replies to 8 articles of 1 to 8 lines and 5 of 9 lines: %v, want %v", filter, full, want)
+		}
+		for _, lines := range []int{1, 1, 1, 0} {
+			empty = append(empty, offer("empty.example.com", lines))
+		}
+		if want := slices.Repeat([]int{235}, 4); !slices.Equal(empty, want) {
+			t.Errorf("%s: replies to 3 articles of one line and one with an empty body: %v, want %v", filter, empty, want)
 		}
 		p.ExpectCmd(250, "MODE HEADFEED")
 		for range 8 {
