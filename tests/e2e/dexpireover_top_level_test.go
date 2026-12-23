@@ -589,7 +589,9 @@ func tlCheckClean(t *testing.T, h *hfxSite, what, out string, allowed map[string
 // Input: the groups e2e.test, x.y, a.b and e2etop; readergrouphash <from>, dexpire.ctl
 // "*:x30:e4", 6 articles crossposted to all; dreaderd stopped, readergrouphash changed to <to>
 // (dgrpctl listgrouphashfile gives the new directory), dreaderd started, 6 more articles to all;
-// GROUP and OVER 1-12 of every group read, dreaderd stopped. Subtests hierarchy_to_full and
+// GROUP and OVER 1-12 of every group read, dreaderd stopped. For dexpireover, article 7
+// in the new layout is two days old so the one-day gap wait has elapsed.
+// Subtests hierarchy_to_full and
 // full_to_hierarchy, each with `dexpireover -a -v` and `doverctl -v clean` on a site of its own.
 // Expected: the old over file and data files d.0, d.4 of x.y and a.b are there with the same
 // bytes, and -v says "file of <group> in the directory of the other hierarchy layout, left alone:
@@ -679,6 +681,9 @@ func TestOverToolsTopLevelSwitch(t *testing.T) {
 				var out string
 				var err error
 				if tool == "dexpireover" {
+					for _, g := range moved {
+						hfxAge(t, filepath.Join(home, rel(g, sw.to)), []int{swArts + 1}, time.Now().Add(-48*time.Hour))
+					}
 					out, err = s.TryRun("dexpireover", "-a", "-v")
 				} else {
 					out, err = s.TryRun("doverctl", "-v", "clean")
