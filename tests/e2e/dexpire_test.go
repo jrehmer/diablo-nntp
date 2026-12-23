@@ -70,19 +70,28 @@ func newerSpoolDir(tb testing.TB, s *Site) {
 	}
 }
 
+// articleSpoolDir returns the directory of the article that was just stored below spool/news: the
+// newest one. diablo creates the directory of the current ten minutes at each connection, so
+// there is an older, empty one when a new ten minutes began after the start (D-530).
+func articleSpoolDir(tb testing.TB, s *Site) string {
+	tb.Helper()
+	dirs, _ := filepath.Glob(filepath.Join(s.Dir, "spool", "news", "D.*")) // sorted by time
+	if len(dirs) == 0 {
+		tb.Fatal("no spool directory after storing an article")
+	}
+	return dirs[len(dirs)-1]
+}
+
 // TestDexpireKeepsNewestDir: dexpire -a doesn't remove a spool's newest directory, even when
 // it is older than keeptime: diablo may be writing into it. The article in it stays
 // readable, and the next article is stored.
 func TestDexpireKeepsNewestDir(t *testing.T) {
 	s := NewSite(t, SiteOptions{SpoolCtl: "spool 00\n    minfree 1m\n    keeptime 1\nend\nmetaspool trad\n    spool 00\nend\nexpire * trad\n"})
 	id := s.Inject(t, "e2e.test", 1)[0]
-	dirs, _ := filepath.Glob(filepath.Join(s.Dir, "spool", "news", "D.*"))
-	if len(dirs) != 1 {
-		t.Fatalf("spool directories: %q, want one", dirs)
-	}
+	dir := articleSpoolDir(t, s)
 	time.Sleep(2 * time.Second)
 	out := s.Run(t, "dexpire", "-a", "-v")
-	if _, err := os.Stat(dirs[0]); err != nil {
+	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("newest spool directory removed by dexpire -a: %v\n%s", err, out)
 	}
 	if !strings.Contains(out, "Keeping") {
@@ -108,21 +117,18 @@ func TestDexpireKeepsHistoryOfUnremovedDir(t *testing.T) {
 	}
 	s := NewSite(t, SiteOptions{SpoolCtl: "spool 00\n    minfree 1m\n    keeptime 1\nend\nmetaspool trad\n    spool 00\nend\nexpire * trad\n"})
 	id := s.Inject(t, "e2e.test", 1)[0]
-	dirs, _ := filepath.Glob(filepath.Join(s.Dir, "spool", "news", "D.*"))
-	if len(dirs) != 1 {
-		t.Fatalf("spool directories: %q, want one", dirs)
-	}
+	dir := articleSpoolDir(t, s)
 	time.Sleep(2 * time.Second)
 	newerSpoolDir(t, s)
-	if err := os.Chmod(dirs[0], 0); err != nil {
+	if err := os.Chmod(dir, 0); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(dirs[0], 0o755) })
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
 	out := s.Run(t, "dexpire", "-a", "-v")
-	if err := os.Chmod(dirs[0], 0o755); err != nil {
+	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(dirs[0]); err != nil {
+	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("the directory that could not be entered is gone: %v\n%s", err, out)
 	}
 	if !strings.Contains(out, "was not removed") {

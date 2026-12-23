@@ -126,27 +126,28 @@ func outqTaken(got *collector, ids ...string) bool {
 	return !slices.ContainsFunc(ids, func(id string) bool { return !slices.Contains(have, id) })
 }
 
-// rtQueue is the queue of the label rt for a dnewslink run by hand: the test writes the
+// rtQueue is the queue of a label (rt, if not said otherwise) for a dnewslink run by hand: the test writes the
 // lines as diablo does and rotates as dspoolout does.
 type rtQueue struct {
-	t   *testing.T
-	dir string // dqueue
-	seq int    // the next queue file number
-	n   int    // the articles so far
+	t     *testing.T
+	dir   string // dqueue
+	label string // the name of the active queue file
+	seq   int    // the next queue file number
+	n     int    // the articles so far
 }
 
-// newRtQueue makes the empty active queue file dqueue/rt, and the spool file D.00000001/B.0001.
-func newRtQueue(t *testing.T, s *Site) *rtQueue {
+// newRtQueue makes the empty active queue file dqueue/rt (or that of label), and the spool file D.00000001/B.0001.
+func newRtQueue(t *testing.T, s *Site, label ...string) *rtQueue {
 	t.Helper()
 	dnlSpool(t, s)
-	q := &rtQueue{t: t, dir: filepath.Join(s.Dir, "dqueue")}
+	q := &rtQueue{t: t, dir: filepath.Join(s.Dir, "dqueue"), label: append(label, "rt")[0]}
 	q.create()
 	return q
 }
 
 func (q *rtQueue) create() {
 	q.t.Helper()
-	if err := os.WriteFile(filepath.Join(q.dir, "rt"), nil, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(q.dir, q.label), nil, 0o644); err != nil {
 		q.t.Fatal(err)
 	}
 }
@@ -157,7 +158,7 @@ func (q *rtQueue) add(file string) string {
 	q.t.Helper()
 	q.n++
 	id := fmt.Sprintf("<rt%d@e2e.test>", q.n)
-	f, err := os.OpenFile(filepath.Join(q.dir, "rt"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(filepath.Join(q.dir, q.label), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
 	if err != nil {
 		q.t.Fatal(err)
 	}
@@ -168,16 +169,16 @@ func (q *rtQueue) add(file string) string {
 	return id
 }
 
-// rotate renames dqueue/rt to the next number, writes the sequence file and makes a new
-// empty dqueue/rt.
+// rotate renames the active queue file to the next number, writes the sequence file and makes
+// a new empty one.
 func (q *rtQueue) rotate() {
 	q.t.Helper()
-	if err := os.Rename(filepath.Join(q.dir, "rt"), filepath.Join(q.dir, fmt.Sprintf("rt.S%05d", q.seq))); err != nil {
+	if err := os.Rename(filepath.Join(q.dir, q.label), filepath.Join(q.dir, fmt.Sprintf("%s.S%05d", q.label, q.seq))); err != nil {
 		q.t.Fatal(err)
 	}
 	q.seq++
 	line := fmt.Sprintf("%5d %5d %08x\n", 0, q.seq, time.Now().Unix())
-	if err := os.WriteFile(filepath.Join(q.dir, ".rt.seq"), []byte(line), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(q.dir, "."+q.label+".seq"), []byte(line), 0o644); err != nil {
 		q.t.Fatal(err)
 	}
 	q.create()

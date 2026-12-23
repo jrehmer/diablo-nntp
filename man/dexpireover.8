@@ -112,6 +112,9 @@ their lock cache every 30 seconds (approx).
 .B \-NB
 .PP
 Allow dexpireover to update the beginning article number in the active file.
+An unfilled number holds up this update until it falls outside the index
+or dexpireover can verify that a higher article number was received more
+than one day ago. A live overview entry still stops the update.
 This option is implied by -a.
 .PP
 .B \-n

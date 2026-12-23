@@ -349,7 +349,7 @@ OvCacheShrink(void)
  * lowered so the descriptors fit.  Each cached group holds its over.* file
  * and usually one data.* file, sometimes more (OvCacheShrink() lowers it
  * further when they do not fit).  The forks select() on their clients, so
- * all descriptors must stay below FD_SETSIZE as well as below
+ * all descriptors must stay below MAXFDS as well as below
  * RLIMIT_NOFILE; room is left for the clients, the spool servers and the
  * log files.  Computed once (dreaderd calls it at startup, before it forks).
  */
@@ -358,7 +358,7 @@ OverCacheLimit(void)
 {
     if (OvCacheMax == 0) {
 	struct rlimit rl;
-	long lim = FD_SETSIZE;
+	long lim = MAXFDS;
 	long cap;
 
 	if (getrlimit(RLIMIT_NOFILE, &rl) == 0 &&
@@ -1093,6 +1093,75 @@ LogOverviewDuplicate(Connection *conn, char *logbuf)
 	LogIncoming("%s d %s%s", conn->co_Auth.dr_Host, "", logbuf);
 }
 
+static void
+LogOverviewLate(Connection *conn, char *logbuf)
+{
+    char msg[1088];
+
+    snprintf(msg, sizeof(msg), "%s Xref number too old for overview", logbuf);
+    LogCmd(conn, 's', msg);
+    if (DRIncomingLogPat != NULL)
+	LogIncoming("%s s %s%s", conn->co_Auth.dr_Host, "", msg);
+}
+
+/*
+ * The active record has the full article number. Take its lock before
+ * the slot lock, as dgrpctl masscancel does. Sample NE after acquiring
+ * both locks so it can be compared with a slot that cannot change.
+ */
+static int
+LockOverviewSlot(OverInfo *ov, int lock, artno_t *endNo)
+{
+    const char *rec;
+    int recLen, r, error;
+
+    if (!DOpts.ReaderXRefSlaveHost)
+	return(hflock(ov->ov_OFd, 0, lock));
+    rec = KPDBReadRecord(KDBActive, ov->ov_Group, KP_LOCK_RO, &recLen);
+    if (rec == NULL) {
+	errno = EIO;
+	return(-1);
+    }
+    r = hflock(ov->ov_OFd, 0, lock);
+    error = errno;
+    if (r == 0)
+	*endNo = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
+    KPDBUnlock(KDBActive, rec);
+    errno = error;
+    return(r);
+}
+
+/* Called with the overview slot locked. It keeps only the low 31 bits. */
+static int
+OverviewSlotNewer(OverInfo *ov, artno_t artNo, artno_t endNo)
+{
+    const OverArt *old;
+    artno_t stored;
+
+    /* An article below the reader's current ring cannot be served, even
+     * when its low 31 bits are identical to the newest slot's number. */
+    if (endNo > artNo &&
+	(unsigned long long)endNo - (unsigned long long)artNo >
+	(unsigned long long)ov->ov_MaxArts)
+	return(1);
+
+    old = GetOverArt(ov, artNo, NULL);
+    if (!OA_ARTVALID(old))
+	return(0);
+    /* Interpret the stored low bits in the latest turn not above NE.
+     * Modular half-range ordering mistakes large forward jumps for old
+     * articles.  The current full range supplies the missing turn. */
+    stored = (endNo & ~(artno_t)OA_ARTNOMASK) |
+	((artno_t)old->oa_ArtNo & OA_ARTNOMASK);
+    if (stored > endNo)
+	stored -= (artno_t)OA_ARTNOMASK + 1;
+    /* A turn does not preserve slot numbers for every capacity (for
+     * example 5000).  An incongruent candidate is an obsolete epoch,
+     * not a newer record in this slot. */
+    return(stored > artNo &&
+	stored % ov->ov_MaxArts == artNo % ov->ov_MaxArts);
+}
+
 int
 WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xref, const char *art, int artLen, const char *msgid)
 {
@@ -1198,21 +1267,27 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	    return(OVER_SKIPPED_LONG);
 	}
 	/*
-	 * A duplicate needs no data file. Check the index before opening
+	 * A duplicate or late older record needs no data file. Check before opening
 	 * a file, then release it so the write path keeps its lock order.
 	 */
 	if (DOpts.ReaderXRefSlaveHost) {
 	    int duplicate;
+	    int newer;
+	    artno_t endNo;
 
-	    if (hflock(ov->ov_OFd, 0, XLOCK_SH) < 0) {
+	    if (LockOverviewSlot(ov, XLOCK_SH, &endNo) < 0) {
 		logit(LOG_ERR, "error locking overview index for %s: %s",
 		      group, strerror(errno));
 		goto data_error;
 	    }
 	    duplicate = OverviewDuplicate(ov, artNo, hv);
+	    newer = OverviewSlotNewer(ov, artNo, endNo);
 	    hflock(ov->ov_OFd, 0, XLOCK_UN);
-	    if (duplicate) {
-		LogOverviewDuplicate(conn, logbuf);
+	    if (duplicate || newer) {
+		if (newer)
+		    LogOverviewLate(conn, logbuf);
+		else
+		    LogOverviewDuplicate(conn, logbuf);
 		PutOverInfo(ov);
 		return(0);
 	    }
@@ -1294,12 +1369,29 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	     */
 	    OverArt ovart = { 0 };
 	    off_t ovpos = 0;
-	    int locked = (hflock(ov->ov_OFd, 0, XLOCK_EX) == 0);
+	    artno_t endNo = 0;
+	    int locked = (LockOverviewSlot(ov, XLOCK_EX, &endNo) == 0);
 	    int lockerr = errno;
 
-	    if (locked)
+	if (locked) {
+		int newer;
 		(void)GetOverArt(ov, artNo, &ovpos);
-	    else
+		newer = DOpts.ReaderXRefSlaveHost ?
+		    OverviewSlotNewer(ov, artNo, endNo) : 0;
+
+		if (newer > 0) {
+		    if (DOpts.ReaderXOverMode != 2 && ftruncate(hfd, pos) < 0)
+			logit(LOG_ERR, "error rolling back overview data for %s: %s",
+			    group, strerror(errno));
+		    hflock(ov->ov_OFd, 0, XLOCK_UN);
+		    LogOverviewLate(conn, logbuf);
+		    hflock(hfd, 0, XLOCK_UN);
+		    PutOverInfo(ov);
+		    if (xtmp)
+			zfree(&conn->co_MemPool, xtmp, xtmpLen);
+		    return(0);
+		}
+	} else
 		ovpos = -1;	/* take the error path below */
 
 	    ovart.oa_ArtNo = OA_ARTNOSET(artNo);
@@ -1321,6 +1413,19 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 		ovart.oa_Lines = conn->co_BodyLines + 1;
 	    else if (conn->co_LinesHeader >= 0)
 		ovart.oa_Lines = conn->co_LinesHeader + 1;
+
+	    /*
+	     * A trackonly row has no Xref to tell dexpireover which turn
+	     * of the 31-bit number arrived. Above the first turn use zero
+	     * header length (older writers counted the nonempty article),
+	     * and keep the full number in the two unused overview counts.
+	     * A cancel overwrites oa_ArtNo, so keep the low bits too.
+	     */
+	    if (DOpts.ReaderXOverMode == 2 && artNo > OA_ARTNOMASK + 1) {
+		ovart.oa_Bytes = 0;
+		ovart.oa_Lines = OA_ARTNOSET(artNo);
+		ovart.oa_ArtSize = (artNo >> 31) + INT_MIN;
+	    }
 
 	    if (ovpos < 0 ||
 		FilePreAllocSpace(ov->ov_OFd, ovpos, prealloc_ov,
@@ -1718,6 +1823,7 @@ GetOverRecord(OverInfo *ov, artno_t artno, int *plen, int *alen, int *plines, Ti
      * numbers k * 2^31 (OA_ARTNOEQ): a record has a time received (D-344).
      */
     if (oa == NULL || ! OA_ARTNOEQ(artno, oa->oa_ArtNo) || !OA_ARTVALID(oa) ||
+	(oa->oa_SeekPos == -1 && oa->oa_Bytes == 0) ||
 	oa->oa_Bytes > OVER_HMAPSIZE / 2) {
 	if (plen)
 	    *plen = 0;
@@ -2505,7 +2611,7 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
     int count = 0;
     int hfd;
     int tmpfd, zfd;
-    unsigned char *zmap, *tmpmap, *zpos;
+    unsigned char *zmap, *tmpbuf, *zpos;
     size_t hl;
     char tmpfile[256];
     struct stat st;
@@ -2606,67 +2712,54 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 			    close(tmpfd);
 			    tmpfd = -1;
 		        } else {
-		            /* a mapping past the end of the file would fault */
-		            if (ftruncate(tmpfd, zlen) < 0)
-		                tmpmap = NULL;
-		            else
-		                tmpmap = xmap(NULL, zlen, PROT_READ|PROT_WRITE, MAP_SHARED, tmpfd, 0);
-	    	            if (! tmpmap) {
-		                logit(LOG_ERR, "Unable to xmap for gztmp %s/%s: %s",
-			            MyGroupHome,
-		                    gfname,
-		                    strerror(errno)
-		                );
-			        xunmap((void *)zmap, st.st_size);
-			        hfd = -1;
-			        close(tmpfd);
-				tmpfd = -1;
+		            /* Inflate in memory: filling a sparse mapped file on a full
+		             * temporary filesystem can kill this process with SIGBUS. */
+		            tmpbuf = malloc(zlen);
+		                if (!tmpbuf) {
+		                logit(LOG_ERR, "Unable to allocate gztmp for %s/%s: %s",
+		                    MyGroupHome, gfname, strerror(errno));
+		                xunmap((void *)zmap, st.st_size);
+		                hfd = -1;
+		                close(tmpfd);
+		                tmpfd = -1;
 		            } else {
-				// handle gzip headers
-				hl = gzHeaderLen(zmap, st.st_size);
-				bzero(&z, sizeof(z));
-				if (hl == 0) {
-				    z.msg = "bad gzip header";
-				    code = Z_DATA_ERROR;
-				} else {
-				// begin uncompress
-			        z.next_in = zmap + hl;
-			        z.avail_in = st.st_size - hl;
-    
-			        z.next_out = tmpmap;
-			        z.avail_out = zlen;
-
-//				z.zalloc = zalloc;
-//				z.zfree = zfree;
-//				z.opaque = &SysMemPool;
-    
-				inflateInit2(&z, -MAX_WBITS);
-			        code = inflate(&z, Z_FINISH);
-				inflateEnd(&z);
-				}
-    
-			        if (code != Z_STREAM_END) {
-				    logit(LOG_ERR, "inflate error (%i) for gzcat %s/%s: %s",
-				        code, 
-			                MyGroupHome,
-		                        gfname,
-				        z.msg
-				    );
-			            xunmap((void *)zmap, st.st_size);
-			            xunmap((void *)tmpmap, zlen);
-				    hfd = -1;
-				    close(tmpfd);
-				    tmpfd = -1;
-			        } else {
-			            xunmap((void *)zmap, st.st_size);
+		                hl = gzHeaderLen(zmap, st.st_size);
+		                bzero(&z, sizeof(z));
+		                if (hl == 0) {
+		                    z.msg = "bad gzip header";
+		                    code = Z_DATA_ERROR;
+		                } else {
+		                    z.next_in = zmap + hl;
+		                    z.avail_in = st.st_size - hl;
+		                    z.next_out = tmpbuf;
+		                    z.avail_out = zlen;
+		                    inflateInit2(&z, -MAX_WBITS);
+		                    code = inflate(&z, Z_FINISH);
+		                    inflateEnd(&z);
+		                }
+		                if (code == Z_STREAM_END && z.total_out != zlen)
+		                    code = Z_DATA_ERROR;
+		                if (code == Z_STREAM_END &&
+		                    OverWriteAt(tmpfd, tmpbuf, zlen, 0) < 0) {
+		                    logit(LOG_ERR, "Unable to write gztmp for %s/%s: %s",
+		                        MyGroupHome, gfname, strerror(errno));
+		                    code = Z_ERRNO;
+		                }
+		                if (code != Z_STREAM_END) {
+		                    if (code != Z_ERRNO)
+		                        logit(LOG_ERR, "inflate error (%i) for gzcat %s/%s: %s",
+		                            code, MyGroupHome, gfname,
+		                            z.msg ? z.msg : "bad length");
+		                    hfd = -1;
+		                    close(tmpfd);
+		                    tmpfd = -1;
+		                } else {
 		                    hfd = tmpfd;
-				    gzTemp = 1;
-
-//				    od->od_HMapBase = tmpmap;
-//				    od->od_HMapBytes = zlen;
-			            xunmap((void *)tmpmap, zlen);
-			        }
-			    }
+		                    gzTemp = 1;
+		                }
+		                free(tmpbuf);
+		                xunmap((void *)zmap, st.st_size);
+		            }
 			}
 		    }
 

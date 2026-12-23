@@ -133,7 +133,10 @@ Specifies that any groups not found on the remote NNTP host be DELETED from
 the local KP database.  Groups outside a wildcard specification are not 
 effected.
 Nothing is deleted when a line of the list was skipped because it was over
-4095 bytes: the list is incomplete, and the line may have named a local group.
+4095 bytes or a matching active line was skipped for a missing or extra
+field, an invalid group name, or a negative or malformed article number.
+The list is incomplete, and the line may have named a local group.
+An article number above the supported range protects only its group.
 With -G, groups are deleted only when the last line of the file that is not
 blank is a line with only a "." (and the file was read without error), so
 that a file that was cut short does not delete the groups it no longer names;
@@ -180,13 +183,15 @@ by the program.
 Turn on debugging.  An optional debug level may be specified.
 .PP
 .B \-n#
-When syncing the end article number (see -N option), increase the local
+When syncing the end article number (see -N and -X), increase the remote
 value by this number before storing it. WARNING: Setting this value
 too high can cause all your current overview records to expire in
 the next dexpireover run as it is equivalent to receiving that
-number of extra articles - rather sync slowly by using a small
-value (e.g: 10) per dexpireover run. This value is applied to either/both of
-NX and NE fields, depending on the -N options used.
+number of extra articles. A small value does not limit the jump to the
+remote number; use -P to limit the increase. This value applies to NE
+when -N selects the end number and to NX when -X selects feeder numbering.
+The addition applies only when the number would otherwise be updated.
+If the local and remote numbers are equal, the number stays unchanged.
 .PP
 .B \-P#
 When syncing the end article number (see -N option), don't increase

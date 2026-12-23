@@ -24,6 +24,7 @@ Prototype int MZInit(Connection *conn, MBufHead *mh, int level);
 Prototype void MZWrite(Connection *conn, const void *data, int len);
 Prototype void MZPrintf(Connection *conn, const char *ctl, ...);
 Prototype void MZFinish(Connection *conn);
+Prototype void MZFree(Connection *conn);
 Prototype void MBWriteDecode(MBufHead *mh, const char *data, int len);
 Prototype void MBCopy(MBufHead *m1, MBufHead *m2);
 Prototype void MBPrintf(MBufHead *mh, const char *ctl, ...);
@@ -271,6 +272,7 @@ MZInit(Connection *conn, MBufHead *mh, int level)
     z_streamp ZStream;
     int r;
 
+    MZFree(conn);		/* a reply before that did not end */
     conn->co_TMZBufP = mh;
     if (! ((ZStream = zalloc(&SysMemPool, sizeof(z_stream))))) {
 	logit(LOG_CRIT, "MZInit: unable to zalloc z_stream");
@@ -360,6 +362,21 @@ MZFinish(Connection *conn)
     zfree(&SysMemPool, conn->co_ZStream, sizeof(z_stream));
     conn->co_ZStream = NULL;
     conn->co_TMZBufP = NULL;
+}
+
+/*
+ * MZFree() - free the deflate state of an XZVER reply that MZFinish() did not
+ *	      end (the connection was closed in the middle of the list, D-253).
+ */
+
+void
+MZFree(Connection *conn)
+{
+    if (conn->co_ZStream != NULL) {
+	deflateEnd(conn->co_ZStream);
+	zfree(&SysMemPool, conn->co_ZStream, sizeof(z_stream));
+	conn->co_ZStream = NULL;
+    }
 }
 
 /*
