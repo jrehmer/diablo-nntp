@@ -2213,6 +2213,19 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 	    }
 
 	    /*
+	     * IFILTER, ISPAM and ESPAM take the limits of a groupdef they
+	     * refer to (arttypes, maxsize, maxcross and so on) as they take
+	     * its groups (D-554).  Not from the first node, the implicit
+	     * groupref to GLOBAL: its limits are defaults for the feeds.
+	     */
+	    if (IFBase)
+		resolveDefaults(IFBase, IFBase->nf_FilterBase->no_Next);
+	    if (ISBase)
+		resolveDefaults(ISBase, ISBase->nf_FilterBase->no_Next);
+	    if (ESBase)
+		resolveDefaults(ESBase, ESBase->nf_FilterBase->no_Next);
+
+	    /*
 	     * The largest 'textbinary' of a load of every label.  A
 	     * connection's process loads only its own label, but measures
 	     * its articles for the feeds (FeedTextBinaryMax()), and keeps
