@@ -1434,7 +1434,8 @@ DoAccept(int lfd)
 		    sigprocmask(SIG_SETMASK, &forkSaved, NULL);
 
 		flushFeeds(1);	/* close feed descriptors without flushing */
-		CloseIncomingLog();
+		/* 0: a "|prog" log program belongs to the master (D-539) */
+		CloseIncomingLog(0);
 		ClosePathLog(0);
 		CloseArtLog(0);
 		DiabFilterClose(0);
@@ -1442,7 +1443,13 @@ DoAccept(int lfd)
 		if (HasStatusLine)
 		    stprintf("%s", addrst);
 
-		CloseLog(NULL, 1);
+		CloseLog(NULL, 0);
+		/*
+		 * The loop below closes the descriptor of syslog() too: without
+		 * closelog() a later syslog() writes to whatever has its number
+		 * then, such as the peer's connection (D-540).
+		 */
+		closelog();
 		CloseRetain();
 
 		for (i = 0; i < MaxFds; ++i) {
@@ -5301,7 +5308,7 @@ DoCommand(int ufd)
 		    fprintf(fo, "211 Flushing feeds\n");
 		    fflush(fo);
 		    flushFeeds(0);
-		    CloseIncomingLog();
+		    CloseIncomingLog(1);
 		    ClosePathLog(1);
 		    CloseArtLog(1);
 		} else if (strcmp(s1, "pause") == 0) {
