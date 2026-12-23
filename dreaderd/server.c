@@ -987,6 +987,12 @@ NNServerRequest(Connection *conn, const char *grp, const char *msgid, const int 
 
     FD_CLR(conn->co_Desc->d_Fd, &RFds);
 
+    /*
+     * One that no server may take is answered now: QueueServerRequests()
+     * may not get to it while all servers are busy.
+     */
+    if (refuseServerRequest(sreq, (req == SREQ_POST) ? THREAD_POST : THREAD_SPOOL))
+	return;
     if (req == SREQ_RETRIEVE || req == SREQ_HDR) {
 	*PSRead = sreq;
 	PSRead = &sreq->sr_Next;
