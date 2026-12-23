@@ -2,6 +2,7 @@ TestAccessAuthNotDefined 0.24
 TestAccessCacheAuthDefLayout 0.07
 TestAccessCacheOldLDAPAuthdefRefused 0.08
 TestAccessCacheWithStdinClosed 0.27
+TestAccessCheckNotLogged 0.30
 TestAccessCheckOption 0.09
 TestAccessDefUnknownOption 0.79
 TestAccessErrorFixedInPlaceSameSecond 5.27

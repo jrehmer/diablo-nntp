@@ -100,6 +100,28 @@ func TestAccessCheckOption(t *testing.T) {
 	wantVserverGreeting(t, s, "200 ", "greeting after the checks")
 }
 
+// TestAccessCheckNotLogged (D-535): dreaderd -t logs nothing about dreader.access, also when a
+// message about diablo.config itself (the old setting path_dnntpspool) has opened the general log
+// before: a file, or syslog, where the log then stayed (a preloaded syslog() writes to a file).
+func TestAccessCheckNotLogged(t *testing.T) {
+	so := preloadShim(t, "syslogfile", syslogFileSource)
+	for name, pat := range map[string]string{"file": "%s/general.log", "syslog": "SYSLOG"} {
+		s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true, Access: DefaultReaderAccess + "acess 192.0.2.1 rp\n",
+			Config: map[string]string{"path_generallog": pat, "path_dnntpspool": "%s/old.ctl"}})
+		logf := filepath.Join(s.Dir, "log", "general.log") // where the site's general log is, too
+		os.Remove(logf)
+		cmd := exec.Command(filepath.Join(s.Bin, "dreaderd"), "-t", "-p", PathHost, "-h", PathHost)
+		cmd.Env = append(append(os.Environ(), s.Env...), lockFaultEnv(so), "SYSLOG_FILE="+logf)
+		out, _ := cmd.CombinedOutput()
+		if code := cmd.ProcessState.ExitCode(); code != 1 || !strings.Contains(string(out), "acess in line 13") {
+			t.Errorf("%s: dreaderd -t: exit status %d and %q, want 1 and the error", name, code, out)
+		}
+		if log := generalLog(s); !strings.Contains(log, "path_dnntpspool is no longer used") || strings.Contains(log, "access") {
+			t.Errorf("%s: want the message about diablo.config in the log and nothing about dreader.access:\n%s", name, log)
+		}
+	}
+}
+
 // TestDiabloCtlAccessCheck (D-535): with an error in dreader.access diablo-ctl restart and check
 // print it and have the exit status 1, and the running dreaderd is not stopped. With the error
 // corrected both succeed. Without the check restart stopped dreaderd, which then did not start.
