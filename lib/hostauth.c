@@ -134,6 +134,10 @@ LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd)
 	char buf[PATH_MAX];
 	int count = 0;
 
+	/* Let stop end an old rebuild before it publishes an outdated cache.
+	 * Only the forked child inherited the feeder's shutdown handler. */
+	if (t != 0)
+	    rsignal(SIGTERM, SIG_DFL);
 	/* A slow lookup must not keep either listener after the master exits. */
 	if (lfd >= 0)
 	    close(lfd);

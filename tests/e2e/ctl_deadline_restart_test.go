@@ -316,6 +316,47 @@ func TestDiabloCtlUnknownStatusSkipsOptionalTrim(t *testing.T) {
 	f.helperGone(t, "diablo", "status")
 }
 
+// A status reply can arrive from a feeder that has already accepted exit.
+// Check all three places that can report a successful start.
+func TestDiabloCtlStartWhileExiting(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		trim   string
+		events string
+	}{
+		{"initial", "no", "status diablo\n"},
+		{"trim", "yes", "status diablo\nstatus diablo\n"},
+		{"after-launch", "no", "status diablo\nstart diablo\nstatus diablo\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCtlFixture(t)
+			f.extra(t, "DIABLO_DKP_TRIM="+tc.trim+"\n")
+			if tc.name != "initial" {
+				f.put(t, "absent", "", 0600)
+			}
+			f.put(t, "bin/dicmd", `#!/bin/sh
+echo "$1 diablo" >>"$CTL_FIXTURE/events"
+if [ -f "$CTL_FIXTURE/absent" ]; then
+ rm -f "$CTL_FIXTURE/absent"
+ exit 1
+fi
+echo "211 Paused=0 Exiting=1 Forks=1 NFds=6 MaxFds=10"
+`, 0700)
+			out, code := f.run(t, "start", "diablo")
+			if code != 1 || !strings.Contains(out, "diablo is still shutting down") {
+				t.Errorf("start: got %d and %q, want 1 and a shutdown warning", code, out)
+			}
+			b, err := os.ReadFile(filepath.Join(f.dir, "events"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(b) != tc.events {
+				t.Errorf("events %q, want %q", b, tc.events)
+			}
+		})
+	}
+}
+
 func TestDiabloCtlOptionalTrimRechecksSelectedDaemon(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
