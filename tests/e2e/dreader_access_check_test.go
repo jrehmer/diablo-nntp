@@ -59,7 +59,7 @@ func TestAccessCheckOption(t *testing.T) {
 		code         int
 		want         string
 	}{
-		{"good", DefaultReaderAccess, nil, 0, "dreaderd: no errors in " + access + "\n"},
+		{"good", DefaultReaderAccess, nil, 0, "dreaderd: a start would accept " + access + "\n"},
 		{"bad", DefaultReaderAccess + "acess 192.0.2.1 rp\n", nil, 1,
 			"dreaderd: dreader.access: Invalid access definition : acess in line 13\n" + refused},
 		{"long_host_name", DefaultReaderAccess, []string{"-h", strings.Repeat("a", 300)}, 1,

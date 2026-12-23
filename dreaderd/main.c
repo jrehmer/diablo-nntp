@@ -995,7 +995,7 @@ main(int ac, char **av)
     if (AccessCheck) {
 	InstallAccessCache();
 	if (AccessStart == 0)
-	    printf("dreaderd: no errors in %s\n", PatLibExpand(DReaderAccessPat));
+	    printf("dreaderd: a start would accept %s\n", PatLibExpand(DReaderAccessPat));
 	exit(AccessStart ? 1 : 0);
     }
 
