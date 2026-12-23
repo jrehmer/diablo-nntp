@@ -178,6 +178,7 @@ localArticleFailed(Connection *conn, const char *why)
     /* dfa_InHdr is 0 at the start of a header line; JMPBDY has sent the status line only */
     int inLine = (dfa->dfa_InHdr == INBODY) ? dfa->dfa_LF != CRLF :
       (dfa->dfa_InHdr != 0 && dfa->dfa_InHdr != JMPBDY) ;
+    int afterCR = (dfa->dfa_LF == CR) ;	/* the CR of its line end is out already */
 
     logit(LOG_ERR, "localspool of %s: cannot send article %s from its file: %s",
       conn->co_Desc->d_Id, sreq->sr_MsgId, why) ;
@@ -186,7 +187,7 @@ localArticleFailed(Connection *conn, const char *why)
       NNFinishSReq(conn, NULL, 0) ;
     } else if (sreq->sr_SpoolOutput) {
       if (inLine)
-          MBWrite(&sreq->sr_CConn->co_ArtBuf, "\r\n", 2) ;
+          MBPrintf(&sreq->sr_CConn->co_ArtBuf, "%s", afterCR ? "\n" : "\r\n") ;
       NNFinishInterruptedSpool(conn) ;
     } else {
       MBFree(&sreq->sr_CConn->co_ArtBuf) ;
