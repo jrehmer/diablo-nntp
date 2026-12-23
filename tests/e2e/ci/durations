@@ -924,6 +924,7 @@ TestReaderAuthinfoNotLogged 0.10
 TestReaderAuthRejectKeepsMaster 4.50
 TestReaderBindHostPort 0.05
 TestReaderBodyByMessageIdNumber 0.07
+TestReaderBusyServerOfBetterPriority 4.32
 TestReaderByteLimitRateLimitNoSpin 5.63
 TestReaderByteLimitStopsPipelined 0.06
 TestReaderCacheAgeLimitAsksSpool 2.06
@@ -945,6 +946,8 @@ TestReaderCommandLongLine 0.23
 TestReaderConformanceAuthinfo 21.53
 TestReaderControlCancelNoNewsgroups 0.07
 TestReaderControlLogLockFailure 0.47
+TestReaderEqualPostsMemory 1.55
+TestReaderForksZeroTakesFeeds 0.36
 TestReaderLargeArtnums 0.30
 TestReaderLargeArtnumsAlias 0.14
 TestReaderLargeArtnumsDataFileOnce 0.42
@@ -1050,6 +1053,7 @@ TestReaderLogcmdMasksPassword 0.07
 TestReaderLoginsQueueForDNSWorker 0.06
 TestReaderLongLineAtLimit 0.11
 TestReaderLongLineClosed 0.06
+TestReaderMaxConnPerVsAlone 0.84
 TestReaderModeratorGetsNoInjectionInfo 0.07
 TestReaderNewnewsKeepsSelectedGroup 0.07
 TestReaderNewnewsManyMissingGroupsSmallStack 0.54
@@ -1102,6 +1106,7 @@ TestReaderPostRefusesInjected 0.07
 TestReaderPostReservedControlPermission 0.05
 TestReaderPostReservedGroups 0.52
 TestReaderPostRFC5537Default 0.45
+TestReaderPostServerStopsAnswering 95.00
 TestReaderPostTrailerEmptyAccepted 0.05
 TestReaderPostTrailerIgnored 0.19
 TestReaderProxyFromAllowlist 0.39
@@ -1114,17 +1119,22 @@ TestReaderRadiusMessageAuthenticator 0.12
 TestReaderRadiusNativeConfig 0.14
 TestReaderRadiusServerDown 2.29
 TestReaderRangeBeyondLimit 0.07
+TestReaderRateLimitRangeHighRate 0.57
 TestReaderRateLimitTaxCountsFeed 3.93
 TestReaderReadErrorLogged 0.20
 TestReaderReadsGzipData 0.14
+TestReaderRefusedGroupPostsMemory 1.65
 TestReaderRepeatedGroupNotActive 0.06
 TestReaderRepeatedGroupOneNumber 0.09
 TestReaderRepeatedGroupXrefSlave 0.07
 TestReaderReplyCodes 0.07
+TestReaderRequestNoServerMayTake 5.60
+TestReaderServerTimeoutAfterOutage 17.00
 TestReaderSessionTimeoutFeedNotReadingClosed 79.33
 TestReaderSessionTimeoutListWhole 7.02
 TestReaderSessionTimeoutQueuedReply 7.50
 TestReaderSessionTimeoutSpoolArticleWhole 4.97
+TestReaderSpoolLineTooLong 12.00
 TestReaderStatusActFeedApart 0.07
 TestReaderSigchldIgnoredWorkerReplaced 11.23
 TestReaderStatusFileWriteRate 15.42
