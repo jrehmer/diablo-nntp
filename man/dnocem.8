@@ -237,6 +237,10 @@ location on its standard input; its output goes to dnocem's.  Off unless
 given: rewriting spool files while diablo writes to them is not
 recommended (see
 .BR dcancel (8)).
+Articles stay in the spool until they expire there when removing them
+would move an article that is kept; with
+.B \-h
+that is no error.
 .PP
 The feeder actions need the history; dnocem refuses them when there is no
 history file.
@@ -371,7 +375,8 @@ groups named and other groups not in the active file; records found
 cancelled by an earlier run; history: expired,
 not in the history, refused ahead; spool: handed to dcancel, and, when
 dcancel failed, its exit status if there is one); for a
-refused notice the reason.  A dry run's lines
+refused notice the reason.  When dcancel left articles in the spool, a
+line before it says so.  A dry run's lines
 start with "dry run:".
 .SH "EXIT STATUS"
 0 when every notice was read and handled, whether it was accepted or
@@ -387,7 +392,7 @@ get, or exiting with another status than
 0 or 1 without a signature status line) or its temporary file, no history for a feeder action, the history,
 the reader's active file, an overview index that cannot be opened or
 updated, or an overview data file that cannot be opened or read, or
-dcancel exiting with another status than 0 or without an exit status
+dcancel exiting with another status than 0 (or 2 with \fB\-h\fP) or without an exit status
 dnocem can get.  With
 .B \-Q
 also 1 when the queue or its lock file cannot be opened, and when a

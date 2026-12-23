@@ -13,7 +13,7 @@ import (
 // "spool: 1 to dcancel -s, which failed (exit 1)". The history part reports the history
 // alone. Before, the line said "spool: 0 to dcancel -s" (as if nothing had been handed over) and
 // "history: ..., errors" though every history update had worked. Here dcancel -s stops at a
-// damaged spool header of the third article in the file (as in D-108's test), after it left the
+// damaged spool header of the second article in the file (as in D-108's test), after it left the
 // listed first article out of its copy; the notice stays queued (exit 1), as before.
 func TestDnocemSpoolFailureSummary(t *testing.T) {
 	k := newNocemKeys(t)
@@ -21,15 +21,15 @@ func TestDnocemSpoolFailureSummary(t *testing.T) {
 	ids := s.Inject(t, "e2e.test", 3)
 
 	// Articles are ASCII, so the magic bytes of a spool header (0xff 0x99) occur only in headers.
-	spool := spoolFileOf(t, s, ids[2])
+	spool := spoolFileOf(t, s, ids[1])
 	b, err := os.ReadFile(spool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := bytes.Index(b, []byte(ids[2]))
+	at := bytes.Index(b, []byte(ids[1]))
 	start := bytes.LastIndex(b[:at], []byte{0xff, 0x99})
 	if start <= 0 {
-		t.Fatalf("no spool header of a later article before %s in %s", ids[2], spool)
+		t.Fatalf("no spool header of a later article before %s in %s", ids[1], spool)
 	}
 	b[start] = 0 // Magic1: dcancel stops with "Invalid article header"
 	if err := os.WriteFile(spool, b, 0o644); err != nil {

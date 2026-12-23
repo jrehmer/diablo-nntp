@@ -105,7 +105,7 @@ typedef struct NcmStats {
     int		hi_Refused;	/* expired entries added (-p)		*/
     int		hi_Errors;
     int		sp_Handed;	/* Message-IDs given to dcancel -s	*/
-    int		sp_Failed;	/* dcancel -s did not exit 0		*/
+    int		sp_Failed;	/* dcancel -s failed (SpoolRemove())	*/
     int		sp_Status;	/*  its exit status, -1 if none	*/
 } NcmStats;
 
@@ -1716,7 +1716,8 @@ FeederActions(Notice *n, NcmStats *st)
  * SpoolRemove() - run "dcancel -s" (diablo's home dbin/dcancel, with -C
  *		   if dnocem got one) with the Message-IDs on its standard
  *		   input; its output goes to dnocem's.  Returns 0 if it
- *		   exited 0.  *handed is set to the number of Message-IDs
+ *		   exited 0, or with -h 2 (it left articles in the spool,
+ *		   see below).  *handed is set to the number of Message-IDs
  *		   written to its input (0 if it was not started), *status
  *		   to its exit status (-1 if it was not started, did not
  *		   exit, or its status could not be had: a failure too).
@@ -1782,6 +1783,21 @@ SpoolRemove(char **ids, int nids, int *handed, int *status)
     }
     if (WIFEXITED(wstatus))
 	*status = WEXITSTATUS(wstatus);
+    if (*status == 2 && HistoryOpt) {
+	/*
+	 * No error, but dcancel left at least one spool file as it was: a
+	 * kept article would have moved in it, and queued feeds hold its
+	 * offset.  Trying again helps only once the articles after it are
+	 * gone.  FeederActions() has expired the history entries of all these
+	 * Message-IDs, so diablo serves none of the articles (a copy queued
+	 * for another server may still be sent), and dexpire removes them
+	 * with their spool directory: done.  Without -h (by hand only, diablo
+	 * gives -h with -s) they would still be served: an error, below.
+	 */
+	ncmLog(LOG_NOTICE, "%s -s left one or more articles in the spool until they expire there",
+	    DcancelPath);
+	return(0);
+    }
     if (*status != 0) {
 	ncmLog(LOG_ERR, "%s -s exited with status %d", DcancelPath, *status);
 	ExitCode = 1;

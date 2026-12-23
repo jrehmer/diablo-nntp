@@ -38,27 +38,27 @@ func dcancelStatus(t *testing.T, s *Site, in string, args ...string) (string, in
 	return string(out), 0
 }
 
-// D-67: dcancel -a and -s: cancelling the first of three articles stored in one spool file must leave the
-// other two readable.
+// D-67: dcancel -a and -s: cancelling the last of three articles stored in one spool file
+// leaves the other two readable at their unchanged offsets.
 func TestDcancelSpoolOnlyUpdatesHistory(t *testing.T) {
 	for _, mode := range []string{"-a", "-s"} {
 		t.Run(mode, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{})
 			ids := s.Inject(t, "e2e.test", 3)
-			out := dcancelRun(t, s, ids[0]+"\n", mode)
+			out := dcancelRun(t, s, ids[2]+"\n", mode)
 			t.Logf("dcancel %s:\n%s", mode, out)
 			p := s.Peer(t)
 			for i, id := range ids {
 				code, line := p.Cmd("STAT %s", id)
 				t.Logf("STAT %d -> %d %s", i, code, line)
-				if i > 0 && code != 223 {
+				if i < 2 && code != 223 {
 					t.Errorf("article %d (%s) after dcancel %s: %d %s", i, id, mode, code, line)
 				}
-				if i == 0 && code == 223 {
+				if i == 2 && code == 223 {
 					t.Errorf("cancelled article still there: %d %s", code, line)
 				}
 			}
-			for i, id := range ids[1:] {
+			for i, id := range ids[:2] {
 				code, line := p.Cmd("ARTICLE %s", id)
 				t.Logf("ARTICLE %d -> %d %s", i+1, code, line)
 				if code == 220 {
@@ -71,4 +71,3 @@ func TestDcancelSpoolOnlyUpdatesHistory(t *testing.T) {
 		})
 	}
 }
-
