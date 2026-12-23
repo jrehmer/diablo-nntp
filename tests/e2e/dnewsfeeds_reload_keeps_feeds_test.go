@@ -224,10 +224,13 @@ func TestNewsfeedsReload(t *testing.T) {
 	})
 }
 
-// TestFeederNeedsNewsfeeds (D-536): without dnewsfeeds, or without a file it includes, diablo
+// TestFeederNeedsNewsfeeds (D-536): when dnewsfeeds or a file it includes cannot be read, diablo
 // does not start, and the general log says why.
 func TestFeederNeedsNewsfeeds(t *testing.T) {
-	for name, feeds := range map[string]string{"no file": "", "include missing": DefaultNewsfeeds + "%include \"@home@/more.feeds\"\n"} {
+	for name, feeds := range map[string]string{"no file": "",
+		"include missing": DefaultNewsfeeds + "%include \"@home@/more.feeds\"\n",
+		"read error":      DefaultNewsfeeds + "%include \"@home@/log\"\n", // a directory
+	} {
 		t.Run(name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: feeds})
 			if feeds == "" {

@@ -123,7 +123,7 @@ static int textBinaryLoaded(void);
 static int textBinarySize(char *p);
 int FeedDebug = 0;
 int UseSpamAlias = 0;
-int NewsFeedFailed = 0;		/* the last load could not open a file, see LoadNewsFeed() */
+int NewsFeedFailed = 0;		/* the last load could not read a file, see LoadNewsFeed() */
 
 static int RecurCount = 0;
 static int RecurWarn = 0;
@@ -1256,7 +1256,7 @@ TouchNewsFeed(void)
 /*
  * LoadNewsFeed() - [re]load dnewsfeeds file
  *
- *	When the file, or one it includes, cannot be opened, NewsFeedFailed is
+ *	When the file, or one it includes, cannot be read, NewsFeedFailed is
  *	set and the feeds loaded before stay (D-536).  Without any, what could
  *	be read is used.
  */
@@ -2151,6 +2151,8 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 		}
 	    }
 
+	    if (IgetsError)
+		NewsFeedFailed = 1;
 	    if (NewsFeedFailed && oldPool != NULL) {
 		freePool(&NFMemPool);
 		NFMemPool = oldPool;

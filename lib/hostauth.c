@@ -555,6 +555,11 @@ loadDnewsFeeds(FILE *fo, int t, int *count)
 	    continue;
 	}
     }
+    if (IgetsError) {		/* logged by igets(): keep the old cache */
+	if (t == 0)
+	    fprintf(stderr, "%s: read error\n", PatLibExpand(DNewsfeedsPat));
+	exit(1);
+    }
     iclose(fi);
 }
 
