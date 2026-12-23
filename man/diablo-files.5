@@ -208,6 +208,10 @@ Article number N has slot N modulo maxarts.
 The slot holds the article number, the place and length of the
 article's overview line in its data file, a hash of its Message-ID,
 the article's size, its number of lines and the time it arrived.
+With readerxover trackonly there is no overview line in a data file.
+For new trackonly entries above article number 2147483648, the size and line
+count fields together hold the full article number.
+The slot size and file version stay the same.
 A new article takes over the slot of the article maxarts numbers
 before it.
 dexpireover \-s (part of \-a) changes maxarts in steps, by the span of

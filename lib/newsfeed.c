@@ -1682,6 +1682,19 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			    nf->nf_Label = (char *)(nf + 1);
 			    nf->nf_ArtTypes = NULL;
 			    strcpy(nf->nf_Label, s2);
+			    /*
+			     * Not set (-1), as in GLOBAL (setLinkGLOBAL()): a
+			     * label that refers to this groupdef took the 0 of
+			     * zalloc() for a value set here (setLinkDefaults()).
+			     * Only these three: GLOBAL has a value for all other
+			     * numbers, so a 0 here reaches a label only when
+			     * there is no GLOBAL label.  There it keeps realtime
+			     * and nobatch off, which dspoolout takes as on while
+			     * they are not set.
+			     */
+			    nf->nf_LinkInfo.li_LogAfter = -1;
+			    nf->nf_LinkInfo.li_GreetTimeout = -1;
+			    nf->nf_LinkInfo.li_ReconnectDelay = -1;
 			    pfNode = &nf->nf_FilterBase;
 			    paNode = &nf->nf_PathAliasBase;
 			    psaNode = &nf->nf_SpamPathAliasBase;
