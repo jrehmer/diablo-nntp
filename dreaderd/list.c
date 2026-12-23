@@ -38,6 +38,56 @@ ListActiveMatch(Connection *conn, const char *group, struct GroupList *groups)
 }
 
 /*
+ * readerlistmaxlen: the wildmat of LIST ACTIVE, LIST ACTIVE.TIMES, LIST
+ * NEWSGROUPS and XGTITLE is matched against every active group, so its
+ * length bounds that work.  The default, 497 bytes, is the longest
+ * argument RFC 3977 3.1 allows.  0 sets no limit.  Nonzero: refused, the
+ * reply is sent.
+ */
+static int
+ListPatTooLong(Connection *conn, const char *wc)
+{
+    if (wc == NULL || DOpts.ReaderListMaxLen <= 0 ||
+		strlen(wc) <= (size_t)DOpts.ReaderListMaxLen)
+	return(0);
+    MBLogPrintf(conn, &conn->co_TMBuf, "501 Argument too long\r\n");
+    NNCommand(conn);
+    return(1);
+}
+
+/*
+ * A pass of NNListActiveScan() looks at no more than LIST_PASS_RECORDS
+ * active records, fewer with a long pattern: one match of the pattern per
+ * record, about LIST_PASS_PATBYTES bytes of pattern in all.  A match costs
+ * more than the pattern's length: up to about that length times the length
+ * of the group name (WildCmp() retries the part after a '*' at each place
+ * of the name), so a pass is bounded by about LIST_PASS_PATBYTES times the
+ * longest group name it looks at, and by LIST_PASS_RECORDS records.  It
+ * then returns to the reader loop, which serves the other clients of this
+ * process before it calls the scan again.  Groups that do not match write
+ * nothing, so the output buffer alone would not end a pass before the end
+ * of the active file.
+ *
+ * The deleted rows a pass steps over are bounded too, by their bytes: no
+ * more than about LIST_PASS_SKIPBYTES of them (KPDBScanNextMax(); the first
+ * pass twice that, with the first step of the scan in
+ * NNStartListActiveScan()), and the row that crosses the bound is the last.
+ * A deleted row costs only the search for its newline, under a nanosecond
+ * a byte (about 80 MB of them took 27-35 ms on a 4-CPU test VM), so a pass spends
+ * about half a millisecond on them, and a long run takes few passes.  Each
+ * pass costs a round of the reader loop: when a pass stopped after 1000
+ * deleted rows, a LIST over 2.5 million of them took two to three times
+ * as long as the walk itself.  KPDBScanNext() walks a run of deleted rows
+ * in one call, however long; every replacement of a record by a longer or
+ * shorter one leaves a deleted row behind until the file is trimmed (dkp
+ * -t).  A pass that stops in such a run keeps the last deleted row it
+ * looked at in co_ListRec, and the next pass goes on after it.
+ */
+#define LIST_PASS_RECORDS	1000
+#define LIST_PASS_PATBYTES	(1024 * 1024)
+#define LIST_PASS_SKIPBYTES	(1024 * 1024)
+
+/*
  * Non-blocking calls which attempt to obtain a read or write lock on the
  * active file cache. Return 0 in case of success, -1 in case of failure
  * due to other locks not permitting the request.
@@ -112,6 +162,21 @@ NNTPList(Connection *conn, char **pptr)
 	for (i = 0; ltype[i]; ++i)
 	    ltype[i] = tolower((int)(unsigned char)ltype[i]);
     }
+    /*
+     * The group lists need read access, as GROUP and NEWGROUPS do
+     * (CMDF_READ); the lists that describe the server (extensions,
+     * headers, overview.fmt, distributions, distrib.pats, moderators)
+     * do not.
+     */
+    if ((conn->co_Auth.dr_Flags & DF_READ) == 0 &&
+	(ltype == NULL || strcmp(ltype, "active") == 0 ||
+	strcmp(ltype, "active.times") == 0 ||
+	strcmp(ltype, "newsgroups") == 0 ||
+	strcmp(ltype, "subscriptions") == 0)
+    ) {
+	NNReadDenied(conn);
+	return;
+    }
     if (ltype == NULL) {
 	NNTPListActive(conn, NULL);
     } else if (strcmp(ltype, "active") == 0) {
@@ -157,6 +222,8 @@ NNTPListActive(Connection *conn, char **pptr)
 	wc = parseword(pptr, " \t");	/* may also be NULL */
     else
 	wc = "*";
+    if (ListPatTooLong(conn, wc))
+	return;
 
     MBLogPrintf(conn, &conn->co_TMBuf, "215 Newsgroups in form \"group high low flags\".\r\n");
 
@@ -204,8 +271,10 @@ NNStartListActiveScan(Connection *conn, const char *wc, TimeRestrict *tr, int mo
      */
 
     if (wc == NULL || strchr(wc, '*') || strchr(wc, '?')) {
+	int skip = LIST_PASS_SKIPBYTES;	/* deleted rows before the first record */
+
 	conn->co_ListRec = (conn->co_ListCacheMode == ACMODE_READ) ? 0 :
-			   KPDBScanFirst(KDBActive, 0, &conn->co_ListRecLen);
+		KPDBScanFirstMax(KDBActive, 0, &conn->co_ListRecLen, &skip);
 	conn->co_Flags |= COF_PATISWILD;
     } else {
 	conn->co_ListRec = (conn->co_ListCacheMode == ACMODE_READ) ? 0 :
@@ -220,9 +289,21 @@ void
 NNListActiveScan(Connection *conn)
 {
     struct GroupList *groups = conn->co_Auth.dr_ListGroupDef->gr_Groups;
+    int maxrecs = LIST_PASS_RECORDS;
+    int recs = 0;
+    int skip = LIST_PASS_SKIPBYTES;	/* bytes of deleted rows to step over */
 
     conn->co_Func = NNListActiveScan;
     conn->co_State = "listac";
+
+    if (conn->co_ListPat != NULL) {
+	size_t plen = strlen(conn->co_ListPat) + 1;
+
+	if (plen > LIST_PASS_PATBYTES / LIST_PASS_RECORDS)
+	    maxrecs = (int)(LIST_PASS_PATBYTES / plen);
+	if (maxrecs < 1)
+	    maxrecs = 1;
+    }
 
     while ((conn->co_TMBuf.mh_Bytes < MBUF_HIWAT) &&
 	   (((conn->co_ListCacheMode != ACMODE_READ) &&
@@ -238,6 +319,18 @@ NNListActiveScan(Connection *conn)
 	char grpbuf[MAXGNAME];
 	const char *rec;
 
+	/*
+	 * This pass is done (LIST_PASS_RECORDS, or LIST_PASS_SKIPBYTES of
+	 * deleted rows).  co_ListRec or co_ListCacheGroups is the record not
+	 * yet looked at, or the deleted row the scan stopped at: the next
+	 * pass starts there.  Set WFds so that the reader loop calls us again
+	 * even when nothing waits to be written.
+	 */
+	if (++recs > maxrecs || skip <= 0) {
+	    FD_SET(conn->co_Desc->d_Fd, &WFds);
+	    return;
+	}
+
 	if (conn->co_ListCacheMode == ACMODE_READ) {
 	    char *grpname = conn->co_ListCacheGroups->group;
 
@@ -247,6 +340,13 @@ NNListActiveScan(Connection *conn)
 	    rec = KPDBReadRecord(KDBActive, grpname, 0, &conn->co_ListRecLen);
 	} else {
 	    rec = KPDBReadRecordAt(KDBActive, conn->co_ListRec, 0, NULL);
+	    /*
+	     * a deleted row: where the last step of the scan stopped
+	     * (KPDBScanNextMax()), or a record replaced since; the scan of
+	     * the file reaches the new copy later
+	     */
+	    if (rec && rec[0] != '+' && (conn->co_Flags & COF_PATISWILD))
+		goto next;
 	}
 
 	group = rec ?
@@ -398,11 +498,12 @@ next:
 			conn->co_ListCachePtr->nglist : NULL;
 		}
 	    } else {
-		conn->co_ListRec = KPDBScanNext(
+		conn->co_ListRec = KPDBScanNextMax(
 		    KDBActive, 
 		    conn->co_ListRec, 
 		    0, 
-		    &conn->co_ListRecLen
+		    &conn->co_ListRecLen,
+		    &skip
 		);
 	    }
 	} else {
@@ -411,10 +512,16 @@ next:
 	}
     }
 
+    /*
+     * The reply is done.  The pattern is freed before NNCommand(), which
+     * may start the next command the client sent: a LIST with a pattern
+     * of its own, whose scan goes on in later passes, or an XPAT, which
+     * would go on with no pattern and crash in wildmat().
+     */
     if ((conn->co_ListCacheMode == ACMODE_NONE) && (conn->co_ListRec == 0)) {
 	MBPrintf(&conn->co_TMBuf, ".\r\n");
-	NNCommand(conn);
 	zfreeStr(&conn->co_MemPool, &conn->co_ListPat);
+	NNCommand(conn);
 	if (DebugOpt)
 	    printf("done\n");
     }
@@ -423,8 +530,8 @@ next:
 	ActiveCacheReadUnlock();
 	conn->co_ListCacheMode = ACMODE_NONE;
 	MBPrintf(&conn->co_TMBuf, ".\r\n");
-	NNCommand(conn);
 	zfreeStr(&conn->co_MemPool, &conn->co_ListPat);
+	NNCommand(conn);
 	if (DebugOpt)
 	    printf("done\n");
     }
@@ -432,8 +539,8 @@ next:
 	ActiveCacheWriteUnlock();
 	conn->co_ListCacheMode = ACMODE_NONE;
 	MBPrintf(&conn->co_TMBuf, ".\r\n");
-	NNCommand(conn);
 	zfreeStr(&conn->co_MemPool, &conn->co_ListPat);
+	NNCommand(conn);
 	if (DebugOpt)
 	    printf("done\n");
     }
@@ -451,6 +558,8 @@ NNTPListActiveTimes(Connection *conn, char **pptr)
 
     if (pptr)
 	wc = parseword(pptr, " \t");	/* may also be NULL */
+    if (ListPatTooLong(conn, wc))
+	return;
 
     MBLogPrintf(conn, &conn->co_TMBuf, "215 Newsgroup creation times follow\r\n");
     NNStartListActiveScan(conn, wc, NULL, COM_ACTIVETIMES);
@@ -489,6 +598,8 @@ NNTPListNewsgroups(Connection *conn, char **pptr)
 
     if (pptr)
 	wc = parseword(pptr, " \t");	/* may also be NULL */
+    if (ListPatTooLong(conn, wc))
+	return;
 
     MBLogPrintf(conn, &conn->co_TMBuf, "215 descriptions in form \"group description\"\r\n");
 
@@ -502,6 +613,8 @@ NNTPXGTitle(Connection *conn, char **pptr)
 
     if (pptr)
 	wc = parseword(pptr, " \t");	/* may also be NULL */
+    if (ListPatTooLong(conn, wc))
+	return;
 
     MBLogPrintf(conn, &conn->co_TMBuf, "282 list follows\r\n");
 
@@ -672,12 +785,12 @@ NNTPListGroup(Connection *conn, char **pptr)
 	    return;
 	}
 	if (range != NULL && badListgroupRange(conn, range)) {
-	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", range);
+	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", ReplyEcho(range));
 	    NNCommand(conn);
 	    return;
 	}
 	if (SelectGroup(conn, group) < 0) {
-	    MBLogPrintf(conn, &conn->co_TMBuf, "411 No such group %s\r\n", group);
+	    MBLogPrintf(conn, &conn->co_TMBuf, "411 No such group %s\r\n", ReplyEcho(group));
 	    NNCommand(conn);
 	    return;
 	}
@@ -701,7 +814,7 @@ NNTPListGroup(Connection *conn, char **pptr)
 	int openEnd = 0;
 
 	if (p == range || lo < 0) {
-	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", range);
+	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", ReplyEcho(range));
 	    NNCommand(conn);
 	    return;
 	}
@@ -718,7 +831,7 @@ NNTPListGroup(Connection *conn, char **pptr)
 	    }
 	}
 	if (*p != 0) {
-	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", range);
+	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", ReplyEcho(range));
 	    NNCommand(conn);
 	    return;
 	}
@@ -727,7 +840,7 @@ NNTPListGroup(Connection *conn, char **pptr)
 	    hi = artno_input(conn->co_ArtBeg, conn->co_ArtEnd, hi, conn->co_Numbering);
 	if (lo < 0 || (!openEnd && hi < 0)) {
 	    /* a number above the RFC 3977 limit is no bound */
-	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", range);
+	    MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", ReplyEcho(range));
 	    NNCommand(conn);
 	    return;
 	}

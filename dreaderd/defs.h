@@ -255,7 +255,7 @@ typedef struct ReaderDef {		/* Define a reader group	*/
     int rd_XzverLevel;
     int rd_RequireGroupCmd;
     int rd_AddCanLockUser;		/* CANLOCK_USER_*: user in the Cancel-Lock key */
-    int rd_NProxyFrom;			/* proxyfrom entries; 0 = any peer */
+    int rd_NProxyFrom;			/* proxyfrom entries; 0 = no peer (older dreaderds: any peer) */
     ProxyFrom rd_ProxyFrom[MAXPROXYFROM];
 } ReaderDef;
 
@@ -460,9 +460,10 @@ typedef struct DnsRes {
 #define	DF_HAPROXY	0x00000800	/* Ditto, HAPROXY protocol	*/
 #define	DF_ISPROXIED	0x00001000	/* This is a proxied session	*/
 #define DF_IGNORED_AUTH_LONG 0x00002000 /* unprefixed, full-length ignored AUTHINFO user */
+#define DF_LINEREAD	0x00004000	/* a line was read from the client (NNCommand2()) */
 
 /* Flags to pass from DnsRes -> DnsReq -> DnsRes */
-#define DF_RESREQRES	DF_ISPROXIED
+#define DF_RESREQRES	(DF_ISPROXIED|DF_LINEREAD)
 
 /*
  * MBuf - structure used to manage read and write buffers

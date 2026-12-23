@@ -17,6 +17,7 @@ Prototype void NNCommand2(Connection *conn);
 static int CommandKnown(const char *cmd);
 Prototype void NNBadCommandUse(Connection *conn);
 Prototype void NNUnknownCommand(Connection *conn);
+Prototype void NNReadDenied(Connection *conn);
 Prototype void NNTerminate(Connection *conn);
 Prototype void NNAuthDone(Connection *conn);
 Prototype void NNWriteHello(Connection *conn);
@@ -139,6 +140,49 @@ MaskAuthInfo(char *line)
 	(p[4] == 0 || p[4] == ' ' || p[4] == '\t'))
 	return("authinfo pass **unlogged**");
     return("authinfo **unlogged**");
+}
+
+/*
+ * peekGone() - the look, every 50 passes of the main loop, at a descriptor
+ *		that waits only to be written: 1 if its connection is to be
+ *		let go.  r is what recv() with MSG_PEEK returned, err its
+ *		errno.
+ *
+ *	EOF (r == 0) says only that the other side sends nothing more.  A
+ *	client may half-close (shut down its sending side) and go on
+ *	reading: it waits for the rest of a reply that takes more than one
+ *	pass (a long LIST or XOVER, an article) and for the replies to the
+ *	commands it sent before its EOF (a QUIT, say).  Its EOF is read
+ *	when those are done, and its connection ends then as usual.  A
+ *	client that closed the whole connection looks the same until
+ *	something is written to it: its system answers with a reset, the
+ *	next write fails (mh_WError), and from then on the output is thrown
+ *	away.  So a client is let go here on a socket error (as
+ *	waitPostClientGone()), and on EOF only once a write to it failed or
+ *	its reset came (SO_ERROR: after an EOF, recv() reports the EOF and
+ *	not the reset on Linux).  A client that read all that was written
+ *	and closed, while nothing more is written for a long time (OVER
+ *	over a range without articles), is let go at the next write, at
+ *	the latest after its final ".".  Spool and post server connections
+ *	go on EOF, as before.
+ */
+static int
+peekGone(ForkDesc *desc, int r, int err)
+{
+    Connection *conn = desc->d_Data;
+    int soerr = 0;
+    socklen_t len = sizeof(soerr);
+
+    if (desc->d_Type != THREAD_NNTP || conn == NULL)
+	return(r == 0);
+    if (r < 0)
+	return(err != EAGAIN && err != EWOULDBLOCK && err != EINTR);
+    if (r > 0)
+	return(0);
+    if (conn->co_TMBuf.mh_WError)
+	return(1);
+    return(getsockopt(desc->d_Fd, SOL_SOCKET, SO_ERROR, &soerr, &len) == 0 &&
+	soerr != 0);
 }
 
 void
@@ -408,6 +452,7 @@ ReaderTask(int fd, const char *id)
 	    if (FD_ISSET(i, &rfds) && FD_ISSET(i, &read_only_to_find_eof_fds)) {
 		char junk_byte;
 		int ret_val;
+		int peek_errno;
 		/*
 		 * This FD is not marked for reading, but select() claims
 		 * it has something to say. We don't actually want to read
@@ -420,13 +465,14 @@ ReaderTask(int fd, const char *id)
 		 * We shouldn't block because we're O_NONBLOCK.
 		 */
 		ret_val = recv(i, &junk_byte, 1, MSG_PEEK);
+		peek_errno = errno;
 
-		/* If ret_val is zero, this means the socket is closed.
-		 * Blast it. Otherwise, ignore it.
+		/* Blast it if it's gone (peekGone()).  Otherwise, ignore it.
 		 */
-		if(ret_val == 0) {
+		if(ret_val <= 0) {
 		    ForkDesc *desc;
-		    if((desc = FindThread(i, -1)) != NULL) {
+		    if((desc = FindThread(i, -1)) != NULL &&
+			peekGone(desc, ret_val, peek_errno)) {
 			Connection *conn = desc->d_Data;
 
 			if(conn) {
@@ -828,6 +874,11 @@ HandleReaderMsg(ForkDesc *desc)
 		    ++InitialPending;
 		}
 		NNWriteHello(conn);
+		/*
+		 * The proxy's line was already there: the main loop hands
+		 * the connection back in the next pass, and NNCommand2()
+		 * runs no command until then.
+		 */
 		if (conn->co_Auth.dr_ResultFlags & DR_REQUIRE_DNS) {
 	          FD_SET(ndesc->d_Fd, &WFds);
                 }
@@ -1228,6 +1279,12 @@ NNWriteHello(Connection *conn)
 #define CMDF_SERVER	0x00000002
 #define CMDF_READER	0x00000004
 #define CMDF_NOTFEEDONLY 0x00000008
+/*
+ * CMDF_READ: the command returns articles, overview or header data, or
+ * groups and their contents, so it needs read access ("read yes" in the
+ * readerdef: DF_READ).  For LIST, NNTPList() checks its group keywords.
+ */
+#define CMDF_READ	0x00000010
 
 typedef struct Command {
     const char *cmd_Name;
@@ -1240,14 +1297,14 @@ typedef struct Command {
 Command Cmds[] = {
     { 
 	"article",
-	CMDF_AUTH|CMDF_SERVER|CMDF_READER|CMDF_NOTFEEDONLY,
+	CMDF_AUTH|CMDF_SERVER|CMDF_READER|CMDF_NOTFEEDONLY|CMDF_READ,
 	NNTPArticle,
 	"[MessageID|Number]",
 	DRBC_ARTICLE
     },
     { 
 	"body",
-	CMDF_AUTH|CMDF_SERVER|CMDF_READER|CMDF_NOTFEEDONLY,	
+	CMDF_AUTH|CMDF_SERVER|CMDF_READER|CMDF_NOTFEEDONLY|CMDF_READ,
 	NNTPBody,
 	"[MessageID|Number]",
 	DRBC_BODY
@@ -1268,7 +1325,7 @@ Command Cmds[] = {
     },
     { 
 	"head",	
-	CMDF_AUTH|CMDF_SERVER|CMDF_READER|CMDF_NOTFEEDONLY,
+	CMDF_AUTH|CMDF_SERVER|CMDF_READER|CMDF_NOTFEEDONLY|CMDF_READ,
 	NNTPHead,
 	"[MessageID|Number]",
 	DRBC_HEAD
@@ -1331,21 +1388,21 @@ Command Cmds[] = {
     },
     { 
 	"group",
-	CMDF_AUTH|0	     |CMDF_READER,
+	CMDF_AUTH|0	     |CMDF_READER|CMDF_READ,
 	NNTPGroup ,
 	"newsgroup",
 	DRBC_NONE
     },
     { 
 	"last",
-	CMDF_AUTH|0	     |CMDF_READER,
+	CMDF_AUTH|0	     |CMDF_READER|CMDF_READ,
 	NNTPLast,
 	"",
 	DRBC_NONE
     },
     { 
 	"next",
-	CMDF_AUTH|0	     |CMDF_READER,
+	CMDF_AUTH|0	     |CMDF_READER|CMDF_READ,
 	NNTPNext,
 	"",
 	DRBC_NONE
@@ -1359,21 +1416,21 @@ Command Cmds[] = {
     },
     { 
 	"listgroup",
-	CMDF_AUTH|0	     |CMDF_READER,
+	CMDF_AUTH|0	     |CMDF_READER|CMDF_READ,
 	NNTPListGroup,
 	"newsgroup",
 	DRBC_LIST
     },
     { 
 	"newgroups",
-	CMDF_AUTH|0	     |CMDF_READER,
+	CMDF_AUTH|0	     |CMDF_READER|CMDF_READ,
 	NNTPNewgroups,
 	"yymmdd hhmmss [\"GMT\"] [<distributions>]",
 	DRBC_LIST
     },
     { 
 	"newnews",
-	CMDF_AUTH|0	     |CMDF_READER,
+	CMDF_AUTH|0	     |CMDF_READER|CMDF_READ,
 	NNTPNewNews,
 	"newsgroups yymmdd hhmmss [\"GMT\"] [<distribution>]",
 	DRBC_LIST
@@ -1387,56 +1444,56 @@ Command Cmds[] = {
     },
     { 
 	"stat",
-	CMDF_AUTH|0	     |CMDF_READER,
+	CMDF_AUTH|0	     |CMDF_READER|CMDF_READ,
 	NNTPStat,
 	"[MessageID|Number]",
 	DRBC_NONE
     },
     { 
 	"xgtitle",
-	CMDF_AUTH|0	     |CMDF_READER,
+	CMDF_AUTH|0	     |CMDF_READER|CMDF_READ,
 	NNTPXGTitle,
 	"[group_pattern]",
 	DRBC_LIST
     },
     { 
 	"xhdr",
-	CMDF_AUTH|0	     |CMDF_READER,
+	CMDF_AUTH|0	     |CMDF_READER|CMDF_READ,
 	NNTPXHdr,
 	"header [range|MessageID]",
 	DRBC_XHDR
     },
     { 
 	"hdr",
-	CMDF_AUTH|0	     |CMDF_READER,
+	CMDF_AUTH|0	     |CMDF_READER|CMDF_READ,
 	NNTPHdr,
 	"header [range|MessageID]",
 	DRBC_XHDR
     },
     { 
 	"over",
-	CMDF_AUTH|0	     |CMDF_READER,
+	CMDF_AUTH|0	     |CMDF_READER|CMDF_READ,
 	NNTPOver,
 	"[range]",
 	DRBC_XOVER
     },
     { 
 	"xover",
-	CMDF_AUTH|0	     |CMDF_READER,
+	CMDF_AUTH|0	     |CMDF_READER|CMDF_READ,
 	NNTPXOver,
 	"[range]",
 	DRBC_XOVER
     },
     { 
 	"xzver",
-	CMDF_AUTH|0	     |CMDF_READER,
+	CMDF_AUTH|0	     |CMDF_READER|CMDF_READ,
 	NNTPXZver,
 	"[range]",
 	DRBC_XZVER
     },
     { 
 	"xpat",
-	CMDF_AUTH|0	     |CMDF_READER,
+	CMDF_AUTH|0	     |CMDF_READER|CMDF_READ,
 	NNTPXPat,
 	"header range|MessageID pat",
 	DRBC_XHDR
@@ -1532,6 +1589,19 @@ NNCommand2(Connection *conn)
     conn->co_State = "waitcmd";
 
     /*
+     * DR_REQUIRE_DNS: the connection goes back to the main server for the
+     * check of the client's own address (after a PROXY or "proxied" line,
+     * below) or of an AUTHINFO login; the main loop hands it back when
+     * this call returns.  Until then no further line is read or run.  A
+     * proxy line taken when the connection came in (HandleReaderMsg())
+     * leaves the hand-back to the next pass, which calls this first: a
+     * command sent with that line would otherwise be run with the access
+     * of the proxy's readerdef, before the check.
+     */
+    if (conn->co_Auth.dr_ResultFlags & DR_REQUIRE_DNS)
+	return;
+
+    /*
      * we have to be careful in regards to recursive operation, nor do
      * we want one descriptor to hog the process.  We can't set RFds
      * because the next command may already be entirely loaded into an
@@ -1608,6 +1678,12 @@ NNCommand2(Connection *conn)
 	printf("command: %s\n", MaskAuthInfo(ptr));
 
     ++conn->co_CommandCount;
+    /*
+     * useproxied and haproxy apply to this line only, if it is the first
+     * (below): once DF_LINEREAD is set, SetAuthDetails() no longer sets
+     * them.  The flag goes along with the hand-backs to the main server.
+     */
+    conn->co_Auth.dr_Flags |= DF_LINEREAD;
     LogCmd(conn, '<', MaskAuthInfo(ptr));
 
     /*
@@ -1805,6 +1881,11 @@ NNCommand2(Connection *conn)
 		MBLogPrintf(conn, &conn->co_TMBuf, "%s\r\n", authReply);
 		NNCommand(conn);
 	    }
+	} else if ((scan->cmd_Flags & CMDF_READ) &&
+	    (conn->co_Auth.dr_Flags & DF_READ) == 0
+	) {
+	    /* in transit mode too: a feed that may post but not read */
+	    NNReadDenied(conn);
 	} else {
 	    conn->co_ByteCountType = scan->cmd_DRBC_Type;
 	    scan->cmd_Func(conn, &ptr);
@@ -1853,6 +1934,22 @@ void
 NNUnknownCommand(Connection *conn)
 {
     MBLogPrintf(conn, &conn->co_TMBuf, "500 What?\r\n");
+    NNCommand(conn);
+}
+
+/*
+ * NNReadDenied() - the answer to a command that needs read access (a
+ *		    CMDF_READ command, a group keyword of LIST) from a
+ *		    connection without it (no DF_READ): as ArtDeniedReply(),
+ *		    480 while the client may still log in (a login can
+ *		    select a readerdef that reads), 502 after a login
+ *		    (RFC 3977 3.2.1).
+ */
+void
+NNReadDenied(Connection *conn)
+{
+    MBLogPrintf(conn, &conn->co_TMBuf, "%d Read access denied\r\n",
+	(conn->co_Flags & COF_AUTHINFO) ? 502 : 480);
     NNCommand(conn);
 }
 
@@ -1948,6 +2045,9 @@ NNTPHelp(Connection *conn, char **pptr)
 				(strcmp(scan->cmd_Name, "newnews") == 0))
 		ok = 0;
 	}
+	if ((scan->cmd_Flags & CMDF_READ) &&
+	    (conn->co_Auth.dr_Flags & DF_READ) == 0)
+	    ok = 0;
 	if (ok)
 	    MBPrintf(&conn->co_TMBuf, "  %s %s\r\n", scan->cmd_Name, scan->cmd_Help);
     }

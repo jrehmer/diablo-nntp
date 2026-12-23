@@ -294,6 +294,11 @@
 # auth defaults are empty (i.e: no authentication required)
 #
 # read   : connections can read articles (default is 'no')
+#          Without it, GROUP, the group lists and article, overview
+#          and header data are refused (480, or 502 after a login).
+#          Add 'read yes' to a readerdef whose clients or peers must read:
+#          post-only newsreaders that send GROUP or LIST before POST, and
+#          a feed+post readerdef that a frontend uses as its spool server.
 # post   : connections can post articles (default is 'no')
 # feed   : connections can feed articles to this server (default is 'no')
 # status : connections are given a short status report and disconnected.
@@ -408,8 +413,8 @@
 # an IP address/range or CIDR pattern. The defaults are 'no'.
 #
 # denymismatcheddns : Deny hosts that have a mismatched Fwd/Rev DNS entry
-#			When matching against a host/domain, mismatched
-#			DNS entries are always rejected.
+#			When matching against a host/domain, the line
+#			does not apply to mismatched DNS entries.
 #
 # useverifieddns    : If the Fwd/Rev DNS entries match, then use the DNS
 #			entry in logging. Default is to log with IP, unless
@@ -510,8 +515,10 @@ end
 # compared to the DNS hostname of the incoming entry.
 # 
 # If the hostpattern is a host/domain pattern and the DNS Fwd/Rev don't
-# match, then the connection is rejected. This is a security measure to
-# prevent DNS spoofing which could match certain patterns. If you need
+# match, then the line does not apply. This is a security measure to
+# prevent DNS spoofing which could match certain patterns. An earlier
+# line with an IP hostpattern can still let the host in, unless its
+# readerdef has "denymismatcheddns yes". If you need
 # to allow hosts with mismatched Fwd/Rev DNS , then use an IP hostpattern.
 #
 # If the hostpattern is prefixed with 'db:', then the IP address is
@@ -564,10 +571,20 @@ access	jane@*.example.com	rp
 access	feed.example.com	feed
 
 # Readers behind a proxy: "useproxied yes" (first line "proxied ip:port") and "haproxy yes"
-# (PROXY protocol v1) take the client address from the first line the client sends. Any
-# client that matches the readerdef's access line can send it, so also list the proxy
-# addresses with proxyfrom (an address or address/bits, repeated up to 8 times): other peers
-# are refused with 400. Without proxyfrom a notice is logged at start.
+# (PROXY protocol v1) take the client address from the first line the client sends. List
+# the proxy addresses with proxyfrom (an address or address/bits, repeated up to 8 times):
+# other peers are refused with 400. Without proxyfrom dreaderd does not start with this
+# file: it prints and logs the error. To accept the line
+# from any peer, as a readerdef without proxyfrom did before, list proxyfrom 0.0.0.0/0 and
+# proxyfrom ::/0: both are needed, because an IPv4-mapped IPv6 peer (::ffff:a.b.c.d) is
+# compared with the IPv4 entries only, and a proxyfrom ::ffff:... entry never matches any
+# peer; list the IPv4 address instead. If a proxyfrom entry is rejected (bad address or
+# /bits, an entry of 64 characters or more, more than 8 entries), dreaderd does not start
+# either.
+# The client's own access line and readerdef are checked before any command is run: a
+# command that dreaderd read together with the proxy's line is dropped without an answer.
+# Only the first line of a connection names a client. One readerdef can serve the proxy
+# and its clients: a client's lines are always commands.
 #
 # readerdef proxied
 #     useproxied yes

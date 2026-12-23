@@ -4,13 +4,13 @@
 
 Diablo 6 is developed on the `main` branch of
 [jrehmer/diablo-nntp](https://github.com/jrehmer/diablo-nntp). Security fixes go
-into `main` and the next build identifier (currently `6-CUR-20261024-BWH`, see
+into `main` and the next build identifier (currently `7.0-REL`, see
 [CHANGELOG.md](CHANGELOG.md)).
 
 | Version | Security support |
 | ------- | ---------------- |
-| `main` and the latest 6-CUR build | :white_check_mark: |
-| Older 6-CUR builds | :x: (upgrade to the latest first) |
+| `main` and 7.0-REL | :white_check_mark: |
+| Older builds, including 6-CUR-20261024-BWH and other 6-CUR builds | :x: (upgrade to 7.0-REL first) |
 | Diablo 5.x and earlier, and other Diablo forks | :x: |
 
 If you run an older build, please check whether the problem is still present

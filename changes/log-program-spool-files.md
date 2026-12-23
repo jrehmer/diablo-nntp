@@ -1,1 +1,0 @@
-- `diablo`: a program that gets the incoming log (`path_incominglog |/path/prog`) no longer has spool files open. Started by a feed session, it inherited the files that the session had open for storing articles and kept them open as long as the session lasted; the space of one that `dexpire` removed was not freed until then (D-459).

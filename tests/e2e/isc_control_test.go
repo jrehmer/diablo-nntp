@@ -24,7 +24,8 @@ import (
 // (only as a signature on the modern key); oldkey.asc is that key, a PGP 2.7 key of 1996. GnuPG
 // 2 cannot read it, and gpgv of GnuPG 1 refuses it for want of a valid self-signature, so
 // pgpverify cannot verify the old-style articles on any platform with GnuPG: the tests expect
-// that, and accept a verification where a keyring does allow it (PGP 2.x as the verifier). trustedkeys-v4.gpg is what GnuPG 2.4 makes of PGPKEYS (it skips the 84 PGP 2 keys of
+// that, and accept a verification where a keyring does allow it (pgpverify refuses a version 3
+// key since PGP 2.x support was removed, so none does). trustedkeys-v4.gpg is what GnuPG 2.4 makes of PGPKEYS (it skips the 84 PGP 2 keys of
 // other hierarchies); it is used when the platform has no GnuPG to import with.
 //
 //go:embed testdata/isc
@@ -131,18 +132,22 @@ func iscVerify(t *testing.T, keyring string, art []string) (string, string, int)
 
 // iscVerified reports whether this platform verifies the article with the keyring: true for a
 // good signature by iscSigner; false only for a signature whose key the keyring lacks (GnuPG
-// status NO_PUBKEY), which is what a platform that cannot read the old-style key gives. Anything
-// else fails the test.
+// status NO_PUBKEY), which is what a platform that cannot read the old-style key gives, or for
+// one pgpverify refuses as made by a version 3 key (the old-style key, where gpgv 1.x reads it).
+// Anything else fails the test.
 func iscVerified(t *testing.T, keyring, kind, style string) bool {
 	t.Helper()
 	out, errb, rc := iscVerify(t, keyring, iscArticle(t, kind, style))
 	switch {
 	case rc == 0:
-		if strings.TrimSpace(out) != iscSigner {
-			t.Fatalf("%s-%s: verified, but the signer is %q, want %q", kind, style, strings.TrimSpace(out), iscSigner)
+		// the fingerprint, then the whole user ID as a name
+		if _, name, _ := strings.Cut(out, "\n"); name != iscSigner+"\n" {
+			t.Fatalf("%s-%s: verified, but the signer's name is %q, want %q (stdout %q)", kind, style, name, iscSigner, out)
 		}
 		return true
 	case rc == 3 && strings.Contains(errb, "NO_PUBKEY"):
+		return false
+	case rc == 2 && strings.Contains(errb, "v3 key not supported"):
 		return false
 	}
 	t.Fatalf("%s-%s: pgpverify exit status %d, stdout %q\n%s", kind, style, rc, out, errb)

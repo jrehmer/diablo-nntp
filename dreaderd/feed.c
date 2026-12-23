@@ -109,8 +109,9 @@ NNTPIHave(Connection *conn, char **pptr)
 	const char *msgid = MsgId(parseword(pptr, ""), &origmsgid);
 
 	if (strcmp(msgid, "<>") == 0) {
+	    /* the id as sent, made fit for a reply line (ReplyEcho()) */
 	    MBLogPrintf(conn, &conn->co_TMBuf, "435 %s Bad Message-ID\r\n",
-								origmsgid);
+							ReplyEcho(origmsgid));
 	    NNCommand(conn);
 	    return;
 	}
@@ -133,7 +134,7 @@ NNTPCheck(Connection *conn, char **pptr)
 
     if (conn->co_Flags & COF_SERVER) {
 	if (strcmp(msgid, "<>") == 0)
-	    MBLogPrintf(conn, &conn->co_TMBuf, "438 %s\r\n", origmsgid);
+	    MBLogPrintf(conn, &conn->co_TMBuf, "438 %s\r\n", ReplyEcho(origmsgid));
 	else
 	    MBLogPrintf(conn, &conn->co_TMBuf, "238 %s\r\n", msgid);
     } else {

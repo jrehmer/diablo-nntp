@@ -367,15 +367,23 @@ DiabFilter(char *fpath, char *loc, int wireformat)
 	 * feeder stores it unstuffed; sent as ".\r\n" it ended the article
 	 * for the filter, which answered twice; with the answers in separate
 	 * reads the following articles got the answer meant for the one
-	 * before.  A wireformat article is stored stuffed, copied as it is.
+	 * before.  A wireformat article is stored stuffed; a bare LF before
+	 * a dot goes out as CRLF with an added stuffing dot.
 	 */
 	eoln = wireformat ? 0 : 1;
 	while (count--) {
 		if (wireformat) {
+			int stuff = *aptr == '\n' && *pptr != '\r' &&
+			    count > 0 && aptr[1] == '.';
+
+			if (stuff)
+			    *nptr++ = '\r';
 			if (*pptr == '\r' && *aptr == '\n')
 			    eoln = 1;
 			pptr = aptr;
 			*nptr++ = *aptr++;
+			if (stuff)
+			    *nptr++ = '.';
 		} else if (*aptr == '\n') {
 			*nptr++ = '\r';
 			*nptr++ = *aptr++;

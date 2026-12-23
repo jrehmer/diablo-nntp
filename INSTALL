@@ -208,6 +208,9 @@ recommended).  Do remember that since the 1.x days, dreader.hosts file
 is no longer valid as the configuration has changed significantly and
 is now read from the dreader.access file instead.
 
+Read the Upgrade notes in CHANGELOG.md first; they are written for
+5.1-REL and the original 6-CUR.
+
 			LOGGING AND SYSLOG
 
 Diablo writes its messages either to syslog or to log files of its own.

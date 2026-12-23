@@ -2,7 +2,8 @@ package e2e
 
 // A realtime dnewslink (-r) without connlife: what it does when its peer has closed the
 // connection while the feed was quiet (D-489), when the number of queue files dspoolout gave
-// it is used up (D-485), and with the spool files it has open (D-522).
+// it is used up (D-485), and with the spool files it has open (D-522); and one with connlife
+// while a file that dnewsfeeds includes is missing (D-536).
 
 import (
 	"bufio"
@@ -226,6 +227,42 @@ func TestDnewslinkIdleConnectionClosed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestDnewslinkIncludeMissing (D-536): dnewsfeeds changes while the included file with the label
+// of a realtime dnewslink with connlife is missing. dnewslink goes on; when that file is back
+// without the label, dnewslink sees it within a minute, although dnewsfeeds is as it was, and
+// ends.
+func TestDnewslinkIncludeMissing(t *testing.T) {
+	const include = "%include \"@home@/more.feeds\"\n"
+	s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: GlobalLabel + include,
+		Files: map[string]string{"more.feeds": "label rt\n    hostname 127.0.0.1\n    realtime\n    addgroup *\nend\n"}})
+	newRtQueue(t, s)
+	p := newIdlePeer(t, &idlePeer{stream: true})
+	out, done := rtLink(t, s, p.port, nil, "-N", "100", "-K", "600")
+	testkit.WaitFor(t, 10*time.Second, "dnewslink to connect", func() bool { n, _, _ := p.count(); return n == 1 })
+	time.Sleep(1500 * time.Millisecond) // it has seen dnewsfeeds, and a new modification time
+	if err := os.Remove(filepath.Join(s.Dir, "more.feeds")); err != nil {
+		t.Fatal(err)
+	}
+	s.WriteFile(t, "dnewsfeeds", s.expand(GlobalLabel+include+"# changed\n"))
+	testkit.WaitFor(t, 10*time.Second, "dnewslink to look at the changed dnewsfeeds", func() bool {
+		return strings.Contains(generalLog(s), "error fopening %include")
+	})
+	select {
+	case <-done:
+		t.Fatalf("dnewslink ended while the file with its label was missing\n%s", out.String())
+	case <-time.After(2 * time.Second):
+	}
+	s.WriteFile(t, "more.feeds", "# no label\n")
+	select {
+	case <-done:
+		if log := generalLog(s) + out.String(); !strings.Contains(log, "label rt no longer a realtime feed in dnewsfeeds; retiring") {
+			t.Errorf("dnewslink ended, but not because its label is gone:\n%s", log)
+		}
+	case <-time.After(70 * time.Second):
+		t.Errorf("dnewslink still runs 70 s after the file is back without its label\n%s", out.String())
 	}
 }
 

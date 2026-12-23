@@ -40,10 +40,15 @@ const char *PerformControl(Connection *conn, Control *ctl, const char **cmd, con
 const char *CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, const char *body, int bodyLen, char *groups);
 const char *CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, int bodyLen);
 const char *CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, int bodyLen);
-const char *CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *body, int bodyLen, const char *sender, const char *from, int hasPGP, int hasDGP, const char *ctlMsg);
+const char *CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *body, int bodyLen, const char *sender, const char *from, int hasPGP, const char *pgpUnlisted, int hasDGP, const char *ctlMsg);
 int CtlFromMatches(const char *pat, const char *from);
 static void CtlLogArticle(FILE *fo, const char *art, int artLen);
+#if DIABLO_PGP_SUPPORT
+static int SigListNames(const char *sig, int sigLen, const char *name);
+#endif
 const char *locateXTrace(const char *art, int headLen, int *pxtLen);
+
+static const char *SupersedeBy;	/* see below, before cancelWhat() */
 
 void
 ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen)
@@ -59,6 +64,8 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
     int cmdBufLen;
 #if DIABLO_PGP_SUPPORT
     int hasXPGPSig = 0;		/* PGP signature	*/
+    const char *pgpSig = NULL;	/* the X-PGP-Sig value, after the colon */
+    int pgpSigLen = 0;
 #endif
 #if DIABLO_DGP_SUPPORT    
     int hasXDGPSig = 0;
@@ -66,6 +73,8 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
     const char *badCmd = NULL;
     Control *ctl = NULL;
     int dupHeaders = 0;
+    int notHeader = 0;		/* a signed message with a line that is no header */
+    const char *pgpUnlisted = NULL; /* a header acted on is not in the signed list */
 
     /*
      * control command and arguments
@@ -114,12 +123,19 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
 	int nSender = 0;
 	int nNewsgroups = 0;
 	int nPGPSig = 0;
+	int nNotHeader = 0;
 
 	for (line = art; line < art + artLen; line += l + 1) {
 	    for (l = line - art; l < artLen; ++l) {
 		if (art[l] == '\n') {
+		    /*
+		     * A fed article has CR LF line ends: "\r\n" is the empty
+		     * line too, and a body line after it that starts with a
+		     * space or tab is not a continuation of a header.
+		     */
 		    if (l + 1 >= artLen ||		/* end of article */
 			l == line - art ||		/* blank line	  */
+			(l == line - art + 1 && *line == '\r') || /* CRLF blank line */
 			(art[l+1] != ' ' && art[l+1] != '\t') /* !header ext */
 		    ) {
 			break;
@@ -127,6 +143,24 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
 		}
 	    }
 	    l -= line - art;
+
+	    if (l > 0 && !(l == 1 && line[0] == '\r')) {
+		/*
+		 * A header field starts with its name, printable characters
+		 * but the colon, then the colon (RFC 5322 2.2; white space
+		 * before the colon is the obsolete syntax of 4.5.8, allowed).
+		 */
+		int k = 0;
+
+		while (k < l && line[k] > ' ' && line[k] < 127 && line[k] != ':')
+		    ++k;
+		if (k > 0) {
+		    while (k < l && (line[k] == ' ' || line[k] == '\t'))
+			++k;
+		}
+		if (k == 0 || k >= l || line[k] != ':')
+		    ++nNotHeader;
+	    }
 
 	    if (l == 0 || (l == 1 && line[0] == '\r')) {
 		/* out of headers */
@@ -149,6 +183,8 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
 	    } else if (strncasecmp(line, "X-PGP-Sig:", 10) == 0) {
 		++nPGPSig;
 		hasXPGPSig = 1;
+		pgpSig = line + 10;
+		pgpSigLen = l - 10;
 #endif
 #if DIABLO_DGP_SUPPORT    
 	    } else if (strncasecmp(line, "X-DGPSig:", 9) == 0) {
@@ -168,7 +204,43 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
 	 */
 	if (nControl > 1 || nFrom > 1 || nSender > 1 || nNewsgroups > 1 || nPGPSig > 1)
 	    dupHeaders = 1;
+
+	/*
+	 * Nor is a signed one whose headers, as split here (up to the first
+	 * empty line), have a line that is not a header field: that is what
+	 * body lines look like when the empty line after the headers is
+	 * missing.  pgpverify must split the article where this does, or it
+	 * verifies another body than the one acted on.
+	 */
+	if (nNotHeader > 0 && nPGPSig > 0)
+	    notHeader = 1;
     }
+
+#if DIABLO_PGP_SUPPORT
+    /*
+     * A good signature covers the body and only the headers that the list
+     * in its X-PGP-Sig header names: any other header may have been added or
+     * changed after signing.  So a verify- line takes the signature only
+     * when the list names each header acted on here: the Control: header,
+     * or, when the article supersedes another (ExecuteSupersedes()), its
+     * Supersedes: header; the From: header, which picks the dcontrol.ctl
+     * line; and for a checkgroups the Sender: header, which is used in
+     * place of From: when it is not empty.  The signed control messages of
+     * the hierarchies name Subject, Control, Message-ID, Date, From and
+     * Sender.
+     */
+    if (hasXPGPSig) {
+	if (SupersedeBy != NULL && !SigListNames(pgpSig, pgpSigLen, "Supersedes"))
+	    pgpUnlisted = "pgp signature does not cover the Supersedes: header\n";
+	else if (SupersedeBy == NULL && !SigListNames(pgpSig, pgpSigLen, "Control"))
+	    pgpUnlisted = "pgp signature does not cover the Control: header\n";
+	else if (!SigListNames(pgpSig, pgpSigLen, "From"))
+	    pgpUnlisted = "pgp signature does not cover the From: header\n";
+	else if (strcasecmp(cmd[0], "checkgroups") == 0 && sender && sender[0] &&
+	    !SigListNames(pgpSig, pgpSigLen, "Sender"))
+	    pgpUnlisted = "pgp signature does not cover the Sender: header\n";
+    }
+#endif
 
     /*
      * newsgroup - newgroup and rmgroup only
@@ -195,6 +267,11 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
 	}
     } else if (strcasecmp(cmd[0], "checkgroups") == 0) {
 	;
+    }
+    if (badCmd == NULL && notHeader) {
+	badCmd = "signed control message with a line in its headers that is not a header field\n";
+	logit(LOG_NOTICE, "control %s %s refused: signed, and a line in its headers is not "
+	    "a header field (empty line after the headers missing?)", cmd[0], cmd[1] ? cmd[1] : "");
     }
     if (badCmd == NULL && dupHeaders) {
 	badCmd = "duplicate Control:, From:, Sender:, Newsgroups: or X-PGP-Sig: header\n";
@@ -241,7 +318,7 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
 	    hasDGP = hasXDGPSig;
 #endif
 	    if (badCmd == NULL)
-		badCmd = CgRun(conn, ctl, art, artLen, body, artLen - (body - art), (sender && sender[0]) ? sender : from, from, hasPGP, hasDGP, ctlMsg);
+		badCmd = CgRun(conn, ctl, art, artLen, body, artLen - (body - art), (sender && sender[0]) ? sender : from, from, hasPGP, pgpUnlisted, hasDGP, ctlMsg);
 	} else if (ctl->ct_Flags & CTFF_VERIFY) {
 	    /*
 	     * On success, verification routine will clear other CTFF_VERIFY
@@ -262,7 +339,9 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
 	    }
 	    if (badCmd == NULL && (ctl->ct_Flags & CTF_PGPVERIFY)) {
 #if DIABLO_PGP_SUPPORT
-		if (hasXPGPSig)
+		if (hasXPGPSig && pgpUnlisted)
+		    badCmd = pgpUnlisted;	/* as a bad signature */
+		else if (hasXPGPSig)
 		    badCmd = PGPVerify(ctl, art, artLen);
 		else
 		    badCmd = "pgp verification required, signature missing\n";
@@ -354,6 +433,46 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
     zfree(&conn->co_MemPool, cmdBuf, cmdBufLen);
     FreeControl(conn);
 }
+
+#if DIABLO_PGP_SUPPORT
+/*
+ * SigListNames() - whether the list of signed headers of an X-PGP-Sig header
+ * names the header called name.  sig is the value of the header (after the
+ * colon, with its continuation lines), sigLen bytes.  It is read as pgpverify
+ * (util/pgpverify.c) reads it: the list is the second word, words separated
+ * by spaces and line ends (not by tabs), and the names in it by commas; a
+ * name matches without regard to letter case, as pgpverify finds the header
+ * it signs.  A CR counts as a line end: the article has CR LF line ends here
+ * and LF ones in pgpverify, which refuses an article with any other CR.
+ */
+#define SIGSEP(c)	((c) == ' ' || (c) == '\r' || (c) == '\n')
+
+static int
+SigListNames(const char *sig, int sigLen, const char *name)
+{
+    int nameLen = strlen(name);
+    int i = 0;
+
+    while (i < sigLen && SIGSEP(sig[i]))	/* the version */
+	++i;
+    while (i < sigLen && !SIGSEP(sig[i]))
+	++i;
+    while (i < sigLen && SIGSEP(sig[i]))	/* the list */
+	++i;
+    while (i < sigLen && !SIGSEP(sig[i])) {
+	int n = i;
+
+	while (n < sigLen && sig[n] != ',' && !SIGSEP(sig[n]))
+	    ++n;
+	if (n - i == nameLen && strncasecmp(sig + i, name, nameLen) == 0)
+	    return(1);
+	i = (n < sigLen && sig[n] == ',') ? n + 1 : n;
+    }
+    return(0);
+}
+
+#undef SIGSEP
+#endif
 
 /*
  * The log=/doit= file that ParseControl() opened for the message, as named in
@@ -820,6 +939,546 @@ canLockDecide(OverInfo *ov, artno_t artNo, const char *ckey, const char **why)
     return(-1);
 }
 
+/*
+ * The overview index records one cancel (or supersede) may scan in all the
+ * groups it names, newest article first (FindCanceledMsg()): ten times what a
+ * reader's lookup by message-id looks at in its group (READER_MSGID_SCAN in
+ * xover.c), as a cancel names several groups.  The feed process takes no
+ * other article while it scans.
+ *
+ * The limit is shared out among the groups (cancelShares()), so that every
+ * group named is searched: when all of them can be searched to their end
+ * within it, they are; otherwise each group gets the same share, a group
+ * needing less than that gets what it needs and leaves the rest to the
+ * others.  What a group does not use (its copy found early, found by
+ * number, or skipped) goes to the groups after it.  A group is searched
+ * within the range of numbers its share was counted on (CancelScanSize()),
+ * so articles numbered meanwhile by other feed processes, above that range,
+ * do not use it up; those, and a group with no record then, are reached
+ * only by number.  An article numbered inside the range whose record is
+ * written later is found by the scan only if the record is there before the
+ * scan, which goes from the top down, passes its slot; if it is written
+ * after that, only a lookup at its Xref number can still reach it (once a
+ * copy's Xref is loaded: for a group after that copy, or for one before it
+ * with no copy found).
+ * Once a copy is found and its Xref: header could be read
+ * (cancelXrefLoad()), that header lists every group the article was stored
+ * in: a group after the copy that it does not name is skipped, not
+ * searched (this article is not there; a separate article with the same
+ * Message-ID there is not looked for), and a group searched in part before
+ * the copy that it does not name is no longer counted as such.  A group it
+ * names is looked up at the numbers the Xref gives it (cancelXrefFind():
+ * the number the feed took, and the one written as <group>:<digits> if
+ * another), a record each, not counted against the limit: every group
+ * after the copy, and every group before it with no copy found (searched
+ * in part, searched to its end, or empty when the cancel began), once.
+ * The scan is used only where the Xref gives the group no number or none
+ * of them is the article, and only for a group after the copy.  Without a
+ * readable Xref (readerxover trackonly, older than the age limit, a header
+ * over OVER_HMAPSIZE / 2) every group is searched within its share.  A
+ * group whose scan used up its share without the article being found is
+ * logged (cancelLookupStopped()); copies found are handled as before
+ * (cancelled when the readercanlock check passes).  A copy in a group of
+ * the Xref that the cancel does not name is
+ * not touched.
+ */
+#define CANCEL_MSGID_SCAN	1000000
+
+/* a group of a cancel's Newsgroups list (cancelGroups()) */
+typedef struct CancelGroup {
+    char	*cg_Name;	/* NUL-terminated, in the list */
+    artno_t	cg_Need;	/* CancelScanSize(): -1 not in the active file */
+    artno_t	cg_Beg;		/* and the range of numbers it counted */
+    artno_t	cg_End;
+    artno_t	cg_Share;	/* its share of the lookup limit */
+    int		cg_State;	/* CGS_ */
+    int		cg_Found;	/* a copy of the target was found in it */
+} CancelGroup;
+
+#define CGS_TODO	0	/* not looked up yet */
+/*
+ * CGS_DONE: searched to its end, its copy found, not in a copy's Xref, or
+ * empty when the cancel began and looked up by number without a copy.
+ * CGS_EMPTY: in the active file, but nothing to scan when the cancel began
+ * (CancelScanSize() 0: no record, no overview index, the record unreadable,
+ * or NE below NB).
+ */
+#define CGS_DONE	1
+#define CGS_PART	2	/* its share was used up: searched in part */
+#define CGS_REPEAT	3	/* named earlier in the list too */
+#define CGS_EMPTY	4
+
+/* list order of the names, the same names sorted next to each other */
+static int
+cancelGroupCmp(const void *a, const void *b)
+{
+    const CancelGroup *pa = *(const CancelGroup * const *)a;
+    const CancelGroup *pb = *(const CancelGroup * const *)b;
+    int r = strcmp(pa->cg_Name, pb->cg_Name);
+
+    if (r == 0)
+	r = (pa > pb) - (pa < pb);	/* the array is in list order */
+    return(r);
+}
+
+/*
+ * cancelGroups() - the groups of the comma-separated Newsgroups list of a
+ * cancel, in list order, each once (the first time it is named), in a
+ * zalloc()ed array of *pn entries of which the first *png are used.  The
+ * commas of groups are replaced by NULs (CtlCancel() puts them back); an
+ * empty name is left out.  Names compare byte for byte, as the active file
+ * and the feed (ArtNumAssigned()) compare them.  A list may hold tens of
+ * thousands of names, so the repeats are found by sorting (n log n), as
+ * ListActiveGroups() does, not by comparing each name with all earlier ones.
+ * Names beyond what one allocation can hold are not looked up.  NULL (and
+ * *pn, *png 0) for a list with no name.
+ */
+static CancelGroup *
+cancelGroups(Connection *conn, char *groups, int *pn, int *png)
+{
+    CancelGroup *cg;
+    CancelGroup **sorted;
+    char *p;
+    int n = 0;
+    int i;
+    int k;
+
+    *pn = *png = 0;
+    if (groups == NULL)
+	return(NULL);
+    for (p = groups; *p; ) {
+	char *e;
+
+	for (e = p; *e && *e != ','; ++e)
+	    ;
+	if (e > p)
+	    ++n;
+	p = (*e) ? e + 1 : e;
+    }
+    if (n == 0)
+	return(NULL);
+    if (n > INT_MAX / (int)sizeof(CancelGroup))
+	n = INT_MAX / (int)sizeof(CancelGroup);
+    cg = zalloc(&conn->co_MemPool, n * sizeof(CancelGroup));
+    for (i = 0, p = groups; *p && i < n; ) {
+	char *e;
+
+	for (e = p; *e && *e != ','; ++e)
+	    ;
+	if (e > p)
+	    cg[i++].cg_Name = p;
+	if (*e) {
+	    *e = 0;
+	    p = e + 1;
+	} else {
+	    p = e;
+	}
+    }
+    sorted = zalloc(&conn->co_MemPool, n * sizeof(CancelGroup *));
+    for (i = 0; i < n; ++i)
+	sorted[i] = &cg[i];
+    qsort(sorted, n, sizeof(CancelGroup *), cancelGroupCmp);
+    for (i = 1; i < n; ++i) {
+	if (strcmp(sorted[i]->cg_Name, sorted[i - 1]->cg_Name) == 0)
+	    sorted[i]->cg_State = CGS_REPEAT;	/* equal names sort by place */
+    }
+    zfree(&conn->co_MemPool, sorted, n * sizeof(CancelGroup *));
+    for (i = k = 0; i < n; ++i) {
+	if (cg[i].cg_State != CGS_REPEAT)
+	    cg[k++] = cg[i];
+    }
+    *pn = n;
+    *png = k;
+    return(cg);
+}
+
+static int
+cancelArtNoCmp(const void *a, const void *b)
+{
+    artno_t na = *(const artno_t *)a;
+    artno_t nb = *(const artno_t *)b;
+
+    return((na > nb) - (na < nb));
+}
+
+/*
+ * cancelShares() - shares limit out among the groups of cg (ng of them)
+ * that have index records to scan (cg_Need > 0), and returns the sum of the
+ * shares, no more than limit.  If all the groups can be searched to their
+ * end within limit, each share is what its group needs.  Otherwise there is
+ * a level: a group needing less than that gets what it needs, every other
+ * group gets the level, the most that keeps the sum within limit.  Found by
+ * going through the needs from the smallest up: each in turn gets what it
+ * needs while that is no more than an equal part of what is left.
+ */
+static artno_t
+cancelShares(Connection *conn, CancelGroup *cg, int ng, artno_t limit)
+{
+    artno_t *need;
+    artno_t left = limit;
+    artno_t level = -1;	/* -1: every group gets what it needs */
+    artno_t sum = 0;
+    int m = 0;
+    int i;
+
+    for (i = 0; i < ng; ++i) {
+	if (cg[i].cg_Need > 0)
+	    ++m;
+    }
+    if (m == 0)
+	return(0);
+    need = zalloc(&conn->co_MemPool, m * sizeof(artno_t));
+    for (i = m = 0; i < ng; ++i) {
+	if (cg[i].cg_Need > 0)
+	    need[m++] = cg[i].cg_Need;
+    }
+    qsort(need, m, sizeof(artno_t), cancelArtNoCmp);
+    for (i = 0; i < m; ++i) {
+	if (need[i] > left / (m - i)) {
+	    level = left / (m - i);
+	    break;
+	}
+	left -= need[i];
+    }
+    zfree(&conn->co_MemPool, need, m * sizeof(artno_t));
+    for (i = 0; i < ng; ++i) {
+	if (cg[i].cg_Need > 0) {
+	    cg[i].cg_Share = (level < 0 || cg[i].cg_Need < level) ?
+		cg[i].cg_Need : level;
+	    sum += cg[i].cg_Share;
+	}
+    }
+    return(sum);
+}
+
+/* a token of an Xref: header with a ':' (cancelXrefLoad()) */
+typedef struct CancelXref {
+    const char	*cx_Tok;	/* NUL-terminated, in xs_Buf */
+} CancelXref;
+
+typedef struct CancelXrefs {
+    char	*xs_Feed;	/* the header's value as the feed reads it */
+    char	*xs_Buf;	/* xs_Feed split into tokens (same offsets) */
+    int		xs_BufLen;
+    CancelXref	*xs_Ent;	/* sorted by token (strcmp()), then place */
+    int		xs_Alloc;	/* entries allocated */
+    int		xs_N;		/* entries used */
+} CancelXrefs;
+
+static int
+cancelXrefCmp(const void *a, const void *b)
+{
+    const CancelXref *pa = a;
+    const CancelXref *pb = b;
+    int r = strcmp(pa->cx_Tok, pb->cx_Tok);
+
+    if (r == 0)
+	r = (pa->cx_Tok > pb->cx_Tok) - (pa->cx_Tok < pb->cx_Tok);
+    return(r);
+}
+
+/*
+ * cancelXrefLoad() - the tokens of the Xref: header of the article artNo of
+ * ov, a copy of the target found by a cancel, into *xs; 1 if one of them has
+ * a ':' (a token that can name a group; a group name may start with ':').
+ * The overview data keeps the header as the feed wrote it: an Xref: header
+ * dreaderd made from the numbers it gave the article in each of its groups
+ * (WriteOverview(): "<host> <group>:<number> ..."), or, in xref slave mode
+ * (readerxrefslavehost), the feed's Xref: header whose numbers it took
+ * (AssignArticleNo(); an Xref: of another host is stripped, dreaderd/feed.c
+ * ValidXRef()).  Either way the numbers are the reader's own.  An article
+ * fed with two Xref: headers is numbered by the last one, so the last one,
+ * with its continuation lines, is read.
+ *
+ * The feed reads the value with zallocStrTrim2(): CR and LF removed, white
+ * space trimmed at both ends and after a ','; a NUL ends it.  The same call
+ * makes xs_Feed here, so xs_Feed is byte for byte what the feed matched.
+ * The feed numbers a group by the first place right after a ' ' that starts
+ * with "<group>:", if a positive decimal that fits an article number follows
+ * there, ended by a space, a tab or the end; else it gives the group no
+ * number.
+ * xs_Buf is xs_Feed with ' ' and '\t' made NULs: every place the feed can
+ * match starts a token here.  cancelXrefFind() counts a group as named by
+ * any token starting with "<group>:" (a group name may hold a ':'), so a
+ * group the feed stored the article in is always named, and CtlCancel()
+ * skips a group that is not.  0 when the header cannot be read (readerxover
+ * trackonly keeps none, it is older than the group's age limit, or over
+ * OVER_HMAPSIZE / 2: GetOverRecord()) or has no token with a ':'.
+ */
+static int
+cancelXrefLoad(Connection *conn, CancelXrefs *xs, OverInfo *ov, artno_t artNo)
+{
+    const char *data;
+    int hlen = 0;
+    int off;
+    int nl;
+    int beg = -1;
+    int end = -1;
+    int i;
+    int k;
+    int m;
+    int n;
+    char *p;
+
+    if ((data = GetOverRecord(ov, artNo, &hlen, NULL, NULL, NULL, NULL)) == NULL ||
+	hlen <= 0)
+	return(0);
+    for (off = 0; off < hlen; off = nl + 1) {
+	for (nl = off; nl < hlen && data[nl] != '\n'; ++nl)
+	    ;
+	if (nl == off || (nl == off + 1 && data[off] == '\r'))
+	    break;
+	if (data[off] == ' ' || data[off] == '\t') {
+	    if (end == off)
+		end = (nl < hlen) ? nl + 1 : nl;	/* continuation */
+	} else if (nl - off >= 5 && strncasecmp(data + off, "Xref:", 5) == 0) {
+	    beg = off + 5;
+	    end = (nl < hlen) ? nl + 1 : nl;
+	}
+    }
+    if (beg < 0 || end <= beg)
+	return(0);
+    xs->xs_Feed = zallocStrTrim2(&conn->co_MemPool, ',', data + beg, end - beg);
+    m = strlen(xs->xs_Feed);
+    xs->xs_BufLen = m + 1;
+    xs->xs_Buf = zalloc(&conn->co_MemPool, xs->xs_BufLen);
+    for (n = k = 0; k < m; ++k) {
+	char c = xs->xs_Feed[k];
+
+	if (c == ' ' || c == '\t')
+	    c = 0;
+	else if (c == ':')
+	    ++n;
+	xs->xs_Buf[k] = c;
+    }
+    xs->xs_Buf[m] = 0;
+    if (n == 0)
+	return(0);
+    xs->xs_Ent = zalloc(&conn->co_MemPool, n * sizeof(CancelXref));
+    xs->xs_Alloc = n;
+    for (i = 0, p = xs->xs_Buf; p < xs->xs_Buf + m; ) {
+	char *tok = p;
+
+	if (*p == 0) {
+	    ++p;
+	    continue;
+	}
+	while (*p)
+	    ++p;
+	if (strchr(tok, ':') == NULL)
+	    continue;
+	xs->xs_Ent[i++].cx_Tok = tok;
+    }
+    xs->xs_N = i;
+    if (i > 1)
+	qsort(xs->xs_Ent, i, sizeof(CancelXref), cancelXrefCmp);
+    return(i > 0);
+}
+
+/*
+ * tok against the string "<group>:" (gl the length of group), in the order
+ * of strcmp(), but 0 for every tok that starts with it: those tokens are
+ * next to each other in the sorted entries.
+ */
+static int
+cancelXrefPrefixCmp(const char *tok, const char *group, size_t gl)
+{
+    int r = strncmp(tok, group, gl);
+
+    if (r == 0)
+	r = (int)(unsigned char)tok[gl] - (int)(unsigned char)':';
+    return(r);
+}
+
+/*
+ * cancelXrefDigits() - 1 and the number in *pnum if d is all digits, at
+ * least one, and a number from 1 to LLONG_MAX (leading zeros allowed, any
+ * number of them); else 0.  The form WriteOverview() writes, and the only
+ * one AssignArticleNo() takes from an Xref: (a positive decimal that fits,
+ * followed by a space, a tab or the end): in a token here, which ends at
+ * the first space or tab, that is a rest of digits only.
+ */
+static int
+cancelXrefDigits(const char *d, artno_t *pnum)
+{
+    artno_t num = 0;
+
+    if (*d == 0)
+	return(0);
+    for (; *d >= '0' && *d <= '9'; ++d) {
+	if (num > (LLONG_MAX - (*d - '0')) / 10)
+	    return(0);		/* more than LLONG_MAX */
+	num = num * 10 + (*d - '0');
+    }
+    if (*d != 0 || num < 1)
+	return(0);
+    *pnum = num;
+    return(1);
+}
+
+/*
+ * cancelXrefFind() - the numbers *xs gives group, into nums (two at most),
+ * and how many; -1 if no token starts with "<group>:" (the article is not
+ * in that group), 0 if some do but give no number to look up (the group is
+ * scanned).  First, in every mode, the number a feed in xref slave mode
+ * takes (AssignArticleNo()): at the first token, in place order, that comes
+ * right after a ' ' in xs_Feed, the rest after "<group>:" if that is a
+ * number cancelXrefDigits() takes.  If it is not, today's feed gave the
+ * group no number (it dropped the group), but a feed before the Xref number
+ * validation took strtoll() of what follows there, 1 if that was below 1,
+ * and an article it stored is still in the overview after an upgrade: that
+ * number is used instead, so such a copy is still reached by number (a
+ * copy the new feed did not store is simply not found there).  Then, if
+ * another, the number of the first
+ * token that is "<group>:" and digits only (WriteOverview()'s form, the one
+ * that counts outside xref slave mode; it tells the right token apart when
+ * another group's name starts with "<group>:").  A number is only used once
+ * FindCanceledMsgAt() has checked that the record is the article.  Each
+ * group of a cancel is looked for once with a loaded Xref, and a token is
+ * in the run of as many groups as it has ':' at most; each reading of
+ * digits stops at the first byte that is not a digit, a ':' among them
+ * (strtoll() of the old reading may first pass blanks and a sign, once per
+ * group), so all the calls of one cancel stay within a small multiple of
+ * the header's size, plus the binary searches.
+ */
+static int
+cancelXrefFind(const CancelXrefs *xs, const char *group, artno_t *nums)
+{
+    size_t gl = strlen(group);
+    const char *feedTok = NULL;
+    const char *exactTok = NULL;
+    artno_t exactNo = 0;
+    int named = 0;
+    int nn = 0;
+    int lo = 0;
+    int hi = xs->xs_N;
+
+    while (lo < hi) {
+	int mid = lo + (hi - lo) / 2;
+
+	if (cancelXrefPrefixCmp(xs->xs_Ent[mid].cx_Tok, group, gl) < 0)
+	    lo = mid + 1;
+	else
+	    hi = mid;
+    }
+    for (; lo < xs->xs_N &&
+	cancelXrefPrefixCmp(xs->xs_Ent[lo].cx_Tok, group, gl) == 0; ++lo) {
+	const char *tok = xs->xs_Ent[lo].cx_Tok;
+	size_t off = tok - xs->xs_Buf;
+	artno_t num;
+
+	named = 1;
+	if (off > 0 && xs->xs_Feed[off - 1] == ' ' &&
+	    (feedTok == NULL || tok < feedTok))
+	    feedTok = tok;
+	if ((exactTok == NULL || tok < exactTok) &&
+	    cancelXrefDigits(tok + gl + 1, &num)) {
+	    exactTok = tok;
+	    exactNo = num;
+	}
+    }
+    if (named == 0)
+	return(-1);
+    if (feedTok != NULL) {
+	if (!cancelXrefDigits(feedTok + gl + 1, &nums[nn])) {
+	    /* the reading of a feed before the validation (see above) */
+	    artno_t v = strtoll(xs->xs_Feed + (feedTok - xs->xs_Buf) + gl + 1, NULL, 10);
+
+	    nums[nn] = (v < 1) ? 1 : v;
+	}
+	++nn;
+    }
+    if (exactTok != NULL && (nn == 0 || nums[0] != exactNo))
+	nums[nn++] = exactNo;
+    return(nn);
+}
+
+static void
+cancelXrefFree(Connection *conn, CancelXrefs *xs)
+{
+    if (xs->xs_Ent != NULL)
+	zfree(&conn->co_MemPool, xs->xs_Ent, xs->xs_Alloc * sizeof(CancelXref));
+    if (xs->xs_Buf != NULL)
+	zfree(&conn->co_MemPool, xs->xs_Buf, xs->xs_BufLen);
+    if (xs->xs_Feed != NULL)
+	zfreeStr(&conn->co_MemPool, &xs->xs_Feed);
+    bzero(xs, sizeof(*xs));
+}
+
+/*
+ * cancelXrefCopy() - the copy of msgid in group at a number *xs gives the
+ * group (cancelXrefFind(), each checked by FindCanceledMsgAt()), with its
+ * number in *partNo, or NULL.  *pnn is what cancelXrefFind() returned: -1
+ * when *xs does not name group (this article is not there; a separate
+ * article with the same Message-ID there is not looked for).
+ */
+static OverInfo *
+cancelXrefCopy(const CancelXrefs *xs, const char *group, const char *msgid, artno_t *partNo, int *pnn)
+{
+    artno_t nums[2];
+    OverInfo *ov;
+    int k;
+
+    if ((*pnn = cancelXrefFind(xs, group, nums)) < 0)
+	return(NULL);
+    for (k = 0; k < *pnn; ++k) {
+	if ((ov = FindCanceledMsgAt(group, msgid, nums[k])) != NULL) {
+	    *partNo = nums[k];
+	    return(ov);
+	}
+    }
+    return(NULL);
+}
+
+/*
+ * A cancel (or supersede) for id searched ngroups groups in part, the first
+ * of them group: their share of the lookup limit (CANCEL_MSGID_SCAN) was used
+ * up, and the article was not found in them by the Xref: of a copy either.
+ */
+static void
+cancelLookupStopped(Control *ctl, const char *id, int ngroups, const char *group)
+{
+    char what[2 * MAXMSGIDLEN + 32];
+
+    logit(LOG_NOTICE, "%s: lookup limit of %d overview index records reached, %d group(s) searched in part, the first %s",
+	cancelWhat(what, sizeof(what), id), CANCEL_MSGID_SCAN, ngroups, group);
+    if (DebugOpt)
+	printf("CtlCancel %s: lookup limit of %d index records reached, %d group(s) searched in part, the first %s\n",
+	    id, CANCEL_MSGID_SCAN, ngroups, group);
+    if (ctl->ct_LogFo) {
+	fprintf(ctl->ct_LogFo, ">> control %s, lookup limit of %d index records reached, %d group(s) searched in part, the first %s\n",
+	    (SupersedeBy != NULL) ? "supersede" : "cancel", CANCEL_MSGID_SCAN, ngroups, group);
+    }
+}
+
+/*
+ * cancelCopy() - a copy of the target, the article artNo of ov, found: it
+ * counts, is checked against its own Cancel-Lock (canLockDecide()) and is
+ * cancelled when that check passes.  *pexec and *prefused count the copies
+ * cancelled and refused; *pwhyExec and *pwhyRefused get the reason of the
+ * first of each.  Releases ov.
+ */
+static void
+cancelCopy(OverInfo *ov, artno_t artNo, const char *ckey, int *pcount,
+    int *pexec, int *prefused, const char **pwhyExec, const char **pwhyRefused)
+{
+    const char *w;
+
+    ++*pcount;
+    /*
+     * canLockDecide()'s own buffer, which w may point to, gets the
+     * same text for every copy of one request (the mode is the same).
+     */
+    if (canLockDecide(ov, artNo, ckey, &w) > 0) {
+	CancelOverArt(ov, artNo);
+	if ((*pexec)++ == 0)
+	    *pwhyExec = w;
+    } else if ((*prefused)++ == 0) {
+	*pwhyRefused = w;
+    }
+    PutOverInfo(ov);
+}
+
 const char *
 CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, const char *body, int bodyLen, char *groups)
 {
@@ -838,6 +1497,16 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
     const char *opt;
     int mode = canLockMode(&opt);
     char whyBuf[256];
+    artno_t scanLeft = CANCEL_MSGID_SCAN;
+    artno_t reserved;	/* the shares of the groups not searched yet */
+    CancelGroup *cg;
+    CancelXrefs xs;
+    int nAlloc;
+    int ng;
+    int i;
+    int partly = 0;	/* groups searched in part */
+    const char *firstPart = NULL;
+    size_t glen;
 
     /*
      * readercanlock none (readersupersedelock none for a supersede) executes no cancel or supersede (as INN's docancels
@@ -877,42 +1546,127 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
      * header check normally guarantees a Newsgroups: header, but we do not
      * index by message-id: with no groups there is nothing to scan, so this is
      * a safe no-op (not a NULL walk).
+     *
+     * A group named more than once is looked up once, in the order of the
+     * list.  The scans share CANCEL_MSGID_SCAN index records (cancelShares()):
+     * each group may scan its share plus what the groups before it left
+     * unused (scanLeft less the shares of the groups after it).  Once a copy
+     * is found and its Xref: loaded, a group after it that the Xref does not
+     * name is skipped: not scanned, its share left to the groups after it
+     * (scanLeft is not touched).  A group it names is looked up at its
+     * numbers first (FindCanceledMsgAt(), two at most) and scanned only if
+     * none is the article.  Every group before the copy that had no copy
+     * found is looked up at its numbers once if the Xref names it (also one
+     * searched to its end: a copy may have been stored after its range was
+     * read); one searched in part that the Xref does not name no longer
+     * counts as searched in part.
      */
-    ptr = groups;
+    glen = (groups != NULL) ? strlen(groups) : 0;
+    bzero(&xs, sizeof(xs));
+    cg = cancelGroups(conn, groups, &nAlloc, &ng);
+    for (i = 0; i < ng; ++i) {
+	if ((cg[i].cg_Need = CancelScanSize(cg[i].cg_Name, &cg[i].cg_Beg, &cg[i].cg_End)) >= 0)
+	    ++validGroups;
+    }
+    reserved = cancelShares(conn, cg, ng, scanLeft);
 
-    while (ptr != NULL && *ptr) {
-	int l;
-	char c;
-	OverInfo *ov;
-	artno_t artNo;
+    for (i = 0; i < ng; ++i) {
+	CancelGroup *g = &cg[i];
+	OverInfo *ov = NULL;
+	artno_t artNo = -1;
+	artno_t allowed;
+	artno_t left;
+	artno_t n;
+	int nn;
+	int loaded;
+	int j;
 
-	for (l = 0; ptr[l] && ptr[l] != ','; ++l)
-	    ;
-	c = ptr[l];
-	ptr[l] = 0;
-	ov = FindCanceledMsg(ptr, cmd[1], &artNo, &validGroups);
-
-	if (ov != NULL) {
-	    const char *w;
-
-	    ++count;
-
-	    /*
-	     * canLockDecide()'s own buffer, which w may point to, gets the
-	     * same text for every copy of one request (the mode is the same).
-	     */
-	    if (canLockDecide(ov, artNo, ckey, &w) > 0) {
-		CancelOverArt(ov, artNo);
-		if (executed++ == 0)
-		    whyExec = w;
-	    } else if (refused++ == 0) {
-		whyRefused = w;
-	    }
-	    PutOverInfo(ov);
+	if (g->cg_Need < 0) {
+	    g->cg_State = CGS_DONE;	/* not in the active file */
+	    continue;
 	}
-	ptr += l;
-	if ((*ptr = c) != 0)
-	    ++ptr;
+	if (g->cg_Need == 0) {
+	    /*
+	     * Empty when the cancel began: nothing to scan, but a copy may
+	     * have been stored since (another feed process): with a loaded
+	     * Xref it is looked up by number, now or once a copy is found.
+	     */
+	    g->cg_State = CGS_EMPTY;
+	    if (xs.xs_N > 0) {
+		g->cg_State = CGS_DONE;
+		if ((ov = cancelXrefCopy(&xs, g->cg_Name, cmd[1], &n, &nn)) != NULL) {
+		    g->cg_Found = 1;
+		    cancelCopy(ov, n, ckey, &count, &executed, &refused, &whyExec, &whyRefused);
+		}
+	    }
+	    continue;
+	}
+	reserved -= g->cg_Share;
+	allowed = scanLeft - reserved;
+	g->cg_State = CGS_DONE;
+	if (xs.xs_N > 0 &&
+	    (ov = cancelXrefCopy(&xs, g->cg_Name, cmd[1], &artNo, &nn)) == NULL &&
+	    nn < 0)
+	    continue;	/* not in its Xref: same-Message-ID articles not looked for */
+	if (ov == NULL) {
+	    left = allowed;
+	    ov = FindCanceledMsg(g->cg_Name, cmd[1], &artNo, &left, g->cg_Beg, g->cg_End);
+	    if (left < 0) {
+		scanLeft -= allowed;
+		g->cg_State = CGS_PART;
+	    } else {
+		scanLeft -= allowed - left;
+	    }
+	}
+	if (ov == NULL)
+	    continue;
+	g->cg_Found = 1;
+
+	/*
+	 * A copy: its Xref: is read before it is cancelled (the header goes
+	 * with it), until one copy has an Xref:.  Then every group before
+	 * this one that is in the active file and had no copy found is
+	 * looked up by number, once: one searched in part, one empty when
+	 * the cancel began, and one searched to its end too, as a copy may
+	 * have been stored in it after its range was read (another feed
+	 * process).  One searched in part that the Xref does not name no
+	 * longer counts as such; the others keep their state.  The groups
+	 * after it are skipped or looked up by number before they are
+	 * scanned.
+	 */
+	loaded = 0;
+	if (xs.xs_N == 0) {
+	    if (cancelXrefLoad(conn, &xs, ov, artNo))
+		loaded = 1;
+	    else
+		cancelXrefFree(conn, &xs);
+	}
+	cancelCopy(ov, artNo, ckey, &count, &executed, &refused, &whyExec, &whyRefused);
+	for (j = 0; loaded && j < i; ++j) {
+	    if (cg[j].cg_Need < 0 || cg[j].cg_Found)
+		continue;
+	    if ((ov = cancelXrefCopy(&xs, cg[j].cg_Name, cmd[1], &n, &nn)) != NULL) {
+		cg[j].cg_State = CGS_DONE;
+		cg[j].cg_Found = 1;
+		cancelCopy(ov, n, ckey, &count, &executed, &refused, &whyExec, &whyRefused);
+	    } else if (cg[j].cg_State == CGS_EMPTY ||
+		(cg[j].cg_State == CGS_PART && nn < 0)) {
+		cg[j].cg_State = CGS_DONE;	/* not here, or not by number */
+	    }
+	}
+    }
+    for (i = 0; i < ng; ++i) {
+	if (cg[i].cg_State == CGS_PART && partly++ == 0)
+	    firstPart = cg[i].cg_Name;
+    }
+    if (partly > 0)
+	cancelLookupStopped(ctl, cmd[1], partly, firstPart);
+    cancelXrefFree(conn, &xs);
+    if (cg != NULL)
+	zfree(&conn->co_MemPool, cg, nAlloc * sizeof(CancelGroup));
+    for (ptr = groups; ptr != NULL && ptr < groups + glen; ++ptr) {
+	if (*ptr == 0)
+	    *ptr = ',';		/* cancelGroups() split the list */
     }
 
     /*
@@ -921,15 +1675,27 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
      * article is cancelled if it comes in later on.  That skips the
      * Cancel-Lock check, so it is only done with readercanlock all; under
      * the other modes such early cancels are dropped, as INN does.
+     *
+     * A cancel whose lookup stopped at the limit (CANCEL_MSGID_SCAN) before
+     * it found the target is handled the same way, but its reason says
+     * "lookup limit reached": the target may be here, beyond the limit.  The
+     * pre-cancel entry is still made under readercanlock all, as for any
+     * target not found: it only refuses a copy fed later, which that mode
+     * would cancel anyway, and does not touch an article already here.
      */
 
     if (count == 0) {
+	const char *notFound = (partly > 0) ?
+	    "lookup limit reached" : "target not here yet";
+
 	if (validGroups && mode == CANLOCK_ALL) {
 	    EnterCancelCache(cmd[1]);
-	    why = "target not here yet, pre-cancel cached";
+	    snprintf(whyBuf, sizeof(whyBuf), "%s, pre-cancel cached",
+		notFound);
+	    why = whyBuf;
 	} else if (validGroups) {
 	    snprintf(whyBuf, sizeof(whyBuf),
-		"target not here yet, dropped (%s)", opt);
+		"%s, dropped (%s)", notFound, opt);
 	    why = whyBuf;
 	} else {
 	    why = "no valid groups, nothing canceled";
@@ -1182,7 +1948,11 @@ CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, i
  *					as if it were not there.  One whose signature
  *					cannot be checked (no pgpverify, its exit
  *					status 2) leaves its groups alone, as a log
- *					line does.
+ *					line does.  So does a verify- line that names
+ *					a version 3 (PGP 2.x) key by its fingerprint,
+ *					and an answer of pgpverify without a
+ *					fingerprint or with lines that are no names
+ *					(PGPSignerMatches()).
  *	    dgpverify			not implemented: leaves its groups alone.
  *	    drop			the groups are left out of the list, so that
  *					a group of them that exists is removed by an
@@ -1257,6 +2027,7 @@ typedef struct CgRule {
     char *cr_Log;		/* the line's =xxx log, or NULL */
     int   cr_Kind;
     int   cr_Flags;		/* CTF_PGPVERIFY, CTF_DGPVERIFY, CTF_MAIL */
+    const char *cr_Signer;	/* pgpverify's answer once the verify- line accepted it (CgRun()), else NULL */
 } CgRule;
 
 typedef struct CgLimit {
@@ -1665,8 +2436,11 @@ CgReadGrpRules(const char *from, CgGrpRule **pgrules, int *pnGrules)
 /*
  * A newgroup (type CGG_NEWGROUP) or rmgroup (CGG_RMGROUP) of the group from the
  * sender would be executed, as ParseControl() decides it: its last matching line
- * is doit, or verify-<key> with the key the checkgroups line (rule) was verified
- * with.  dgpverify is never verified for a checkgroups.
+ * is doit, or verify-<key> that accepts the key that signed the checkgroups, the
+ * signer the checkgroups line (rule) was verified with (PGPSignerAccepted(), the
+ * rules of PGPSignerMatches()).  So verify-<name> and verify-<fingerprint> lines
+ * count as the same key when each accepts that signer.  dgpverify is never
+ * verified for a checkgroups.
  */
 static int
 CgGrpAllowed(const CgGrpRule *grules, int nGrules, int type, const char *group, const CgRule *rule)
@@ -1688,8 +2462,10 @@ CgGrpAllowed(const CgGrpRule *grules, int nGrules, int type, const char *group, 
     if (last->gr_Flags & CTF_DGPVERIFY)
 	return(0);
     if (last->gr_Flags & CTF_PGPVERIFY) {
-	return((rule->cr_Flags & CTF_PGPVERIFY) && rule->cr_Verify &&
-	    last->gr_Verify && strcmp(rule->cr_Verify, last->gr_Verify) == 0);
+	/* the line accepts the key that signed, however each line names it */
+	if (!(rule->cr_Flags & CTF_PGPVERIFY) || rule->cr_Signer == NULL)
+	    return(0);
+	return(PGPSignerAccepted(last->gr_Verify, rule->cr_Signer));
     }
     return(1);
 }
@@ -2407,11 +3183,14 @@ CgOpenLog(const char *name, const char *art, int artLen)
  * (see above).  pgpverify runs at most once.  A verify line whose signature is
  * missing or bad is skipped; one whose signature cannot be checked at all (no
  * pgpverify, its exit status 2, dgpverify, which is not implemented) blocks: its
- * groups are left alone, as by a log line.  ctlMsg is the value of the Control:
- * header, "checkgroups" and the scope of the message (CgParseScope()).
+ * groups are left alone, as by a log line.  pgpUnlisted, when not NULL, says which
+ * header acted on the list of signed headers leaves out (ExecuteControl()): a
+ * verify line is then skipped as for a bad signature, and pgpverify is not run.
+ * ctlMsg is the value of the Control: header, "checkgroups" and the scope of the
+ * message (CgParseScope()).
  */
 const char *
-CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *body, int bodyLen, const char *sender, const char *from, int hasPGP, int hasDGP, const char *ctlMsg)
+CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *body, int bodyLen, const char *sender, const char *from, int hasPGP, const char *pgpUnlisted, int hasDGP, const char *ctlMsg)
 {
     CgRule *rules;
     CgLimit *limits;
@@ -2422,7 +3201,7 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
     int nGrules = 0;
     char *exclude = NULL;	/* the patterns of the later lines used */
     char *drop = NULL;		/* the patterns of the later drop lines */
-    char signer[256];
+    char signer[PGP_SIGNER_MAX];
     const char *pgpBad = NULL;
     int pgpDone = 0;
     int pgpCannot = 0;
@@ -2511,6 +3290,8 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
 #if DIABLO_PGP_SUPPORT
 		if (!hasPGP) {
 		    vbad = "pgp verification required, signature missing\n";
+		} else if (pgpUnlisted) {
+		    vbad = pgpUnlisted;		/* as a bad signature: skipped */
 		} else {
 		    if (!pgpDone) {
 			pgpBad = PGPSigner(art, artLen, signer, sizeof(signer), &pgpCannot);
@@ -2519,12 +3300,16 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
 		    if (pgpBad) {
 			vbad = pgpBad;
 			cannot = pgpCannot;
-		    } else if (strcmp(signer, rule->cr_Verify) != 0) {
-			vbad = "pgp parsed ok, but label did not match\n";
+		    } else {
+			/* the key the line names: fingerprint or name, see PGPSignerMatches() */
+			vbad = PGPSignerMatches(ctl, rule->cr_Verify, signer, &cannot);
+			if (vbad == NULL)
+			    rule->cr_Signer = signer;	/* for CgGrpAllowed() */
 		    }
 		}
 #else
 		(void)hasPGP;
+		(void)pgpUnlisted;
 		vbad = "pgp verification required, not compiled in\n";
 		cannot = 1;
 #endif

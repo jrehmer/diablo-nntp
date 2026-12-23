@@ -352,12 +352,14 @@ func TestReaderDNSCacheBound(t *testing.T) {
 }
 
 // TestReaderDNSProxiedAddress: a useproxied client address replaces the connecting one;
-// the re-send must look up the new address, not reuse the result of the proxy's.
+// the re-send must look up the new address, not reuse the result of the proxy's. The proxy
+// 127.1.0.8 is listed with proxyfrom: without it dreaderd does not start.
 func TestReaderDNSProxiedAddress(t *testing.T) {
 	sh := buildDNSShim(t)
 	access := dnsCacheAccess + `readerdef viaproxy
     read yes
     useproxied yes
+    proxyfrom 127.1.0.8
 end
 access h-1-0-8.bench.test viaproxy
 `
