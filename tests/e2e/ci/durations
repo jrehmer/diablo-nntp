@@ -801,6 +801,14 @@ TestHistoryOpenBadHeaderSizes 0.05
 TestHistoryOpenDuringDhisexpireFailure 3.17
 TestHistoryOpenWaitsForFastWriter 0.05
 TestHistoryReadOnlyWaitsForCreator 0.04
+TestHistoryRebuildCutLastArticle 9.70
+TestHistoryRebuildDamagedArticle 17.00
+TestHistoryRebuildHistoryNotWritten 1.20
+TestHistoryRebuildNamedDirectory 3.00
+TestHistoryRebuildOldFormat 1.60
+TestHistoryRebuildReadsInsideFile 0.20
+TestHistoryRebuildSpooldirs 1.80
+TestHistoryRebuildUnreadable 3.10
 TestHistoryReopenAfterSwap 0.03
 TestHistoryUpdateDuringDhisexpire 2.37
 TestHistoryUpdateLockFailure 1.12

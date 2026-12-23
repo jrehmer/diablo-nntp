@@ -251,8 +251,8 @@ func TestD347DspoolrefeedGzipDataError(t *testing.T) {
 
 // TestD347DiloadfromspoolGzipDataError: diloadfromspool -Q -a on the same spool lists the two
 // intact articles (SOUT lines for drequeue, on standard output) and reports the damaged one on
-// standard error ("Failed at offset N of D.x/B.y: cannot uncompress the article: invalid block
-// type", without zlib's "<fd:N>"), so that "diloadfromspool -Q -a > queue" does not put the
+// standard error ("Failed at offset N of D.x/B.y (spool 00): cannot uncompress the article: invalid
+// block type", without zlib's "<fd:N>"), so that "diloadfromspool -Q -a > queue" does not put the
 // message into the queue. Before, the article was skipped without a message; then the message
 // went to standard output.
 func TestD347DiloadfromspoolGzipDataError(t *testing.T) {
