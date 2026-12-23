@@ -1394,6 +1394,18 @@ NNServerTerminate(Connection *conn)
 	conn->co_Desc->d_Count = THREAD_LIMSIZE;
 	requeueDropCache(sreq);
 	NNFinishInterruptedSpool(conn);
+    } else if (sreq && sreq->sr_CConn && conn->co_RMBuf.mh_RError &&
+	    (conn->co_Flags & COF_INPROGRESS) &&
+	    conn->co_Desc->d_Type == THREAD_SPOOL) {
+	/*
+	 * The article has a line longer than SERVER_MAXLINE.  Asked again
+	 * the server would send the same line: the client gets its answer
+	 * now, and nothing of what waits in co_ArtBuf.
+	 */
+	conn->co_Desc->d_Count = THREAD_LIMSIZE;
+	requeueDropCache(sreq);
+	MBFree(&sreq->sr_CConn->co_ArtBuf);
+	NNFinishSReq(conn, notAvailableReply(sreq), 0);
     }
     while ((sreq = conn->co_SReq) != NULL) {
 	conn->co_SReq = sreq->sr_Next;
