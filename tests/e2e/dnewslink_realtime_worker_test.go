@@ -342,6 +342,38 @@ func TestDnewslinkRealtimeCountUsedUp(t *testing.T) {
 	}
 }
 
+// TestDspooloutLabelLikeOption (D-485): dspoolout and dnewslink pass a label that starts with -C
+// on as a label, and not as the diablo.config to read: its queue is sent, by a batch dnewslink
+// and by a realtime one that diablo notifies.
+func TestDspooloutLabelLikeOption(t *testing.T) {
+	requireProcessInspection(t, false)
+	const label = "-Cwest"
+	for _, c := range []struct{ name, opts string }{{"batch", ""}, {"realtime", "    realtime notify\n"}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			peer, got := newPeer(t, &fakeserver.PeerOptions{})
+			s := NewSite(t, SiteOptions{Setup: linkBin, Newsfeeds: strings.ReplaceAll(
+				outqFeeds(peer.Port(), "", c.opts, ""), "label "+OutLabel, "label "+label)})
+			outqKillLinks(t, s)
+			var ids []string
+			for i := range 2 {
+				ids = append(ids, s.Inject(t, "e2e.test", 1)...)
+				if !outqWithin(15*time.Second, func() bool {
+					// as cron does; the second article goes to the realtime dnewslink without it
+					if !outqTaken(got, ids...) && (i == 0 || c.name == "batch") {
+						s.Run(t, "dspoolout")
+						time.Sleep(500 * time.Millisecond)
+					}
+					return outqTaken(got, ids...)
+				}) {
+					t.Fatalf("article %d is not at the peer after 15 s; queue files with it: %q\n%s", i+1, outqFilesWith(t, s, ids[i]), generalLog(s))
+				}
+			}
+			outqCheck(t, s, got, "at the end", ids)
+		})
+	}
+}
+
 // TestDnewslinkReplacementOptions (D-485): dspoolout runs with -B and with -f, for a label with
 // a priority. Its realtime dnewslink ends after one queue file (a script adds -N 1 to its
 // command line) or by connlife, and so does the next one: each has the command line of the

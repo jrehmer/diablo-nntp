@@ -598,6 +598,7 @@ TestDspaminfoClearNeedsCache 0.00
 TestDspoolHashfeedSelectsSpoolByMessageID 0.31
 TestDspooloutGrouprefNoGlobal 0.03
 TestDspooloutGrouprefOptions 0.22
+TestDspooloutLabelLikeOption 4.60
 TestDspooloutLeftoverSpoolCtlIgnored 0.03
 TestDspooloutLongLabel 0.00
 TestDspooloutNobatchFlushBeforeCreate 0.11

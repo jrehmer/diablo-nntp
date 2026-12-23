@@ -873,7 +873,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	    if ((fd = open(newFile, O_RDWR)) >= 0) {
 		if (xflock(fd, XLOCK_EX|XLOCK_NB) == 0) {
 		    char seqName[64];
-		    char templateFile[2 * PATH_MAX];	/* every % doubled */
+		    char templateFile[2 * PATH_MAX];	/* "-b", then every % doubled */
 
 		    xflock(fd, XLOCK_UN);
 
@@ -881,10 +881,16 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 			printf("dspoolout: run %s.S%05d\n", spoolFile, use);
 
 		    {
-			/* dnewslink expands the template: escape a % in the label */
+			/*
+			 * dnewslink expands the template: escape a % in the
+			 * label.  In one argument with -b: a label that starts
+			 * with "-C" would be taken for the diablo.config to
+			 * read (LoadDiabloConfig()).
+			 */
 			const char *s;
-			size_t n = 0;
+			size_t n = 2;
 
+			memcpy(templateFile, "-b", 2);
 			for (s = spoolFile; *s && n + 2 < sizeof(templateFile) - 8; ++s) {
 			    if (*s == '%')
 				templateFile[n++] = '%';
@@ -894,10 +900,10 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 		    }
 		    sprintf(seqName, "%d", use);
 		    if (VerboseOpt)
-			    printf("%s %s%s %s%s %s%s %s%s %s%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n",
+			    printf("%s %s%s %s %s%s %s%s %s%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n",
 				"dnewslink",
 				"-h", li->li_HostName,
-				"-b", templateFile,
+				templateFile,
 				"-S", seqName,
 				"-N", numBuf,
 				"-P", portBuf,
@@ -948,7 +954,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 
 			    execl(binPath, "dnewslink",
 				"-h", li->li_HostName,
-				"-b", templateFile,
+				templateFile,
 				"-S", seqName,
 				"-N", numBuf,
 				"-P", portBuf,
@@ -993,6 +999,11 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	if ((flags & SF_REALTIME) && rtRun) {
 	    int fd;
 	    pid_t pid;
+	    char batchOpt[PATH_MAX + 2];	/* one argument each, as above */
+	    char notifyOpt[PATH_MAX + 2];
+
+	    snprintf(batchOpt, sizeof(batchOpt), "-b%s", spoolFile);
+	    snprintf(notifyOpt, sizeof(notifyOpt), "-o%s", spoolFile);
 
 	    if ((fd = open(spoolFile, O_RDWR|O_CREAT, 0600)) >= 0) {
 		if (xflock(fd, XLOCK_EX|XLOCK_NB) == 0) {
@@ -1003,15 +1014,14 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 			printf("dspoolout: run realtime %s\n", spoolFile);
 
 		    if (VerboseOpt)
-			printf("%s %s%s %s%s %s%s %s%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n",
+			printf("%s %s%s %s %s%s %s%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n",
 				"dnewslink",
 				"-h", li->li_HostName,
-				"-b", spoolFile,
+				batchOpt,
 				"-P", portBuf,
 				"-N", "100",	/* 1000 spool cycles	*/
 				((li->li_StartDelay < 0) ? "-r-1" : "-r"),
-				((flags & SF_NOTIFY) ? "-o" : "-nop"),
-				((flags & SF_NOTIFY) ? spoolFile : "-nop"),
+				((flags & SF_NOTIFY) ? notifyOpt : "-nop"),
 				((flags & SF_NOSTREAM) ? "-i" : "-nop"),
 				((flags & SF_HEADFEED) ?
 				    ((flags & SF_PRESBYTES) ? "-HB" : "-H") :
@@ -1069,12 +1079,11 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 			     */
 			    execl(binPath, "dnewslink", 
 				"-h", li->li_HostName,
-				"-b", spoolFile,
+				batchOpt,
 				"-P", portBuf,
 				"-N", "100",	/* 1000 spool cycles	*/
 				((li->li_StartDelay < 0) ? "-r-1" : "-r"),
-				((flags & SF_NOTIFY) ? "-o" : "-nop"),
-				((flags & SF_NOTIFY) ? spoolFile : "-nop"),
+				((flags & SF_NOTIFY) ? notifyOpt : "-nop"),
 				((flags & SF_NOSTREAM) ? "-i" : "-nop"),
 				((flags & SF_HEADFEED) ?
 				    ((flags & SF_PRESBYTES) ? "-HB" : "-H") :
