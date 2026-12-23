@@ -76,12 +76,48 @@ func TestReaderRequestNoServerMayTake(t *testing.T) {
 			c.ExpectCmd(340, "POST")
 			c.MustSend(requeuePostHead(msgID(t), "groupdef") + "body\r\n.\r\n")
 			statusIn(t, c, atOnce, want, "POST of a client with groupdef own")
-			c.ExpectCmd(111, "DATE")
+			c.ExpectCmd(205, "QUIT")
 			if n := len(sink.got()); (n > 0) != (want == 240) {
 				t.Errorf("the post server got %d article(s)", n)
 			}
+			// the summary of the session counts the refused post once
+			failed := map[int]string{240: "postfail=0 ", 441: "postfail=1 "}[want]
+			testkit.WaitFor(t, 10*time.Second, "posts=1 and "+failed+"in the log", func() bool {
+				for _, l := range strings.Split(generalLog(s), "\n") {
+					if strings.Contains(l, " posts=1 ") && strings.Contains(l, failed) {
+						return true
+					}
+				}
+				return false
+			})
 		})
 	}
+	// the one server has its 16 requests and one more waits: the refusal does not
+	t.Run("server full", func(t *testing.T) {
+		release := make(chan struct{})
+		free := sync.OnceFunc(func() { close(release) })
+		spool := prioServer(t, "127.0.0.1", true, func() { <-release })
+		t.Cleanup(free) // before the server is stopped, also when the test fails
+		s := serverSite(t, spool, fmt.Sprintf("127.0.0.1\ts1p%d groups=e2e.test\n", spool.Port()))
+		fed := fakeserver.NewStore()
+		fed.AddGroup("e2e.other", "x")
+		feedReader(t, s, fed, "e2e.other", newArticle(msgID(t), "e2e.other", "not on this server", "body"))
+		conns := make([]*client.Conn, 17)
+		id := ""
+		for i := range conns {
+			conns[i], id = s.Reader(t), msgID(t)
+			conns[i].MustSend("ARTICLE " + id + "\r\n")
+		}
+		waitQueuedFirst(t, s, id)
+		c := s.Reader(t)
+		waitCount(t, c, "e2e.other", 1)
+		c.MustSend("ARTICLE 1\r\n")
+		statusIn(t, c, atOnce, 423, "ARTICLE 1 in a group outside groups= while the server is full")
+		free()
+		for i, c := range conns {
+			statusIn(t, c, 30*time.Second, 220, fmt.Sprintf("client %d once the server answers", i+1))
+		}
+	})
 	t.Run("waiting post", func(t *testing.T) {
 		_, post := newPostSink(t, nil)
 		rp := reservePort(t, "127.0.0.2")
