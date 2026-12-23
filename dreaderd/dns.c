@@ -4537,8 +4537,9 @@ InstallAccessCache(void) {
 			parseError = 1;
 			continue;
 		    }
-		    if (!IsIpAddr(val)) {
-			logit(LOG_ERR, "dreader.access: interface %s in line %d: invalid address",
+		    /* IsIpAddr() looks only at the characters: "2001:db8:::1" */
+		    if (!IsIpAddr(val) || !CidrValid(val)) {
+			logit(LOG_ERR, "dreader.access: interface %s in line %d: invalid address or mask",
 					val, linecount);
 			parseError = 1;
 			continue;
@@ -4875,22 +4876,26 @@ InstallAccessCache(void) {
 		    continue;
 		}
 		if (*val && strcmp(opt, "ratelimitrange") == 0) {
-		    readerdef.rd_RateLimitRangeLow = atoi(val);
-		    val = strchr(val, '-');
-		    if (val && *val && *(val + 1)) {
-			    val++;
-			    readerdef.rd_RateLimitRangeHigh = atoi(val);
-		    }
-		    if (readerdef.rd_RateLimitRangeLow < 1 ||
-			readerdef.rd_RateLimitRangeLow > 200 ||
-			readerdef.rd_RateLimitRangeHigh < 1 ||
-			readerdef.rd_RateLimitRangeHigh > 200 ||
+		    char *p;
+		    long low = strtol(val, &p, 10);
+		    long high = 0;
+
+		    /* nothing but the two numbers and a note: "8O-120" was 8 to 120 */
+		    while (isspace((unsigned char)*p))
+			p++;
+		    if (*p == '-')
+			high = strtol(p + 1, &p, 10);
+		    while (isspace((unsigned char)*p))
+			p++;
+		    if ((*p != 0 && *p != '#') || low < 1 || high > 200 ||
 			/* MBFlush() takes random % (high - low) */
-			readerdef.rd_RateLimitRangeHigh <=
-					readerdef.rd_RateLimitRangeLow) {
-			    logit(LOG_ERR, "dreader.access: bad 'ratelimitrange' in line %d", linecount);
+			high <= low) {
+			    logit(LOG_ERR, "dreader.access: bad 'ratelimitrange' in line %d: %s (two numbers from 1 to 200, the lower one first, as in 80-120)", linecount, val);
 			    parseError = 1;
+			    continue;
 		    }
+		    readerdef.rd_RateLimitRangeLow = low;
+		    readerdef.rd_RateLimitRangeHigh = high;
 		    continue;
 		}
 		if (*val && strcmp(opt, "bytelimit") == 0) {

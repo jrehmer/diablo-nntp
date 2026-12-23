@@ -181,8 +181,9 @@ func TestAccessUndefinedNames(t *testing.T) {
 
 // TestAccessLoggedErrorsNoStart (D-529): mistakes in dreader.access that were logged, while the
 // rest of the file was installed without the line, keep dreaderd from starting too. (The access
-// lines that cannot be used are in TestVserverAccessFileUnusableLine, ratelimitrange is in
-// TestDeepRevRatelimitRangeEqualBounds.)
+// lines that cannot be used are in TestVserverAccessFileUnusableLine, a ratelimitrange of two equal
+// numbers is in TestDeepRevRatelimitRangeEqualBounds.) An interface with the characters of an address
+// that is none, and a ratelimitrange with a letter in it ("8O-120" was 8 to 120), were not logged.
 func TestAccessLoggedErrorsNoStart(t *testing.T) {
 	secret := strings.Repeat("s", 40)
 	for _, c := range []struct{ name, lines, log string }{
@@ -193,6 +194,18 @@ func TestAccessLoggedErrorsNoStart(t *testing.T) {
 		{"password after an equals sign", "authdef a\n    user u\n    pass=secret\nend\n", "Missing value/label for pass in line 11"},
 		{"interface that is no address", "vserverdef v\n    interface news.example.com\nend\n",
 			"interface news.example.com in line 10: invalid address"},
+		{"interface with three colons", "vserverdef v\n    interface 2001:DB8:::1\nend\n",
+			"interface 2001:DB8:::1 in line 10: invalid address"},
+		{"interface with a bad IPv6 mask", "vserverdef v\n    interface 2001:db8::/129\nend\n",
+			"interface 2001:db8::/129 in line 10: invalid address"},
+		{"interface with a bad IPv4 mask", "vserverdef v\n    interface 192.0.2.1/33\nend\n",
+			"interface 192.0.2.1/33 in line 10: invalid address"},
+		{"interface with a wildcard", "vserverdef v\n    interface 192.0.2.*\nend\n",
+			"interface 192.0.2.* in line 10: invalid address"},
+		{"ratelimitrange with a letter", "readerdef r\n    ratelimitrange 8O-120\nend\n",
+			"bad 'ratelimitrange' in line 10: 8O-120 "},
+		{"ratelimitrange with text after it", "readerdef r\n    ratelimitrange 80-120x\nend\n",
+			"bad 'ratelimitrange' in line 10: 80-120x "},
 		{"fifth interface", "vserverdef v\n" + strings.Repeat("    interface 192.0.2.1\n", 5) + "end\n",
 			"interface 192.0.2.1 in line 14: too many interfaces"},
 		{"addcanlockuser", "readerdef r\n    addcanlockuser user\nend\n",
@@ -213,6 +226,16 @@ func TestAccessLoggedErrorsNoStart(t *testing.T) {
 			wantNoStart(t, s, nil, "dreader.access: ", c.log)
 		})
 	}
+}
+
+// TestAccessGoodInterfaceAndRange (D-529): an IPv6 network, an IPv4 network with a mask in four
+// numbers and a short one are good interfaces (the last one is that of the client), and a
+// ratelimitrange may have blanks and a note (passes on main too).
+func TestAccessGoodInterfaceAndRange(t *testing.T) {
+	s := accessRulesSite(t, "vserverdef own\n    hostname own.example\n    interface 2001:db8::/32\n"+
+		"    interface 192.0.2.0/255.255.255.0\n    interface 127/8\nend\n"+
+		"readerdef r\n    read yes\n    ratelimitrange 80 - 120 # percent\nend\naccess 127.0.0.1 r\n")
+	wantVserverGreeting(t, s, "201 own.example ", "the third interface")
 }
 
 // TestAccessGroupdefDefault (D-513): a groupdef DEFAULT is the list of a readerdef without a
