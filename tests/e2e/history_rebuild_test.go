@@ -771,7 +771,7 @@ func TestHistoryRebuildNamedDirectory(t *testing.T) {
 // entries" is a file size limit in place of a full disk. "hash table" is an error when the table
 // of a -f run is written at the end. "list" is -Q with its output on a full device.
 func TestHistoryRebuildHistoryNotWritten(t *testing.T) {
-	const n = 400
+	const n = 1500 // more than the limit below takes, also in a shell that counts it in 1024-byte blocks
 	s := NewSite(t, SiteOptions{NoStart: true, Setup: func(tb testing.TB, s *Site) {
 		var arts [][]byte
 		for range n {
