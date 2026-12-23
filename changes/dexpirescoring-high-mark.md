@@ -1,0 +1,1 @@
+- `dexpirescoring` now counts new articles the same way as `dreaderd` when updating `cache.hits`. With `cache=scoring`, adding the group's highest article number to the previous count could overflow near 9,223,372,036,854,775,807 (D-441).
