@@ -99,8 +99,8 @@ func TestLocalspoolBlankFirstLine(t *testing.T) {
 // nothing sent yet the article from the next spool server, or 430 when there is none, else a reply
 // that ends with a line of its own that says so. By number the headers come from the overview: with
 // a header of over 64 KiB in the file and an error after that, nothing of the file has been sent
-// either. The spool server is asked once, the log names the article, and another article comes over
-// the same connection to the spool server. Fails before the fix: the client gets no answer, or
+// either. The spool server is asked once, with WHEREIS and not with ARTICLE after it, the log names
+// the article, and another article comes over the same connection to the spool server. Fails before the fix: the client gets no answer, or
 // (after 128 KiB) no end of it.
 func TestLocalspoolReadError(t *testing.T) {
 	so := preloadShim(t, "readfail", readFailSource)
@@ -172,6 +172,9 @@ func TestLocalspoolReadError(t *testing.T) {
 			fetchGood()
 			if w, m := px.count("whereis"), px.count("mode"); w != 3 || m != conns {
 				t.Errorf("%d whereis and %d new connections, want 3 (one for each request) and 0", w, m-conns)
+			}
+			if a := px.count("article"); a != 0 {
+				t.Errorf("the spool server got %d article commands, want 0", a)
 			}
 			if log := generalLog(s); strings.Count(log, "cannot send article "+ids[0]+" from its file: ") != 1 {
 				t.Errorf("no line for %s in general.log:\n%s", ids[0], log)
