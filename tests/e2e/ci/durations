@@ -1269,6 +1269,7 @@ TestSignedArticleNotRejectedAsBinary 0.31
 TestSiteMovesFromTakenPort 0.10
 TestSitesOwnTheirPorts 0.00
 TestSoutOverlongLine 0.04
+TestSpamFilterAddspamDelspam 0.30
 TestSpamfilterClearNullHashAry 0.00
 TestSpamFilterLockFailure 0.29
 TestSpamFilterPostingHostLines 0.14
