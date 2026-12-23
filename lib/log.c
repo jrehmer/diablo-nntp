@@ -365,6 +365,7 @@ CloseLog(LogInfo *LI, int killit)
 	LI = &GeneralLog;
     if (LI->UseSyslog)
 	closelog();
+    LI->UseSyslog = 0;	/* the next line looks at LI->Pat again: openLog() */
     if (LI->Fd != NULL) {
 	pid_t pid = -1;
 
