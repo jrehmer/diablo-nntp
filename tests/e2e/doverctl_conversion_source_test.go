@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-while/nntp-testkit/fakeserver"
 )
@@ -25,8 +26,10 @@ func TestDoverctlConversionMissingSource(t *testing.T) {
 				const group = "e2e.test"
 				s, db, home, before := convertCheckSite(t, group, "md5-32/32", false)
 				files := filesWithBytes(t, home)
-				active, err := os.ReadFile(db)
-				if err != nil {
+				active := conversionActiveRecords(t, db)
+				// Exercise the sort on reopen without waiting for a slow run.
+				later := time.Now().Add(5 * time.Second)
+				if err := os.Chtimes(db, later, later); err != nil {
 					t.Fatal(err)
 				}
 				args := []string{"convert", src, "crc"}
@@ -46,8 +49,8 @@ func TestDoverctlConversionMissingSource(t *testing.T) {
 				if !reflect.DeepEqual(filesWithBytes(t, home), files) {
 					t.Fatal("wrong source method changed overview/data files")
 				}
-				if got, err := os.ReadFile(db); err != nil || !bytes.Equal(got, active) {
-					t.Fatalf("wrong source method changed the active file: %v", err)
+				if !bytes.Equal(conversionActiveRecords(t, db), active) {
+					t.Fatal("wrong source method changed active records")
 				}
 				restartReader(t, s)
 				if got := readOver(t, s, group, 6); !reflect.DeepEqual(got, before) {

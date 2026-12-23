@@ -27,6 +27,7 @@ Prototype const char *PatLogExpand(const char *pat);
 Prototype const char *PatSpoolExpand(const char *pat);
 Prototype const char *PatRunExpand(const char *pat);
 Prototype int CidrMatch(const char *cidr, const char *ip);
+Prototype int CidrValid(const char *cidr);
 Prototype int IsIpAddr(char *a);
 Prototype char *SanitiseAddr(char *addr);
 Prototype int GetIPHostNoNameDefinite(void);
@@ -400,7 +401,7 @@ IsIpAddr(char *a)
 
 #ifdef INET6
     if (strchr(a, ':') != NULL)
-	spanstr = "0123456789abcdefgh.:/*?[]";
+	spanstr = "0123456789abcdefghABCDEF.:/*?[]";	/* RFC 4291 writes capitals */
     else
 #endif
 	spanstr = "0123456789./*?";
@@ -638,6 +639,49 @@ CidrMatch(const char *cidr, const char *ip)
 	    return(0);
 	return(1);
     }
+}
+
+/*
+ * CidrValid() - 1 if CidrMatch() can use the pattern cidr: an IPv6 address
+ *		 (only in a build with INET6), or one to four decimal numbers
+ *		 from 0 to 255 with dots between them, as ascToAddr() reads
+ *		 them; with a mask that CidrMatch() takes, or none.
+ */
+int
+CidrValid(const char *cidr)
+{
+    const char *mp = strchr(cidr, '/');
+    const char *p = cidr;
+    char *end;
+    int n;
+
+#ifdef INET6
+    if (strchr(cidr, ':') != NULL) {
+	char addr[64];
+	char a6[16];
+
+	snprintf(addr, sizeof(addr), "%.*s", (int)strcspn(cidr, "/"), cidr);
+	return(cidrMaskBits(cidr, 128) >= 0 &&
+				inet_pton(AF_INET6, addr, a6) == 1);
+    }
+#endif
+    if (mp != NULL && strchr(mp, '.') != NULL) {
+	struct in_addr ia;
+
+	if (inet_aton(mp + 1, &ia) == 0)
+	    return(0);
+    } else if (cidrMaskBits(cidr, 32) < 0)
+	return(0);
+    for (n = 1; n <= 4 && isdigit((unsigned char)*p); ++n) {
+	if (strtol(p, &end, 10) > 255)
+	    return(0);
+	if (*end == 0 || end == mp)
+	    return(1);
+	if (*end != '.')
+	    return(0);
+	p = end + 1;
+    }
+    return(0);
 }
 
 /*
