@@ -1144,10 +1144,11 @@ NNFinishSReq(Connection *conn, const char *ctl, int requeue)
 }
 
 /*
- * checkSetupTime() - close a server that is not ready 60 seconds after the
- *		      connect was started: it has not connected, or not sent
- *		      its banner or a reply NNServerPrime1() and the
- *		      functions after it wait for.
+ * checkSetupTime() - close a server that has not sent its banner 60 seconds
+ *		      after the connect was started, or is not ready 60
+ *		      seconds after its banner (NNServerConnect() sets the
+ *		      time anew): NNServerPrime1() and the functions after it
+ *		      wait for its replies.
  */
 static void
 checkSetupTime(Connection *conn)
@@ -1533,6 +1534,7 @@ NNServerConnect(Connection *conn)
 	NNServerTerminate(conn);
 	return;
     }
+    conn->co_SessionStartTime = time(NULL);	/* for checkSetupTime() */
     NNServerPrime1(conn);
 }
 
