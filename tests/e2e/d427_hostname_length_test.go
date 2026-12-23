@@ -325,8 +325,8 @@ func TestD427ReaderConfigNewsadmin(t *testing.T) {
 
 // TestD427ReaderConfigNamesRefused: readerhostname, readerpath or newsadmin of 256 characters
 // is refused as a dreader.access value is: logged ("diablo.config: value of readerhostname (or
-// hostname, dreaderd -h) is too long (at most 255 characters)"), the access cache is not built
-// ("not updating"), and on this first start clients are refused. Fails on e58dade1: the
+// hostname, dreaderd -h) is too long (at most 255 characters)"), the access cache is not built,
+// and dreaderd does not start (D-529). Fails on e58dade1: the
 // diablo.config line was too long, so no program read the configuration (a value that fitted
 // the line was cut to 63 characters and dreaderd served under it).
 func TestD427ReaderConfigNamesRefused(t *testing.T) {
@@ -341,18 +341,7 @@ func TestD427ReaderConfigNamesRefused(t *testing.T) {
 			conf[c.opt] = long
 			_, spool := spoolStore(t)
 			s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: noNamesAccess, Config: conf, NoStart: true})
-			startReaderConfigNames(t, s)
-			line := "diablo.config: value of " + c.what + " is too long (at most 255 characters)"
-			var log string
-			testkit.WaitFor(t, 10*time.Second, "the refusal in the log", func() bool {
-				readerGreeting(s.Addr)
-				log = generalLog(s)
-				at := strings.Index(log, line)
-				return at >= 0 && strings.Contains(log[at:], "not updating")
-			})
-			if g := readerGreeting(s.Addr); isService(g) {
-				t.Errorf("dreaderd gave service with a %s of 256 characters: %.100q", c.opt, strings.TrimSpace(g))
-			}
+			wantNoStart(t, s, []string{"-d"}, "diablo.config: value of "+c.what+" is too long (at most 255 characters)")
 		})
 	}
 }

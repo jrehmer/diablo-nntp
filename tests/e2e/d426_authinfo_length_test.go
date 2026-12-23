@@ -183,8 +183,8 @@ func TestD426RadiusLongPassword(t *testing.T) {
 	if !ok {
 		t.Skip("dreaderd is built without RADIUS support (RADIUS_ENABLED)")
 	}
-	if !radcli && radiusNoMsgAuth(t) {
-		t.Skip("this libradius cannot add a Message-Authenticator: every RADIUS login is refused")
+	if radiusNoMsgAuth(t) {
+		t.Skip("this RADIUS library cannot add a Message-Authenticator: every RADIUS login is refused")
 	}
 	pass128 := longAuthName("rp", 128)
 	pass112 := pass128[:112]
@@ -248,12 +248,11 @@ func TestD426RadiusLongPassword(t *testing.T) {
 // radcli, "rad_put_string(RAD_USER_NAME) failed: ..." with libradius). Skipped without RADIUS. Fails on 96b09602 (a user of
 // 64 or more characters got 501).
 func TestD426RadiusLongUser(t *testing.T) {
-	ok, radcli := radiusBuild(t)
-	if !ok {
+	if ok, _ := radiusBuild(t); !ok {
 		t.Skip("dreaderd is built without RADIUS support (RADIUS_ENABLED)")
 	}
-	if !radcli && radiusNoMsgAuth(t) {
-		t.Skip("this libradius cannot add a Message-Authenticator: every RADIUS login is refused")
+	if radiusNoMsgAuth(t) {
+		t.Skip("this RADIUS library cannot add a Message-Authenticator: every RADIUS login is refused")
 	}
 	user := longAuthName("ru", 253)
 	srv := startFakeRadius(t, "testing123", map[string]radiusUser{user: {pass: "secret"}})

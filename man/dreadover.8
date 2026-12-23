@@ -29,6 +29,12 @@ The overview record keeps only the low 31 bits of the number: a slot that
 holds another article is reported as artNoMismatch (\fB\-f\fP shows it
 anyway), but an article whose number differs by a multiple of 2147483648
 cannot be told apart.
+An exception applies to new live records written with readerxover trackonly
+above article number 2147483648.
+These keep the full number.
+When only the low 31 bits match, dreadover reports (Article not found)
+unless you use \-f.
+It shows (trackonly) instead of article counts for these records.
 .PP
 .B \-f
 Forces retrieval of more information if there is an article numer mismatch.

@@ -34,6 +34,8 @@ func TestDeepRevDexpireoverRewriteFail(t *testing.T) {
 	tmpOver := filepath.Join(home, "e2e", ".o.0.e2e.test")
 
 	// A directory (not empty, so remove() leaves it) where the new index is written.
+	// The resize now uses this temporary name before the data is packed.
+	// The index_write case below checks the later write after packing.
 	if err := os.MkdirAll(filepath.Join(tmpOver, "x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -42,8 +44,9 @@ func TestDeepRevDexpireoverRewriteFail(t *testing.T) {
 	if ok, why := found(); !ok {
 		t.Errorf("after a failed rewrite of the index: %s", why)
 	}
-	if !strings.Contains(out, "over. file failed") {
-		t.Errorf("dexpireover did not report the failed rewrite of the index")
+	if !strings.Contains(out, "Resize of group e2e.test failed, original index retained:") ||
+		!strings.Contains(out, "Rewrite failed for 1 group(s)") {
+		t.Errorf("dexpireover did not report the failed resize and rewrite")
 	}
 	if !rewriteExit1(err) {
 		t.Errorf("dexpireover -R after a failed rewrite: exit status %v, want 1", err)
@@ -191,13 +194,23 @@ ssize_t
 write(int fd, const void *buf, size_t n)
 {
     const char *only = getenv("REWRITEFAULT_WRITE");
+    const char *indexPath = getenv("REWRITEFAULT_INDEX");
+    static int packed;
     char path[4096];
 
     if (realWrite == NULL)
 	realWrite = (ssize_t (*)(int, const void *, size_t))dlsym(RTLD_NEXT, "write");
-    if (only != NULL) {
+    if (only != NULL || indexPath != NULL) {
 	fdpath(fd, path, sizeof(path));
-	if (path[0] != 0 && strstr(path, only) != NULL) {
+	/* Both phases use the same index name. Arm only after the data write. */
+	if (indexPath && strstr(path, "/.d.0.e2e.test") != NULL) {
+	    ssize_t written = realWrite(fd, buf, n);
+	    if (written > 0 && (size_t)written == n)
+		packed = 1;
+	    return written;
+	}
+	if ((only && strstr(path, only) != NULL) ||
+	    (indexPath && packed && strstr(path, indexPath) != NULL)) {
 	    mark(path);
 	    errno = ENOSPC;
 	    return -1;
@@ -287,6 +300,7 @@ mmap64(void *addr, size_t len, int prot, int flags, int fd, off64_t off)
 // exited 0.
 //
 // A preloaded library makes each fail:
+//   - index_write: the write of the index after packing; the original data must remain;
 //   - data_write: the write of the new data file; the group is left as it was;
 //   - source_mmap, source_mmap_gz: mmap() of the source data file (plain, or .gz);
 //     the group is left as it was;
@@ -303,6 +317,7 @@ func TestDeepRevDexpireoverRewriteFault(t *testing.T) {
 		gz             bool
 		want           string // kept, packed or lost
 	}{
+		{"index_write", "REWRITEFAULT_INDEX=/.o.0.e2e.test", "over. file failed, group left as it was", false, "kept"},
 		{"data_write", "REWRITEFAULT_WRITE=/.d.0.e2e.test", "data files failed, group left as it was", false, "kept"},
 		{"source_mmap", "REWRITEFAULT_MMAP=/d.0.e2e.test", "Unable to xmap", false, "kept"},
 		{"source_mmap_gz", "REWRITEFAULT_MMAP=/d.0.e2e.test", "Unable to xmap for gzcat", true, "kept"},
@@ -342,7 +357,7 @@ func TestDeepRevDexpireoverRewriteFault(t *testing.T) {
 					t.Errorf("the data file is not the packed record: %d bytes", len(d))
 				}
 			case "kept":
-				// (-R resizes the over file in place first; found() checks that it still
+				// (-R resizes the over file first; found() checks that it still
 				// points at the record in the old data file)
 				if !bytes.Equal(d, oldData) {
 					t.Errorf("the data file was changed: %d bytes, was %d", len(d), len(oldData))

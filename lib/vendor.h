@@ -136,7 +136,8 @@
  * should be rejected before auth methods are consulted.  Needs the same
  * library as DB_ENABLED; ./configure defines it as "%s/db/reject.db", where
  * %s is path_home of diablo.config (<path_home>/db/reject.db).  A full path
- * set here (one that starts with /) is used as it is.
+ * set here (one that starts with /) is used as it is.  Without it the file
+ * is not checked and the users in it can log in; dreaderd logs that.
  */
 
 #undef	REJECT_DB

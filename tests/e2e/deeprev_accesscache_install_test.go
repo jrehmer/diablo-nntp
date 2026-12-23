@@ -639,14 +639,13 @@ func TestDeepRevAccessCacheSourceReadCut(t *testing.T) {
 // picked up at that retry although the file's identity did not change (and, for a small
 // mtime, although the file has aged by then).
 func unsettledParse(t *testing.T, ahead time.Duration) {
-	s, _, _ := installSite(t, "", accessWith("maxconnperhost 1x"))
+	s, _, _ := installSite(t, "", "")
+	startAndList(t, s)
 	path := filepath.Join(s.Dir, "dreader.access")
 	mtime := time.Now().Add(ahead)
-	if err := os.Chtimes(path, mtime, mtime); err != nil {
-		t.Fatal(err)
-	}
-	startReaderNoWait(t, s)
+	replaceAccessAt(t, s, fixedAccess("maxconnperhost 1x"), mtime)
 	testkit.WaitFor(t, 5*time.Second, "the bad-value line in the log", func() bool {
+		readerGreeting(s.Addr)
 		return strings.Contains(generalLog(s), "bad value")
 	})
 	n := hammer(s.Addr, 2500*time.Millisecond)
@@ -667,7 +666,7 @@ func unsettledParse(t *testing.T, ahead time.Duration) {
 		t.Fatalf("SIGSTOP dreaderd %d: %v", pid, err)
 	}
 	defer proc.Signal(syscall.SIGCONT)
-	if err := os.WriteFile(path, []byte(accessWith("maxconnperhost 10")), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(fixedAccess("maxconnperhost 10")), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chtimes(path, mtime, mtime); err != nil {
@@ -676,9 +675,8 @@ func unsettledParse(t *testing.T, ahead time.Duration) {
 	if err := proc.Signal(syscall.SIGCONT); err != nil {
 		t.Fatalf("SIGCONT dreaderd %d: %v", pid, err)
 	}
-	testkit.WaitFor(t, 15*time.Second, "service to resume after the same-second in-place fix", func() bool {
-		g := readerGreeting(s.Addr)
-		return strings.HasPrefix(g, "200") || strings.HasPrefix(g, "201")
+	testkit.WaitFor(t, 15*time.Second, "the rules of the same-second in-place fix", func() bool {
+		return strings.HasPrefix(readerGreeting(s.Addr), "200 fixed.example ")
 	})
 }
 
@@ -694,17 +692,14 @@ func TestDeepRevAccessCacheUnsettled(t *testing.T) {
 // cache.groupdef.new reports ENOSPC). It is neither parsed again on every pass nor rebuilt after 5 s as
 // a failed output would be, and the failed write is not what the log reports.
 func TestDeepRevAccessCacheSettledBadWithWriteFault(t *testing.T) {
-	s, flag, mark := installSite(t, installFaultSource, accessWith("maxconnperhost 1x"),
-		"ACFAULT_FCLOSE=cache.groupdef.new")
+	s, flag, mark := installSite(t, installFaultSource, "", "ACFAULT_FCLOSE=cache.groupdef.new")
+	startAndList(t, s)
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	old := time.Now().Add(-10 * time.Second)
-	if err := os.Chtimes(filepath.Join(s.Dir, "dreader.access"), old, old); err != nil {
-		t.Fatal(err)
-	}
-	startReaderNoWait(t, s)
+	replaceAccessAt(t, s, accessWith("maxconnperhost 1x"), time.Now().Add(-10*time.Second))
 	testkit.WaitFor(t, 5*time.Second, "the refusal of the bad file in the log", func() bool {
+		readerGreeting(s.Addr)
 		return logLines(s, "Errors in dreader.access file") > 0
 	})
 	n := hammer(s.Addr, retryWindow)

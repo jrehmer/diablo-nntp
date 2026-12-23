@@ -76,6 +76,8 @@ func TestDreadartLongDumpLine(t *testing.T) {
 // cut to 255 characters, a different name, which dspoolout then created. The names now have
 // room (PATH_MAX); such a label cannot name a queue file (a file name has at most 255
 // characters), so nothing is done for it, and the other labels are processed as before.
+// dspoolout says once that it cannot open the label's sequence file and exits with status 1
+// (D-490; before, it went on without a word).
 func TestDspooloutLongLabel(t *testing.T) {
 	long := strings.Repeat("l", 300)
 	feeds := GlobalLabel + `label ` + long + `
@@ -91,8 +93,8 @@ end
 	s.WriteFile(t, "dqueue/out", "D.00000000/B.0000 <a@b> 0,1\n")
 	out, err := s.TryRun("dspoolout", "-n")
 	noSanitizerReport(t, out)
-	if err != nil {
-		t.Fatalf("dspoolout: %v\n%.600s", err, out)
+	if err == nil || err.Error() != "exit status 1" || strings.Count(out, "unable to open ."+long+".seq: ") != 1 {
+		t.Errorf("dspoolout: %v, want exit status 1 and one error that names the sequence file\n%.600s", err, out)
 	}
 	if !strings.Contains(out, "add out.S00000") {
 		t.Errorf("the queue of the other label was not rotated:\n%.600s", out)

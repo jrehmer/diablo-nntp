@@ -1,0 +1,1 @@
+- `dreaderd`: when a `log` or `mail` line of dcontrol.ctl applies to a checkgroups, the reported groups of the message start with `>> ` in the control log and in any mail that contains them. This distinguishes them from the `dgrpctl` command lines (D-534).

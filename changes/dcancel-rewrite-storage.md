@@ -1,0 +1,1 @@
+- dcancel now gives its temporary copy a name the feeder does not use to store articles. Rewriting a spool file also leaves the history entries of retained articles alone. If another file holds a newer copy of the same Message-ID, history keeps pointing to that copy at its original offset.
