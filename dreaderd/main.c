@@ -423,6 +423,8 @@ main(int ac, char **av)
 	    break;
 	case 'b':
 	    passedfd = strtol(((*ptr) ? ptr : av[++i]), NULL, 0);
+	    /* a log program, which a log line can start, must not hold the port */
+	    (void)fcntl(passedfd, F_SETFD, FD_CLOEXEC);
 	    break;
 	case 'C':
 	    if (*ptr == 0)
@@ -815,7 +817,6 @@ main(int ac, char **av)
 	        }
 
 	    listen(passedfd, READER_LISTEN_BACKLOG);
-	    (void)fcntl(passedfd, F_SETFD, FD_CLOEXEC);	/* as above */
 	    AddThread("acceptor", passedfd, -1, THREAD_LISTEN, -1, 0);
     }
 
