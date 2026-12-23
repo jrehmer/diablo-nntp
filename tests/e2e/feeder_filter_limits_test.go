@@ -1,7 +1,7 @@
 package e2e
 
 // The filters of the feeder and their limits: a groupref in the labels IFILTER, ISPAM and ESPAM
-// (D-554), and the line count of the posting host filter (D-555).
+// (D-554), the line count of the posting host filter (D-555), and addspam and delspam (D-561).
 
 import (
 	"slices"
@@ -83,22 +83,52 @@ func TestSpamFilterPostingHostLines(t *testing.T) {
 			if c.host == "header-only.example.com" {
 				p.ExpectCmd(250, "MODE HEADFEED")
 			}
-			var got []int
-			for _, n := range c.lines {
-				id := msgID(t)
-				art := newArticle(id, "e2e.test", c.host, slices.Repeat([]string{"a line"}, n)...)
-				p.ExpectCmd(335, "IHAVE %s", id)
-				p.MustSend(client.Stuff(slices.Insert(art, 1, "NNTP-Posting-Host: "+c.host, "Bytes: 1000")))
-				code, _, err := p.ReadStatus()
-				if err != nil {
-					t.Fatal(err)
-				}
-				got = append(got, code)
-			}
-			want := append(slices.Repeat([]int{235}, len(c.lines)-c.refused), slices.Repeat([]int{437}, c.refused)...)
-			if !slices.Equal(got, want) {
-				t.Errorf("%s, %s, articles of %v lines: %v, want %v", filter, c.host, c.lines, got, want)
-			}
+			expectLastRefused(t, p, filter, c.host, c.lines, c.refused)
 		}
+	}
+}
+
+// expectLastRefused offers one article for each number of body lines, all with this
+// NNTP-Posting-Host and Subject, and wants the last ones to be refused and the others stored.
+func expectLastRefused(t *testing.T, p *client.Conn, filter, host string, lines []int, refused int) {
+	t.Helper()
+	var got []int
+	for _, n := range lines {
+		id := msgID(t)
+		art := newArticle(id, "e2e.test", host, slices.Repeat([]string{"a line"}, n)...)
+		p.ExpectCmd(335, "IHAVE %s", id)
+		p.MustSend(client.Stuff(slices.Insert(art, 1, "NNTP-Posting-Host: "+host, "Bytes: 1000")))
+		code, _, err := p.ReadStatus()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, code)
+	}
+	want := append(slices.Repeat([]int{235}, len(lines)-refused), slices.Repeat([]int{437}, refused)...)
+	if !slices.Equal(got, want) {
+		t.Errorf("%s, %s, articles of %v lines: %v, want %v", filter, host, lines, got, want)
+	}
+}
+
+// TestSpamFilterAddspamDelspam (D-561): the label of the peer has addspam for one posting host and
+// delspam for another. With internalfilter B4 alone, as with N4 alone, every article of the first
+// is refused, also of a header-only feed, and 5 copies of an article of the second are all stored;
+// of 5 copies from any other host the last 2 are refused. Fails before the fix with B4: the posting
+// host was read only with an N part, so both lines did nothing.
+func TestSpamFilterAddspamDelspam(t *testing.T) {
+	for _, filter := range []string{"B4", "N4"} {
+		s := NewSite(t, SiteOptions{
+			Config: map[string]string{"internalfilter": filter},
+			Newsfeeds: GlobalLabel + "label peer\n    inhost " + PeerIP + "\n    addgroup *\n" +
+				"    addspam *.bad.example.com*\n    delspam *.good.example.com*\nend\n" +
+				"label ISPAM\n    addgroup *\nend\n",
+		})
+		p := s.Peer(t)
+		copies := slices.Repeat([]int{1}, 5)
+		expectLastRefused(t, p, filter, "pc.bad.example.com", copies, 5)
+		expectLastRefused(t, p, filter, "pc.good.example.com", copies, 0)
+		expectLastRefused(t, p, filter, "pc.other.example.com", copies, 2)
+		p.ExpectCmd(250, "MODE HEADFEED")
+		expectLastRefused(t, p, filter, "head.bad.example.com", []int{0}, 1)
 	}
 }

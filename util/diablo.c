@@ -4078,14 +4078,17 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    if (DOpts.FeederMaxAcceptAge > 0) {
 		    	diablo_strlcpynl(dateBuf, p + 5, bytes - 5 - aflen, sizeof(dateBuf));
 		    }
-		} else if (NphFilterFd != -1 &&
-			   hch == 'n' &&
+		} else if (hch == 'n' &&
 			   bytes >= 18 && 
 			   strncasecmp(p, "NNTP-Posting-Host:", 18) == 0) {
+		    /*
+		     * Also without the posting host filter: addspam and
+		     * delspam go by it (D-561)
+		     */
 		    diablo_strlcpynl(nntpPostingHost, p + 18, bytes - 18 - aflen,
 						sizeof(nntpPostingHost));
 #ifdef	USE_X_ORIGINAL_NPH
-		} else if (hch == 'x' && NphFilterFd != -1 && bytes >= 29 &&
+		} else if (hch == 'x' && bytes >= 29 &&
 			   (strncasecmp(p, "X-Original-NNTP-Posting-Host:", 29) == 0 )) {
 			diablo_strlcpynl(nntpXPostingHost, p + 29, bytes - 29,
 					 sizeof(nntpXPostingHost));
