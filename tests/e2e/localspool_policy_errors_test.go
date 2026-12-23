@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -96,9 +97,11 @@ func TestLocalspoolBlankFirstLine(t *testing.T) {
 // TestLocalspoolReadError (D-553): read() of the spool file fails (EIO), or finds its end too
 // early, after nothing or 128 KiB of the article have been read. The client gets one answer: with
 // nothing sent yet the article from the next spool server, or 430 when there is none, else a reply
-// that ends with a line that says so. The spool server is asked once, the log names the article,
-// and another article comes over the same connection to the spool server. Fails before the fix: the
-// client gets no answer, or (after 128 KiB) no end of it.
+// that ends with a line of its own that says so. By number the headers come from the overview: with
+// a header of over 64 KiB in the file and an error after that, nothing of the file has been sent
+// either. The spool server is asked once, the log names the article, and another article comes over
+// the same connection to the spool server. Fails before the fix: the client gets no answer, or
+// (after 128 KiB) no end of it.
 func TestLocalspoolReadError(t *testing.T) {
 	so := preloadShim(t, "readfail", readFailSource)
 	const cut = "(spool server died prior to completion of the article dump)"
@@ -106,6 +109,7 @@ func TestLocalspoolReadError(t *testing.T) {
 		{"by message-id", "1", "", "ARTICLE <id>", "430 No such article"},
 		{"next server", "1", "", "ARTICLE <id>", "body of server 2"},
 		{"by number", "1", "", "ARTICLE 1", "(article not available)"},
+		{"long header, next server", "2", "", "ARTICLE 1", "body of server 2"},
 		{"after 128 KiB", "3", "", "ARTICLE <id>", cut},
 		{"end of file after 128 KiB", "3", "READFAIL_EOF=1", "ARTICLE <id>", cut},
 	} {
@@ -119,6 +123,9 @@ func TestLocalspoolReadError(t *testing.T) {
 			for _, a := range [][]string{bad, good} {
 				id := headerValue(a, "Message-ID")
 				ids = append(ids, id)
+				if strings.Contains(tc.name, "long header") {
+					a = append(slices.Repeat([]string{"X-Pad: " + strings.Repeat("x", 70)}, 1000), a...)
+				}
 				if err := os.WriteFile(filepath.Join(dir, strings.Trim(id, "<>")+".art"), []byte(strings.Join(a, "\n")+"\n"), 0o644); err != nil {
 					t.Fatal(err)
 				}
@@ -129,7 +136,7 @@ func TestLocalspoolReadError(t *testing.T) {
 			}
 			hosts := "127.0.0.1\ts1p" + port + " localspool=" + dir + "\n"
 			ready := func() bool { return px.count("mode") > 0 }
-			if tc.name == "next server" {
+			if strings.Contains(tc.name, "next server") {
 				next := fakeserver.New(t, fakeserver.Options{Addr: "127.0.0.2:0", Handler: fakeserver.LineHandler(
 					func(_ *fakeserver.Conn, line string) ([]string, bool) {
 						if strings.HasPrefix(line, "article ") {
@@ -159,8 +166,8 @@ func TestLocalspoolReadError(t *testing.T) {
 				lines := c.ReadDotLines()
 				last = lines[len(lines)-1]
 			}
-			if !strings.HasSuffix(last, tc.want) {
-				t.Errorf("%s ends with %q, want %q", tc.cmd, last, tc.want)
+			if last != tc.want {
+				t.Errorf("the last line of the reply to %s is %q, want %q", tc.cmd, last, tc.want)
 			}
 			fetchGood()
 			if w, m := px.count("whereis"), px.count("mode"); w != 3 || m != conns {
