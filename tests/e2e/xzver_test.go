@@ -3,7 +3,6 @@ package e2e
 import (
 	"bytes"
 	"compress/zlib"
-	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -27,7 +26,10 @@ func xzverSite(t *testing.T, access string) (*Site, *client.Conn) {
 	const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-"
 	st, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access,
-		Config: map[string]string{"readerthreads": "32"},
+		// glibc: keep the roughly 300 KiB deflate states below a fixed mmap threshold.
+		// Retain the test heap so freed states can be reused across the measured groups.
+		Env:    []string{"MALLOC_MMAP_THRESHOLD_=4194304", "MALLOC_TRIM_THRESHOLD_=1073741824"},
+		Config: map[string]string{"readerthreads": "100"}, // one reader process: two groups of 32 clients and one more
 		Files:  map[string]string{"dexpire.ctl": "*:x30:a1000\n"}})
 	rnd := rand.New(rand.NewSource(1))
 	var arts [][]string
@@ -82,26 +84,30 @@ func TestXzverReply(t *testing.T) {
 }
 
 // TestXzverHalfCloseFreesState (D-253): a client sends XZVER, shuts down its sending side and
-// does not read. The list stops when the buffers are full, and the reader, which looks every
-// 50 passes whether a client it only writes to is gone, closes the connection in the middle of
-// the list. Before the fix the deflate state of the reply (about 260 KB) stayed in the reader
-// process, one per connection. Eight clients at a time, after one round that sets up what the
-// reader keeps; 40 of them must leave the reader's resident memory flat.
+// does not read. The list stops when the buffers are full, and the reader closes the connection in
+// the middle of the list: at the latest when none of the output has gone out for idletimeout, which
+// it checks every 30 seconds. Before the fix the deflate state of the reply (about 260 KB) stayed
+// in the reader process, one per connection. The memory is compared between two groups of 32
+// clients that close with a reset, whose lists are ended and freed. Between them, 32 clients are
+// closed in the middle of the list: if they leave their states behind, the last group needs new
+// memory, 8 MB.
 func TestXzverHalfCloseFreesState(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("reads /proc/PID/status")
 	}
 	// txbufsize 512: the reply must not fit into dreaderd's output buffer and the socket buffers.
 	// Only here: FreeBSD sends less than 10 KB/s with it.
-	s, busy := xzverSite(t, accessWith("txbufsize 512")) // busy's commands make the reader's loop turn
+	s, busy := xzverSite(t, accessWith("txbufsize 512\n    idletimeout 5\n    maxconnperhost 100")) // busy's commands make the reader's loop turn
 	reader := readerPids(t, s, 1)[0]
 	exit := regexp.MustCompile(fmt.Sprintf(`\[%d/\d+\] \$ exit articles`, reader)) // not the feed's
 	exits := func() int { return len(exit.FindAllString(generalLog(s), -1)) }
-	round := func() {
+	whole := func() int { return strings.Count(generalLog(s), "MZFinish:") } // the lists that came to their end
+	const clients = 32
+	group := func(halfClose bool) {
 		t.Helper()
-		before := exits()
-		var cs []*client.Conn
-		for range 8 {
+		ended, done := exits(), whole()
+		var ncs []*net.TCPConn
+		for range clients {
 			c := s.Reader(t)
 			nc := c.Conn.(*net.TCPConn)
 			if err := nc.SetReadBuffer(4096); err != nil {
@@ -109,35 +115,43 @@ func TestXzverHalfCloseFreesState(t *testing.T) {
 			}
 			c.ExpectCmd(211, "GROUP e2e.test")
 			c.ExpectCmd(224, "XZVER 1-")
-			if err := nc.CloseWrite(); err != nil {
+			ncs = append(ncs, nc)
+		}
+		for _, nc := range ncs {
+			var err error
+			if halfClose {
+				err = nc.CloseWrite()
+			} else if err = nc.SetLinger(0); err == nil {
+				err = nc.Close()
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
-			cs = append(cs, c)
 		}
-		testkit.WaitFor(t, testkit.Deadline(), "the close of the clients that half-closed", func() bool {
+		testkit.WaitFor(t, 150*time.Second, "the reader to close the clients", func() bool {
 			for range 50 {
 				busy.ExpectCmd(111, "DATE")
 			}
-			return exits() == before+len(cs)
+			return exits() == ended+clients
 		})
-		for _, c := range cs {
-			if b, err := inflate(t, c); !errors.Is(err, io.ErrUnexpectedEOF) {
-				t.Fatalf("the scenario did not develop: XZVER gave %d inflated bytes and %v, want a list cut off", len(b), err)
-			}
-			c.Close()
+		if !halfClose {
+			return
+		}
+		if n := whole() - done; n != 0 {
+			t.Fatalf("the scenario did not develop: %d of the %d lists came to their end", n, clients)
+		}
+		for _, nc := range ncs {
+			nc.Close()
 		}
 	}
-	round()
+	group(false)
 	r0 := feederRSSKiB(t, reader)
-	const rounds = 5
-	for range rounds {
-		round()
-	}
+	group(true)
+	group(false)
 	r1 := feederRSSKiB(t, reader)
-	t.Logf("reader %d: %d KiB resident before, %d KiB after %d XZVER replies cut off", reader, r0, r1, 8*rounds)
-	// a deflate state per reply would be 40 x 260 KB = 10 MB; a sanitizer build keeps freed
-	// memory in quarantine, so its size says nothing
+	t.Logf("reader %d: %d KiB resident before, %d KiB after %d XZVER replies cut off", reader, r0, r1, clients)
+	// a sanitizer build keeps freed memory in quarantine, so its size says nothing
 	if r1-r0 > 3*1024 && !asanBuild() {
-		t.Errorf("%d XZVER replies cut off grew the reader's resident memory by %d KiB, want it flat", 8*rounds, r1-r0)
+		t.Errorf("%d XZVER replies cut off grew the reader's resident memory by %d KiB, want it flat", clients, r1-r0)
 	}
 }

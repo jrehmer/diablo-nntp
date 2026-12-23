@@ -281,6 +281,22 @@ AppendDefaultRealm(DnsReq *dreq, DnsRes *dres, const char *realm)
     return 1;
 }
 
+/*
+ * DnsDenies() - why the readerdef in dres refuses a client for its DNS
+ *	entries (denynodns, denymismatcheddns), for the log, or NULL.
+ *
+ *	fqdn	reverse name of the client, NULL or empty if it has none
+ */
+static const char *
+DnsDenies(const DnsRes *dres, const char *fqdn)
+{
+    if (dres->dr_ReaderDef->rd_DenyNoDns && (!fqdn || !*fqdn))
+	return("Denying host with no DNS entry");
+    if (dres->dr_ReaderDef->rd_DenyMismatchedDns && dres->dr_DnsMismatch)
+	return("Denying host with mismatched Fwd/Rev DNS entry");
+    return(NULL);
+}
+
 /* -------------------------------------------------------------------*/
 
 /*
@@ -1930,7 +1946,10 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
     int Authenticated = 0;
     int MatchedAuthenticated = 0;
     int MatchType;
-    char *AuthReader = NULL;
+    const char *Denied;			/* DnsDenies() of the line looked at */
+    const char *MatchedDenied = NULL;	/* the same of matchedalp */
+    char *AuthReader;			/* a backend's answer for the line */
+    char MatchedReader[DEFNAMELEN] = "";	/* readerdef of matchedalp */
     Vserver *vsp = NULL;
     AccessDef *alp;
     AccessDef *matchedalp = NULL;
@@ -2023,6 +2042,8 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
      *  - if last match with auth required (and no auth details) and prev
      *		match -> pass with prev match
      *  - if last match with auth required (with matching auth details) -> pass
+     *  - if last match is a readerdef that refuses the client for its DNS
+     *		entries (denynodns, denymismatcheddns) -> fail
      *  - if no auth required and no read,post,feed or status -> fail
      */
 
@@ -2168,19 +2189,19 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	    StoreDnsHost(dres, fqdn, ipname);
 
 	/*
-	 *  We can optionally deny an entry that doesn't have a DNS entry
+	 *  We can optionally deny an entry that doesn't have a DNS entry,
+	 *  or one whose Fwd/Rev mismatch.  Such a line is not skipped: it
+	 *  counts where it would count without the option (its auth has to
+	 *  fit too), and refuses the client if it is the line that decides.
 	 */
-	if (dres->dr_ReaderDef->rd_DenyNoDns && (!fqdn || !*fqdn)) {
-	    logit(LOG_ERR, "Denying host with no DNS entry: %s", ipname);
-	    continue;
-	}
+	Denied = DnsDenies(dres, fqdn);
 
 	/*
 	 * If we mismatch Fwd/Rev and we matched against a domain
-	 * then reject the connection for security reasons
+	 * then the line does not apply, for security reasons, with or
+	 * without denymismatcheddns.  The other lines still count.
 	 */
-	if (dres->dr_DnsMismatch && (dres->dr_ReaderDef->rd_DenyMismatchedDns
-			 || (dres->dr_DnsMismatch && MatchType != 1))) {
+	if (dres->dr_DnsMismatch && MatchType != 1) {
 	    if (DebugOpt)
 		printf("Not allowing DNS Fwd/Rev Mismatch for: %s matching %s%s%s\n",
 			ipname,
@@ -2207,6 +2228,7 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 
 	Authenticated = 0;
 	AuthNeeded = 0;
+	AuthReader = NULL;
 
 	if (*dres->dr_AuthDef->au_Radius ||
 		*dres->dr_AuthDef->au_Perl ||
@@ -2627,6 +2649,15 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 		MatchedAuthenticated = Authenticated;
 		MatchedAuthNeeded = AuthNeeded;
 	    }
+	    MatchedDenied = Denied;
+	    /*
+	     * The readerdef that a backend of this line named, or else the
+	     * one of the line.  Copied now: the backend of a later line that
+	     * does not match may answer in the same static buffer.
+	     */
+	    snprintf(MatchedReader, sizeof(MatchedReader), "%s",
+		    (AuthReader != NULL && strncmp(AuthReader, "110 ", 4) == 0) ?
+				AuthReader + 4 : matchedalp->ad_Reader);
 	    /*
 	     * "|readerdef" ends the search when the line matches and its auth,
 	     * if it has one, does too.  An auth that says nothing about this
@@ -2665,12 +2696,7 @@ authtimeout:
     }
 
 
-    if (AuthReader && strncmp(AuthReader, "110 ", 4) == 0) {
-	AuthReader += 4;
-	snprintf(dres->dr_ReaderName, sizeof(dres->dr_ReaderName), "%s", AuthReader);
-    } else {
-	snprintf(dres->dr_ReaderName, sizeof(dres->dr_ReaderName), "%s", matchedalp->ad_Reader);
-    }
+    snprintf(dres->dr_ReaderName, sizeof(dres->dr_ReaderName), "%s", MatchedReader);
 
     SetAuthDetails(dres, dres->dr_ReaderName);
 
@@ -2681,6 +2707,18 @@ authtimeout:
 
     if (DebugOpt > 1)
 	PrintAuthDetails(dres);
+
+    /*
+     * The line refuses the client for its DNS entries, or the readerdef
+     * that an auth backend named ("110 <readerdef>") does.
+     */
+    if (MatchedDenied == NULL)
+	MatchedDenied = DnsDenies(dres, fqdn);
+    if (MatchedDenied != NULL) {
+	logit(LOG_ERR, "%s: %s", MatchedDenied, ipname);
+	dres->dr_Code = 0;
+	return;
+    }
 
     /*
      * okay, if this was an authentication request, and we didn't auth,
@@ -3196,8 +3234,15 @@ CreateAccessCache(const char *path, int kind)
 
 /*
  * ProxyFromOk() - may this peer send a proxied address (useproxied/haproxy)?
- * A readerdef without proxyfrom entries accepts any peer that matched its
- * access line; with entries, the peer must be inside one of them.
+ * Only a peer inside one of the readerdef's proxyfrom entries may.
+ * To accept any peer, list "proxyfrom 0.0.0.0/0" (every IPv4 peer; an
+ * IPv4-mapped IPv6 peer is compared as IPv4) and "proxyfrom ::/0" (every
+ * other IPv6 peer).  InstallAccessCache() installs no readerdef with one of
+ * the two options and no entries, or with an entry that it cannot use.  But a
+ * cache.readerdef that an older dreaderd wrote can hold a count of 0, which
+ * meant any peer there: it accepts no peer here.  Nor does an entry of family
+ * AF_UNSPEC (all zero), whatever its prefix length: the family is compared
+ * first.  A negative count is written by no parser; it is refused too.
  */
 int
 ProxyFromOk(const ReaderDef *rd, const struct sockaddr_storage *peer)
@@ -3207,7 +3252,7 @@ ProxyFromOk(const ReaderDef *rd, const struct sockaddr_storage *peer)
     int i;
 
     if (rd == NULL || rd->rd_NProxyFrom <= 0)
-	return(1);
+	return(0);
     memset(a, 0, sizeof(a));
     if (peer->ss_family == AF_INET) {
 	memcpy(a, &((const struct sockaddr_in *)peer)->sin_addr, 4);
@@ -3231,6 +3276,7 @@ ProxyFromOk(const ReaderDef *rd, const struct sockaddr_storage *peer)
 	int bits = pf->pf_Bits;
 	int full;
 
+	/* family is AF_INET or AF_INET6: an AF_UNSPEC entry never matches */
 	if (pf->pf_Family != family)
 	    continue;
 	full = bits / 8;
@@ -3244,6 +3290,70 @@ ProxyFromOk(const ReaderDef *rd, const struct sockaddr_storage *peer)
 	return(1);
     }
     return(0);
+}
+
+/*
+ * parseProxyFrom() - one proxyfrom value: an IPv4 or IPv6 address, or
+ * address/bits with bits all digits from 0 to 32 (IPv4) or 128 (IPv6).
+ * White space and a "# comment" after it are allowed.  Returns NULL and
+ * fills *pf, or why the value is rejected.  A prefix length out of range
+ * is rejected, not clamped: the entry would be another one than written.
+ */
+static const char *
+parseProxyFrom(const char *val, ProxyFrom *pf)
+{
+    char abuf[64];
+    const char *end;
+    char *sl;
+    size_t len;
+    int max;
+    int bits;
+
+    bzero(pf, sizeof(*pf));
+    /* "192.0.2.10  # the proxy": a # after white space starts a comment */
+    for (end = val; *end; end++)
+	if (*end == '#' && end > val && isspace((unsigned char)end[-1]))
+	    break;
+    while (end > val && isspace((unsigned char)end[-1]))
+	end--;
+    len = end - val;
+    if (len == 0)
+	return("no address");
+    if (len >= sizeof(abuf))
+	return("too long");
+    memcpy(abuf, val, len);
+    abuf[len] = 0;
+
+    if ((sl = strchr(abuf, '/')) != NULL)
+	*sl++ = 0;
+    if (inet_pton(AF_INET, abuf, pf->pf_Addr) == 1) {
+	pf->pf_Family = AF_INET;
+	max = 32;
+    } else if (inet_pton(AF_INET6, abuf, pf->pf_Addr) == 1) {
+	pf->pf_Family = AF_INET6;
+	max = 128;
+    } else {
+	return("not an IPv4 or IPv6 address");
+    }
+    if (sl == NULL) {
+	pf->pf_Bits = max;
+	return(NULL);
+    }
+    /* digits only: atoi() read "/x" and "/" as /0 */
+    bits = 0;
+    if (*sl == 0 || strlen(sl) > 3)
+	bits = -1;
+    for (; bits >= 0 && *sl; ++sl) {
+	if (!isdigit((unsigned char)*sl))
+	    bits = -1;
+	else
+	    bits = bits * 10 + (*sl - '0');
+    }
+    if (bits < 0 || bits > max)
+	return((max == 32) ? "the prefix length is not a number from 0 to 32" :
+			"the prefix length is not a number from 0 to 128");
+    pf->pf_Bits = bits;
+    return(NULL);
 }
 
 /*
@@ -4441,8 +4551,12 @@ InstallAccessCache(void) {
 		    break;
 		case OPT_READERGRP:
 		    if ((readerdef.rd_UseProxied || readerdef.rd_HaProxy) &&
-			readerdef.rd_NProxyFrom == 0)
-			logit(LOG_NOTICE, "readerdef %s: useproxied/haproxy without proxyfrom trusts the client address sent by any client that matches its access line", readerdef.rd_Name);
+			readerdef.rd_NProxyFrom == 0) {
+			logit(LOG_ERR, "dreader.access: readerdef %s (line %d): %s without proxyfrom; write proxyfrom lines with the addresses of the proxies, or proxyfrom 0.0.0.0/0 and proxyfrom ::/0 for any peer",
+				readerdef.rd_Name, rdLine,
+				readerdef.rd_UseProxied ? "useproxied" : "haproxy");
+			parseError = 1;
+		    }
 		    {
 			GroupListRef *r = realloc(glRefs, (glRefCount + 1) * sizeof(*glRefs));
 
@@ -4800,36 +4914,29 @@ InstallAccessCache(void) {
 		    continue;
 		}
 		if (*val && strcmp(opt, "proxyfrom") == 0) {
-		    /* trusted proxy: address or address/bits; repeat for several */
-		    if (readerdef.rd_NProxyFrom < MAXPROXYFROM) {
-			ProxyFrom *pf = &readerdef.rd_ProxyFrom[readerdef.rd_NProxyFrom];
-			char abuf[64];
-			char *sl;
+		    /*
+		     * trusted proxy: address or address/bits; repeat for several.
+		     * An entry that cannot be taken as written (a bad address or
+		     * prefix length) is an error, and so is each one after
+		     * MAXPROXYFROM entries.
+		     */
+		    ProxyFrom pf;
+		    const char *why = parseProxyFrom(val, &pf);
+		    char many[32];
 
-			snprintf(abuf, sizeof(abuf), "%s", val);
-			bzero(pf, sizeof(*pf));
-			if ((sl = strchr(abuf, '/')) != NULL)
-			    *sl++ = 0;
-			if (inet_pton(AF_INET, abuf, pf->pf_Addr) == 1) {
-			    pf->pf_Family = AF_INET;
-			    pf->pf_Bits = sl ? atoi(sl) : 32;
-			    if (pf->pf_Bits < 0 || pf->pf_Bits > 32)
-				pf->pf_Bits = 32;
-			    ++readerdef.rd_NProxyFrom;
-			} else if (inet_pton(AF_INET6, abuf, pf->pf_Addr) == 1) {
-			    pf->pf_Family = AF_INET6;
-			    pf->pf_Bits = sl ? atoi(sl) : 128;
-			    if (pf->pf_Bits < 0 || pf->pf_Bits > 128)
-				pf->pf_Bits = 128;
-			    ++readerdef.rd_NProxyFrom;
-			} else {
-			    logit(LOG_ERR, "readerdef %s: bad proxyfrom address %s",
-						readerdef.rd_Name, val);
-			}
-		    } else {
-			logit(LOG_ERR, "readerdef %s: too many proxyfrom entries",
-						readerdef.rd_Name);
+		    if (why == NULL && readerdef.rd_NProxyFrom >= MAXPROXYFROM) {
+			snprintf(many, sizeof(many), "more than %d entries", MAXPROXYFROM);
+			why = many;
 		    }
+		    if (why != NULL) {
+			logit(LOG_ERR, "dreader.access: readerdef %s: proxyfrom '%s' in line %d: %s; write the address of a proxy, or address/bits for a network of them",
+						readerdef.rd_Name, val, linecount, why);
+			parseError = 1;
+			/* it counts, empty: 'end' does not say there is none */
+			bzero(&pf, sizeof(pf));
+		    }
+		    if (readerdef.rd_NProxyFrom < MAXPROXYFROM)
+			readerdef.rd_ProxyFrom[readerdef.rd_NProxyFrom++] = pf;
 		    continue;
 		}
 		if (*val && strcmp(opt, "haproxy") == 0) {
@@ -5854,11 +5961,24 @@ SetAuthDetails(DnsRes *dres, char *which)
 	dres->dr_Flags |= DF_STATUS;
     else
 	dres->dr_Flags &= ~DF_STATUS;
-    if (dres->dr_ReaderDef->rd_UseProxied)
+    /*
+     * useproxied and haproxy: the first line of a connection names the
+     * client (NNCommand2()).  They are set only while no line has been
+     * read from the client (DF_LINEREAD; the hand-backs for the client's
+     * own check and for a login keep it, an access reload leaves it).
+     * After the first line, the proxy's or a direct client's command, the
+     * next line would otherwise be read as a proxy line whenever the
+     * readerdef has them: when the proxied client's own access line gives
+     * such a readerdef, or a login or a reload gives one to a direct
+     * client.  The client would be refused, or get the address it names.
+     */
+    if (dres->dr_ReaderDef->rd_UseProxied &&
+	    (dres->dr_Flags & DF_LINEREAD) == 0)
       dres->dr_Flags |= DF_USEPROXIED;
     else
       dres->dr_Flags &= ~DF_USEPROXIED;
-    if (dres->dr_ReaderDef->rd_HaProxy)
+    if (dres->dr_ReaderDef->rd_HaProxy &&
+	    (dres->dr_Flags & DF_LINEREAD) == 0)
       dres->dr_Flags |= DF_HAPROXY;
     else
       dres->dr_Flags &= ~DF_HAPROXY;

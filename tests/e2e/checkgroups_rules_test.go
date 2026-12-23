@@ -316,7 +316,7 @@ func TestCheckgroupsLineMatching(t *testing.T) {
 }
 
 // TestCheckgroupsPgpverifyStatus: a signer that pgpverify prints counts only with exit status 0.
-// A fake path_home/dbin/pgpverify prints the key's name and exits 0 (the line acts), 2 (the
+// A fake path_home/dbin/pgpverify prints the key's name and fingerprint and exits 0 (the line acts), 2 (the
 // signature could not be checked: the line leaves its groups alone) or 3 (a bad signature: the
 // line is skipped).
 func TestCheckgroupsPgpverifyStatus(t *testing.T) {
@@ -332,13 +332,13 @@ func TestCheckgroupsPgpverifyStatus(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(s.Dir, "dbin"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			s.WriteFile(t, "dbin/pgpverify", "#!/bin/sh\ncat > /dev/null\necho e2e-key\nexit "+tc.status+"\n")
+			s.WriteFile(t, "dbin/pgpverify", "#!/bin/sh\ncat > /dev/null\n"+pgpvEchoSigner+"\nexit "+tc.status+"\n")
 			if err := os.Chmod(filepath.Join(s.Dir, "dbin", "pgpverify"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			_, port, _ := strings.Cut(s.Addr, ":")
 			startReader(t, s, "[127.0.0.1]:"+port)
-			feedReader(t, s, st, "e2e.test", cgArticle(t, "", []string{"X-PGP-Sig: 1.0 Subject,Control,Message-ID e2e"},
+			feedReader(t, s, st, "e2e.test", cgArticle(t, "", []string{"X-PGP-Sig: 1.0 Subject,Control,Message-ID,Date,From,Sender e2e"},
 				"e2e.test\tThe test group.", "e2e.new\tNew."))
 			log := cgDone(t, s)
 			if tc.made {
@@ -364,7 +364,7 @@ func TestCheckgroupsPgpverifyArgsBroken(t *testing.T) {
 	linkBin(t, s)
 	_, port, _ := strings.Cut(s.Addr, ":")
 	startReader(t, s, "[127.0.0.1]:"+port)
-	feedReader(t, s, st, "e2e.test", cgArticle(t, "", []string{"X-PGP-Sig: 1.0 Subject,Control,Message-ID e2e"},
+	feedReader(t, s, st, "e2e.test", cgArticle(t, "", []string{"X-PGP-Sig: 1.0 Subject,Control,Message-ID,Date,From,Sender e2e"},
 		"e2e.test\tThe test group.", "e2e.new\tNew."))
 	log := cgDone(t, s)
 	cgWant(t, s, log, nil, []string{"e2e.new"})

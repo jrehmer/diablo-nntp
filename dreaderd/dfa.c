@@ -240,6 +240,19 @@ NNSLA_Loop(Connection *conn)
 void
 NNSendLocalArticle(Connection *conn)
 {
+    ServReq *sreq = conn->co_SReq;
+
+    /*
+     * STAT: the status line is the whole reply, as in NNSpoolResponse3().
+     * That the article is all in the file was checked by NewDFA().
+     */
+    if (sreq->sr_CConn && sreq->sr_CConn->co_ArtMode == COM_STAT) {
+      MBCopy(&sreq->sr_CConn->co_ArtBuf, &sreq->sr_CConn->co_TMBuf);
+      DelDFA(conn);
+      NNFinishSReq(conn, "", 0);
+      return;
+    }
+
     /* blocking loop */
     NNSLA_Loop(conn);
 }
@@ -250,7 +263,6 @@ NNCopyLocalArticle(Connection *conn, int rs)
 {
     ServReq *sreq = conn->co_SReq;
     DirectFileAccess *dfa = conn->co_DirectFA;
-    int sizofbuf = sizeof(dfa->dfa_Buffer) ;
     int i=0, ptr=0 ;
     char *vs;
 
@@ -393,6 +405,12 @@ NNCopyLocalArticle(Connection *conn, int rs)
               ptr = i+1 ;
               break ;
           case 0 : /* 1st char of line */
+              /*
+               * The file has LF line ends: a CR is a character of the line,
+               * as SendArticle() sends it, and only a line with nothing
+               * before its LF ends the headers.  A line of a lone CR (the
+               * peer sent CR CR LF) is a header line.
+               */
               switch (dfa->dfa_Buffer[i]) {
                   case '\t' :
                   case ' ' : /* header continuation... */
@@ -402,19 +420,6 @@ NNCopyLocalArticle(Connection *conn, int rs)
                           logit(LOG_ERR, "NNGetLocal2: bad header continuation (%i)", dfa->dfa_LF) ;
                           return BLOCK_ERROR;
                       }
-                      break ;
-                  case '\r' :
-                      /* Check missing headers, end of last buffer or HEAD mode */
-                      if ( ((dfa->dfa_Flag&FLAG_NEEDED)==FLAG_NEEDED) || (i+1 == sizofbuf)
-                           || (sreq->sr_CConn->co_ArtMode == COM_HEAD)) {
-                          /* we "simply" forget this '\r' for laziness reasons */
-                          if (i-ptr) DFADataWrite(sreq, dfa->dfa_Buffer+ptr, i-ptr) ;
-                          ptr = i+1 ;
-                          dfa->dfa_LF = 0 ;
-                      } else {
-                          dfa->dfa_LF = CR ;
-                      }
-                      /* dfa->dfa_InHdr = 0 ; */
                       break ;
                   case '\n' : /* fin des entetes */
                       /*
@@ -426,12 +431,10 @@ NNCopyLocalArticle(Connection *conn, int rs)
                           if (i-ptr) DFADataWrite(sreq, dfa->dfa_Buffer+ptr, i-ptr) ;
                           return BLOCK_END;
                       }
-                      if ( dfa->dfa_LF != CR) { /* if I get a CRLF, I can delay the writings */
-                          dfa->dfa_Buffer[i] = '\r' ;
-                          DFADataWrite(sreq, dfa->dfa_Buffer+ptr, i-ptr+1) ;
-                          dfa->dfa_Buffer[i] = '\n' ;
-                          ptr = i ;
-                      }
+                      dfa->dfa_Buffer[i] = '\r' ;
+                      DFADataWrite(sreq, dfa->dfa_Buffer+ptr, i-ptr+1) ;
+                      dfa->dfa_Buffer[i] = '\n' ;
+                      ptr = i ;
                       dfa->dfa_LF = CRLF ;
                       dfa->dfa_InHdr = INBODY ;
                       break ;
@@ -491,11 +494,12 @@ NNCopyLocalArticle(Connection *conn, int rs)
                       break ;
                   case '\n' :
                   case '\r' :
-                      /* a line of exactly 5 characters ends here: the end of
-                       * the line goes the way it does for any other length
-                       * (the generic state, 6), not into HDRCPY, which would
-                       * take the line after it for the rest of this one and
-                       * lose the end of the headers when that is the blank line */
+                      /* a line of exactly 5 characters ends here, or its 6th
+                       * character is a CR: this character goes the way it does
+                       * for any other length (the generic state, 6), not into
+                       * HDRCPY, which would take the line after the LF for the
+                       * rest of this one and lose the end of the headers when
+                       * that is the blank line */
                       dfa->dfa_InHdr = 6 ;
                       continue ;
               }
@@ -509,18 +513,12 @@ NNCopyLocalArticle(Connection *conn, int rs)
                       dfa->dfa_InHdr = HDRCPY ;
                       break ;
                   case '\n' :
-                      if (dfa->dfa_LF != CR) { /* no need to copy when having a CRLF */
-                          /* copying & adding a CRLF */
-                          if (i-ptr) DFADataWrite(sreq, dfa->dfa_Buffer+ptr, i-ptr) ;
-                          DFADataWrite(sreq, "\r\n", 2) ;
-                          ptr = i + 1 ;
-                      }
+                      /* copying & adding a CRLF */
+                      if (i-ptr) DFADataWrite(sreq, dfa->dfa_Buffer+ptr, i-ptr) ;
+                      DFADataWrite(sreq, "\r\n", 2) ;
+                      ptr = i + 1 ;
                       dfa->dfa_LF = HDRCPY ; /* in case this header continues on the following line */
                       dfa->dfa_InHdr = 0 ;
-                      break ;
-                  case '\r' :
-                      dfa->dfa_LF = CR ;
-                      dfa->dfa_InHdr = HDRCPY ;
                       break ;
                   default :
                       dfa->dfa_LF = 0 ;

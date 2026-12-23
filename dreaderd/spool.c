@@ -70,7 +70,7 @@ accHeaderLine(ServReq *sreq, const char *buf, int len)
  *
  * Only CRLF "." CRLF ends the block, and only a line that starts after a
  * CRLF is dot-stuffed (RFC 3977 3.1.1).  A "." line after a bare LF is
- * data: a spool server in wire format sends an article's bytes as its
+ * data: a spool server in wire format sends an article's line ends as its
  * peer sent them, bare LFs too, and the rest of the article follows.
  */
 static int
@@ -322,6 +322,7 @@ NNGetLocal1(Connection *conn)
 		int lf;
 		int n;
 		int headered = 0;
+		int noend = 0;
 		static char filepath[PATH_MAX];
 		if (DebugOpt)
 		    printf("NNGetLocal1 : whereis returned file %s offset %ld size %ld\n",
@@ -375,10 +376,47 @@ NNGetLocal1(Connection *conn)
 
 		    if (hb != NULL)
 			got = pread(lf, hb, want, offset);
-		    if (got < 0)
-			denied = ArtDeniedReply(sreq->sr_CConn);
-		    else
-			denied = ArtAccessDenied(sreq->sr_CConn, hb, (int)got, got == (ssize_t)size);
+		    if (got < 0) {
+			/* nothing read, nothing decided: as below */
+			logit(LOG_ERR,
+			    "NNGetLocal1 : cannot read the header of %s in %s: %s: fetching it from %s",
+			    sreq->sr_MsgId, filepath, strerror(errno), conn->co_Desc->d_Id);
+			noend = 1;
+		    } else {
+			/*
+			 * Keep the Xref and Newsgroups lines, as for an
+			 * article fetched over NNTP.  The file has LF line
+			 * ends, so a CR is a character of the line: a line
+			 * of a lone CR (the peer sent CR CR LF) is a header
+			 * line, and the header ends at the first line with
+			 * nothing before its LF, as in SendArticle().  When
+			 * that line is not in what was read, the lines may
+			 * be of the body, or some of the header are missing:
+			 * they decide nothing, and the article is fetched
+			 * over NNTP, which reads all of the header.
+			 */
+			const char *e = hb + got;
+			const char *p = hb;
+			const char *nl;
+
+			sreq->sr_AccLen = 0;
+			sreq->sr_AccIn = 0;
+			sreq->sr_AccCut = 0;
+			while ((nl = memchr(p, '\n', e - p)) != NULL && nl != p) {
+			    accHeaderLine(sreq, p, nl - p);
+			    p = nl + 1;
+			}
+			if (nl != NULL) {
+			    denied = ArtAccessDenied(sreq->sr_CConn,
+				sreq->sr_AccHdr ? sreq->sr_AccHdr : "",
+				sreq->sr_AccLen, !sreq->sr_AccCut);
+			} else {
+			    logit(LOG_NOTICE,
+				"NNGetLocal1 : no end of the header in the %d bytes read of %s in %s: fetching it from %s",
+				(int)got, sreq->sr_MsgId, filepath, conn->co_Desc->d_Id);
+			    noend = 1;
+			}
+		    }
 		    free(hb);
 		    if (denied != NULL) {
 			close(lf);
@@ -386,11 +424,15 @@ NNGetLocal1(Connection *conn)
 			NNFinishSReq(conn, denied, 0);
 			return;
 		    }
+		    if (noend) {
+			close(lf);
+			lf = -1;
+		    }
 		}
 		if (lf >= 0 && NewDFA(conn, lf, offset, size)) {
 		    NNSendLocalArticle(conn);
 		} else {
-		    if (headered) {
+		    if (headered || noend) {
 			/* said so above */
 		    } else if (lf == -1) {
 			logit(LOG_ERR, "NNGetLocal1 : problem while openning file %s",
@@ -642,7 +684,7 @@ NNSpoolHdrResponse(Connection *conn)
 		if (client->co_ListStrict)
 		    MBLogPrintf(client, &client->co_TMBuf, "225 Headers follow\r\n");
 		else
-		    MBLogPrintf(client, &client->co_TMBuf, "221 %s data follows\r\n", client->co_ListHdrs);
+		    MBLogPrintf(client, &client->co_TMBuf, "221 %s data follows\r\n", ReplyEcho(client->co_ListHdrs));
 		OutputOverview(client, headers, size, 0, -1);
 		zfree(&client->co_MemPool, headers, size + 1);
 		NNFinishSReq(conn, ".\r\n", 0);

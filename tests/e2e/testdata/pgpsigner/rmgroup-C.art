@@ -1,0 +1,15 @@
+Path: example.invalid!not-for-mail
+From: Control Something <foo-control@example.org>
+Newsgroups: e2e.test
+Subject: cmsg rmgroup sig.old
+Control: rmgroup sig.old
+Message-ID: <rmgroup-sig.old-C@example.org>
+Date: Tue, 08 Dec 2026 12:00:00 +0000
+Sender: Control Something <foo-control@example.org>
+X-PGP-Sig: GnuPG2 Subject,Control,Message-ID,Date,From,Sender
+	iHUEABYKAB0WIQTOmeJULXqgjPe1Vs8NQDOJj/gzQwUCaxiMiAAKCRANQDOJj/gz
+	QxuxAQCEuuz9FXXdfSvvju/R/x+0jmth819K5p8BL8duDx91yQEA/DwJovegblYx
+	LR35LpJIxMXqAaZFx1gWDzAuoSTdIQg=
+	=Fy1K
+
+sig.old is no longer needed.

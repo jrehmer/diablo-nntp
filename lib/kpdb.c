@@ -73,6 +73,8 @@ Prototype int KPDBReadRecordOff(KPDB *kpdb, const char *key, int lockMe, int *pr
 Prototype const char *KPDBReadRecordAt(KPDB *kpdb, int offset, int lockMe, int *preclen);
 Prototype int KPDBScanFirst(KPDB *kpdb, int lockMe, int *preclen);
 Prototype int KPDBScanNext(KPDB *kpdb, int offset, int lockMe, int *preclen);
+Prototype int KPDBScanFirstMax(KPDB *kpdb, int lockMe, int *preclen, int *pskip);
+Prototype int KPDBScanNextMax(KPDB *kpdb, int offset, int lockMe, int *preclen, int *pskip);
 Prototype const char *KPDBGetField(const char *rec, int recLen, const char *tok, int *plen, const char *def);
 Prototype const char *KPDBGetFieldDecode(const char *rec, int recLen, const char *tok, int *plen, const char *def);
 Prototype int KPDBWriteEncode(KPDB *kpdb, const char *key, const char *tok, const char *data, int unlockMe);
@@ -608,11 +610,62 @@ KPDBUnlock(KPDB *kpdb, const char *rec)
  * KPDBScanFirst() - Locate first record in database and return it
  * KPDBScanNext()  - Locate next record in database and return it
  *
+ * KPDBScanFirstMax() and KPDBScanNextMax() do the same, but walk no more
+ * than *pskip bytes of deleted rows: each deleted row they step over is
+ * taken off *pskip by its length (KPDBScanFirstMax() does not take off the
+ * first row of the file).  A deleted row costs only the search for its
+ * newline, so bytes, not rows, bound the time.  The valid record they
+ * return costs nothing here; the caller counts those.  Each call looks at
+ * one row at least.  When *pskip runs out before a valid record, they
+ * return the offset of the last (deleted) row they looked at, *preclen its
+ * length: the caller sees that the row is not valid (its first byte is not
+ * '+'), and passes the offset to the next KPDBScanNextMax() call, which
+ * goes on after it.  A run of deleted rows (KPDBDelete(), and every
+ * replacement of a record by a longer or shorter one, leaves one behind) is
+ * walked by KPDBScanNext() in one call, however long it is; a caller that
+ * serves others between its calls bounds each of them this way.
+ *
+ * The bound is not exact: a call walks the row that crosses it whole, so it
+ * can go past *pskip by one row, and the first row of the file is walked
+ * uncharged by KPDBScanFirstMax().  In a file that ends without a newline
+ * (a damaged one, e.g. an append torn by a crash) the last row runs to the
+ * end of the file and is walked whole in the same way.
+ *
  * XXX what if database grows ?
  */
 
+static int KPDBScanRows(KPDB *kpdb, int offset, int lockMe, int *preclen, int *pskip);
+static int KPDBScanFirstRows(KPDB *kpdb, int lockMe, int *preclen, int *pskip);
+
 int
 KPDBScanFirst(KPDB *kpdb, int lockMe, int *preclen)
+{
+    return(KPDBScanFirstRows(kpdb, lockMe, preclen, NULL));
+}
+
+int
+KPDBScanFirstMax(KPDB *kpdb, int lockMe, int *preclen, int *pskip)
+{
+    return(KPDBScanFirstRows(kpdb, lockMe, preclen, pskip));
+}
+
+int
+KPDBScanNext(KPDB *kpdb, int offset, int lockMe, int *preclen)
+{
+    return(KPDBScanRows(kpdb, offset, lockMe, preclen, NULL));
+}
+
+int
+KPDBScanNextMax(KPDB *kpdb, int offset, int lockMe, int *preclen, int *pskip)
+{
+    return(KPDBScanRows(kpdb, offset, lockMe, preclen, pskip));
+}
+
+/*
+ * pskip NULL: no bound (KPDBScanFirst(), KPDBScanNext()).
+ */
+static int
+KPDBScanFirstRows(KPDB *kpdb, int lockMe, int *preclen, int *pskip)
 {
     const char *rec = kpdb->kp_MapBase + kpdb->kp_HeadLen;
     int sl;
@@ -628,13 +681,13 @@ KPDBScanFirst(KPDB *kpdb, int lockMe, int *preclen)
     *preclen = sl;
 
     if (rec[0] != '+') {
-	return(KPDBScanNext(kpdb, rec - kpdb->kp_MapBase, lockMe, preclen));
+	return(KPDBScanRows(kpdb, rec - kpdb->kp_MapBase, lockMe, preclen, pskip));
     }
     return(rec - kpdb->kp_MapBase);
 }
 
-int
-KPDBScanNext(KPDB *kpdb, int offset, int lockMe, int *preclen)
+static int
+KPDBScanRows(KPDB *kpdb, int offset, int lockMe, int *preclen, int *pskip)
 {
     if (lockMe) {
 	hflock(kpdb->kp_Fd, offset, XLOCK_UN);
@@ -663,6 +716,9 @@ KPDBScanNext(KPDB *kpdb, int offset, int lockMe, int *preclen)
 		if (lockMe)
 		    hflock(kpdb->kp_Fd, rec - kpdb->kp_MapBase, XLOCK_UN);
 	    }
+	    /* bounded: a deleted row, the caller goes on after it */
+	    if (pskip && (*pskip -= sl) <= 0)
+		return(rec - kpdb->kp_MapBase);
 	}
 
 	/*
