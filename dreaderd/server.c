@@ -1010,6 +1010,21 @@ NNFinishSReq(Connection *conn, const char *ctl, int requeue)
 }
 
 /*
+ * checkSetupTime() - close a server that is not ready 60 seconds after the
+ *		      connect was started: it has not connected, or not sent
+ *		      its banner or a reply NNServerPrime1() and the
+ *		      functions after it wait for.
+ */
+static void
+checkSetupTime(Connection *conn)
+{
+    if ( (conn->co_SessionStartTime + 60 ) < CurTime.tv_sec) {
+	logit(LOG_ERR, "connect(%s) timed out",  conn->co_Desc->d_Id);
+	NNServerTerminate(conn);
+    }
+}
+
+/*
  * we have to send a garbage command to prevent INN's nnrpd from timing
  * out in 60 seconds upon initial connect.
  */
@@ -1051,6 +1066,8 @@ NNServerPrime2(Connection *conn)
 	    logit(LOG_ERR, "mode-reader(%s) failed: %s", conn->co_Desc->d_Id, ptr);
 	    NNServerTerminate(conn);
 	}
+    } else {
+	checkSetupTime(conn);
     }
 }
 
@@ -1070,6 +1087,8 @@ NNServerPrime3(Connection *conn)
 
     if ((len = MBReadLine(&conn->co_RMBuf, &buf)) != 0) {
 	NNServerStart(conn);
+    } else {
+	checkSetupTime(conn);
     }
 }
 
@@ -1100,6 +1119,8 @@ NNServerPrime4(Connection *conn)
 	    logit(LOG_ERR, "mode-readonly(%s) unexpected reply: %s", conn->co_Desc->d_Id, ptr);
 	    NNServerTerminate(conn);
 	}
+    } else {
+	checkSetupTime(conn);
     }
 }
 
@@ -1126,6 +1147,8 @@ NNServerPrimeAuth1(Connection *conn)
 	    logit(LOG_ERR, "authinfo-user(%s) failed: %s", conn->co_Desc->d_Id, ptr);
 	    NNServerTerminate(conn);
 	}
+    } else {
+	checkSetupTime(conn);
     }
 }
 
@@ -1147,6 +1170,8 @@ NNServerPrimeAuth2(Connection *conn)
 	    logit(LOG_ERR, "authinfo-pass(%s) failed: %s", conn->co_Desc->d_Id, ptr);
 	    NNServerTerminate(conn);
 	}
+    } else {
+	checkSetupTime(conn);
     }
 }
 
@@ -1337,10 +1362,7 @@ NNServerConnect(Connection *conn)
 	    logit(LOG_ERR, "connect(%s) failed", conn->co_Desc->d_Id);
 	    NNServerTerminate(conn);
 	}
-	if ( (conn->co_SessionStartTime + 60 ) < CurTime.tv_sec) {
-	    logit(LOG_ERR, "connect(%s) timed out",  conn->co_Desc->d_Id);
-	    NNServerTerminate(conn);
-	}
+	checkSetupTime(conn);
 	return;
     }
 
