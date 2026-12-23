@@ -85,8 +85,8 @@ func TestNewsfeedsGoneNewConnection(t *testing.T) {
 	}
 }
 
-// TestNewsfeedsReload: takes up to two minutes and a quarter (include back), the other cases
-// at the same time up to one.
+// TestNewsfeedsReload: takes up to two and a half minutes (include missing, include back); the
+// other cases run at the same time.
 func TestNewsfeedsReload(t *testing.T) {
 	const include = "%include \"@home@/more.feeds\"\n"
 
@@ -124,13 +124,15 @@ func TestNewsfeedsReload(t *testing.T) {
 		expectQueued(t, s, "new")
 	})
 
-	// The same without taking the line out: the feeds of the deleted file stay in use.
+	// The same without taking the line out: the feeds of the deleted file stay in use. Once it
+	// is back, the peer of a label that was new in dnewsfeeds gets in: its host is in the host
+	// cache, which is otherwise made again once an hour.
 	t.Run("include missing", func(t *testing.T) {
 		t.Parallel()
 		s := NewSite(t, SiteOptions{Newsfeeds: outqFeeds(9, "", "", include),
 			Files: map[string]string{"more.feeds": queueLabel("old")}})
 		time.Sleep(1100 * time.Millisecond)
-		s.WriteFile(t, "dnewsfeeds", s.expand(outqFeeds(9, "", "", include+queueLabel("new"))))
+		s.WriteFile(t, "dnewsfeeds", s.expand(outqFeeds(9, "", "", include+"label new\n    inhost 127.0.0.1\n    addgroup *\nend\n")))
 		if err := os.Remove(filepath.Join(s.Dir, "more.feeds")); err != nil {
 			t.Fatal(err)
 		}
@@ -138,6 +140,17 @@ func TestNewsfeedsReload(t *testing.T) {
 		expectQueued(t, s, "old")
 		if log := generalLog(s); !strings.Contains(log, "dnewsfeeds not loaded") {
 			t.Errorf("the general log does not say that dnewsfeeds was not loaded:\n%s", log)
+		}
+		s.WriteFile(t, "more.feeds", queueLabel("old"))
+		var greeting string
+		if !outqWithin(80*time.Second, func() bool {
+			time.Sleep(time.Second)
+			p := s.Stranger(t)
+			defer p.Close()
+			greeting = p.Greeting
+			return strings.HasPrefix(greeting, "200 ")
+		}) {
+			t.Errorf("a new peer 80 s after the file is back: %q, want 200", greeting)
 		}
 	})
 

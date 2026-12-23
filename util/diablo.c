@@ -184,6 +184,7 @@ MemPool	*ParProcMemPool;
 int	ReadOnlyCxn = 0;		/* Read-only client connection */
 int	ReadOnlyMode = 0;		/* Server switched to RO mode */
 pid_t	HostCachePid = 0;
+int	HostCacheFailed = 0;	/* exit status of the last rebuild */
 time_t	SpoolAllocTime = 0;
 
 FILE	*PathFd = NULL;
@@ -1037,8 +1038,11 @@ DiabloServer(int lfd)
 
 	LoadSpoolCtl(t, 0);	/* check spool partitions if specified */ 
 	LoadNewsFeed(t, 0, NULL);
+	/* a rebuild that failed is tried again after a minute (D-536) */
 	if (HostCachePid == 0)
-	    HostCachePid = LoadHostAccess(t, 0, DOpts.HostCacheRebuildTime);
+	    HostCachePid = LoadHostAccess(t, 0,
+		(HostCacheFailed && DOpts.HostCacheRebuildTime > 60) ?
+					60 : DOpts.HostCacheRebuildTime);
 
 	n = select(MaxFds, &rfds, NULL, NULL, &tv);
 
@@ -1074,12 +1078,14 @@ DiabloServer(int lfd)
 
 	{
 	    pid_t pid;
+	    int status;
 
-	    while ((pid = wait3(NULL, WNOHANG, NULL)) > 0) {
+	    while ((pid = wait3(&status, WNOHANG, NULL)) > 0) {
 		int i;
 
 		if (pid == HostCachePid) {
 		    HostCachePid = 0;
+		    HostCacheFailed = status;
 		    continue;
 		}
 
