@@ -5,7 +5,6 @@ package e2e
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -61,25 +60,35 @@ func TestFilterLabelsGrouprefLimits(t *testing.T) {
 
 // TestSpamFilterPostingHostLines (D-555): internalfilter N4 without a B part counts the articles
 // of one posting host that have the same number of body lines. 8 articles of 1 to 8 lines are
-// all stored; of 5 more with 9 lines each the first 3 are. Fails before the fix: the number of
-// lines was always 0, so the filter refused the host's articles from the 4th on.
+// all stored; of 5 more with 9 lines each the first 3 are. 8 articles of a header-only feed, which
+// have no body, are all stored. Fails before the fix: the number of lines was always 0, so the
+// filter refused a host's articles from the 4th on.
 func TestSpamFilterPostingHostLines(t *testing.T) {
 	s := spamSite(t, "N4")
 	p := s.Peer(t)
-	var got []int
-	for i := range 13 {
+	offer := func(host string, lines int) int {
 		id := msgID(t)
-		art := newArticle(id, "e2e.test", "posting host", slices.Repeat([]string{"article " + strconv.Itoa(i)}, min(i+1, 9))...)
+		art := newArticle(id, "e2e.test", "posting host", slices.Repeat([]string{"a line"}, lines)...)
 		p.ExpectCmd(335, "IHAVE %s", id)
-		p.MustSend(client.Stuff(slices.Insert(art, 1, "NNTP-Posting-Host: gateway.example.com")))
+		p.MustSend(client.Stuff(slices.Insert(art, 1, "NNTP-Posting-Host: "+host, "Bytes: 1000")))
 		code, _, err := p.ReadStatus()
 		if err != nil {
 			t.Fatal(err)
 		}
-		got = append(got, code)
+		return code
 	}
-	want := append(slices.Repeat([]int{235}, 11), 437, 437)
-	if !slices.Equal(got, want) {
-		t.Errorf("replies to 8 articles of 1 to 8 lines and 5 of 9 lines: %v, want %v", got, want)
+	var full, head []int
+	for i := range 13 {
+		full = append(full, offer("gateway.example.com", min(i+1, 9)))
+	}
+	if want := append(slices.Repeat([]int{235}, 11), 437, 437); !slices.Equal(full, want) {
+		t.Errorf("replies to 8 articles of 1 to 8 lines and 5 of 9 lines: %v, want %v", full, want)
+	}
+	p.ExpectCmd(250, "MODE HEADFEED")
+	for range 8 {
+		head = append(head, offer("headers.example.com", 0))
+	}
+	if want := slices.Repeat([]int{235}, 8); !slices.Equal(head, want) {
+		t.Errorf("replies to 8 header-only articles: %v, want %v", head, want)
 	}
 }

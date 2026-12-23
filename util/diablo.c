@@ -4254,7 +4254,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 
 		bzero(&spamInfo, sizeof(spamInfo));
 		bhash_final(&spamInfo.BodyHash);
-		if (nntpPostingHost[0]) {
+		/*
+		 * A header-only article has no body lines to compare, so the
+		 * posting host filter leaves it out (D-555).
+		 */
+		if (nntpPostingHost[0] && !headerOnly) {
 		    spamInfo.PostingHost = nntpPostingHost;
 		    memcpy(&spamInfo.PostingHostHash, md5hash(nntpPostingHost),
 					sizeof(spamInfo.PostingHostHash));
