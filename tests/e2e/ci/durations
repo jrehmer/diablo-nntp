@@ -2,6 +2,7 @@ TestAccessAuthNotDefined 0.24
 TestAccessCacheAuthDefLayout 0.07
 TestAccessCacheOldLDAPAuthdefRefused 0.08
 TestAccessCacheWithStdinClosed 0.27
+TestAccessCheckOption 0.09
 TestAccessDefUnknownOption 0.79
 TestAccessErrorFixedInPlaceSameSecond 5.27
 TestAccessErrorNoStart 0.30
@@ -388,6 +389,7 @@ TestDhisexpireWriterTimeout 1.02
 TestDhistorySaveBiweeklyAtrim 0.09
 TestDhistorySaveDumphist 0.12
 TestDhistorySaveDumphistNoDir 0.04
+TestDiabloCtlAccessCheck 6.47
 TestDiabloCtlActiveFileDetails 0.36
 TestDiabloCtlActiveFileReading 1.02
 TestDiabloCtlChecks 4.12
