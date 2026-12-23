@@ -16,7 +16,8 @@
 #  - Lines starting with a '#' are skipped
 #  - Multiple of all definitions are allowed.
 #  - If you use 2 of the same name, the first one will be used.
-#  - A maximum of 128 characters is allowed for the name of each definition
+#  - A maximum of 127 characters is allowed for the name of each definition.
+#    The name is the whole rest of the line, so put no note after it.
 #  - A name of DEFAULT is reserved for each definition and using it
 #    will override the defaults. Use with caution.
 #
@@ -142,6 +143,9 @@
 #		   virtual server capability.
 # accessfile	 : Which access file to use if we matched on an interface
 #		   Note that the file only accepts 'access' lines - see below
+#		   An 'access' line that can't be used is logged and left
+#		   out. Any other line, except a comment or an empty line,
+#		   refuses every client that gets as far as it.
 #		   All the definitions must exist in %s/dreader.access
 #		   If '%s' is used, the file is relative to PathLib
 #		   Default: %s/dreader.access
@@ -193,8 +197,8 @@
 #
 ###################################################
 # This defines a group access list.
-# - A default of !* is implied at the beginning of the list if a list
-#   is defined.
+# - A default of !* is implied at the beginning of the list if it has a
+#   'group' option. A groupdef without one allows every group.
 # - The value is a wildmat pattern.
 # - Use a single wildmat value per 'group' option.
 #
@@ -493,6 +497,8 @@ end
 # 
 # If the hostpattern consists only of '0'..'9', '.', '/', '*', '?' then
 # it is considered to be an IP address or CIDR block.
+# With a ':' in it, it can have the letters of an IPv6 address as well,
+# small or capital: 2001:db8::/32 or 2001:DB8::/32.
 #
 # If the hostpattern contains any other character, then it is
 # considered to be a hostname.
@@ -523,7 +529,7 @@ end
 #
 # hostpattern refers to an IP address/wildcard/CIDR or a hostname/wildcard.
 #	      Multiple hostpatterns can be specified as a comma separated
-#             list.
+#             list. There must be no blanks in the list.
 #
 # readerdefname refers to a readerdef defined above.
 #

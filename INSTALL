@@ -86,11 +86,12 @@ Edit lib/vendor.h if required.
 	Access-Accept without one is refused (Blast-RADIUS, CVE-2024-3596),
 	so the server must send it: FreeRADIUS 3.2.5 or later does.  This is
 	a change for older servers, or ones with it turned off: their users
-	can no longer log in.  With radcli it needs radcli 1.4.0 or later;
+	can no longer log in.  With radcli it needs radcli 1.5.0 or later;
 	with libradius one built with OpenSSL that has
 	rad_put_message_authentic() (./configure checks).  A build with a
-	libradius without it refuses every RADIUS login.  On SmartOS the
-	pkgsrc libradius lacks it, so RADIUS there needs radcli 1.4 or
+	libradius without it refuses every RADIUS login.  ./configure
+	leaves RADIUS off when it finds only an older radcli.  On SmartOS the
+	pkgsrc libradius lacks it, so RADIUS there needs radcli 1.5 or
 	later, built from source (pkgsrc has no radcli), or a newer
 	libradius.
 

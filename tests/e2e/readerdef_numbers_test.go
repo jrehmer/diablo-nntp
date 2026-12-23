@@ -162,27 +162,15 @@ func accessWith(line string) string {
 }
 
 // TestReaderdefNumbersValidated (D-161): a readerdef number that is not all digits (or is out
-// of range) is logged ("bad value") and makes dreader.access invalid: it is not installed.
-// On a first start there is no other access cache, so dreaderd refuses every client and stays
-// up; atoi() made
+// of range) is logged ("bad value") and makes dreader.access invalid: it is not installed, and
+// dreaderd does not start with it (D-529); atoi() made
 // "abc" 0 and "1x" 1, and dreaderd served with limits the admin never wrote.
 func TestReaderdefNumbersValidated(t *testing.T) {
 	for _, bad := range badReaderdefNumbers {
 		t.Run(strings.ReplaceAll(bad, " ", "_"), func(t *testing.T) {
 			s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: accessWith(bad), NoStart: true,
 				Config: map[string]string{"path_generallog": "%s/general.log"}})
-			startReaderNoWait(t, s)
-			var log string
-			testkit.WaitFor(t, 5*time.Second, "bad value in the log", func() bool {
-				log = generalLog(s)
-				return strings.Contains(log, "bad value")
-			})
-			if !strings.Contains(log, "'"+strings.Fields(bad)[0]+"'") {
-				t.Errorf("the log does not name the option %q:\n%s", bad, log)
-			}
-			if g := readerGreeting(s.Addr); strings.HasPrefix(g, "200") || strings.HasPrefix(g, "201") {
-				t.Errorf("dreaderd with %q in dreader.access gave service: %q", bad, strings.TrimSpace(g))
-			}
+			wantNoStart(t, s, nil, "bad value", "'"+strings.Fields(bad)[0]+"'")
 		})
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/binary"
 	"errors"
-	testkit "github.com/go-while/nntp-testkit"
 	"net"
 	"os/exec"
 	"path/filepath"
@@ -23,16 +22,7 @@ func TestReaderAccessLongLineRefused(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true,
 		Access: vserverWith(long),
 		Config: map[string]string{"path_generallog": "%s/general.log"}})
-	startReaderNoWait(t, s)
-	var log string
-	// the refusal comes first, "not updating" after it: wait for both
-	testkit.WaitFor(t, 5*time.Second, "the refusal in the log", func() bool {
-		log = generalLog(s)
-		return strings.Contains(log, "line 2 is longer than") && strings.Contains(log, "not updating")
-	})
-	if !strings.Contains(log, "not updating") {
-		t.Errorf("dreader.access with the long line was not refused:\n%s", log)
-	}
+	wantNoStart(t, s, nil, "line 2 is longer than")
 }
 
 // TestReaderAccessLongCommentIgnored: a comment line longer than the read buffer is not an

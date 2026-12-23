@@ -40,6 +40,7 @@
 Prototype void DnsTask(int fd, const char *id);
 Prototype const char *AuthTimeoutName(int how);
 Prototype void InstallAccessCache(void);
+Prototype int AccessStart;
 Prototype int AccessRetryMs(int maxMs);
 Prototype int ReadAccessCache(void);
 Prototype int ProxyFromOk(const ReaderDef *rd, const struct sockaddr_storage *peer);
@@ -94,6 +95,12 @@ char *PamAuthenticate(char *user, char *pass, char *conf, const char *rhost);
 
 int DFd = -1;
 MemPool	*DnsMemPool;
+
+/*
+ * 1 until dreaderd has read dreader.access for the first time.  -1: it has
+ * errors, there are no rules to go on with, and main() ends dreaderd (D-529).
+ */
+int AccessStart = 1;
 
 time_t Access_LastUpdate = 0;
 static long Access_LastNsec = 0;	/* the nanoseconds of that mtime */
@@ -173,7 +180,7 @@ AccessMap oldaccessmap;
 
 /*
  * Fallbacks for an empty access map - e.g. a fresh start where dreader.access
- * was refused, so no cache was ever installed and ReadAccessCache() left every
+ * could not be read, so no cache was ever installed and ReadAccessCache() left every
  * list NULL.  SetAuthDetails() points the dr_*Def pointers at these instead of
  * NULL: every rd_* flag is off and the names are empty, so the reader gets no
  * service (deny, like an unknown client) rather than crashing the daemon.
@@ -714,6 +721,24 @@ fileAuthenticate(char *user, char *pass, char *conf)
     return(r);
 }
 
+#ifndef REJECT_DB
+/*
+ * rejectDbUnchecked() - log that there is a reject database, at the place
+ * where a build with REJECT_DB looks for it.  This one cannot read it.
+ */
+static void
+rejectDbUnchecked(void)
+{
+    char path[PATH_MAX];	/* a copy: logit() can use PatExpand()'s buffer */
+    struct stat st;
+
+    snprintf(path, sizeof(path), "%s", PatExpand("%s/db/reject.db"));
+    if (stat(path, &st) == 0)
+	logit(LOG_WARNING, "%s is not checked, as this dreaderd is built without the reject database (./configure option db): the users in it can log in",
+	    path);
+}
+#endif
+
 #ifdef RADIUS_ENABLED
 /*
  * RADIUS_PASSMAX - the longest password the RADIUS library sends whole in
@@ -878,6 +903,15 @@ radiusAuthenticate(char *user, char *pass, const char *ipname, int is_proxied, c
 
     if (!radiusPassFits(user, pass))
 	return(NULL);
+#ifndef RADIUS_MSGAUTH
+    /*
+     * ./configure sets it for a radcli that puts a Message-Authenticator in
+     * the request and wants one in the reply by itself (1.5.0 or later).
+     * This one does neither: no login through it, as INSTALL says.
+     */
+    logit(LOG_ERR, "radius: this radcli cannot add a Message-Authenticator (1.5.0 or later is needed), RADIUS login refused");
+    return(NULL);
+#endif
     if ((rh = radiusConfig(conf)) == NULL)
 	return(NULL);
     if (rc_avpair_add(rh, &send, PW_USER_NAME, user, -1, 0) == NULL ||
@@ -1908,6 +1942,7 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
     int accessfile;
     int firstmatch;
     FILE *af = NULL;
+    char afname[PATH_MAX];	/* accessfile, once it is set below */
     char *realm = NULL;
 
     /* This got trashed, so reset it */
@@ -1915,6 +1950,10 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	dres->dr_ResultFlags = DR_REQUIRE_DNS;
 	strcpy(dres->dr_AuthUser, dreq->dr_AuthUser);
 	strcpy(dres->dr_AuthPass, dreq->dr_AuthPass);
+#ifndef REJECT_DB
+	if (*dreq->dr_AuthPass)
+	    rejectDbUnchecked();	/* once for each login */
+#endif
     }
 
     char *lsin = NetAddrToSt(0, (struct sockaddr *)&dreq->dr_LSin, 1, 0, 0);
@@ -1958,12 +1997,16 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
     if (*dres->dr_VServer && *dres->dr_VServerDef->vs_AccessFile) {
 	accessfile = 1;
 	strcpy(accessdef.ad_Reader, "DEFAULT");
+	/*
+	 * A copy for the messages: logit() can use the buffer of
+	 * PatLibExpand() itself, for the name of the log file.
+	 */
+	snprintf(afname, sizeof(afname), "%s",
+		PatLibExpand(dres->dr_VServerDef->vs_AccessFile));
 	if (DebugOpt)
-	    printf("Using accessfile: %s\n",
-		PatLibExpand(dres->dr_VServerDef->vs_AccessFile));
-	if ((af = fopen(PatLibExpand(dres->dr_VServerDef->vs_AccessFile), "r")) == NULL) {
-	    logit(LOG_CRIT, "Unable to open %s",	
-		PatLibExpand(dres->dr_VServerDef->vs_AccessFile));
+	    printf("Using accessfile: %s\n", afname);
+	if ((af = fopen(afname, "r")) == NULL) {
+	    logit(LOG_CRIT, "Unable to open %s", afname);
 	    accessok = 0;
 	}
     }
@@ -1993,9 +2036,22 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	stprintf("dns auth search %s", ipname);
 
 	if (accessfile == 1) {
-	    if (readAccessLine(af,
-		    (char *)PatLibExpand(dres->dr_VServerDef->vs_AccessFile),
-		    &accessdef) != 1)
+	    int r = readAccessLine(af, afname, &accessdef);
+
+	    /*
+	     * Another line than access or a read error (logged) is not the
+	     * end of the file: the last match wins, so the lines read so far
+	     * must not decide without the rest, which may restrict this
+	     * client.
+	     */
+	    if (r < 0) {
+		logit(LOG_ERR, "%s: not read to its end, client %s refused",
+			afname, ipname);
+		fclose(af);
+		dres->dr_Code = 0;
+		return;
+	    }
+	    if (r == 0)
 		break;
 	    alp = &accessdef;
 	} else if (accessfile == 2) {
@@ -2014,7 +2070,8 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	 */
 
 	MatchType = 0;
-	if (IsIpAddr(alp->ad_Pattern)) {
+	/* db:/path is no address, also when the path has only the characters of one */
+	if (strncmp(alp->ad_Pattern, "db:/", 4) != 0 && IsIpAddr(alp->ad_Pattern)) {
 	    if (!ipname || !*ipname)
 		continue;
 	    if (strchr(alp->ad_Pattern, '*') ||
@@ -2570,9 +2627,16 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 		MatchedAuthenticated = Authenticated;
 		MatchedAuthNeeded = AuthNeeded;
 	    }
+	    /*
+	     * "|readerdef" ends the search when the line matches and its auth,
+	     * if it has one, does too.  An auth that says nothing about this
+	     * login (Authenticated 0: the user is of another realm) does not
+	     * match: a later line may be the one for this user.
+	     */
+	    if (matchedalp->ad_MatchExit &&
+			!(AuthNeeded && Authenticated == 0 && *dreq->dr_AuthPass))
+		break;
 	}
-	if (matchedalp && matchedalp->ad_MatchExit)
-	    break;
 #ifdef AUTH_CALLS
 	continue;
 
@@ -2584,7 +2648,7 @@ authtimeout:
 	return;
 #endif
     }
-    if (accessfile == 1)
+    if (af != NULL)	/* NULL: no accessfile, or it could not be opened */
 	fclose(af);
     if (matchedalp == NULL) {
 	if (DebugOpt)
@@ -2831,6 +2895,28 @@ sigSegVDNS(int sigNo)
         ;
 }   
 
+/*
+ * isReaderDef() - does the access map in use have a readerdef of this name?
+ */
+static int
+isReaderDef(const char *name)
+{
+    int i;
+
+    for (i = 0; i < accessmap.ReaderCount; ++i)
+	if (strcmp(name, accessmap.ReaderList[i].rd_Name) == 0)
+	    return(1);
+    return(0);
+}
+
+/*
+ * readAccessLine() - read the next access line of a vserver accessfile
+ *
+ * Returns 1 with the line in *adef, 0 at the end of the file, or -1 (logged)
+ * for a line that is no access line or when the file cannot be read.  An
+ * access line that cannot be used is logged and left out; in dreader.access
+ * such a line is an error (InstallAccessCache()).
+ */
 int
 readAccessLine(FILE *af, char *fname, AccessDef *adef)
 {
@@ -2841,27 +2927,48 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
     static char *val;
     char *p;
 
+    /* the file is opened for each client: count its lines from the start */
+    if (ftell(af) == 0)
+	linecount = 0;
+
+nextline:
     while (needread) {
-    	if (fgets(buf, sizeof(buf), af) == NULL)
+    	if (fgets(buf, sizeof(buf), af) == NULL) {
+	    if (ferror(af)) {
+		logit(LOG_CRIT, "Unable to read %s (%s)",
+				fname, strerror(errno));
+		return(-1);
+	    }
 	    return(0);
+	}
 	linecount++;
 	opt = buf;
 	while (isspace((unsigned char)*opt))
 	    opt++;
-	if (*opt == '#' || *opt == '\n' || *opt == '\0')
+	if (*opt == '#') {
+	    /* the rest of a comment longer than buf is not a line of its own */
+	    while (strchr(buf, '\n') == NULL && fgets(buf, sizeof(buf), af) != NULL)
+		;
 	    continue;
-	p = opt + 6;
-	*p = '\0';
-	if (strcmp(opt, "access") == 0) {
-	   opt += 7;
+	}
+	if (*opt == '\n' || *opt == '\0')
+	    continue;
+	/*
+	 * The whole word: "accesses" or "access192.0.2.1" is not "access".
+	 * It can also be all that is left of the file, without a newline.
+	 */
+	if (strncmp(opt, "access", 6) == 0 &&
+		(opt[6] == '\0' || isspace((unsigned char)opt[6]))) {
+	   opt += 6;
 	   while (isspace((unsigned char)*opt))
 		opt++;
 	   bzero(adef, sizeof(AccessDef));
 	   break;
 	} else {
+	    opt[strcspn(opt, " \t\r\n")] = '\0';	/* log the word only */
 	    logit(LOG_ERR, "%s: Invalid command %s in line %d",
 				fname, opt, linecount);
-	    return(0);
+	    return(-1);
 	}
     }
     /*
@@ -2871,7 +2978,7 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
 	logit(LOG_ERR, "%s: Missing wildmat in line %d",
 				fname, linecount);
 	needread = 1;
-	return(0);
+	goto nextline;
     }
     if (needread) {
 	val = strtok(opt, " \t");
@@ -2880,7 +2987,12 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
 	    logit(LOG_ERR, "%s: Invalid readerdef in line %d",
 					fname, linecount);
 	    needread = 1;
-	    return(0);
+	    goto nextline;
+	}
+	/* "|readerdef": no later line counts, as in dreader.access */
+	if (*val == '|') {
+	    val++;
+	    adef->ad_MatchExit = 1;
 	}
 	while (isspace((unsigned char)*val))
 	    val++;
@@ -2888,19 +3000,24 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
 	    logit(LOG_ERR, "%s: Invalid readerdef in line %d",
 					fname, linecount);
 	    needread = 1;
-	    return(0);
+	    goto nextline;
 	}
-	p = strchr(val, '\n');
-	if (p)
-	    *p = '\0';
+	val[strcspn(val, "\r\n")] = '\0';
 	/* not cut: a cut name is another readerdef, or none */
 	if (strlen(val) >= sizeof(adef->ad_Reader)) {
 	    logit(LOG_ERR, "%s: readerdef name too long in line %d",
 					fname, linecount);
 	    needread = 1;
-	    return(0);
+	    goto nextline;
 	}
 	strcpy(adef->ad_Reader, val);
+	/* an unknown name got the rights of the readerdef DEFAULT (D-529) */
+	if (!isReaderDef(adef->ad_Reader)) {
+	    logit(LOG_ERR, "%s: access in line %d: readerdef \"%s\" is not defined",
+					fname, linecount, adef->ad_Reader);
+	    needread = 1;
+	    goto nextline;
+	}
     }
     p = strchr(opt, ',');
     if (p != NULL) {
@@ -2916,12 +3033,15 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
 	char *q;
 	if (*opt && (q = strchr(opt, '@')) != NULL) {
 	    *q++ = '\0';
-	    /* not cut: a cut ident user name would match another user */
+	    /*
+	     * not cut: a cut ident user name would match another user.  An
+	     * empty one ("@host") stands for any user.
+	     */
 	    if (strlen(opt) >= sizeof(adef->ad_IdentUser)) {
 		logit(LOG_ERR, "%s: Bad length for ident user %s in line %d",
 					fname, opt, linecount);
 		needread = 1;
-		return(0);
+		goto nextline;
 	    }
 	    snprintf(adef->ad_IdentUser, sizeof(adef->ad_IdentUser), "%s", opt);
 	    opt = q;
@@ -2936,7 +3056,7 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
     logit(LOG_ERR, "%s: Bad length for access %s in line %d",
 					fname, opt, linecount);
     needread = 1;
-    return(0);
+    goto nextline;
 }
 
 /*
@@ -2945,9 +3065,9 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
  * locks, the others only make keys, for secrets that were rotated out).
  * Trailing white space is not part of the secret.  A secret that doesn't
  * fit is refused, never truncated: it would make locks nobody can answer.
- * The secret is never logged.
+ * The secret is never logged.  Returns -1 for an error in the file.
  */
-static void
+static int
 addCanLockSecret(char secrets[][CANLOCK_SECRETLEN], const char *opt, const char *val, int linecount)
 {
     int len = strlen(val);
@@ -2956,26 +3076,27 @@ addCanLockSecret(char secrets[][CANLOCK_SECRETLEN], const char *opt, const char 
 #ifndef	CANLOCK_ENABLED
     logit(LOG_ERR, "dreader.access: %s in line %d ignored: this build has no libcanlock (CANLOCK_ENABLED)",
 				opt, linecount);
-    return;
+    return(0);
 #endif
     while (len > 0 && isspace((unsigned char)val[len - 1]))
 	--len;
     if (len == 0)
-	return;
+	return(0);
     if (len >= CANLOCK_SECRETLEN) {
-	logit(LOG_ERR, "dreader.access: %s in line %d is longer than %d characters, ignored",
+	logit(LOG_ERR, "dreader.access: %s in line %d is longer than %d characters",
 				opt, linecount, CANLOCK_SECRETLEN - 1);
-	return;
+	return(-1);
     }
     for (i = 0; i < CANLOCK_MAXSECRETS; ++i) {
 	if (secrets[i][0] == 0) {
 	    memcpy(secrets[i], val, len);
 	    secrets[i][len] = 0;
-	    return;
+	    return(0);
 	}
     }
-    logit(LOG_ERR, "dreader.access: more than %d %s lines, line %d ignored",
+    logit(LOG_ERR, "dreader.access: more than %d %s lines in line %d",
 				CANLOCK_MAXSECRETS, opt, linecount);
+    return(-1);
 }
 
 /*
@@ -3002,7 +3123,7 @@ readerdefNumber(const char *opt, const char *val, int linecount, int *dst)
 	if (ParseIntRange(num, 10, 0, INT_MAX, dst) == 0)
 	    return(0);
     }
-    logit(LOG_ERR, "dreader.access: bad value '%s' for '%s' in line %d (a number from 0 to %d); the file is not installed, and a first start without an older access cache gives no service",
+    logit(LOG_ERR, "dreader.access: bad value '%s' for '%s' in line %d (a number from 0 to %d); the file is not installed",
 					val, opt, linecount, INT_MAX);
     return(-1);
 }
@@ -3725,19 +3846,29 @@ RenameAccessCache(void)
 }
 
 /*
- * The group list names of a readerdef, checked against the groupdefs once all
- * of dreader.access is read: a groupdef may come after the readerdef using it.
+ * The group list, authdef and vserverdef names of a readerdef, checked against
+ * the definitions once all of dreader.access is read: a definition may come
+ * after the readerdef using it.
  */
 typedef struct GroupListRef {
     char gl_Reader[DEFNAMELEN];
     char gl_Names[3][DEFNAMELEN];	/* groups, listgroups, postgroups */
+    char gl_Auth[DEFNAMELEN];		/* auth */
+    char gl_Vserver[DEFNAMELEN];	/* vserver */
     int gl_Line;			/* of the readerdef line */
 } GroupListRef;
+
+/* the readerdef name of an access line, checked in the same way */
+typedef struct AccessRef {
+    char ar_Reader[DEFNAMELEN];
+    int ar_Line;
+} AccessRef;
 
 /*
  * A readerdef that names a group list no groupdef defines is an error (D-164):
  * looked up at login, the first list (usually everything) was used for it.
- * "DEFAULT", the readerdef default, keeps falling back to the first list.
+ * "DEFAULT", the readerdef default, is always there: the groupdef of that name
+ * or the built-in list of every group.
  * Returns the number of unknown names, each logged.
  */
 static int
@@ -3771,6 +3902,159 @@ checkGroupListRefs(GroupListRef *refs, int nrefs, char **names, int nnames)
     return(bad);
 }
 
+/* is name one of the definitions?  DEFAULT is always there, as above */
+static int
+isDefName(const char *name, char **names, int nnames)
+{
+    int j;
+
+    if (strcmp(name, "DEFAULT") == 0)
+	return(1);
+    for (j = 0; j < nnames; ++j)
+	if (strcmp(name, names[j]) == 0)
+	    return(1);
+    return(0);
+}
+
+/*
+ * The same for the names of the authdef (D-512) and the vserverdef (D-529):
+ * SetAuthDetails() took the first authdef for one that is not there, normally
+ * the built-in DEFAULT, which asks for no login.
+ */
+static int
+checkReaderRefs(GroupListRef *refs, int nrefs, char **auNames, int nau, char **vsNames, int nvs)
+{
+    int bad = 0;
+    int i;
+
+    for (i = 0; i < nrefs; ++i) {
+	if (!isDefName(refs[i].gl_Auth, auNames, nau)) {
+	    logit(LOG_ERR, "dreader.access: readerdef %s (line %d): auth %s is not an authdef",
+		    refs[i].gl_Reader, refs[i].gl_Line, refs[i].gl_Auth);
+	    ++bad;
+	}
+	if (!isDefName(refs[i].gl_Vserver, vsNames, nvs)) {
+	    logit(LOG_ERR, "dreader.access: readerdef %s (line %d): vserver %s is not a vserverdef",
+		    refs[i].gl_Reader, refs[i].gl_Line, refs[i].gl_Vserver);
+	    ++bad;
+	}
+    }
+    return(bad);
+}
+
+/*
+ * And for the readerdef of an access line (D-529): the clients of the line got
+ * the rights of the readerdef DEFAULT.
+ */
+static int
+checkAccessRefs(AccessRef *refs, int nrefs, char **rdNames, int nrd)
+{
+    int bad = 0;
+    int i;
+
+    for (i = 0; i < nrefs; ++i) {
+	if (isDefName(refs[i].ar_Reader, rdNames, nrd))
+	    continue;
+	logit(LOG_ERR, "dreader.access: access in line %d: readerdef \"%s\" is not defined",
+		refs[i].ar_Line, refs[i].ar_Reader);
+	++bad;
+    }
+    return(bad);
+}
+
+/*
+ * addDefName() - add the name of a definition to the list for the checks
+ * above.  Returns -1 without memory for it.
+ */
+static int
+addDefName(char ***names, int *count, const char *name)
+{
+    char **n = realloc(*names, (*count + 1) * sizeof(*n));
+
+    if (n != NULL)
+	*names = n;
+    if (n == NULL || (n[*count] = strdup(name)) == NULL)
+	return(-1);
+    ++*count;
+    return(0);
+}
+
+static void
+freeDefNames(char **names, int count)
+{
+    while (count > 0)
+	free(names[--count]);
+    free(names);
+}
+
+/*
+ * freeGroupDef() - free the name and the patterns of a groupdef that is
+ * written to its cache file, or that has no "end".
+ */
+static void
+freeGroupDef(GroupDef *gd)
+{
+    struct GroupList *gp;
+
+    while ((gp = gd->gr_Groups) != NULL) {
+	gd->gr_Groups = gp->next;
+	zfreeStr(&DnsMemPool, &gp->group);
+	zfree(&DnsMemPool, gp, sizeof(GroupList));
+    }
+    zfreeStr(&DnsMemPool, &gd->gr_Name);
+    bzero(gd, sizeof(*gd));
+}
+
+/*
+ * trimNameValue() - take the white space after a name, a group pattern or the
+ * address of an interface off its value.  It was kept, and "group !alt.binaries* " matched no group, so
+ * the groups it leaves out were allowed (D-515).  A "# note" after a group
+ * pattern goes too: no group name has white space in it.  Other values stay as
+ * they are: a password may end in a blank, and a "#" may be part of a name.
+ */
+static void
+trimNameValue(const char *opt, char *val)
+{
+    static const char *names[] = { "group", "vserverdef", "groupdef", "authdef",
+		"readerdef", "groups", "listgroups", "postgroups", "auth",
+		"vserver", "access", "interface", NULL };
+    size_t len = strlen(val);
+    int i;
+
+    for (i = 0; names[i] != NULL; ++i)
+	if (strcmp(opt, names[i]) == 0)
+	    break;
+    if (names[i] == NULL)
+	return;
+    if (strcmp(opt, "group") == 0) {
+	size_t n;
+
+	for (n = 1; n < len; ++n)
+	    if (val[n] == '#' && isspace((unsigned char)val[n - 1]))
+		len = n;
+    }
+    while (len > 0 && isspace((unsigned char)val[len - 1]))
+	--len;
+    if (val[len] != 0)
+	val[len] = 0;
+}
+
+/*
+ * optWord() - the word of a line, for a message that says it is not known or
+ * has no value: only its first letters and digits, as the rest can be a value
+ * ("pass=secret").  The word is cut in place.
+ */
+static char *
+optWord(char *opt)
+{
+    char *p = opt;
+
+    while (isalnum((unsigned char)*p))
+	++p;
+    *p = 0;
+    return(opt);
+}
+
 void
 InstallAccessCache(void) {
     struct stat st;
@@ -3798,11 +4082,19 @@ InstallAccessCache(void) {
     int postTrailerWarned = 0;	/* one obsolete-option warning per file read */
     int spoolHeadersWarned = 0;	/* the same for spoolheaders */
     int skiptail = 0;	/* the rest of a line longer than buf */
-    GroupListRef *glRefs = NULL;	/* the readerdefs' group list names */
+    GroupListRef *glRefs = NULL;	/* the names in the readerdefs */
     int glRefCount = 0;
+    AccessRef *acRefs = NULL;	/* the readerdef names in the access lines */
+    int acRefCount = 0;
     char **grNames = NULL;	/* the groupdef names */
     int grNameCount = 0;
-    int rdLine = 0;		/* line of the current readerdef */
+    char **auNames = NULL;	/* the authdef names */
+    int auNameCount = 0;
+    char **rdNames = NULL;	/* the readerdef names */
+    int rdNameCount = 0;
+    char **vsNames = NULL;	/* the vserverdef names */
+    int vsNameCount = 0;
+    int rdLine = 0;		/* line of the current definition */
     time_t seen;
     char vsnewbuf[PATH_MAX];
     char grnewbuf[PATH_MAX];
@@ -3851,6 +4143,10 @@ InstallAccessCache(void) {
 	return;
 
     logit(LOG_INFO, "Installing access cache");
+#ifndef REJECT_DB
+    if (AccessStart)
+	rejectDbUnchecked();
+#endif
 
     seen = time(NULL);	/* when we read the file, for the settled check at the parse-error bail */
     if ((fp = fopen(PatLibExpand(DReaderAccessPat), "r")) == NULL) {
@@ -4006,11 +4302,22 @@ InstallAccessCache(void) {
 	else
 	    while (isspace((unsigned char)*val))
 		val++;
+	trimNameValue(opt, val);
 
+	if (copt != OPT_NONE && (strcmp(opt, "vserverdef") == 0 ||
+		strcmp(opt, "groupdef") == 0 || strcmp(opt, "authdef") == 0 ||
+		strcmp(opt, "readerdef") == 0 || strcmp(opt, "access") == 0)) {
+	    logit(LOG_ERR, "dreader.access: the definition in line %d has no 'end'", rdLine);
+	    parseError = 1;
+	    if (copt == OPT_GROUPS)
+		freeGroupDef(&groupdef);
+	    copt = OPT_NONE;
+	}
 	if (strcmp(opt, "end") == 0) {
 	    switch (copt) {
 		case OPT_NONE:
-		    logit(LOG_ERR, "Found 'end' without define in line %d", linecount);
+		    logit(LOG_ERR, "dreader.access: Found 'end' without define in line %d", linecount);
+		    parseError = 1;
 		    break;
 		case OPT_VSERVER:
 		    /*
@@ -4064,9 +4371,15 @@ InstallAccessCache(void) {
 			for (i = 0; i < CANLOCK_MAXSECRETS; ++i)
 			    for (j = 0; j < CANLOCK_MAXSECRETS; ++j)
 				if (vserver.vs_CanLockUser[i][0] &&
-				    strcmp(vserver.vs_CanLockUser[i], vserver.vs_CanLockAdmin[j]) == 0)
+				    strcmp(vserver.vs_CanLockUser[i], vserver.vs_CanLockAdmin[j]) == 0) {
 				    logit(LOG_ERR, "dreader.access: vserverdef %s: a canlockuser secret is also a canlockadmin secret, they must differ",
 						vserver.vs_Name);
+				    parseError = 1;
+				}
+		    }
+		    if (addDefName(&vsNames, &vsNameCount, vserver.vs_Name) < 0) {
+			readError = 1;	/* no memory: no fault of the file */
+			readErrno = ENOMEM;
 		    }
 		    if (strcmp(vserver.vs_Name, "DEFAULT") == 0) {
 			long fpos;
@@ -4080,40 +4393,41 @@ InstallAccessCache(void) {
 		    bzero(&vserver, sizeof(vserver));
 		    break;
 		case OPT_GROUPS:
-		    fwrite(groupdef.gr_Name, strlen(groupdef.gr_Name) + 1, 1, grf);
-		    {
-			char **n = realloc(grNames, (grNameCount + 1) * sizeof(*grNames));
+		    if (strcmp(groupdef.gr_Name, "DEFAULT") == 0) {
+			long fpos;
 
-			if (n == NULL || (n[grNameCount] = strdup(groupdef.gr_Name)) == NULL) {
-			    logit(LOG_ERR, "dreader.access: out of memory");
-			    parseError = 1;
-			    if (n != NULL)
-				grNames = n;
-			} else {
-			    grNames = n;
-			    ++grNameCount;
-			}
+			/*
+			 * It takes the place of the built-in list.  A list has
+			 * no fixed size, so the built-in one is not written
+			 * over: it gets a name that no groupdef can have, and
+			 * a lookup finds the one of the file.
+			 */
+			fpos = ftell(grf);
+			fseek(grf, (long)ACCESS_CACHE_HDRSIZE, SEEK_SET);	/* the DEFAULT list, after the header */
+			fwrite(" unused\0", 8, 1, grf);
+			fseek(grf, fpos, SEEK_SET);
 		    }
-		    zfreeStr(&DnsMemPool, &groupdef.gr_Name);
+		    fwrite(groupdef.gr_Name, strlen(groupdef.gr_Name) + 1, 1, grf);
+		    if (addDefName(&grNames, &grNameCount, groupdef.gr_Name) < 0) {
+			readError = 1;
+			readErrno = ENOMEM;
+		    }
 		    {
 			char buf[10];
-			struct GroupList *gpp;
 			struct GroupList *gp;
 
 			sprintf(buf, "%d", groupdef.gr_Count);
 			fwrite(&buf, strlen(buf) + 1, 1, grf);
-			gp = groupdef.gr_Groups;
-			while (gp != NULL) {
+			for (gp = groupdef.gr_Groups; gp != NULL; gp = gp->next)
 			    fwrite(gp->group, strlen(gp->group) + 1, 1, grf);
-			    gpp = gp;
-			    gp = gp->next;
-			    zfreeStr(&DnsMemPool, &gpp->group);
-			    zfree(&DnsMemPool, gpp, sizeof(GroupList));
-			}
 		    }
-		    bzero(&groupdef, sizeof(groupdef));
+		    freeGroupDef(&groupdef);
 		    break;
 		case OPT_AUTH:
+		    if (addDefName(&auNames, &auNameCount, authdef.au_Name) < 0) {
+			readError = 1;
+			readErrno = ENOMEM;
+		    }
 		    if (strcmp(authdef.au_Name, "DEFAULT") == 0) {
 			long fpos;
 			fpos = ftell(auf);
@@ -4133,8 +4447,8 @@ InstallAccessCache(void) {
 			GroupListRef *r = realloc(glRefs, (glRefCount + 1) * sizeof(*glRefs));
 
 			if (r == NULL) {
-			    logit(LOG_ERR, "dreader.access: out of memory");
-			    parseError = 1;
+			    readError = 1;
+			    readErrno = ENOMEM;
 			} else {
 			    glRefs = r;
 			    r += glRefCount++;
@@ -4142,8 +4456,14 @@ InstallAccessCache(void) {
 			    memcpy(r->gl_Names[0], readerdef.rd_Groups, DEFNAMELEN);
 			    memcpy(r->gl_Names[1], readerdef.rd_ListGroups, DEFNAMELEN);
 			    memcpy(r->gl_Names[2], readerdef.rd_PostGroups, DEFNAMELEN);
+			    memcpy(r->gl_Auth, readerdef.rd_Auth, DEFNAMELEN);
+			    memcpy(r->gl_Vserver, readerdef.rd_Vserver, DEFNAMELEN);
 			    r->gl_Line = rdLine;
 			}
+		    }
+		    if (addDefName(&rdNames, &rdNameCount, readerdef.rd_Name) < 0) {
+			readError = 1;
+			readErrno = ENOMEM;
 		    }
 		    if (strcmp(readerdef.rd_Name, "DEFAULT") == 0) {
 			long fpos;
@@ -4161,7 +4481,7 @@ InstallAccessCache(void) {
 	    continue;
 	}
 	if (!*val && !(copt == OPT_VSERVER && strcmp(opt, "posttrailer") == 0)) {
-	    logit(LOG_ERR, "dreader.access: Missing value/label for %s in line %d", opt, linecount);
+	    logit(LOG_ERR, "dreader.access: Missing value/label for %s in line %d", optWord(opt), linecount);
 	    parseError = 1;
 	    continue;
 	}
@@ -4224,12 +4544,16 @@ InstallAccessCache(void) {
 			    break;
 		    }
 		    if (ac == MAXVSINTERFACE) {
-			logit(LOG_ERR, "interface %s: too many interfaces\n",
-					val);
+			logit(LOG_ERR, "dreader.access: interface %s in line %d: too many interfaces",
+					val, linecount);
+			parseError = 1;
 			continue;
 		    }
-		    if (!IsIpAddr(val)) {
-			logit(LOG_ERR, "interface %s: invalid address\n", val);
+		    /* IsIpAddr() looks only at the characters: "2001:db8:::1" */
+		    if (!IsIpAddr(val) || !CidrValid(val)) {
+			logit(LOG_ERR, "dreader.access: interface %s in line %d: invalid address or mask",
+					val, linecount);
+			parseError = 1;
 			continue;
 		    }
 		    if (accessValue(vserver.vs_Interface[ac], sizeof(vserver.vs_Interface[0]), val, opt, linecount, 0) < 0)
@@ -4251,11 +4575,13 @@ InstallAccessCache(void) {
 		    continue;
 		}
 		if (*val && strcmp(opt, "canlockadmin") == 0) {
-		    addCanLockSecret(vserver.vs_CanLockAdmin, opt, val, linecount);
+		    if (addCanLockSecret(vserver.vs_CanLockAdmin, opt, val, linecount) < 0)
+			parseError = 1;
 		    continue;
 		}
 		if (*val && strcmp(opt, "canlockuser") == 0) {
-		    addCanLockSecret(vserver.vs_CanLockUser, opt, val, linecount);
+		    if (addCanLockSecret(vserver.vs_CanLockUser, opt, val, linecount) < 0)
+			parseError = 1;
 		    continue;
 		}
 		/*
@@ -4310,7 +4636,7 @@ InstallAccessCache(void) {
 		    }
 		    continue;
 		}
-		logit(LOG_ERR, "dreader.access: Invalid vserverdef option : %s in line %d; the file is not installed\n", opt, linecount);
+		logit(LOG_ERR, "dreader.access: Invalid vserverdef option : %s in line %d; the file is not installed\n", optWord(opt), linecount);
 		parseError = 1;	/* as for a readerdef (D-166) */
 		continue;
 	    case OPT_GROUPS:
@@ -4330,7 +4656,7 @@ InstallAccessCache(void) {
 		    }
 		    continue;
 		}
-		logit(LOG_ERR, "dreader.access: Invalid groupdef option : %s in line %d; the file is not installed\n", opt, linecount);
+		logit(LOG_ERR, "dreader.access: Invalid groupdef option : %s in line %d; the file is not installed\n", optWord(opt), linecount);
 		parseError = 1;	/* as for a readerdef (D-166) */
 		continue;
 	    case OPT_AUTH:
@@ -4403,7 +4729,7 @@ InstallAccessCache(void) {
 			authdef.au_Ident = 0;
 		    continue;
 		}
-		logit(LOG_ERR, "dreader.access: Invalid authdef option : %s in line %d; the file is not installed\n", opt, linecount);
+		logit(LOG_ERR, "dreader.access: Invalid authdef option : %s in line %d; the file is not installed\n", optWord(opt), linecount);
 		parseError = 1;	/* as for a readerdef (D-166) */
 		continue;
 	    case OPT_READERGRP:
@@ -4562,23 +4888,26 @@ InstallAccessCache(void) {
 		    continue;
 		}
 		if (*val && strcmp(opt, "ratelimitrange") == 0) {
-		    readerdef.rd_RateLimitRangeLow = atoi(val);
-		    val = strchr(val, '-');
-		    if (val && *val && *(val + 1)) {
-			    val++;
-			    readerdef.rd_RateLimitRangeHigh = atoi(val);
-		    }
-		    if (readerdef.rd_RateLimitRangeLow < 1 ||
-			readerdef.rd_RateLimitRangeLow > 200 ||
-			readerdef.rd_RateLimitRangeHigh < 1 ||
-			readerdef.rd_RateLimitRangeHigh > 200 ||
+		    char *p;
+		    long low = strtol(val, &p, 10);
+		    long high = 0;
+
+		    /* nothing but the two numbers and a note: "8O-120" was 8 to 120 */
+		    while (isspace((unsigned char)*p))
+			p++;
+		    if (*p == '-')
+			high = strtol(p + 1, &p, 10);
+		    while (isspace((unsigned char)*p))
+			p++;
+		    if ((*p != 0 && *p != '#') || low < 1 || high > 200 ||
 			/* MBFlush() takes random % (high - low) */
-			readerdef.rd_RateLimitRangeHigh <=
-					readerdef.rd_RateLimitRangeLow) {
-			    logit(LOG_NOTICE, "dreader.access: bad 'ratelimitrange' in line %d", linecount);
-			    readerdef.rd_RateLimitRangeLow = 0;
-			    readerdef.rd_RateLimitRangeHigh = 0;
+			high <= low) {
+			    logit(LOG_ERR, "dreader.access: bad 'ratelimitrange' in line %d: %s (two numbers from 1 to 200, the lower one first, as in 80-120)", linecount, val);
+			    parseError = 1;
+			    continue;
 		    }
+		    readerdef.rd_RateLimitRangeLow = low;
+		    readerdef.rd_RateLimitRangeHigh = high;
 		    continue;
 		}
 		if (*val && strcmp(opt, "bytelimit") == 0) {
@@ -4722,8 +5051,10 @@ InstallAccessCache(void) {
 			readerdef.rd_AddCanLockUser = CANLOCK_USER_IP;
 		    else if (strcasecmp(val, "none") == 0)
 			readerdef.rd_AddCanLockUser = CANLOCK_USER_NONE;
-		    else
+		    else {
 			logit(LOG_ERR, "dreader.access: addcanlockuser must be username, ip or none, line %d\n", linecount);
+			parseError = 1;
+		    }
 		    continue;
 		}
 		if (*val && strcmp(opt, "turnoffnnph") == 0) {
@@ -4743,13 +5074,14 @@ InstallAccessCache(void) {
 		 * setting the admin meant (D-166): refuse the file, as for a
 		 * bad number.
 		 */
-		logit(LOG_ERR, "dreader.access: Invalid readerdef option : %s in line %d; the file is not installed\n", opt, linecount);
+		logit(LOG_ERR, "dreader.access: Invalid readerdef option : %s in line %d; the file is not installed\n", optWord(opt), linecount);
 		parseError = 1;
 		continue;
 	}
 	/* Start of a new definition */
 	if (strcmp(opt, "vserverdef") == 0) {
 	    copt = OPT_VSERVER;
+	    rdLine = linecount;
 	    bzero(&vserver, sizeof(vserver));
 	    vserver.vs_Rfc5537 = 1;
 	    if (accessValue(vserver.vs_Name, sizeof(vserver.vs_Name), val, opt, linecount, 0) < 0)
@@ -4758,6 +5090,7 @@ InstallAccessCache(void) {
 	}
 	if (strcmp(opt, "groupdef") == 0) {
 	    copt = OPT_GROUPS;
+	    rdLine = linecount;
 	    bzero(&groupdef, sizeof(groupdef));
 	    groupdef.gr_Name = zallocStr(&DnsMemPool, val);
 	    groupdef.gr_Count = 0;
@@ -4766,6 +5099,7 @@ InstallAccessCache(void) {
 	}
 	if (strcmp(opt, "authdef") == 0) {
 	    copt = OPT_AUTH;
+	    rdLine = linecount;
 	    bzero(&authdef, sizeof(authdef));
 	    if (accessValue(authdef.au_Name, sizeof(authdef.au_Name), val, opt, linecount, 0) < 0)
 		parseError = 1;
@@ -4802,28 +5136,47 @@ InstallAccessCache(void) {
 	    p = strtok(NULL, " \t");
 	    if (p == NULL) {
 		logit(LOG_ERR, "dreader.access: Invalid readerdef for access %s in line %d", val, linecount);
+		parseError = 1;
 		continue;
 	    }
 	    while (*p == ' ' || *p == '\t')
 		p++;
-	    if (!*p || strlen(p) >= sizeof(accessdef.ad_Reader)) {
-		logit(LOG_ERR, "dreader.access: Invalid readerdef for access %s in line %d", val, linecount);
-		continue;
-	    }
-	    if (*p == '|') {
+	    if (*p == '|') {	/* not part of the name, nor of its length */
 		p++;
 		accessdef.ad_MatchExit = 1;
 	    }
+	    if (!*p || strlen(p) >= sizeof(accessdef.ad_Reader)) {
+		logit(LOG_ERR, "dreader.access: Invalid readerdef for access %s in line %d", val, linecount);
+		parseError = 1;
+		continue;
+	    }
 	    strncpy(accessdef.ad_Reader, p, sizeof(accessdef.ad_Reader) - 1);
+	    {
+		AccessRef *r = realloc(acRefs, (acRefCount + 1) * sizeof(*acRefs));
+
+		if (r == NULL) {
+		    readError = 1;
+		    readErrno = ENOMEM;
+		} else {
+		    acRefs = r;
+		    r += acRefCount++;
+		    memcpy(r->ar_Reader, accessdef.ad_Reader, DEFNAMELEN);
+		    r->ar_Line = linecount;
+		}
+	    }
 	    p = strtok(val, ",");
 	    p = strtok(NULL, ",");
 	    for (q = val; q != NULL; q = p, p = strtok(NULL, ",")) {
 		char *pp = q;
+
+		/* the ident user belongs to one pattern of the list (D-516) */
+		bzero(accessdef.ad_IdentUser, sizeof(accessdef.ad_IdentUser));
 		if ((q = strchr(pp, '@')) != NULL) {
 		    *q++ = '\0';
 		    /* ad_IdentUser is 16 bytes: a cut user name would match another user */
 		    if (!*pp || strlen(pp) >= sizeof(accessdef.ad_IdentUser)) {
 			logit(LOG_ERR, "dreader.access: Bad length for ident user %s in line %d", pp, linecount);
+			parseError = 1;
 			continue;
 		    }
 		    strncpy(accessdef.ad_IdentUser, pp,
@@ -4833,6 +5186,7 @@ InstallAccessCache(void) {
 		}
 		if (!*q || strlen(q) >= sizeof(accessdef.ad_Pattern)) {
 		    logit(LOG_ERR, "dreader.access: Bad length for access %s in line %d", q, linecount);
+		    parseError = 1;
 		    continue;
 		}
 		strncpy(accessdef.ad_Pattern, q, sizeof(accessdef.ad_Pattern) - 1);
@@ -4840,7 +5194,7 @@ InstallAccessCache(void) {
 	    }
 	    continue;
 	}
-	logit(LOG_ERR, "dreader.access: Invalid access definition : %s in line %d\n", opt, linecount);
+	logit(LOG_ERR, "dreader.access: Invalid access definition : %s in line %d\n", optWord(opt), linecount);
 	parseError = 1;
     }
     /*
@@ -4852,6 +5206,12 @@ InstallAccessCache(void) {
 	readError = 1;
 	readErrno = errno;
     }
+    if (copt != OPT_NONE && !readError) {
+	logit(LOG_ERR, "dreader.access: the definition in line %d has no 'end'", rdLine);
+	parseError = 1;
+    }
+    if (copt == OPT_GROUPS)
+	freeGroupDef(&groupdef);
     if (fclose(fp) != 0 && !readError) {
 	readError = 1;
 	readErrno = errno;
@@ -4870,10 +5230,16 @@ InstallAccessCache(void) {
 	writeError = 1;
     if (!readError && checkGroupListRefs(glRefs, glRefCount, grNames, grNameCount) > 0)
 	parseError = 1;
+    if (!readError && checkReaderRefs(glRefs, glRefCount, auNames, auNameCount, vsNames, vsNameCount) > 0)
+	parseError = 1;
+    if (!readError && checkAccessRefs(acRefs, acRefCount, rdNames, rdNameCount) > 0)
+	parseError = 1;
     free(glRefs);
-    while (grNameCount > 0)
-	free(grNames[--grNameCount]);
-    free(grNames);
+    free(acRefs);
+    freeDefNames(grNames, grNameCount);
+    freeDefNames(auNames, auNameCount);
+    freeDefNames(rdNames, rdNameCount);
+    freeDefNames(vsNames, vsNameCount);
     /* source read failure, then bad content, then output failure, then the install */
     if (readError) {
 	logit(LOG_CRIT, "Unable to read %s (%s) - not updating",
@@ -4887,6 +5253,11 @@ InstallAccessCache(void) {
 	 * the unchanged check skips it silently until it is edited; a changed
 	 * file is parsed again.  Transient failures below still retry.
 	 */
+	if (AccessStart) {
+	    logit(LOG_ERR, "Errors in dreader.access file - not starting");
+	    AccessStart = -1;
+	    return;
+	}
 	logit(LOG_ERR, "Errors in dreader.access file - not updating");
 	/*
 	 * The file is settled only if it was already older than the moment we
@@ -5157,14 +5528,14 @@ ReadAccessCache(void) {
      * Check the header of each file before anything of the map in use is
      * let go.  A set with a file that another build wrote (an older one
      * without a header: its records were read with our sizes) is not used.
-     * This matters when the rebuild after an upgrade failed (an error in
-     * dreader.access) and the files of the old dreaderd are still there:
+     * This matters when the rebuild after an upgrade failed (dreader.access
+     * cannot be read) and the files of the old dreaderd are still there:
      * they must not give access.  The process keeps the map it has (-1);
      * without one it has none (-2), and every client is refused, as on a
-     * first start with a refused dreader.access.  The main process builds
+     * first start without a dreader.access.  The main process builds
      * the cache from dreader.access again on its next pass, also when the
      * file did not change (Access_LastUpdate); if that fails as well, it
-     * stays so until dreader.access is fixed.  Logged once per process and
+     * stays so until dreader.access can be read.  Logged once per process and
      * set (Cache_RefusedStamp).
      */
     {
@@ -5451,11 +5822,17 @@ SetAuthDetails(DnsRes *dres, char *which)
 		printf("Found %s in accessmap authlist\n", adp->au_Name);
 	    break;
 	}
-    /* The first auth list is no access */
+    /*
+     * No authdef of that name: no access.  A dreader.access with such a name
+     * is not installed (checkReaderRefs()), so this is an access cache that an
+     * earlier build made.  The first authdef stands for no login, so it is
+     * the readerdef that must give no rights.
+     */
     if (i >= accessmap.AuthCount) {
 	if (DebugOpt)
 	    printf("Unable to locate %s in accessmap authlist - USING NO ACCESS\n", rdp->rd_Auth);
 	adp = accessmap.AuthList;
+	dres->dr_ReaderDef = &EmptyReaderDef;
     }
     if (adp == NULL)
 	adp = &EmptyAuthDef;
