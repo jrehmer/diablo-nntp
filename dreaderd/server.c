@@ -781,8 +781,10 @@ refuseServerRequest(ServReq *sreq, int type)
     if (away || servers == 0)
 	return(0);
     logit(LOG_INFO, "No server of dserver.hosts may take request %s", sreq->sr_MsgId);
-    if (type == THREAD_POST)
+    if (type == THREAD_POST) {
 	PostLogRefused(cconn, sreq->sr_MsgId, reply);
+	cconn->co_Auth.dr_PostFailCount++;
+    }
     MBFree(&cconn->co_ArtBuf);
     if (cconn->co_ArtMode == COM_NOCEMFETCH)
 	NocemFetchDone(cconn, sreq->sr_MsgId, "dserver.hosts", reply);
