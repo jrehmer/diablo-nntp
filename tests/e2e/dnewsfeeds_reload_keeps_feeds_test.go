@@ -252,6 +252,9 @@ func TestFeederNeedsNewsfeeds(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: feeds})
+			if (name == "read error" || name == "feeds file") && !dirReadFails(t) {
+				t.Skip("read() of a directory works here, so it gives no read error")
+			}
 			if feeds == "" {
 				if err := os.Remove(filepath.Join(s.Dir, "dnewsfeeds")); err != nil {
 					t.Fatal(err)
