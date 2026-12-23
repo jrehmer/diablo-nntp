@@ -343,10 +343,12 @@ func TestReaderServerTimeoutAfterOutage(t *testing.T) {
 }
 
 // TestReaderPostServerStopsAnswering: the first connection to the post server hangs, after its
-// banner (limit 60 s for the whole start of a connection), after IHAVE, after its 335 without
+// banner (it has 60 s from there to be ready), after IHAVE, after its 335 without
 // reading, or after the article (T of dserver.hosts): it is closed and the post goes out over a
-// new one. A server that reads on later does not find the whole article. Control: a server
-// that takes longer than T to read a large article gets it over one connection.
+// new one. A server that reads on later does not find the whole
+// article (400 KiB, with small socket buffers). Control: a server
+// that takes longer than T to read a large article gets it over one connection. A server whose
+// banner takes more than 60 s, but comes before dreaderd gives up, is used.
 func TestReaderPostServerStopsAnswering(t *testing.T) {
 	const size = 400 // KiB of the article for "noread" and "slow"
 	for _, where := range []string{"banner", "ihave", "noread", "article", "slow"} {
@@ -432,5 +434,105 @@ func TestReaderPostServerStopsAnswering(t *testing.T) {
 				t.Errorf("%d connections to the post server, want %d", n, want)
 			}
 		})
+	}
+	// The banner of the second connection takes 64 s. dreaderd looks at its connections every 30 s
+	// or so and closes one without a banner after 60 s: the second connection starts soon after
+	// such a pass (it ended the idle client), so the banner is there before the third one from then.
+	t.Run("late banner", func(t *testing.T) {
+		t.Parallel()
+		end := make(chan struct{})
+		first := make(chan net.Conn, 1)
+		spool := fakeserver.New(t, fakeserver.Options{Deadline: 5 * time.Minute, NoGreeting: true, Handler: func(c *fakeserver.Conn) {
+			if c.ID() == 1 {
+				first <- c.Raw()
+			} else {
+				select {
+				case <-end:
+					return
+				case <-time.After(64 * time.Second):
+				}
+			}
+			err := c.WriteLines("200 ready")
+			for err == nil {
+				var line string
+				if line, err = c.ReadLine(); err != nil {
+					return
+				}
+				if f := strings.Fields(line); len(f) == 2 && strings.EqualFold(f[0], "article") {
+					err = c.WriteLines("220 0 article "+f[1], "Path: a!b", "Message-ID: "+f[1], "", "body", ".")
+				} else {
+					err = c.WriteLines("500 unknown command")
+				}
+			}
+		}})
+		t.Cleanup(func() { close(end) })
+		s := NewReaderSite(t, ReaderOptions{Spool: spool,
+			Access: DefaultReaderAccess + "readerdef idle\n    read yes\n    idletimeout 1\nend\naccess 127.0.0.3 idle\n"})
+		defer keepBusy(t, s)()
+		idle := s.dialFrom(t, "127.0.0.3")
+		idle.ExpectCmd(111, "DATE")
+		testkit.WaitFor(t, 60*time.Second, "the idle client to be closed", func() bool {
+			return strings.Contains(generalLog(s), "timeout idle")
+		})
+		(<-first).Close()
+		c := s.Reader(t)
+		c.MustSend("ARTICLE " + msgID(t) + "\r\n")
+		statusIn(t, c, 100*time.Second, 220, "ARTICLE from a server whose banner took 64 s")
+		if n := spool.Accepted(); n != 2 {
+			t.Errorf("%d connections to the spool server, want 2", n)
+		}
+	})
+}
+
+// TestReaderExitRefusesNothing: clients that send ARTICLE and DATE without a pause while dreaderd
+// is stopped with "drcmd exit" get their articles or a closed connection, never a 430: the
+// reader process closes its spool connections first and still ran the commands that were in.
+func TestReaderExitRefusesNothing(t *testing.T) {
+	spool := prioServer(t, "127.0.0.1", true, func() {})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: accessWith("maxconnperhost 0"), Config: map[string]string{"readerthreads": "40"}})
+	testkit.WaitFor(t, 30*time.Second, "the spool server to be connected", func() bool { return spool.Count("MODE") > 0 })
+	const clients = 30
+	type result struct {
+		articles int
+		refused  string
+	}
+	results := make(chan result, clients)
+	for i := range clients {
+		nc, br, line, err := rawDialFrom(t, s.Addr, "127.0.0.1", 10*time.Second)
+		if err != nil || !strings.HasPrefix(line, "200") {
+			t.Fatalf("greeting %q (%v)", line, err)
+		}
+		nc.SetDeadline(time.Now().Add(60 * time.Second))
+		go func() {
+			cmds := strings.Repeat(fmt.Sprintf("DATE\r\nARTICLE <exit.%d@example.com>\r\n", i), 50)
+			for err := error(nil); err == nil; {
+				_, err = nc.Write([]byte(cmds))
+			}
+		}()
+		go func() {
+			var r result
+			for {
+				line, err := br.ReadString('\n')
+				switch {
+				case strings.HasPrefix(line, "220 "):
+					r.articles++
+				case strings.HasPrefix(line, "4"), strings.HasPrefix(line, "(article not"):
+					r.refused = line
+				}
+				if err != nil {
+					results <- r
+					return
+				}
+			}
+		}()
+	}
+	time.Sleep(time.Second)
+	if out, err := s.TryRun("drcmd", "exit"); err != nil {
+		t.Errorf("drcmd exit: %v %s", err, out)
+	}
+	for range clients {
+		if r := <-results; r.refused != "" || r.articles == 0 {
+			t.Errorf("a client got %d articles and then %q", r.articles, r.refused)
+		}
 	}
 }
