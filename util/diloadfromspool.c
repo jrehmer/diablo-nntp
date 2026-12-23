@@ -432,14 +432,32 @@ ScanSpool(uint16 spoolobj)
 		    continue;
 		addFile(strdup(den->d_name));
 	    } else if (sscanf(den->d_name, "N.%x", &sd) == 1) {
+		int i = FileIdx;
+
 		if (chdir(den->d_name) < 0) {
 		    readFailed(den->d_name, spoolobj);
 		    continue;
 		}
 		ScanSpool(spoolobj);
-		if (chdir("..") < 0) {
-		    fprintf(stderr, "Unable to chdir(..): %s\n", strerror(errno));
+		if (fchdir(dirfd(dir)) < 0) {
+		    fprintf(stderr, "Unable to chdir(%s): %s\n", cwd, strerror(errno));
 		    exit(1);
+		}
+		/*
+		 * The directories found in there are read from here, so
+		 * their names are N.xx/D.xxxxxxxx.
+		 */
+		for (; i < FileIdx; ++i) {
+		    size_t l = strlen(den->d_name) + strlen(FileAry[i]) + 2;
+		    char *name = malloc(l);
+
+		    if (name == NULL) {
+			perror("Unable to list the spool directories");
+			exit(1);
+		    }
+		    snprintf(name, l, "%s/%s", den->d_name, FileAry[i]);
+		    free(FileAry[i]);
+		    FileAry[i] = name;
 		}
 	    }
 	}
