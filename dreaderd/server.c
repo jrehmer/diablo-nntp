@@ -195,8 +195,9 @@ CheckServerConfig(time_t t, int force)
 	    int linecount = 0;
 
 	    ServersTerminated = 0;
-	    SpoolServersAway = 0;
-	    PostServersAway = 0;
+	    /* 1 until the pass is over: before, it does not know them all */
+	    SpoolServersAway = 1;
+	    PostServersAway = 1;
 
 	    ScanThreads(THREAD_SPOOL, setServerMaybeCloseFlag);
 	    ScanThreads(THREAD_POST, setServerMaybeCloseFlag);
@@ -420,6 +421,8 @@ CheckServerConfig(time_t t, int force)
 	    fclose(fi);
 	    ScanThreads(THREAD_SPOOL, setServerClosedRemovals);
 	    ScanThreads(THREAD_POST, setServerClosedRemovals);
+	    --SpoolServersAway;
+	    --PostServersAway;
 	}
     }
 }
