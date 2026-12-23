@@ -2339,6 +2339,24 @@ DoSession(int fd, int count)
 	 */
 	LoadNewsFeed(time(NULL), 0, NULL);
 
+	/*
+	 * Without its label the connection has no filter and offerfilter
+	 * lines left.  A new connection is refused then, so this one ends
+	 * (D-478).
+	 */
+	{
+	    int none = 0;	/* maxconnect was checked at the start */
+
+	    if (FeedValid(HLabel, &none) == FEED_MISSINGLABEL) {
+		logit(LOG_NOTICE, "%s: label %s is no longer in dnewsfeeds, closing the connection addr=%s",
+		    HName, HLabel, HAddr);
+		xfprintf(fo, "400 %s: feed configuration changed, closing the connection\r\n",
+		    DOpts.FeederHostName);
+		fflush(fo);
+		break;
+	    }
+	}
+
 	cmd = strtok(buf, " \t\r\n");
 
 	if (cmd == NULL)
