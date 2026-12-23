@@ -390,6 +390,13 @@ NNGetLocal1(Connection *conn)
 		    }
 		}
 		if (lf >= 0 && NewDFA(conn, lf, offset, size)) {
+		    if (sreq->sr_CConn->co_ArtMode == COM_STAT) {
+			/* the status line is the whole answer (RFC 3977 6.2.4) */
+			DelDFA(conn);
+			MBCopy(&sreq->sr_CConn->co_ArtBuf, &sreq->sr_CConn->co_TMBuf);
+			NNFinishSReq(conn, "", 0);
+			return;
+		    }
 		    NNSendLocalArticle(conn);
 		} else {
 		    if (headered) {
