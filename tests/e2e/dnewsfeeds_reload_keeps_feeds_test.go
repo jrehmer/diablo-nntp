@@ -235,7 +235,8 @@ func TestNewsfeedsReload(t *testing.T) {
 		limit("--nofile=3:")
 		sleepUntilWall(t, at.Add(7*time.Second))
 		limit("--nofile=" + old + ":")
-		if log := generalLog(s); !strings.Contains(log, "Too many open files") {
+		if log := generalLog(s); !strings.Contains(log, "Too many open files") &&
+			!strings.Contains(log, "No file descriptors available") { // musl
 			t.Fatalf("setup: the master could open its files:\n%s", log)
 		}
 		expectQueued(t, s, OutLabel)
