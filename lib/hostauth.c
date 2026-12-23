@@ -126,6 +126,8 @@ LoadHostAccess(time_t t, int force, int rebuildtime)
 	pid = fork();
     else
 	pid = 0;
+    if (pid < 0)
+	logit(LOG_ERR, "host cache not rebuilt: fork: %s", strerror(errno));
     if (pid == 0) {
 	FILE *fo;
         int lockfd;
@@ -139,8 +141,7 @@ LoadHostAccess(time_t t, int force, int rebuildtime)
 	    else
 		printf("%s : Unable to create lockfile (%s)\n",
 				PatDbExpand(DHostsLockPat), strerror(errno));
-	    exit(0);
-	    
+	    exit(1);
 	}
 	if (xflock(lockfd, XLOCK_EX|XLOCK_NB) == -1) {
 	    if (t != 0)

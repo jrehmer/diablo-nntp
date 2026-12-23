@@ -1045,6 +1045,10 @@ DiabloServer(int lfd)
 	LoadSpoolCtl(t, 0);	/* check spool partitions if specified */ 
 	LoadNewsFeed(t, 0, NULL);
 	/* a rebuild that failed is tried again after a minute (D-536) */
+	if (HostCachePid < 0) {		/* fork() failed: no child */
+	    HostCachePid = 0;
+	    HostCacheFailed = 1;
+	}
 	if (HostCachePid == 0)
 	    HostCachePid = LoadHostAccess(t, 0,
 		(HostCacheFailed && DOpts.HostCacheRebuildTime > 60) ?
