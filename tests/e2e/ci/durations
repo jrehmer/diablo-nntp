@@ -442,6 +442,7 @@ TestDiabloCtlStartSharesStatusDeadline 3.08
 TestDiabloCtlStatusDeadline 4.10
 TestDiabloCtlStatusDistinguishesUnavailable 1.07
 TestDiabloCtlStatusUsesOneReply 2.13
+TestDiabloCtlSlowFeederCleanup 9.00
 TestDiabloCtlStopAndRestartWithoutPIDRefuseStatusTimeout 4.10
 TestDiabloCtlStopDoesNotWaitForControlClient 6.29
 TestDiabloCtlStopRemovesPid 0.34
@@ -834,6 +835,7 @@ TestHostCacheDNSFailureNoDuplicates 27.27
 TestHostCacheEndEndsLabel 0.01
 TestHostCacheLongLabel 0.01
 TestHostCacheNoLockFile 0.02
+TestHostCacheRebuildReleasesListeners 0.10
 TestIncomingFilterTextBinary 1.44
 TestInitRcdFreeBSD 0.00
 TestInitSysV 2.52
