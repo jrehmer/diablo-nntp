@@ -139,6 +139,25 @@ main(int ac, char **av)
 	i++;
     }
 
+    /*
+     * The last release read a -C after the command word too.  Dropped
+     * without a word it would leave the command to change the default site:
+     * stop.  A longer word that starts with -C is data as the first argument
+     * (a group, a pattern) and as the description of newgroup and modgroup.
+     */
+    if (i < ac) {
+	int desc = (strcmp(av[i], "newgroup") == 0 || strcmp(av[i], "modgroup") == 0) ? i + 4 : 0;
+	int n;
+
+	for (n = i + 1; n < ac; ++n) {
+	    if (strncmp(av[n], "-C", 2) == 0 &&
+			(av[n][2] == 0 || (n != i + 1 && n != desc))) {
+		fprintf(stderr, "dgrpctl: -C goes before the command: dgrpctl -C FILE %s ...\n", av[i]);
+		exit(1);
+	    }
+	}
+    }
+
     KDBActive = KPDBOpen(activefile, O_RDWR);
     if (!KDBActive) {
 	printf("Unable to open active file: %s\n", activefile);
