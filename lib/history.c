@@ -610,7 +610,8 @@ HistoryOpen(const char *fileName, int hflags)
 /*
  * On close, we have to commit the hash table if we were in
  * FAST mode, otherwise we need only unmap the file before
- * closing it.
+ * closing it.  RCTRYAGAIN: the table is not committed, and errno
+ * says why.
  */
 
 int
@@ -624,8 +625,11 @@ HistoryClose(void)
 	    if (HistoryWriteAt(HFd, HAry,
 		(size_t)HSize * sizeof(HistIndex), HHead.headSize) < 0 ||
 		fsync(HFd) < 0) {
+		int error = errno;
+
 		logit(LOG_ERR, "dhistory fast-mode index write failed: %s",
-		    strerror(errno));
+		    strerror(error));
+		errno = error;
 		r = RCTRYAGAIN;
 	    } else {
 		free(HAry);
@@ -978,6 +982,8 @@ lockChain(hash_t hv)
  * (pos 4) and just appends the single history record and unlocks.
  * It then updates the hash chain (already locked) by adding the
  * new history entry at the beginning as usual.
+ *
+ * With RCTRYAGAIN the entry was not added, and errno says why.
  */
 int
 HistoryAdd(const char *msgid, History *h)
@@ -988,6 +994,7 @@ HistoryAdd(const char *msgid, History *h)
     off_t off;
     off_t chainlock;
     int r = RCOK;
+    int error = 0;	/* errno of an RCTRYAGAIN */
 
     /*
      * This should not happen, but if it does, log it and pretend we did it
@@ -1053,14 +1060,16 @@ HistoryAdd(const char *msgid, History *h)
 
 	if ((HFlags & HGF_FAST) == 0 &&
 	    hflock(HFd, 4, XLOCK_EX) < 0) {
+	    error = errno;
 	    logit(LOG_ERR, "Unable to lock dhistory append: %s",
-		strerror(errno));
+		strerror(error));
 	    r = RCTRYAGAIN;
 	} else {
 	    writePos = lseek(HFd, 0L, SEEK_END);
 	    if (writePos < 0) {
+		error = errno;
 		logit(LOG_ERR, "Unable to seek dhistory end: %s",
-		    strerror(errno));
+		    strerror(error));
 		r = RCTRYAGAIN;
 	    } else if (HHead.version > 1 &&
 		(writePos - (off_t)HEntryOff) % (off_t)sizeof(History) != 0) {
@@ -1098,10 +1107,11 @@ HistoryAdd(const char *msgid, History *h)
 			    (writePos - (off_t)HEntryOff) / (off_t)sizeof(History) :
 			    writePos));
 		}
+		error = EFBIG;
 		r = RCTRYAGAIN;
 	    }
 	    if (r == RCOK && HistoryWriteAt(HFd, h, sizeof(*h), writePos) < 0) {
-		int error = errno;
+		error = errno;
 
 		/* Do not leave a partial, unindexed record on disk. */
 		if (ftruncate(HFd, writePos) < 0)
@@ -1126,7 +1136,7 @@ HistoryAdd(const char *msgid, History *h)
 			(off_t)hi * sizeof(HistIndex);
 
 		    if (HistoryWriteAt(HFd, &index, sizeof(index), indexPos) < 0) {
-			int error = errno;
+			error = errno;
 
 			/* Restore the previous chain head on partial writes. */
 			if (HistoryWriteAt(HFd, &oldIndex,
@@ -1145,6 +1155,8 @@ HistoryAdd(const char *msgid, History *h)
 
     unlockChain(chainlock);
 
+    if (r == RCTRYAGAIN)
+	errno = error;
     return(r);
 }
 
