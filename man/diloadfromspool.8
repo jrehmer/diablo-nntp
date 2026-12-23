@@ -50,8 +50,24 @@ database from the spool.  The program may be run without shutting down an
 active Diablo system.
 .PP
 Articles are sanity-checked before being added.  The number of lines must
-match the Lines: header and the NUL guard character is expected to exist
+match the Lines: header (only in a spool file of the old format, which has no
+header in front of each article) and the NUL guard character is expected to exist
 after each article.
+.PP
+In a spool file of the present format each article has a header in front of
+it that holds its lengths, and these must fit the file too.  An article
+that is not whole, for example because the system crashed while it was
+written, is not loaded.  The program reports the place in one line on standard
+error and goes on at the next whole article:
+.PP
+.nf
+Failed from offset 5082 to 46156 of D.01c93d84/B.036b (spool 00): the file ends before the article does
+.fi
+.PP
+Nothing between these two offsets of the file was loaded.  "Failed at offset"
+names one article.  On an active system the article that
+is written at that moment can be reported as well.  Wrong bytes in the
+text of an article that is not compressed are not noticed.
 .PP
 .B -a
 Instruction DILoadFromSpool to scan the entire spool.  This could take
@@ -106,6 +122,15 @@ entire operation, but can still use a pre-existing history file to 'update'.
 Instruct diloadfromspool to only scan the spool object specified. The
 spool object is the spool object number as specified in dspool.ctl.
 .PP
+When spool directories or spool files are named on the command line as well,
+they are taken as part of this spool object and scanned first, and then the
+whole spool object is scanned.  To scan only a part of a spool
+object, use \-tb and \-te instead of a name.  This works from any directory:
+.PP
+.nf
+diloadfromspool \-S 3 \-tb D.01c93d84 \-te D.01c93d84
+.fi
+.PP
 .B -v
 Turn on verbose mode.  The program prints out its progress in a more verbose
 manner then usual.
@@ -116,10 +141,17 @@ will be scanned.  You may specify multiple spool directories on the command
 line if you wish.  Note that you must be CD'd to the top of the news spool 
 and you must specify the directory name in the 'D.xxxxxxxx' form.
 .PP
+For a spool object with a path of its own in dspool.ctl, the top is that path.
+On a spool object with spooldirs, use the form 'N.xx/D.xxxxxxxx' there, or
+CD to the N.xx directory.
+Without \-S the program looks up which spool object in dspool.ctl has the
+directory.  If none has it, nothing is loaded and the exit status is 1.
+.PP
 .B D.xxxxxxxx/B.xxxx
 Specify a spool file to scan.  You may specify multiple spool files
 on the command line.  Note that you must be CD'd to the top of the news
 spool and you must specify the spool file in the 'D.xxxxxxxx/B.xxxx' form.
+What is said above about the top, N.xx and the spool object goes for a file too.
 
 .PP
 .B \-tb time, \-te time
@@ -138,6 +170,27 @@ Set the debug level.
 .B \-V
 .PP
 Print the version and exit.
+
+.SH "EXIT STATUS"
+0 when every whole article that was found is in the history now.  This is
+also the status when damaged articles were left out: look for lines with
+"Failed" on standard error.
+.PP
+1 when the history is not complete for another reason, or nothing was done.
+The reason is on standard error.
+.PP
+When an entry cannot be written, for example because the disk is full, the
+program stops at once.  A new history made with \-f cannot be used then: remove it,
+and run the program again when the cause is gone.
+.PP
+When a spool directory, a spool file or a name on the command line cannot be
+read, the rest is still loaded.  A spool directory that dexpire has removed
+since the start is reported, but does not count as an error.
+.PP
+With \-Q the same goes for the list.
+.PP
+Nothing is done after a wrong option, with a spool object that is not in
+dspool.ctl, and when the spool object of a name cannot be found.
 
 .SH "SEE ALSO"
 dcancel(8),
