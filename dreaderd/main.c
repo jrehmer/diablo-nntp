@@ -2804,12 +2804,17 @@ ReaderBroken(ForkDesc *reader)
  * NumActive counts the connections of the feed-only processes (the header
  * feed) too, but they take no reader's slot: subtract them, counted only
  * when NumActive alone fills the slots.
+ *
+ * With readerforks 0 there is no reader slot, only feed-only processes:
+ * then it is their slots that count.
  */
 static int
 ReaderSlotsFree(void)
 {
     int slots = NumReaderForks * DOpts.ReaderThreads;
 
+    if (DOpts.ReaderForks == 0)
+	return(FindLeastUsedThread(THREAD_FEEDER, DOpts.ReaderThreads, 0, NULL, -1, NULL, NULL) != NULL);
     if (NumActive < slots)
 	return(1);
     return(ReaderSlotsUsed() < slots);
