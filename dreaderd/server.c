@@ -469,6 +469,8 @@ makeGroupList(Connection *conn, char *groups)
 
     if (groups == NULL)
 	return(NULL);
+    /* strtok() cuts it, and a line with s and o gives its list to both */
+    groups = zallocStr(&conn->co_MemPool, groups);
     for (p = strtok(groups, ","); p != NULL; p = strtok(NULL, ",")) {
 	GroupList *g = zalloc(&conn->co_MemPool, sizeof(GroupList));
 	g->group = zallocStr(&conn->co_MemPool, p);
