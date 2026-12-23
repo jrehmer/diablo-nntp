@@ -387,7 +387,7 @@ func TestDeepRevAccessCacheSetKept(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	testkit.WaitFor(t, 15*time.Second, "the install of B with the rename of cache.groupdef refused", func() bool {
 		return len(shimMarked(mark, "refused rename")) > 0 &&
 			strings.Contains(generalLog(s), "Unable to rename ")
@@ -428,7 +428,7 @@ func TestDeepRevAccessCacheLinkNotSupported(t *testing.T) {
 			if err := os.WriteFile(flag, nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			s.WriteFile(t, "dreader.access", accessSetB)
+			writeAccessAtomic(t, s, accessSetB)
 			var got []string
 			testkit.WaitFor(t, 15*time.Second, "B installed while link() fails with "+e, func() bool {
 				got = list()
@@ -471,7 +471,7 @@ func TestDeepRevAccessCacheCopyFailure(t *testing.T) {
 			if err := os.WriteFile(flag, nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			s.WriteFile(t, "dreader.access", accessSetB)
+			writeAccessAtomic(t, s, accessSetB)
 			testkit.WaitFor(t, 20*time.Second, "two tries of the install of B, the copy of cache.readerdef failed", func() bool {
 				return len(shimMarked(mark, c.mark)) >= 2 &&
 					strings.Count(generalLog(s), "Unable to copy ") >= 2
@@ -524,7 +524,7 @@ func TestDeepRevAccessCacheCopyPutBack(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	testkit.WaitFor(t, 15*time.Second, "the install of B with the rename of cache.readeraccess refused", func() bool {
 		return len(shimMarked(mark, "refused rename")) > 0 &&
 			strings.Contains(generalLog(s), "Unable to rename ")
@@ -599,7 +599,7 @@ func TestDeepRevAccessCacheLinkFailure(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	testkit.WaitFor(t, 15*time.Second, "the install of B with the link of cache.readerdef refused", func() bool {
 		return len(shimMarked(mark, "refused link")) > 0
 	})
