@@ -1488,8 +1488,8 @@ NNServerTerminate(Connection *conn)
     /*
      * What is still in our own buffer stays unsent: a post server that has
      * stopped reading would keep the connection open for it, while the post
-     * goes to another connection now.  What the system has taken already is
-     * still delivered, and that can be the whole post.
+     * goes to another connection now.  What the system has taken already may
+     * still be delivered, and that can be the whole post.
      */
     MBFree(&conn->co_TMBuf);
     NNTerminate(conn);
