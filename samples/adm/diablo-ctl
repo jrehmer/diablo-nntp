@@ -27,6 +27,7 @@
 #	- the active file the daemon uses (dreaderd: always; diablo: only when
 #	  diablo.config has "active" on) does not exist, or is older than
 #	  DIABLO_ACTIVE_MAXAGE hours when that is set;
+#	- dreaderd: dreader.access has an error or cannot be read (dreaderd -t);
 #	- unclean shutdown: the pid file is left, no process is running, and the
 #	  activity log has not changed for DIABLO_MAX_DOWNTIME minutes (off
 #	  unless that is set);
