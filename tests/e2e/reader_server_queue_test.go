@@ -92,31 +92,84 @@ func TestReaderRequestNoServerMayTake(t *testing.T) {
 			})
 		})
 	}
-	// the one server has its 16 requests and one more waits: the refusal does not
-	t.Run("server full", func(t *testing.T) {
-		release := make(chan struct{})
-		free := sync.OnceFunc(func() { close(release) })
-		spool := prioServer(t, "127.0.0.1", true, func() { <-release })
-		t.Cleanup(free) // before the server is stopped, also when the test fails
-		s := serverSite(t, spool, fmt.Sprintf("127.0.0.1\ts1p%d groups=e2e.test\n", spool.Port()))
+	// held has the 16 requests of a server that does not answer yet, and more that wait; other
+	// is a client in e2e.other, where dreaderd has the overview of an article
+	held := func(t *testing.T, s *Site, clients int) (conns []*client.Conn, other *client.Conn) {
+		t.Helper()
 		fed := fakeserver.NewStore()
 		fed.AddGroup("e2e.other", "x")
 		feedReader(t, s, fed, "e2e.other", newArticle(msgID(t), "e2e.other", "not on this server", "body"))
-		conns := make([]*client.Conn, 17)
-		id := ""
-		for i := range conns {
-			conns[i], id = s.Reader(t), msgID(t)
-			conns[i].MustSend("ARTICLE " + id + "\r\n")
+		other = s.Reader(t)
+		waitCount(t, other, "e2e.other", 1)
+		for range clients {
+			c := s.Reader(t)
+			c.MustSend("ARTICLE " + msgID(t) + "\r\n")
+			conns = append(conns, c)
 		}
-		waitQueuedFirst(t, s, id)
-		c := s.Reader(t)
-		waitCount(t, c, "e2e.other", 1)
-		c.MustSend("ARTICLE 1\r\n")
-		statusIn(t, c, atOnce, 423, "ARTICLE 1 in a group outside groups= while the server is full")
-		free()
+		return
+	}
+	// holding is a spool server that has every article and answers once free is called
+	holding := func(t *testing.T, ip string) (srv *fakeserver.Server, free func()) {
+		release := make(chan struct{})
+		free = sync.OnceFunc(func() { close(release) })
+		srv = prioServer(t, ip, true, func() { <-release })
+		t.Cleanup(free) // before the server is stopped, also when the test fails
+		return
+	}
+	site := func(t *testing.T, addr, hosts string) *Site {
+		return NewReaderSite(t, ReaderOptions{SpoolAddr: addr, Access: accessWith("maxconnperhost 0"),
+			Config: map[string]string{"readerthreads": "40"}, Files: map[string]string{"dserver.hosts": hosts}})
+	}
+	served := func(t *testing.T, conns []*client.Conn) {
+		t.Helper()
 		for i, c := range conns {
 			statusIn(t, c, 30*time.Second, 220, fmt.Sprintf("client %d once the server answers", i+1))
 		}
+	}
+	// the refusals below come while the server is full and others wait for it
+	t.Run("server full", func(t *testing.T) {
+		spool, free := holding(t, "127.0.0.1")
+		s := site(t, spool.Addr(), fmt.Sprintf("127.0.0.1\ts1p%d groups=e2e.test\n", spool.Port()))
+		conns, other := held(t, s, 17)
+		testkit.WaitFor(t, 20*time.Second, "a request that waits", func() bool {
+			return strings.Contains(generalLog(s), "Unable to find any spools")
+		})
+		other.MustSend("ARTICLE 1\r\n")
+		statusIn(t, other, atOnce, 423, "ARTICLE 1 in a group outside groups=")
+		free()
+		served(t, conns)
+	})
+	t.Run("server back", func(t *testing.T) {
+		rp := reservePort(t, "127.0.0.1")
+		s := site(t, rp.addr, fmt.Sprintf("127.0.0.1\ts1p%d groups=e2e.test\n", rp.port))
+		conns, other := held(t, s, 30)
+		other.MustSend("ARTICLE 1\r\n")
+		time.Sleep(time.Second)
+		defer keepBusy(t, s)()
+		spool, free := holding(t, "127.0.0.1")
+		rp.up(t, spool.Addr())
+		statusIn(t, other, 60*time.Second, 423, "ARTICLE 1 in a group outside groups=, sent while the server was down")
+		testkit.WaitFor(t, 150*time.Second, "the server to be connected", func() bool { return spool.Count("ARTICLE") > 0 })
+		free()
+		served(t, conns)
+	})
+	t.Run("server removed", func(t *testing.T) {
+		spool, free := holding(t, "127.0.0.1")
+		second, _ := holding(t, "127.0.0.2")
+		one := fmt.Sprintf("127.0.0.1\ts1p%d groups=e2e.test\n", spool.Port())
+		s := site(t, spool.Addr(), one+fmt.Sprintf("127.0.0.2\ts2p%d groups=e2e.other\n", second.Port()))
+		testkit.WaitFor(t, 30*time.Second, "both servers to be connected", func() bool {
+			return spool.Count("MODE") > 0 && second.Count("MODE") > 0
+		})
+		conns, other := held(t, s, 17) // the last one goes to the second server
+		testkit.WaitFor(t, 20*time.Second, "a request at the second server", func() bool { return second.Count("ARTICLE") > 0 })
+		other.MustSend("ARTICLE 1\r\n")
+		time.Sleep(time.Second)
+		defer keepBusy(t, s)()
+		s.WriteFile(t, "dserver.hosts", one)
+		statusIn(t, other, 60*time.Second, 423, "ARTICLE 1 when its server is taken out of dserver.hosts")
+		free()
+		served(t, conns)
 	})
 	t.Run("waiting post", func(t *testing.T) {
 		_, post := newPostSink(t, nil)
