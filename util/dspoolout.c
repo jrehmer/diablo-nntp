@@ -139,7 +139,11 @@ main(int ac, char **av)
 		    /* Internal request from a gracefully retiring dnewslink.
 		     * Launch only a replacement realtime worker, without
 		     * rotating queues or flushing all feeder descriptors.
+		     * The label follows in the same argument, or in one of
+		     * its own when it does not start with "-".
 		     */
+		    if (*ptr)
+			qFile = ptr;
 		    RestartRealTime = 1;
 		    ForceRealTime = 1;
 		    break;

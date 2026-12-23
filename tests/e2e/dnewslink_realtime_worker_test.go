@@ -357,16 +357,16 @@ func TestDnewslinkReplacementOptions(t *testing.T) {
 	if _, err := exec.LookPath("ps"); err != nil {
 		t.Skipf("reads the nice value with ps: %v", err)
 	}
-	for _, c := range []struct{ name, opts, args string }{
-		{"end of -N", "", "-N 1"},
-		{"connlife", "    connlife 1\n", ""},
+	for _, c := range []struct{ name, label, opts, args string }{
+		{"end of -N", "-west", "", "-N 1"},
+		{"connlife", "rt", "    connlife 1\n", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			p := newIdlePeer(t, &idlePeer{stream: true})
 			feeds := func(maxstream string) string {
 				return strings.ReplaceAll(d425Feeds(p.port, "", "    realtime on\n    nobatch on\n    priority 3\n    maxstream "+maxstream+"\n"+c.opts),
-					"label "+OutLabel, "label rt")
+					"label "+OutLabel, "label "+c.label)
 			}
 			var starts string
 			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: feeds("7"), Setup: func(tb testing.TB, s *Site) {
@@ -375,7 +375,7 @@ func TestDnewslinkReplacementOptions(t *testing.T) {
 			}})
 			s.WriteFile(t, "other.feeds", feeds("8"))
 			outqKillLinks(t, s)
-			q := newRtQueue(t, s)
+			q := newRtQueue(t, s, c.label)
 
 			q.add("B.0001") // dspoolout starts nothing for a label without a queue file
 			var first string

@@ -1745,6 +1745,7 @@ main(int ac, char **av)
 	pid_t pid = fork();
 	if (pid == 0) {
 	    char binPath[1024];
+	    char label[1024];
 	    long fdLimit = sysconf(_SC_OPEN_MAX);
 	    long inheritedFd;
 	    DIR *fdDir;
@@ -1789,12 +1790,14 @@ main(int ac, char **av)
 
 	    n = snprintf(binPath, sizeof(binPath),
 		"%s/dbin/dspoolout", NewsHome);
+	    /* in one argument: a label may start with "-" */
+	    snprintf(label, sizeof(label), "-J%s", BatchFileCtl);
 	    if (n > 0 && (size_t)n < sizeof(binPath)) {
 		if (configOverride != NULL)
 		    execl(binPath, "dspoolout", "-C", configOverride,
-			"-J", BatchFileCtl, (char *)NULL);
+			label, (char *)NULL);
 		else
-		    execl(binPath, "dspoolout", "-J", BatchFileCtl, (char *)NULL);
+		    execl(binPath, "dspoolout", label, (char *)NULL);
 	    } else {
 		errno = ENAMETOOLONG;
 	    }
