@@ -775,6 +775,8 @@ TestKPDBTornLineEdges 0.02
 TestKPDBTornTail 0.03
 TestKPDBTornUpdateDoesNotShadow 0.01
 TestKPDBWriteNullToken 0.70
+TestLocalspoolAgeLimit 2.70
+TestLocalspoolBlankFirstLine 0.17
 TestLocalspoolDfaBodyFirstDot 0.22
 TestLocalspoolDfaBufferEnd 0.34
 TestLocalspoolDfaDotHeader 0.91
@@ -786,6 +788,8 @@ TestLocalspoolDiabloFallback 0.37
 TestLocalspoolDiabloPlain 0.35
 TestLocalspoolDiabloWhereis 0.04
 TestLocalspoolHeaderedRecordFallsBack 0.05
+TestLocalspoolReadError 3.20
+TestLocalspoolStat 0.10
 TestLogNoBlankLines 0.33
 TestLongPgpKeyAndSignature 0.09
 TestLongPgpMessageNotRejectedAsBinary 0.11
