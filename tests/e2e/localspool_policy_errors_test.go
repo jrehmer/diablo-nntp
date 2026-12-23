@@ -98,7 +98,7 @@ func TestLocalspoolBlankFirstLine(t *testing.T) {
 // early, after nothing or 128 KiB of the article have been read. The client gets one answer: with
 // nothing sent yet the article from the next spool server, or 430 when there is none, else a reply
 // that ends with a line of its own that says so: byte for byte the 128 KiB, the end of their last
-// line, and that line, also when a file with CRLF line ends is cut between the two. By number the
+// line, and that line, also when a body with CRLF line ends is cut between the two. By number the
 // headers come from the overview: with a header of over 64 KiB in the file and an error after that,
 // nothing of the file has been sent either. The spool server is asked once, with WHEREIS and not
 // with ARTICLE after it, the log names the article, and another article comes over the same
@@ -131,9 +131,10 @@ func TestLocalspoolReadError(t *testing.T) {
 				}
 				text := strings.Join(a, "\n") + "\n"
 				if strings.Contains(tc.name, "CRLF") && len(ids) == 1 {
-					// a longer Subject moves the last CR of the first 128 KiB to their end
-					text = strings.ReplaceAll(text, "\n", "\r\n")
-					text = strings.Replace(text, "bad\r\n", "bad"+strings.Repeat("d", 128<<10-1-strings.LastIndex(text[:128<<10], "\r"))+"\r\n", 1)
+					// CRLF in the body; a longer Subject moves the last CR of the first 128 KiB to their end
+					head, body, _ := strings.Cut(text, "\n\n")
+					text = head + "\n\n" + strings.ReplaceAll(body, "\n", "\r\n")
+					text = strings.Replace(text, "bad\n", "bad"+strings.Repeat("d", 128<<10-1-strings.LastIndex(text[:128<<10], "\r"))+"\n", 1)
 				}
 				texts = append(texts, text)
 				if err := os.WriteFile(filepath.Join(dir, strings.Trim(id, "<>")+".art"), []byte(text), 0o644); err != nil {
