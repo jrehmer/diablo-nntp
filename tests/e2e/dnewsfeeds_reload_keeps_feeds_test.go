@@ -67,7 +67,8 @@ func expectFiltered(t *testing.T, s *Site) {
 }
 
 // TestNewsfeedsGoneNewConnection (D-536): dnewsfeeds, or an included file with the label of
-// the peer, is deleted. A new connection of that peer goes on with the label diablo has.
+// the peer, is deleted. A new connection of that peer goes on with the label diablo has, and
+// dprimehostcache names the file and fails.
 func TestNewsfeedsGoneNewConnection(t *testing.T) {
 	for _, gone := range []string{"dnewsfeeds", "more.feeds"} {
 		t.Run(gone, func(t *testing.T) {
@@ -77,6 +78,9 @@ func TestNewsfeedsGoneNewConnection(t *testing.T) {
 				t.Fatal(err)
 			}
 			expectFiltered(t, s)
+			if out, err := s.TryRun("dprimehostcache", "-prime"); err == nil || !strings.Contains(out, "/"+gone) {
+				t.Errorf("dprimehostcache -prime: %v\n%s\nwant an error that names %s", err, out, gone)
+			}
 		})
 	}
 }

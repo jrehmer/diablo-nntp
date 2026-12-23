@@ -509,8 +509,14 @@ loadDnewsFeeds(FILE *fo, int t, int *count)
 	char *p;
 
 	/* igets() could not follow it, and has logged why: keep the old cache */
-	if (strncmp(buf, "%include", 8) == 0)
+	if (strncmp(buf, "%include", 8) == 0) {
+	    if (t == 0) {
+		buf[strcspn(buf, "\r\n")] = 0;
+		fprintf(stderr, "%s: cannot be read: %s\n",
+				PatLibExpand(DNewsfeedsPat), buf);
+	    }
 	    exit(1);
+	}
 	cmd = strtok(buf, " \t\n");
 	p = (cmd != NULL) ? strtok(NULL, " \t\n") : NULL;
 	if (IgetsTooLong) {	/* skipped whole (D-94) */
