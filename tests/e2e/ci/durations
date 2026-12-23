@@ -924,7 +924,7 @@ TestReaderAuthinfoNotLogged 0.10
 TestReaderAuthRejectKeepsMaster 4.50
 TestReaderBindHostPort 0.05
 TestReaderBodyByMessageIdNumber 0.07
-TestReaderBusyServerOfBetterPriority 4.32
+TestReaderBusySpoolServerIsAsked 13.00
 TestReaderByteLimitRateLimitNoSpin 5.63
 TestReaderByteLimitStopsPipelined 0.06
 TestReaderCacheAgeLimitAsksSpool 2.06
@@ -1128,7 +1128,7 @@ TestReaderRepeatedGroupNotActive 0.06
 TestReaderRepeatedGroupOneNumber 0.09
 TestReaderRepeatedGroupXrefSlave 0.07
 TestReaderReplyCodes 0.07
-TestReaderRequestNoServerMayTake 5.60
+TestReaderRequestNoServerMayTake 23.00
 TestReaderServerTimeoutAfterOutage 17.00
 TestReaderSessionTimeoutFeedNotReadingClosed 79.33
 TestReaderSessionTimeoutListWhole 7.02
