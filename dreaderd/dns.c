@@ -41,6 +41,7 @@ Prototype void DnsTask(int fd, const char *id);
 Prototype const char *AuthTimeoutName(int how);
 Prototype void InstallAccessCache(void);
 Prototype int AccessStart;
+Prototype int AccessCheck;
 Prototype int AccessRetryMs(int maxMs);
 Prototype int ReadAccessCache(void);
 Prototype int ProxyFromOk(const ReaderDef *rd, const struct sockaddr_storage *peer);
@@ -101,6 +102,12 @@ MemPool	*DnsMemPool;
  * errors, there are no rules to go on with, and main() ends dreaderd (D-529).
  */
 int AccessStart = 1;
+
+/*
+ * dreaderd -t (D-535): InstallAccessCache() reads dreader.access as at a start
+ * but installs nothing.  AccessStart is 0 after it when a start takes the file.
+ */
+int AccessCheck = 0;
 
 time_t Access_LastUpdate = 0;
 static long Access_LastNsec = 0;	/* the nanoseconds of that mtime */
@@ -3183,6 +3190,8 @@ CreateAccessCache(const char *path, int kind)
     FILE *f;
     int fd;
 
+    if (AccessCheck)	/* not the .new files: a running dreaderd may write them */
+	return(fopen("/dev/null", "w"));
     if ((fd = open(path, O_RDWR|O_CREAT|O_TRUNC, 0600)) < 0)
 	return(NULL);
     if (fchmod(fd, 0600) < 0 || (f = fdopen(fd, "w+")) == NULL) {
@@ -5254,7 +5263,8 @@ InstallAccessCache(void) {
 	 * file is parsed again.  Transient failures below still retry.
 	 */
 	if (AccessStart) {
-	    logit(LOG_ERR, "Errors in dreader.access file - not starting");
+	    logit(LOG_ERR, "Errors in dreader.access file - %s",
+		AccessCheck ? "dreaderd would not start" : "not starting");
 	    AccessStart = -1;
 	    return;
 	}
@@ -5275,6 +5285,10 @@ InstallAccessCache(void) {
 	logit(LOG_CRIT, "Unable to write the new access cache files (%s etc.) - not updating",
 		vsnewbuf);
 	AccessInstallFailed();
+	return;
+    }
+    if (AccessCheck) {
+	AccessStart = 0;
 	return;
     }
     switch (RenameAccessCache()) {
