@@ -599,20 +599,26 @@ func TestGroupCreateDsyncgroups(t *testing.T) {
 	}.listen(t)
 	s.Run(t, "dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-F", db, "-g", "-i")
 	f := kpFields(t, s, "e2e.fresh")
-	if f == nil || f["NB"] != "0000000001" || f["NE"] != "0000000000" || f["NX"] != "0000000000" || f["GD"] == "" {
-		t.Errorf("e2e.fresh made by dsyncgroups -g has %v, want NB=0000000001 NE=0000000000 NX=0000000000 and a description", f)
+	if f == nil || f["NB"] != "0000000001" || f["NE"] != "0000000000" || f["NX"] != "" || f["GD"] == "" {
+		t.Errorf("e2e.fresh made by dsyncgroups -g has %v, want NB=0000000001 NE=0000000000 without NX and with a description", f)
 	}
 }
 
-// newGroupFields are the fields every group made by dsyncgroups -g -i has.
-var newGroupFields = []string{"NB", "GD", "NE", "NX", "CTS", "LMTS", "S"}
+// newGroupFields are the fields every group made by dsyncgroups -g -i has;
+// NX is present only when the caller requested feeder numbering with -X.
+var newGroupFields = []string{"NB", "GD", "NE", "CTS", "LMTS", "S"}
 
 // missingFields returns the fields of newGroupFields that f lacks.
-func missingFields(f map[string]string) []string {
+func missingFields(f map[string]string, withNX bool) []string {
 	var m []string
 	for _, k := range newGroupFields {
 		if _, ok := f[k]; !ok {
 			m = append(m, k)
+		}
+	}
+	if withNX {
+		if _, ok := f["NX"]; !ok {
+			m = append(m, "NX")
 		}
 	}
 	return m
@@ -639,7 +645,7 @@ func TestGroupCreateDsyncgroupsLock(t *testing.T) {
 	r := newCreateRaceFrom(t, "groupcreateout", groupCreateOutPauseSource)
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Groups: []string{"e2e.test"}, NoStart: true})
 	port := dsyncPeer{
-		Active:     []string{"e2e.lock 10 1 y"},
+		Active:     []string{"e2e.lock 0 1 y"},
 		Newsgroups: []string{"e2e.lock\tThe lock group."},
 	}.listen(t)
 	type result struct {
@@ -650,7 +656,7 @@ func TestGroupCreateDsyncgroupsLock(t *testing.T) {
 	aDone := make(chan result, 1)
 	go func() {
 		cmd := exec.Command(filepath.Join(s.Bin, "dsyncgroups"), "-h", "127.0.0.1", "-p", strconv.Itoa(port),
-			"-F", filepath.Join(s.Dir, "dactive.kp"), "-g", "-i", "-v")
+			"-F", filepath.Join(s.Dir, "dactive.kp"), "-g", "-i", "-X", "-v")
 		cmd.Dir = s.Dir
 		cmd.Env = append(append(os.Environ(), s.Env...), append(append([]string{}, r.env...), "GROUPCREATE_PAUSE_ON= NE=")...)
 		cmd.WaitDelay = 3 * time.Second
@@ -686,8 +692,8 @@ func TestGroupCreateDsyncgroupsLock(t *testing.T) {
 	if b.err != nil {
 		t.Fatalf("dgrpctl adjust: %v\n%s", b.err, b.out)
 	}
-	if held == nil || len(missingFields(held)) != 0 {
-		t.Errorf("the group at the -v text has %v, want a complete record (missing %v)", held, missingFields(held))
+	if held == nil || len(missingFields(held, true)) != 0 {
+		t.Errorf("the group at the -v text has %v, want a complete record (missing %v)", held, missingFields(held, true))
 	}
 	if !early {
 		t.Errorf("dgrpctl adjust waited while dsyncgroups was stuck on its output: the new group's record was locked")
@@ -702,7 +708,7 @@ func TestGroupCreateDsyncgroupsLock(t *testing.T) {
 
 // TestGroupCreateDsyncgroupsKilled (D-316): dsyncgroups -g killed (SIGKILL) while it makes the
 // record of a new group leaves no record, or the whole one: never a record with NB and without
-// NE and NX. A shim holds the process at two points of the creation, the test kills it there and
+// NE. A shim holds the process at two points of the creation, the test kills it there and
 // reads the group: right after the line of the record is written (not yet published: the
 // append counter is not bumped) and right after the counter is (published). Then a second
 // run must complete the group (made, or there). Fails on 257981c2 (#507) at both points: the
@@ -743,12 +749,12 @@ func TestGroupCreateDsyncgroupsKilled(t *testing.T) {
 			switch {
 			case f == nil:
 				t.Logf("the killed dsyncgroups left no record for e2e.kill")
-			case len(missingFields(f)) != 0:
-				t.Errorf("the killed dsyncgroups left e2e.kill with %v, a partial record (missing %v)", f, missingFields(f))
+			case len(missingFields(f, false)) != 0 || f["NB"] != "0000000001" || f["NE"] != "0000000000" || f["NX"] != "":
+				t.Errorf("the killed dsyncgroups left e2e.kill with %v, a partial record (missing %v)", f, missingFields(f, false))
 			}
 			// the next run neither fails nor hangs, and the group is complete after it
 			s.Run(t, "dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(peer.listen(t)), "-F", db, "-g", "-i")
-			if f := kpFields(t, s, "e2e.kill"); f == nil || len(missingFields(f)) != 0 {
+			if f := kpFields(t, s, "e2e.kill"); f == nil || len(missingFields(f, false)) != 0 || f["NB"] != "0000000001" || f["NE"] != "0000000000" || f["NX"] != "" {
 				t.Errorf("after a second run e2e.kill has %v, want a complete record", f)
 			}
 		})
@@ -972,5 +978,131 @@ func TestGroupCreateFeederAutoAdd(t *testing.T) {
 	// the feeder writes NB=1 NE=0 as it always did; NX is the article just numbered
 	if f := kpFields(t, s, "e2e.fresh"); f == nil || f["NB"] != "1" || f["NE"] != "0" || f["NX"] != "0000000001" || f["S"] != "y" || f["CTS"] == "" || f["LMTS"] == "" {
 		t.Errorf("new group e2e.fresh has %v, want NB=1 NE=0 NX=0000000001 S=y, CTS, LMTS", f)
+	}
+}
+
+// TestGroupSyncNewNumberFields checks the first feeder assignment from a new
+// synchronized group. Without -X, NE supplies the starting number; with -X,
+// the feeder's independent NX wins even when it is below NE.
+func TestGroupSyncNewNumberFields(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		nx   string
+		want string
+	}{
+		{"reader-numbered", nil, "", "50001"},
+		{"synced-end", []string{"-N"}, "", "50001"},
+		{"synced-feeder", []string{"-N", "-X"}, "0000050000", "50001"},
+		{"independent-feeder", []string{"-X"}, "0000050000", "50001"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output string
+			s := NewSite(t, SiteOptions{
+				Config: map[string]string{"active": "on"},
+				Files:  map[string]string{"dactive.kp": ""},
+				Setup: func(_ testing.TB, s *Site) {
+					port := dsyncPeer{Active: []string{"e2e.test 50000 40000 y"}}.listen(t)
+					args := []string{"-h", "127.0.0.1", "-p", strconv.Itoa(port), "-F", filepath.Join(s.Dir, "dactive.kp"), "-a", "-v"}
+					output = s.Run(t, "dsyncgroups", append(args, tc.args...)...)
+					f := kpFields(t, s, "e2e.test")
+					_, present := f["NX"]
+					if present != (tc.nx != "") || f["NX"] != tc.nx {
+						t.Fatalf("new group has %v, want NX=%q (present=%v)", f, tc.nx, tc.nx != "")
+					}
+					if strings.Contains(output, " NX=") != (tc.nx != "") {
+						t.Errorf("verbose NX disagrees with requested numbering: %s", output)
+					}
+					wantNE := "0000000000"
+					if tc.name == "synced-end" || tc.name == "synced-feeder" {
+						wantNE = "0000050000"
+					}
+					if f["NE"] != wantNE {
+						t.Fatalf("new NE=%s, want %s", f["NE"], wantNE)
+					}
+					if tc.name == "reader-numbered" || tc.name == "independent-feeder" {
+						end := "=60000"
+						if tc.name == "reader-numbered" {
+							end = "=50000"
+						}
+						s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", end)
+					}
+				},
+			})
+			p := s.Peer(t)
+			id := msgID(t)
+			x := deepRevXref(t, p, id, newArticle(id, "e2e.test", "numbered after group sync", "body"))
+			p.ExpectCmd(205, "QUIT")
+			if want := PathHost + " e2e.test:" + tc.want; x != want {
+				t.Errorf("Xref=%q, want %q", x, want)
+			}
+			f := kpFields(t, s, "e2e.test")
+			if f["NX"] != "0000050001" {
+				t.Errorf("after assignment NX=%s, want 0000050001", f["NX"])
+			}
+			if tc.name == "independent-feeder" && f["NE"] != "0000060000" {
+				t.Errorf("feeder changed independent NE: %v", f)
+			}
+		})
+	}
+}
+
+// TestGroupSyncReaderNumberToFeeder uses real reader numbering before copying
+// its stopped active database to a feeder, whose first assignment must follow NE.
+func TestGroupSyncReaderNumberToFeeder(t *testing.T) {
+	st, spool := spoolStore(t)
+	r := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{}, NoStart: true})
+	port := dsyncPeer{Active: []string{"e2e.test 0 1 y"}}.listen(t)
+	r.Run(t, "dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-F", filepath.Join(r.Dir, "dactive.kp"), "-a")
+	restartReader(t, r)
+	for i := 0; i < 3; i++ {
+		feedReader(t, r, st, "e2e.test", newArticle(msgID(t), "e2e.test", "reader numbered", "body"))
+	}
+	waitNE(t, r, "e2e.test", "0000000003", "reader assignments")
+	r.Proc.Stop()
+	if f := kpFields(t, r, "e2e.test"); f["NX"] != "" {
+		t.Fatalf("reader database unexpectedly contains NX: %v", f)
+	}
+	f := NewSite(t, SiteOptions{Config: map[string]string{"active": "on"}, Files: map[string]string{"dactive.kp": r.ReadFile(t, "dactive.kp")}})
+	p := f.Peer(t)
+	id := msgID(t)
+	x := deepRevXref(t, p, id, newArticle(id, "e2e.test", "feeder numbered", "body"))
+	p.ExpectCmd(205, "QUIT")
+	if want := PathHost + " e2e.test:4"; x != want {
+		t.Errorf("Xref=%q, want %q", x, want)
+	}
+}
+
+// TestGroupSyncAliasStatus keeps the alias marker visible to readers on both
+// creation and normal updates, without changing independent article counters.
+func TestGroupSyncAliasStatus(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(map[bool]string{false: "new", true: "existing"}[existing], func(t *testing.T) {
+			s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Groups: []string{}, NoStart: true})
+			wantStatus := map[string]string{"e2e.alias": "=e2e.target", "e2e.target": "y", "e2e.moderated": "m", "e2e.closed": "n"}
+			if existing {
+				for group := range wantStatus {
+					s.Run(t, "dgrpctl", "newgroup", group, "y")
+					s.Run(t, "dgrpctl", "adjust", group, "NE", "=500")
+					s.Run(t, "dgrpctl", "adjust", group, "NX", "=17")
+				}
+			}
+			port := dsyncPeer{Active: []string{
+				"e2e.alias 0 1 =e2e.target",
+				"e2e.target 0 1 y",
+				"e2e.moderated 0 1 m",
+				"e2e.closed 0 1 n",
+			}}.listen(t)
+			s.Run(t, "dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-F", filepath.Join(s.Dir, "dactive.kp"), "-a")
+			for group, want := range wantStatus {
+				f := kpFields(t, s, group)
+				if f["S"] != want {
+					t.Errorf("%s S=%q, want %q", group, f["S"], want)
+				}
+				if existing && (f["NE"] != "0000000500" || f["NX"] != "0000000017") {
+					t.Errorf("status update changed %s counters: %v", group, f)
+				}
+			}
+		})
 	}
 }

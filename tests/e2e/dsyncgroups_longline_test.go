@@ -248,7 +248,7 @@ func TestDsyncgroupsLongListLine(t *testing.T) {
 			}
 		}
 	}
-	const note = "1 list lines over 4095 bytes were skipped: not deleting groups (-D)"
+	const note = "1 list lines were skipped: not deleting groups (-D)"
 	all := []string{"e2e.keep", "e2e.gone", "e2e.ctl", "e2e.other"}
 
 	t.Run("delete_active", func(t *testing.T) {

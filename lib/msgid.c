@@ -11,6 +11,7 @@
 
 Prototype const char *MsgId(const char *s, const char **badmsgid);
 Prototype int MsgIdStrict(const char *s, int len);
+Prototype artno_t OverHeaderArticleNo(const char *r, int len, const char *group, hash_t msgHash);
 Prototype int OverHeaderIsArticle(const char *r, int len, const char *group, artno_t artNo, hash_t msgHash);
 Prototype int OverHeaderHasMsgHash(const char *r, int len, hash_t msgHash);
 
@@ -393,6 +394,20 @@ msgIdHashIs(const char *mv, int mlen, hash_t msgHash)
 int
 OverHeaderIsArticle(const char *r, int len, const char *group, artno_t artNo, hash_t msgHash)
 {
+    artno_t n = OverHeaderArticleNo(r, len, group, msgHash);
+
+    return(n == 0 || (n > 0 && n == artNo));
+}
+
+/*
+ * Return the group's full Xref number, 0 for a matching Message-ID
+ * hash without a group number, or -1 for a hash mismatch. A reader
+ * accepts a hash alone when there is no number. Expiry needs proof
+ * of the number itself before using an ambiguous slot as a receipt.
+ */
+artno_t
+OverHeaderArticleNo(const char *r, int len, const char *group, hash_t msgHash)
+{
     const char *mv;
     const char *xv;
     int mlen;
@@ -401,12 +416,12 @@ OverHeaderIsArticle(const char *r, int len, const char *group, artno_t artNo, ha
 
     overHeaderScan(r, len, &mv, &mlen, &xv, &xlen);
     if (!msgIdHashIs(mv, mlen, msgHash))
-	return(0);
+	return(-1);
     if (xv != NULL && xrefNumber(xv, xlen, group, &n))
-	return(n == artNo);
+	return(n);
     if (readerXrefLine(r, len, &xv, &xlen) && xrefNumber(xv, xlen, group, &n))
-	return(n == artNo);
-    return(1);
+	return(n);
+    return(0);
 }
 
 /*

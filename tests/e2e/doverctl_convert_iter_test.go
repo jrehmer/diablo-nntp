@@ -1467,7 +1467,8 @@ func TestDoverctlConvertIterWindowMoved(t *testing.T) {
 // `doverctl -v convert crc hierarchy clean`, then B's ITER set to 000001 with dkp and the second
 // command again. Expected: the second command exits 1 with "Cannot convert B: no over file at
 // iteration 0, but <name of iteration 1> above it names the group" and "Clean skipped", B's crc
-// files unchanged; the third exits 0, B converted, B's files at its hierarchy names. **Fails** on
+// files unchanged; the third converts B but skips clean with exit 1 because A's source
+// is gone. Both groups' files are then at their hierarchy names. **Fails** on
 // 10f66c96: the second command exits 0 and the clean removes B's crc files.
 func TestDoverctlConvertIterWindowEarlierRun(t *testing.T) {
 	const a, b = crcCollideA, crcCollideB
@@ -1515,8 +1516,10 @@ func TestDoverctlConvertIterWindowEarlierRun(t *testing.T) {
 		t.Fatalf("dkp -w ITER: %s", o)
 	}
 	out, err = s.TryRun("doverctl", "-v", "convert", "crc", "hierarchy", "clean")
-	if err != nil || !strings.Contains(out, "Converted "+b+"\n") {
-		t.Errorf("doverctl -v convert crc hierarchy clean after the ITER fix: %v, want exit 0 and %s converted:\n%s", err, b, out)
+	if !conversionExitOne(err) || !strings.Contains(out, "Converted "+b+"\n") ||
+		!strings.Contains(out, "Skipping "+a+": source over file ") ||
+		!strings.Contains(out, "Clean skipped: a nonempty group") || strings.Contains(out, "Scanning group directories") {
+		t.Errorf("after the ITER fix: %v, want exit 1, %s converted and clean skipped:\n%s", err, b, out)
 	}
 	setReaderHash(t, s, "hierarchy")
 	for _, g := range []string{a, b} {
@@ -1943,9 +1946,12 @@ func iterDataName(over string) string {
 // of Y) and data file of base 0 at the source names of iteration 1; `doverctl -n -v -w X convert
 // <src> hierarchy`, then without -n. Cases: crc (crcCollideA, crcCollideB), md5-32:2/256
 // (e2e.m0021, e2e.m0015), and crc_own_above: X's over file (header of X) and data file of base 0
-// at the names of iteration 2. Expected: exit 0, no "Cannot convert"; without X's own files no
-// "Converted X" and every file below the group home unchanged, with them "Converted X", -n
-// changes nothing, then X's two files at X's hierarchy names and Y's unchanged; X's ITER
+// at the names of iteration 2. In the first two cases, check the missing destination first
+// (exit 1: no over file of X in either layout), then put X's over file at its hierarchy
+// name as a previous run would have done. Expected: exit 0, no "Cannot convert"; without
+// X's own source files, no "Converted X" and every file below the group home unchanged.
+// With them, "Converted X", -n changes nothing, then X's two files at X's hierarchy
+// names and Y's unchanged. In both cases X's ITER
 // unchanged. Control: `doverctl -v -w Y convert <src> hierarchy` exits 0 and moves Y's two files
 // to Y's hierarchy names. **Fails** on 13ead85a: Y's files moved to X's hierarchy names; **fails**
 // on d7777a36: exit 1, "Cannot convert X: the over file <name> names the group Y, nothing moved".
@@ -1992,6 +1998,23 @@ func TestDoverctlConvertRerunOtherGroup(t *testing.T) {
 					{filepath.Join(home, iterDataName(over2)), []byte("data of base 0 of " + tc.x)},
 				}
 				hierWrite(t, xFiles)
+			} else {
+				// Y's source file does not establish a source for the selected X.
+				original := filesWithBytes(t, home)
+				for _, opts := range [][]string{{"-n"}, nil} {
+					out, err := s.TryRun("doverctl", append(opts, "-w", tc.x, "convert", tc.src, "hierarchy")...)
+					if !conversionExitOne(err) || !strings.Contains(out, "Conversion failed: no selected nonempty group") ||
+						!maps.Equal(filesWithBytes(t, home), original) || activeIter(t, db, tc.x) != "000001" {
+						t.Fatalf("missing X in both layouts: want exit 1 and no changes, got %v\n%s", err, out)
+					}
+				}
+				setReaderHash(t, s, "hierarchy")
+				dst := filepath.Join(home, cleanDirsOver(t, s, tc.x))
+				setReaderHash(t, s, tc.src)
+				if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				writeOver(t, dst, overHead(tc.x))
 			}
 			before := filesWithBytes(t, home)
 
