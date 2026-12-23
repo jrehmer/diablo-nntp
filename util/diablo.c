@@ -240,6 +240,12 @@ main(int ac, char **av)
     int passedfd = -1;
 
     /*
+     * diablo waits for its child processes (sessions, the host cache, the
+     * check of dspool.ctl), so it uses the default SIGCHLD handling
+     */
+    signal(SIGCHLD, SIG_DFL);
+
+    /*
      * On many modern UNIX systems, buffers for stdio are not allocated
      * until the first read or write AND, generally, large buffers (like 64K)
      * are allocated.  Since we print to stdout and stderr but do not really
