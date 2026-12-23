@@ -1255,13 +1255,14 @@ TouchNewsFeed(void)
  * LoadNewsFeed() - [re]load dnewsfeeds file
  *
  *	When the file, or one it includes, cannot be read, NewsFeedFailed is
- *	set and the feeds loaded before stay (D-536).  Without any, what could
- *	be read is used.
+ *	set and the feeds loaded before stay (D-536), also when there were
+ *	none.  At the first load, what could be read is used.
  */
 
 void
 LoadNewsFeed(time_t t, int force, const char *hlabel)
 {
+    static int loaded = 0;	/* a load has succeeded before */
 
     /*
      * check for dnewsfeeds file modified once a minute
@@ -1382,7 +1383,7 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 		    /* igets() could not follow it, and has logged why */
 		    if (strncmp(buf, "%include", 8) == 0) {
 			NewsFeedFailed = 1;
-			if (oldPool != NULL) {
+			if (loaded) {
 			    nf = NULL;
 			    break;
 			}
@@ -2151,7 +2152,9 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 
 	    if (IgetsError)
 		NewsFeedFailed = 1;
-	    if (NewsFeedFailed && oldPool != NULL) {
+	    if (!NewsFeedFailed)
+		loaded = 1;
+	    if (NewsFeedFailed && loaded) {
 		freePool(&NFMemPool);
 		NFMemPool = oldPool;
 		NFCache = NULL;
