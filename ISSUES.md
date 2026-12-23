@@ -277,7 +277,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-261](#d-261-altfeed-clears-the-labels-requiregroup-list) | Low | AltFeed clears the label's requiregroup list | fixed (#477) |
 | [D-262](#d-262-groupref-inside-ifilter-ispam-and-espam-is-ignored) | Low | groupref inside IFILTER, ISPAM and ESPAM is ignored | fixed (#477) |
 | [D-263](#d-263-global-is-applied-again-at-every-groupref) | Low | GLOBAL is applied again at every groupref | fixed (#477) |
-| [D-264](#d-264-the-host-cache-rebuild-child-keeps-the-listening-socket) | Low | The host cache rebuild child keeps the listening socket | open |
+| [D-264](#d-264-the-host-cache-rebuild-child-keeps-the-listening-socket) | Low | The host cache rebuild child keeps the listening socket | fixed (this PR) |
 | [D-265](#d-265-a-nul-in-newsgroups-hides-the-names-after-it) | Low | A NUL in Newsgroups hides the names after it | open |
 | [D-266](#d-266-nortflush-and-domismatch-do-the-opposite-on-unsigned-char-platforms) | Low | nortflush and domismatch do the opposite on unsigned char platforms | fixed (#477) |
 | [D-267](#d-267-dexpire-keeps-history-entries-of-directories-removed-in-a-later-pass) | Low | dexpire keeps history entries of directories removed in a later pass | fixed (#438) |
@@ -1911,7 +1911,7 @@ Fixed (#477): `recursiveScan()` applies GLOBAL at the top of the scan and `scanF
 
 ### D-264 The host cache rebuild child keeps the listening socket
 `lib/hostauth.c:103-192` and `util/diablo.c:742-783`: the rebuild child inherits the listening socket, so a restart during a DNS outage fails to bind while the child waits for DNS. Who: nobody (a restart during a DNS outage). Crash: none. Effect: the restart fails. Conditions: a DNS outage at restart. Found in go-while's deep review round 2 of main 1c80d48f; shown from the code, not run. Effort: S.
-Plan: close the listening sockets in the rebuild child.
+Fixed (this PR). The child closes both the feeder and control listeners before rebuilding the cache. A slow rebuild can no longer keep the port busy or accept a control connection that nobody answers. Tested by `TestHostCacheRebuildReleasesListeners`.
 
 ### D-265 A NUL in Newsgroups hides the names after it
 `util/diablo.c:3679` and `lib/subs.c:145` copy Newsgroups as a C string, so the names after a NUL are hidden from filters and feed rules while the stored header keeps them (the Path: and Distribution: copies at `:3626` and `:3658` cut at a NUL the same way). Who: content via feeds. Crash: none. Effect: filters and feed rules do not see those names. Conditions: `rejectartswithnul` off (the default). Found in go-while's deep review round 2 of main 1c80d48f; shown from the code, not run. Effort: S.
@@ -2976,7 +2976,7 @@ The `-n` manual paragraph now says that the value is added to the remote article
 `main()` now refuses `-u` with `-a`, `-s`, or `-r` before opening history or changing files. `-h -u` remains the history-only form. Tests: `TestDcancelUnexpireRejectsSpool`, `TestDcancelUnexpireRejectsReader`.
 
 ### D-506 Control clients can keep diablo-ctl waiting past its limits
-A stalled status or exit command could keep the script waiting indefinitely. The sample sends exit requests in the background and bounds its status requests, sharing each retry budget across status requests and sleeps. A zero wait allows one status request with a one-second grace. The initial check before launching a daemon has its own budget. A background exit client can outlive the stop command until its socket closes. On restart, after the daemon stops, the script allows one more second for the exit client to finish and refuses to restart if it is still running.
+A stalled status or exit command could keep the script waiting indefinitely. The sample sends exit requests in the background and bounds its status requests, sharing each retry budget across status requests and sleeps. A zero wait allows one status request with a one-second grace. The initial check before launching a daemon has its own budget. A background exit client can outlive the stop command until its socket closes. On restart, after the daemon stops, the script allows one more second for the exit client to finish and refuses to restart if it is still running. The stop wait now starts when the script sends the exit request. The default rises from 30 to 90 seconds per daemon. If the feeder is still running five seconds after SIGTERM, the script returns 1 without sending SIGKILL so the feeder can finish saving queued feed lines and running its cleanup program.
 
 ### D-507 A failed restart check can leave a running site stopped
 With preflight enabled, the sample now checks every selected daemon before stopping any of them. The existing force and preflight overrides still apply. A failed stop ends the restart. After all selected daemons stop, a failed start or status check returns 1 without skipping the other daemon's start.
@@ -3050,7 +3050,7 @@ Tests: `contrib/feeder-stats/test-html.sh` and `contrib/feeder-stats/test-host.s
 Test: `contrib/feeder-stats/test-label.sh`.
 
 ### D-526 diablo-ctl gives a new site the wrong history creation command
-`samples/adm/diablo-ctl`, `preflight()`: with `DIABLO_REQUIRE_HISTORY=yes` and no history, the suggested empty input to diload assumes the old hash method. With `msgidhash siphash` the load fails. The check still refuses to start the daemon. For a new site only, the message now explains how to let diablo create the file with the configured method on the first start.
+`samples/adm/diablo-ctl`, `preflight()`: with `DIABLO_REQUIRE_HISTORY=yes` and no history, the suggested empty input to diload assumes the old hash method. With `msgidhash siphash` the load fails. The check still refuses to start the daemon. For a new site only, the message now explains how to let diablo create the file with the configured method when the first peer connects.
 Test: `TestDiabloCtlNewHistory`.
 
 ### D-527 biweekly.atrim reports a busy active file as a failed trim
