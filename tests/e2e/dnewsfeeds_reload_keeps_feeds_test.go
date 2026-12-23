@@ -45,7 +45,39 @@ func expectQueued(t *testing.T, s *Site, label string) {
 	}
 }
 
-// TestNewsfeedsReload: takes up to a minute and a quarter.
+// blockedID is a new message-id that the line "offerfilter <blocked.*" refuses.
+func blockedID() string { return fmt.Sprintf("<blocked.%d@%s>", time.Now().UnixNano(), PathHost) }
+
+// filteredPeer is the label of the peer PeerIP with that line.
+const filteredPeer = "label peer\n    inhost " + PeerIP + "\n    addgroup *\n    offerfilter <blocked.*\nend\n"
+
+// expectFiltered wants a new connection of PeerIP to be greeted and filtered.
+func expectFiltered(t *testing.T, s *Site) {
+	t.Helper()
+	p := s.Peer(t)
+	defer p.Close()
+	if code, line, err := p.TryCmd("CHECK %s", blockedID()); code != 438 {
+		t.Errorf("a new connection: greeting %q, then %q, %v to an offer the label filters; want 438", p.Greeting, line, err)
+	}
+}
+
+// TestNewsfeedsGoneNewConnection (D-536): dnewsfeeds, or an included file with the label of
+// the peer, is deleted. A new connection of that peer goes on with the label diablo has.
+func TestNewsfeedsGoneNewConnection(t *testing.T) {
+	for _, gone := range []string{"dnewsfeeds", "more.feeds"} {
+		t.Run(gone, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{Newsfeeds: GlobalLabel + "%include \"@home@/more.feeds\"\n",
+				Files: map[string]string{"more.feeds": filteredPeer}})
+			if err := os.Remove(filepath.Join(s.Dir, gone)); err != nil {
+				t.Fatal(err)
+			}
+			expectFiltered(t, s)
+		})
+	}
+}
+
+// TestNewsfeedsReload: takes up to two minutes and a quarter (include back), the other cases
+// at the same time up to one.
 func TestNewsfeedsReload(t *testing.T) {
 	const include = "%include \"@home@/more.feeds\"\n"
 
@@ -54,20 +86,18 @@ func TestNewsfeedsReload(t *testing.T) {
 	t.Run("label removed", func(t *testing.T) {
 		t.Parallel()
 		other := "label other\n    inhost 127.0.0.1\n    addgroup *\n    offerfilter <blocked.*\nend\n"
-		s := NewSite(t, SiteOptions{Newsfeeds: GlobalLabel + other +
-			"label peer\n    inhost " + PeerIP + "\n    addgroup *\n    offerfilter <blocked.*\nend\n"})
-		blocked := func() string { return fmt.Sprintf("<blocked.%d@%s>", time.Now().UnixNano(), PathHost) }
+		s := NewSite(t, SiteOptions{Newsfeeds: GlobalLabel + other + filteredPeer})
 		p, o := s.Peer(t), s.Stranger(t)
-		p.ExpectCmd(438, "CHECK %s", blocked())
-		o.ExpectCmd(438, "CHECK %s", blocked())
+		p.ExpectCmd(438, "CHECK %s", blockedID())
+		o.ExpectCmd(438, "CHECK %s", blockedID())
 		time.Sleep(1100 * time.Millisecond) // a new modification time
 		s.WriteFile(t, "dnewsfeeds", GlobalLabel+other)
 		newsfeedsLoaded(t)
-		p.ExpectCmd(400, "CHECK %s", blocked())
+		p.ExpectCmd(400, "CHECK %s", blockedID())
 		if line, err := p.ReadLine(); err == nil {
 			t.Errorf("the connection is still open after the 400: %q", line)
 		}
-		o.ExpectCmd(438, "CHECK %s", blocked())
+		o.ExpectCmd(438, "CHECK %s", blockedID())
 	})
 
 	// D-488: an %include line is taken out, its file deleted, and a label added.
@@ -97,9 +127,33 @@ func TestNewsfeedsReload(t *testing.T) {
 		}
 		newsfeedsLoaded(t)
 		expectQueued(t, s, "old")
-		if log := generalLog(s); !strings.Contains(log, "dnewsfeeds not reloaded") {
-			t.Errorf("the general log does not say that dnewsfeeds was not reloaded:\n%s", log)
+		if log := generalLog(s); !strings.Contains(log, "dnewsfeeds not loaded") {
+			t.Errorf("the general log does not say that dnewsfeeds was not loaded:\n%s", log)
 		}
+	})
+
+	// The same with a change in another included file, so that the time of dnewsfeeds does not
+	// change; then the file comes back without the filter and with a new label. The host cache
+	// is made again every 10 s meanwhile.
+	t.Run("include back", func(t *testing.T) {
+		t.Parallel()
+		s := NewSite(t, SiteOptions{Newsfeeds: GlobalLabel + include + "%include \"@home@/last.feeds\"\n",
+			Files:  map[string]string{"more.feeds": filteredPeer, "last.feeds": "# none\n"},
+			Config: map[string]string{"hostcacherebuildtime": "10"}})
+		p := s.Peer(t)
+		p.ExpectCmd(438, "CHECK %s", blockedID())
+		time.Sleep(1100 * time.Millisecond)
+		s.WriteFile(t, "last.feeds", "# changed\n")
+		if err := os.Remove(filepath.Join(s.Dir, "more.feeds")); err != nil {
+			t.Fatal(err)
+		}
+		newsfeedsLoaded(t)
+		p.ExpectCmd(438, "CHECK %s", blockedID())
+		expectFiltered(t, s)
+		s.WriteFile(t, "more.feeds", strings.Replace(filteredPeer, "    offerfilter <blocked.*\n", "", 1)+queueLabel("new"))
+		newsfeedsLoaded(t)
+		p.ExpectCmd(238, "CHECK %s", blockedID())
+		expectQueued(t, s, "new")
 	})
 
 	// D-536: dnewsfeeds has changed and the master has no free descriptor to open it with.
