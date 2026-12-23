@@ -247,12 +247,18 @@ func TestNewsfeedsReload(t *testing.T) {
 func TestFeederNeedsNewsfeeds(t *testing.T) {
 	for name, feeds := range map[string]string{"no file": "",
 		"include missing": DefaultNewsfeeds + "%include \"@home@/more.feeds\"\n",
-		"read error":      DefaultNewsfeeds + "%include \"@home@/log\"\n", // a directory
+		"read error":      DefaultNewsfeeds + "%include \"@home@/log\"\n",        // a directory
+		"feeds file":      DefaultNewsfeeds + "label tbl\n    addgroup *\nend\n", // feeds/tbl: a directory
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: feeds})
 			if feeds == "" {
 				if err := os.Remove(filepath.Join(s.Dir, "dnewsfeeds")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "feeds file" {
+				if err := os.MkdirAll(filepath.Join(s.Dir, "feeds", "tbl"), 0o755); err != nil {
 					t.Fatal(err)
 				}
 			}
