@@ -1486,9 +1486,10 @@ NNServerTerminate(Connection *conn)
 
     QueueServerRequests();	/* try to requeue requests */
     /*
-     * What the server has not taken yet stays unsent.  A post server that
-     * has stopped reading would keep the connection open, and it must not
-     * get the rest of a post that goes to another connection now.
+     * What is still in our own buffer stays unsent: a post server that has
+     * stopped reading would keep the connection open for it, while the post
+     * goes to another connection now.  What the system has taken already is
+     * still delivered, and that can be the whole post.
      */
     MBFree(&conn->co_TMBuf);
     NNTerminate(conn);
