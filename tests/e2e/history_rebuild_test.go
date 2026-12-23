@@ -1,0 +1,925 @@
+package e2e
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math/rand"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-while/nntp-testkit/client"
+	"github.com/go-while/nntp-testkit/proc"
+)
+
+// Tests of diloadfromspool, which makes the history again from the articles on the spool:
+// D-562 (spooldirs), D-563 (what could not be written or read), D-564 (names on the command
+// line), D-565 and D-566 (damaged spool files). Some use a feeder and the files it wrote,
+// others write the spool files themselves (rebuildArt).
+
+// rebuildArt is an article as diablo stores it in a spool file (SpoolArtHdr in lib/defs.h):
+// the header, the article (gzipped with gz) and a NUL.
+func rebuildArt(text string, gz bool) []byte {
+	h := make([]byte, 24)
+	h[0], h[1], h[2], h[3], h[4] = 0xff, 0x99, 1, 24, 1
+	data := []byte(text)
+	store := 24 + len(data) + 1
+	if gz {
+		h[4] |= 2
+		data = gzipBytes(data)
+		store = 24 + len(data) // the NUL is not counted here
+	}
+	o := binary.NativeEndian
+	o.PutUint32(h[8:], uint32(strings.Index(text, "\n\n")+2))
+	o.PutUint32(h[12:], uint32(len(text)))
+	o.PutUint32(h[16:], uint32(store))
+	return append(append(h, data...), 0)
+}
+
+// rebuildSplit takes a spool file apart into its articles, as rebuildArt makes them.
+func rebuildSplit(t *testing.T, b []byte) (arts [][]byte) {
+	t.Helper()
+	for len(b) > 0 {
+		if len(b) < 24 || b[0] != 0xff || b[1] != 0x99 {
+			t.Fatalf("setup: no spool article header after %d articles", len(arts))
+		}
+		n := int(binary.NativeEndian.Uint32(b[16:]))
+		if b[4]&2 != 0 {
+			n++
+		}
+		if n <= 24 || n > len(b) {
+			t.Fatalf("setup: article %d has %d bytes, the file has %d more", len(arts)+1, n, len(b))
+		}
+		arts = append(arts, b[:n:n])
+		b = b[n:]
+	}
+	return arts
+}
+
+// rebuildText is the text of a small article for rebuildArt, with the header lines head.
+func rebuildText(id string, head ...string) string {
+	h := append([]string{"Path: e2e.peer!not-for-mail", "Newsgroups: e2e.test", "Subject: rebuild", "Message-ID: " + id}, head...)
+	return strings.Join(h, "\n") + "\n\nbody of " + id + "\n"
+}
+
+// rebuildIDs are n new Message-IDs.
+func rebuildIDs(t *testing.T, n int) []string {
+	t.Helper()
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = msgID(t)
+	}
+	return ids
+}
+
+// rebuildWrite writes a spool file below the site's spool, and its directory.
+func rebuildWrite(tb testing.TB, s *Site, name string, arts ...[]byte) {
+	tb.Helper()
+	name = filepath.Join(s.Dir, "spool", "news", name)
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		tb.Fatal(err)
+	}
+	if err := os.WriteFile(name, bytes.Join(arts, nil), 0o644); err != nil {
+		tb.Fatal(err)
+	}
+}
+
+// rebuildSlot is the time of a spool directory (minutes, a multiple of 10) about an hour ago.
+func rebuildSlot() int64 { return (time.Now().Unix()/60 - 60) / 10 * 10 }
+
+// rebuildRun runs diloadfromspool in the directory dir and returns its standard output, its
+// standard error and its exit status (-1 when a signal ended it, or it did not end).
+func rebuildRun(t *testing.T, s *Site, dir string, args ...string) (stdout, stderr string, exit int) {
+	t.Helper()
+	cmd := exec.Command(filepath.Join(s.Bin, "diloadfromspool"), args...)
+	return rebuildRunCmd(t, s, dir, cmd)
+}
+
+func rebuildRunCmd(t *testing.T, s *Site, dir string, cmd *exec.Cmd) (stdout, stderr string, exit int) {
+	t.Helper()
+	var o, e bytes.Buffer
+	cmd.Dir, cmd.Stderr = dir, &e
+	cmd.Env = append(os.Environ(), s.Env...)
+	if cmd.Stdout == nil {
+		cmd.Stdout = &o
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := time.AfterFunc(60*time.Second, func() { cmd.Process.Kill() })
+	err := cmd.Wait()
+	stop.Stop()
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		exit = ee.ExitCode()
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s: %v\n%s%s", strings.Join(cmd.Args[1:], " "), err, clip(o.String()), clip(e.String()))
+	return o.String(), e.String(), exit
+}
+
+// clip shortens a long output for the log.
+func clip(s string) string {
+	if len(s) > 3000 {
+		return s[:3000] + "...\n"
+	}
+	return s
+}
+
+// rebuildFailed are the lines of standard error that report damage.
+func rebuildFailed(stderr string) (lines []string) {
+	for _, l := range strings.Split(stderr, "\n") {
+		if strings.HasPrefix(l, "\tFailed ") {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
+
+// rebuildLookup is what dilookup prints for id from the history file hist, "" if it is not there.
+func rebuildLookup(s *Site, hist, id string) string {
+	out, err := s.TryRun("dilookup", "-h", hist, id)
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+// rebuildStart starts the site's diablo again after shutdown().
+func rebuildStart(t *testing.T, s *Site) {
+	t.Helper()
+	l := listenOn(t, s)
+	s.Proc = startOnListener(t, l, proc.Options{
+		Path: filepath.Join(s.Bin, "diablo"),
+		Args: []string{"-d", "-p", PathHost, "-h", PathHost, "-P", s.Addr, "-b", listenFDArg, "server"},
+		Env:  s.Env,
+		Dir:  s.Dir,
+	}, s)
+	t.Cleanup(func() { s.shutdown(t) })
+}
+
+// rebuildServed asks the running feeder for the article id. It must come whole: with its
+// Message-ID and the last line "body of <id>".
+func rebuildServed(t *testing.T, s *Site, id string) (reply string, whole bool) {
+	t.Helper()
+	p := s.Peer(t)
+	defer p.Close()
+	p.Strict = false
+	code, reply := p.Cmd("ARTICLE %s", id)
+	if code != 220 {
+		return reply, false
+	}
+	l := p.ReadDotLines()
+	head, _ := splitArticle(l)
+	return reply, headerValue(head, "Message-ID") == id && l[len(l)-1] == "body of "+id
+}
+
+// rebuildPiece is a part of a spool file: the whole article number art, or a damaged part (-1).
+type rebuildPiece struct {
+	b   []byte
+	art int
+}
+
+// rebuildCase is a feeder's spool file whose articles are put together again with damage.
+type rebuildCase struct {
+	name  string
+	conf  map[string]string
+	spool string // more lines for spool 00
+	sizes []int  // of the bodies
+	parts func(arts [][]byte) []rebuildPiece
+	at    bool // the report names one article ("at offset"), not a stretch
+}
+
+func rebuildWhole(arts [][]byte, from, to int) (p []rebuildPiece) {
+	for i := from; i < to; i++ {
+		p = append(p, rebuildPiece{arts[i], i})
+	}
+	return p
+}
+
+// rebuildDamage is the usual file: article n (from 0) is damaged by change, the others are whole.
+func rebuildDamage(n int, change func(b []byte) []byte) func([][]byte) []rebuildPiece {
+	return func(arts [][]byte) []rebuildPiece {
+		p := rebuildWhole(arts, 0, len(arts))
+		p[n] = rebuildPiece{change(slices.Clone(arts[n])), -1}
+		return p
+	}
+}
+
+func rebuildCut(less int) func([]byte) []byte {
+	return func(b []byte) []byte { return b[:len(b)-less] }
+}
+
+func rebuildKeep(n int) func([]byte) []byte { return func(b []byte) []byte { return b[:n] } }
+
+// rebuildZero clears b[from:to]; to 0 is the end, and less than 0 counts from there.
+func rebuildZero(from, to int) func([]byte) []byte {
+	return func(b []byte) []byte {
+		if to <= 0 {
+			to += len(b)
+		}
+		clear(b[from:to])
+		return b
+	}
+}
+
+// check feeds the articles to a site, stops it, damages its spool file, puts the history aside
+// and makes a new one with diloadfromspool -a -f -F. Every whole article must be in it with the
+// entry the feeder had made (but for the offset, where something before it is shorter now), and
+// the feeder must serve it. A damaged one must not be there, so that the feeder takes it from a
+// peer again. Each damaged stretch is one line on standard error, with the file and the offsets.
+// The exit status is 0.
+func (c rebuildCase) check(t *testing.T) {
+	// one spool directory a day, so that a run seldom gets two
+	s := NewSite(t, SiteOptions{Config: c.conf, SpoolCtl: "spool 00\n    minfree 1m\n" + c.spool +
+		"end\nmetaspool trad\n    spool 00\n    reallocint 1d\nend\nexpire * trad\n"})
+	rnd := rand.New(rand.NewSource(1)) // text that gzip cannot make small
+	p := s.Peer(t)
+	ids := rebuildIDs(t, len(c.sizes))
+	for i, id := range ids {
+		var body []string
+		for n := 0; n < c.sizes[i]; n += 65 {
+			body = append(body, fmt.Sprintf("%016x%016x%016x%016x", rnd.Uint64(), rnd.Uint64(), rnd.Uint64(), rnd.Uint64()))
+		}
+		p.ExpectCmd(335, "IHAVE %s", id)
+		p.MustSend(client.Stuff(newArticle(id, "e2e.test", "rebuild", append(body, "body of "+id)...)))
+		p.ExpectStatus(235, "IHAVE "+id)
+	}
+	p.ExpectCmd(205, "QUIT")
+	s.shutdown(t)
+	files := filesBelow(t, filepath.Join(s.Dir, "spool", "news"))
+	if len(files) != 1 {
+		t.Fatalf("setup: spool files %q, want one", files)
+	}
+	b, err := os.ReadFile(filepath.Join(s.Dir, "spool", "news", files[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	arts := rebuildSplit(t, b)
+	if len(arts) != len(ids) {
+		t.Fatalf("setup: %d articles in the file, want %d", len(arts), len(ids))
+	}
+
+	// the new file: where the whole articles are, and the damaged stretches
+	pieces := rebuildWhole(arts, 0, len(arts))
+	if c.parts != nil {
+		pieces = c.parts(arts)
+	}
+	var file [][]byte
+	var want []string // the beginning of each report
+	where := map[int]int{}
+	off, from := 0, -1
+	report := func() {
+		if from >= 0 && c.at {
+			want = append(want, fmt.Sprintf("\tFailed at offset %d of %s (spool 00): ", from, files[0]))
+		} else if from >= 0 {
+			want = append(want, fmt.Sprintf("\tFailed from offset %d to %d of %s (spool 00): ", from, off, files[0]))
+		}
+		from = -1
+	}
+	for _, p := range pieces {
+		if p.art >= 0 {
+			report()
+			where[p.art] = off
+		} else if from < 0 {
+			from = off
+		}
+		file = append(file, p.b)
+		off += len(p.b)
+	}
+	report()
+	rebuildWrite(t, s, files[0], file...)
+
+	hist := filepath.Join(s.Dir, "dhistory")
+	if err := os.Rename(hist, hist+".old"); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, exit := rebuildRun(t, s, s.Dir, "-a", "-f", "-F", hist)
+	if exit != 0 {
+		t.Errorf("exit status %d, want 0", exit)
+	}
+	if last := fmt.Sprintf("diload: %d/%d entries loaded (0 duplicate)\n", len(where), len(where)); !strings.HasSuffix(stdout, last) {
+		t.Errorf("the output does not end with %q", last)
+	}
+	got := rebuildFailed(stderr)
+	if len(got) != len(want) {
+		t.Errorf("%d damaged places reported, want %d", len(got), len(want))
+	}
+	for i := range min(len(got), len(want)) {
+		if !strings.HasPrefix(got[i], want[i]) {
+			t.Errorf("the report is %q, want %q...", got[i], want[i])
+		}
+	}
+	if exit < 0 {
+		return
+	}
+	rebuildStart(t, s)
+	oldOff := 0
+	for i, id := range ids {
+		entry := rebuildLookup(s, hist, id)
+		at, ok := where[i]
+		if !ok {
+			if entry != "" {
+				t.Errorf("the damaged article %d is in the new history: %s", i+1, entry)
+			}
+			p := s.Peer(t)
+			if code, line := p.Cmd("IHAVE %s", id); code != 335 {
+				t.Errorf("IHAVE of the damaged article %d: %q, want 335", i+1, line)
+			}
+			p.Close()
+		} else {
+			old := rebuildLookup(s, hist+".old", id)
+			if e := strings.Replace(old, fmt.Sprintf(" off=%d ", oldOff), fmt.Sprintf(" off=%d ", at), 1); entry != e {
+				t.Errorf("article %d: the new history has %q, want %q", i+1, entry, e)
+			}
+			if reply, whole := rebuildServed(t, s, id); !whole {
+				t.Errorf("article %d is whole in the spool file and not served: %s", i+1, reply)
+			}
+		}
+		oldOff += len(arts[i])
+	}
+}
+
+// TestHistoryRebuildDamagedArticle (D-565): an article in the middle of a spool file is damaged,
+// whole articles follow it. That is so after a crash or kill during a write, when the feeder is
+// started again in the same ten minutes and goes on in the same file.
+func TestHistoryRebuildDamagedArticle(t *testing.T) {
+	wire := map[string]string{"wireformat": "on"}
+	small := []int{500, 40000, 9000, 9000, 9000}
+	for _, c := range []rebuildCase{
+		{name: "control", sizes: small},
+		{name: "control wireformat", conf: wire, sizes: small},
+		{name: "control compressed", spool: "    compresslvl 6\n", sizes: small},
+		// its length leads into the next article
+		{name: "cut", sizes: small, parts: rebuildDamage(1, rebuildCut(4000))},
+		{name: "cut wireformat", conf: wire, sizes: small, parts: rebuildDamage(1, rebuildCut(4000))},
+		{name: "cut compressed", spool: "    compresslvl 6\n", sizes: small, parts: rebuildDamage(1, rebuildCut(4000))},
+		// its length leads to a NUL in the spool header of the next article
+		{name: "cut by a few bytes", sizes: small, parts: rebuildDamage(1, rebuildCut(6))},
+		{name: "cut by a few bytes compressed", spool: "    compresslvl 6\n", sizes: small, parts: rebuildDamage(1, rebuildCut(6))},
+		// its length leads past the end of the file
+		{name: "cut early", sizes: []int{500, 200000, 6000, 6000, 6000}, parts: rebuildDamage(1, rebuildKeep(20000))},
+		{name: "two cut", sizes: small, parts: func(a [][]byte) []rebuildPiece {
+			return []rebuildPiece{{a[0], 0}, {a[1][:len(a[1])-4000], -1}, {a[2][:4096], -1}, {a[3], 3}, {a[4], 4}}
+		}},
+		{name: "two apart", sizes: small, parts: func(a [][]byte) []rebuildPiece {
+			return []rebuildPiece{{a[0][:300], -1}, {a[1], 1}, {a[2], 2}, {a[3][:4096], -1}, {a[4], 4}}
+		}},
+		{name: "zeros", sizes: small, parts: rebuildDamage(1, rebuildZero(0, 0))},
+		{name: "zeros at the start of the file", sizes: small, parts: rebuildDamage(0, rebuildZero(0, 0))},
+		{name: "header gone", sizes: small, parts: rebuildDamage(1, rebuildZero(0, 24))},
+		{name: "wrong length", sizes: small, parts: rebuildDamage(1, func(b []byte) []byte {
+			o := binary.NativeEndian
+			o.PutUint32(b[12:], o.Uint32(b[12:])+1000)
+			o.PutUint32(b[16:], o.Uint32(b[16:])+1000)
+			return b
+		})},
+		{name: "no NUL", sizes: small, parts: rebuildDamage(1, func(b []byte) []byte {
+			b[len(b)-1] = 'x'
+			return b
+		})},
+		{name: "zeros in the header lines", at: true, sizes: small, parts: rebuildDamage(1, rebuildZero(24, 24+200))},
+	} {
+		t.Run(c.name, c.check)
+	}
+}
+
+// TestHistoryRebuildCutLastArticle (D-566): the last article of a spool file has no end, as after
+// a crash or kill during the write.
+func TestHistoryRebuildCutLastArticle(t *testing.T) {
+	sizes := []int{500, 6000, 20000}
+	for _, c := range []rebuildCase{
+		{name: "in the body", sizes: sizes, parts: rebuildDamage(2, rebuildCut(10000))},
+		{name: "in the body wireformat", conf: map[string]string{"wireformat": "on"}, sizes: sizes, parts: rebuildDamage(2, rebuildCut(10000))},
+		{name: "in the body compressed", spool: "    compresslvl 6\n", sizes: sizes, parts: rebuildDamage(2, rebuildCut(5000))},
+		{name: "in the header lines", sizes: sizes, parts: rebuildDamage(2, rebuildKeep(24+100))},
+		{name: "in the spool header", sizes: sizes, parts: rebuildDamage(2, rebuildKeep(10))},
+		{name: "only the NUL", sizes: sizes, parts: rebuildDamage(2, rebuildCut(1))},
+		{name: "only the NUL compressed", spool: "    compresslvl 6\n", sizes: sizes, parts: rebuildDamage(2, rebuildCut(1))},
+		// the file has its length, but the last of the data never got to the disk
+		{name: "zeros at the end", sizes: sizes, parts: rebuildDamage(2, rebuildZero(9000, 0))},
+	} {
+		t.Run(c.name, c.check)
+	}
+}
+
+// guardMapSource is an LD_PRELOAD library: a spool file (/B.xxxx) that is mapped gets a page
+// behind it that cannot be read, so a read past the last page of the file ends the program.
+const guardMapSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/types.h>
+/*FDPATH*/
+#ifndef MAP_ANON
+#define MAP_ANON MAP_ANONYMOUS
+#endif
+static void *
+guarded(const char *name, void *addr, size_t len, int prot, int flags, int fd, off_t off)
+{
+    void *(*real)(void *, size_t, int, int, int, off_t) =
+	(void *(*)(void *, size_t, int, int, int, off_t))dlsym(RTLD_NEXT, name);
+    size_t page = (size_t)getpagesize();
+    char path[4096];
+    void *p;
+
+    path[0] = 0;
+    if (addr == NULL && fd >= 0)
+	fdpath(fd, path, sizeof(path));
+    if (strstr(path, "/B.") == NULL)
+	return real(addr, len, prot, flags, fd, off);
+    p = real(NULL, (len + page - 1) / page * page + page, PROT_NONE, MAP_PRIVATE|MAP_ANON, -1, 0);
+    if (p == MAP_FAILED)
+	return p;
+    return real(p, len, prot, flags|MAP_FIXED, fd, off);
+}
+
+void *
+mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off)
+{
+    return guarded("mmap", addr, len, prot, flags, fd, off);
+}
+
+#ifdef __linux__
+void *
+mmap64(void *addr, size_t len, int prot, int flags, int fd, off_t off)
+{
+    return guarded("mmap64", addr, len, prot, flags, fd, off);
+}
+#endif
+`
+
+// TestHistoryRebuildReadsInsideFile (D-566): a spool file that ends with the last byte of a page,
+// in the middle of an article. Nothing after the end of the file may be read: here that ends the
+// program (guardMapSource). The article before the cut one is found, the cut one is reported.
+func TestHistoryRebuildReadsInsideFile(t *testing.T) {
+	so := preloadShim(t, "guardmap", guardMapSource)
+	page := os.Getpagesize()
+	long := []string{"X-Long: " + strings.Repeat("x", 3000), "X-Longer: " + strings.Repeat("y", 3000)}
+	old := func(id string, head ...string) []byte { return append([]byte(rebuildText(id, head...)), 0) }
+	for _, c := range []struct {
+		name   string
+		art    func(id string, head ...string) []byte
+		keep   func(b []byte) int // of the second article
+		oldFmt bool
+	}{
+		{"1 byte of the spool header", func(id string, h ...string) []byte { return rebuildArt(rebuildText(id, h...), false) },
+			func(b []byte) int { return 1 }, false},
+		{"23 bytes of the spool header", func(id string, h ...string) []byte { return rebuildArt(rebuildText(id, h...), false) },
+			func(b []byte) int { return 23 }, false},
+		{"header lines", func(id string, h ...string) []byte { return rebuildArt(rebuildText(id, h...), false) },
+			func(b []byte) int { return bytes.Index(b, []byte("X-Long: ")) + 20 }, false},
+		{"compressed", func(id string, h ...string) []byte { return rebuildArt(rebuildText(id, h...), true) },
+			func(b []byte) int { return 40 }, false},
+		{"old format, body", old, func(b []byte) int { return len(b) - 5 }, true},
+		{"old format, Message-ID", old, func(b []byte) int { return bytes.Index(b, []byte("Message-ID:")) + 9 }, true},
+		{"old format, Newsgroups", old, func(b []byte) int { return bytes.Index(b, []byte("Newsgroups:")) + 11 }, true},
+		{"old format, Lines", old, func(b []byte) int { return bytes.Index(b, []byte("Lines: 1")) + 8 }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true})
+			s.Env = append(s.Env, lockFaultEnv(so))
+			ids := rebuildIDs(t, 2)
+			second := c.art(ids[1], append([]string{"Lines: 1"}, long...)...)
+			second = second[:c.keep(second)]
+			// the first article is as long as it takes for the file to end with a page
+			fill := func(n int) []byte {
+				text := strings.TrimSuffix(rebuildText(ids[0]), "\n") + strings.Repeat("z", n) + "\n"
+				if c.oldFmt {
+					return append([]byte(text), 0)
+				}
+				return rebuildArt(text, false)
+			}
+			rest := (len(fill(0)) + len(second)) % page
+			first := fill((page - rest) % page)
+			rel := fmt.Sprintf("D.%08x/B.0001", rebuildSlot())
+			rebuildWrite(t, s, rel, first, second)
+			if n := len(first) + len(second); n%page != 0 {
+				t.Fatalf("setup: the file has %d bytes, not whole pages", n)
+			}
+			stdout, stderr, exit := rebuildRun(t, s, s.Dir, "-Q", "-a")
+			if exit != 0 {
+				t.Fatalf("exit status %d, want 0", exit)
+			}
+			if !strings.Contains(stdout, fmt.Sprintf("SOUT\t%s\t0,%d\t%s\t", rel, len(first)-1, ids[0])) || strings.Count(stdout, "SOUT\t") != 1 {
+				t.Errorf("the first article is not listed, or not alone")
+			}
+			want := fmt.Sprintf("\tFailed from offset %d to %d of %s (spool 00): ", len(first), len(first)+len(second), rel)
+			if f := rebuildFailed(stderr); len(f) != 1 || !strings.HasPrefix(f[0], want) {
+				t.Errorf("reported %q, want one line %q...", f, want)
+			}
+		})
+	}
+}
+
+// TestHistoryRebuildOldFormat (D-565, D-566): a spool file of the old format has no headers, only
+// a NUL after each article. Its whole articles are found as before, also next to zeros, and the
+// zeros are one damaged place and not an article each. "only zeros" is a file of which nothing
+// got to the disk.
+func TestHistoryRebuildOldFormat(t *testing.T) {
+	art := func(id string) []byte { return append([]byte(rebuildText(id, "Lines: 1")), 0) }
+	zeros := make([]byte, 5000)
+	for _, c := range []struct {
+		name  string
+		parts func(a [][]byte) []rebuildPiece
+	}{
+		{"control", func(a [][]byte) []rebuildPiece { return rebuildWhole(a, 0, 3) }},
+		{"zeros between", func(a [][]byte) []rebuildPiece {
+			return []rebuildPiece{{a[0], 0}, {zeros, -1}, {a[1], 1}, {a[2], 2}}
+		}},
+		{"no Message-ID", rebuildDamage(1, func(b []byte) []byte { return bytes.Replace(b, []byte("Message-ID"), []byte("Message-XX"), 1) })},
+		{"cut", rebuildDamage(2, rebuildCut(5))},
+		{"only zeros", func(a [][]byte) []rebuildPiece { return []rebuildPiece{{zeros, -1}} }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true})
+			ids := rebuildIDs(t, 3)
+			rel := fmt.Sprintf("D.%08x/B.0001", rebuildSlot())
+			var file [][]byte
+			var want []string
+			where := map[int]int{}
+			off := 0
+			arts := [][]byte{art(ids[0]), art(ids[1]), art(ids[2])}
+			for _, p := range c.parts(arts) {
+				if p.art >= 0 {
+					where[p.art] = off
+				} else {
+					want = append(want, fmt.Sprintf("\tFailed from offset %d to %d of %s (spool 00): ", off, off+len(p.b), rel))
+				}
+				file = append(file, p.b)
+				off += len(p.b)
+			}
+			rebuildWrite(t, s, rel, file...)
+			hist := filepath.Join(s.Dir, "new")
+			stdout, stderr, exit := rebuildRun(t, s, s.Dir, "-a", "-F", hist)
+			if exit != 0 {
+				t.Errorf("exit status %d, want 0", exit)
+			}
+			if last := fmt.Sprintf("diload: %d/%d entries loaded (0 duplicate)\n", len(where), len(where)); !strings.HasSuffix(stdout, last) {
+				t.Errorf("the output does not end with %q", last)
+			}
+			got := rebuildFailed(stderr)
+			if len(got) != len(want) || (len(want) == 1 && !strings.HasPrefix(got[0], want[0])) {
+				t.Errorf("reported %q, want %q...", got, want)
+			}
+			for i, id := range ids {
+				entry := rebuildLookup(s, hist, id)
+				at, ok := where[i]
+				if e := fmt.Sprintf(" off=%d len=%d f=]", at, len(arts[i])-1); ok && !strings.Contains(entry, e) {
+					t.Errorf("article %d: the history has %q, want %q", i+1, entry, e)
+				} else if !ok && entry != "" {
+					t.Errorf("article %d is in the history: %s", i+1, entry)
+				}
+			}
+		})
+	}
+}
+
+// rebuildSpools has the spool objects 00, 03 (in P.03) and 04 (in P.04, with spooldirs 5).
+const rebuildSpools = `spool 00
+    minfree 1m
+end
+spool 03
+    path P.03
+    minfree 1m
+end
+spool 04
+    path P.04
+    spooldirs 5
+    minfree 1m
+end
+metaspool m0
+    spool 00
+end
+metaspool m3
+    spool 03
+end
+metaspool m4
+    spool 04
+end
+expire e2e.three m3
+expire e2e.four m4
+expire * m0
+`
+
+// rebuildSpoolsSite is a site with rebuildSpools, not started, and one article in each spool
+// object; spool 04 has a second one in the directory of ten minutes before, below another
+// N.xx. It returns the Message-IDs and the names of the spool files, by "00", "03", "04", "04b".
+func rebuildSpoolsSite(t *testing.T) (s *Site, ids, files map[string]string) {
+	t.Helper()
+	slot := rebuildSlot()
+	dir := fmt.Sprintf("D.%08x", slot)
+	files = map[string]string{
+		"00":  dir + "/B.0001",
+		"03":  "P.03/" + dir + "/B.0003",
+		"04":  fmt.Sprintf("P.04/N.%02x/%s/B.0004", slot/10%5, dir),
+		"04b": fmt.Sprintf("P.04/N.%02x/D.%08x/B.0005", (slot/10-1)%5, slot-10),
+	}
+	ids = map[string]string{}
+	s = NewSite(t, SiteOptions{NoStart: true, SpoolCtl: rebuildSpools, Setup: func(tb testing.TB, s *Site) {
+		for k, f := range files {
+			ids[k] = msgID(tb)
+			rebuildWrite(tb, s, f, rebuildArt(rebuildText(ids[k]), false))
+		}
+	}})
+	return s, ids, files
+}
+
+// TestHistoryRebuildSpooldirs (D-562): a spool object with spooldirs has its directories below
+// N.xx. diloadfromspool -a, -S and -Q -a find the articles there, and -tb and -te apply to
+// them; dreadart then finds each article through the new history.
+func TestHistoryRebuildSpooldirs(t *testing.T) {
+	s, ids, files := rebuildSpoolsSite(t)
+	hist := filepath.Join(s.Dir, "dhistory")
+	day := filepath.Base(filepath.Dir(files["04"]))
+	for _, c := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"all", []string{"-a", "-f", "-F", hist}, []string{"00", "03", "04", "04b"}},
+		{"one object", []string{"-S", "4"}, []string{"04", "04b"}},
+		{"one object without spooldirs", []string{"-S", "3"}, []string{"03"}},
+		{"a time", []string{"-S", "4", "-tb", day, "-te", day}, []string{"04"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			os.Remove(hist)
+			stdout, stderr, exit := rebuildRun(t, s, s.Dir, c.args...)
+			if exit != 0 || stderr != "" {
+				t.Errorf("exit status %d, standard error %q", exit, stderr)
+			}
+			if last := fmt.Sprintf("diload: %d/%d entries loaded (0 duplicate)\n", len(c.want), len(c.want)); !strings.HasSuffix(stdout, last) {
+				t.Errorf("the output does not end with %q", last)
+			}
+			for k, id := range ids {
+				out, err := s.TryRun("dreadart", id)
+				if found := err == nil && strings.Contains(out, "body of "+id); found != slices.Contains(c.want, k) {
+					t.Errorf("article in %s found: %v, want %v: %s", files[k], found, !found, rebuildLookup(s, hist, id))
+				}
+			}
+		})
+	}
+	stdout, _, exit := rebuildRun(t, s, s.Dir, "-Q", "-a")
+	for k, id := range ids {
+		if want := fmt.Sprintf("SOUT\t%s\t0,", files[k]); exit != 0 || !strings.Contains(stdout, want) || !strings.Contains(stdout, id) {
+			t.Errorf("diloadfromspool -Q -a (exit status %d) has no line %q...", exit, want)
+		}
+	}
+}
+
+// TestHistoryRebuildNamedDirectory (D-564): a spool directory or file named on the command line,
+// without -S. The entry must have the spool object that the directory belongs to, so that
+// dreadart finds the article. When no spool object has the directory, or -S names one that is
+// not in dspool.ctl, nothing is written, also not for the good names before it.
+func TestHistoryRebuildNamedDirectory(t *testing.T) {
+	s, ids, files := rebuildSpoolsSite(t)
+	hist := filepath.Join(s.Dir, "dhistory")
+	spool := filepath.Join(s.Dir, "spool", "news")
+	dir := func(k string) string { return filepath.Dir(files[k]) }
+	below := func(k, top string) string { return strings.TrimPrefix(files[k], top+"/") }
+	dbelow := func(k, top string) string { return strings.TrimPrefix(dir(k), top+"/") }
+	for _, c := range []struct {
+		name string
+		cwd  string // below the spool
+		args []string
+		want []string
+	}{
+		{"spool 00 directory", "", []string{dir("00")}, []string{"00"}},
+		{"spool 00 file", "", []string{files["00"]}, []string{"00"}},
+		{"spool 03 with -S 3", "P.03", []string{"-S", "3", dbelow("03", "P.03")}, []string{"03"}},
+		{"spool 03 with -S 3 and times", "", []string{"-S", "3", "-tb", dbelow("03", "P.03"), "-te", dbelow("03", "P.03")}, []string{"03"}},
+		{"spool 03 directory", "P.03", []string{dbelow("03", "P.03")}, []string{"03"}},
+		{"spool 03 file", "P.03", []string{below("03", "P.03")}, []string{"03"}},
+		{"spooldirs directories", "P.04", []string{dbelow("04", "P.04"), dbelow("04b", "P.04")}, []string{"04", "04b"}},
+		{"spooldirs file", "P.04", []string{below("04b", "P.04")}, []string{"04b"}},
+		{"spooldirs, in N.xx", filepath.Dir(dir("04")), []string{filepath.Base(dir("04"))}, []string{"04"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			os.Remove(hist)
+			_, stderr, exit := rebuildRun(t, s, filepath.Join(spool, c.cwd), c.args...)
+			if exit != 0 || stderr != "" {
+				t.Errorf("exit status %d, standard error %q", exit, stderr)
+			}
+			for k, id := range ids {
+				out, err := s.TryRun("dreadart", id)
+				if found := err == nil && strings.Contains(out, "body of "+id); found != slices.Contains(c.want, k) {
+					t.Errorf("article in %s found: %v, want %v: %s", files[k], found, !found, rebuildLookup(s, hist, id))
+				}
+			}
+		})
+	}
+
+	// a copy of a spool directory that is not where a spool object has it
+	name := filepath.Base(dir("03"))
+	other := filepath.Join(s.Dir, "copy")
+	if err := os.MkdirAll(filepath.Join(other, name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, name, "B.0003"), rebuildArt(rebuildText(ids["03"]), false), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wrong := "N.07/" + name // spool 00 has no spooldirs, the feeder never looks there
+	if err := os.MkdirAll(filepath.Join(spool, wrong), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, cwd string
+		args      []string
+		want      []string // in the one line on standard error
+	}{
+		{"no object has it", other, []string{name}, []string{"spool object of " + name + ":", "-S <object> -tb " + name + " -te " + name}},
+		{"no object has the file", other, []string{name + "/B.0003"}, []string{"spool object of " + name + "/B.0003:", "-S <object> -tb " + name + " -te " + name}},
+		{"the second name", spool, []string{dir("00"), wrong}, []string{"spool object of " + wrong + ":"}},
+		{"-S of no object", spool, []string{"-S", "7", dir("00")}, []string{"no spool object 7 in dspool.ctl"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			os.Remove(hist)
+			_, stderr, exit := rebuildRun(t, s, c.cwd, c.args...)
+			if exit != 1 {
+				t.Errorf("exit status %d, want 1", exit)
+			}
+			for _, w := range c.want {
+				if !strings.Contains(stderr, w) {
+					t.Errorf("standard error does not say %q", w)
+				}
+			}
+			if strings.Count(stderr, "\n") != 1 {
+				t.Errorf("standard error has not one line: %q", stderr)
+			}
+			if _, err := os.Stat(hist); err == nil {
+				t.Errorf("a history was written: %s", rebuildLookup(s, hist, ids["03"]))
+			}
+		})
+	}
+}
+
+// TestHistoryRebuildHistoryNotWritten (D-563): the new history cannot be written. The run must say
+// which file and why, and exit 1; it must not say that all entries are loaded. "no room for the
+// entries" is a file size limit in place of a full disk. "hash table" is an error when the table
+// of a -f run is written at the end. "list" is -Q with its output on a full device.
+func TestHistoryRebuildHistoryNotWritten(t *testing.T) {
+	const n = 400
+	s := NewSite(t, SiteOptions{NoStart: true, Setup: func(tb testing.TB, s *Site) {
+		var arts [][]byte
+		for range n {
+			arts = append(arts, rebuildArt(rebuildText(msgID(tb)), false))
+		}
+		rebuildWrite(tb, s, fmt.Sprintf("D.%08x/B.0001", rebuildSlot()), arts...)
+	}})
+	hist := filepath.Join(s.Dir, "new")
+	done := fmt.Sprintf("diload: %d/%d entries loaded (0 duplicate)", n, n)
+	prog := filepath.Join(s.Bin, "diloadfromspool")
+	limited := func(blocks string, args ...string) *exec.Cmd { // blocks of 512 bytes
+		return exec.Command("sh", append([]string{"-c", `trap '' XFSZ; ulimit -f "$0" || exit 99; exec "$@"`, blocks, prog}, args...)...)
+	}
+	for _, c := range []struct {
+		name, blocks, reason string
+		args                 []string
+	}{
+		{"control", "2048", "", []string{"-f"}},
+		{"no room for the entries", "48", "File too large", []string{"-f"}},
+		{"no room for the entries without -f", "48", "File too large", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			os.Remove(hist)
+			stdout, stderr, exit := rebuildRunCmd(t, s, s.Dir, limited(c.blocks, append(c.args, "-a", "-q", "-h", "4k", "-F", hist)...))
+			if c.reason == "" {
+				if exit != 0 || !strings.Contains(stdout, done) {
+					t.Fatalf("exit status %d", exit)
+				}
+				return
+			}
+			if exit != 1 {
+				t.Errorf("exit status %d, want 1", exit)
+			}
+			if strings.Contains(stdout, "entries loaded") {
+				t.Errorf("the run says that the entries are loaded")
+			}
+			if !strings.Contains(stderr, " to "+hist+": "+c.reason) {
+				t.Errorf("standard error does not name %s and %q", hist, c.reason)
+			}
+		})
+	}
+	t.Run("hash table", func(t *testing.T) {
+		so := preloadShim(t, "fsyncfail", fsyncFailSource)
+		os.Remove(hist)
+		if _, _, exit := rebuildRun(t, s, s.Dir, "-n", "-a", "-q", "-F", hist); exit != 0 {
+			t.Fatalf("setup: exit status %d", exit)
+		}
+		env := s.Env
+		defer func() { s.Env = env }()
+		s.Env = append(slices.Clone(env), lockFaultEnv(so), "FSYNCFAIL_FILE="+hist)
+		_, stderr, exit := rebuildRun(t, s, s.Dir, "-a", "-q", "-f", "-u", "-F", hist)
+		if low := strings.ToLower(stderr); exit != 1 || !strings.Contains(stderr, "hash table of "+hist+": ") ||
+			!strings.Contains(low, "i/o error") && !strings.Contains(low, "input/output error") {
+			t.Errorf("exit status %d, want 1 and the file and the error on standard error", exit)
+		}
+	})
+	t.Run("list", func(t *testing.T) {
+		full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+		if err != nil {
+			t.Skip("no /dev/full")
+		}
+		defer full.Close()
+		cmd := exec.Command(prog, "-Q", "-a")
+		cmd.Stdout = full
+		if _, stderr, exit := rebuildRunCmd(t, s, s.Dir, cmd); exit != 1 || !strings.Contains(stderr, "No space left on device") {
+			t.Errorf("exit status %d, want 1 and the error on standard error", exit)
+		}
+	})
+}
+
+// TestHistoryRebuildUnreadable (D-563): a part of the spool cannot be read. The rest is loaded, the
+// run says what is missing, and exits 1. A directory that is gone (dexpire may run at the same
+// time) is no error. "names" are names on the command line that cannot be loaded.
+func TestHistoryRebuildUnreadable(t *testing.T) {
+	s, ids, files := rebuildSpoolsSite(t)
+	hist := filepath.Join(s.Dir, "new")
+	spool := filepath.Join(s.Dir, "spool", "news")
+	dir03 := filepath.Base(filepath.Dir(files["03"]))
+	check := func(t *testing.T, stderr string, exit, want int, say string, loaded ...string) {
+		t.Helper()
+		if exit != want {
+			t.Errorf("exit status %d, want %d", exit, want)
+		}
+		if !strings.Contains(stderr, say) {
+			t.Errorf("standard error does not say %q", say)
+		}
+		for k, id := range ids {
+			if in := rebuildLookup(s, hist, id) != ""; in != slices.Contains(loaded, k) {
+				t.Errorf("article in %s loaded: %v, want %v", files[k], in, !in)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name, mode, fail string
+		extra            []string
+		exit             int
+		say              string
+	}{
+		{"opendir of a spool directory", "open", dir03, nil, 1, "Unable to read " + dir03 + " (spool 03): "},
+		{"readdir of a spool directory", "read", dir03, nil, 1, "Unable to read " + dir03 + " (spool 03): "},
+		{"spool directory gone", "open", dir03, []string{"DIRFAIL_ERRNO=ENOENT"}, 0, dir03 + " (spool 03)"},
+		{"opendir of the spool object", "open", ".", nil, 1, "P.03 (spool 03): "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			so := preloadShim(t, "dirfail", dirFailSource)
+			os.Remove(hist)
+			env := s.Env
+			defer func() { s.Env = env }()
+			mark := filepath.Join(t.TempDir(), "dirfail")
+			s.Env = dirFailEnv(env, so, mark, c.mode, c.fail, c.extra...)
+			_, stderr, exit := rebuildRun(t, s, s.Dir, "-S", "3", "-F", hist)
+			s.Env = env
+			if b, err := os.ReadFile(mark); err != nil || len(b) == 0 {
+				t.Fatalf("the fault was never hit (%v)", err)
+			}
+			check(t, stderr, exit, c.exit, c.say)
+		})
+	}
+	t.Run("spool file", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can read every file")
+		}
+		f := filepath.Join(spool, files["04"])
+		if err := os.Chmod(f, 0); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(f, 0o644)
+		os.Remove(hist)
+		_, stderr, exit := rebuildRun(t, s, s.Dir, "-a", "-F", hist)
+		check(t, stderr, exit, 1, "Unable to read "+strings.TrimPrefix(files["04"], "P.04/")+" (spool 04): ", "00", "03", "04b")
+	})
+	t.Run("empty spool file", func(t *testing.T) { // no error: a file is new until its first article is written
+		empty := filepath.Join(filepath.Dir(files["00"]), "B.0009")
+		rebuildWrite(t, s, empty)
+		defer os.Remove(filepath.Join(spool, empty))
+		os.Remove(hist)
+		_, stderr, exit := rebuildRun(t, s, s.Dir, "-a", "-F", hist)
+		check(t, stderr, exit, 0, "", "00", "03", "04", "04b")
+		if stderr != "" {
+			t.Errorf("standard error: %q", stderr)
+		}
+	})
+	t.Run("names", func(t *testing.T) {
+		os.Remove(hist)
+		_, stderr, exit := rebuildRun(t, s, spool, "-F", hist, "D.00000010", "P.03", filepath.Dir(files["00"]))
+		check(t, stderr, exit, 1, "D.00000010", "00")
+		if !strings.Contains(stderr, "P.03") {
+			t.Errorf("standard error does not name P.03")
+		}
+	})
+}
