@@ -178,8 +178,6 @@ FeedAdd(const char *msgid, time_t t, History *h, const char *nglist, const char 
     int r = 0;
     char tbfield[48] = "";
 
-    LoadNewsFeed(t, 0, NULL);
-
     if (FeedFo) {
 	char path[256];
 

@@ -2351,14 +2351,13 @@ DoSession(int fd, int count)
 	/*
 	 * A long-lived connection takes dnewsfeeds changes (GLOBAL and
 	 * IFILTER entries, its own label) within a minute, before this
-	 * command is answered.  Until now the process reloaded only when
-	 * it received an article (LoadArticle(), FeedAdd()), so a peer
-	 * whose offers are all refused kept the rules of its connect time.
-	 * The same load as LoadArticle() and FeedAdd() make (all labels,
-	 * hlabel NULL): a label-only load here would use up the minute's
-	 * check, and the article would be measured with the largest
-	 * textbinary limit of the master's older file.  LoadNewsFeed()
-	 * uses strtok(): call it before the command line is split.
+	 * command is answered, also when all its offers are refused.  It
+	 * is loaded only here, so one version of it decides about the
+	 * whole command and its article.  All labels (hlabel NULL): a
+	 * label-only load would use up the minute's check, and an article
+	 * would be measured with the largest textbinary limit of the
+	 * master's older file.  LoadNewsFeed() uses strtok(): call it
+	 * before the command line is split.
 	 */
 	LoadNewsFeed(time(NULL), 0, NULL);
 
@@ -3521,11 +3520,6 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 
 	if (DOpts.FeederArtTypes && artType != NULL) {
 	    arttype = ARTTYPE_DEFAULT;
-	    /*
-	     * The limits of dnewsfeeds as they are now, not as they were
-	     * at the last article: FeedAdd() reloads it only after one
-	     */
-	    LoadNewsFeed(t, 0, NULL);
 	    ArticleTypeTextBinary(FeedTextBinaryMax());
 	    InitArticleType();
 	}
