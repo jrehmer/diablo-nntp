@@ -34,6 +34,7 @@ void NNServerStart(Connection *conn);
 void QueueServerRequests(void);
 int queueServerRequest(ServReq *sreq, int type, int maxq);
 void queueDesc(ServReq *sreq, ForkDesc *desc);
+static int refuseServerRequest(ServReq *sreq, int type);
 int requeueServerRequest(Connection *conn, ServReq *sreq, int type, int maxq);
 int AddServer(char *bindinfo, int txbufsize, int rxbufsize, const char *host, int type, int port, int flags, int pri, char *groups, const char *localspool, char *hashfeed, int cache, int cachemin, int cachemax, int cacheabletime, int retention, char *groupdef, double rratio, double cratio, char *login, char *password, int timeout, int timewarn);
 void NNServerPrime1(Connection *conn);
@@ -54,6 +55,22 @@ int	NReadServAct;
 int	NWriteServers;
 int	NWriteServAct;
 int	ServersTerminated;
+static int SpoolServersAway;	/* those of dserver.hosts without a connection */
+static int PostServersAway;
+
+/*
+ * serverAway() - a server of dserver.hosts has no connection:
+ *		  CheckServerConfig() opens one at its next pass.
+ */
+static void
+serverAway(int type)
+{
+    ++ServersTerminated;
+    if (type == THREAD_POST)
+	++PostServersAway;
+    else
+	++SpoolServersAway;
+}
 
 /*
  * CheckServerConfig() - determine if configuration file has changed and
@@ -178,6 +195,8 @@ CheckServerConfig(time_t t, int force)
 	    int linecount = 0;
 
 	    ServersTerminated = 0;
+	    SpoolServersAway = 0;
+	    PostServersAway = 0;
 
 	    ScanThreads(THREAD_SPOOL, setServerMaybeCloseFlag);
 	    ScanThreads(THREAD_POST, setServerMaybeCloseFlag);
@@ -233,6 +252,9 @@ CheckServerConfig(time_t t, int force)
 			npri = flagNumber(flags + 1, 10, INT_MAX, host, 's');
 			if ((desc = FindThreadId(THREAD_SPOOL, host)) != NULL) {
 			    Connection *conn = desc->d_Data;
+			    /* closed, but not deleted yet: next time */
+			    if (conn->co_Flags & COF_CLOSESERVER)
+				serverAway(THREAD_SPOOL);
 			    conn->co_Flags &= ~COF_MAYCLOSESRV;
 			    desc->d_Pri = npri;
 			} else {
@@ -249,6 +271,8 @@ CheckServerConfig(time_t t, int force)
 			npri = flagNumber(flags + 1, 10, INT_MAX, host, 'o');
 			if ((desc = FindThreadId(THREAD_POST, host)) != NULL) {
 			    Connection *conn = desc->d_Data;
+			    if (conn->co_Flags & COF_CLOSESERVER)
+				serverAway(THREAD_POST);
 			    conn->co_Flags &= ~COF_MAYCLOSESRV;
 			    desc->d_Pri = npri;
 			} else {
@@ -371,7 +395,7 @@ CheckServerConfig(time_t t, int force)
 			++NReadServers;
 			++NReadServAct;
 		    } else {
-			++ServersTerminated;
+			serverAway(THREAD_SPOOL);
 		    }
 		}
 		/*
@@ -389,7 +413,7 @@ CheckServerConfig(time_t t, int force)
 			++NWriteServers;
 			++NWriteServAct;
 		    } else {
-			++ServersTerminated;
+			serverAway(THREAD_POST);
 		    }
 		}
 	    }
@@ -602,16 +626,25 @@ AddServer(char *bindinfo, int txbufsize, int rxbufsize, const char *host, int ty
  *	actual server in order to judge load.  If the load exceeds the
  *	queue limit, FindLeastUsedThread will start queueing to higher priority
  *	servers.
+ *
+ *	A request that finds no server goes to the end of its list and does
+ *	not hold up the ones behind it: another server may take those (hash=,
+ *	groups=, groupdef=, retention=).  Each request is tried once per call,
+ *	and no further one when no server has room at all.
  */
 
-void
-QueueServerRequests(void)
+static void
+queueRequestList(ServReq **base, ServReq ***tail, int type, int maxq)
 {
     ServReq	*sreq;
+    int		n = 0;
+    int		logged = 0;
 
-    while ((sreq = SReadBase) != NULL) {
-	if ((SReadBase = sreq->sr_Next) == NULL)
-	    PSRead = &SReadBase;
+    for (sreq = *base; sreq != NULL; sreq = sreq->sr_Next)
+	++n;
+    while (n-- > 0 && (sreq = *base) != NULL) {
+	if ((*base = sreq->sr_Next) == NULL)
+	    *tail = base;
 	sreq->sr_Next = NULL;
 	/*
 	 * The client went away while its request waited here
@@ -621,26 +654,24 @@ QueueServerRequests(void)
 	    FreeSReq(sreq);
 	    continue;
 	}
-	if (queueServerRequest(sreq, THREAD_SPOOL, THREAD_QSIZE) < 0) {
-	    *PSRead = sreq;
-	    PSRead = &sreq->sr_Next;
-	    break;
+	if (queueServerRequest(sreq, type, maxq) < 0) {
+	    if (refuseServerRequest(sreq, type))
+		continue;
+	    if (logged++ == 0)
+		logit(LOG_ERR, "Unable to find any spools (or spool threads too busy) for request %s ", sreq->sr_MsgId);
+	    **tail = sreq;
+	    *tail = &sreq->sr_Next;
+	    if (FindLeastUsedThread(type, maxq, 0, NULL, -1, NULL, NULL) == NULL)
+		break;		/* no server has room */
 	}
     }
-    while ((sreq = SWriteBase) != NULL) {
-	if ((SWriteBase = sreq->sr_Next) == NULL)
-	    PSWrite = &SWriteBase;
-	sreq->sr_Next = NULL;
-	if (sreq->sr_CConn == NULL) {
-	    FreeSReq(sreq);
-	    continue;
-	}
-	if (queueServerRequest(sreq, THREAD_POST, THREAD_PSIZE) < 0) {
-	    *PSWrite = sreq;
-	    PSWrite = &sreq->sr_Next;
-	    break;
-	}
-    }
+}
+
+void
+QueueServerRequests(void)
+{
+    queueRequestList(&SReadBase, &PSRead, THREAD_SPOOL, THREAD_QSIZE);
+    queueRequestList(&SWriteBase, &PSWrite, THREAD_POST, THREAD_PSIZE);
 }
 
 int
@@ -699,8 +730,60 @@ queueServerRequest(ServReq *sreq, int type, int maxq)
 	queueDesc(sreq, desc);
 	return(0);
     } 
-    logit(LOG_ERR, "Unable to find any spools (or spool threads too busy) for request %s ", sreq->sr_MsgId);
     return(-1);
+}
+
+/*
+ * notAvailableReply() - what a client gets for an article (or a post) that
+ *			 no server takes care of, by what it has asked and
+ *			 what of the answer is out already.
+ */
+static const char *
+notAvailableReply(ServReq *sreq)
+{
+    if (sreq->sr_Post)
+	return("441 No post server may take this article\r\n");
+    if (sreq->sr_CConn->co_ArtMode == COM_BODYNOSTAT)
+	return("(article not available)\r\n.\r\n");
+    if (sreq->sr_CConn->co_RequestFlags == ARTFETCH_ARTNO)
+	return("423 No such article number in this group\r\n");
+    return("430 No such article\r\n");
+}
+
+/*
+ * refuseServerRequest() - sreq, in no list now, has found no server.  When
+ *			   one is only busy, connecting or away it has to
+ *			   wait: return 0.  When all servers are there and
+ *			   none may be asked (hash=, groups=, groupdef=,
+ *			   retention=) no wait helps: the client gets its
+ *			   answer, the request is freed, return 1.
+ */
+static int
+refuseServerRequest(ServReq *sreq, int type)
+{
+    Connection *cconn = sreq->sr_CConn;
+    const char *reply = notAvailableReply(sreq);
+    int servers = (type == THREAD_POST) ? NWriteServers : NReadServers;
+    int away = (type == THREAD_POST) ? PostServersAway : SpoolServersAway;
+
+    if (FindLeastUsedThread(type, INT_MAX, 0, NULL, -1, cbQueueReqFindThread, sreq) != NULL)
+	return(0);
+    if (away || servers == 0)
+	return(0);
+    logit(LOG_INFO, "No server of dserver.hosts may take request %s", sreq->sr_MsgId);
+    if (type == THREAD_POST)
+	PostLogRefused(cconn, sreq->sr_MsgId, reply);
+    MBFree(&cconn->co_ArtBuf);
+    if (cconn->co_ArtMode == COM_NOCEMFETCH)
+	NocemFetchDone(cconn, sreq->sr_MsgId, "dserver.hosts", reply);
+    else
+	MBLogPrintf(cconn, &cconn->co_TMBuf, "%s", reply);
+    /* as NNFinishSReq(): the client's next command waits for its own turn */
+    cconn->co_FCounter = 1;
+    cconn->co_SReq = NULL;
+    NNCommand(cconn);
+    FreeSReq(sreq);
+    return(1);
 }
 
 void
@@ -1331,7 +1414,7 @@ NNServerTerminate(Connection *conn)
     else
 	--NReadServers;
 
-    ++ServersTerminated;	/* flag for rescan/reopen  */
+    serverAway(conn->co_Desc->d_Type);	/* flag for rescan/reopen  */
 
     conn->co_Desc->d_Count = THREAD_LIMSIZE;
     conn->co_Flags |= COF_INPROGRESS;
@@ -1532,6 +1615,8 @@ NNArticleRetrieveByMessageId(Connection *conn, const char *msgid, const char *ms
 	printf("bad cache\n");
 
     NNServerRequest(conn, grouphint ? conn->co_GroupName : NULL, msgid, maxage, SREQ_RETRIEVE, TimeRcvd, grpIter, endNo);
-    NNWaitThread(conn);
+    /* NULL: answered already (refuseServerRequest()) */
+    if (conn->co_SReq != NULL)
+	NNWaitThread(conn);
 }
 
