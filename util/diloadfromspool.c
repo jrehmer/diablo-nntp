@@ -41,6 +41,8 @@ char msgId[MAXMSGIDLEN];
 char newsgroups[16384];
 uint32 GmtStart = 0;
 uint32 GmtEnd = 0;
+const char *HistName;		/* the history file the entries go to */
+int LoadFailed = 0;		/* something could not be read: exit status 1 */
 
 void ScanSpoolObject(uint16 spoolobj);
 void ScanSpool(uint16 spoolobj);
@@ -51,6 +53,8 @@ void ScanSpoolFileMapOld(const char *base, int bytes, int gmt, int iter, char *d
 void DoArticle(History *h, const char *id, char *nglist, char *dist,
 		char *npath, int headOnly, char *artType, char *cSize);
 int strSort(const void *s1, const void *s2);
+static void addFile(char *name);
+static void readFailed(const char *path, uint16 spoolobj);
 
 void
 Usage(void)
@@ -121,6 +125,10 @@ main(int ac, char **av)
     LoadDiabloConfig(ac, av);
 
     FileAry = calloc(FileMax, sizeof(char *));
+    if (FileAry == NULL) {
+	perror("calloc");
+	exit(1);
+    }
 
     {
 	int i;
@@ -129,11 +137,7 @@ main(int ac, char **av)
 	    char *ptr = av[i];
 
 	    if (*ptr != '-') {
-		if (FileIdx == FileMax) {
-		    FileMax = FileMax * 2;
-		    FileAry = realloc(FileAry, sizeof(char *) * FileMax);
-		}
-		FileAry[FileIdx++] = ptr;
+		addFile(ptr);
 		continue;
 	    }
 	    ptr += 2;
@@ -248,12 +252,11 @@ main(int ac, char **av)
 	QuietOpt = 1;
     } else {
 
-	/*
-	 * historyFileName can be NULL and causes the default dhistory path
-	 * to be used.
-	 */
+	/* without -F the default dhistory path is used */
 
-	HistoryOpen(historyFileName, flags);
+	HistName = (historyFileName != NULL) ? historyFileName :
+					strdup(PatDbExpand(DHistoryPat));
+	HistoryOpen(HistName, flags);
     }
 
     {
@@ -274,6 +277,7 @@ main(int ac, char **av)
 		    } else {
 			fprintf(stderr, "Illegal path format for dir: %s\n",
 								FileAry[i]);
+			LoadFailed = 1;
 		    }
 		} else {
 		    int gmt;
@@ -284,30 +288,75 @@ main(int ac, char **av)
 		    } else {
 			fprintf(stderr, "Illegal path format for file: %s\n",
 								FileAry[i]);
+			LoadFailed = 1;
 		    }
 		}
 	    } else {
-		printf("Unable to stat: %s (%s)\n", FileAry[i], strerror(errno));
+		fprintf(stderr, "Unable to stat: %s (%s)\n", FileAry[i], strerror(errno));
+		LoadFailed = 1;
 	    }
 	}
     }
     if (aflag || spoolObj != (uint16)-1) {
+	FileIdx = 0;		/* done with the names */
 	ScanSpoolObject(spoolObj);
     }
+    if (LoadFailed)
+	fprintf(stderr, "diload: not everything could be read (see above): %s is not complete\n",
+			RequeueOpt ? "the list" : "the history");
     printf("diload: %d/%d entries loaded (%d duplicate)\n", LoadCount,
 					LoadCount + LoadDupCount, LoadDupCount);
 
     if (!RequeueOpt) 
     {
-	int r = HistoryClose();
-
-	if (r == RCOK)
-	    return(0);
-	else
+	if (HistoryClose() != RCOK) {
+	    fprintf(stderr, "Unable to write the hash table of %s: %s. This history cannot be used\n",
+						HistName, strerror(errno));
 	    return(1);
+	}
+    } else if (fflush(stdout) != 0 || ferror(stdout)) {
+	/* with -Q the output is what the run is for */
+	fprintf(stderr, "Unable to write the list: %s\n", strerror(errno));
+	return(1);
     }
-    return(0);
+    return(LoadFailed);
     /* not reached */
+}
+
+/*
+ * addFile() - append a name to FileAry
+ */
+static void
+addFile(char *name)
+{
+    if (FileIdx == FileMax) {
+	FileMax = FileMax * 2;
+	FileAry = realloc(FileAry, FileMax * sizeof(char *));
+    }
+    if (FileAry == NULL || name == NULL) {
+	perror("Unable to list the spool directories");
+	exit(1);
+    }
+    FileAry[FileIdx++] = name;
+}
+
+/*
+ * readFailed() - report a directory or file of the spool that cannot be
+ *		  read, with errno.  The rest is still loaded, but the exit
+ *		  status is 1.  One that is gone since it was listed is no
+ *		  failure: dexpire may run at the same time.
+ */
+static void
+readFailed(const char *path, uint16 spoolobj)
+{
+    if (errno == ENOENT) {
+	fprintf(stderr, "Not read: %s (spool %02d): it was removed meanwhile\n",
+							path, spoolobj);
+	return;
+    }
+    fprintf(stderr, "Unable to read %s (spool %02d): %s\n", path, spoolobj,
+							strerror(errno));
+    LoadFailed = 1;
 }
 
 void
@@ -362,14 +411,18 @@ void
 ScanSpool(uint16 spoolobj)
 {
     DIR *dir;
+    char cwd[PATH_MAX];
 
     if (VerboseOpt)
 	printf("Scanning spool %02d\n", spoolobj);
 
+    if (getcwd(cwd, sizeof(cwd)) == NULL)
+	strcpy(cwd, ".");
+
     if ((dir = opendir(".")) != NULL) {
 	den_t *den;
 
-	while ((den = readdir(dir)) != NULL) {
+	while ((errno = 0, den = readdir(dir)) != NULL) {
 	    int gmt;
 	    int sd;
 
@@ -377,15 +430,10 @@ ScanSpool(uint16 spoolobj)
 		if ((GmtStart != 0 && gmt < GmtStart) ||
 					(GmtEnd != 0 && gmt > GmtEnd))
 		    continue;
-		if (FileIdx == FileMax) {
-		    FileMax = FileMax * 2;
-		    FileAry = realloc(FileAry, FileMax * sizeof(char *));
-		}
-		FileAry[FileIdx++] = strdup(den->d_name);
+		addFile(strdup(den->d_name));
 	    } else if (sscanf(den->d_name, "N.%x", &sd) == 1) {
 		if (chdir(den->d_name) < 0) {
-		    fprintf(stderr, "Unable to chdir(%s): %s\n",
-					den->d_name, strerror(errno));
+		    readFailed(den->d_name, spoolobj);
 		    continue;
 		}
 		ScanSpool(spoolobj);
@@ -395,7 +443,11 @@ ScanSpool(uint16 spoolobj)
 		}
 	    }
 	}
+	if (errno)
+	    readFailed(cwd, spoolobj);
 	closedir(dir);
+    } else {
+	readFailed(cwd, spoolobj);
     }
 }
 
@@ -414,7 +466,7 @@ ScanSpoolDirectory(char *dpath, int gmt, uint16 spoolobj)
 	den_t *den;
 	char path[PATH_MAX];
 
-	while ((den = readdir(dir)) != NULL) {
+	while ((errno = 0, den = readdir(dir)) != NULL) {
 	    int iter;
 
 	    if (gmt && sscanf(den->d_name, "B.%x", &iter) == 1) {
@@ -422,7 +474,11 @@ ScanSpoolDirectory(char *dpath, int gmt, uint16 spoolobj)
 		ScanSpoolFile(path, gmt, iter, spoolobj);
 	    }
 	}
+	if (errno)
+	    readFailed(dpath, spoolobj);
 	closedir(dir);
+    } else {
+	readFailed(dpath, spoolobj);
     }
 }
 
@@ -439,11 +495,22 @@ ScanSpoolFile(char *fpath, int gmt, int iter, uint16 spoolobj)
 
     errno = 0;
     if ((fd = open(fpath, O_RDONLY)) < 0) {
-	printf("    %s\t%s\n", fpath, strerror(errno));
+	readFailed(fpath, spoolobj);
 	return;
     }
     if (fstat(fd, &st) < 0) {
-	printf("    %s\t%s\n", fpath, strerror(errno));
+	readFailed(fpath, spoolobj);
+	close(fd);
+	return;
+    }
+    /* a new file is empty until its first article is written */
+    if (st.st_size == 0) {
+	close(fd);
+	return;
+    }
+    if (st.st_size > 0x7FFFFFFF) {	/* diablo stops at SPOOL_MAX_FILE_SIZE */
+	errno = EFBIG;
+	readFailed(fpath, spoolobj);
 	close(fd);
 	return;
     }
@@ -451,7 +518,7 @@ ScanSpoolFile(char *fpath, int gmt, int iter, uint16 spoolobj)
 
     base = xmap(NULL, bytes, PROT_READ, MAP_SHARED, fd, 0);
     if (base == NULL) {
-	printf("    %s\t%s\n", fpath, strerror(errno));
+	readFailed(fpath, spoolobj);
 	close(fd);
 	return;
     }
@@ -718,9 +785,25 @@ DoArticle(History *h, const char *id, char *nglist, char *dist,
 	    }
 	    ++LoadDupCount;
 	} else {
+	    int added = RCOK;
+
 	    if (ForReal && !UnExpireOpt)
-		HistoryAdd(id, h);
-	    ++LoadCount;
+		added = HistoryAdd(id, h);
+	    if (added == RCALREADY) {
+		/* a running diablo has added it since the lookup */
+		r = 0;
+		++LoadDupCount;
+	    } else if (added != RCOK) {
+		/*
+		 * A full disk, for example.  With -f the hash table is not
+		 * written either, so nothing can be found in this file.
+		 */
+		fprintf(stderr, "Unable to add the history entry for %s to %s: %s. Stopped, this history is not complete\n",
+					id, HistName, strerror(errno));
+		exit(1);
+	    } else {
+		++LoadCount;
+	    }
 	}
     }
     if (VerboseOpt > 1 || (VerboseOpt && r != 0))
