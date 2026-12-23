@@ -817,7 +817,8 @@ TestNewgroupsGMTAnyCase 0.06
 TestNewgroupsLegacyDistributions 0.08
 TestNewnewsDates 0.14
 TestNewnewsLegacyDistributions 0.06
-TestNewsfeedsReload 60.00
+TestNewsfeedsGoneNewConnection 0.30
+TestNewsfeedsReload 115.00
 TestNewsfeedsReloadOnIdleOffers 48.91
 TestNewsgroupsEmptyEntry 0.06
 TestNewsgroupsEmptyEntryActive 0.05
