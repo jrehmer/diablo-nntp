@@ -3988,6 +3988,24 @@ freeDefNames(char **names, int count)
 }
 
 /*
+ * freeGroupDef() - free the name and the patterns of a groupdef that is
+ * written to its cache file, or that has no "end".
+ */
+static void
+freeGroupDef(GroupDef *gd)
+{
+    struct GroupList *gp;
+
+    while ((gp = gd->gr_Groups) != NULL) {
+	gd->gr_Groups = gp->next;
+	zfreeStr(&DnsMemPool, &gp->group);
+	zfree(&DnsMemPool, gp, sizeof(GroupList));
+    }
+    zfreeStr(&DnsMemPool, &gd->gr_Name);
+    bzero(gd, sizeof(*gd));
+}
+
+/*
  * trimNameValue() - take the white space after a name, a group pattern or the
  * address of an interface off its value.  It was kept, and "group !alt.binaries* " matched no group, so
  * the groups it leaves out were allowed (D-515).  A "# note" after a group
@@ -4291,6 +4309,8 @@ InstallAccessCache(void) {
 		strcmp(opt, "readerdef") == 0 || strcmp(opt, "access") == 0)) {
 	    logit(LOG_ERR, "dreader.access: the definition in line %d has no 'end'", rdLine);
 	    parseError = 1;
+	    if (copt == OPT_GROUPS)
+		freeGroupDef(&groupdef);
 	    copt = OPT_NONE;
 	}
 	if (strcmp(opt, "end") == 0) {
@@ -4392,24 +4412,16 @@ InstallAccessCache(void) {
 			readError = 1;
 			readErrno = ENOMEM;
 		    }
-		    zfreeStr(&DnsMemPool, &groupdef.gr_Name);
 		    {
 			char buf[10];
-			struct GroupList *gpp;
 			struct GroupList *gp;
 
 			sprintf(buf, "%d", groupdef.gr_Count);
 			fwrite(&buf, strlen(buf) + 1, 1, grf);
-			gp = groupdef.gr_Groups;
-			while (gp != NULL) {
+			for (gp = groupdef.gr_Groups; gp != NULL; gp = gp->next)
 			    fwrite(gp->group, strlen(gp->group) + 1, 1, grf);
-			    gpp = gp;
-			    gp = gp->next;
-			    zfreeStr(&DnsMemPool, &gpp->group);
-			    zfree(&DnsMemPool, gpp, sizeof(GroupList));
-			}
 		    }
-		    bzero(&groupdef, sizeof(groupdef));
+		    freeGroupDef(&groupdef);
 		    break;
 		case OPT_AUTH:
 		    if (addDefName(&auNames, &auNameCount, authdef.au_Name) < 0) {
@@ -5198,6 +5210,8 @@ InstallAccessCache(void) {
 	logit(LOG_ERR, "dreader.access: the definition in line %d has no 'end'", rdLine);
 	parseError = 1;
     }
+    if (copt == OPT_GROUPS)
+	freeGroupDef(&groupdef);
     if (fclose(fp) != 0 && !readError) {
 	readError = 1;
 	readErrno = errno;
