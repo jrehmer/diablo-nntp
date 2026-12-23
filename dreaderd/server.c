@@ -792,7 +792,11 @@ refuseServerRequest(ServReq *sreq, int type)
 
     if (FindLeastUsedThread(type, INT_MAX, 0, NULL, -1, cbQueueReqFindThread, sreq) != NULL)
 	return(0);
-    if (away || servers == 0)
+    /*
+     * When the process ends, the main loop deletes the connections one after
+     * the other: that a server is gone says nothing then.
+     */
+    if (TerminatePending || away || servers == 0)
 	return(0);
     logit(LOG_INFO, "No server of dserver.hosts may take request %s", sreq->sr_MsgId);
     if (type == THREAD_POST) {
