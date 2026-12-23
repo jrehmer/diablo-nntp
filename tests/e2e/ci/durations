@@ -674,6 +674,7 @@ TestFeederOtherLabelsBrokenQueue 0.52
 TestFeederStdinBrokenQueue 0.08
 TestFilterBadRecordPassesLogged 10.03
 TestFilterFirstLineDotStuffed 5.92
+TestFilterLabelsGrouprefLimits 0.05
 TestFilterUnreadArticlesJudged 5.52
 TestGeneralLogNotWritable 0.03
 TestGroupCreateCheckgroupsMeanwhileControl 0.28
@@ -1140,6 +1141,7 @@ TestSitesOwnTheirPorts 0.00
 TestSoutOverlongLine 0.04
 TestSpamfilterClearNullHashAry 0.00
 TestSpamFilterLockFailure 0.29
+TestSpamFilterPostingHostLines 0.14
 TestSpoolArticleReplyCode 30.18
 TestSpoolCtlBadReloadKeepsRunning 103.30
 TestSpoolCtlBadReloadRetried 83.65
