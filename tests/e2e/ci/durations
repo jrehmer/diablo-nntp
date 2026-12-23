@@ -997,7 +997,7 @@ TestReaderConformanceAuthinfo 21.53
 TestReaderControlCancelNoNewsgroups 0.07
 TestReaderControlLogLockFailure 0.47
 TestReaderEqualPostsMemory 1.55
-TestReaderExitRefusesNothing 2.00
+TestReaderExitRefusesNothing 1.00
 TestReaderForksZeroTakesFeeds 0.36
 TestReaderLargeArtnums 0.30
 TestReaderLargeArtnumsAlias 0.14

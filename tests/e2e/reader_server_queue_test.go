@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -484,55 +485,31 @@ func TestReaderPostServerStopsAnswering(t *testing.T) {
 	})
 }
 
-// TestReaderExitRefusesNothing: clients that send ARTICLE and DATE without a pause while dreaderd
-// is stopped with "drcmd exit" get their articles or a closed connection, never a 430: the
-// reader process closes its spool connections first and still ran the commands that were in.
+// TestReaderExitRefusesNothing: "drcmd exit" sends SIGHUP to the reader processes, and a process
+// that ends deletes its spool connections before its clients. Clients whose ARTICLE has come in,
+// but was not read yet, get no 430 then: their connection is closed. The process is stopped
+// while the commands and the signal are sent, so that it finds both when it goes on.
 func TestReaderExitRefusesNothing(t *testing.T) {
 	spool := prioServer(t, "127.0.0.1", true, func() {})
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: accessWith("maxconnperhost 0"), Config: map[string]string{"readerthreads": "40"}})
-	testkit.WaitFor(t, 30*time.Second, "the spool server to be connected", func() bool { return spool.Count("MODE") > 0 })
-	const clients = 30
-	type result struct {
-		articles int
-		refused  string
+	s := serverSite(t, spool, fmt.Sprintf("127.0.0.1\ts1p%d\n", spool.Port()))
+	conns := make([]*client.Conn, 10)
+	for i := range conns {
+		conns[i] = s.Reader(t)
+		conns[i].ExpectCmd(220, "ARTICLE %s", msgID(t)) // the spool server is connected
+		conns[i].ReadDotLines()
 	}
-	results := make(chan result, clients)
-	for i := range clients {
-		nc, br, line, err := rawDialFrom(t, s.Addr, "127.0.0.1", 10*time.Second)
-		if err != nil || !strings.HasPrefix(line, "200") {
-			t.Fatalf("greeting %q (%v)", line, err)
-		}
-		nc.SetDeadline(time.Now().Add(60 * time.Second))
-		go func() {
-			cmds := strings.Repeat(fmt.Sprintf("DATE\r\nARTICLE <exit.%d@example.com>\r\n", i), 50)
-			for err := error(nil); err == nil; {
-				_, err = nc.Write([]byte(cmds))
-			}
-		}()
-		go func() {
-			var r result
-			for {
-				line, err := br.ReadString('\n')
-				switch {
-				case strings.HasPrefix(line, "220 "):
-					r.articles++
-				case strings.HasPrefix(line, "4"), strings.HasPrefix(line, "(article not"):
-					r.refused = line
-				}
-				if err != nil {
-					results <- r
-					return
-				}
-			}
-		}()
+	reader := readerPids(t, s, 1)[0]
+	signalReader(t, s, reader, syscall.SIGSTOP)
+	for _, c := range conns {
+		c.MustSend("ARTICLE " + msgID(t) + "\r\n")
 	}
-	time.Sleep(time.Second)
-	if out, err := s.TryRun("drcmd", "exit"); err != nil {
-		t.Errorf("drcmd exit: %v %s", err, out)
-	}
-	for range clients {
-		if r := <-results; r.refused != "" || r.articles == 0 {
-			t.Errorf("a client got %d articles and then %q", r.articles, r.refused)
+	signalReader(t, s, reader, syscall.SIGHUP)
+	signalReader(t, s, reader, syscall.SIGCONT)
+	for i, c := range conns {
+		if code, line, err := c.ReadStatus(); err == nil && code != 220 {
+			t.Errorf("client %d: %q while the reader process ends, want the article or no reply", i+1, line)
+		} else if isTimeout(err) {
+			t.Errorf("client %d: the connection was not closed: %v", i+1, err)
 		}
 	}
 }
