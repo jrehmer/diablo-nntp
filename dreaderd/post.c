@@ -1776,6 +1776,7 @@ BreakIfBadGroup(char *groups, Connection *conn)
 
 	if (i != j) {
 		if (accessgroups != NULL && !GroupFindWild(groups + i, accessgroups)) {
+		    groups[j] = c;	/* the caller frees strlen() + 1 bytes */
 		    r = -1;
 		    break;
 		}
