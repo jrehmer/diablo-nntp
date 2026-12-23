@@ -505,8 +505,14 @@ loadDnewsFeeds(FILE *fo, int t, int *count)
 
     bzero(&HA, sizeof(HA));
     while (igets(buf, sizeof(buf), fi) != NULL) {
-	char *cmd = strtok(buf, " \t\n");
-	char *p = (cmd != NULL) ? strtok(NULL, " \t\n") : NULL;
+	char *cmd;
+	char *p;
+
+	/* igets() could not follow it, and has logged why: keep the old cache */
+	if (strncmp(buf, "%include", 8) == 0)
+	    exit(1);
+	cmd = strtok(buf, " \t\n");
+	p = (cmd != NULL) ? strtok(NULL, " \t\n") : NULL;
 	if (IgetsTooLong) {	/* skipped whole (D-94) */
 	    logit(LOG_ERR, "%s: a line is too long (at most %d characters), ignored",
 		PatLibExpand(DNewsfeedsPat), (int)sizeof(buf) - 2);
