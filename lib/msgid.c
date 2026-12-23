@@ -99,7 +99,10 @@ MsgIdStrict(const char *s, int len)
 
 /*
  * MsgId() - The message id must begin with a '<', end with a '>', 
- *	     and not contain any embedded '<', space, or TAB.
+ *	     and not contain any embedded '<', space, or control character
+ *	     (below 0x20, which takes in TAB, CR and LF, or DEL): RFC 5536
+ *	     3.1.3 builds a msg-id of printable US-ASCII (dot-atom-text,
+ *	     no-fold-literal).  Octets above 0x7e are not refused here.
  *
  *	     Additionally, we require either nul or whitespace terminator
  *	     after the logical end of the message-id.
@@ -139,7 +142,9 @@ MsgId(const char *s, const char **badmsgid)
      */
 
     for (i = 1; s[i] && s[i] != '>'; ++i) {
-	if (s[i] == '<' || s[i] == '\t' || s[i] == ' ' || s[i] == '\r' || s[i] == '\n') {
+	unsigned char c = (unsigned char)s[i];
+
+	if (c == '<' || c == ' ' || c < 0x20 || c == 0x7f) {
 	    if (badmsgid)
 		*badmsgid = s;
 	    return(badId);

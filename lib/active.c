@@ -343,7 +343,7 @@ GenerateXRef(Buffer *b, const char *nglist, const char *npName, const char *ctl)
 	++p;
     }
     if (doneHeader) {
-	/* the article is stored as it came in when wireformat is on */
+	/* the article is stored with its CRLF line ends when wireformat is on */
 	if (DOpts.WireFormat)
 	    bwrite(b, "\r\n", 2);
 	else

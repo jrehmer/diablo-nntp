@@ -271,7 +271,16 @@ LoadArt(void)
 	int len = strlen(buf);
 	size += len;
 
-	/* the blank line after the headers, LF or CRLF */
+	/*
+	 * The blank line after the headers, LF or CRLF.  This still ends the
+	 * headers at a 2-byte CR LF: in an article with LF line ends (the
+	 * text form diablo stores with wireformat off) a header line that
+	 * held a lone CR (CR CR LF from the peer, stored as CR LF) ends them
+	 * here, earlier than in diablo, which keeps it as a header line
+	 * (LoadArticle()).  It cannot be told from a CRLF file's empty line;
+	 * such an article gives diablo's header block in CRLF form, where
+	 * that line is CR CR LF.
+	 */
 	if (len == 1 || (len == 2 && buf[0] == '\r'))
 	    inHeader = 0;
 

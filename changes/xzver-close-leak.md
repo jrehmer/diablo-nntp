@@ -1,1 +1,0 @@
-- `dreaderd`: a connection that is closed in the middle of an XZVER reply (the client shuts down its side of the connection, or stops reading until a timeout closes it) no longer leaves the reply's compression state, about 260 KB, in the reader process (D-253).

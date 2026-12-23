@@ -3001,7 +3001,8 @@ UnmapArticle(ArtMap *am)
  * wireWrite() - send art[b..e) of a wire format article as stored, the
  *		 rest of the article and its terminator, except that each
  *		 bare LF a "." follows goes out as CRLF and the "." is
- *		 stuffed (see WireBareLF()), and a bare LF before the
+ *		 stuffed (see WireBareLF()), so does a line of "." and a
+ *		 bare LF (WireLoneDot()), and a bare LF before the
  *		 terminator goes out as CRLF.  stuffFirst: art[b] starts a
  *		 line after a bare LF that went out as CRLF, so a "." there
  *		 is stuffed too.  Returns 0 or -1.
@@ -3017,9 +3018,10 @@ wireWrite(int cfd, const char *art, int b, int e, int stuffFirst)
 	return(-1);
     while ((i = WireBareLF(art, b, t, 1)) >= 0) {
 	if (commandWrite(cfd, art + b, i - b, 1) < 0 ||
-		commandWrite(cfd, "\r\n.", 3, 1) < 0)
+		(WireLoneDot(art, i) && commandWrite(cfd, ".", 1, 1) < 0) ||
+		commandWrite(cfd, "\r\n.", (i + 1 < t && art[i + 1] == '.') ? 3 : 2, 1) < 0)
 	    return(-1);
-	b = i + 1;		/* the "." after the LF goes out next */
+	b = i + 1;		/* a "." after the LF goes out next */
     }
     if (t < e && t > b && WireBareLF(art, t - 1, t, 0) >= 0) {
 	if (commandWrite(cfd, art + b, t - 1 - b, 1) < 0 ||
@@ -3121,12 +3123,16 @@ DumpArticle(int cfd, ArtMap *am)
 
 	    /*
 	     * if first character is a '.', escape it.  A wire format
-	     * article is stuffed already, but not after a bare LF: a "."
-	     * there is data (RFC 3977 3.1.1), and the bare LF goes out as
-	     * CRLF.
+	     * article is stuffed already, except in two places: after a
+	     * bare LF, where a "." is data (RFC 3977 3.1.1), and a line of
+	     * "." and a bare LF, in an article stored before the feeder
+	     * took the dot off it.  The bare LF goes out as CRLF, so that
+	     * "." would end the article; it goes out as ".." (not dropped:
+	     * the feeder counted the line as a header line).
 	     */
 
-	    if (ptr[i] == '.' && (!wireFormat || bareLF))
+	    if (ptr[i] == '.' && (!wireFormat || bareLF ||
+				(i + 1 < artSize && ptr[i + 1] == '\n')))
 		if (commandWrite(cfd, ".", 1, 1) < 0)
 		    goto failed;
 
@@ -3147,7 +3153,8 @@ DumpArticle(int cfd, ArtMap *am)
 	    if (inHeaders) {
 		HeaderSize += e - b;
 
-		if (e - b > 8 && strncasecmp(ptr + b, "Control:", 8) == 0)
+		/* "Control:" alone: the command is on the next line */
+		if (e - b >= 8 && strncasecmp(ptr + b, "Control:", 8) == 0)
 		    wasControl = 1;
 		if (e - b > 6 && strncasecmp(ptr + b, "Lines:", 6) == 0)
 		    haveLines = 1;
