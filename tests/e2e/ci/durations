@@ -454,7 +454,7 @@ TestDnewslinkIHAVEFallback 0.04
 TestDnewslinkIHAVERefusedNotRead 0.04
 TestDnewslinkIhaveTryAgainLater 10.16
 TestDnewslinkIhaveTryAgainLaterRealtime 0.20
-TestDnewslinkIncludeMissing 5.00
+TestDnewslinkIncludeMissing 64.00
 TestDnewslinkKeptLongLineKeepsNewline 0.01
 TestDnewslinkLiteralPercentLabel 0.04
 TestDnewslinkLogAfterMarks 0.08
@@ -739,6 +739,7 @@ TestHostCacheDNSFailureKeepsPeers 67.44
 TestHostCacheDNSFailureNoDuplicates 27.27
 TestHostCacheEndEndsLabel 0.01
 TestHostCacheLongLabel 0.01
+TestHostCacheNoLockFile 0.02
 TestIncomingFilterTextBinary 1.44
 TestInitRcdFreeBSD 0.00
 TestInitSysV 2.52

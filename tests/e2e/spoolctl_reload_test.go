@@ -9,6 +9,7 @@ import (
 
 	testkit "github.com/go-while/nntp-testkit"
 	"github.com/go-while/nntp-testkit/client"
+	"github.com/go-while/nntp-testkit/proc"
 )
 
 // TestSpoolCtlBadReloadKeepsRunning (D-175): diablo reloads dspool.ctl when it changes (at
@@ -147,18 +148,30 @@ func TestSpoolCtlIncomplete(t *testing.T) {
 			}
 		})
 	}
-	t.Run("reload", func(t *testing.T) {
-		if testing.Short() {
-			t.Skip("waits for diablo's once-a-minute dspool.ctl check")
-		}
-		s := NewSite(t, SiteOptions{})
-		time.Sleep(1100 * time.Millisecond) // a new modification time
-		s.WriteFile(t, "dspool.ctl", "")
-		sleepUntilWall(t, time.Now().Truncate(time.Minute).Add(time.Minute+7*time.Second))
-		p := s.Peer(t)
-		feedQueueArticle(t, p)
-		if log := generalLog(s); !strings.Contains(log, "keeping the old spool configuration") {
-			t.Errorf("the refused reload is not logged:\n%s", log)
-		}
-	})
+	// With SIGCHLD ignored diablo does not learn how the process ended that checks the file,
+	// unless it sets the default handling at its start. The main process then read the empty
+	// file itself, and ended.
+	for _, name := range []string{"reload", "reload, SIGCHLD ignored"} {
+		t.Run(name, func(t *testing.T) {
+			if testing.Short() {
+				t.Skip("waits for diablo's once-a-minute dspool.ctl check")
+			}
+			t.Parallel()
+			ignored := name != "reload"
+			s := NewSite(t, SiteOptions{NoStart: ignored})
+			if ignored {
+				s.Proc = startOnListener(t, listenOn(t, s), proc.Options{Path: pgpvIgnoreChldWrapper(t),
+					Args: []string{filepath.Join(s.Bin, "diablo"), "-d", "-p", PathHost, "-h", PathHost, "-P", s.Addr, "-b", listenFDArg, "server"},
+					Env:  s.Env, Dir: s.Dir}, s)
+			}
+			time.Sleep(1100 * time.Millisecond) // a new modification time
+			s.WriteFile(t, "dspool.ctl", "")
+			sleepUntilWall(t, time.Now().Truncate(time.Minute).Add(time.Minute+7*time.Second))
+			p := s.Peer(t)
+			feedQueueArticle(t, p)
+			if log := generalLog(s); !strings.Contains(log, "keeping the old spool configuration") {
+				t.Errorf("the refused reload is not logged:\n%s", log)
+			}
+		})
+	}
 }

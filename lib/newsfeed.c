@@ -123,7 +123,7 @@ static int textBinaryLoaded(void);
 static int textBinarySize(char *p);
 int FeedDebug = 0;
 int UseSpamAlias = 0;
-int NewsFeedFailed = 0;		/* the last load could not open a file, see LoadNewsFeed() */
+int NewsFeedFailed = 0;		/* the last load could not read a file, see LoadNewsFeed() */
 
 static int RecurCount = 0;
 static int RecurWarn = 0;
@@ -177,8 +177,6 @@ FeedAdd(const char *msgid, time_t t, History *h, const char *nglist, const char 
 {
     int r = 0;
     char tbfield[48] = "";
-
-    LoadNewsFeed(t, 0, NULL);
 
     if (FeedFo) {
 	char path[256];
@@ -1256,14 +1254,15 @@ TouchNewsFeed(void)
 /*
  * LoadNewsFeed() - [re]load dnewsfeeds file
  *
- *	When the file, or one it includes, cannot be opened, NewsFeedFailed is
- *	set and the feeds loaded before stay (D-536).  Without any, what could
- *	be read is used.
+ *	When the file, or one it includes, cannot be read, NewsFeedFailed is
+ *	set and the feeds loaded before stay (D-536), also when there were
+ *	none.  At the first load, what could be read is used.
  */
 
 void
 LoadNewsFeed(time_t t, int force, const char *hlabel)
 {
+    static int loaded = 0;	/* a load has succeeded before */
 
     /*
      * check for dnewsfeeds file modified once a minute
@@ -1384,7 +1383,7 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 		    /* igets() could not follow it, and has logged why */
 		    if (strncmp(buf, "%include", 8) == 0) {
 			NewsFeedFailed = 1;
-			if (oldPool != NULL) {
+			if (loaded) {
 			    nf = NULL;
 			    break;
 			}
@@ -2151,7 +2150,11 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 		}
 	    }
 
-	    if (NewsFeedFailed && oldPool != NULL) {
+	    if (IgetsError)
+		NewsFeedFailed = 1;
+	    if (!NewsFeedFailed)
+		loaded = 1;
+	    if (NewsFeedFailed && loaded) {
 		freePool(&NFMemPool);
 		NFMemPool = oldPool;
 		NFCache = NULL;

@@ -240,6 +240,12 @@ main(int ac, char **av)
     int passedfd = -1;
 
     /*
+     * diablo waits for its child processes (sessions, the host cache, the
+     * check of dspool.ctl), so it uses the default SIGCHLD handling
+     */
+    signal(SIGCHLD, SIG_DFL);
+
+    /*
      * On many modern UNIX systems, buffers for stdio are not allocated
      * until the first read or write AND, generally, large buffers (like 64K)
      * are allocated.  Since we print to stdout and stderr but do not really
@@ -994,10 +1000,18 @@ DiabloServer(int lfd)
 
 	HostCachePid = LoadHostAccess(time(NULL), 1, DOpts.HostCacheRebuildTime);
 	if (stat(PatDbExpand(DHostsCachePat), &st) < 0) {
+	    int status = -1;	/* no child, or its status is not known */
+
 	    logit(LOG_INFO, "No host cache - waiting for build to complete");
-	    waitpid(HostCachePid, NULL, 0);
+	    while (HostCachePid > 0 &&
+			waitpid(HostCachePid, &status, 0) < 0 && errno == EINTR)
+		;
+	    if (status != 0)
+		StartFailed("no host cache, and it cannot be made");
 	    HostCachePid = 0;	/* reaped here; let the main loop rebuild again */
-	    logit(LOG_INFO, "Host cache rebuild complete");
+	    /* if not, another process makes it now; the main loop looks again */
+	    if (stat(PatDbExpand(DHostsCachePat), &st) == 0)
+		logit(LOG_INFO, "Host cache rebuild complete");
 	}
     }
 
@@ -1039,6 +1053,10 @@ DiabloServer(int lfd)
 	LoadSpoolCtl(t, 0);	/* check spool partitions if specified */ 
 	LoadNewsFeed(t, 0, NULL);
 	/* a rebuild that failed is tried again after a minute (D-536) */
+	if (HostCachePid < 0) {		/* fork() failed: no child */
+	    HostCachePid = 0;
+	    HostCacheFailed = 1;
+	}
 	if (HostCachePid == 0)
 	    HostCachePid = LoadHostAccess(t, 0,
 		(HostCacheFailed && DOpts.HostCacheRebuildTime > 60) ?
@@ -2341,14 +2359,13 @@ DoSession(int fd, int count)
 	/*
 	 * A long-lived connection takes dnewsfeeds changes (GLOBAL and
 	 * IFILTER entries, its own label) within a minute, before this
-	 * command is answered.  Until now the process reloaded only when
-	 * it received an article (LoadArticle(), FeedAdd()), so a peer
-	 * whose offers are all refused kept the rules of its connect time.
-	 * The same load as LoadArticle() and FeedAdd() make (all labels,
-	 * hlabel NULL): a label-only load here would use up the minute's
-	 * check, and the article would be measured with the largest
-	 * textbinary limit of the master's older file.  LoadNewsFeed()
-	 * uses strtok(): call it before the command line is split.
+	 * command is answered, also when all its offers are refused.  It
+	 * is loaded only here, so one version of it decides about the
+	 * whole command and its article.  All labels (hlabel NULL): a
+	 * label-only load would use up the minute's check, and an article
+	 * would be measured with the largest textbinary limit of the
+	 * master's older file.  LoadNewsFeed() uses strtok(): call it
+	 * before the command line is split.
 	 */
 	LoadNewsFeed(time(NULL), 0, NULL);
 
@@ -3510,11 +3527,6 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 
 	if (DOpts.FeederArtTypes && artType != NULL) {
 	    arttype = ARTTYPE_DEFAULT;
-	    /*
-	     * The limits of dnewsfeeds as they are now, not as they were
-	     * at the last article: FeedAdd() reloads it only after one
-	     */
-	    LoadNewsFeed(t, 0, NULL);
 	    ArticleTypeTextBinary(FeedTextBinaryMax());
 	    InitArticleType();
 	}

@@ -231,8 +231,9 @@ func TestDnewslinkIdleConnectionClosed(t *testing.T) {
 }
 
 // TestDnewslinkIncludeMissing (D-536): dnewsfeeds changes while the included file with the label
-// of a realtime dnewslink with connlife is missing. dnewslink goes on; when dnewsfeeds changes
-// again and no longer names that file, the label is removed and dnewslink ends.
+// of a realtime dnewslink with connlife is missing. dnewslink goes on; when that file is back
+// without the label, dnewslink sees it within a minute, although dnewsfeeds is as it was, and
+// ends.
 func TestDnewslinkIncludeMissing(t *testing.T) {
 	const include = "%include \"@home@/more.feeds\"\n"
 	s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: GlobalLabel + include,
@@ -254,11 +255,14 @@ func TestDnewslinkIncludeMissing(t *testing.T) {
 		t.Fatalf("dnewslink ended while the file with its label was missing\n%s", out.String())
 	case <-time.After(2 * time.Second):
 	}
-	s.WriteFile(t, "dnewsfeeds", GlobalLabel)
+	s.WriteFile(t, "more.feeds", "# no label\n")
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Errorf("dnewslink still runs 10 s after its label was removed\n%s", out.String())
+		if log := generalLog(s) + out.String(); !strings.Contains(log, "label rt no longer a realtime feed in dnewsfeeds; retiring") {
+			t.Errorf("dnewslink ended, but not because its label is gone:\n%s", log)
+		}
+	case <-time.After(70 * time.Second):
+		t.Errorf("dnewslink still runs 70 s after the file is back without its label\n%s", out.String())
 	}
 }
 

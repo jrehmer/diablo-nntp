@@ -987,9 +987,9 @@ loadSpoolCtl(FILE *fi)
  * spoolCtlValid() - parse fi in a child process first: loadSpoolCtl() and
  *		     what it calls stop the program with exit(1) on any error,
  *		     which would end a running diablo on a reload.  Returns 1
- *		     when the child got through the whole file (or no child
- *		     could be made: then the reload goes on as before), else 0.
- *		     fi is back at its start.
+ *		     when the child got through the whole file, else 0, also
+ *		     when no child could be made or its status is not known.
+ *		     fi is back at its start after a 1.
  */
 static int
 spoolCtlValid(FILE *fi)
@@ -1002,18 +1002,16 @@ spoolCtlValid(FILE *fi)
 	loadSpoolCtl(fi);
 	_exit(0);
     }
-    if (pid < 0)
-	return(1);
+    if (pid < 0) {
+	logit(LOG_ERR, "dspool.ctl: cannot be checked: fork: %s", strerror(errno));
+	return(0);
+    }
     while (waitpid(pid, &status, 0) < 0) {
 	if (errno == EINTR)
 	    continue;
-	/*
-	 * No status (for example ECHILD when diablo was started with
-	 * SIGCHLD ignored, so the child is reaped by the system): the
-	 * check proves nothing, and the reload goes on as before D-175.
-	 */
-	fseek(fi, 0L, SEEK_SET);
-	return(1);
+	/* not expected: diablo starts with the default SIGCHLD handling */
+	logit(LOG_ERR, "dspool.ctl: cannot be checked: waitpid: %s", strerror(errno));
+	return(0);
     }
     fseek(fi, 0L, SEEK_SET);
     return(WIFEXITED(status) && WEXITSTATUS(status) == 0);

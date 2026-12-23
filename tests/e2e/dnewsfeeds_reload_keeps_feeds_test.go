@@ -154,6 +154,24 @@ func TestNewsfeedsReload(t *testing.T) {
 		}
 	})
 
+	// The same after a start without any label: the label in the part that can be read is not
+	// there before the missing file is.
+	t.Run("no label before", func(t *testing.T) {
+		t.Parallel()
+		s := NewSite(t, SiteOptions{Newsfeeds: "# no label yet\n"})
+		time.Sleep(1100 * time.Millisecond)
+		s.WriteFile(t, "dnewsfeeds", s.expand(DefaultNewsfeeds+include))
+		newsfeedsLoaded(t)
+		if out := s.Dicmd(t, "dumpfeed", "peer"); strings.Contains(out, "label peer") {
+			t.Errorf("a part of dnewsfeeds is in use while a file is missing:\n%s", out)
+		}
+		s.WriteFile(t, "more.feeds", queueLabel("old"))
+		newsfeedsLoaded(t)
+		if out := s.Dicmd(t, "dumpfeed", "peer"); !strings.Contains(out, "label peer") {
+			t.Errorf("dumpfeed peer after the file is back: %q", out)
+		}
+	})
+
 	// The same with a change in another included file, so that the time of dnewsfeeds does not
 	// change; then the file comes back without the filter and with a new label. The host cache
 	// is made again every 10 s meanwhile.
@@ -224,10 +242,13 @@ func TestNewsfeedsReload(t *testing.T) {
 	})
 }
 
-// TestFeederNeedsNewsfeeds (D-536): without dnewsfeeds, or without a file it includes, diablo
+// TestFeederNeedsNewsfeeds (D-536): when dnewsfeeds or a file it includes cannot be read, diablo
 // does not start, and the general log says why.
 func TestFeederNeedsNewsfeeds(t *testing.T) {
-	for name, feeds := range map[string]string{"no file": "", "include missing": DefaultNewsfeeds + "%include \"@home@/more.feeds\"\n"} {
+	for name, feeds := range map[string]string{"no file": "",
+		"include missing": DefaultNewsfeeds + "%include \"@home@/more.feeds\"\n",
+		"read error":      DefaultNewsfeeds + "%include \"@home@/log\"\n", // a directory
+	} {
 		t.Run(name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: feeds})
 			if feeds == "" {
