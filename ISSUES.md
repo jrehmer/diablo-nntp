@@ -502,6 +502,12 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-503](#d-503-dsyncgroups-manual-describes-n-as-a-local-increment) | Low | dsyncgroups manual describes n as a local increment | fixed (this PR) |
 | [D-504](#d-504-dcancel-spool-rewrite-can-move-queued-article-offsets) | Medium | dcancel spool rewrite can move queued article offsets | fixed (this PR) |
 | [D-505](#d-505-dcancel-unexpire-can-be-combined-with-spool-or-reader-cancellation) | Medium | dcancel unexpire can be combined with spool or reader cancellation | fixed (this PR) |
+| [D-506](#d-506-control-clients-can-keep-diablo-ctl-waiting-past-its-limits) | Medium | Control clients can keep diablo-ctl waiting past its limits | fixed (this PR) |
+| [D-507](#d-507-a-failed-restart-check-can-leave-a-running-site-stopped) | Medium | A failed restart check can leave a running site stopped | fixed (this PR) |
+| [D-508](#d-508-dlockhistory-can-refuse-the-stored-history-method) | Medium | dlockhistory can refuse the stored history method | fixed (this PR) |
+| [D-509](#d-509-the-dexpire-manual-gives-the-wrong-free-space-unit) | Medium | The dexpire manual gives the wrong free space unit | fixed (this PR) |
+| [D-510](#d-510-the-feed-manual-says-a-filtered-article-can-be-accepted-again) | Medium | The feed manual says a filtered article can be accepted again | fixed (this PR) |
+| [D-511](#d-511-the-feed-manual-misstates-group-rule-order-and-spellings) | Medium | The feed manual misstates group rule order and spellings | fixed (this PR) |
 | [D-512](#d-512-a-readerdef-whose-auth-names-no-authdef-needs-no-login) | Medium | A readerdef whose `auth` names no authdef needs no login | fixed (this PR) |
 | [D-513](#d-513-a-groupdef-default-in-dreaderaccess-has-no-effect) | Medium | A groupdef DEFAULT in dreader.access has no effect | fixed (this PR) |
 | [D-514](#d-514-a-groupdef-without-a-group-line-allows-every-group) | Low | A groupdef without a group line allows every group | documented (this PR) |
@@ -514,6 +520,8 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-523](#d-523-empty-cache-markers-survive-inode-and-daily-cleanup) | Low | Empty cache markers survive inode and daily cleanup | fixed (this PR) |
 | [D-524](#d-524-feeder-stats-can-count-quoted-log-text-as-feeder-activity) | Low | feeder-stats can count quoted log text as feeder activity | fixed (this PR) |
 | [D-525](#d-525-feeder-stats-combines-dotted-queue-labels) | Low | feeder-stats combines dotted queue labels | fixed (this PR) |
+| [D-526](#d-526-diablo-ctl-gives-a-new-site-the-wrong-history-creation-command) | Low | diablo-ctl gives a new site the wrong history creation command | fixed (this PR) |
+| [D-527](#d-527-biweeklyatrim-reports-a-busy-active-file-as-a-failed-trim) | Low | biweekly.atrim reports a busy active file as a failed trim | fixed (this PR) |
 | [D-528](#d-528-diablo-exits-without-a-word-when-it-cannot-open-its-port) | Low | diablo exits without a word when it cannot open its port | fixed (this PR) |
 | [D-529](#d-529-dreaderd-starts-with-an-error-in-dreaderaccess) | Medium | dreaderd starts with an error in dreader.access | fixed (this PR) |
 | [D-530](#d-530-four-dexpire-test-files-fail-when-a-run-crosses-a-ten-minute-boundary) | Low | Four dexpire test files fail when a run crosses a ten-minute boundary | fixed (this PR) |
@@ -2908,6 +2916,24 @@ The `-n` manual paragraph now says that the value is added to the remote article
 ### D-505 dcancel unexpire can be combined with spool or reader cancellation
 `main()` now refuses `-u` with `-a`, `-s`, or `-r` before opening history or changing files. `-h -u` remains the history-only form. Tests: `TestDcancelUnexpireRejectsSpool`, `TestDcancelUnexpireRejectsReader`.
 
+### D-506 Control clients can keep diablo-ctl waiting past its limits
+A stalled status or exit command could keep the script waiting indefinitely. The sample sends exit requests in the background and bounds its status requests, sharing each retry budget across status requests and sleeps. A zero wait allows one status request with a one-second grace. The initial check before launching a daemon has its own budget. A background exit client can outlive the stop command until its socket closes. On restart, after the daemon stops, the script allows one more second for the exit client to finish and refuses to restart if it is still running.
+
+### D-507 A failed restart check can leave a running site stopped
+With preflight enabled, the sample now checks every selected daemon before stopping any of them. The existing force and preflight overrides still apply. A failed stop ends the restart. After all selected daemons stop, a failed start or status check returns 1 without skipping the other daemon's start.
+
+### D-508 dlockhistory can refuse the stored history method
+Without `-a`, the tool opened the named history with the default method and could create it if missing. It now opens the file read-only and uses the method recorded in it. This also applies after the file is replaced.
+
+### D-509 The dexpire manual gives the wrong free space unit
+The `-R` target is in bytes. Only the manual changed.
+
+### D-510 The feed manual says a filtered article can be accepted again
+The feeder remembers the rejection in history. The manual now explains why the same article offered by another peer is refused while that entry remains.
+
+### D-511 The feed manual misstates group rule order and spellings
+The manual now explains how a later matching `addgroup` or `delgroup` can override `delgroupany` and lists the accepted command spellings.
+
 ### D-512 A readerdef whose auth names no authdef needs no login
 `dreaderd/dns.c`, `InstallAccessCache()` (`:4410`), `checkGroupListRefs()` (`:3744`) and `SetAuthDetails()` (`:5454`; lines at main 007e46e9): the name behind `auth` in a readerdef is stored as it stands. Once the file is read, only the names of the group lists are checked (D-164). `SetAuthDetails()` takes the first authdef for a name that it does not find. The comment there says that this is no access, but the first one is the built-in DEFAULT, which asks for no login. Triggering input: `authdef staff` with a password file and `readerdef members` with `read yes`, `post yes` and `auth staffx` (a typing error, or an authdef that was renamed): the clients of members read and post without AUTHINFO. Nothing is logged, and the greeting is the same as with the right name. A blank or a note after the name, or a blank after the name in the authdef line, did the same. Who: sites with an authdef, after a typing error. Crash: none. Effect: access without a login. The same code is in 6-CUR-20261024-BWH. Found by reading the code, shown by a test. Effort: S.
 Fixed (this PR): such a file is not installed, as with an unknown group list: `dreader.access: readerdef <name> (line <number>): auth <name> is not an authdef` (`checkReaderRefs()`), and dreaderd does not start with it (D-529). At a reload the rules in use stay. A blank after a name is no part of it (D-515); a note after the name in the `auth` line is, as in the line of a definition, and is refused. `SetAuthDetails()` gives no rights for a name it does not find: an access cache that an earlier build made can still hold one. Test: `TestAccessAuthNotDefined`. An authdef that has no method (`authdef staff`, `end`) still asks for no login.
@@ -2955,6 +2981,14 @@ Tests: `contrib/feeder-stats/test-html.sh` and `contrib/feeder-stats/test-host.s
 ### D-525 feeder-stats combines dotted queue labels
 `contrib/feeder-stats/feeder-stats.pl`, `ParseDiabloLogFile()`: the first dot ended the outgoing queue label. For example, `news.one` and `news.two` shared one set of pending counts and one row with `-L`. Only a trailing batch suffix (`.S` followed by at least five digits) is now stripped. A realtime label ending in such a suffix looks like a numbered batch in this log.
 Test: `contrib/feeder-stats/test-label.sh`.
+
+### D-526 diablo-ctl gives a new site the wrong history creation command
+`samples/adm/diablo-ctl`, `preflight()`: with `DIABLO_REQUIRE_HISTORY=yes` and no history, the suggested empty input to diload assumes the old hash method. With `msgidhash siphash` the load fails. The check still refuses to start the daemon. For a new site only, the message now explains how to let diablo create the file with the configured method on the first start.
+Test: `TestDiabloCtlNewHistory`.
+
+### D-527 biweekly.atrim reports a busy active file as a failed trim
+`samples/adm/biweekly.atrim` runs while the server can hold the active file open. The job now uses `dkp -t -B`, which reports a skipped trim and returns success when another process holds a conflicting lock. Other lock failures still return 1. Plain `dkp -t` still fails on contention and the script still reports a failed history rebuild.
+Test: `TestAdmBiweeklyAtrimBusy`.
 
 ### D-528 diablo exits without a word when it cannot open its port
 `util/diablo.c`, `DiabloServer()` (lines at main 20a570ef): the master detaches first (`:603`) and sends its stdout and stderr to `/dev/null` (`:626`), and opens its port and its control socket after that. When one of these steps fails, for example `bind()` because the port is taken (`:771`), the reason goes to `perror()`, so to `/dev/null`, and the process exits. The parent has exited with 0 by then, `diablo-ctl` says "diablo does not answer on its control socket after 30s", and no log says why. dreaderd opens its port before it detaches. Triggering input: a start of diablo while something else listens on its port, or with a wrong `-P` or bind host. Who: the local admin. Crash: none. Effect: only the time to find the cause. Seen in CI on 2026-12-22 (`TestInitSysV` on ubuntu-22.04, where most likely a parallel test had the port). Effort: S.
