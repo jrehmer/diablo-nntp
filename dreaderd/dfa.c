@@ -163,7 +163,9 @@ DFAPathDecide(ServReq *sreq, DirectFileAccess *dfa, const char *vs)
  *			  why and finish the request.  With nothing of it sent
  *			  yet the request goes to the next spool server, or
  *			  the client is told that there is no such article;
- *			  else the reply is ended as after a lost connection.
+ *			  else the reply is ended as after a lost connection,
+ *			  on a line of its own: a block of the file mostly
+ *			  ends inside a line.
  *			  The spool server has no part in this: its connection
  *			  stays open (closed, the request would be sent again
  *			  over the next one, with the same end).
@@ -172,6 +174,10 @@ static void
 localArticleFailed(Connection *conn, const char *why)
 {
     ServReq *sreq = conn->co_SReq;
+    DirectFileAccess *dfa = conn->co_DirectFA;
+    /* dfa_InHdr is 0 at the start of a header line; JMPBDY has sent the status line only */
+    int inLine = (dfa->dfa_InHdr == INBODY) ? dfa->dfa_LF != CRLF :
+      (dfa->dfa_InHdr != 0 && dfa->dfa_InHdr != JMPBDY) ;
 
     logit(LOG_ERR, "localspool of %s: cannot send article %s from its file: %s",
       conn->co_Desc->d_Id, sreq->sr_MsgId, why) ;
@@ -179,6 +185,8 @@ localArticleFailed(Connection *conn, const char *why)
     if (sreq->sr_CConn == NULL) {
       NNFinishSReq(conn, NULL, 0) ;
     } else if (sreq->sr_SpoolOutput) {
+      if (inLine)
+          MBWrite(&sreq->sr_CConn->co_ArtBuf, "\r\n", 2) ;
       NNFinishInterruptedSpool(conn) ;
     } else {
       MBFree(&sreq->sr_CConn->co_ArtBuf) ;
