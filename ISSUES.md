@@ -501,6 +501,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-539](#d-539-each-new-connection-stops-the-main-processs-piped-log-programs) | Medium | Each new connection stops the main process's piped log programs | fixed (this PR) |
 | [D-540](#d-540-a-line-for-syslog-can-go-into-a-peers-connection) | Medium | A line for syslog can go into a peer's connection | fixed (this PR) |
 | [D-541](#d-541-dreaderd-started-as-root-makes-a-general-log-it-cannot-open-again) | Medium | dreaderd started as root makes a general log it cannot open again | fixed (this PR) |
+| [D-560](#d-560-textbinary-of-an-outgoing-feed-stops-for-a-connection-that-stays-open) | Medium | textbinary of an outgoing feed stops for a connection that stays open | fixed (this PR) |
 
 Feature requests are at the end: [F-01 Cancel-Lock](#f-01-cancel-lock-rfc-8315), [F-02 configure script](#f-02-configure-script-for-the-build-options), [F-03 refeed a whole spool](#f-03-refeed-a-whole-spool-to-another-server), [F-04 NoCeM notices](#f-04-nocem-notices), [F-05 init scripts](#f-05-init-scripts-and-adm-script-replacements), [F-06 Perl authentication](#f-06-perl-authentication-for-dreaderd), [F-07 POST as an injecting agent](#f-07-dreaderd-post-as-an-rfc-55365537-injecting-agent), [F-08 smaller overview](#f-08-smaller-overview-overview-fields-only-one-copy-per-article).
 
@@ -2887,6 +2888,10 @@ Fixed (this PR): `closelog()` before the descriptors are closed. Test: `TestFeed
 ### D-541 dreaderd started as root makes a general log it cannot open again
 `main()` in `dreaderd/main.c` (lines at main ce77e6c6) logs its first lines as root and becomes news after that (`:899`). When general.log is not there yet, it is made as root with mode 0640. dreaderd closes the log before each fork (`:2700`) and cannot open it again as news. diablo gives such a file to news (`ChownGeneralLog()`, `util/diablo.c:875`). Triggering input: the first start of a dreaderd as root, with `path_generallog` a file, on a host where diablo has not made the file. Who: reader hosts; no crash. Effect: general.log has the first few lines only, the rest goes to syslog, also after its owner is corrected, until a restart. New since the last release. Effort: S.
 Fixed (this PR): dreaderd gives the file to news too, before it becomes news. A file that belongs to root from an earlier start is corrected at the next one. Test: `TestReaderGeneralLogOwner` (`tests/e2e/feeder_logs_test.go`), which needs root.
+
+### D-560 textbinary of an outgoing feed stops for a connection that stays open
+`LoadNewsFeed()` in `lib/newsfeed.c` (lines at main ce77e6c6): the process of a connection loads only its own label, and takes the largest `textbinary` limit of all feeds from the last complete load of the main process (`TextBinaryAll`). At each minute's check that limit was worked out again (`:2169`), also when nothing was loaded, so then from its own label alone. Triggering input: an outgoing label with `textbinary`, and an article with a small binary in its text on a connection that has been open over the turn of a minute, unless IFILTER or the label of the connection has a limit as large (also through GLOBAL). Who: sites that use the option for a feed; no crash. Effect: the binary is not measured, so the article counts as a binary and is not queued for a feed with `arttypes !binary`, without a message. New since the last release. Effort: S.
+Fixed (this PR): the limit is worked out only after a complete load. Test: `TestNewsfeedsReload` (`textbinary`), in `tests/e2e/dnewsfeeds_reload_keeps_feeds_test.go`.
 
 ## Feature requests
 

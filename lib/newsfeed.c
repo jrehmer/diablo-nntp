@@ -2222,9 +2222,10 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 	     * The largest 'textbinary' of a load of every label.  A
 	     * connection's process loads only its own label, but measures
 	     * its articles for the feeds (FeedTextBinaryMax()), and keeps
-	     * what the master saw.
+	     * what the master saw: also at a check that loads nothing, or
+	     * when the load failed (D-560).
 	     */
-	    if (SaveHLabel == NULL) {
+	    if (SaveHLabel == NULL && fi != NULL && !NewsFeedFailed) {
 		TextBinaryAll = textBinaryLoaded();
 		TBAllMTime = NFMTime;
 	    }

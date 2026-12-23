@@ -40,6 +40,11 @@ func expectQueued(t *testing.T, s *Site, label string) {
 	p := s.Peer(t)
 	id := feedQueueArticle(t, p)
 	p.ExpectCmd(205, "QUIT")
+	expectInQueue(t, s, label, id)
+}
+
+func expectInQueue(t *testing.T, s *Site, label, id string) {
+	t.Helper()
 	if q := deepRevWaitQueue(t, s, label, 1, 5*time.Second); len(deepRevMissing(q, []string{id})) > 0 {
 		t.Errorf("article %s is not in dqueue/%s: %q", id, label, q)
 	}
@@ -154,6 +159,21 @@ func TestNewsfeedsReload(t *testing.T) {
 		newsfeedsLoaded(t)
 		p.ExpectCmd(238, "CHECK %s", blockedID())
 		expectQueued(t, s, "new")
+	})
+
+	// D-560: dnewsfeeds does not change. A connection that is open while a minute turns still
+	// measures a small binary in a text article for the textbinary limit of a feed.
+	t.Run("textbinary", func(t *testing.T) {
+		t.Parallel()
+		s := NewSite(t, SiteOptions{Newsfeeds: outqFeeds(9, "", "    arttypes !binary\n    textbinary 1k\n", "")})
+		p := s.Peer(t)
+		newsfeedsLoaded(t)
+		id := msgID(t)
+		body := append([]string{"Here is the small program I mentioned.", "begin 644 prog.bin"}, atLines(12, 60, uuAlphabet, "M")...)
+		if got := offerOn(t, p, newArticle(id, "e2e.test", "a program", append(body, "end")...)); got != "235" {
+			t.Fatalf("IHAVE: %s, want 235", got)
+		}
+		expectInQueue(t, s, OutLabel, id)
 	})
 
 	// D-536: dnewsfeeds has changed and the master has no free descriptor to open it with.
