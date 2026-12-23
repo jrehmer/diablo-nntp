@@ -70,7 +70,7 @@ MBFlush(Connection *conn, MBufHead *mh)
 	    if (desc != NULL && conn->co_Auth.dr_ReaderDef != NULL &&
 			conn->co_ByteCountType < DRBC_XXXX &&
 			conn->co_Auth.dr_ReaderDef->rd_RateLimit[conn->co_ByteCountType]) {
-		int rl;
+		long long rl;	/* the limit times a percentage exceeds an int */
 		int dt = CurTime.tv_sec - conn->co_RateTv.tv_sec;
 		if (dt != 0) {
 		    conn->co_RateCounter = 0;
@@ -81,7 +81,7 @@ MBFlush(Connection *conn, MBufHead *mh)
 		}
 		rl = conn->co_Auth.dr_ReaderDef->rd_RateLimit[conn->co_ByteCountType];
 		if (conn->co_Auth.dr_ReaderDef->rd_RateLimitTax)
-		    rl -= conn->co_Auth.dr_ReaderDef->rd_RateLimitTax *
+		    rl -= (long long)conn->co_Auth.dr_ReaderDef->rd_RateLimitTax *
 			conn->co_Auth.dr_ConnCount;
 		if (conn->co_Auth.dr_ReaderDef->rd_RateLimitRangeLow) {
 		    rl *= (conn->co_Auth.dr_ReaderDef->rd_RateLimitRangeLow +
