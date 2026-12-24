@@ -910,6 +910,34 @@ ArtTypeConv(char *t)
 }
 
 /*
+ * The least types an article can have: each name with the bits that the
+ * detection (articleType(), bodyLineTypes(), yencLine()) always sets with
+ * it.  A cancel is a control message too, an encoding is a binary too, and
+ * what a Content-Type: names is MIME too; "partial" is one of two kinds.
+ * The type of any article is one of these or several together.  Only for
+ * ArtTypeMatch() with a type that is not known.
+ */
+static const int LeastTypes[] = {
+    ARTTYPE_DEFAULT,
+    ARTTYPE_CONTROL,
+    ARTTYPE_CONTROL | ARTTYPE_CANCEL,
+    ARTTYPE_PGPMESSAGE,
+    ARTTYPE_MIME,
+    ARTTYPE_MIME | ARTTYPE_MULTIPART,
+    ARTTYPE_MIME | ARTTYPE_HTML,
+    ARTTYPE_MIME | ARTTYPE_PS,
+    ARTTYPE_MIME | ARTTYPE_PARTIAL,
+    ARTTYPE_BINARY,
+    ARTTYPE_BINARY | ARTTYPE_UUENCODE,
+    ARTTYPE_BINARY | ARTTYPE_BASE64,
+    ARTTYPE_BINARY | ARTTYPE_BINHEX,
+    ARTTYPE_BINARY | ARTTYPE_BOMMANEWS,
+    ARTTYPE_BINARY | ARTTYPE_UNIDATA,
+    ARTTYPE_BINARY | ARTTYPE_YENC,
+    ARTTYPE_BINARY | ARTTYPE_YENC | ARTTYPE_PARTIAL
+};
+
+/*
  * Match a article type to a list of types that are acceptable
  *
  * Returns:  1 = Match
@@ -922,6 +950,17 @@ ArtTypeMatch(int articletype, ArtTypeList *acctypes)
     int res = 0;
     if (acctypes == NULL)
 	return(1);
+    /*
+     * A type that is not known (drequeue): does the list take any article
+     * at all?  "none", "!all" and "yenc,!binary" do not.
+     */
+    if (articletype == ARTTYPE_NOTKNOWN) {
+	int i;
+
+	for (i = 0; i < (int)(sizeof(LeastTypes) / sizeof(LeastTypes[0])) && res == 0; ++i)
+	    res = ArtTypeMatch(LeastTypes[i], acctypes);
+	return(res);
+    }
     if (acctypes->negate)
 	res = 1;
     while (acctypes != NULL) {

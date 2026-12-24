@@ -118,7 +118,7 @@ Group *GHash[GHSIZE];
 int TotalFiles = 0;
 int BadGroups = 0;
 int RemovedFiles = 0;
-int Failures = 0;		/* moves and removals that failed: exit status 1 */
+int Failures = 0;		/* failed file operations: exit status 1 */
 int FileCopy = 0;
 int ActiveSeq = -1;		/* append count of dactive.kp when it was last scanned */
 int CleanOther = 0;		/* clean -o: remove the other hierarchy layout's files (D-337) */
@@ -2862,6 +2862,14 @@ DataFileStale(Group *group, artno_t artBase, int iter, const char *path, int own
 	ovpath = ownPath;
     }
     dataEntries = getDataEntries(ovpath);
+    if (dataEntries < 0) {
+	printf("group %s, data file \"%s\" read failed - kept (%s: %s)\n",
+	    group->gr_GroupName, path, ovpath, strerror(errno));
+	++Failures;
+	return(0);
+    }
+    if (dataEntries == 0)
+	return(0);	/* unknown version or byte order: no block size */
     /* same criteria as dexpireover: also misaligned or empty ranges */
     if (artBase + dataEntries <= group->gr_StartNo ||
 	artBase >= group->gr_EndNo + dataEntries ||
@@ -2877,24 +2885,37 @@ DataFileStale(Group *group, artno_t artBase, int iter, const char *path, int own
 }
 
 /*
- * OverHeadBad() - the over file fd has no header of group: it is shorter
- * than the header (empty, a file dreaderd is setting up), of another byte
- * order or a newer version, or (version 2 and later) names another group.
- * oh gets what was read, the rest zeroed when the file is shorter.  A
- * read error counts as a bad header too.
+ * OverHeadBad() - only OH_BAD can be removed: empty, short, zero-filled
+ * (interrupted set-up), a bad byte-order marker or another group's header.
+ * A read error or an unsupported format says nothing about the file's
+ * use (D-352).
+ * With group NULL only the block size is wanted, not the group name.
  */
+enum { OH_GOOD, OH_BAD, OH_READ_ERROR, OH_UNSUPPORTED };
+
 static int
 OverHeadBad(int fd, const Group *group, OverHead *oh)
 {
-    bzero(oh, sizeof(*oh));
-    if (pread(fd, oh, sizeof(*oh), 0) != (ssize_t)sizeof(*oh))
-	return(1);
-    if (oh->oh_Version > OH_VERSION || oh->oh_ByteOrder != OH_BYTEORDER)
-	return(1);
-    if (oh->oh_Version > 1 &&
-	strncmp(oh->oh_Gname, group->gr_GroupName, sizeof(oh->oh_Gname)) != 0)
-	return(1);
-    return(0);
+    size_t got = 0;
+
+    /* A short read alone is not EOF. */
+    while (got < sizeof(*oh)) {
+	ssize_t n = pread(fd, (char *)oh + got, sizeof(*oh) - got, got);
+
+	if (n < 0)
+	    return(OH_READ_ERROR);
+	if (n == 0)
+	    return(OH_BAD);
+	got += n;
+    }
+    /* Only the four bytes of OH_BYTEORDER reversed mean the other order. */
+    if (oh->oh_ByteOrder != OH_BYTEORDER)
+	return(oh->oh_ByteOrder == (int)0xC4D3E2F1 ? OH_UNSUPPORTED : OH_BAD);
+    if (oh->oh_Version < 1 || oh->oh_Version > OH_VERSION)
+	return(OH_UNSUPPORTED);
+    if (group != NULL && OverHeadGroup(oh, group->gr_GroupName, NULL, 0) == 0)
+	return(OH_BAD);
+    return(OH_GOOD);
 }
 
 /*
@@ -3248,6 +3269,7 @@ ProcessFile(const char *dirPath, const char *name, int top)
 	    int failed = 0;
 	    int removing = 0;
 	    int rmErrno = 0;
+	    int status, readErrno;
 
 	    /*
 	     * A bad header is removed only when no process has the file
@@ -3261,22 +3283,31 @@ ProcessFile(const char *dirPath, const char *name, int top)
 	     * lock as long (#536 review).
 	     */
 	    why[0] = 0;
-	    if (OverHeadBad(fd, group, &oh) &&
-		OverFileFree(fd, path, why, sizeof(why), &failed) &&
-		OverHeadBad(fd, group, &oh)) {
-		removing = 1;
-		if (ForReal && remove(path) != 0)
-		    rmErrno = errno;
+	    status = OverHeadBad(fd, group, &oh);
+	    if (status == OH_BAD && OverFileFree(fd, path, why, sizeof(why), &failed)) {
+		status = OverHeadBad(fd, group, &oh);
+		if (status == OH_BAD) {
+		    removing = 1;
+		    if (ForReal && remove(path) != 0)
+			rmErrno = errno;
+		}
 	    }
+	    readErrno = errno;
 	    close(fd);	/* drops the lock */
-	    if (removing) {
+	    if (status == OH_READ_ERROR) {
+		printf("group %s, file \"%s\" read failed - kept (%s)\n",
+		    group->gr_GroupName, path, strerror(readErrno));
+		++Failures;
+	    } else if (status == OH_UNSUPPORTED) {
+		printf("group %s, file \"%s\" %s - kept\n",
+		    group->gr_GroupName, path,
+		    oh.oh_ByteOrder != OH_BYTEORDER ? "other byte order" :
+		    oh.oh_Version > OH_VERSION ? "newer version" : "unknown version");
+	    } else if (removing) {
 		printf("group %s, file \"%s\" bad file header - removing\n",
 		    group->gr_GroupName,
 		    path
 		);
-		if (oh.oh_Version > OH_VERSION)
-		    printf("   expected version %d, got version %d\n",
-						OH_VERSION, oh.oh_Version);
 		/* as DeleteFile() */
 		if (rmErrno) {
 		    printf("Unable to remove %s: %s\n", path, strerror(rmErrno));
@@ -3624,22 +3655,30 @@ ReaderNowMs(void)
     return((long long)time(NULL) * 1000LL);
 }
 
+/*
+ * getDataEntries() - clean keeps the historical OD_HARTS fallback for a
+ * missing or unfinished index.  With an unsupported header (0) or failed
+ * open or read (-1, errno set), guessing a block size could remove live
+ * data, e.g. block 64 with 64 articles per file (D-352).
+ */
 int
 getDataEntries(const char *path)
 {
-	/*
-	 * over. file	(fixed length file)
-	 */
     OverHead oh;
+    int fd, status, readErrno;
 
-    /*
-     * Only for clean (DataFileStale()): a header that cannot be read gives
-     * OD_HARTS, a guess that is kept as it was (a data file is judged by it;
-     * the file was opened O_RDWR until #537 r6, so a read-only over file
-     * gave the guess too).  Convert reads the header itself and moves
-     * nothing of a group whose header it cannot read.
-     */
-    if (ReadOverHead(path, &oh, NULL, 0) != 0)
+    if ((fd = open(path, O_RDONLY)) < 0)
+	return(errno == ENOENT ? OD_HARTS : -1);
+    status = OverHeadBad(fd, NULL, &oh);
+    readErrno = errno;
+    close(fd);
+    if (status == OH_READ_ERROR) {
+	errno = readErrno;
+	return(-1);
+    }
+    if (status == OH_UNSUPPORTED)
+	return(0);
+    if (status == OH_BAD)
 	return(OD_HARTS);
     return(OverHeadDataEntries(&oh));
 }

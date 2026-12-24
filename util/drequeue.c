@@ -25,6 +25,7 @@ void writeFeedOut(const char *label, const char *file, const char *msgid, const 
 int flushFeeds(int justClose);
 void flushFeedOut(Feed *fe);
 static void openFailed(Feed *fe);
+static int isBlank(const char *field);
 
 void
 Usage(void)
@@ -108,6 +109,13 @@ main(int ac, char **av)
     LoadNewsFeed(0, 1, hlabel);
 
     while (fgets(buf, sizeof(buf), stdin) != NULL) {
+	/*
+	 * A line of up to 8190 bytes fits in buf with its newline.  From
+	 * 8191 bytes on it counts as cut: this is its first part, or it is
+	 * all there (just 8191 bytes) and fgets() stopped before its end.
+	 */
+	int cut = (strchr(buf, '\n') == NULL && !feof(stdin));
+
         s1 = strtok(buf, " \t\n");
         if (s1 == NULL)
             continue;
@@ -133,7 +141,24 @@ main(int ac, char **av)
             if (cSize != NULL && cSize[0] == 'T')
                 cSize = strtok(NULL, "\t\n");
             if (path && offsize && msgid && nglist) {
-                int spamArt = 0;
+                int spamArt = cut ? 0 : -1;	/* no line has it: not known */
+		/*
+		 * diloadfromspool -Q does not know the distribution, the
+		 * path and the type of an article: it writes a blank for
+		 * them, and 0 for the type.  A line may also end before
+		 * them.  FeedWrite() gets NULL for such a value, so that the
+		 * rules of a label that need it do not refuse the article.
+		 *
+		 * Not for a line that was cut: some of its groups may be
+		 * missing too, so it must not get past more rules.  There a
+		 * missing value is no distribution, a path of one element,
+		 * no type and no spam.
+		 */
+		int distKnown = cut || !isBlank(dist);
+		int pathKnown = cut || !isBlank(npath);
+		int typeKnown = cut || (!isBlank(artType) && strtol(artType, NULL, 16) != 0);
+
+		if (dist == NULL) dist = " ";
 		if (npath == NULL) npath = "1";
 		if (headOnly == NULL) headOnly = "0";
 		if (artType == NULL) artType = "000000";
@@ -151,7 +176,10 @@ main(int ac, char **av)
 			cSize != NULL ? cSize : ""
 		    );
 
-    		FeedWrite(0, fwCallBack, msgid, path, offsize, nglist, npath, dist, headOnly, artType, spamArt, lines, -1, -1, cSize);
+    		FeedWrite(0, fwCallBack, msgid, path, offsize, nglist,
+			pathKnown ? npath : NULL, distKnown ? dist : NULL,
+			headOnly, typeKnown ? artType : NULL, spamArt, lines,
+			-1, -1, cSize);
 	    }
 	}
     }
@@ -162,6 +190,13 @@ main(int ac, char **av)
     if (flushFeeds(0) > 0)
 	exit(1);
     exit(0);
+}
+
+/* a field of the SOUT line that is missing or has only blanks */
+static int
+isBlank(const char *field)
+{
+    return(field == NULL || field[strspn(field, " ")] == 0);
 }
 
 int 
