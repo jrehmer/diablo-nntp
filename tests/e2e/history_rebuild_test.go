@@ -37,7 +37,7 @@ func rebuildArt(text string, gz bool) []byte {
 		store = 24 + len(data) // the NUL is not counted here
 	}
 	o := binary.NativeEndian
-	o.PutUint32(h[8:], uint32(strings.Index(text, "\n\n")+2))
+	o.PutUint32(h[8:], uint32(strings.Index(text, "\n\n")+1)) // without the empty line
 	o.PutUint32(h[12:], uint32(len(text)))
 	o.PutUint32(h[16:], uint32(store))
 	return append(append(h, data...), 0)
@@ -442,6 +442,11 @@ func TestHistoryRebuildArticleInText(t *testing.T) {
 	binary.NativeEndian.PutUint32(long[12:], uint32(len(long)-24+6))
 	binary.NativeEndian.PutUint32(long[16:], uint32(len(long)+7))
 	around2 := rebuildArt(outer+string(long), false)
+	// the header length is too large, it takes in the inner one
+	around3 := slices.Clone(around)
+	copy(around3[8:12], around3[12:16])
+	// a header line of a lone CR is not the empty line that ends the header in a text spool
+	cr := rebuildArt(strings.Replace(rebuildText(ids[3]), "Subject:", "\r\nSubject:", 1), false)
 	for _, c := range []struct {
 		name  string
 		parts [][]byte
@@ -450,6 +455,8 @@ func TestHistoryRebuildArticleInText(t *testing.T) {
 	}{
 		{"all whole", [][]byte{before, around, behind}, []int{0, 1, 3}, -1},
 		{"whole, its length leads to the next", [][]byte{before, around2, behind}, []int{0, 1, 3}, -1},
+		{"wrong header length", [][]byte{before, around3, behind}, []int{0, 1, 3}, -1},
+		{"header line of a CR", [][]byte{before, cr}, []int{0, 3}, -1},
 		{"whole, the next is cut", [][]byte{before, around2, behind[:100]}, []int{0, 1}, 2},
 		{"whole, only the header of the next", [][]byte{before, around2, behind[:24]}, []int{0, 1}, 2},
 		{"cut behind the inner one", [][]byte{before, around[:start+len(inner)+4], behind}, []int{0}, 1},

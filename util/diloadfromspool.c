@@ -905,6 +905,15 @@ ScanSpoolFileMap(const char *base, int bytes, int gmt, int iter, char *dpath, ui
 	    int l;
 
 	    /*
+	     * The empty line ends the header, also when ArtHdrLen is too
+	     * large: a line of the body can look like a Message-ID.  (CR LF
+	     * is empty only in wire format, in a text spool it is a CR.)
+	     */
+	    if (artpos[0] == '\n' || ((ah.StoreType & STORETYPE_WIRE) &&
+				artpos[0] == '\r' && artpos[1] == '\n'))
+		break;
+
+	    /*
 	     * Scan line
 	     */
 
