@@ -6,16 +6,16 @@ package e2e
 // process had the file open; the lookups of a running daemon missed groups
 // that are there, and a write made a second record for them.
 //
-// TestKPDBKilledSort and TestKPDBSortInsideLookup compile lib/kpdb.c
-// unchanged with a stand-in for defs.h (kpRelockDefs) and a driver.  The
-// sort runs in a second process, and the driver ends that one with SIGKILL
-// at a fixed store, or runs it at a fixed step of a lookup: no timing is
-// involved.  They need a C compiler and the source tree, see wmCC() and
-// wildmatSource().  TestActiveSortKilled runs dreaderd and dgrpctl on a
-// dactive.kp made as such a kill leaves it.
+// The TestKPDB... tests compile lib/kpdb.c unchanged with a stand-in for
+// defs.h (kpRelockDefs) and a driver.  The sort runs in a second process, and
+// the driver ends that one with SIGKILL at a fixed store, or runs it at a
+// fixed step of a lookup: no timing is involved.  They need a C compiler and
+// the source tree, see wmCC() and wildmatSource().  TestActiveSortKilled runs
+// dreaderd and dgrpctl on a dactive.kp made as such a kill leaves it.
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -57,18 +57,25 @@ func killedSortDriver(t *testing.T) string {
 	return exe
 }
 
+// killedSortExec runs one mode of the driver on the new database db.
+func killedSortExec(exe, db, mode string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, exe, append([]string{mode, db}, args...)...).CombinedOutput()
+	return string(out), err
+}
+
 // killedSortRun runs one mode of the driver on a new database and wants each
 // of the lines in its output.
 func killedSortRun(t *testing.T, exe, mode string, want ...string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, exe, mode, filepath.Join(t.TempDir(), "active.kp")).CombinedOutput()
+	mode, read, _ := strings.Cut(mode, " ")
+	out, err := killedSortExec(exe, filepath.Join(t.TempDir(), "active.kp"), mode, read)
 	if err != nil {
 		t.Fatalf("driver %s: %v\n%s", mode, err, out)
 	}
 	for _, w := range want {
-		if !strings.Contains("\n"+string(out), "\n"+w+"\n") {
+		if !strings.Contains("\n"+out, "\n"+w+"\n") {
 			t.Errorf("no %q in the output:\n%s", w, out)
 		}
 	}
@@ -99,6 +106,41 @@ func TestKPDBKilledSort(t *testing.T) {
 	t.Run("appendlock", func(t *testing.T) {
 		killedSortRun(t, exe, "appendlock", "sort killed, marker set", "create returns 1", "live records 1", "marker cleared")
 	})
+}
+
+// TestKPDBKilledSortMarkerRead (D-572): the "appendlock" case of
+// TestKPDBKilledSort, and the read that tells the writer whether the marker is
+// still in the file does not give it at once. Without an answer the writer
+// must not make a second record:
+//
+//   - interrupted once (EINTR), or only half of it read: the read goes on, and
+//     the record is found;
+//   - it fails (EIO), or is interrupted again and again: the writer ends with
+//     an error that names the file, and the one record is still there.
+func TestKPDBKilledSortMarkerRead(t *testing.T) {
+	exe := killedSortDriver(t)
+	for _, read := range []string{"interrupted", "short"} {
+		t.Run(read, func(t *testing.T) {
+			killedSortRun(t, exe, "appendlock "+read, "sort killed, marker set", "marker read "+read,
+				"create returns 1", "live records 1", "marker cleared")
+		})
+	}
+	for _, read := range []string{"fails", "always-interrupted"} {
+		t.Run(read, func(t *testing.T) {
+			db := filepath.Join(t.TempDir(), "active.kp")
+			out, err := killedSortExec(exe, db, "appendlock", read)
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+				t.Errorf("the writer ended with %v, want exit status 1", err)
+			}
+			if !strings.Contains(out, "marker read "+read) || !strings.Contains(out, "KPDB sort marker read failed for "+db) {
+				t.Errorf("no error for the read of the marker in the output:\n%s", out)
+			}
+			if rec, _, _ := kpRecords(t, db, "z.last"); len(rec) != 1 {
+				t.Errorf("%d live records of z.last, want 1:\n%s", len(rec), strings.Join(rec, "\n"))
+			}
+		})
+	}
 }
 
 // TestKPDBSortInsideLookup (D-572): another process sorts from the first step
@@ -256,8 +298,10 @@ func TestActiveSortKilled(t *testing.T) {
 const killedSortDefs = `
 /* kpdb.c calls these, so the driver can stop it at a store or a step */
 ssize_t ks_pwrite(int fd, const void *buf, size_t len, off_t offset);
+ssize_t ks_pread(int fd, void *buf, size_t len, off_t offset);
 long ks_strtol(const char *s, char **end, int base);
 #define pwrite ks_pwrite
+#define pread ks_pread
 #define strtol ks_strtol
 `
 
@@ -265,6 +309,7 @@ const killedSortMain = `#include "defs.h"
 #include <signal.h>
 #include <sys/wait.h>
 #undef pwrite
+#undef pread
 #undef strtol
 
 KPDB *KPDBOpen(const char *fileName, int oflags);
@@ -286,6 +331,7 @@ static const char *Path;
 static int StoresLeft = -1;		/* sort: SIGKILL after so many stores */
 static void (*AtAppendLock)(void);	/* once, before the append lock is asked for */
 static void (*AtAppendUnlock)(void);	/* once, after it is given back */
+static const char *MarkerRead = "";	/* what the pread() of the marker does */
 static int StepsLeft = -1;		/* lookup: sortNow() before this strtol() */
 
 static void sortNow(void);
@@ -321,6 +367,31 @@ ks_pwrite(int fd, const void *buf, size_t len, off_t offset)
 	    pause();
     }
     return pwrite(fd, buf, len, offset);
+}
+
+/* kpdb.c reads the marker with pread() and nothing else in that place */
+ssize_t
+ks_pread(int fd, void *buf, size_t len, off_t offset)
+{
+    static int said;
+
+    if (*MarkerRead != 0 && offset >= MARKER_OFF && offset < MARKER_OFF + 8) {
+	const char *how = MarkerRead;
+
+	if (!said++)
+	    printf("marker read %s\n", how);
+	fflush(stdout);
+	if (strcmp(how, "short") == 0) {
+	    MarkerRead = "";
+	    len = 4;
+	} else {
+	    if (strcmp(how, "interrupted") == 0)
+		MarkerRead = "";
+	    errno = (strcmp(how, "fails") == 0) ? EIO : EINTR;
+	    return -1;
+	}
+    }
+    return pread(fd, buf, len, offset);
 }
 
 long
@@ -469,6 +540,7 @@ second(const char *newKey, int count, int stores)
 	KPDB *db;
 
 	alarm(30);
+	MarkerRead = "";
 	db = openIt(0);
 	if (newKey != NULL)
 	    KPDBWrite(db, newKey, "NB", "0000000001", 0);
@@ -523,9 +595,11 @@ main(int ac, char **av)
     KPDB *db;
     int r;
 
-    if (ac != 3)
+    if (ac != 3 && ac != 4)
 	return 2;
     Path = av[2];
+    if (ac == 4)
+	MarkerRead = av[3];
     alarm(50);
     db = openIt(O_CREAT);
     append(db, 'm', NOLD);

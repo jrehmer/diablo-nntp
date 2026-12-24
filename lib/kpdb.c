@@ -1325,14 +1325,32 @@ int KPDBLookupBinary(KPDB *kpdb, const char *key, int l, int b, int e);
 /*
  * KPDBSortMarked() - is the marker of a sort in the file?  Read from the
  * file, not from the map, which on OpenBSD does not follow the writes.
+ * Without an answer the miss that asks proves nothing, and a writer would
+ * make a record that may be there: an interrupted or short read is tried
+ * again, any other failure is fatal, as that of a lock is.
  */
+#define KP_READ_TRIES	100
+
 static int
 KPDBSortMarked(KPDB *kpdb)
 {
     char buf[8];
+    size_t len = 0;
+    int tries = 0;
 
-    return(pread(kpdb->kp_Fd, buf, sizeof(buf), C_OFF) == (ssize_t)sizeof(buf) &&
-	memcmp(buf, "0FFFFFFF", sizeof(buf)) == 0);
+    while (len < sizeof(buf)) {
+	ssize_t n = pread(kpdb->kp_Fd, buf + len, sizeof(buf) - len,
+						    C_OFF + (off_t)len);
+
+	if (n > 0) {
+	    len += (size_t)n;
+	} else if (n == 0 || errno != EINTR || ++tries >= KP_READ_TRIES) {
+	    if (n == 0)
+		errno = EIO;
+	    KPDBFatalIO(kpdb, "sort marker read");
+	}
+    }
+    return(memcmp(buf, "0FFFFFFF", sizeof(buf)) == 0);
 }
 
 int
