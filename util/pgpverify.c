@@ -4,24 +4,49 @@
  * pgpverify [-d] [-C diablo.config] [-k keyring] [program [args...]] < control-news-article
  *
  * Extract the X-PGP-Sig header from a news article, rebuild the signed
- * text and check it.  On success print the first word of the signer's
- * user id (e.g. "news.announce.newgroups") and exit 0.
+ * text and check it with GnuPG's gpgv (GnuPG 1.x or 2.x): the signed text
+ * and the signature are written to temporary files and verified as a
+ * detached signature with "gpgv --status-fd", whose GOODSIG line gives the
+ * signer's user ID and whose VALIDSIG line the fingerprint.  PGP 2.x is not
+ * supported (MD5, short RSA keys): a verifier that is not GnuPG (whose name
+ * does not start with "gpg") is refused with exit 2, and so is a good
+ * signature by a version 3 (PGP 2.x) key or made with MD5, which gpgv 1.x
+ * still checks (GpgvInsecure()).
  *
  * path_home comes from diablo.config, found as by the other programs
  * (-C, else DIABLO_CONFIG_PATH, else the built-in default); dreaderd
  * passes its own with -C.  The default keyring and the verifier's HOME
  * are under path_home.
  *
- * By default GnuPG's gpgv (GnuPG 1.x or 2.x) is used: the signed text and
- * the signature are written to temporary files and verified as a detached
- * signature with "gpgv --status-fd", whose GOODSIG line names the signer.
- * When the program given is PGP 2.x ("pgp"), the old clear-signed message
- * is piped into "pgp -f" instead.
+ * On success pgpverify exits 0 and prints the fingerprint of the signing
+ * key's primary key, in upper-case hex without spaces, then one line for
+ * each name a verify-<name> line of dcontrol.ctl can give that key, at most
+ * two, each line the name alone, in this order:
+ *
+ *	the whole user ID that gpgv reports (the key's primary user ID
+ *	unless that is revoked or expired), when a dcontrol.ctl line can
+ *	carry it (PGPUserIdName(): printable ASCII without spaces), e.g.
+ *	"news.announce.newgroups";
+ *	the e-mail address between "<" and ">" at the end of that user ID
+ *	(PGPUserIdAddress()), e.g. "control@eternal-september.org".
+ *
+ * For example:
+ *
+ *	8E181BEF0BE638962C1A5C98FAFE7B550C18C8B7
+ *	news.announce.newgroups
+ *
+ * dreaderd acts on a verify-<name> line when the name is one of these
+ * lines, whichever key in the keyring signed (lib/pgp.c,
+ * PGPSignerMatches()), so every key in the keyring counts for the names
+ * of the user ID gpgv reports for it.
  *
  * Exit status: 0 good signature, 1 no X-PGP-Sig header, 2 malformed
- * header, verifier not runnable, the verifier's exit status cannot be
- * read, bad options, or diablo.config cannot be read, 3 bad or
- * unverifiable signature.
+ * header, verifier not runnable or not GnuPG, the verifier's exit status
+ * cannot be read, a good signature without a VALIDSIG line (no
+ * fingerprint), a good signature by a version 3 key or made with MD5,
+ * bad options, or diablo.config cannot be read, 3 bad or unverifiable
+ * signature (also a VALIDSIG line whose fingerprint cannot be read, or two
+ * signatures).
  *
  * (c)Copyright 1998, Matthew Dillon, All Rights Reserved.  Refer to
  *    the COPYRIGHT file in the base directory of this distribution
@@ -43,9 +68,9 @@ static int CountHeader(const char *name);
 static const char *FindGpgv(void);
 static int VerifyGpgv(char **argv, const char *keyring, const char *version,
 		      char *sheaders, const char *signature);
-static int VerifyPgp2(char **argv, const char *version, char *sheaders,
-		      const char *signature);
 static void PutStripped(FILE *fo, const char *text);
+static int GpgvFingerprint(const char *fields, char *fpr, size_t size);
+static int GpgvInsecure(const char *fields);
 static int WaitChild(pid_t pid, int *wstatus);
 static char *ArtGets(char *buf, size_t size);
 static size_t ArtRead(char *buf, size_t size);
@@ -241,9 +266,17 @@ main(int ac, char **av)
      */
 
     while (ArtGets(buf, sizeof(buf)) != NULL) {
-	int l;
+	int l = strlen(buf);
 
-	if ((l = strlen(buf)) == 1)	/* blank line, end of headers */
+	/*
+	 * Blank line, end of headers: only a newline at the start of a line.
+	 * A line longer than buf comes in pieces (nl is 0 until its newline),
+	 * and the newline left over after a piece that filled buf ends that
+	 * line, not the headers.  dreaderd (dreaderd/control.c) ends the
+	 * headers at the first empty line, and both must split the article
+	 * at the same place: what is verified here is what dreaderd acts on.
+	 */
+	if (nl && l == 1 && buf[0] == '\n')
 	    break;
 
 	/*
@@ -414,10 +447,24 @@ main(int ac, char **av)
 	argv[argcount] = NULL;
     }
 
-    if (strcmp(argv[1], "pgp") == 0)
-	r = VerifyPgp2(argv, version, sheaders, signature);
-    else
-	r = VerifyGpgv(argv, keyring, version, sheaders, signature);
+    /*
+     * GnuPG only: gpgv (gpgv, gpgv1, gpgv2) or gpg, whose name starts with
+     * "gpg".  gpg also trusts the keys in its own keyrings under HOME
+     * (path_home/.gnupg: VerifyGpgv() runs the verifier with
+     * HOME=path_home, NewsHome as read from diablo.config) and reads its
+     * gpg.conf there; gpgv trusts only the keyring it is given
+     * (README.PGP).  PGP 2.x ("pgp") is not supported: it signs
+     * with MD5 and short RSA keys.
+     */
+    if (strcmp(argv[1], "pgp") == 0) {
+	fprintf(stderr, "pgpverify: PGP 2.x is not supported: insecure (MD5, short RSA keys); use gpgv\n");
+	exit(2);
+    }
+    if (strncmp(argv[1], "gpg", 3) != 0) {
+	fprintf(stderr, "pgpverify: the verifier %s is not GnuPG's gpgv or gpg: not supported\n", argv[0]);
+	exit(2);
+    }
+    r = VerifyGpgv(argv, keyring, version, sheaders, signature);
     exit(r);
 }
 
@@ -516,7 +563,9 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
     char *gargv[20];	/* up to 10 from argv, 6 of ours, NULL */
     char *env[2];
     char buf[4096];	/* at most 4095 status bytes per physical line */
-    char signer[4096];
+    char whole[PGP_ADDR_MAX];	/* the signer's whole user ID, when it is a name, or "" */
+    char addr[PGP_ADDR_MAX];	/* the address of the signer's user ID, or "" */
+    char fpr[65];	/* the primary key's fingerprint, from VALIDSIG */
     int mfd;
     int sfd;
     int n;
@@ -524,6 +573,9 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
     int r = 3;
     int line;
     int invalid = 0;
+    int goodsigs = 0;
+    int validsigs = 0;
+    int insecure = 0;		/* GpgvInsecure() of the VALIDSIG line */
     pid_t pid;
     FILE *fo;
     FILE *fi;
@@ -639,7 +691,12 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
 
     /*
      * [GNUPG:] GOODSIG <keyid> <user id>
+     * [GNUPG:] VALIDSIG <fingerprint> ... [<primary key fingerprint>]
      */
+
+    fpr[0] = 0;
+    whole[0] = 0;
+    addr[0] = 0;
 
     if ((fi = fdopen(fds[0], "r")) == NULL) {
 	close(fds[0]);
@@ -656,18 +713,37 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
 	}
 	if (DebugOpt)
 	    fprintf(stderr, ">> %s\n", buf);
-	if (r == 3 && strncmp(buf, "[GNUPG:] GOODSIG ", 17) == 0) {
+	if (strncmp(buf, "[GNUPG:] GOODSIG ", 17) == 0 && ++goodsigs == 1 && r == 3) {
 	    char *uid = strchr(buf + 17, ' ');
-	    char *tok = uid ? strtok(uid, " \t\r\n") : NULL;
 
-	    if (tok && tok[0]) {
-		snprintf(signer, sizeof(signer), "%s", tok);
+	    /*
+	     * The user ID follows the key ID and one space, as gpgv writes it:
+	     * "%" and control characters as %XX, which no name has.  Its names
+	     * are the whole user ID and its address, when a verify- line can
+	     * carry them.
+	     */
+	    if (uid && uid[1]) {
+		PGPUserIdName(uid + 1, whole, sizeof(whole));
+		PGPUserIdAddress(uid + 1, addr, sizeof(addr));
 		r = 0;
 	    }
+	} else if (strncmp(buf, "[GNUPG:] VALIDSIG ", 18) == 0 && ++validsigs == 1) {
+	    if (GpgvFingerprint(buf + 18, fpr, sizeof(fpr)) < 0)
+		invalid = 1;	/* a key we can't name */
+	    else
+		insecure = GpgvInsecure(buf + 18);
 	}
     }
     if (fi != NULL)
 	fclose(fi);
+    /*
+     * One X-PGP-Sig carries one signature.  With more, the user ID and the
+     * fingerprint could come from different keys.
+     */
+    if (goodsigs > 1 || validsigs > 1) {
+	fprintf(stderr, "pgpverify: more than one signature, can't verify\n");
+	invalid = 1;
+    }
     {
 	int status = 0;
 
@@ -684,8 +760,33 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
     }
     if (invalid && r == 0)
 	r = 3;
-    if (r == 0)
-	printf("%s\n", signer);
+    if (r == 0 && fpr[0] == 0) {
+	/* the answer starts with it, and a verify-<fingerprint> line compares it */
+	fprintf(stderr, "pgpverify: %s reported a good signature but no key fingerprint (VALIDSIG): can't verify\n",
+	    argv[0]);
+	r = 2;
+    }
+    if (r == 0 && insecure) {
+	/* not verified, as with PGP 2.x itself: whatever the verifier, never acted on */
+	if (insecure == 1)
+	    fprintf(stderr, "pgpverify: v3 key not supported: insecure (PGP 2.x: MD5, short RSA keys); "
+		"the signing key %s is a version 3 key: can't verify\n", fpr);
+	else if (insecure == 2)
+	    fprintf(stderr, "pgpverify: MD5 signature not supported: insecure; the signature uses "
+		"hash algorithm 1 (MD5): can't verify\n");
+	else
+	    fprintf(stderr, "pgpverify: %s gave no hash algorithm in its VALIDSIG line, so MD5 "
+		"signatures cannot be refused: can't verify\n", argv[0]);
+	r = 2;
+    }
+    if (r == 0) {
+	/* the result is final: the fingerprint, then the names (see the top) */
+	printf("%s\n", fpr);
+	if (whole[0])
+	    printf("%s\n", whole);
+	if (addr[0])
+	    printf("%s\n", addr);
+    }
     if (DebugOpt < 2) {
 	unlink(msgfile);
 	unlink(sigfile);
@@ -694,125 +795,75 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
 }
 
 /*
- * VerifyPgp2() - PGP 2.x: pipe the clear-signed message into "pgp -f"
- *		  and read the signer from its "Good signature from" line.
- *		  As with gpgv, the line counts only when pgp exits 0.
+ * GpgvFingerprint() - the fingerprint of the primary key from the fields of a
+ *		       VALIDSIG status line: the tenth field when gpgv gives it
+ *		       (the signature was made by a subkey, or any gpgv since
+ *		       1.4), else the first (the signing key's).  Upper case,
+ *		       32, 40 or 64 hex digits (32: a version 3 key, which
+ *		       GpgvInsecure() refuses).  -1 when it has no such field.
  */
-
 static int
-VerifyPgp2(char **argv, const char *version, char *sheaders,
-	   const char *signature)
+GpgvFingerprint(const char *fields, char *fpr, size_t size)
 {
-    char buf[8192];
-    char signer[8192];
-    char nhtmp[PATH_MAX];
-    char *env[2];
-    int fds[3] = { -1, -1, -1 };
-    int r = 2;
-    int status = 0;
-    pid_t pid;
-    const char *name;
+    char copy[4096];
+    char *f[10];
+    char *tok;
+    int nf = 0;
+    const char *use;
+    size_t n;
+    size_t i;
 
-    env[0] = nhtmp;
-    env[1] = NULL;
-    snprintf(nhtmp, sizeof(nhtmp), "HOME=%s", NewsHome);	/* path_home */
+    snprintf(copy, sizeof(copy), "%s", fields);
+    for (tok = strtok(copy, " \t\r\n"); tok && nf < 10; tok = strtok(NULL, " \t\r\n"))
+	f[nf++] = tok;
+    if (nf == 0)
+	return(-1);
+    use = (nf == 10) ? f[9] : f[0];
+    n = strspn(use, "0123456789ABCDEFabcdef");
+    if (use[n] != 0 || (n != 32 && n != 40 && n != 64) || n >= size)
+	return(-1);
+    for (i = 0; i < n; ++i)
+	fpr[i] = toupper((unsigned char)use[i]);
+    fpr[n] = 0;
+    return(0);
+}
 
-    pid = RunProgramPipe(fds, RPF_STDOUT|RPF_STDERR, argv, env);
-    if (pid <= 0)
+/*
+ * GpgvInsecure() - whether gpgv reported a good signature that pgpverify
+ *		    refuses as insecure, from the fields of its VALIDSIG
+ *		    status line (GnuPG doc/DETAILS, the same in GnuPG 1.4
+ *		    and 2.x): <signing key fingerprint> <date> <timestamp>
+ *		    <expire> <sig version> <reserved> <pubkey algo> <hash
+ *		    algo> <sig class> [<primary key fingerprint>].  Returns 1
+ *		    for a version 3 (PGP 2.x) key, whose fingerprint has 32
+ *		    hex digits (the signing key's or the primary key's), 2
+ *		    for a signature made with MD5 (hash algorithm 1, RFC 4880
+ *		    9.4), 3 when there is no hash algorithm field to tell,
+ *		    else 0.  gpgv 2.1 and later read no version 3 keys and
+ *		    reject MD5 by default; gpgv 1.x still checks both.
+ */
+static int
+GpgvInsecure(const char *fields)
+{
+    char copy[4096];
+    char *f[10];
+    char *tok;
+    char *end;
+    int nf = 0;
+    int i;
+
+    snprintf(copy, sizeof(copy), "%s", fields);
+    for (tok = strtok(copy, " \t\r\n"); tok && nf < 10; tok = strtok(NULL, " \t\r\n"))
+	f[nf++] = tok;
+    for (i = 0; i < nf; i += 9) {	/* the first field and the tenth */
+	if (strlen(f[i]) == 32 && strspn(f[i], "0123456789ABCDEFabcdef") == 32)
+	    return(1);
+    }
+    if (nf < 8 || !isdigit((unsigned char)f[7][0]))
+	return(3);
+    if (strtol(f[7], &end, 10) == 1 && *end == 0)
 	return(2);
-
-    {
-	FILE *fo = fdopen(fds[1], "w");
-	const char *p;
-
-	if (fo == NULL) {
-	    close(fds[1]);
-	    close(fds[2]);
-	    WaitChild(pid, &status);
-	    return(2);
-	}
-
-	fprintf(fo, "-----BEGIN PGP SIGNED MESSAGE-----\n");
-	fprintf(fo, "\n");
-	fprintf(fo, "X-Signed-Headers: %s\n", sheaders);
-
-	for (name = strtok(sheaders, ","); name; name = strtok(NULL, ",")) {
-	    fprintf(fo, "%s:%s", name, FindHeader(name, "\n"));
-	}
-
-	fprintf(fo, "\n");
-
-	for (p = Body; *p; ) {
-	    const char *eol = strchr(p, '\n');
-	    size_t l = eol ? (size_t)(eol - p + 1) : strlen(p);
-
-	    if (*p == '-')
-		fputs("- ", fo);
-	    fwrite(p, 1, l, fo);
-	    p += l;
-	}
-
-	fprintf(fo, "\n");
-	fprintf(fo, "-----BEGIN PGP SIGNATURE-----\n");
-	fprintf(fo, "Version: %s\n", version);
-	fprintf(fo, "\n");
-
-	for (name = signature; *name; ++name) {
-	    if (*name == ' ' || *name == '\t')
-		continue;
-	    fputc(*name, fo);
-	}
-
-	fprintf(fo, "-----END PGP SIGNATURE-----\n");
-	fclose(fo);
-    }
-
-    {
-	FILE *fi = fdopen(fds[2], "r");
-
-	if (fi == NULL) {
-	    close(fds[2]);
-	    WaitChild(pid, &status);
-	    return(2);
-	}
-	while (fgets(buf, sizeof(buf), fi) != NULL) {
-	    char *good;
-
-	    if (DebugOpt)
-		printf(">> %s", buf);
-	    if (strstr(buf, "Bad signature")) {
-		r = 3;
-		break;
-	    }
-	    if ((good = strstr(buf, "Good signature from"))) {
-		char *tok;
-		good = strchr(good + 19, '"');
-		if (good == NULL)
-		    break;
-		tok = strtok(good + 1, " \"\n");
-		if (tok && tok[0]) {
-		    snprintf(signer, sizeof(signer), "%s", tok);
-		    r = 0;
-		}
-		break;
-	    }
-	}
-	while (fgets(buf, sizeof(buf), fi) != NULL) {
-	    if (DebugOpt)
-		printf(">> %s", buf);
-	}
-	fclose(fi);
-    }
-    if (WaitChild(pid, &status) < 0) {
-	fprintf(stderr, "pgpverify: cannot get the exit status of %s: %s\n",
-	    argv[0], strerror(errno));
-	r = 2;		/* not verified without pgp's exit status */
-    } else if (r == 0 && !(WIFEXITED(status) && WEXITSTATUS(status) == 0)) {
-	r = 3;		/* a good signature line, but pgp did not succeed */
-    }
-    if (r == 0)
-	printf("%s\n", signer);
-    return(r);
+    return(0);
 }
 
 /*

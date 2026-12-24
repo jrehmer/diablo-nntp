@@ -317,6 +317,47 @@ func TestDiabloCtlUnknownStatusSkipsOptionalTrim(t *testing.T) {
 	f.helperGone(t, "diablo", "status")
 }
 
+// A status reply can arrive from a feeder that has already accepted exit.
+// Check all three places that can report a successful start.
+func TestDiabloCtlStartWhileExiting(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		trim   string
+		events string
+	}{
+		{"initial", "no", "status diablo\n"},
+		{"trim", "yes", "status diablo\nstatus diablo\n"},
+		{"after-launch", "no", "status diablo\nstart diablo\nstatus diablo\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCtlFixture(t)
+			f.extra(t, "DIABLO_DKP_TRIM="+tc.trim+"\n")
+			if tc.name != "initial" {
+				f.put(t, "absent", "", 0600)
+			}
+			f.put(t, "bin/dicmd", `#!/bin/sh
+echo "$1 diablo" >>"$CTL_FIXTURE/events"
+if [ -f "$CTL_FIXTURE/absent" ]; then
+ rm -f "$CTL_FIXTURE/absent"
+ exit 1
+fi
+echo "211 Paused=0 Exiting=1 Forks=1 NFds=6 MaxFds=10"
+`, 0700)
+			out, code := f.run(t, "start", "diablo")
+			if code != 1 || !strings.Contains(out, "diablo is still shutting down") {
+				t.Errorf("start: got %d and %q, want 1 and a shutdown warning", code, out)
+			}
+			b, err := os.ReadFile(filepath.Join(f.dir, "events"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(b) != tc.events {
+				t.Errorf("events %q, want %q", b, tc.events)
+			}
+		})
+	}
+}
+
 func TestDiabloCtlOptionalTrimRechecksSelectedDaemon(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -636,20 +677,17 @@ echo "ready diablo"
 
 // The fake client cannot reply before diablo-ctl enters its polling sleep.
 // Thus the old kill-at-zero path cannot pass merely by winning a scheduling
-// race. Locate sleep before adding the fixture wrapper to PATH.
+// race. A shell function also intercepts sleep when the shell has it built in.
 func TestDiabloCtlZeroWaitAllowsOneStatusRequest(t *testing.T) {
 	for _, daemon := range []string{"diablo", "dreaderd"} {
 		t.Run(daemon, func(t *testing.T) {
 			f := newCtlFixture(t)
-			sleeper, err := exec.LookPath("sleep")
-			if err != nil {
-				t.Fatal(err)
-			}
-			sleeper, err = filepath.Abs(sleeper)
-			if err != nil {
-				t.Fatal(err)
-			}
-			f.put(t, "bin/sleep", "#!/bin/sh\n: >\"$CTL_FIXTURE/probe-tick\"\nexec "+ctlShellQuote(sleeper)+" \"$@\"\n", 0700)
+			f.extra(t, `DIABLO_START_WAIT=0
+sleep() {
+ : >"$CTL_FIXTURE/probe-tick"
+ command sleep "$@"
+}
+`)
 			helper := "dicmd"
 			rc := "0"
 			if daemon == "dreaderd" {
@@ -663,7 +701,6 @@ while [ ! -f "$CTL_FIXTURE/probe-tick" ]; do :; done
 echo "ready `+daemon+`"
 exit `+rc+`
 `, 0700)
-			f.extra(t, "DIABLO_START_WAIT=0\n")
 			out, code := f.run(t, "status", daemon)
 			if code != 0 || !strings.Contains(out, "ready "+daemon) {
 				t.Fatalf("zero-wait status: code %d output %q", code, out)
@@ -721,4 +758,44 @@ func TestDiabloCtlZeroStopWaitWithoutPIDDoesNotHideRunningDaemon(t *testing.T) {
 		t.Errorf("zero stop retried or skipped a control request: %q", b)
 	}
 	release()
+}
+
+// Hold the feeder in its cleanup program past both the stop wait and the
+// grace after SIGTERM. The script must report failure and let it finish.
+func TestDiabloCtlSlowFeederCleanup(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "cleanup")
+	body := `#!/bin/sh
+cd "${0%/*}" || exit 1
+: > started
+n=0
+while [ ! -f finish ] && [ "$n" -lt 25 ]; do
+    sleep 1
+    n=$((n + 1))
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := NewSite(t, SiteOptions{Config: map[string]string{"path_shutdown_cleanup": script}})
+	// Use stop so even a broken script cannot launch a second daemon.
+	s.WriteFile(t, "ctl.conf", "DIABLO_BIN="+ctlShellQuote(s.Bin)+"\nDIABLO_STOP_WAIT=3\n")
+	out, code := ctl(t, s, ctlPath(t, s), filepath.Join(s.Dir, "ctl.conf"), "stop", "diablo")
+	if err := os.WriteFile(filepath.Join(dir, "finish"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "started")); err != nil {
+		t.Fatalf("cleanup never started: %v, stop output %q", err, out)
+	}
+	if code != 1 || !strings.Contains(out, "still running after SIGTERM") || strings.Contains(out, "SIGKILL") {
+		t.Errorf("stop must leave the feeder finishing cleanup: code %d, output %q", code, out)
+	}
+	select {
+	case <-s.Proc.Done():
+	case <-time.After(testkit.Deadline()):
+		t.Fatal("feeder did not exit after cleanup was released")
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir, "log", "diablo.pid")); !os.IsNotExist(err) {
+		t.Errorf("feeder did not remove its pid file on exit: %v", err)
+	}
 }

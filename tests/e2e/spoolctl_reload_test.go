@@ -9,6 +9,7 @@ import (
 
 	testkit "github.com/go-while/nntp-testkit"
 	"github.com/go-while/nntp-testkit/client"
+	"github.com/go-while/nntp-testkit/proc"
 )
 
 // TestSpoolCtlBadReloadKeepsRunning (D-175): diablo reloads dspool.ctl when it changes (at
@@ -126,5 +127,51 @@ func TestSpoolCtlBadReloadRetried(t *testing.T) {
 	case <-s.Proc.Done():
 		t.Fatalf("diablo exited\n%s", generalLog(s))
 	default:
+	}
+}
+
+// TestSpoolCtlIncomplete (D-537): a dspool.ctl that is empty, has no expire line, or ends inside
+// its last definition is an error: a program that reads it stops, and a running diablo keeps
+// the configuration it has and goes on storing articles. Before, every article was refused as
+// NoSpool then, and its Message-ID remembered.
+func TestSpoolCtlIncomplete(t *testing.T) {
+	for _, c := range []struct{ name, ctl, want string }{
+		{"empty", "\n", "no expire line"},
+		{"no expire", "spool 00\n    minfree 1m\nend\nmetaspool trad\n    spool 00\nend\n", "no expire line"},
+		{"no end", "spool 00\n    minfree 1m\nend\nmetaspool trad\n    spool 00\n    addgroup *\n", "has no 'end'"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, SpoolCtl: c.ctl})
+			out, err := s.TryRun("diablo", "-d", "-p", PathHost, "-h", PathHost, "-P", s.Addr, "server")
+			if log := generalLog(s); err == nil || !strings.Contains(log, "dspool.ctl: ") || !strings.Contains(log, c.want) {
+				t.Errorf("diablo: %v\n%s\ngeneral.log:\n%s", err, out, log)
+			}
+		})
+	}
+	// With SIGCHLD ignored diablo does not learn how the process ended that checks the file,
+	// unless it sets the default handling at its start. The main process then read the empty
+	// file itself, and ended.
+	for _, name := range []string{"reload", "reload, SIGCHLD ignored"} {
+		t.Run(name, func(t *testing.T) {
+			if testing.Short() {
+				t.Skip("waits for diablo's once-a-minute dspool.ctl check")
+			}
+			t.Parallel()
+			ignored := name != "reload"
+			s := NewSite(t, SiteOptions{NoStart: ignored})
+			if ignored {
+				s.Proc = startOnListener(t, listenOn(t, s), proc.Options{Path: pgpvIgnoreChldWrapper(t),
+					Args: []string{filepath.Join(s.Bin, "diablo"), "-d", "-p", PathHost, "-h", PathHost, "-P", s.Addr, "-b", listenFDArg, "server"},
+					Env:  s.Env, Dir: s.Dir}, s)
+			}
+			time.Sleep(1100 * time.Millisecond) // a new modification time
+			s.WriteFile(t, "dspool.ctl", "")
+			sleepUntilWall(t, time.Now().Truncate(time.Minute).Add(time.Minute+7*time.Second))
+			p := s.Peer(t)
+			feedQueueArticle(t, p)
+			if log := generalLog(s); !strings.Contains(log, "keeping the old spool configuration") {
+				t.Errorf("the refused reload is not logged:\n%s", log)
+			}
+		})
 	}
 }

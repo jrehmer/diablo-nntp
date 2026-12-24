@@ -378,6 +378,14 @@
 #ifndef PGP_VERIFY_ARG0
 #define PGP_VERIFY_ARG0		"pgpverify"
 #endif
+/* the most of pgpverify's answer dreaderd reads: a fingerprint and two names, under 600 bytes */
+#define PGP_SIGNER_MAX		1024
+/*
+ * the size of the buffer for a name of a signer, its user ID or the e-mail
+ * address in it (PGPUserIdName(), PGPUserIdAddress()): a longer name is not
+ * used, as a dcontrol.ctl line (at most 255 characters) could not name it
+ */
+#define PGP_ADDR_MAX		256
 #ifndef SENDMAIL_PATH
 #define SENDMAIL_PATH		"/usr/sbin/sendmail"
 #endif

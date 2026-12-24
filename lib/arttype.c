@@ -1757,7 +1757,10 @@ ArticleTypeEnd(void)
  * longer than the caller's buffer comes in pieces: each but the last
  * through ArticleTypePiece(), the last through ArticleType().  Only state
  * that runs along a line (a quoted-printable escape cut at a piece's end)
- * needs to know; the base64 decoder goes on across lines anyway.
+ * and the blank-line test (an end of line that comes alone after a piece
+ * is not a blank line) know about pieces; the base64 decoder goes on
+ * across lines anyway.  The other line tests do not: the rest of a long
+ * line after a piece is matched as if it began a line of its own.
  */
 static int articleType(char *line, int len, int inheader);
 
@@ -1827,9 +1830,25 @@ articleType(char *line, int len, int inheader)
      * MIME part) settles a base64 Content-Transfer-Encoding: the part is a
      * binary unless its Content-Type is text/ (non-ASCII text is sent this
      * way).  The two headers can come in either order.
+     *
+     * A line of a lone CR is that blank line only after the article's
+     * header (dfeedtest passes a CRLF file's lines with their CR).  In
+     * the article's header (inheader) it is a header line, CR CR LF
+     * from the peer, as for LoadArticle() in diablo: there the header
+     * ends only at the empty line, which comes here with len 0.
+     *
+     * After a piece (PieceMore: the last call was ArticleTypePiece()),
+     * this call is the rest of that line: a line longer than the
+     * caller's buffer whose CRLF (or the first CR of a CR CR LF) falls
+     * on the buffer boundary comes as a full piece and then its end of
+     * line alone (len 0, or the lone CR), which is not the blank line.
+     * Besides the quoted-printable escape above, only this test knows
+     * that it is a rest: the header and body tests below still match
+     * the rest of a long line as if it began a line of its own.
      */
-    if (len == 0 || (len == 1 && *line == '\r')) {
-	if (!HdrBlock && B64Part && !PieceMore && B64Quad == 0 && B64NBits == 0)
+    if (!PieceMore &&
+	    (len == 0 || (len == 1 && *line == '\r' && !inheader))) {
+	if (!HdrBlock && B64Part && B64Quad == 0 && B64NBits == 0)
 	    B64Blank = 1;
 	if (CTCont)
 	    ctFinish();

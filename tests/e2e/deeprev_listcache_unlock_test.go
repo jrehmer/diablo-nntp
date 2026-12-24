@@ -89,7 +89,9 @@ GTOD(struct timeval *tv, void *tz)
 // NNTerminate() gave the read lock back, but left the connection marked as a reader of the
 // cache. When the idle and the session timeout end a connection in the same pass, it runs
 // twice, and the lock count went to -1: from then on the cache was never built again (and a
-// rebuild could free it under a connection that reads it).
+// rebuild could free it under a connection that reads it). Since D-443 it runs only once here:
+// the test shows that a connection closed in the middle of the answer gives the lock back, not
+// that a second NNTerminate() does no harm.
 //
 // The cache answers NEWGROUPS in the order of creation time (groups of the same second in
 // the reverse order), a scan of the group list in its own order: that tells the answers
@@ -99,11 +101,11 @@ GTOD(struct timeval *tv, void *tz)
 // from the cache and the connection holds the read lock), then stops reading; on Linux the
 // server side of the connection must show unsent bytes and the client's unread bytes must
 // stay the same for 600 ms (the reader can write no more: a write would refresh the idle
-// time). Then a preloaded gettimeofday()
+// time), and one check of all descriptors must have run since. Then a preloaded gettimeofday()
 // moves the reader's clock an hour on, past both limits, the reader's next check of all
 // descriptors must find the client past both limits and log one timeout (since D-443 a session
 // past both limits gets one 400, the idle one, after the reply going out, and the connection
-// is closed once its output is out; NNTerminate() runs again on each pass until then). The
+// is closed once its output is out). The
 // answer is still going out, so the session goes on; the clock moves another hour on, the
 // client has taken none of its output in that time, and the next check closes the connection
 // ("timeout output", NNTerminate() with the read lock still held). The client, reading again,
@@ -237,6 +239,19 @@ access 127.0.0.6 rp
 		time.Sleep(2 * time.Second)
 	}
 	got := k
+
+	// The check of all descriptors writes to each client before it looks at its times, and that
+	// write can still find a little room, less than select() waits for: the client would not be
+	// idle then. So one check runs first, with the clock a minute on (it is due every 30 s, and
+	// the clock is looked at every ten passes; each DATE is a pass or more).
+	if err := os.WriteFile(jump, []byte("60"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fill := s.Reader(t)
+	for range 30 {
+		fill.ExpectCmd(111, "DATE")
+	}
+	fill.Close()
 
 	// both limits are past at once
 	if err := os.WriteFile(jump, []byte("3600"), 0o644); err != nil {

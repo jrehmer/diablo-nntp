@@ -7,6 +7,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	testkit "github.com/go-while/nntp-testkit"
 )
 
 func TestAdmBiweeklyAtrimBusy(t *testing.T) {
@@ -70,6 +72,7 @@ func TestDiabloCtlNewHistory(t *testing.T) {
 	out, code := run("start")
 	wantCtl(t, out, code, 1, "start with a required missing history")
 	if !strings.Contains(out, "on a new site only, set DIABLO_REQUIRE_HISTORY=no") ||
+		!strings.Contains(out, "when the first peer connects") ||
 		!strings.Contains(out, "configured msgidhash") || strings.Contains(out, "diload") {
 		t.Errorf("wrong new-site instructions: %s", out)
 	}
@@ -80,7 +83,28 @@ func TestDiabloCtlNewHistory(t *testing.T) {
 	s.WriteFile(t, conf, strings.Replace(s.ReadFile(t, conf), "DIABLO_REQUIRE_HISTORY=yes", "DIABLO_REQUIRE_HISTORY=no", 1))
 	out, code = run("start")
 	wantCtl(t, out, code, 0, "first start with the history guard off")
+	testkit.WaitFor(t, testkit.Deadline(), "dhosts.cache", func() bool {
+		_, err := os.Stat(filepath.Join(s.Dir, "dhosts.cache"))
+		return err == nil
+	})
+	if _, err := os.Stat(hist); !os.IsNotExist(err) {
+		t.Fatalf("expected no history before the first peer connects: %v", err)
+	}
+	peer := s.Peer(t)
+	defer peer.Close()
+	if !strings.HasPrefix(peer.Greeting, "200 ") {
+		t.Fatalf("peer greeting after diablo-ctl start: %q", peer.Greeting)
+	}
+	// dhisctl can create a missing history itself, so check the file first.
+	info, err := os.Stat(hist)
+	if err != nil {
+		t.Fatalf("history after the first peer connects: %v", err)
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		t.Fatalf("expected an initialized history file, got mode %v and size %d", info.Mode(), info.Size())
+	}
 	if header := s.Run(t, "dhisctl", "-h", hist); !strings.Contains(header, "MsgIdHash : siphash\n") {
 		t.Fatalf("wrong new history method: %s", header)
 	}
+	peer.ExpectCmd(205, "QUIT")
 }

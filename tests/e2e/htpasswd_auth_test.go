@@ -155,26 +155,29 @@ access ` + PeerIP + ` others
 	}
 	// a second authdef with the script and another -f file (its own interpreter and file; the
 	// first one a worker loads must not answer for both), for clients from the other address
-	if err := os.WriteFile(htfile2, []byte("carol:"+htVectors[1].hash+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	login2 := func(user, pass string) bool {
-		t.Helper()
-		c := s.dialFrom(t, PeerIP)
-		c.ExpectCmd(381, "AUTHINFO USER %s", user)
-		code, _ := c.Cmd("AUTHINFO PASS %s", pass)
-		c.Close()
-		return code == 281
-	}
-	if !login2("carol", htPass) {
-		t.Error("the authdef with the other -f file did not accept its user")
-	}
-	if login2("newuser", htPass) {
-		t.Error("the authdef with the other -f file answered from the first file")
-	}
-	if !login("newuser", htPass) {
-		t.Error("the first authdef stopped working after the second one was used")
-	}
+	t.Run("second authdef", func(t *testing.T) {
+		perlMultiplicity(t)
+		if err := os.WriteFile(htfile2, []byte("carol:"+htVectors[1].hash+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		login2 := func(user, pass string) bool {
+			t.Helper()
+			c := s.dialFrom(t, PeerIP)
+			c.ExpectCmd(381, "AUTHINFO USER %s", user)
+			code, _ := c.Cmd("AUTHINFO PASS %s", pass)
+			c.Close()
+			return code == 281
+		}
+		if !login2("carol", htPass) {
+			t.Error("the authdef with the other -f file did not accept its user")
+		}
+		if login2("newuser", htPass) {
+			t.Error("the authdef with the other -f file answered from the first file")
+		}
+		if !login("newuser", htPass) {
+			t.Error("the first authdef stopped working after the second one was used")
+		}
+	})
 	// a missing file refuses everybody
 	if err := os.Remove(htfile); err != nil {
 		t.Fatal(err)

@@ -87,7 +87,9 @@ Prototype void OverCacheFdPressure(void);
 Prototype OverInfo *GetOverInfo(const char *group);
 Prototype void PutOverInfo(OverInfo *ov);
 Prototype const char *GetOverRecord(OverInfo *ov, artno_t artno, int *plen, int *aleno, int *plines, TimeRestrict *tr, int *TimeRcvd);
-Prototype OverInfo *FindCanceledMsg(const char *group, const char *msgid, artno_t *partNo, int *pvalidGroups);
+Prototype artno_t CancelScanSize(const char *group, artno_t *pbeg, artno_t *pend);
+Prototype OverInfo *FindCanceledMsg(const char *group, const char *msgid, artno_t *partNo, artno_t *pleft, artno_t beg, artno_t end);
+Prototype OverInfo *FindCanceledMsgAt(const char *group, const char *msgid, artno_t artNo);
 Prototype int CancelOverArt(OverInfo *ov, artno_t artNo);
 
 Prototype int NNTestOverview(Connection *conn);
@@ -403,6 +405,7 @@ NNFeedOverview(Connection *conn)
     char *control = NULL;
     char *supers = NULL;	/* Supersedes */
     int msgidCount = 0;		/* Message-ID: headers seen (D-402) */
+    int msgidCtl = 0;		/* a control byte inside its <...> */
 
     /*
      * Scan headers, look for Newsgroups: line, Subject:, Date:, From:, and
@@ -417,8 +420,17 @@ NNFeedOverview(Connection *conn)
     for (line = art; line < art + artLen; line += l + 1) {
 	for (l = line - art; l < artLen; ++l) {
 	    if (art[l] == '\n') {
+		/*
+		 * A fed article has CR LF line ends: "\r\n" is the blank line
+		 * too, and a body line after it that starts with a space or
+		 * tab is not a continuation of a header.  ExecuteControl()
+		 * (control.c) ends the headers at the same line: else the
+		 * lines after it were read as headers here, and the last
+		 * Control: among them was the one executed.
+		 */
 		if (l + 1 >= artLen || 		/* past end of article	*/
 		    l == line - art || 		/* blank line		*/
+		    (l == line - art + 1 && *line == '\r') || /* CRLF blank line */
 		    (art[l+1] != ' ' && art[l+1] != '\t')  /* !header ext */
 		) {
 		    break;
@@ -450,7 +462,25 @@ NNFeedOverview(Connection *conn)
 		newsgroups = t;
 	    }
 	} else if (ch == 'm' && strncasecmp(line, "Message-ID:", 11) == 0) {
+	    int k;
+
 	    ++msgidCount;
+	    /*
+	     * zallocStrTrim2() drops each CR and LF of the value, so the
+	     * copy of "<a" CR "b@x>" would match an offered "<ab@x>".  Look
+	     * at the bytes between '<' and '>' as they came: a control byte
+	     * or DEL there is refused below, as MsgId() refuses it in a
+	     * command and the feeder compares these bytes as they are.
+	     */
+	    msgidCtl = 0;
+	    for (k = 11; k < l && line[k] != '<'; ++k)
+		;
+	    for (++k; k < l && line[k] != '>'; ++k) {
+		if ((unsigned char)line[k] < 0x20 || line[k] == 0x7f) {
+		    msgidCtl = 1;
+		    break;
+		}
+	    }
 	    zfreeStr(&conn->co_MemPool, &msgid);
 	    msgid = zallocStrTrim2(&conn->co_MemPool, 0, line + 11, l - 11);
 	} else if (ch == 's' && strncasecmp(line, "Subject:", 8) == 0) {
@@ -501,7 +531,7 @@ NNFeedOverview(Connection *conn)
 	} else {
 	    MBLogPrintf(conn, &conn->co_TMBuf, "439 %s\r\n",  conn->co_IHaveMsgId);
 	}
-    } else if (msgidCount != 1 || conn->co_IHaveMsgId == NULL ||
+    } else if (msgidCount != 1 || msgidCtl || conn->co_IHaveMsgId == NULL ||
 	strcmp(msgid, conn->co_IHaveMsgId) != 0
     ) {
 	/*
@@ -511,15 +541,19 @@ NNFeedOverview(Connection *conn)
 	 * another Message-ID than the one the peer offered, which is the
 	 * one a feeder keeps it under in its history.  The feeder's
 	 * LoadArticle() refuses such an article too (MissingHeader,
-	 * MsgIdMismatch).
+	 * MsgIdMismatch).  A control byte inside the header's <...> is
+	 * refused too (msgidCtl): the copy in msgid has its CR and LF
+	 * dropped, so the compare cannot see them.
 	 */
 	const char *why = (msgidCount != 1) ?
-	    "more than one Message-ID header" : "Message-ID mismatch";
+	    "more than one Message-ID header" : msgidCtl ?
+	    "control byte in Message-ID" : "Message-ID mismatch";
 	char logbuf[1024];
 
 	conn->co_Auth.dr_PostFailCount++;
+	/* the header copy can still hold an ESC or other control byte */
 	snprintf(logbuf, sizeof(logbuf), "%s rejected: %s (header %.100s)",
-	    conn->co_IHaveMsgId ? conn->co_IHaveMsgId : "<>", why, msgid);
+	    conn->co_IHaveMsgId ? conn->co_IHaveMsgId : "<>", why, ReplyEcho(msgid));
 	LogCmd(conn, '-', logbuf);
 	if (DRIncomingLogPat != NULL)
 	    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
@@ -565,20 +599,33 @@ NNFeedOverview(Connection *conn)
 	/*
 	 * if it is a control message, we don't really care what the newsgroups
 	 * line says.  instead, we cobble up "control.<type>" or just "control"
+	 *
+	 * <type> is the leading letters of the command, at most 63, in
+	 * small letters, as the feeder takes them for the group it adds
+	 * (ctlAdd() in util/diablo.c: keep the two the same).  This copy of
+	 * the value has no CR or LF (zallocStrTrim2()), and the feeder skips
+	 * them too, so a fold or a CR before the command, or a CR in it,
+	 * gives both the same letters.  Only a value that starts with no
+	 * letter differs: it is filed under "control" here, and the feeder
+	 * adds no group for it.  Nothing else of the value goes in: the name
+	 * is read as a list of groups below, where a comma would start
+	 * another one.
 	 */
 
 	if (conn->co_Flags & COF_WASCONTROL) {
-	    char cmsgtype[64];
-	    char *cptr;
+	    char cmsgtype[8 + 64] = "control.";	/* the letters and a NUL after it */
+	    const char *cptr;
+	    int i = 8;
 
 	    cptr = control;
 	    while (*cptr == ' ' || *cptr == '\t') {
 		cptr++;
 	    }
-	    snprintf(cmsgtype, sizeof(cmsgtype), "control%s%s", *cptr ? "." : "", cptr);
-	    if (((cptr = strchr(cmsgtype, ' '))) || ((cptr = strchr(cmsgtype, '\t')))) {
-		*cptr = '\0';
-	    }
+	    while (i < sizeof(cmsgtype) - 1 && isalpha((unsigned char)*cptr))
+		cmsgtype[i++] = tolower((unsigned char)*cptr++);
+	    if (i == 8)
+		--i;			/* no letters: just "control" */
+	    cmsgtype[i] = '\0';
 	    zfreeStr(&conn->co_MemPool, &newsgroups);
 	    newsgroups = zallocStr(&conn->co_MemPool, cmsgtype);
 	}
@@ -2318,12 +2365,89 @@ OverMsgIdCheck(OverInfo *ov, artno_t artNo, const char *msgid)
 }
 
 /*
- * FindCancelMsgId() - Locate cancel by message-id in group, return OverInfo
+ * cancelRange() - NB and NE of group (ov its index), read under the record
+ *		   lock, NB raised so that the range holds no more numbers
+ *		   than the index has slots, plus one, as the cancel's scan
+ *		   has always looked at.  0 if the record cannot be read.
+ */
+static int
+cancelRange(OverInfo *ov, const char *group, artno_t *pbeg, artno_t *pend)
+{
+    const char *rec;
+    int recLen;
+
+    if ((rec = KPDBReadRecord(KDBActive, group, KP_LOCK_RO, &recLen)) == NULL)
+	return(0);
+    *pbeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
+    *pend = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
+    KPDBUnlock(KDBActive, rec);
+    if (*pend - *pbeg > ov->ov_MaxArts)
+	*pbeg = *pend - ov->ov_MaxArts;
+    return(1);
+}
+
+/*
+ * cancelMatch() - whether the index record of artNo in ov is the article
+ *		   msgid (hv its hash): the record holds artNo, its hash is
+ *		   hv, and its header has msgid or cannot be read
+ *		   (OverMsgIdCheck()).  The slot can be reused while the
+ *		   header is read, so it is checked again after that.
+ */
+static int
+cancelMatch(OverInfo *ov, artno_t artNo, const char *msgid, const hash_t *hv)
+{
+    off_t ovpos = 0;
+    const OverArt *oa = GetOverArt(ov, artNo, &ovpos);
+
+    if (!OA_ARTNOEQ(artNo, oa->oa_ArtNo) ||
+	bcmp(&oa->oa_MsgHash, hv, sizeof(*hv)) != 0 ||
+	OverMsgIdCheck(ov, artNo, msgid) == OMC_OTHER)
+	return(0);
+    oa = GetOverArt(ov, artNo, &ovpos);
+    return(OA_ARTNOEQ(artNo, oa->oa_ArtNo) &&
+	   bcmp(&oa->oa_MsgHash, hv, sizeof(*hv)) == 0);
+}
+
+/*
+ * CancelScanSize() - for a cancel naming group: -1 if group is not in the
+ *		      active file, else the number of index records
+ *		      FindCanceledMsg() would look at to search all of it
+ *		      (0 when it has no index), and in *pbeg and *pend the
+ *		      range of numbers that is (*pend < *pbeg when none).
+ *		      CtlCancel() shares its lookup limit out by these
+ *		      numbers and hands the range to FindCanceledMsg().
+ */
+artno_t
+CancelScanSize(const char *group, artno_t *pbeg, artno_t *pend)
+{
+    int recLen;
+    OverInfo *ov;
+    artno_t artBeg;
+    artno_t artEnd;
+    artno_t n = 0;
+
+    *pbeg = 1;
+    *pend = 0;
+    if (KPDBReadRecord(KDBActive, group, 0, &recLen) == NULL)
+	return(-1);
+    if ((ov = GetOverInfo(group)) != NULL) {
+	if (cancelRange(ov, group, &artBeg, &artEnd) && artEnd >= artBeg) {
+	    n = artEnd - artBeg + 1;
+	    *pbeg = artBeg;
+	    *pend = artEnd;
+	}
+	PutOverInfo(ov);
+    }
+    return(n);
+}
+
+/*
+ * FindCanceledMsg() - Locate cancel by message-id in group, return OverInfo
  *			and article number if found.
  *
- *			Increment *pvalidGroups if the group is valid, leave
- *			alone otherwise.  Whether or not the message-id could
- *			be located.
+ *			Only a group in the active file is looked up
+ *			(CtlCancel() counts the valid groups with
+ *			CancelScanSize()).
  *
  *			An entry with the hash of msgid is the article if its
  *			header has msgid (OverMsgIdCheck()); one whose header
@@ -2332,69 +2456,103 @@ OverMsgIdCheck(OverInfo *ov, artno_t artNo, const char *msgid)
  *			still matches by its hash: see OverMsgIdCheck().
  *			NB and NE are read under the record lock; the scan
  *			(which reads headers) runs after the unlock.
+ *
+ *			*pleft is the number of index records the scan may
+ *			look at, from the group's highest article number
+ *			down (CtlCancel() gives each group its share of the
+ *			cancel's lookup limit); each record looked at counts
+ *			and is taken off *pleft.  When the group has more
+ *			records to look at than that, the scan stops there,
+ *			*pleft is set to -1 and the message-id counts as not
+ *			found in the group.
+ *
+ *			beg and end are the range CancelScanSize() gave
+ *			when the share was set: the scan keeps within it and
+ *			within the range read now, so articles that came in
+ *			since (other feed processes, readerfeedforks) do not
+ *			use up the share and leave the oldest records of the
+ *			range unsearched.  A copy of the target stored after
+ *			that is not seen by this scan, as a copy stored in a
+ *			group already searched is not.
  */
 
 OverInfo * 
-FindCanceledMsg(const char *group, const char *msgid, artno_t *partNo, int *pvalidGroups)
+FindCanceledMsg(const char *group, const char *msgid, artno_t *partNo, artno_t *pleft, artno_t beg, artno_t end)
 {
-    const char *rec;
     int recLen;
-    OverInfo *ov = NULL;
+    OverInfo *ov;
+    artno_t artBeg;
+    artno_t artEnd;
+    hash_t hv;
 
     /*
-     * Only a group in the active file counts as valid and is looked up.
-     * Don't lock the record, meaning that we have to re-read it after
+     * Don't lock the record here, meaning that we have to re-read it after
      * calling GetOverInfo (otherwise someone else can update the numeric
      * fields in the record while we are trying to process them).
      */
 
     *partNo = -1;
 
-    if ((rec = KPDBReadRecord(KDBActive, group, 0, &recLen)) != NULL) {
-
-	++*pvalidGroups;
-
-	if ((ov = GetOverInfo(group)) != NULL) {
-	    hash_t hv = msgidhash(msgid);
-
-	    if ((rec = KPDBReadRecord(KDBActive, group, KP_LOCK_RO, &recLen)) != NULL) {
-		artno_t artBeg;
-		artno_t artEnd;
-
-		artBeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
-		artEnd = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
-		KPDBUnlock(KDBActive, rec);
-
-		if (artEnd - artBeg > ov->ov_MaxArts)
-		    artBeg = artEnd - ov->ov_MaxArts;
-
-		while (artEnd >= artBeg) {
-		    off_t ovpos = 0;
-		    const OverArt *oa = GetOverArt(ov, artEnd, &ovpos);
-
-		    if (OA_ARTNOEQ(artEnd, oa->oa_ArtNo) && 
-			bcmp(&oa->oa_MsgHash, &hv, sizeof(hv)) == 0 &&
-			OverMsgIdCheck(ov, artEnd, msgid) != OMC_OTHER
-		    ) {
-			/* the slot can be reused while the header is read */
-			oa = GetOverArt(ov, artEnd, &ovpos);
-			if (OA_ARTNOEQ(artEnd, oa->oa_ArtNo) &&
-			    bcmp(&oa->oa_MsgHash, &hv, sizeof(hv)) == 0
-			) {
-			    *partNo = artEnd;
-			    break;
-			}
-		    }
-		    --artEnd;
-		} /* while */
+    if (KPDBReadRecord(KDBActive, group, 0, &recLen) == NULL)
+	return(NULL);
+    if ((ov = GetOverInfo(group)) == NULL)
+	return(NULL);
+    hv = msgidhash(msgid);
+    if (cancelRange(ov, group, &artBeg, &artEnd)) {
+	if (artBeg < beg)
+	    artBeg = beg;
+	if (artEnd > end)
+	    artEnd = end;
+	while (artEnd >= artBeg) {
+	    if (*pleft <= 0) {
+		*pleft = -1;	/* its share of the lookup limit */
+		break;
 	    }
-	    if (*partNo == -1) {
-		PutOverInfo(ov);
-		ov = NULL;
+	    --*pleft;
+	    if (cancelMatch(ov, artEnd, msgid, &hv)) {
+		*partNo = artEnd;
+		break;
 	    }
-	} /* if */
+	    --artEnd;
+	}
+    }
+    if (*partNo == -1) {
+	PutOverInfo(ov);
+	ov = NULL;
     }
     return(ov);
+}
+
+/*
+ * FindCanceledMsgAt() - the article artNo of group, if it is msgid, with
+ *			its OverInfo; else NULL.  For a number the Xref: header
+ *			of a copy already found gives (CtlCancel()): the group
+ *			must be in the active file, artNo within its NB..NE
+ *			(as FindCanceledMsg() would look at it), and the index
+ *			record must pass the same check as in the scan
+ *			(cancelMatch()).  It looks at that one record only.
+ */
+
+OverInfo *
+FindCanceledMsgAt(const char *group, const char *msgid, artno_t artNo)
+{
+    int recLen;
+    OverInfo *ov;
+    artno_t artBeg;
+    artno_t artEnd;
+    hash_t hv;
+
+    if (artNo < 1 || KPDBReadRecord(KDBActive, group, 0, &recLen) == NULL)
+	return(NULL);
+    if ((ov = GetOverInfo(group)) == NULL)
+	return(NULL);
+    hv = msgidhash(msgid);
+    if (cancelRange(ov, group, &artBeg, &artEnd) &&
+	artNo >= artBeg && artNo <= artEnd &&
+	cancelMatch(ov, artNo, msgid, &hv))
+	return(ov);
+    PutOverInfo(ov);
+    return(NULL);
 }
 
 /*

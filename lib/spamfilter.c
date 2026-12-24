@@ -634,7 +634,7 @@ spamFilterTable(time_t t, FilterInfo *fi, hash_t mhv, md5hash_t *hv, int lines)
 
     if (f->f_Hash.h1 == hv->h1 &&
 	f->f_Hash.h2 == hv->h2 &&
-	(lines == 0 || (f->f_Lines == lines))
+	f->f_Lines == lines
     ) {
 	/*
 	 * same-slot, valid.

@@ -148,7 +148,7 @@ func TestAccessCacheMapFails(t *testing.T) {
 			if err := os.WriteFile(flag, nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			s.WriteFile(t, "dreader.access", accessSetB)
+			writeAccessAtomic(t, s, accessSetB)
 			prefix := "Unable to map access cache " + filepath.Join(s.Dir, name) + " ("
 			const suffix = "), keeping the one loaded; tried again on the next check"
 			testkit.WaitFor(t, 15*time.Second, "the failed map of "+name+" in the log", func() bool {

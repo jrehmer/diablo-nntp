@@ -73,11 +73,10 @@ func runPgpverify(t *testing.T, art []byte) (string, string, int) {
 // its signer, and refuses everything where the text it verifies could differ from what
 // dreaderd acts on: a changed signed header, a signed header (or X-PGP-Sig) that occurs
 // twice in any letter case, a NUL byte, a bare CR. Without the fixes for GHSA-3g54-68r8-rx6c
-// the duplicate-header and NUL cases verified as good. Skipped without gpgv.
+// the duplicate-header and NUL cases verified as good. Skipped without gpgv, and without one that
+// can check the ed25519 key of testdata/pgp (GnuPG 2.1 or later, sigNeedEd25519).
 func TestPgpverify(t *testing.T) {
-	if !haveGpgv() {
-		t.Skip("no gpgv")
-	}
+	sigNeedEd25519(t)
 	good := pgpGoodArt
 	head, body, ok := bytes.Cut(good, []byte("\n\n"))
 	if !ok {
@@ -87,6 +86,7 @@ func TestPgpverify(t *testing.T) {
 		return []byte(string(head) + "\n" + h + "\n\n" + string(body))
 	}
 	const signer = "news.announce.newgroups"
+	const fpr = "5796CC52EA2C06C8DD524466655E2D42909E98BC" // of the key in testdata/pgp/trustedkeys.gpg
 	cases := []struct {
 		name     string
 		art      []byte
@@ -110,8 +110,10 @@ func TestPgpverify(t *testing.T) {
 			if code != c.code {
 				t.Errorf("exit status %d, want %d (stdout %q, stderr %q)", code, c.code, out, errOut)
 			}
-			if c.accepted && strings.TrimSpace(out) != signer {
-				t.Errorf("stdout %q, want the signer %q", out, signer)
+			// the fingerprint, then the whole user ID as a name
+			want := fpr + "\n" + signer + "\n"
+			if c.accepted && out != want {
+				t.Errorf("stdout %q, want %q", out, want)
 			}
 			if !c.accepted && out != "" {
 				t.Errorf("stdout %q, want nothing (lib/pgp.c takes any output as a good signature)", out)
@@ -127,6 +129,10 @@ func TestPgpverify(t *testing.T) {
 // status line is treated as one line. A local verifier stub isolates the
 // status parser from key generation and gpgv version differences; this does
 // not establish whether a real gpgv can emit a UID this long.
+// The stub is named gpgv-status (pgpverify runs GnuPG only) and reports the
+// fingerprint too (VALIDSIG); the user ID ends with an address, which
+// pgpverify prints only when it read the line whole (the user ID itself is
+// too long to be a name).
 func TestPgpverifyStatusLineBoundaries(t *testing.T) {
 	const keyID = "0123456789ABCDEF"
 	for _, tc := range []struct {
@@ -139,9 +145,10 @@ func TestPgpverifyStatusLineBoundaries(t *testing.T) {
 	} {
 		n := tc.uidLen
 		t.Run(fmt.Sprintf("uid-%d", n), func(t *testing.T) {
-			uid := strings.Repeat("a", n)
-			verifier := filepath.Join(t.TempDir(), "status-verifier")
-			script := "#!/bin/sh\nprintf '%s\\n' '[GNUPG:] GOODSIG " + keyID + " " + uid + "'\n"
+			uid := strings.Repeat("a", n-16) + " <a@example.org>"
+			verifier := filepath.Join(t.TempDir(), "gpgv-status")
+			script := "#!/bin/sh\nprintf '%s\\n' '[GNUPG:] GOODSIG " + keyID + " " + uid + "'\n" +
+				"echo '[GNUPG:] VALIDSIG " + pgpvKeyFpr + " 2026-12-08 1796731200 0 4 0 22 10 01 " + pgpvKeyFpr + "'\n"
 			if err := os.WriteFile(verifier, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -153,8 +160,8 @@ func TestPgpverifyStatusLineBoundaries(t *testing.T) {
 				if err != nil {
 					t.Fatalf("pgpverify: %v, output %q", err, out)
 				}
-				if string(out) != uid+"\n" {
-					t.Errorf("signer length %d, want %d (output %q)", len(bytes.TrimSpace(out)), n, out)
+				if want := pgpvKeyFpr + "\na@example.org\n"; string(out) != want {
+					t.Errorf("user ID length %d: output %q, want %q", n, out, want)
 				}
 			} else {
 				var exitErr *exec.ExitError
@@ -169,7 +176,7 @@ func TestPgpverifyStatusLineBoundaries(t *testing.T) {
 	}
 
 	t.Run("bad-signature", func(t *testing.T) {
-		verifier := filepath.Join(t.TempDir(), "status-verifier")
+		verifier := filepath.Join(t.TempDir(), "gpgv-status")
 		script := "#!/bin/sh\nprintf '%s\\n' '[GNUPG:] BADSIG " + keyID + " signer'\nexit 1\n"
 		if err := os.WriteFile(verifier, []byte(script), 0o755); err != nil {
 			t.Fatal(err)

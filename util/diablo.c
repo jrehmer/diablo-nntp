@@ -110,6 +110,7 @@ void ArticleFileClose(int i);
 void ArticleFileTrunc(int artFd, off_t bpos);
 void ArticleFileSetSize(int artFd);
 void ngAddControl(char *nglist, int ngSize, const char *ctl);
+int ctlAdd(char *control, int ctlSize, const char *s, int n);
 int ngAdd(char *nglist, int ngSize, const char *s, int n, int sep, int lineEnd);
 int ngAddFolded(char *nglist, int ngSize, const char *s, int n, int lineEnd);
 int xrefAdd(char *xref, int *xrefLen, int xrefSize, const char *s, int n, int sep);
@@ -184,6 +185,7 @@ MemPool	*ParProcMemPool;
 int	ReadOnlyCxn = 0;		/* Read-only client connection */
 int	ReadOnlyMode = 0;		/* Server switched to RO mode */
 pid_t	HostCachePid = 0;
+int	HostCacheFailed = 0;	/* exit status of the last rebuild */
 time_t	SpoolAllocTime = 0;
 
 FILE	*PathFd = NULL;
@@ -237,6 +239,12 @@ main(int ac, char **av)
 {
     char *op = NULL;
     int passedfd = -1;
+
+    /*
+     * diablo waits for its child processes (sessions, the host cache, the
+     * check of dspool.ctl), so it uses the default SIGCHLD handling
+     */
+    signal(SIGCHLD, SIG_DFL);
 
     /*
      * On many modern UNIX systems, buffers for stdio are not allocated
@@ -985,16 +993,26 @@ DiabloServer(int lfd)
 
     LoadSpoolCtl(0, 1);		/* check spool partitions if specified */ 
     LoadNewsFeed(0, 1, NULL);
+    if (NewsFeedFailed)
+	StartFailed("dnewsfeeds, or a file it includes, cannot be read");
 
     {
 	struct stat st;
 
-	HostCachePid = LoadHostAccess(time(NULL), 1, DOpts.HostCacheRebuildTime);
+	HostCachePid = LoadHostAccess(time(NULL), 1, DOpts.HostCacheRebuildTime, lfd, ufd);
 	if (stat(PatDbExpand(DHostsCachePat), &st) < 0) {
+	    int status = -1;	/* no child, or its status is not known */
+
 	    logit(LOG_INFO, "No host cache - waiting for build to complete");
-	    waitpid(HostCachePid, NULL, 0);
+	    while (HostCachePid > 0 &&
+			waitpid(HostCachePid, &status, 0) < 0 && errno == EINTR)
+		;
+	    if (status != 0)
+		StartFailed("no host cache, and it cannot be made");
 	    HostCachePid = 0;	/* reaped here; let the main loop rebuild again */
-	    logit(LOG_INFO, "Host cache rebuild complete");
+	    /* if not, another process makes it now; the main loop looks again */
+	    if (stat(PatDbExpand(DHostsCachePat), &st) == 0)
+		logit(LOG_INFO, "Host cache rebuild complete");
 	}
     }
 
@@ -1035,8 +1053,15 @@ DiabloServer(int lfd)
 
 	LoadSpoolCtl(t, 0);	/* check spool partitions if specified */ 
 	LoadNewsFeed(t, 0, NULL);
+	/* a rebuild that failed is tried again after a minute (D-536) */
+	if (HostCachePid < 0) {		/* fork() failed: no child */
+	    HostCachePid = 0;
+	    HostCacheFailed = 1;
+	}
 	if (HostCachePid == 0)
-	    HostCachePid = LoadHostAccess(t, 0, DOpts.HostCacheRebuildTime);
+	    HostCachePid = LoadHostAccess(t, 0,
+		(HostCacheFailed && DOpts.HostCacheRebuildTime > 60) ?
+					60 : DOpts.HostCacheRebuildTime, lfd, ufd);
 
 	n = select(MaxFds, &rfds, NULL, NULL, &tv);
 
@@ -1072,12 +1097,14 @@ DiabloServer(int lfd)
 
 	{
 	    pid_t pid;
+	    int status;
 
-	    while ((pid = wait3(NULL, WNOHANG, NULL)) > 0) {
+	    while ((pid = wait3(&status, WNOHANG, NULL)) > 0) {
 		int i;
 
 		if (pid == HostCachePid) {
 		    HostCachePid = 0;
+		    HostCacheFailed = status;
 		    continue;
 		}
 
@@ -1162,10 +1189,15 @@ pidFileIsOurs(void)
 
 /*
  * DOXCLIENT()	- handle the XCLIENT command loop.
+ *
+ *	res has room for ressize bytes: a sockaddr_storage, or in a build
+ *	without INET6 a sockaddr_in, which cannot hold an IPv6 address.  An
+ *	address that does not fit is refused with a 501 like the other bad
+ *	xclient lines, and the loop waits for the next line.
  */
 
 void
-DoXClient(FILE *fp, struct sockaddr *res, char *ipst)
+DoXClient(FILE *fp, struct sockaddr *res, socklen_t ressize, char *ipst)
 {
     char buf[256];
     struct addrinfo *ai, hints;
@@ -1215,6 +1247,11 @@ DoXClient(FILE *fp, struct sockaddr *res, char *ipst)
 	if (strlen(addr) >= sizeof(PeerIpName)) {
 	    freeaddrinfo(ai);
 	    xfprintf(fp, "501 numeric address too long\r\n");
+	    continue;
+	}
+	if (ai->ai_addrlen > ressize) {
+	    freeaddrinfo(ai);
+	    xfprintf(fp, "501 address family not supported\r\n");
 	    continue;
 	}
 	memcpy(res, ai->ai_addr, ai->ai_addrlen);
@@ -1432,7 +1469,8 @@ DoAccept(int lfd)
 		    sigprocmask(SIG_SETMASK, &forkSaved, NULL);
 
 		flushFeeds(1);	/* close feed descriptors without flushing */
-		CloseIncomingLog();
+		/* 0: a "|prog" log program belongs to the master (D-539) */
+		CloseIncomingLog(0);
 		ClosePathLog(0);
 		CloseArtLog(0);
 		DiabFilterClose(0);
@@ -1440,7 +1478,13 @@ DoAccept(int lfd)
 		if (HasStatusLine)
 		    stprintf("%s", addrst);
 
-		CloseLog(NULL, 1);
+		CloseLog(NULL, 0);
+		/*
+		 * The loop below closes the descriptor of syslog() too: without
+		 * closelog() a later syslog() writes to whatever has its number
+		 * then, such as the peer's connection (D-540).
+		 */
+		closelog();
 		CloseRetain();
 
 		for (i = 0; i < MaxFds; ++i) {
@@ -1493,9 +1537,9 @@ authenticate:
 			exit(1);
 		    }
 #ifdef INET6
-		    DoXClient(fp, (struct sockaddr *)&res, addrst);
+		    DoXClient(fp, (struct sockaddr *)&res, sizeof(res), addrst);
 #else
-		    DoXClient(fp, (struct sockaddr *)&asin, addrst);
+		    DoXClient(fp, (struct sockaddr *)&asin, sizeof(asin), addrst);
 #endif
 		    goto authenticate;
 		}
@@ -2020,31 +2064,45 @@ flushFeeds(int justClose)
 void
 flushFeedOut(Feed *fe)
 {
+    const char *removed = NULL;
+
     /*
-     * Lines kept by flushFeeds() after a failed write: open the queue file
-     * again.  No log here, the failure is logged once below.
+     * The file has been removed since: dspoolout renamed it and dnewslink
+     * was done with it before the flush came.  Nothing reads what is
+     * written there now, so the lines go to the queue file of now.  If the
+     * file ends in the first part of a line (fe_Partial bytes), that line is
+     * written again as a whole.
      */
-    /*
-     * The file ends in the first part of a line (fe_Partial bytes) and
-     * has been removed since: dspoolout renamed it and dnewslink was done
-     * with it.  Nothing reads the rest of the line there, so the line is
-     * written again as a whole, with the lines after it, to the queue file
-     * of now.
-     */
-    if (fe->fe_Partial && fe->fe_Fd >= 0) {
+    if (fe->fe_BufIdx && fe->fe_Fd >= 0) {
 	struct stat st;
 
 	if (fstat(fe->fe_Fd, &st) == 0 && st.st_nlink == 0) {
-	    logit(LOG_NOTICE, "%s: queue file was removed with a line cut, writing the line again",
-								fe->fe_Label);
+	    removed = fe->fe_Partial ?
+		"with a line cut, writing the line again" :
+		"before a flush, going on in a new one";
 	    close(fe->fe_Fd);
 	    fe->fe_Fd = -1;
 	    fe->fe_Partial = 0;
 	}
     }
-    if (fe->fe_BufIdx && fe->fe_Buf && fe->fe_Fd < 0)
+    /*
+     * No queue file: it was removed (above), or flushFeeds() kept the lines
+     * after a failed write.  A failure is logged once, here or below, until
+     * the feed is written again.
+     */
+    if (fe->fe_BufIdx && fe->fe_Buf && fe->fe_Fd < 0) {
 	fe->fe_Fd = xopen(O_APPEND|O_RDWR|O_CREAT, 0644, "%s/%s",
 				PatExpand(DQueueHomePat), fe->fe_Label);
+	if (fe->fe_Fd >= 0) {
+	    if (removed != NULL)
+		logit(LOG_NOTICE, "%s: queue file was removed %s",
+						fe->fe_Label, removed);
+	} else if (fe->fe_Failed == 0) {
+	    fe->fe_Failed = 1;
+	    logit(LOG_ERR, "Unable to open/create dqueue entry for %s (%s)",
+						fe->fe_Label, strerror(errno));
+	}
+    }
     if (fe->fe_BufIdx && fe->fe_Buf && fe->fe_Fd >= 0) {
 	/*
 	 * flush buffer.  If the write fails, we undo it to ensure
@@ -2312,16 +2370,33 @@ DoSession(int fd, int count)
 	/*
 	 * A long-lived connection takes dnewsfeeds changes (GLOBAL and
 	 * IFILTER entries, its own label) within a minute, before this
-	 * command is answered.  Until now the process reloaded only when
-	 * it received an article (LoadArticle(), FeedAdd()), so a peer
-	 * whose offers are all refused kept the rules of its connect time.
-	 * The same load as LoadArticle() and FeedAdd() make (all labels,
-	 * hlabel NULL): a label-only load here would use up the minute's
-	 * check, and the article would be measured with the largest
-	 * textbinary limit of the master's older file.  LoadNewsFeed()
-	 * uses strtok(): call it before the command line is split.
+	 * command is answered, also when all its offers are refused.  It
+	 * is loaded only here, so one version of it decides about the
+	 * whole command and its article.  All labels (hlabel NULL): a
+	 * label-only load would use up the minute's check, and an article
+	 * would be measured with the largest textbinary limit of the
+	 * master's older file.  LoadNewsFeed() uses strtok(): call it
+	 * before the command line is split.
 	 */
 	LoadNewsFeed(time(NULL), 0, NULL);
+
+	/*
+	 * Without its label the connection has no filter and offerfilter
+	 * lines left.  A new connection is refused then, so this one ends
+	 * (D-478).
+	 */
+	{
+	    int none = 0;	/* maxconnect was checked at the start */
+
+	    if (FeedValid(HLabel, &none) == FEED_MISSINGLABEL) {
+		logit(LOG_NOTICE, "%s: label %s is no longer in dnewsfeeds, closing the connection addr=%s",
+		    HName, HLabel, HAddr);
+		xfprintf(fo, "400 %s: feed configuration changed, closing the connection\r\n",
+		    DOpts.FeederHostName);
+		fflush(fo);
+		break;
+	    }
+	}
 
 	cmd = strtok(buf, " \t\r\n");
 
@@ -2347,7 +2422,7 @@ DoSession(int fd, int count)
 	    if (msgarg == NULL || msgarg[strspn(msgarg, " \t")] == 0) {
 		xfprintf(fo, "501 Syntax error: message-id required\r\n");
 	    } else if (strcmp(msgid, "<>") == 0) {
-		xfprintf(fo, "435 %s Bad Message-ID\r\n", msgidbuf);
+		xfprintf(fo, "435 %s Bad Message-ID\r\n", ReplyEcho(msgidbuf));
 	    } else if (ArtHashIsFiltered(msgid)) {
 		LogIncoming("%s - %s %s", HLabel, msgid, "IFILTER");
 		xfprintf(fo, "435 %s\r\n", msgid);
@@ -2384,7 +2459,7 @@ DoSession(int fd, int count)
 #endif  /* DO_PCOMMIT_POSTCACHE */
 #if USE_OFFER_FILTER
 	    } else if (OfferIsFiltered(HLabel, msgid)) {
-		xfprintf(fo, "435 %s Unwanted\r\n", msgidbuf);
+		xfprintf(fo, "435 %s Unwanted\r\n", ReplyEcho(msgidbuf));
 		DoArtStats(STATS_REFUSED, STATS_REF_BADMSGID, 0);
 #endif  /* USE_OFFER_FILTER */
 	    } else {	/* Not found in history or pre/post commit cache */
@@ -2468,7 +2543,7 @@ DoSession(int fd, int count)
 	    if (msgarg == NULL || msgarg[strspn(msgarg, " \t")] == 0) {
 		xfprintf(fo, "501 Syntax error: message-id required\r\n");
 	    } else if (strcmp(msgid, "<>") == 0) {
-		xfprintf(fo, "438 %s Bad Message-ID\r\n", msgidbuf);
+		xfprintf(fo, "438 %s Bad Message-ID\r\n", ReplyEcho(msgidbuf));
 		DoArtStats(STATS_REFUSED, STATS_REF_BADMSGID, 0);
 	    } else if (ArtHashIsFiltered(msgid)) {
 		LogIncoming("%s - %s %s", HLabel, msgid, "IFILTER");
@@ -2507,7 +2582,7 @@ DoSession(int fd, int count)
 #endif  /* DO_PCOMMIT_POSTCACHE */
 #if USE_OFFER_FILTER
 	    } else if (OfferIsFiltered(HLabel, msgid)) {
-		xfprintf(fo, "438 %s Unwanted\r\n", msgidbuf);
+		xfprintf(fo, "438 %s Unwanted\r\n", ReplyEcho(msgidbuf));
 		DoArtStats(STATS_REFUSED, STATS_REF_BADMSGID, 0);
 #endif  /* USE_OFFER_FILTER */
 	    } else {
@@ -3099,7 +3174,7 @@ DoSession(int fd, int count)
  * is the first artHdrLen bytes, the empty line after it follows.  Returns
  * the number of bytes sent.
  *
- * The article goes out as the peer sent it, dot-stuffed already, except
+ * The article goes out as it is stored, dot-stuffed already, except
  * as follows, so that a receiver that ends lines only at CRLF (RFC 3977
  * 3.1.1) and one that ends them at any LF read the same lines (see
  * WireBareLF()):
@@ -3113,6 +3188,9 @@ DoSession(int fd, int count)
  *    "." is stuffed, and so is a "." that starts the body after an empty
  *    line that was a bare LF.  The stored terminator is not stuffed, and
  *    a bare LF just before it goes out as CRLF (WireTerminator()).
+ *  - a line of "." and a bare LF, in the header or the body of an article
+ *    stored before the feeder took the dot off it, goes out as ".." CRLF:
+ *    it would end the article (WireLoneDot()).
  */
 static int
 SendWireArticle(const char *art, int size, uint32 artHdrLen, FILE *fo,
@@ -3141,6 +3219,8 @@ SendWireArticle(const char *art, int size, uint32 artHdrLen, FILE *fo,
     if (doHead) {
 	for (b = 0; (i = WireBareLF(art, b, hdrLen, 0)) >= 0; b = i + 1) {
 	    bytes += fwrite(art + b, 1, i - b, fo);
+	    if (WireLoneDot(art, i))
+		bytes += fwrite(".", 1, 1, fo);
 	    bytes += fwrite("\r\n", 1, 2, fo);
 	    if (i + 1 < hdrLen && art[i + 1] == '.')
 		bytes += fwrite(".", 1, 1, fo);
@@ -3172,7 +3252,9 @@ SendWireArticle(const char *art, int size, uint32 artHdrLen, FILE *fo,
 	bytes += fwrite(".", 1, 1, fo);
     for (; (i = WireBareLF(art, b, t, 1)) >= 0; b = i + 1) {
 	bytes += fwrite(art + b, 1, i - b, fo);
-	bytes += fwrite("\r\n.", 1, 3, fo);
+	if (WireLoneDot(art, i))
+	    bytes += fwrite(".", 1, 1, fo);
+	bytes += fwrite("\r\n.", 1, (i + 1 < t && art[i + 1] == '.') ? 3 : 2, fo);
     }
     if (t < size && t > b && WireBareLF(art, t - 1, t, 0) >= 0) {
 	bytes += fwrite(art + b, 1, t - 1 - b, fo);
@@ -3369,6 +3451,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	DistScan distScan;	/* what DistributionAdd() keeps from line to line */
 	int pathFolded = 0;	/* the header line before was Path: or its continuation (D-405) */
 	PathScan pathScan;	/* what pathAdd() keeps from line to line */
+	int ctlFolded = 0;	/* control takes more of the Control: header (a piece of its line or a continuation line) */
 	int xrefLen = 0;	/* strlen(xrefdata) */
 	int bytes;
 	int compressedSize = -1;
@@ -3378,8 +3461,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 #endif
 	int responded = 0;
 	int headerEndLine;
-	int bodyLines = 0;
-	int artLines = 0;	/* body lines, for the queue's L<lines> */
+	int artLines = 0;	/* body lines, for the queue's L<lines> and the spam filter */
 	int addRejectToHistory = 0;
 	int hdrReferences = 0;	/* a References: header (no NoCeM notice) */
 	char ncmTmp[PATH_MAX];	/* a NoCeM notice saved for dnocem (F-04) */
@@ -3464,11 +3546,6 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 
 	if (DOpts.FeederArtTypes && artType != NULL) {
 	    arttype = ARTTYPE_DEFAULT;
-	    /*
-	     * The limits of dnewsfeeds as they are now, not as they were
-	     * at the last article: FeedAdd() reloads it only after one
-	     */
-	    LoadNewsFeed(t, 0, NULL);
 	    ArticleTypeTextBinary(FeedTextBinaryMax());
 	    InitArticleType();
 	}
@@ -3570,12 +3647,16 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	    /*
 	     * Look for dot escape.  bytes may be 0 after this.  NOTE! 
 	     * THERE IS NO TERMINATOR
+	     *
+	     * The first dot of a line is taken off, whatever follows it, as
+	     * every receiver of the article does (RFC 3977 3.1.1), with
+	     * wireformat on as well: ".Subject: x" is the Subject header
+	     * for the code below, and "." with a bare LF an empty line.
+	     * Where the line is stored it gets a dot again if it needs one.
 	     */
-	    if (!DOpts.WireFormat) {
-		if (lastCrlf && *p == '.') {
-		    ++p;
-		    --bytes;
-		}
+	    if (lastCrlf && *p == '.') {
+		++p;
+		--bytes;
 	    }
 
 	    if (artError != 0)
@@ -3589,13 +3670,17 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		 * The line without its end of line.  A piece of a long line
 		 * (the buffer was full, no newline yet) is passed whole: a
 		 * base64 text part is decoded across the pieces and must not
-		 * lose a character.
+		 * lose a character.  Without wireformat the CRLF is already
+		 * an LF here, so a CR before it is part of the line: a header
+		 * line of a lone CR (CR CR LF from the peer) is passed as
+		 * that CR, as with wireformat on, and does not look like the
+		 * empty line that ends the header block.
 		 */
 		int alen = bytes;
 
 		if (thisNl) {
 		    --alen;
-		    if (alen > 0 && p[alen - 1] == '\r')
+		    if (DOpts.WireFormat && alen > 0 && p[alen - 1] == '\r')
 			--alen;
 		}
 		if (thisNl)
@@ -3653,6 +3738,9 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    if (pathFolded && pathAdd(&pathScan, npath, sizeof(npath),
 						p, bytes, PATH_PIECE))
 			artError |= LAERR_PATHTAB;
+		    /* the rest of a Control: line or its continuation */
+		    if (ctlFolded)
+			ctlFolded = ctlAdd(control, sizeof(control), p, bytes);
 		    bwrite(buffer, p, bytes);
 		    /* the rest of a Newsgroups: line, or of its continuation */
 		    if (ngPiece)
@@ -3680,8 +3768,9 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		 * part of its list (RFC 5536 3.2.4 allows FWS, a fold, around
 		 * the commas; D-392), when that is Path:, its path elements
 		 * are part of the path (RFC 5536 3.1.5 allows FWS between
-		 * them; D-405), and when that is Xref:, its entries are part
-		 * of the value that syncs NX.  The line itself is written
+		 * them; D-405), when that is Xref:, its entries are part
+		 * of the value that syncs NX, and when that is Control:, the
+		 * command may start there.  The line itself is written
 		 * thru: it matches none of the headers below.
 		 */
 		if (bytes && (p[0] == ' ' || p[0] == '\t')) {
@@ -3702,16 +3791,28 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    if (pathFolded && pathAdd(&pathScan, npath, sizeof(npath),
 						p, bytes, PATH_FOLD))
 			artError |= LAERR_PATHTAB;
+		    if (ctlFolded)
+			ctlFolded = ctlAdd(control, sizeof(control), p, bytes);
 		} else {
 		    ngFolded = 0;
 		    xrefFolded = 0;
 		    distFolded = 0;
 		    pathFolded = 0;
+		    ctlFolded = 0;
 		}
 
 		hch = tolower((unsigned char)*p);
+		/*
+		 * The empty line ends the headers.  Without wireformat the
+		 * CRLF is already an LF here, so "\r\n" is a header line
+		 * that held a lone CR (CR CR LF from the peer), not the
+		 * empty line: it is stored as a header line, as with
+		 * wireformat on, and the headers end at the real empty
+		 * line, where SendArticle() and dnewslink find their end.
+		 */
 		if (bytes <= 2 && thisNl &&
-			(p[0] == '\n' || (p[0] == '\r' && p[1] == '\n'))) {
+			(p[0] == '\n' || (DOpts.WireFormat &&
+					p[0] == '\r' && p[1] == '\n'))) {
 		    /*
 		     * We have reached the end of the headers
 		     * Do a bunch of checks on what we have so that we
@@ -3977,14 +4078,17 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    if (DOpts.FeederMaxAcceptAge > 0) {
 		    	diablo_strlcpynl(dateBuf, p + 5, bytes - 5 - aflen, sizeof(dateBuf));
 		    }
-		} else if (NphFilterFd != -1 &&
-			   hch == 'n' &&
+		} else if (hch == 'n' &&
 			   bytes >= 18 && 
 			   strncasecmp(p, "NNTP-Posting-Host:", 18) == 0) {
+		    /*
+		     * Also without the posting host filter: addspam and
+		     * delspam go by it (D-561)
+		     */
 		    diablo_strlcpynl(nntpPostingHost, p + 18, bytes - 18 - aflen,
 						sizeof(nntpPostingHost));
 #ifdef	USE_X_ORIGINAL_NPH
-		} else if (hch == 'x' && NphFilterFd != -1 && bytes >= 29 &&
+		} else if (hch == 'x' && bytes >= 29 &&
 			   (strncasecmp(p, "X-Original-NNTP-Posting-Host:", 29) == 0 )) {
 			diablo_strlcpynl(nntpXPostingHost, p + 29, bytes - 29,
 					 sizeof(nntpXPostingHost));
@@ -4017,14 +4121,10 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    }
 		} else if (hch == 'c' && bytes > 8 &&
 			   strncasecmp(p, "Control:", 8) == 0) {
-		    int i = 8;
-		    int j = 0;
-
-		    while (i < bytes && (p[i] == ' ' || p[i] == '\t'))
-			++i;
-		    while (j < sizeof(control) - 1 && i < bytes && isalpha((unsigned char)p[i]))
-			control[j++] = p[i++];
-		    control[j] = 0;
+		    /* a repeated header: the last one counts */
+		    control[0] = 0;
+		    ctlFolded = ctlAdd(control, sizeof(control),
+							p + 8, bytes - 8);
 		} else if (hch == 'a' && bytes >= 9 &&
 			   strncasecmp(p, "Approved:", 9) == 0) {
 		    haveApproved = 1;
@@ -4052,10 +4152,21 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		++artLines;
 
 	    if (buffer != NULL && !skipHeader && !artError) {
-		if (BodyFilterFd != -1 && !inHeader && !headerEndLine) {
+		/*
+		 * With wireformat the article is stored dot-stuffed: a
+		 * line that starts with a dot has one more in front after
+		 * a CRLF, and none after a bare LF (RFC 3977 3.1.1).
+		 * What counts is the end of the line stored before it, not
+		 * of the line that came before it, which may have been left
+		 * out (an Xref: header).  So look at what is stored; a
+		 * further piece of a long line does not follow a line end.
+		 */
+		if (DOpts.WireFormat && bytes > 0 && *p == '.' &&
+			(bsize(buffer) == 0 || (bsize(buffer) > 1 &&
+			 memcmp(bstart(buffer) + bsize(buffer) - 2, "\r\n", 2) == 0)))
+		    bwrite(buffer, ".", 1);
+		if (BodyFilterFd != -1 && !inHeader && !headerEndLine)
 		    bhash_update(p, bytes);
-		    bodyLines++;
-		}
 		bwrite(buffer, p, bytes);
 	    }
 	} /* while bgets */
@@ -4211,7 +4322,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	    if (nntpPostingHost[0])
 		rv = FeedQuerySpam(HLabel, nntpPostingHost);
 
-	    if (rv == 0) {
+	    /*
+	     * A header-only article has no body and no body lines to
+	     * compare, so the filter does not count it (D-555).
+	     */
+	    if (rv == 0 && !headerOnly) {
 		SpamInfo spamInfo;
 
 		bzero(&spamInfo, sizeof(spamInfo));
@@ -4221,7 +4336,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    memcpy(&spamInfo.PostingHostHash, md5hash(nntpPostingHost),
 					sizeof(spamInfo.PostingHostHash));
 		}
-		spamInfo.Lines = bodyLines;
+		spamInfo.Lines = artLines;
 		spamInfo.MsgIdHash = msgidhash(msgid);
 		/*
 		 * The time now, not t (when the article began to come in):
@@ -4241,7 +4356,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 			((how == 0) ? "dnewsfeeds" : ((how == 1) ?
 					"by-post-rate" : "by-dup-body")),
 			((how == 0) ? -1 : -rv),
-			msgid, bodyLines, nntpPostingHost, subject
+			msgid, artLines, nntpPostingHost, subject
 		    );
 		}
 		if (DebugOpt > 1)
@@ -4817,6 +4932,35 @@ ngAddControl(char *nglist, int ngSize, const char *ctl)
 }
 
 /*
+ * ctlAdd() - read the command of a control message from n bytes at s: the
+ * value of the Control: line, a further piece of it when the line is longer
+ * than the input buffer, or a continuation line.  The command is the
+ * leading letters of the value, at most ctlSize - 1, and is added to
+ * control in small letters: dreaderd runs "Newgroup" too, and a pattern
+ * for groups is case-sensitive.  Spaces and TABs before the first letter
+ * are skipped, CR and LF anywhere, as dreaderd reads it
+ * (NNFeedOverview() in dreaderd/group.c: keep the two the same).  Returns 1 when the command may go on in what
+ * follows, 0 when its end was found.
+ */
+int
+ctlAdd(char *control, int ctlSize, const char *s, int n)
+{
+    int l = strlen(control);
+    int i;
+
+    for (i = 0; i < n; ++i) {
+	if (s[i] == '\r' || s[i] == '\n' ||
+			(l == 0 && (s[i] == ' ' || s[i] == '\t')))
+	    continue;
+	if (l + 1 >= ctlSize || !isalpha((unsigned char)s[i]))
+	    return(0);
+	control[l++] = tolower((unsigned char)s[i]);
+	control[l] = 0;
+    }
+    return(1);
+}
+
+/*
  * ngAdd() - add n bytes at s to the Newsgroups: list in nglist (ngSize
  * bytes): the value of the Newsgroups: line, (sep 1) a continuation line
  * of a folded Newsgroups: header with a comma before it (D-208), or a
@@ -5199,6 +5343,8 @@ DoStats(FILE *fo, int dt, int raw)
  * DOCOMMAND() - handles a control connection
  */
 
+#define DICMD_TIMEOUT	5	/* seconds to wait for a command */
+
 void
 DoCommand(int ufd)
 {
@@ -5227,6 +5373,16 @@ DoCommand(int ufd)
 	 * open until done, and a copy would keep the client waiting.
 	 */
 	fcntl(fd, F_SETFD, FD_CLOEXEC);
+	/*
+	 * This is the main loop: a client that sends no command must not
+	 * stop the feeder (D-538).  The read fails then, and the
+	 * connection is closed.
+	 */
+	{
+	    struct timeval tv = { DICMD_TIMEOUT, 0 };
+
+	    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (void *)&tv, sizeof(tv));
+	}
 	fo = fdopen(dup(fd), "w");
 	fi = fdopen(fd, "r");
 	if (fo)
@@ -5255,7 +5411,7 @@ DoCommand(int ufd)
 		    fprintf(fo, "211 Flushing feeds\n");
 		    fflush(fo);
 		    flushFeeds(0);
-		    CloseIncomingLog();
+		    CloseIncomingLog(1);
 		    ClosePathLog(1);
 		    CloseArtLog(1);
 		} else if (strcmp(s1, "pause") == 0) {
@@ -5645,7 +5801,14 @@ FeedAddDel(FILE *fo, char *gwild, int add)
 	    continue;
 	if (gwild[i] == '+')
 	    continue;
-	xfprintf(fo, "490 illegal character: %c\r\n", gwild[i]);
+	{
+	    /* the byte as ReplyEcho() shows it: a control byte is '?' */
+	    char bad[2];
+
+	    bad[0] = gwild[i];
+	    bad[1] = 0;
+	    xfprintf(fo, "490 illegal character: %s\r\n", ReplyEcho(bad));
+	}
 	break;
     }
     if (gwild[i] == 0) {

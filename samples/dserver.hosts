@@ -53,6 +53,8 @@
 #		pass before the server notices and takes action.  Setting
 #		this value to less than 60 seconds is probably a bad idea
 #		(If 'T' is specified with no #, use default of 180).
+#		With 'o' it does the same for a post that is not answered:
+#		it is offered again, to another outgoing server if possible.
 #
 # options:
 #	bind=	Set the local bind IP address/hostname
@@ -79,6 +81,7 @@
 #		An article the spool server cannot give as plain text in
 #		the file (stored compressed, or in wire format) is fetched
 #		from it with ARTICLE instead.
+#		So is an article for a reader with an age limit (maxagepolicy).
 #
 #	hash= Specify which server of a group to send this request to
 #	      based on a hash of the MessageID. The value is specified as

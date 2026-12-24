@@ -119,7 +119,7 @@ set -f
 DIABLO_DAEMONS=${DIABLO_DAEMONS:-diablo}
 DIABLO_OPTS=${DIABLO_OPTS:-}
 DREADERD_OPTS=${DREADERD_OPTS:-}
-DIABLO_STOP_WAIT=${DIABLO_STOP_WAIT:-30}
+DIABLO_STOP_WAIT=${DIABLO_STOP_WAIT:-90}
 DIABLO_START_WAIT=${DIABLO_START_WAIT:-30}
 DIABLO_PS_PAD=${DIABLO_PS_PAD-60}
 DIABLO_PREFLIGHT=${DIABLO_PREFLIGHT:-yes}
@@ -148,7 +148,7 @@ badsetting() {
 # Settings that are numbers: a wrong one must not turn a timeout into an
 # endless wait (a failed numeric test counts as "not yet").  Leading zeros
 # are dropped (shell arithmetic reads 08 as a bad octal number).
-for spec in DIABLO_STOP_WAIT:30 DIABLO_START_WAIT:30 DIABLO_ACTIVE_MAXAGE: DIABLO_MAX_DOWNTIME: DIABLO_NOFILE: DIABLO_PS_PAD:0; do
+for spec in DIABLO_STOP_WAIT:90 DIABLO_START_WAIT:30 DIABLO_ACTIVE_MAXAGE: DIABLO_MAX_DOWNTIME: DIABLO_NOFILE: DIABLO_PS_PAD:0; do
     v=${spec%%:*}
     dflt=${spec#*:}
     eval "val=\${$v:-}"
@@ -408,7 +408,7 @@ preflight() {
 	hist=$("$DIABLO_BIN/dpath" dhistory)
 	if [ ! -f "$hist" ]; then
 	    if [ "$DIABLO_REQUIRE_HISTORY" = yes ]; then
-		say "$d: history file $hist not found (DIABLO_REQUIRE_HISTORY=yes); on a new site only, set DIABLO_REQUIRE_HISTORY=no for the first start so diablo creates an empty history with the configured msgidhash"
+		say "$d: history file $hist not found (DIABLO_REQUIRE_HISTORY=yes); on a new site only, set DIABLO_REQUIRE_HISTORY=no until diablo creates the history with the configured msgidhash when the first peer connects"
 		bad=1
 	    else
 		# adm/dumphist puts its snapshots in path_dhistory_save when set
@@ -482,11 +482,22 @@ dkptrim() {
     return 0
 }
 
+# A feeder can still answer status after it has accepted an exit request.
+report_start() {
+    case "$1:$reply" in
+	diablo:*" Exiting=1 "*)
+	    say "diablo is still shutting down. Wait for it to stop before starting it again." >&2
+	    return 1 ;;
+    esac
+    say "$1 $2 (pid $(pidtext "$1"))"
+    return 0
+}
+
 start_one() {
     d=$1
     if up "$d"; then
-	say "$d is already running (pid $(pidtext "$d"))"
-	return 0
+	report_start "$d" "is already running"
+	return $?
     elif [ "$?" -eq 2 ]; then
 	return 1
     fi
@@ -496,7 +507,7 @@ start_one() {
     dkptrim "$d"
     case $? in
 	1) return 1 ;;
-	2) say "$d is already running (pid $(pidtext "$d"))"; return 0 ;;
+	2) report_start "$d" "is already running"; return $? ;;
     esac
     [ -n "${DIABLO_NOFILE:-}" ] && ulimit -n "$DIABLO_NOFILE"
     # Start in path_home (dreaderd keeps its cwd).
@@ -537,7 +548,7 @@ start_one() {
 	say "$d does not answer on its control socket (DIABLO_START_WAIT=${DIABLO_START_WAIT})"
 	return 1
     fi
-    say "$d started (pid $(pidtext "$d"))"
+    report_start "$d" "started"
 }
 
 stop_one() {
@@ -565,6 +576,12 @@ stop_one() {
 	    say "$d (pid $pid) still running after ${DIABLO_STOP_WAIT}s: SIGTERM"
 	    kill -TERM "$pid" 2>/dev/null
 	    if ! waitgone "$pid" 5; then
+		# The feeder may still be saving history, draining feed
+		# queues or waiting for its shutdown program.
+		if [ "$d" = diablo ]; then
+		    say "$d (pid $pid) still running after SIGTERM; check shutdown before starting again" >&2
+		    return 1
+		fi
 		say "$d (pid $pid) still running: SIGKILL"
 		kill -KILL "$pid" 2>/dev/null
 		waitgone "$pid" 5 || { say "cannot stop $d (pid $pid)"; return 1; }

@@ -127,12 +127,13 @@ func TestReaderNulCommandLineAtEOF(t *testing.T) {
 // TestReaderNulProxyLine: the first line of a client through a proxy (haproxy: a PROXY v1
 // header; useproxied: "proxied addr:port") is handled before the NUL check of the commands,
 // and was used as a C string too: a header with a NUL and anything behind it was taken.
-// It is refused like any other bad header now (400 and close).
+// It is refused like any other bad header now (400 and close). Both proxies are listed with
+// proxyfrom: without it dreaderd does not start.
 func TestReaderNulProxyLine(t *testing.T) {
 	const haproxy, proxied = "127.0.0.3", "127.0.0.4"
 	_, spool := spoolStore(t)
 	access := DefaultReaderAccess +
-		"readerdef hp\n    read yes\n    haproxy yes\nend\naccess " + haproxy + " hp\n" +
+		"readerdef hp\n    read yes\n    haproxy yes\n    proxyfrom " + haproxy + "\nend\naccess " + haproxy + " hp\n" +
 		"readerdef up\n    read yes\n    useproxied yes\n    proxyfrom " + proxied + "\nend\naccess " + proxied + " up\n"
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access})
 

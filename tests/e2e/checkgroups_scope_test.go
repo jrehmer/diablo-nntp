@@ -145,7 +145,7 @@ func TestCheckgroupsScope(t *testing.T) {
 	t.Run("log line", func(t *testing.T) {
 		s, log := cgControlSite(t, cgLogLine+"checkgroups:*:e2e.*:log\n"+cgGroupLines, groups, setup, "checkgroups e2e !e2e.alt", excludedListed...)
 		cgWant(t, s, log, append([]string{"e2e.alt.one"}, groups...), []string{"e2e.new"})
-		if want := ">> Checkgroups: not acted on (newsgroups e2e.*):\ne2e.test\tTest.\ne2e.new\tNew.\n>>"; !strings.Contains(log, want) {
+		if want := ">> Checkgroups: not acted on (newsgroups e2e.*):\n>> e2e.test\tTest.\n>> e2e.new\tNew.\n>>"; !strings.Contains(log, want) {
 			t.Errorf("control log lacks %q:\n%s", want, log)
 		}
 	})

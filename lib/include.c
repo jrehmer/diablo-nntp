@@ -14,6 +14,7 @@ Prototype FILE *iopen(const char *path, const char *mode);
 Prototype int iclose(FILE *stream);
 Prototype char *igets(char *str, int size, FILE *stream);
 Prototype int IgetsTooLong;
+Prototype int IgetsError;
 Prototype int istat(int fd, struct stat *st);
 
 
@@ -83,6 +84,7 @@ iopen(const char *path, const char *mode)
 		inc_files[i] = NULL;
 	}
 	inc_nfiles = 0;
+	IgetsError = 0;
 
 
 	/*
@@ -151,6 +153,13 @@ iclose(FILE *stream)
  */
 int IgetsTooLong = 0;
 
+/*
+ * There was a read error since iopen(), in the primary file or in one it
+ * includes.  igets() goes on as at the end of that file, so the caller has
+ * to look at this at the end.
+ */
+int IgetsError = 0;
+
 char *
 igets(char *str, int size, FILE *stream)
 {
@@ -162,6 +171,12 @@ igets(char *str, int size, FILE *stream)
 	if (! rval) {
 
 		/* We got an EOF or error */
+
+		if (ferror(inc_fps[inc_nfps - 1]) && ! IgetsError) {
+			IgetsError = 1;
+			logit(LOG_ERR, "read error in dnewsfeeds or a file it includes: %s",
+				strerror(errno));
+		}
 
 		if (inc_nfps == 1) {
 
@@ -266,7 +281,9 @@ istat(int fd, struct stat *st)
 	int i;
 
 	/*
-	 * Pick the newest stat time.
+	 * Pick the newest stat time.  Only the main file has to be there: an
+	 * included file may be gone because the main file does not name it any
+	 * more, and that change must be seen (D-488).
 	 */
 
 	bzero((char *)st, sizeof(struct stat));
@@ -274,7 +291,8 @@ istat(int fd, struct stat *st)
 	for (i = 0; i < inc_nfiles; i++) {
 		if (stat(inc_files[i], &sb) < 0) {
 			logit(LOG_ERR, "error stating %%include: %s", inc_files[i]);
-			rval = -1;
+			if (i == 0)
+				rval = -1;
 		} else {
 			if (sb.st_mtime > st->st_mtime) {
 				bcopy((char *)&sb, (char *)st, sizeof(sb));
