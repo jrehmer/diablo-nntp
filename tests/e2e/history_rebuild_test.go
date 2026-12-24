@@ -530,7 +530,8 @@ func rebuildLongerRest(a [][]byte) []rebuildPiece {
 }
 
 // guardMapSource is an LD_PRELOAD library: a spool file (/B.xxxx) that is mapped gets a page
-// behind it that cannot be read, so a read past the last page of the file ends the program.
+// behind it that cannot be read, so a read past the last page of the file ends the program. It
+// marks that it did (SHIM_MARK).
 const guardMapSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #include <dlfcn.h>
@@ -543,6 +544,7 @@ const guardMapSource = `#define _GNU_SOURCE
 #include <sys/mman.h>
 #include <sys/types.h>
 /*FDPATH*/
+/*MARK*/
 #ifndef MAP_ANON
 #define MAP_ANON MAP_ANONYMOUS
 #endif
@@ -563,7 +565,10 @@ guarded(const char *name, void *addr, size_t len, int prot, int flags, int fd, o
     p = real(NULL, (len + page - 1) / page * page + page, PROT_NONE, MAP_PRIVATE|MAP_ANON, -1, 0);
     if (p == MAP_FAILED)
 	return p;
-    return real(p, len, prot, flags|MAP_FIXED, fd, off);
+    p = real(p, len, prot, flags|MAP_FIXED, fd, off);
+    if (p != MAP_FAILED)
+	shim_mark("guard page behind %s", path);
+    return p;
 }
 
 void *
@@ -585,7 +590,7 @@ mmap64(void *addr, size_t len, int prot, int flags, int fd, off_t off)
 // in the middle of an article. Nothing after the end of the file may be read: here that ends the
 // program (guardMapSource). The article before the cut one is found, the cut one is reported.
 func TestHistoryRebuildReadsInsideFile(t *testing.T) {
-	so := preloadShim(t, "guardmap", guardMapSource)
+	so := preloadShim(t, "guardmap", withMark(guardMapSource))
 	page := os.Getpagesize()
 	long := []string{"X-Long: " + strings.Repeat("x", 3000), "X-Longer: " + strings.Repeat("y", 3000)}
 	old := func(id string, head ...string) []byte { return append([]byte(rebuildText(id, head...)), 0) }
@@ -610,7 +615,8 @@ func TestHistoryRebuildReadsInsideFile(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true})
-			s.Env = append(s.Env, lockFaultEnv(so))
+			mark := filepath.Join(t.TempDir(), "mark")
+			s.Env = append(s.Env, lockFaultEnv(so), "SHIM_MARK="+mark)
 			ids := rebuildIDs(t, 2)
 			second := c.art(ids[1], append([]string{"Lines: 1"}, long...)...)
 			second = second[:c.keep(second)]
@@ -630,6 +636,9 @@ func TestHistoryRebuildReadsInsideFile(t *testing.T) {
 				t.Fatalf("setup: the file has %d bytes, not whole pages", n)
 			}
 			stdout, stderr, exit := rebuildRun(t, s, s.Dir, "-Q", "-a")
+			if len(shimMarked(mark, "guard page behind ")) == 0 {
+				t.Fatalf("setup: no page that cannot be read was put behind %s", rel)
+			}
 			if exit != 0 {
 				t.Fatalf("exit status %d, want 0", exit)
 			}
