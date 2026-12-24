@@ -807,8 +807,8 @@ func TestHistoryRebuildSpooldirs(t *testing.T) {
 
 // TestHistoryRebuildNamedDirectory (D-564): a spool directory or file named on the command line,
 // without -S. The entry must have the spool object that the directory belongs to, so that
-// dreadart finds the article. When no spool object has the directory, or -S names one that is
-// not in dspool.ctl, nothing is written, also not for the good names before it.
+// dreadart finds the article. When no spool object has the directory, or -S does not name one that
+// is in dspool.ctl, nothing is written, also not for the good names before it.
 func TestHistoryRebuildNamedDirectory(t *testing.T) {
 	s, ids, files := rebuildSpoolsSite(t)
 	hist := filepath.Join(s.Dir, "dhistory")
@@ -869,6 +869,13 @@ func TestHistoryRebuildNamedDirectory(t *testing.T) {
 		{"no object has the file", other, []string{name + "/B.0003"}, []string{"spool object of " + name + "/B.0003:", "-S <object> -tb " + name + " -te " + name}},
 		{"the second name", spool, []string{dir("00"), wrong}, []string{"spool object of " + wrong + ":"}},
 		{"-S of no object", spool, []string{"-S", "7", dir("00")}, []string{"no spool object 7 in dspool.ctl"}},
+		{"-S 65539", spool, []string{"-S", "65539", dir("00")}, []string{`-S needs the number of a spool object`, `"65539"`}},
+		{"-S99999999999999999999", spool, []string{"-S99999999999999999999"}, []string{`-S needs the number of a spool object`}},
+		{"-S x", spool, []string{"-S", "x", dir("00")}, []string{`-S needs the number of a spool object`, `"x"`}},
+		{"-S 3x", spool, []string{"-S", "3x", dir("00")}, []string{`-S needs the number of a spool object`, `"3x"`}},
+		{"-S -1", spool, []string{"-S", "-1", dir("00")}, []string{`-S needs the number of a spool object`, `"-1"`}},
+		{"-S with an empty argument", spool, []string{"-a", "-S", ""}, []string{`-S needs the number of a spool object`}},
+		{"-S without an argument", spool, []string{"-a", "-S"}, []string{`-S needs the number of a spool object`}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			os.Remove(hist)

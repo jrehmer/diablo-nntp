@@ -191,7 +191,20 @@ main(int ac, char **av)
 		QuietOpt = 1;
 		break;
 	    case 'S':
-		spoolObj = (*ptr) ? strtol(ptr, NULL, 10) : strtol(av[++i], NULL, 10);
+		{
+		    const char *arg = (*ptr) ? ptr : av[++i];
+		    char *end;
+		    long n;
+
+		    if (arg == NULL || !isdigit((unsigned char)*arg) ||
+			(n = strtol(arg, &end, 10)) >= MAX_SPOOL_OBJECTS ||
+			*end != 0) {
+			fprintf(stderr, "-S needs the number of a spool object (0 to %d), not \"%s\"\n",
+			    MAX_SPOOL_OBJECTS - 1, (arg != NULL) ? arg : "");
+			exit(1);
+		    }
+		    spoolObj = n;
+		}
 		break;
 	    case 't':
 		    if (*ptr == 'b') {
