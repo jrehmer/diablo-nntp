@@ -510,6 +510,7 @@ TestDnewsfeedsNortflushDomismatch 0.11
 TestDnewsfeedsPeerTableRequiregroup 0.05
 TestDnewsfeedsReloadWithoutArgument 61.25
 TestDnewsfeedsRulesReload 66.00
+TestDnewsfeedsSetTOS 0.02
 TestDnewslinkAddrFallbackSilentIPv6 6.67
 TestDnewslinkBadCompressLevel 3.02
 TestDnewslinkBatchTemplatePercentLabel 0.04
