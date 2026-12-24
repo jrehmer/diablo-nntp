@@ -1014,7 +1014,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 			printf("dspoolout: run realtime %s\n", spoolFile);
 
 		    if (VerboseOpt)
-			printf("%s %s%s %s %s%s %s%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n",
+			printf("%s %s%s %s %s%s %s%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n",
 				"dnewslink",
 				"-h", li->li_HostName,
 				batchOpt,
@@ -1033,6 +1033,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 				outboundIpStr,
 				txBufSizeStr,
 				rxBufSizeStr,
+				TOSStr,
 				delayStr,
 				connlifeStr,
 				maxStreamStr,
@@ -1095,6 +1096,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 				outboundIpStr,
 				txBufSizeStr,
 				rxBufSizeStr,
+				TOSStr,
 				delayStr,
 				connlifeStr,
 				maxStreamStr,

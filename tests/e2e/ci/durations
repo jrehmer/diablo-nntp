@@ -337,6 +337,8 @@ TestDexpireHistorySwappedMidScan 0.21
 TestDexpireKeepsHistoryOfUnremovedDir 2.04
 TestDexpireKeepsNewestDir 2.05
 TestDexpireKeeptimeTwoSpools 10.01
+TestDexpirecachePendingMarker 0.08
+TestDexpirecacheReplace 0.15
 TestDexpireoverBadMaxArts 0.04
 TestDexpireoverCompressionFailure 0.07
 TestDexpireoverCrcDataEntries 0.05
@@ -510,6 +512,7 @@ TestDnewsfeedsNortflushDomismatch 0.11
 TestDnewsfeedsPeerTableRequiregroup 0.05
 TestDnewsfeedsReloadWithoutArgument 61.25
 TestDnewsfeedsRulesReload 66.00
+TestDnewsfeedsSetTOS 0.02
 TestDnewslinkAddrFallbackSilentIPv6 6.67
 TestDnewslinkBadCompressLevel 3.02
 TestDnewslinkBadPlace 0.60
