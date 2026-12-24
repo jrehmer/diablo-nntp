@@ -673,6 +673,7 @@ TestDrequeueReopenFails 1.66
 TestDrequeueRotatedQueue 2.14
 TestDrequeueRulesCutLine 0.01
 TestDrequeueRulesKnownValues 0.03
+TestDrequeueRulesLineLength 0.03
 TestDrequeueRulesNotInList 0.49
 TestDrequeueTextBinaryField 0.00
 TestDserverHostsLongLineSkipped 0.21

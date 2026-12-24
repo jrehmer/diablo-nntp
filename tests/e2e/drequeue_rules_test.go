@@ -240,7 +240,7 @@ func TestDrequeueRulesKnownValues(t *testing.T) {
 	}
 }
 
-// TestDrequeueRulesCutLine (D-574): drequeue reads at most 8191 bytes of a line, so a longer one
+// TestDrequeueRulesCutLine (D-574): drequeue reads lines of up to 8190 bytes whole; a longer one
 // loses its last groups and all fields after them. What is missing there does not count as not
 // known, so a label with adddist, a positive arttypes, minpath 2 or onlyspam still gets nothing
 // from it. Here the line has 65 groups with names of 130 octets, one more than "maxcross 64"
@@ -291,5 +291,43 @@ func TestDrequeueRulesCutLine(t *testing.T) {
 				t.Errorf("the line after it is queued for %q, want %q", got, all)
 			}
 		})
+	}
+}
+
+// TestDrequeueRulesLineLength (D-574): a line of 8190 octets, the longest that drequeue reads whole,
+// has values that are not known, and every label gets it. One of 8191 or 8192 octets counts as cut
+// (TestDrequeueRulesCutLine), although of the first nothing is lost, and only the label without a
+// rule for a missing value gets it. The same with a newline and at the end of the file without one.
+// On main only the label without such a rule gets any of these lines.
+func TestDrequeueRulesLineLength(t *testing.T) {
+	rules := []drequeueRule{
+		{"plain", nil},
+		{"distyes", []string{"adddist world"}},
+		{"typeyes", []string{"arttypes binary"}},
+		{"pathmin", []string{"minpath 2"}},
+		{"spamonly", []string{"onlyspam"}},
+	}
+	s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: drequeueRuleFeeds(rules)})
+	for _, end := range []string{"", "\n"} {
+		for _, n := range []int{8190, 8191, 8192} {
+			t.Run(fmt.Sprintf("%d octets and %q", n, end), func(t *testing.T) {
+				id := msgID(t)
+				head := strings.Join([]string{"SOUT", "D.00000000/B.0000", "0,1000", id, "e2e.test"}, "\t")
+				tail := "\t \t \t0\t0\t"
+				const pad = ",e2e.pad"
+				fill := n - len(head) - len(tail)
+				line := head + strings.Repeat(pad, fill/len(pad)) + strings.Repeat("x", fill%len(pad)) + tail
+				if len(line) != n {
+					t.Fatalf("the line has %d octets, want %d", len(line), n)
+				}
+				want := []string{"plain"}
+				if n <= 8190 {
+					want = []string{"plain", "distyes", "typeyes", "pathmin", "spamonly"}
+				}
+				if got := drequeueRuleRun(t, s, rules, id, line+end); !slices.Equal(got, want) {
+					t.Errorf("queued for %q, want %q", got, want)
+				}
+			})
+		}
 	}
 }

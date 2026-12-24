@@ -109,7 +109,11 @@ main(int ac, char **av)
     LoadNewsFeed(0, 1, hlabel);
 
     while (fgets(buf, sizeof(buf), stdin) != NULL) {
-	/* a line longer than buf: this is its first part only */
+	/*
+	 * A line of up to 8190 bytes fits in buf with its newline.  From
+	 * 8191 bytes on it counts as cut: this is its first part, or it is
+	 * all there (just 8191 bytes) and fgets() stopped before its end.
+	 */
 	int cut = (strchr(buf, '\n') == NULL && !feof(stdin));
 
         s1 = strtok(buf, " \t\n");
