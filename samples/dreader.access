@@ -146,7 +146,8 @@
 # accessfile	 : Which access file to use if we matched on an interface
 #		   Note that the file only accepts 'access' lines - see below
 #		   An 'access' line that can't be used is logged and left
-#		   out. Any other line, except a comment or an empty line,
+#		   out; of a list of hostpatterns only those that can't be
+#		   used. Any other line, except a comment or an empty line,
 #		   refuses every client that gets as far as it.
 #		   All the definitions must exist in %s/dreader.access
 #		   If '%s' is used, the file is relative to PathLib
