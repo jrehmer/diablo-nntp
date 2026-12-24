@@ -197,6 +197,7 @@ TestDcanlockVerify 0.04
 TestDcanlockWithdraw 0.08
 TestDclientDumpFileLastLineSizes 0.04
 TestDclientDumpFileLines 0.01
+TestDclientDumpFileReadError 0.18
 TestDclientIPv6 0.00
 TestDclientListExtensions 0.00
 TestDclientOneLineReply 0.01
