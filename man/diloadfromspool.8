@@ -65,8 +65,9 @@ Failed from offset 5082 of D.01c93d84/B.036b (spool 00), the rest of the file is
 .PP
 What is left out has no entry in the history, so the feeder takes it again
 when a peer offers it.  "Failed at offset" means that only the article at
-this offset was left out.  On an active system the article that is being
-written can be reported too.
+this offset was left out.  On an active system there can be such a
+line for the article that is being written, or behind the last article of a
+file, though nothing is missing.
 .PP
 .B -a
 Instruction DILoadFromSpool to scan the entire spool.  This could take

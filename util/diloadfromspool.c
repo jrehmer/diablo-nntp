@@ -17,8 +17,9 @@
  *	spool object with spooldirs N.xx/ may come before either.
  *
  *	The spool is data from disk, and after a crash some of it can be
- *	damaged.  An article that is not whole is left out and reported on
- *	standard error (artFailed()), and the exit status stays 0.  When
+ *	damaged.  An article that is not whole is left out, with the rest of
+ *	its file, and reported on standard error (artFailed()), and the exit
+ *	status stays 0.  When
  *	something could not be read or written at all, it is 1.
  *
  * (c)Copyright 1998, Matthew Dillon, All Rights Reserved.  Refer to
