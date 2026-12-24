@@ -197,6 +197,7 @@ TestDcanlockVerify 0.04
 TestDcanlockWithdraw 0.08
 TestDclientDumpFileLastLineSizes 0.04
 TestDclientDumpFileLines 0.01
+TestDclientDumpFileReadError 0.18
 TestDclientIPv6 0.00
 TestDclientListExtensions 0.00
 TestDclientOneLineReply 0.01
@@ -672,6 +673,10 @@ TestDrequeueLongCSize 0.00
 TestDrequeueOpenFails 0.00
 TestDrequeueReopenFails 1.66
 TestDrequeueRotatedQueue 2.14
+TestDrequeueRulesCutLine 0.01
+TestDrequeueRulesKnownValues 0.03
+TestDrequeueRulesLineLength 0.03
+TestDrequeueRulesNotInList 0.49
 TestDrequeueTextBinaryField 0.00
 TestDserverHostsLongLineSkipped 0.21
 TestDserverHostsNumbers 0.05
@@ -1006,6 +1011,9 @@ TestOverToolsTopLevelRemovedGroup 1.14
 TestOverToolsTopLevelSwitch 1.40
 TestOverToolsTopLevelSymlinks 0.60
 TestOverviewActiveBeforeSlot 0.28
+TestOverviewDataNotMapped 0.50
+TestOverviewRecordTakenBack 2.00
+TestOverviewZerosReadAgain 1.00
 TestOverviewExpiryAdvancesQuietCanceledGroup 0.11
 TestOverviewExpiryBoundsMissingNumber 7.07
 TestOverviewExpiryChecksEachDataRange 0.30
@@ -1091,6 +1099,9 @@ TestReaderBusySpoolServerIsAsked 13.00
 TestReaderByteLimitRateLimitNoSpin 5.63
 TestReaderByteLimitStopsPipelined 0.06
 TestReaderCacheAgeLimitAsksSpool 2.06
+TestReaderCacheArticleWithCutLine 0.15
+TestReaderCacheCutArticle 35.00
+TestReaderCacheCutArticleReadFails 0.80
 TestReaderCacheHeaderRewrite 0.09
 TestReaderCacheHitsConcurrent 0.60
 TestReaderCacheHitsOneEntry 0.11
