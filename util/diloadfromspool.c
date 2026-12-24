@@ -991,8 +991,11 @@ ScanSpoolFileMapOld(const char *base, int bytes, int gmt, int iter, char *dpath,
 		    inHeader = 0;
 		} else if (l - i > 6 && strncasecmp(base + i, "Lines:", 6) == 0) {
 		    char num[32];	/* strtol() needs an end, the map has none */
+		    int k = i + 6;
 
-		    diablo_strlcpynl(num, base + i + 6, l - i - 6, sizeof(num));
+		    while (k < l && isspace((unsigned char)base[k]))
+			++k;
+		    diablo_strlcpynl(num, base + k, l - k, sizeof(num));
 		    linesLeft = strtol(num, NULL, 0);
 		} else if (l - i > 11 && strncasecmp(base + i, "Message-ID:", 11) == 0) {
 		    diablo_strlcpynl(msgId, base + i + 11, l - i - 11, sizeof(msgId));

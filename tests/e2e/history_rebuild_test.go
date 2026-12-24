@@ -662,6 +662,13 @@ func TestHistoryRebuildOldFormat(t *testing.T) {
 		{"zeros between", func(a [][]byte) []rebuildPiece {
 			return []rebuildPiece{{a[0], 0}, {zeros, -1}, {a[1], 1}, {a[2], 2}}
 		}},
+		{"31 tabs before the number of Lines", func(a [][]byte) []rebuildPiece {
+			return []rebuildPiece{{a[0], 0}, {bytes.Replace(a[1], []byte("Lines: 1"), []byte("Lines:"+strings.Repeat("\t", 31)+"1"), 1), 1}, {a[2], 2}}
+		}},
+		{"fewer lines than Lines says", func(a [][]byte) []rebuildPiece {
+			return []rebuildPiece{{a[0], 0}, {bytes.Replace(a[1], []byte("Lines: 1"), []byte("Lines: 2"), 1), 1}, {a[2], 2}}
+		}},
+		{"more lines than Lines says", rebuildDamage(1, func(b []byte) []byte { return append(b[:len(b)-1], "one more\n\x00"...) })},
 		{"no Message-ID", rebuildDamage(1, func(b []byte) []byte { return bytes.Replace(b, []byte("Message-ID"), []byte("Message-XX"), 1) })},
 		{"cut", rebuildDamage(2, rebuildCut(5))},
 		{"only zeros", func(a [][]byte) []rebuildPiece { return []rebuildPiece{{zeros, -1}} }},
@@ -675,10 +682,11 @@ func TestHistoryRebuildOldFormat(t *testing.T) {
 			var want []string
 			where := map[int]int{}
 			off := 0
-			arts := [][]byte{art(ids[0]), art(ids[1]), art(ids[2])}
-			for _, p := range c.parts(arts) {
+			size := map[int]int{}
+			for _, p := range c.parts([][]byte{art(ids[0]), art(ids[1]), art(ids[2])}) {
 				if p.art >= 0 {
 					where[p.art] = off
+					size[p.art] = len(p.b) - 1
 				} else if p.b[0] == 0 && off == 0 {
 					want = append(want, fmt.Sprintf("\tFailed from offset 0 of %s (spool 00), the rest of the file is not loaded: ", rel))
 				} else if file == nil || file[0][0] != 0 {
@@ -703,7 +711,7 @@ func TestHistoryRebuildOldFormat(t *testing.T) {
 			for i, id := range ids {
 				entry := rebuildLookup(s, hist, id)
 				at, ok := where[i]
-				if e := fmt.Sprintf(" off=%d len=%d f=]", at, len(arts[i])-1); ok && !strings.Contains(entry, e) {
+				if e := fmt.Sprintf(" off=%d len=%d f=]", at, size[i]); ok && !strings.Contains(entry, e) {
 					t.Errorf("article %d: the history has %q, want %q", i+1, entry, e)
 				} else if !ok && entry != "" {
 					t.Errorf("article %d is in the history: %s", i+1, entry)
