@@ -1931,6 +1931,9 @@ char *PamAuthenticate(char *user, char *pass, char *conf, const char *rhost)
 }
 #endif /* PAM_ENABLE */
 
+/* set when an accessfile is opened: readAccessLine() begins with a new line */
+static int AccessFileOpened = 0;
+
 /*
  * DnsTest() - test access file entry against host.
  *
@@ -2028,6 +2031,7 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	    logit(LOG_CRIT, "Unable to open %s", afname);
 	    accessok = 0;
 	}
+	AccessFileOpened = 1;
     }
 
     /*
@@ -2974,7 +2978,8 @@ readAccessLine(FILE *af, char *fname, AccessDef *adef)
      * The file is opened for each client: count its lines from the start, and
      * forget the patterns that the last client did not get to.
      */
-    if (ftell(af) == 0) {
+    if (AccessFileOpened) {
+	AccessFileOpened = 0;
 	linecount = 0;
 	needread = 1;
     }
