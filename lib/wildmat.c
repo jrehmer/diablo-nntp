@@ -60,6 +60,13 @@
 **  itself).  I think it would be unwise to try to get this into a
 **  released version unless you have a good test data base to try it out
 **  on.
+**
+**  Altered for diablo-nntp, December 2026:  DoMatch() no longer calls
+**  itself for each star.  It keeps the context of the one active star-loop
+**  in two pointers, as described above, so its stack use does not grow
+**  with the number of stars in the pattern or the length of the text (a
+**  pattern of a million "*?" pairs used to overflow the stack).  The
+**  results, TRUE, FALSE and ABORT alike, are the same as before.
 */
 
 #include	"defs.h"
@@ -83,6 +90,14 @@ static int DoMatch(register char *text, register char *p);
 
 /*
 **  Match text and p, return TRUE, FALSE, or ABORT.
+**
+**  A star first takes no character: the rest of the pattern is tried at
+**  text, and star_text and star_p remember where.  A mismatch (FALSE) after
+**  it lets the star take one more character and tries the rest again, which
+**  is what the recursive version's star-loop did; once the text is used up,
+**  the result is ABORT.  A later star replaces the earlier one: the earlier
+**  star-loop would only have returned the later one's TRUE or ABORT.
+**  Without a star before it, a mismatch is FALSE.
 */
 static int
 DoMatch(register char *text, register char *p)
@@ -90,8 +105,19 @@ DoMatch(register char *text, register char *p)
     register int	last;
     register int	matched;
     register int	reverse;
+    char		*star_text = NULL;	/* text the active star ends at */
+    char		*star_p = NULL;		/* pattern after that star */
 
-    for ( ; *p; text++, p++) {
+    for ( ; ; ) {
+	if (*p == '\0') {
+#ifdef	MATCH_TAR_PATTERN
+	    if (*text == '/')
+		return TRUE;
+#endif	/* MATCH_TAR_ATTERN */
+	    if (*text == '\0')
+		return TRUE;
+	    goto mismatch;
+	}
 	if (*text == '\0' && *p != '*')
 	    return ABORT;
 	switch (*p) {
@@ -101,11 +127,11 @@ DoMatch(register char *text, register char *p)
 	    /* FALLTHROUGH */
 	default:
 	    if (*text != *p)
-		return FALSE;
-	    continue;
+		goto mismatch;
+	    break;
 	case '?':
 	    /* Match anything. */
-	    continue;
+	    break;
 	case '*':
 	    while (*++p == '*')
 		/* Consecutive stars act just like one. */
@@ -113,10 +139,11 @@ DoMatch(register char *text, register char *p)
 	    if (*p == '\0')
 		/* Trailing star matches everything. */
 		return TRUE;
-	    while (*text)
-		if ((matched = DoMatch(text++, p)) != FALSE)
-		    return matched;
-	    return ABORT;
+	    if (*text == '\0')
+		return ABORT;
+	    star_text = text;
+	    star_p = p;
+	    continue;
 	case '[':
 	    reverse = p[1] == NEGATE_CLASS ? TRUE : FALSE;
 	    if (reverse)
@@ -132,18 +159,23 @@ DoMatch(register char *text, register char *p)
 		    ? *text <= *++p && *text >= last : *text == *p)
 		    matched = TRUE;
 	    if (*p == '\0')
-		return FALSE;
+		goto mismatch;
 	    if (matched == reverse)
-		return FALSE;
-	    continue;
+		goto mismatch;
+	    break;
 	}
-    }
+	text++;
+	p++;
+	continue;
 
-#ifdef	MATCH_TAR_PATTERN
-    if (*text == '/')
-	return TRUE;
-#endif	/* MATCH_TAR_ATTERN */
-    return *text == '\0';
+mismatch:
+	if (star_p == NULL)
+	    return FALSE;
+	if (*++star_text == '\0')
+	    return ABORT;
+	text = star_text;
+	p = star_p;
+    }
 }
 
 

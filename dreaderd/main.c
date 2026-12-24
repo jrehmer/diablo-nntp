@@ -69,6 +69,7 @@ Prototype char *RTStatus;
 Prototype char *MyGroupHome;
 
 void HandleDnsThread(ForkDesc *desc);
+static void StartResult(int fd);
 static void StartDnsWorkers(void);
 void deleteDnsResHash(DnsRes *dres, ForkDesc *desc);
 int getReaderForkSlot(void);
@@ -352,12 +353,22 @@ main(int ac, char **av)
 {
     int i;
     int passedfd = -1;
+    int startfd = -1;	/* to the parent, until the access rules are read */
 
     /*
      * dreaderd waits for its child processes (reader forks, pgpverify, the
      * mail program), so it uses the default SIGCHLD handling
      */
     signal(SIGCHLD, SIG_DFL);
+
+    /*
+     * The socket of -b must not be held by a log program, which the first
+     * log line starts: LoadDiabloConfig() can log one already.
+     */
+    for (i = 1; i < ac; ++i) {
+	if (strncmp(av[i], "-b", 2) == 0 && (av[i][2] || i + 1 < ac))
+	    (void)fcntl(strtol(av[i][2] ? av[i] + 2 : av[i + 1], NULL, 0), F_SETFD, FD_CLOEXEC);
+    }
 
     LoadDiabloConfig(ac, av);
 
@@ -778,6 +789,8 @@ main(int ac, char **av)
 	    }
 #endif
 	    listen(lfd, READER_LISTEN_BACKLOG);
+	    /* a log program does not hold the port when dreaderd has ended */
+	    (void)fcntl(lfd, F_SETFD, FD_CLOEXEC);
 	    if (bl->bl_Host != NULL && strchr(bl->bl_Host, ':') != NULL)
 		logit(LOG_INFO, "Listening on [%s]:%s",
 					bl->bl_Host ? bl->bl_Host : "ALL",
@@ -821,17 +834,29 @@ main(int ac, char **av)
     if (DebugOpt == 0) {
 	pid_t pid;
 	int fd;
+	int fds[2];
 
 	fflush(stdout);
 	fflush(stderr);
+
+	/* above 2: the child points 0 to 2 to /dev/null */
+	if (pipe(fds) < 0 || (startfd = fcntl(fds[1], F_DUPFD, 3)) < 0) {
+	    perror("pipe");
+	    exit(1);
+	}
+	close(fds[1]);
 
 	if ((pid = fork()) != 0) {
 	    if (pid < 0) {
 		perror("fork");
 		exit(1);
 	    }
-	    exit(0);
+	    close(startfd);
+	    StartResult(fds[0]);
 	}
+	close(fds[0]);
+	(void)fcntl(startfd, F_SETFD, FD_CLOEXEC);	/* not for a log program */
+	LogCopyFd = startfd;
 	/*
 	 * child continues, close stdin, stdout, stderr, detach tty,
 	 * detach process group.
@@ -854,6 +879,8 @@ main(int ac, char **av)
 	}
 #endif
 	setpgid(0, 0);
+    } else if (LOG_PERROR == 0 || strcmp(GeneralLogPat, "SYSLOG") != 0) {
+	LogCopyFd = 2;	/* syslog() does it itself with LOG_PERROR */
     }
 
     /*
@@ -872,14 +899,15 @@ main(int ac, char **av)
         gid_t gid;
 
         if (pw == NULL) {
-            perror("getpwnam('news')");
+            logit(LOG_ERR, "there is no user news");
             exit(1);
         }
         if (gr == NULL) {
-            perror("getgrnam('news')");
+            logit(LOG_ERR, "there is no group news");
             exit(1);
         }
         gid = gr->gr_gid;
+        ChownGeneralLog(pw->pw_uid, gr->gr_gid);
         /*
          * Only root can change identity.  A non-root start keeps running
          * as the invoking user, as it always has; a failure while root
@@ -1009,6 +1037,18 @@ main(int ac, char **av)
     InitCancelCache();
 
     InstallAccessCache();
+    if (AccessStart < 0) {
+	/* told on the terminal and in the log (D-529) */
+	remove(PidFile);
+	remove(RTStatus);
+	exit(1);
+    }
+    AccessStart = 0;
+    LogCopyFd = -1;
+    if (startfd >= 0) {
+	(void)WriteAll(startfd, "", 1);	/* for StartResult(): dreaderd goes on */
+	close(startfd);
+    }
 
 #ifdef	READER_BAN_LISTS
     bzero(&UserBan, sizeof(UserBan));
@@ -1089,6 +1129,8 @@ main(int ac, char **av)
     logit(LOG_NOTICE, "Waiting for connections");
     TimeStart = time(NULL);
     for (;;) {
+	int retryReaders = 0;
+
 	/*
 	 * handle required forks and child process cleanup
 	 *
@@ -1196,6 +1238,7 @@ main(int ac, char **av)
 			if (!Exiting)
 			    logit(LOG_CRIT, "Lost reader process %d", (int)pid);
 			--NumReaderForks;
+			retryReaders = 1;
 			delReaderForkSlot(pid);
 			ReaderOutDrop(desc);
 			NumActive -= desc->d_Count;
@@ -1204,6 +1247,7 @@ main(int ac, char **av)
 			if (!Exiting)
 			    logit(LOG_CRIT, "Lost feeder process %d", (int)pid);
 			--NumReaderFeedForks;
+			retryReaders = 1;
 			delReaderForkSlot(pid);
 			ReaderOutDrop(desc);
 			NumActive -= desc->d_Count;
@@ -1259,15 +1303,37 @@ main(int ac, char **av)
 	 */
 	{
 	    struct timeval tv;
-	    fd_set rfds = SFds;
-	    fd_set wfds = ReaderOutFds;
-	    int i;
+	    fd_set rfds, wfds = ReaderOutFds;
+	    int enabled, i;
+
+	    /* Check capacity after forks and reaps, before copying SFds.
+	     * Busy DNS workers leave the listeners on: SendDns() queues
+	     * or refuses the connection. */
+	    if (ListenPauseUntil > 0 && MonoMs() >= ListenPauseUntil)
+		ListenPauseUntil = 0;
+	    enabled = !Exiting && ListenPauseUntil == 0 && ReaderSlotsFree();
+	    if (enabled != ListenersEnabled) {
+		ListenersEnabled = enabled;
+		for (i = 0; i < MaxFds; ++i) {
+		    ForkDesc *d = FindThread(i, -1);
+
+		    if (d == NULL || d->d_Type != THREAD_LISTEN || d->d_Fd < 0)
+			continue;
+		    if (enabled)
+			FD_SET(d->d_Fd, &SFds);
+		    else
+			FD_CLR(d->d_Fd, &SFds);
+		}
+	    }
+	    rfds = SFds;
 
 	    if (Exiting)
 		NextTimeout(&tv, 50);
 	    else
 	    {
-		int ms = (DnsQAuth.ql_Head || DnsQNew.ql_Head || ReaderOutLen) ?
+		/* wait3() follows the fork loops. Return soon to replace a lost worker. */
+		int ms = (retryReaders || DnsQAuth.ql_Head ||
+			  DnsQNew.ql_Head || ReaderOutLen) ?
 			250 : 10 * 1000;
 
 		if (ReaderOutBackoff && ms > READEROUT_BACKOFF_MS)
@@ -1447,49 +1513,6 @@ main(int ac, char **av)
 	if (ReaderOutLen || ReaderOutBackoff) {
 	    ScanThreads(THREAD_READER, ReaderOutTick);
 	    ScanThreads(THREAD_FEEDER, ReaderOutTick);
-	}
-
-	/*
-	 * Disable listen socket if we are full up or out of descriptors,
-	 * enable listen socket otherwise.  Busy DNS workers do not turn it
-	 * off: SendDns() queues or refuses the connection.  NOTE: NumPending
-	 * is included in the NumActive number; the connections of the
-	 * feed-only processes are not counted (ReaderSlotsFree()).
-	 */
-	if (ListenPauseUntil > 0 && MonoMs() >= ListenPauseUntil)
-	    ListenPauseUntil = 0;
-	if (ListenPauseUntil == 0 && ReaderSlotsFree()) {
-	    if (ListenersEnabled == 0) {
-		int i;
-
-		ListenersEnabled = 1;
-		for (i = 0; i < MaxFds; ++i) {
-		    ForkDesc *desc;
-
-		    if ((desc = FindThread(i, -1)) != NULL && 
-			desc->d_Fd >= 0 &&
-			desc->d_Type == THREAD_LISTEN
-		    ) {
-			FD_SET(desc->d_Fd, &SFds);
-		    }
-		}
-	    }
-	} else {
-	    if (ListenersEnabled == 1) {
-		int i;
-
-		ListenersEnabled = 0;
-		for (i = 0; i < MaxFds; ++i) {
-		    ForkDesc *desc;
-
-		    if ((desc = FindThread(i, -1)) != NULL && 
-			desc->d_Fd >= 0 &&
-			desc->d_Type == THREAD_LISTEN
-		    ) {
-			FD_CLR(desc->d_Fd, &SFds);
-		    }
-		}
-	    }
 	}
 	InstallAccessCache();
 	/* Clean out the delayed closes */
@@ -2203,6 +2226,38 @@ DnsRefuseFlush(void)
 }
 
 /*
+ * StartResult() - the process that the admin started, once it has forked the
+ * daemon: print the error lines that come through the pipe fd (LogCopyFd of the
+ * daemon) and exit.  The status is 0 when a 0 byte comes: the daemon has read
+ * dreader.access and goes on.  The end of the pipe without one means that it
+ * has ended: 1.
+ */
+static void
+StartResult(int fd)
+{
+    char buf[1024];
+    int printed = 0;
+    int n;
+
+    while ((n = read(fd, buf, sizeof(buf))) != 0) {
+	if (n < 0) {
+	    if (errno == EINTR)
+		continue;
+	    break;
+	}
+	if (buf[n - 1] == 0) {
+	    fwrite(buf, 1, n - 1, stderr);
+	    exit(0);
+	}
+	fwrite(buf, 1, n, stderr);
+	printed = 1;
+    }
+    if (!printed)
+	fprintf(stderr, "dreaderd: not started, see the log\n");
+    exit(1);
+}
+
+/*
  * Milliseconds on a clock that does not jump with the time of day.
  */
 double
@@ -2804,12 +2859,17 @@ ReaderBroken(ForkDesc *reader)
  * NumActive counts the connections of the feed-only processes (the header
  * feed) too, but they take no reader's slot: subtract them, counted only
  * when NumActive alone fills the slots.
+ *
+ * With readerforks 0 there is no reader slot, only feed-only processes:
+ * then it is their slots that count.
  */
 static int
 ReaderSlotsFree(void)
 {
     int slots = NumReaderForks * DOpts.ReaderThreads;
 
+    if (DOpts.ReaderForks == 0)
+	return(FindLeastUsedThread(THREAD_FEEDER, DOpts.ReaderThreads, 0, NULL, -1, NULL, NULL) != NULL);
     if (NumActive < slots)
 	return(1);
     return(ReaderSlotsUsed() < slots);
@@ -3339,7 +3399,8 @@ HandleDnsThread(ForkDesc *desc)
 	    }
 	}
 	if (dres.dr_ReaderDef->rd_MaxConnPerGroup ||
-			dres.dr_ReaderDef->rd_MaxConnPerUser) {
+			dres.dr_ReaderDef->rd_MaxConnPerUser ||
+			dres.dr_ReaderDef->rd_MaxConnPerVs) {
 	    for (hmi=0; hmi < DRHSIZE; hmi++) 
 		for (dr = DnsResHash[hmi]; dr; dr = dr->dr_HNext) {
 		    /* we count per-vserver, not global! */

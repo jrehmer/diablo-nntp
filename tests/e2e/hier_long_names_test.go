@@ -97,10 +97,10 @@ func TestHierLongNameDgrpctl(t *testing.T) {
 			s.WriteFile(t, "checkgroups", "e2e.test\tThe test group.\n"+c229+"\tAt the limit.\n"+c230+"\tOne over.\n")
 			out = s.Run(t, "dgrpctl", "checkgroups", cg)
 			if hier {
-				if strings.Contains(out, "dgrpctl newgroup "+c230) || !strings.Contains(out, ">> Checkgroups: Group "+c230+" not added: "+why+"\n") {
+				if strings.Contains(out, "dgrpctl newgroup '"+c230+"'") || !strings.Contains(out, ">> Checkgroups: Group "+c230+" not added: "+why+"\n") {
 					t.Errorf("dgrpctl checkgroups: want \"not added\" for the group of 230 characters, not a newgroup command:\n%s", out)
 				}
-			} else if !strings.Contains(out, "dgrpctl newgroup "+c230) {
+			} else if !strings.Contains(out, "dgrpctl newgroup '"+c230+"'") {
 				t.Errorf("dgrpctl checkgroups (crc): no newgroup command for the group of 230 characters:\n%s", out)
 			}
 			out = s.Run(t, "dgrpctl", "checkgroups", "exec", cg)

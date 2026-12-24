@@ -1,10 +1,8 @@
 package e2e
 
 import (
-	testkit "github.com/go-while/nntp-testkit"
 	"strings"
 	"testing"
-	"time"
 )
 
 // dreader.access values went into fixed-size fields with strncpy(), cut without a word. A cut
@@ -25,20 +23,7 @@ func TestAccessLongClusterNameRefused(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true,
 		Access: vserverWith("clustername " + strings.Repeat("c", 248) + ".example"),
 		Config: map[string]string{"path_generallog": "%s/general.log"}})
-	startReaderNoWait(t, s)
-	var log string
-	// the refusal comes first, "not updating" after it: wait for both
-	testkit.WaitFor(t, 5*time.Second, "the refusal in the log", func() bool {
-		log = generalLog(s)
-		return strings.Contains(log, "value of clustername in line 2 is too long") &&
-			strings.Contains(log, "not updating")
-	})
-	if !strings.Contains(log, "not updating") {
-		t.Errorf("dreader.access with the long clustername was not refused:\n%s", log)
-	}
-	if g := readerGreeting(s.Addr); isService(g) {
-		t.Errorf("dreaderd gave service with a cut cluster name: %q", strings.TrimSpace(g))
-	}
+	wantNoStart(t, s, nil, "value of clustername in line 2 is too long")
 }
 
 // TestAccessLongWelcomeCut: free text (welcome, 256 bytes) is still cut, with a warning, and
@@ -58,15 +43,10 @@ func TestAccessLongWelcomeCut(t *testing.T) {
 // TestAccessLongIdentUserRefused: the ident user of an access entry is a 16-byte field, but
 // its length was checked against the 100-byte pattern field: a 20-character user name was cut
 // to 15 characters, and the entry then matched a client whose ident reply was that shorter
-// name. Such an entry is now skipped with "Bad length"; the other entries still apply.
+// name. Such an entry is now an error, and dreaderd does not start with it (D-529).
 func TestAccessLongIdentUserRefused(t *testing.T) {
-	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1",
+	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true,
 		Access: DefaultReaderAccess + "access abcdefghijklmnopqrst@127.0.0.3 rp\n",
 		Config: map[string]string{"path_generallog": "%s/general.log"}})
-	if g := readerGreeting(s.Addr); !isService(g) {
-		t.Errorf("no service for 127.0.0.1: %q", g)
-	}
-	if log := generalLog(s); !strings.Contains(log, "Bad length for ident user abcdefghijklmnopqrst") {
-		t.Errorf("the long ident user was not refused:\n%s", log)
-	}
+	wantNoStart(t, s, nil, "Bad length for ident user abcdefghijklmnopqrst")
 }

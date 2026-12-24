@@ -9,6 +9,7 @@
  */
 
 #include "defs.h"
+#include <sys/resource.h>	/* setpriority() */
 
 #define SF_NOSTREAM	0x0001
 #define SF_REALTIME	0x0002
@@ -62,7 +63,9 @@ int VerboseOpt;
 int ForReal = 1;
 int Quiet;
 int ForceRealTime = 0;
-int RestartRealTime = 0; /* internal real-time-only launch on connlife expiry */
+int RestartRealTime = 0; /* -J: internal real-time-only launch when connlife or -N ran out */
+int RealTimeStarted = 0; /* a realtime dnewslink was started, or the log says why not */
+int ExitStatus = 0;	/* 1: a sequence file cannot be opened, or a fork() failed */
 int  TxBufSize = 0;
 int  RxBufSize = 0;
 int  TOS = 0;
@@ -136,7 +139,11 @@ main(int ac, char **av)
 		    /* Internal request from a gracefully retiring dnewslink.
 		     * Launch only a replacement realtime worker, without
 		     * rotating queues or flushing all feeder descriptors.
+		     * The label follows in the same argument, or in one of
+		     * its own when it does not start with "-".
 		     */
+		    if (*ptr)
+			qFile = ptr;
 		    RestartRealTime = 1;
 		    ForceRealTime = 1;
 		    break;
@@ -184,7 +191,14 @@ main(int ac, char **av)
 		    VerboseOpt = 1;
 		    break;
 		default:
-		    break;
+		    /*
+		     * Stop before anything is flushed, renamed or started:
+		     * "dspoolout -h" for a help text used to do a full run.
+		     * Logged too, as cron output may go nowhere (D-463).
+		     */
+		    logit(LOG_ERR, "Illegal option: %s", ptr - 2);
+		    fprintf(stderr, "dspoolout: Illegal option: %s\n", ptr - 2);
+		    exit(1);
 		}
 	    } else {
 		qFile = ptr;
@@ -234,9 +248,33 @@ main(int ac, char **av)
 	}
     }
 
+    /*
+     * The dnewslinks started below keep our -B and -f in their environment,
+     * for the dspoolout -J that starts the replacement of a realtime one.
+     */
+    if (RestartRealTime) {
+	if (getenv("DSPOOLOUT_BIND") != NULL)
+	    OutboundIpStr = getenv("DSPOOLOUT_BIND");
+	if (getenv("DSPOOLOUT_DNEWSFEEDS") != NULL)
+	    cFile = getenv("DSPOOLOUT_DNEWSFEEDS");
+    } else if ((strcmp(OutboundIpStr, "-nop") != 0 &&	/* with its -B */
+		setenv("DSPOOLOUT_BIND", OutboundIpStr, 1) < 0) ||
+	(cFile != DNewsfeedsPat && setenv("DSPOOLOUT_DNEWSFEEDS", cFile, 1) < 0)
+    ) {
+	int err = errno;
+
+	logit(LOG_ERR, "cannot pass -B and -f on to dnewslink: %s", strerror(err));
+	fprintf(stderr, "dspoolout: cannot pass -B and -f on to dnewslink: %s\n",
+	    strerror(err));
+	exit(1);
+    }
+
     DNewsfeedsPat = cFile;
     processDnewsfeeds(qFile);
-    return(0);
+    if (RestartRealTime && !RealTimeStarted)
+	logit(LOG_NOTICE, "label %s: no new realtime dnewslink started: not a realtime feed in dnewsfeeds, outside its hours, or a queue file that cannot be opened or locked",
+	    qFile);
+    return(ExitStatus);
 }
 
 void
@@ -452,6 +490,7 @@ FlushQueues(int doFlush)
 	return;
     if (system(sysline) != 0) {
 	printf("%s failed\n", sysline);
+	logit(LOG_ERR, "%s failed", sysline);
 	return;
     }
 
@@ -459,6 +498,18 @@ FlushQueues(int doFlush)
 	if (node->no_HeldSeq >= 0)
 	    ReplaceActiveFile(node);
     }
+}
+
+/* the realtime dnewslink of a label cannot be started, errno says why */
+static void
+RealTimeFailed(const char *spoolFile, const char *what)
+{
+    int err = errno;
+
+    logit(LOG_ERR, "label %s: realtime dnewslink not started: %s: %s",
+	spoolFile, what, strerror(err));
+    fprintf(stderr, "dspoolout: label %s: realtime dnewslink not started: %s: %s\n",
+	spoolFile, what, strerror(err));
 }
 
 /*
@@ -588,6 +639,24 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	if (read(fd, buf, sizeof(buf) - 1) < 0)
 	    buf[0] = 0;
 	sscanf(buf, "%d %d %lx", &begSeq, &endSeq, &newTime);
+    } else {
+	int err = errno;
+
+	/*
+	 * Skip the label: without the sequence numbers the active file would
+	 * be renamed to the first free number from 0 up, which the next good
+	 * run does not look at, so its articles would never be sent.  Pass
+	 * 2 finds the label on the list and does not say it again.
+	 */
+	if (FindNode(spoolFile) == NULL) {
+	    AddNode(spoolFile);
+	    logit(LOG_ERR, "label %s: cannot open %s: %s", spoolFile, seqFile,
+		strerror(err));
+	    fprintf(stderr, "dspoolout: unable to open %s: %s\n",
+		seqFile, strerror(err));
+	}
+	ExitStatus = 1;
+	return(flags);
     }
 
     /*
@@ -804,7 +873,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	    if ((fd = open(newFile, O_RDWR)) >= 0) {
 		if (xflock(fd, XLOCK_EX|XLOCK_NB) == 0) {
 		    char seqName[64];
-		    char templateFile[2 * PATH_MAX];	/* every % doubled */
+		    char templateFile[2 * PATH_MAX];	/* "-b", then every % doubled */
 
 		    xflock(fd, XLOCK_UN);
 
@@ -812,10 +881,16 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 			printf("dspoolout: run %s.S%05d\n", spoolFile, use);
 
 		    {
-			/* dnewslink expands the template: escape a % in the label */
+			/*
+			 * dnewslink expands the template: escape a % in the
+			 * label.  In one argument with -b: a label that starts
+			 * with "-C" would be taken for the diablo.config to
+			 * read (LoadDiabloConfig()).
+			 */
 			const char *s;
-			size_t n = 0;
+			size_t n = 2;
 
+			memcpy(templateFile, "-b", 2);
 			for (s = spoolFile; *s && n + 2 < sizeof(templateFile) - 8; ++s) {
 			    if (*s == '%')
 				templateFile[n++] = '%';
@@ -825,10 +900,10 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 		    }
 		    sprintf(seqName, "%d", use);
 		    if (VerboseOpt)
-			    printf("%s %s%s %s%s %s%s %s%s %s%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n",
+			    printf("%s %s%s %s %s%s %s%s %s%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n",
 				"dnewslink",
 				"-h", li->li_HostName,
-				"-b", templateFile,
+				templateFile,
 				"-S", seqName,
 				"-N", numBuf,
 				"-P", portBuf,
@@ -879,7 +954,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 
 			    execl(binPath, "dnewslink",
 				"-h", li->li_HostName,
-				"-b", templateFile,
+				templateFile,
 				"-S", seqName,
 				"-N", numBuf,
 				"-P", portBuf,
@@ -923,24 +998,30 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 
 	if ((flags & SF_REALTIME) && rtRun) {
 	    int fd;
+	    pid_t pid;
+	    char batchOpt[PATH_MAX + 2];	/* one argument each, as above */
+	    char notifyOpt[PATH_MAX + 2];
+
+	    snprintf(batchOpt, sizeof(batchOpt), "-b%s", spoolFile);
+	    snprintf(notifyOpt, sizeof(notifyOpt), "-o%s", spoolFile);
 
 	    if ((fd = open(spoolFile, O_RDWR|O_CREAT, 0600)) >= 0) {
 		if (xflock(fd, XLOCK_EX|XLOCK_NB) == 0) {
 		    xflock(fd, XLOCK_UN);
 
+		    RealTimeStarted = 1;
 		    if (!Quiet)
 			printf("dspoolout: run realtime %s\n", spoolFile);
 
 		    if (VerboseOpt)
-			printf("%s %s%s %s%s %s%s %s%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n",
+			printf("%s %s%s %s %s%s %s%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n",
 				"dnewslink",
 				"-h", li->li_HostName,
-				"-b", spoolFile,
+				batchOpt,
 				"-P", portBuf,
 				"-N", "100",	/* 1000 spool cycles	*/
 				((li->li_StartDelay < 0) ? "-r-1" : "-r"),
-				((flags & SF_NOTIFY) ? "-o" : "-nop"),
-				((flags & SF_NOTIFY) ? spoolFile : "-nop"),
+				((flags & SF_NOTIFY) ? notifyOpt : "-nop"),
 				((flags & SF_NOSTREAM) ? "-i" : "-nop"),
 				((flags & SF_HEADFEED) ?
 				    ((flags & SF_PRESBYTES) ? "-HB" : "-H") :
@@ -959,13 +1040,27 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 				greetStr,
 				reconnectStr
 			    );
-		    if (ForReal && fork() == 0) {
+		    if (ForReal && (pid = fork()) < 0) {
+			RealTimeFailed(spoolFile, "fork");
+			ExitStatus = 1;
+		    } else if (ForReal && pid == 0) {
 			char binPath[PATH_MAX];
 
-			if (li->li_StartDelay > 0)
+			/*
+			 * Not with -J: the feed is running, and a rotation
+			 * during the wait would find nobody on the active
+			 * file.
+			 */
+			if (li->li_StartDelay > 0 && !RestartRealTime)
 			    sleep(li->li_StartDelay);
 
-			if (li->li_Priority > 0)
+			/*
+			 * With -J we have the nice value of the dnewslink
+			 * before this one: do not add the priority to it.
+			 */
+			if (li->li_Priority > 0 && RestartRealTime)
+			    setpriority(PRIO_PROCESS, 0, li->li_Priority);
+			else if (li->li_Priority > 0)
 			    NiceBestEffort(li->li_Priority);
 
 			/* The parent uses this descriptor only to test the lock.
@@ -984,12 +1079,11 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 			     */
 			    execl(binPath, "dnewslink", 
 				"-h", li->li_HostName,
-				"-b", spoolFile,
+				batchOpt,
 				"-P", portBuf,
 				"-N", "100",	/* 1000 spool cycles	*/
 				((li->li_StartDelay < 0) ? "-r-1" : "-r"),
-				((flags & SF_NOTIFY) ? "-o" : "-nop"),
-				((flags & SF_NOTIFY) ? spoolFile : "-nop"),
+				((flags & SF_NOTIFY) ? notifyOpt : "-nop"),
 				((flags & SF_NOSTREAM) ? "-i" : "-nop"),
 				((flags & SF_HEADFEED) ?
 				    ((flags & SF_PRESBYTES) ? "-HB" : "-H") :
@@ -1009,7 +1103,8 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 				reconnectStr,
 				NULL
 			    );
-			exit(0);
+			RealTimeFailed(spoolFile, binPath);
+			exit(1);
 		    }
 		}
 		close(fd);

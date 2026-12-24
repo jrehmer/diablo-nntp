@@ -33,6 +33,27 @@
 ##	    verify-pgp_userid		Do PGP verification on user (GnuPG
 ##					gpgv by default; see README.PGP).
 ##	    verify-pgp_userid=logfile	PGP verify and log.
+##	    verify-<fingerprint>	Do PGP verification on the key with this
+##					fingerprint (40 or 64 hex digits, no
+##					spaces; see README.PGP).  A version 3
+##					(PGP 2.x) key's fingerprint, 32 hex
+##					digits, is refused.
+##	    verify-<address>		Do PGP verification on the key whose user
+##					id ends with this e-mail address between <
+##					and > (the whole address; upper and lower
+##					case differ; see README.PGP).
+##					pgp_userid is the whole user id (one
+##					without spaces).  A
+##					verify-pgp_userid or verify-<address> line
+##					accepts any key in the keyring with that
+##					name, so the old and the new key both work
+##					while a hierarchy changes keys: every key
+##					there is trusted for the names in the user
+##					id gpgv reports for it (the primary one
+##					unless it is revoked or expired), so
+##					import only keys you trust and remove
+##					retired ones.  A verify-<fingerprint> line
+##					accepts that one key only.
 ##	    break			terminate dcontrol.ctl scan
 ##
 ##			xxx=/full/path logs to /full/path; xxx=foo logs to
@@ -769,15 +790,15 @@ rmgroup:mod-ena@ennui.org:esp.*:verify-esp.news.administracion
 # Key URL: https://www.eternal-september.org/control-eternal-september.asc
 # Key fingerprint: 17A7 E98E 3038 BE35 428F  30E4 F53C 21EE F3D2 EA49
 # The messages are now sent by control@eternal-september.org, signed by the key
-# above (user id "Control <control@eternal-september.org>", so verify-Control).
+# above (user id "Control <control@eternal-september.org>", so verify-control@eternal-september.org).
 # The lines for news@eternal-september.org are for the old key (fingerprint
 # B7 9A 2B C6 7D 5A FF 79  18 E2 AC 91 4B C1 25 F1, as in INN's control.ctl).
 # *PGP*   See README.PGP.
 newgroup:*:eternal-september.*:drop
 rmgroup:*:eternal-september.*:drop
-checkgroups:control@eternal-september.org:eternal-september.*:verify-Control
-newgroup:control@eternal-september.org:eternal-september.*:verify-Control
-rmgroup:control@eternal-september.org:eternal-september.*:verify-Control
+checkgroups:control@eternal-september.org:eternal-september.*:verify-control@eternal-september.org
+newgroup:control@eternal-september.org:eternal-september.*:verify-control@eternal-september.org
+rmgroup:control@eternal-september.org:eternal-september.*:verify-control@eternal-september.org
 checkgroups:news@eternal-september.org:eternal-september.*:verify-news@eternal-september.org
 newgroup:news@eternal-september.org:eternal-september.*:verify-news@eternal-september.org
 rmgroup:news@eternal-september.org:eternal-september.*:verify-news@eternal-september.org
@@ -2284,11 +2305,13 @@ rmgroup:ausadmin@aus.news-admin.org:syd.*:verify-ausadmin@aus.news-admin.org
 # Admin group: szaf.admin
 # Key URL: http://news.szaf.org/szaf/szaf-key.txt
 # For private use only, contact the above address for information.
+# The key's user id is "Hirtenrat (Maintainer szaf.*) <hirtenrat@szaf.org>"
+# (PGPKEYS), so verify-hirtenrat@szaf.org.
 # *PGP*   See README.PGP.
 newgroup:*:szaf.*:drop
 rmgroup:*:szaf.*:drop
 newgroup:hirtenrat@szaf.org:szaf.*:log
-rmgroup:hirtenrat@szaf.org:szaf.*:verify-Hirtenrat
+rmgroup:hirtenrat@szaf.org:szaf.*:verify-hirtenrat@szaf.org
 
 ## T-NETZ (*DEFUNCT* -- Germany)
 # This hierarchy is defunct.  Please remove it.

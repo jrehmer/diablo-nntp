@@ -29,16 +29,20 @@ func goodsigGpgv(t *testing.T, s *Site, code int) string {
 	return path
 }
 
-// queueFeederNotice writes a notice for the Message-ID id (in e2e.test) with Notice-ID
+// queueFeederNotice writes a notice for the Message-IDs ids (in e2e.test) with Notice-ID
 // noticeID into the queue directory s/nocem/<name> and returns the directory and the file.
-func queueFeederNotice(t *testing.T, s *Site, k *nocemKeys, name, noticeID, id string) (string, string) {
+func queueFeederNotice(t *testing.T, s *Site, k *nocemKeys, name, noticeID string, ids ...string) (string, string) {
 	t.Helper()
+	var entries []string
+	for _, id := range ids {
+		entries = append(entries, id+" e2e.test")
+	}
 	dir := filepath.Join(s.Dir, "nocem", name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "0000000001.0000000001.0000000001")
-	notice := nocemArticle(k.clearsign(t, nocemIssuer, nocemText(nocemFields{id: noticeID}, id+" e2e.test")))
+	notice := nocemArticle(k.clearsign(t, nocemIssuer, nocemText(nocemFields{id: noticeID}, entries...)))
 	if err := os.WriteFile(path, []byte(notice), 0o640); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +143,8 @@ func TestDnocemGpgvGoodsigExitNonzero(t *testing.T) {
 // the test compiles, which sets SIG_IGN and execs dnocem) gets the exit statuses of its children,
 // as when it is started with the default handling.
 //   - A stand-in gpgv prints GOODSIG for the issuer and exits 0: dnocem -Q -h -s accepts the
-//     notice and dcancel -s's exit status 0 is had: the summary ends in
+//     notice, which lists the last article of the spool file, and dcancel -s's exit status 0
+//     is had: the summary ends in
 //     "spool: 1 to dcancel -s" (no ", which failed"), dnocem exits 0, the notice leaves the
 //     queue, the spool no longer has the article and ARTICLE gives 430.
 //   - The same stand-in exiting 1: the notice is refused ("gpgv exit status 1"), dnocem exits
@@ -151,7 +156,7 @@ func TestDnocemSigchldIgnoredChildStatus(t *testing.T) {
 	ids := s.Inject(t, "e2e.test", 3)
 
 	t.Run("gpgv exit 0 and dcancel -s", func(t *testing.T) {
-		dir, path := queueFeederNotice(t, s, k, "feeder-exit0", "e2e-1", ids[0])
+		dir, path := queueFeederNotice(t, s, k, "feeder-exit0", "e2e-1", ids[2])
 		out, code := runQueueWrapped(t, s, wrapper, "-G", goodsigGpgv(t, s, 0), "-Q", dir, "-h", "-s")
 		want := "history: 1 expired, 0 not in history, 0 refused ahead; spool: 1 to dcancel -s\n"
 		if code != 0 || !strings.Contains(out, want) {
@@ -163,10 +168,10 @@ func TestDnocemSigchldIgnoredChildStatus(t *testing.T) {
 		if exists(path) {
 			t.Errorf("the accepted notice is still queued")
 		}
-		if spoolHas(t, s, "body of "+ids[0]) {
-			t.Errorf("the spool still has %s", ids[0])
+		if spoolHas(t, s, "body of "+ids[2]) {
+			t.Errorf("the spool still has %s", ids[2])
 		}
-		expectArticle(t, s, ids[0], 430)
+		expectArticle(t, s, ids[2], 430)
 	})
 
 	t.Run("gpgv exit 1", func(t *testing.T) {

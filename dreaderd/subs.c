@@ -425,5 +425,5 @@ dumpConnectionInfo(Connection *conn)
     printf("         artno         : %lld\n", conn->co_ArtNo);
     printf("         artbeg        : %lld\n", conn->co_ArtBeg);
     printf("         artend        : %lld\n", conn->co_ArtEnd);
-    printf("         ratecounter   : %d\n", conn->co_RateCounter);
+    printf("         ratecounter   : %lld\n", conn->co_RateCounter);
 }

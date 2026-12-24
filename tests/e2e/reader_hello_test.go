@@ -32,11 +32,13 @@ func rawLineFrom(t *testing.T, from, addr, send string) string {
 // v1 header. An empty first line is refused with 400 like any other bad header, and the
 // reader process keeps serving. Fails before: the empty line gave no word to compare, the
 // reader process died and the client got no answer. The haproxy readerdef is for 127.0.0.3
-// only, so the start-up check from 127.0.0.1 still gets a greeting.
+// only, so the start-up check from 127.0.0.1 still gets a greeting, and lists it with
+// proxyfrom: without it dreaderd does not start.
 func TestReaderHAProxyEmptyLine(t *testing.T) {
 	const proxy = "127.0.0.3"
 	_, spool := spoolStore(t)
-	access := DefaultReaderAccess + "readerdef hp\n    read yes\n    haproxy yes\nend\naccess " + proxy + " hp\n"
+	access := DefaultReaderAccess + "readerdef hp\n    read yes\n    haproxy yes\n    proxyfrom " + proxy +
+		"\nend\naccess " + proxy + " hp\n"
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access})
 
 	const want = "400 " + PathHost + ": failed to read haproxy PROXY v1 header."

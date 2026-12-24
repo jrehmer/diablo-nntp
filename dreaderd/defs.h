@@ -50,11 +50,18 @@ struct DnsRes;
  *
  * THREAD_PSIZE is the number of post requests that can be queued to
  * a spool thread before we back off to a higher d_Pri.
+ *
+ * THREAD_LIMSIZE is the count of a server that takes no request: it is
+ * not ready yet, or is being closed.
+ *
+ * THREAD_ANYSIZE lets a request go to any server that is connected,
+ * however many it has: one that another server has refused.
  */
 
 #define THREAD_QSIZE	16	/* for spool access		*/
 #define THREAD_PSIZE	2	/* for posting			*/
-#define THREAD_LIMSIZE	(((THREAD_QSIZE > THREAD_PSIZE) ? THREAD_QSIZE : THREAD_PSIZE) * 2)
+#define THREAD_LIMSIZE	0x40000000
+#define THREAD_ANYSIZE	(THREAD_LIMSIZE / 2)
 
 #ifndef INET6
 typedef struct sockaddr sockaddr_storage;
@@ -255,7 +262,7 @@ typedef struct ReaderDef {		/* Define a reader group	*/
     int rd_XzverLevel;
     int rd_RequireGroupCmd;
     int rd_AddCanLockUser;		/* CANLOCK_USER_*: user in the Cancel-Lock key */
-    int rd_NProxyFrom;			/* proxyfrom entries; 0 = any peer */
+    int rd_NProxyFrom;			/* proxyfrom entries; 0 = no peer (older dreaderds: any peer) */
     ProxyFrom rd_ProxyFrom[MAXPROXYFROM];
 } ReaderDef;
 
@@ -460,9 +467,10 @@ typedef struct DnsRes {
 #define	DF_HAPROXY	0x00000800	/* Ditto, HAPROXY protocol	*/
 #define	DF_ISPROXIED	0x00001000	/* This is a proxied session	*/
 #define DF_IGNORED_AUTH_LONG 0x00002000 /* unprefixed, full-length ignored AUTHINFO user */
+#define DF_LINEREAD	0x00004000	/* a line was read from the client (NNCommand2()) */
 
 /* Flags to pass from DnsRes -> DnsReq -> DnsRes */
-#define DF_RESREQRES	DF_ISPROXIED
+#define DF_RESREQRES	(DF_ISPROXIED|DF_LINEREAD)
 
 /*
  * MBuf - structure used to manage read and write buffers
@@ -655,7 +663,7 @@ typedef struct Connection {
     int		co_Retention;
     struct GroupList *co_GroupDef;
     struct timeval co_RateTv;
-    int		co_RateCounter;
+    long long	co_RateCounter;
     int		co_RateLimitRangeCurrentRandom;
     HashFeed_MatchList	*co_RequestHash;
 
@@ -705,6 +713,7 @@ typedef struct Connection {
 #define COF_INITIALEND	0x00000200	/* readerinitialtimeout ended the session */
 #define COF_TIMEOUTEND	0x00000400	/* idletimeout or sessiontimeout ended it */
 #define COF_TIMEOUTIDLE	0x00000800	/* ... the idle one (its 400 text)	*/
+#define COF_DROPHEADER	0x00001000	/* post/feed, the header line is dropped, its continuation lines too */
 #define COF_CLOSESERVER 0x00010000	/* close server ASAP	     	*/
 #define COF_PATISWILD	0x00020000	/* list pattern is wildcard	*/
 #define COF_MAYCLOSESRV 0x00040000	/* maybe close server 		*/
@@ -773,11 +782,14 @@ typedef struct ServReq {
     int		sr_GrpIter;	/* Group iteration, for cachehits hash */
     artno_t	sr_endNo;	/* last group article, for cachehits */
     char	*sr_MsgId;	/* request related to messageid	*/
-    time_t	sr_Time;	/* time of request for timeout calc	*/
+    time_t	sr_Time;	/* time of request, for the slow answer log (d_Timewarn) */
+    time_t	sr_SentTime;	/* when its server got it, for d_Timeout */
     FILE	*sr_Cache;	/* cache write (locked for duration)	*/
     int		sr_TimeRcvd;	/* article received time (NNRetrieveHead) */
     int		sr_Rolodex;	/* see server.c		*/
     int		sr_NoPass;	/* see server.c		*/
+    int		sr_Pri;		/* priority of the first server asked	*/
+    int		sr_MaxPri;	/* > 0: only servers of a better priority, see server.c */
     int		sr_MaxAge;	/* Maximum age allowed	*/
     int		sr_HeadOnly;	/* HDR/XHDR fallback: HEAD, not ARTICLE */
     char	*sr_AccHdr;	/* D-195: its Xref and Newsgroups lines, for the groups check */
@@ -785,7 +797,7 @@ typedef struct ServReq {
     int		sr_AccIn;	/* 1: in an Xref or Newsgroups line, for continuations */
     int		sr_AccCut;	/* 1: such a line was left out: the check fails closed */
     int		sr_Denied;	/* D-195: the reader may not read this article */
-    int		sr_SpoolOutput;	/* network fetch moved data to the client's transmit buffer */
+    int		sr_SpoolOutput;	/* the fetch moved data to the client's transmit buffer */
     int		sr_Post;	/* 1: a POST (SWrite, post servers), 0: a fetch */
 } ServReq;
 

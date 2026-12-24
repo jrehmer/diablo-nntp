@@ -319,17 +319,15 @@ rename(const char *from, const char *to)
 }
 `
 
-// TestDcancelRewriteStoresLatestRecord: dcancel -s rewrites a spool file,
-// renames it into place and then stores each article's new offset with
-// HistoryStore, a copy of the record it looked up before the rewrite. The
-// shim stops dcancel at that rename while the test changes the history:
+// TestDcancelRewriteStoresLatestRecord: remove the last article so that
+// the two retained articles keep their original offsets. The shim stops
+// dcancel -s at rename, before HistoryStore updates the records.
 //
-//	expired  dcancel -h expires a copied article; the late store revived it
-//	swapped  dhisexpire -a installs a new history; the store went to the old
-//	         file, and the new one kept offsets into the old spool file
+//	expired  dcancel -h expires a retained article during the rewrite.
+//	swapped  dhisexpire -a installs a new history during the rewrite.
 //
-// HistoryStore now works under the chain lock, on the current history, and
-// keeps an expired flag it finds. Both fail on main.
+// The store must preserve the concurrent expiry and mark the removed
+// article expired in the current history, even after a swap.
 func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 	so := preloadShim(t, "renamehold", renameHoldSource)
 	for _, mode := range []string{"expired", "swapped"} {
@@ -340,13 +338,13 @@ func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 			hold := t.TempDir()
 
 			_, in, out, done := histCmd(t, s, []string{lockFaultEnv(so), "RENAMEHOLD=" + hold}, "dcancel", "-s")
-			io.WriteString(in, ids[0]+"\n")
+			io.WriteString(in, ids[2]+"\n")
 			in.Close()
 			testkit.WaitFor(t, 30*time.Second, "dcancel -s at its rename", func() bool {
 				return fileExists(filepath.Join(hold, "reached"))
 			})
 			if mode == "expired" {
-				dcancelRun(t, s, ids[1]+"\n", "-h")
+				dcancelRun(t, s, ids[0]+"\n", "-h")
 			} else {
 				s.Run(t, "dhisexpire", "-a", hist)
 			}
@@ -357,8 +355,11 @@ func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 				t.Fatalf("dcancel -s: %v\n%s", err, out.String())
 			}
 
+			if exp, found := histExp(t, s, hist, ids[2]); !found || exp&expfExpired == 0 {
+				t.Errorf("tail cancellation missing in current history: found=%t exp=%#x\n%s", found, exp, out.String())
+			}
 			p := s.Peer(t)
-			for i, id := range ids[1:] {
+			for i, id := range ids[:2] {
 				exp, found := histExp(t, s, hist, id)
 				if !found {
 					t.Errorf("article %d %s is not in the history", i+1, id)

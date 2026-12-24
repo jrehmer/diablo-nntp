@@ -87,6 +87,7 @@ Usage(void)
     printf("       - perform one-pass cancellation of a list of message-id's\n");
     printf("         provided on stdin in a single newsgroup's overview data\n");
     printf("  -s  option makes command act on *server* instead of *reader* active file\n");
+    printf("  -C file  option reads that diablo.config; it goes before the command too\n");
     printf("\n");
 }
 
@@ -94,14 +95,33 @@ int
 main(int ac, char **av)
 {
     int i = 1;
+    int cmd;
     const char *activefile;
 
-    LoadDiabloConfig(ac, av);
+    /*
+     * The options come first, up to the command word: the first argument
+     * that does not start with '-' (as the loop below reads them; "-C file"
+     * is two arguments).  Only they go to LoadDiabloConfig(), which takes
+     * any argument that starts with "-C" as the diablo.config to read: a
+     * group or a description of the command, such as the description
+     * '-C programming.' of a newgroup line that checkgroups wrote
+     * (DgrpctlArgs()), is not an option.
+     */
+    for (cmd = 1; av[cmd] && av[cmd][0] == '-'; ++cmd) {
+	if (av[cmd][1] == 'C' && av[cmd][2] == 0 && av[cmd + 1])
+	    ++cmd;
+    }
+    LoadDiabloConfig(cmd, av);
 
     activefile = PatDbExpand(ReaderDActivePat);
 
     while (av[i] && av[i][0] == '-') {
 	switch (av[i][1]) {
+	    case 'C':
+		/* read by LoadDiabloConfig() above */
+		if (av[i][2] == 0 && av[i + 1])
+		    i++;
+		break;
 	    case 'V':
 		PrintVersion();
 		break;
@@ -117,6 +137,25 @@ main(int ac, char **av)
 		Usage();
 	}
 	i++;
+    }
+
+    /*
+     * The last release read a -C after the command word too.  Dropped
+     * without a word it would leave the command to change the default site:
+     * stop.  A longer word that starts with -C is data as the first argument
+     * (a group, a pattern) and as the description of newgroup and modgroup.
+     */
+    if (i < ac) {
+	int desc = (strcmp(av[i], "newgroup") == 0 || strcmp(av[i], "modgroup") == 0) ? i + 4 : 0;
+	int n;
+
+	for (n = i + 1; n < ac; ++n) {
+	    if (strncmp(av[n], "-C", 2) == 0 &&
+			(av[n][2] == 0 || (n != i + 1 && n != desc))) {
+		fprintf(stderr, "dgrpctl: -C goes before the command: dgrpctl -C FILE %s ...\n", av[i]);
+		exit(1);
+	    }
+	}
     }
 
     KDBActive = KPDBOpen(activefile, O_RDWR);
@@ -948,8 +987,21 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    continue;
 	if (strchr(newsgroup, '.') == NULL)             /* sanity check */
 	    continue;
-	if ((description = strtok(NULL, "\r\n")) == NULL)
-	    continue;
+	if ((description = strtok(NULL, "\r\n")) != NULL)
+	    description += strspn(description, " \t");
+	if (description == NULL || description[0] == 0) {
+	    /*
+	     * The name alone: the description is optional (RFC 5537 section
+	     * 4.2), the group is listed (D-474).  Not a word that no active
+	     * group has as its name, when no new group may have it or it
+	     * starts with "--", as every MIME boundary line does.
+	     */
+	    if ((strncmp(newsgroup, "--", 2) == 0 ||
+		!StrictGroupName(newsgroup, strlen(newsgroup))) &&
+		KPDBReadRecord(KDBActive, newsgroup, 0, &recLen) == NULL)
+		continue;
+	    description = newsgroup + strlen(newsgroup);
+	}
      
 	if (hierarchy == NULL) {
 	    char *p;
@@ -999,6 +1051,17 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	}
 
 	rec = KPDBReadRecord(KDBActive, newsgroup, KP_LOCK, &recLen);
+	if (rec == NULL && description[0] == 0) {
+	    GrpList *gl;
+
+	    /* its newgroup command was printed for an earlier line */
+	    for (gl = grpList->next; gl != NULL; gl = gl->next) {
+		if (strcmp(gl->group, newsgroup) == 0)
+		    break;
+	    }
+	    if (gl != NULL)
+		continue;
+	}
 	if (rec == NULL) {
 	    const char *why;
 
@@ -1040,10 +1103,8 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    }
 	}
 	if (rec == NULL) {
-	    printf("dgrpctl newgroup %s %s \"\" \"%s\"\n",
-						newsgroup,
-						flags,
-						description);
+	    printf("dgrpctl newgroup %s\n",
+				DgrpctlArgs(newsgroup, flags[0], description));
 	} else {
 	    const char *p;
 	    char buf[MAXGNAME];
@@ -1052,6 +1113,11 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    int needdesc = 0;
 	    int modline = 0;
 
+	    if (description[0] == 0) {
+		/* the name alone changes nothing of a group that exists */
+		KPDBUnlock(KDBActive, rec);
+		continue;
+	    }
 	    p = KPDBGetField(rec, recLen, "S", (int *)&plen, "n");
 	    if (plen >= sizeof(buf))
 		plen = sizeof(buf) - 1;
@@ -1084,10 +1150,8 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    }
 	    KPDBUnlock(KDBActive, rec);
 	    if (modline)
-		printf("dgrpctl modgroup %s %s \"\" \"%s\"\n",
-						newsgroup,
-						flags,
-						description);
+		printf("dgrpctl modgroup %s\n",
+				DgrpctlArgs(newsgroup, flags[0], description));
 	}
     }
     if (hierarchy == NULL) {
@@ -1129,7 +1193,7 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 				    printf(">> Checkgroups: Deleted group %s\n", grpbuf);
 				}
 			    } else {
-				printf("dgrpctl rmgroup %s\n", grpbuf);
+				printf("dgrpctl rmgroup %s\n", DgrpctlArgs(grpbuf, 0, NULL));
 			    }
 			}
 		    }

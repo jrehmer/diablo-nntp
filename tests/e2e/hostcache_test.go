@@ -1,6 +1,8 @@
 package e2e
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -43,5 +45,23 @@ func TestHostCacheDiabloHostsForms(t *testing.T) {
 	}
 	if strings.Contains(dump, "label=db8") || strings.Contains(dump, "2001 label") {
 		t.Errorf("the IPv6 address was split at its colons:\n%s", dump)
+	}
+}
+
+// TestHostCacheNoLockFile (D-536): the lock file of the host cache cannot be opened (a directory
+// has its name). dprimehostcache fails; diablo tells by the same exit status that its rebuild has
+// to be tried again. It was 0, as after a rebuild. Without a host cache diablo does not start
+// then: it would refuse every peer.
+func TestHostCacheNoLockFile(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	if err := os.Mkdir(filepath.Join(s.Dir, ".hostslock"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.TryRun("dprimehostcache", "-prime"); err == nil || !strings.Contains(out, "Unable to create lockfile") {
+		t.Errorf("dprimehostcache -prime: %v\n%s", err, out)
+	}
+	out, err := s.TryRun("diablo", "-d", "-p", PathHost, "-h", PathHost, "-P", s.Addr, "server")
+	if log := generalLog(s); err == nil || !strings.Contains(log, "not started: no host cache") {
+		t.Errorf("diablo: %v\n%s\ngeneral.log:\n%s", err, out, log)
 	}
 }

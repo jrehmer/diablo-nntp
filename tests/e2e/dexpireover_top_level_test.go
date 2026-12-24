@@ -589,7 +589,9 @@ func tlCheckClean(t *testing.T, h *hfxSite, what, out string, allowed map[string
 // Input: the groups e2e.test, x.y, a.b and e2etop; readergrouphash <from>, dexpire.ctl
 // "*:x30:e4", 6 articles crossposted to all; dreaderd stopped, readergrouphash changed to <to>
 // (dgrpctl listgrouphashfile gives the new directory), dreaderd started, 6 more articles to all;
-// GROUP and OVER 1-12 of every group read, dreaderd stopped. Subtests hierarchy_to_full and
+// GROUP and OVER 1-12 of every group read, dreaderd stopped. For dexpireover, article 7
+// in the new layout is two days old so the one-day gap wait has elapsed.
+// Subtests hierarchy_to_full and
 // full_to_hierarchy, each with `dexpireover -a -v` and `doverctl -v clean` on a site of its own.
 // Expected: the old over file and data files d.0, d.4 of x.y and a.b are there with the same
 // bytes, and -v says "file of <group> in the directory of the other hierarchy layout, left alone:
@@ -679,6 +681,9 @@ func TestOverToolsTopLevelSwitch(t *testing.T) {
 				var out string
 				var err error
 				if tool == "dexpireover" {
+					for _, g := range moved {
+						hfxAge(t, filepath.Join(home, rel(g, sw.to)), []int{swArts + 1}, time.Now().Add(-48*time.Hour))
+					}
 					out, err = s.TryRun("dexpireover", "-a", "-v")
 				} else {
 					out, err = s.TryRun("doverctl", "-v", "clean")
@@ -1344,9 +1349,9 @@ func tlRunArgv(s *Site, limit time.Duration, argv ...string) (out string, hung b
 // Input: the tlGroups (hierarchy, hierarchy-full), 12 articles crossposted to all, dexpire.ctl
 // "*:x30:e4", dreaderd stopped, `dgrpctl rmgroup` x.y and e2etop; the tool run as `unshare -rm sh
 // -c 'mount --bind <copy> <home>/o.0.e2etop && exec <tool> ...'`. Subtests <layout>/dexpireover
-// (`-a -v`), <layout>/doverctl (`-v clean`, exit 1). Expected: "Unable to remove <home>/o.0.e2etop:
-// Device or resource busy" (dexpireover said nothing before), o.0.e2etop and e2etop's four data
-// files there unchanged, each data file with the F3 "left alone" line; x.y's files removed. Fails
+// (`-a -v`), <layout>/doverctl (`-v clean`, exit 1). Expected: "Unable to remove <home>/o.0.e2etop: "
+// and libc's text for EBUSY, musl's or the other one (dexpireover said nothing before), o.0.e2etop
+// and e2etop's four data files there unchanged, each data file with the F3 "left alone" line; x.y's files removed. Fails
 // on 3956bf30: e2etop's data files are removed. Skipped where `unshare -rm` with a bind mount does
 // not work (no unshare, unprivileged user namespaces off).
 func TestOverToolsTopLevelRemoveBusy(t *testing.T) {
@@ -1384,8 +1389,10 @@ func TestOverToolsTopLevelRemoveBusy(t *testing.T) {
 				if err != nil && tool == "dexpireover" {
 					t.Errorf("dexpireover: %v\n%s", err, out)
 				}
-				if l := "Unable to remove " + over + ": Device or resource busy"; !strings.Contains(out, l) {
-					t.Errorf("%s: no %q", tool, l)
+				prefix := "Unable to remove " + over + ": "
+				lines := strings.Split(out, "\n")
+				if !slices.Contains(lines, prefix+"Device or resource busy") && !slices.Contains(lines, prefix+"Resource busy") {
+					t.Errorf("%s: no EBUSY diagnostic for %q", tool, over)
 				}
 				h.checkKept(t, "after "+tool, snap)
 				for _, d := range h.data("e2etop") {

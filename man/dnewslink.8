@@ -169,7 +169,7 @@ flushes/renames the active file.  When this occurs, DNewslink sends the
 entries the peer deferred again, deletes the renamed file at the end of that
 pass, and then reopens/locks the new realtime queue file (unless -N ends the
 run).  However, if some of its entries were not sent (the
-peer deferred them with 431 and the session ended before they were sent again,
+peer deferred them with 431, or 436 over IHAVE, and the session ended before they were sent again,
 or deferred them a second time), DNewslink will
 not remove the renamed file which usually results in dspoolout rerunning the 
 file as a normal spool file.
@@ -190,7 +190,8 @@ to feed out.  DSpoolout usually specifies 32 here.  If there are more then
 32 batch files or if dnewslink gets interrupted before completion, dspoolout
 will simply start another one.  For realtime batches dspoolout specifies a
 higher number which reflects the number of new queue files it is allowed to
-rotate through before exiting.  For queue-delayed batches (queueskip option in
+rotate through before exiting.  A realtime dnewslink that exits for this
+reason has dspoolout start its replacement at once.  For queue-delayed batches (queueskip option in
 dnewsfeeds), dspoolout will specify an appropriate number based on the
 number of queue files.
 

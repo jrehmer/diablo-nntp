@@ -283,6 +283,8 @@ struct DiabloOpts {
     int ReaderCacheMode;
     int ReaderCacheHashSize;
     int ReaderNewnewsMaxLen;	/* readernewnewsmaxlen: longest NEWNEWS wildmat, 0 = no limit */
+    int ReaderListMaxLen;	/* readerlistmaxlen: longest LIST/XGTITLE wildmat, 0 = no limit */
+    int ReaderXPatMaxLen;	/* readerxpatmaxlen: longest XPAT pattern, 0 = no limit */
     int ReaderXOverMode;
     int ReaderCanLock;		/* readercanlock: CANLOCK_* */
     int ReaderSupersedeLock;	/* readersupersedelock: CANLOCK_*, or CANLOCK_INHERIT */

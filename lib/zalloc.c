@@ -311,6 +311,11 @@ zfree(MemPool **pmp, void *ptr, int bytes)
 	     * We are beyond the last MemNode, append new MemNode.  Merge against
 	     * previous area if possible.
 	     */
+	    if (pmn != &mp->mp_First &&
+		(char *)pmn + ((MemNode *)pmn)->mr_Bytes == (char *)ptr) {
+		((MemNode *)pmn)->mr_Bytes += bytes;
+		return;
+	    }
 	    ((MemNode *)ptr)->mr_Next = NULL;
 	    ((MemNode *)ptr)->mr_Bytes = bytes;
 	    *pmn = mn = (MemNode *)ptr;

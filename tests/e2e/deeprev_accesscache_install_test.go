@@ -366,7 +366,7 @@ func TestDeepRevAccessCacheCreateFails(t *testing.T) {
 			if err := os.Mkdir(blocker, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			s.WriteFile(t, "dreader.access", accessSetB)
+			writeAccessAtomic(t, s, accessSetB)
 			n := hammer(s.Addr, retryWindow)
 			wantTries(t, "Unable to create "+name+".new", logLines(s, "Unable to create", name+".new"), n)
 			wantListA(t, list, "during the fault")
@@ -390,7 +390,7 @@ func TestDeepRevAccessCacheCreateModeFails(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	n := hammer(s.Addr, retryWindow)
 	wantTries(t, "Unable to create cache.readeraccess.new", logLines(s, "Unable to create", "cache.readeraccess.new"), n)
 	if got := len(shimMarked(mark, "refused fchmod")); got < 2 {
@@ -426,7 +426,7 @@ func TestDeepRevAccessCacheSourceOpenFails(t *testing.T) {
 	}
 	noOpenSource(t, s)
 
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	lock := filepath.Join(s.Dir, ".accesslock")
 	fi0, err := os.Stat(lock)
 	if err != nil {
@@ -466,7 +466,7 @@ func TestDeepRevAccessCacheSourceMissingAtStart(t *testing.T) {
 		t.Errorf("the lock file has a stamp (%d bytes) without a dreader.access", fi.Size())
 	}
 
-	s.WriteFile(t, "dreader.access", accessSetA)
+	writeAccessAtomic(t, s, accessSetA)
 	lock := filepath.Join(s.Dir, ".accesslock")
 	testkit.WaitFor(t, 12*time.Second, "an idle dreaderd to install dreader.access and write the stamp", func() bool {
 		fi, err := os.Stat(lock)
@@ -486,6 +486,8 @@ func TestDeepRevAccessCacheSourceFstatFails(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// in place: fstat() is refused before an install, and on illumos the injector may not find
+	// the name of a file just renamed (see FDPATH_TRACK in installFaultSource)
 	s.WriteFile(t, "dreader.access", accessSetB)
 	n := hammer(s.Addr, retryWindow)
 	wantTries(t, "Unable to stat dreader.access", logLines(s, "Unable to stat", "dreader.access"), n)
@@ -545,7 +547,7 @@ func TestDeepRevAccessCacheSourceIsDirectory(t *testing.T) {
 	if err := os.Remove(src); err != nil {
 		t.Fatal(err)
 	}
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	waitListB(t, list, "B to be installed once dreader.access can be read")
 }
 
@@ -560,7 +562,9 @@ end
 // and dreaderd (its main loop runs on its own, not only with the clients) may open it in
 // between and read an empty or a short file: the fault injector then has no line to refuse
 // (the read ends before the nth line), and the file read is judged as a whole.
-// Hardening: seen once on a loaded 12-shard run, not reproduced since (80 of 80 passes).
+// An empty file is installed as a set without access lines, and while an injected fault keeps
+// the next try 5 s away, every client is refused: 8 of 400 runs of
+// TestDeepRevAccessCacheLockFstatFails failed that way on Alpine 3.22.
 func writeAccessAtomic(t *testing.T, s *Site, content string) {
 	t.Helper()
 	path := filepath.Join(s.Dir, "dreader.access")
@@ -639,14 +643,13 @@ func TestDeepRevAccessCacheSourceReadCut(t *testing.T) {
 // picked up at that retry although the file's identity did not change (and, for a small
 // mtime, although the file has aged by then).
 func unsettledParse(t *testing.T, ahead time.Duration) {
-	s, _, _ := installSite(t, "", accessWith("maxconnperhost 1x"))
+	s, _, _ := installSite(t, "", "")
+	startAndList(t, s)
 	path := filepath.Join(s.Dir, "dreader.access")
 	mtime := time.Now().Add(ahead)
-	if err := os.Chtimes(path, mtime, mtime); err != nil {
-		t.Fatal(err)
-	}
-	startReaderNoWait(t, s)
+	replaceAccessAt(t, s, fixedAccess("maxconnperhost 1x"), mtime)
 	testkit.WaitFor(t, 5*time.Second, "the bad-value line in the log", func() bool {
+		readerGreeting(s.Addr)
 		return strings.Contains(generalLog(s), "bad value")
 	})
 	n := hammer(s.Addr, 2500*time.Millisecond)
@@ -667,7 +670,7 @@ func unsettledParse(t *testing.T, ahead time.Duration) {
 		t.Fatalf("SIGSTOP dreaderd %d: %v", pid, err)
 	}
 	defer proc.Signal(syscall.SIGCONT)
-	if err := os.WriteFile(path, []byte(accessWith("maxconnperhost 10")), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(fixedAccess("maxconnperhost 10")), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chtimes(path, mtime, mtime); err != nil {
@@ -676,9 +679,8 @@ func unsettledParse(t *testing.T, ahead time.Duration) {
 	if err := proc.Signal(syscall.SIGCONT); err != nil {
 		t.Fatalf("SIGCONT dreaderd %d: %v", pid, err)
 	}
-	testkit.WaitFor(t, 15*time.Second, "service to resume after the same-second in-place fix", func() bool {
-		g := readerGreeting(s.Addr)
-		return strings.HasPrefix(g, "200") || strings.HasPrefix(g, "201")
+	testkit.WaitFor(t, 15*time.Second, "the rules of the same-second in-place fix", func() bool {
+		return strings.HasPrefix(readerGreeting(s.Addr), "200 fixed.example ")
 	})
 }
 
@@ -694,17 +696,14 @@ func TestDeepRevAccessCacheUnsettled(t *testing.T) {
 // cache.groupdef.new reports ENOSPC). It is neither parsed again on every pass nor rebuilt after 5 s as
 // a failed output would be, and the failed write is not what the log reports.
 func TestDeepRevAccessCacheSettledBadWithWriteFault(t *testing.T) {
-	s, flag, mark := installSite(t, installFaultSource, accessWith("maxconnperhost 1x"),
-		"ACFAULT_FCLOSE=cache.groupdef.new")
+	s, flag, mark := installSite(t, installFaultSource, "", "ACFAULT_FCLOSE=cache.groupdef.new")
+	startAndList(t, s)
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	old := time.Now().Add(-10 * time.Second)
-	if err := os.Chtimes(filepath.Join(s.Dir, "dreader.access"), old, old); err != nil {
-		t.Fatal(err)
-	}
-	startReaderNoWait(t, s)
+	replaceAccessAt(t, s, accessWith("maxconnperhost 1x"), time.Now().Add(-10*time.Second))
 	testkit.WaitFor(t, 5*time.Second, "the refusal of the bad file in the log", func() bool {
+		readerGreeting(s.Addr)
 		return logLines(s, "Errors in dreader.access file") > 0
 	})
 	n := hammer(s.Addr, retryWindow)

@@ -60,10 +60,11 @@ case $save in
     ;;
 esac
 
-# Trim the server's active file.
+# Trim the server's active file if it is free.  If another process holds
+# the lock, dkp reports the skipped trim and leaves the file alone.
 dstatus=0
 if [ -f "$dactive" ]; then
-    "$dbin/dkp" -t "$dactive" || dstatus=$?
+    "$dbin/dkp" -t -B "$dactive" || dstatus=$?
 fi
 
 echo "$(date) - $0 END (dhisexpire exit status $status, dkp exit status $dstatus)"

@@ -105,7 +105,7 @@ typedef struct NcmStats {
     int		hi_Refused;	/* expired entries added (-p)		*/
     int		hi_Errors;
     int		sp_Handed;	/* Message-IDs given to dcancel -s	*/
-    int		sp_Failed;	/* dcancel -s did not exit 0		*/
+    int		sp_Failed;	/* dcancel -s failed (SpoolRemove())	*/
     int		sp_Status;	/*  its exit status, -1 if none	*/
 } NcmStats;
 
@@ -1267,6 +1267,9 @@ UidAddress(const char *uid, size_t len, char *addr, size_t size)
  *	Good only if gpgv exits 0, says GOODSIG and the address of its user
  *	id (UidAddress()) is the notice's Issuer address, ignoring case, and
  *	no signature of the block is BADSIG, ERRSIG or of a missing key.
+ *	gpgv's NODATA (no OpenPGP data: a block without a signature) with
+ *	no GOODSIG refuses the notice too, whatever gpgv's exit status,
+ *	instead of keeping it as for a gpgv failure.
  *	Returns 1 if good.  gpgv is waited for with WaitChild(): when its
  *	exit status cannot be had, the notice is not verified (an error, as
  *	when gpgv is killed).
@@ -1291,6 +1294,7 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
     int good = 0;
     int bad = 0;
     char badWhat[128] = "";
+    char noData[128] = "";
     char goodUid[128] = "";
     char uidAddr[NCM_MAXVAL];
     size_t pos;
@@ -1316,7 +1320,17 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
 	ExitCode = 1;
 	return(0);
     }
-    close(fd);
+    /*
+     * A failed close (EIO, a deferred NFS write error) can mean that the
+     * file is empty or cut.  gpgv would say NODATA then, and the notice
+     * would be refused for good: keep it for the next run instead.
+     */
+    if (close(fd) < 0) {
+	snprintf(why, whysz, "cannot write the temporary file: %s", strerror(errno));
+	unlink(tmpfile);
+	ExitCode = 1;
+	return(0);
+    }
 
     snprintf(keyArg, sizeof(keyArg), "--keyring=%s", KeyringPath);
     snprintf(homeEnv, sizeof(homeEnv), "HOME=%s", NewsHome);
@@ -1362,6 +1376,7 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
     /*
      * [GNUPG:] GOODSIG <keyid> <user id>
      * [GNUPG:] BADSIG <keyid> <user id>, ERRSIG ..., NO_PUBKEY <keyid>
+     * [GNUPG:] NODATA <what>: no (more) OpenPGP data in the block
      */
     pos = 0;
     if (outLen == NCM_MAXSTATUS) {
@@ -1400,6 +1415,8 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
 	    if (!bad)
 		safeCopy(badWhat, sizeof(badWhat), l + 9, ll - 9);
 	    bad = 1;
+	} else if (linePrefix(l, ll, "[GNUPG:] NODATA") && !noData[0]) {
+	    safeCopy(noData, sizeof(noData), l + 9, ll - 9);
 	}
     }
     free(out);
@@ -1430,6 +1447,17 @@ CheckSignature(const char *buf, const Notice *n, char *why, size_t whysz)
     if (WIFSIGNALED(status)) {
 	snprintf(why, whysz, "%s killed by signal %d", GpgvPath, WTERMSIG(status));
 	ExitCode = 1;
+	return(0);
+    }
+    /*
+     * NODATA and no other signature status: the block holds no
+     * signature (a blank armor, or base64 or text that is no OpenPGP
+     * packet; gpgv exits 2), the notice's fault: refused.  gpgv also
+     * says NODATA next to the status of a signature whose armor has no
+     * CRC line: then that status and the exit status decide, as before.
+     */
+    if (!good && !goodUid[0] && noData[0]) {
+	snprintf(why, whysz, "no signature: %s", noData);
 	return(0);
     }
     if (!good && !goodUid[0] &&
@@ -1688,7 +1716,8 @@ FeederActions(Notice *n, NcmStats *st)
  * SpoolRemove() - run "dcancel -s" (diablo's home dbin/dcancel, with -C
  *		   if dnocem got one) with the Message-IDs on its standard
  *		   input; its output goes to dnocem's.  Returns 0 if it
- *		   exited 0.  *handed is set to the number of Message-IDs
+ *		   exited 0, or with -h 2 (it left articles in the spool,
+ *		   see below).  *handed is set to the number of Message-IDs
  *		   written to its input (0 if it was not started), *status
  *		   to its exit status (-1 if it was not started, did not
  *		   exit, or its status could not be had: a failure too).
@@ -1754,6 +1783,21 @@ SpoolRemove(char **ids, int nids, int *handed, int *status)
     }
     if (WIFEXITED(wstatus))
 	*status = WEXITSTATUS(wstatus);
+    if (*status == 2 && HistoryOpt) {
+	/*
+	 * No error, but dcancel left at least one spool file as it was: a
+	 * kept article would have moved in it, and queued feeds hold its
+	 * offset.  Trying again helps only once the articles after it are
+	 * gone.  FeederActions() has expired the history entries of all these
+	 * Message-IDs, so diablo serves none of the articles (a copy queued
+	 * for another server may still be sent), and dexpire removes them
+	 * with their spool directory: done.  Without -h (by hand only, diablo
+	 * gives -h with -s) they would still be served: an error, below.
+	 */
+	ncmLog(LOG_NOTICE, "%s -s left one or more articles in the spool until they expire there",
+	    DcancelPath);
+	return(0);
+    }
     if (*status != 0) {
 	ncmLog(LOG_ERR, "%s -s exited with status %d", DcancelPath, *status);
 	ExitCode = 1;
@@ -1852,6 +1896,11 @@ ReaderActions(Notice *n, NcmStats *st)
 /*
  * RunGroups() - sort the (group, Message-ID) pairs by group, drop the
  *		 doubles, and run ReaderGroup() once per group.
+ *
+ *	The doubles are moved behind the pairs kept, not overwritten: all
+ *	np entries stay in pairs[], each with its own np_Group.  The caller
+ *	frees the strings of phase 2 (each queuePhase2() made one) over its
+ *	own count, so each is freed once; in phase 1 they are the notice's.
  */
 static void
 RunGroups(Notice *n, NcmPair *pairs, int np, int phase, NcmPair **p2, int *np2, NcmStats *st)
@@ -1865,10 +1914,16 @@ RunGroups(Notice *n, NcmPair *pairs, int np, int phase, NcmPair **p2, int *np2, 
     qsort(pairs, np, sizeof(NcmPair), cmpPair);
     /* a group named twice for a Message-ID counts once */
     for (i = 1, o = 0; i < np; ++i) {
+	NcmPair keep;
+
 	if (strcmp(pairs[i].np_Group, pairs[o].np_Group) == 0 &&
 	    pairs[i].np_Idx == pairs[o].np_Idx)
 	    continue;
-	pairs[++o] = pairs[i];
+	/* swapped: a double at o goes to i, after the kept ones */
+	++o;
+	keep = pairs[i];
+	pairs[i] = pairs[o];
+	pairs[o] = keep;
     }
     np = o + 1;
     for (i = 0; i < np; i = g) {

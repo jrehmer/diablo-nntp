@@ -122,7 +122,7 @@ func TestCheckgroupsLimit(t *testing.T) {
 			t.Error("the removal was made with the default limit of 10 exceeded")
 		}
 		log, _ := os.ReadFile(filepath.Join(s.Dir, "log", "checkgroups.log"))
-		for _, want := range []string{"11 to add, 0 to change, 1 to remove (limit 10): NOT made", `dgrpctl newgroup e2e.newa y "" "New group a."`, "dgrpctl rmgroup e2e.obsolete"} {
+		for _, want := range []string{"11 to add, 0 to change, 1 to remove (limit 10): NOT made", `dgrpctl newgroup 'e2e.newa' y "" 'New group a.'`, "dgrpctl rmgroup 'e2e.obsolete'"} {
 			if !strings.Contains(string(log), want) {
 				t.Errorf("control log lacks %q:\n%s", want, log)
 			}
@@ -191,7 +191,7 @@ func TestCheckgroupsLimitLines(t *testing.T) {
 			}
 		}
 		log, _ := os.ReadFile(filepath.Join(s.Dir, "log", "checkgroups.log"))
-		if !strings.Contains(string(log), "0 to add, 12 to change, 0 to remove (limit 10): NOT made") || !strings.Contains(string(log), `dgrpctl modgroup e2e.flaga m "" "Now moderated a. (Moderated)"`) {
+		if !strings.Contains(string(log), "0 to add, 12 to change, 0 to remove (limit 10): NOT made") || !strings.Contains(string(log), `dgrpctl modgroup 'e2e.flaga' m "" 'Now moderated a. (Moderated)'`) {
 			t.Errorf("control log:\n%s", log)
 		}
 		// and with the limit raised they are changed

@@ -47,6 +47,7 @@
  */
 
 #include <dreaderd/defs.h>
+#include <limits.h>
 
 #define GZ_MAGIC0       0x1F
 #define GZ_MAGIC1       0x8B
@@ -124,6 +125,8 @@ typedef struct Group {
     int		gr_State;
     artno_t	gr_StartNo;
     artno_t	gr_EndNo;
+    artno_t	gr_GapThrough;	/* highest known old receipt in this run */
+    artno_t	gr_CheckedStart; /* floor of the prefix checked in this run */
     int		gr_CTS;
     int		gr_LMTS;
     int		gr_Iter;
@@ -212,7 +215,7 @@ void ExpireBySpool(Group *group, int fd, OverHead *oh);
 void ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs);
 int RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldDataEntries, int newDataEntries, int *fdl);
 int rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverArt *oa, OverArt *ob, const char *dirPath, int oldDataEntriesMask, int newDataEntriesMask, artno_t artNo);
-int ResizeGroup(Group *group, int fd, OverHead *oh, int maxArts, int OldDataEntries, int *fdl);
+int ResizeGroup(Group *group, int fd, OverHead *oh, int maxArts, int OldDataEntries, int *fdl, int *rewriteFd);
 static int rangeHasRecords(const OverArt *oa, long long n, artno_t base, int entries, artno_t startNo, artno_t endNo);
 static int rangeHasData(const OverArt *oa, long long n, artno_t base, int entries, artno_t startNo, artno_t endNo);
 static void groupGone(Group *group, const char *what);
@@ -233,16 +236,17 @@ static int hierOtherOver(const char *name);
 static int overNamesGroup(const char *path, const char *name);
 static int overFileType(const char *name);
 static int tempNameIs(const char *group, int gftype, artno_t artBase, int iter, int gz, const char *want);
-static int tempOfGroup(const char *Hash, int gftype, artno_t artBase, int iter, int gz, const char *want);
-static int tempRewriteName(const char *dirPath, const char *name);
-static int dataFileStale(Group *group, artno_t artBase, const char *path, int *dataEntries);
+static int tempOfGroup(const char *Hash, int gftype, artno_t artBase, int iter, int gz, const char *want, const char **live);
+static int tempRewriteName(const char *dirPath, const char *name, const char **live);
+static int dataFileStale(Group *group, artno_t artBase, const char *path,
+							int *dataEntries, int removeFile);
+static void removeStaleDataFile(Group *group, artno_t artBase, const char *path);
 static int gzNameTaken(Group *group, const char *path, artno_t artBase, int hier, char *why, size_t whySize);
-static void expireOverArt(int fd, off_t pos, const hash_t *mh, int rcvd);
+
 int nearestPower(int n);
 void ReadDExpOverList(void);
 int expOverListCheckExpired(hash_t *hv);
 int hexCharToInt(char c);
-int getDataEntries(const char *path);
 long long x64write(int d, const void *buf, long long nbytes);
 long long x64read(int d, void *buf, long long nbytes);
 void dumpovmap(OverArt *oa, long long n, char *filename);
@@ -797,39 +801,70 @@ rescanActive(void)
 }
 
 /*
- * expireOverArt() - mark the index slot at pos expired, if it still holds
- * the article we looked at (message-id hash mh, received at rcvd).  The
+ * An expired or cancelled row can carry a full receipt. Both markers
+ * remain negative and retain their receive time and Message-ID hash.
+ * dnocem also needs the cancelled header's offset and length on retry.
+ * Store the low 31 bits in a negative oa_Lines (never written by the
+ * feed) and bias the high 32 bits into the signed range of oa_ArtSize.
+ */
+static void
+tagReceipt(OverArt *oa, artno_t no)
+{
+    oa->oa_Lines = -1 - OA_ARTNOSET(no);
+    oa->oa_ArtSize = (no >> 31) + INT_MIN;
+}
+
+static artno_t
+expiredReceiptNo(const OverArt *oa)
+{
+    if ((oa->oa_ArtNo != -2 && oa->oa_ArtNo != -1) || oa->oa_Lines >= 0)
+	return(0);
+    return((((artno_t)oa->oa_ArtSize - INT_MIN) << 31) |
+	   (-1 - oa->oa_Lines));
+}
+
+/*
+ * expireOverArt() - mark a live slot expired or tag a cancellation or
+ * legacy expiry, if it still holds the complete row we checked. The
  * decision was made from the shared map without a lock; dreaderd writes
  * and cancels a slot under the exclusive lock at offset 0, so we take it,
  * read the slot again and leave it alone when a new article has taken it
  * meanwhile.  Writing back a copy made before would wipe that article.
  * The caller holds the structural lock at offset 4 (ProcessOverviewFile()).
  */
-static void
-expireOverArt(int fd, off_t pos, const hash_t *mh, int rcvd)
+static int
+expireOverArt(int fd, off_t pos, OverArt *snapshot, artno_t receipt)
 {
     OverArt cur;
+    int marked = 0;
 
     if (hflock(fd, 0, XLOCK_EX) < 0) {
 	printf("overview lock failed: %s\n", strerror(errno));
-	return;
+	return(0);
     }
     if (pread(fd, &cur, sizeof(cur), pos) != sizeof(cur)) {
 	printf("overview read failed: %s\n", strerror(errno));
-    } else if (OA_ARTVALID(&cur) && cur.oa_TimeRcvd == rcvd &&
-	cur.oa_MsgHash.h1 == mh->h1 && cur.oa_MsgHash.h2 == mh->h2
-    ) {
-	cur.oa_ArtNo = -2;		/* EXPIRED */
-	lseek(fd, pos, 0);
-	if (WriteAll(fd, &cur, sizeof(OverArt)) < 0)
+    } else if (memcmp(&cur, snapshot, sizeof(cur)) == 0) {
+	if (OA_ARTVALID(&cur))
+	    cur.oa_ArtNo = -2;
+	if (receipt > 0)
+	    tagReceipt(&cur, receipt);
+	if (lseek(fd, pos, SEEK_SET) != pos ||
+	    WriteAll(fd, &cur, sizeof(OverArt)) < 0)
 	    printf("overview write failed: %s\n", strerror(errno));
+	else {
+	    *snapshot = cur;
+	    marked = 1;
+	}
     }
     hflock(fd, 0, XLOCK_UN);
+    return(marked);
 }
 
 /*
- * createTempFile() - create a temporary file of RewriteData() (the new
- * over. file or a new data. file under its ".<name>"), opened read-write.
+ * createTempFile() - temporary file of ResizeGroup() or RewriteData() (the new
+ * over. file or a new data. file under its ".<name>", or ".r0.<group>"
+ * for a full-length hierarchy index), opened read-write.
  * Whatever is at path is unlinked first, a regular file left by an
  * interrupted -R or a symlink, and the file is created with O_EXCL, so a
  * symlink there is not followed and its target, wherever it points, is
@@ -840,8 +875,18 @@ expireOverArt(int fd, off_t pos, const hash_t *mh, int rcvd)
 static int
 createTempFile(const char *path)
 {
-    if (unlink(path) < 0 && errno != ENOENT)
-	return(-1);
+    if (unlink(path) < 0) {
+	if (errno != ENOENT)
+	    return(-1);
+    } else if (VerboseOpt && path[0] == '.' && !strchr(path, '/')) {
+	/* Resize can reuse a leftover before the cleanup pass sees it. */
+	char dir[PATH_MAX];
+
+	if (getcwd(dir, sizeof(dir)))
+	    printf("Removing old temp file: %s/%s\n", dir, path);
+	else
+	    printf("Removing old temp file: %s\n", path);
+    }
     return(open(path, O_RDWR|O_CREAT|O_EXCL, 0644));
 }
 
@@ -860,6 +905,128 @@ groupGone(Group *group, const char *what)
     group->gr_State &= ~GRF_MODIFIED;
 }
 
+/* Open the current index under the structural lock. The caller closes it. */
+static int
+openGroupOverview(Group *group, OverHead *oh)
+{
+    char name[PATH_MAX];
+    char path[PATH_MAX];
+    int fd;
+    struct stat st;
+
+    snprintf(name, sizeof(name), "%s", GFName(group->gr_GroupName,
+	GRPFTYPE_OVER, 0, 1, group->gr_Iter, &DOpts.ReaderGroupHashMethod));
+    if (snprintf(path, sizeof(path), "%s/%s", PatExpand(GroupHomePat), name)
+							>= (int)sizeof(path))
+	return(-1);
+    fd = open(path, O_RDONLY);
+    if (fd < 0)
+	return(-1);
+    if (hflock(fd, 4, XLOCK_SH) < 0 ||
+	fstat(fd, &st) < 0 || st.st_nlink == 0 ||
+	pread(fd, oh, sizeof(*oh), 0) != sizeof(*oh) ||
+	oh->oh_Version > OH_VERSION || oh->oh_ByteOrder != OH_BYTEORDER ||
+	oh->oh_MaxArts <= 0 || oh->oh_HeadSize < 16 ||
+	(st.st_size - oh->oh_HeadSize) / (long long)sizeof(OverArt) < oh->oh_MaxArts) {
+	close(fd);
+	return(-1);
+    }
+    return(fd);
+}
+
+/* A tagged trackonly row can rule out a match from another turn.
+ * Keep protecting older rows when only the low bits are available. */
+static int
+matchesLiveSlot(const OverArt *oa, artno_t no)
+{
+    if (!OA_ARTVALID(oa) || !OA_ARTNOEQ(no, oa->oa_ArtNo))
+	return(0);
+    if (oa->oa_SeekPos == -1 && oa->oa_Bytes == 0)
+	return(oa->oa_Lines == OA_ARTNOSET(no) &&
+	       oa->oa_ArtSize == (no >> 31) + INT_MIN);
+    return(1);
+}
+
+/* Call under the slot lock. Read contiguous entries without crossing a
+ * ring boundary. A matching live slot always stops advancement. */
+static int
+advancePastExpired(int fd, const OverHead *oh, const Group *group,
+		    artno_t *begin, artno_t target)
+{
+    while (*begin < target) {
+	OverArt slots[128];
+	int index = (*begin & 0x7FFFFFFFFFFFFFFFLL) % oh->oh_MaxArts;
+	int count = oh->oh_MaxArts - index;
+	int i;
+	off_t pos = oh->oh_HeadSize + (off_t)index * sizeof(OverArt);
+
+	if (count > (int)(sizeof(slots) / sizeof(slots[0])))
+	    count = sizeof(slots) / sizeof(slots[0]);
+	if ((unsigned long long)target - (unsigned long long)*begin <
+	    (unsigned int)count)
+	    count = target - *begin;
+	if (pread(fd, slots, count * sizeof(slots[0]), pos) !=
+	    (ssize_t)(count * sizeof(slots[0])))
+	    return(-1);
+	for (i = 0; i < count; ++i, ++*begin) {
+	    /* Protect a slot that became live since the expiry pass. Below
+	     * the checked interval only a proven old higher receipt lets
+	     * us pass a missing number. */
+	    if (matchesLiveSlot(&slots[i], *begin) ||
+		(*begin >= group->gr_GapThrough &&
+		 (group->gr_CheckedStart <= 0 || *begin < group->gr_CheckedStart)))
+		return(0);
+	}
+    }
+    return(0);
+}
+
+/*
+ * Recheck the beginning once before updating NB. Unknown slots may belong
+ * to a numbered article whose writer has not reached the index yet.
+ */
+static int
+refreshGroupBegin(Group *group)
+{
+    char value[32];
+    int fd, recLen, iter, r = -1;
+    const char *rec;
+    OverHead oh;
+    artno_t begin, end, target;
+
+    fd = openGroupOverview(group, &oh);
+    if (fd < 0)
+	return(-1);
+    rec = KPDBReadRecord(KDBActive, group->gr_GroupName, KP_LOCK, &recLen);
+    if (rec == NULL) {
+	groupGone(group, "not updated");
+	goto done;
+    }
+    iter = strtol(KPDBGetField(rec, recLen, "ITER", NULL, "0"), NULL, 10);
+    begin = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
+    end = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
+    if (iter != group->gr_Iter || hflock(fd, 0, XLOCK_SH) < 0)
+	goto unlock;
+    if (end >= begin && (unsigned long long)end - begin >= (unsigned int)oh.oh_MaxArts)
+	begin = end - oh.oh_MaxArts + 1;
+    target = group->gr_StartNo;
+    if (end != LLONG_MAX && target > end + 1)
+	target = end + 1;
+    if (advancePastExpired(fd, &oh, group, &begin, target) < 0)
+	goto unlock;
+    group->gr_StartNo = begin;
+    group->gr_EndNo = end;
+    snprintf(value, sizeof(value), "%010lld", (long long)begin);
+    KPDBWriteEncode(KDBActive, group->gr_GroupName, "NB", value, KP_UNLOCK);
+    r = 0;
+    goto done;
+unlock:
+    KPDBUnlock(KDBActive, rec);
+done:
+    close(fd);
+    return(r);
+}
+
 /*
  * writeActiveField() - update a field of the group's record, which must
  * still exist.  The record stays locked from the check through the write,
@@ -871,6 +1038,8 @@ writeActiveField(Group *group, const char *tok, const char *data)
 {
     int recLen;
 
+    if (strcmp(tok, "NB") == 0)
+	return(refreshGroupBegin(group));
     if (KPDBReadRecord(KDBActive, group->gr_GroupName, KP_LOCK, &recLen) == NULL) {
 	groupGone(group, "not updated");
 	return(-1);
@@ -1157,6 +1326,34 @@ scanDirectory(const char *dirpath, char *dirname, int *level, int noLinks,
 }
 
 /*
+ * A resize or rewrite owns the live index exclusively until it publishes
+ * its replacement. A second run can skip that busy index in the first pass
+ * and still see its temporary files in the second. The live index protects
+ * the staged data as well, even between removing the originals and renaming
+ * the replacements. Hold a shared lock through removal, checking that the
+ * index was not replaced while we got the lock.
+ */
+static int
+lockTempIndex(const char *live)
+{
+    struct stat named, locked;
+    int fd;
+
+    if (lstat(live, &named) < 0 || !S_ISREG(named.st_mode))
+	return(-1);
+    fd = open(live, O_RDONLY | O_NONBLOCK);
+    if (fd < 0)
+	return(-1);
+    if (hflock(fd, 4, XLOCK_SH | XLOCK_NB) < 0 ||
+	fstat(fd, &locked) < 0 || lstat(live, &named) < 0 ||
+	locked.st_dev != named.st_dev || locked.st_ino != named.st_ino) {
+	close(fd);
+	return(-1);
+    }
+    return(fd);
+}
+
+/*
  * scanFiles() - the two passes over the entries of the current directory,
  * whose path is path: first the over files (and, unless top, the
  * subdirectories, by scanDirectory()), then the temporary files of an
@@ -1213,11 +1410,21 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 	}
 	rewinddir(dir2);
 	while ((den2 = readdir(dir2)) != NULL) {
-	    /*
-	     * delete junk files from previously interrupted
-	     * dexpireover -R
-	     */
-	    if (tempRewriteName(path, den2->d_name)) {
+	    const char *temp = den2->d_name;
+	    const char *live;
+	    char expanded[HIER_FILE_NAME_MAX + 2];
+
+	    /* Restore the usual ".<index>" spelling for the same group,
+	     * directory and layout checks. Remove only the name we found. */
+	    if (DOpts.ReaderGroupHashMethod.gh_type == HASHGRP_HIER &&
+		strncmp(temp, ".r0.", 4) == 0 && strlen(temp) == HIER_FILE_NAME_MAX) {
+		memcpy(expanded + 1, temp, sizeof(expanded) - 1);
+		memcpy(expanded, ".o.", 3);
+		temp = expanded;
+	    }
+	    if (tempRewriteName(path, temp, &live)) {
+		int fd;
+
 		/*
 		 * a symlink was reported by the first pass; a directory
 		 * is not a temporary file, whatever its name; at the top
@@ -1225,9 +1432,13 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 		 */
 		if (top && !topRegular(path, den2->d_name, 1))
 		    continue;
-		if (!(noLinks && EntryIsLink(den2->d_name)) &&
-		    !(stat(den2->d_name, &st) == 0 && S_ISDIR(st.st_mode)))
-		    DeleteJunkFile(path, den2->d_name);
+		if ((noLinks && EntryIsLink(den2->d_name)) ||
+		    (stat(den2->d_name, &st) == 0 && S_ISDIR(st.st_mode)))
+		    continue;
+		if ((fd = lockTempIndex(live)) < 0)
+		    continue;
+		DeleteJunkFile(path, den2->d_name);
+		close(fd);
 		continue;
 	    }
 
@@ -1617,7 +1828,7 @@ tempNameIs(const char *group, int gftype, artno_t artBase, int iter, int gz,
  * tempRewriteName() - name, in the directory dirPath below the group home,
  * is a temporary file of dexpireover: a '.' followed by exactly the name of
  * an over or data file of the configured layout in that directory, as
- * RewriteData() and rewriteDataFile() create them (createTempFile(),
+ * ResizeGroup(), RewriteData() and rewriteDataFile() create them (createTempFile(),
  * "." + GFName()), or by a data file name and ".gz", as diablo_minigzip()
  * writes the compressed copy of a data file:
  *
@@ -1646,10 +1857,11 @@ tempNameIs(const char *group, int gftype, artno_t artBase, int iter, int gz,
  * -w) is left.  No group file name starts with '.', so the group's own
  * files are never taken.  dirPath may be the group home itself (D-338):
  * then only a hierarchy name of a group whose directory is the top (GFName()
- * gives no directory) matches.
+ * gives no directory) matches. On a match, *live is the corresponding
+ * index name in this directory, valid until the next GFName() call.
  */
 static int
-tempRewriteName(const char *dirPath, const char *name)
+tempRewriteName(const char *dirPath, const char *name, const char **live)
 {
     char home[PATH_MAX];
     char want[PATH_MAX];
@@ -1690,13 +1902,13 @@ tempRewriteName(const char *dirPath, const char *name)
 
     if ((ghtype & ~(HASHGRPTYPE_OVER | HASHGRPTYPE_DATA)) == HASHGRP_HIER) {
 	/* no iteration in the name; "d.<n>.X.gz" is X.gz's plain or X's .gz */
-	if (tempOfGroup(Hash, gftype, artBase, 0, 0, want))
+	if (tempOfGroup(Hash, gftype, artBase, 0, 0, want, live))
 	    return(1);
-	return(HashZ[0] != 0 && tempOfGroup(HashZ, gftype, artBase, 0, 1, want));
+	return(HashZ[0] != 0 && tempOfGroup(HashZ, gftype, artBase, 0, 1, want, live));
     }
-    if (tempOfGroup(Hash, gftype, artBase, iter, 0, want))
+    if (tempOfGroup(Hash, gftype, artBase, iter, 0, want, live))
 	return(1);
-    return(gftype == GRPFTYPE_DATA && tempOfGroup(Hash, gftype, artBase, iter, 1, want));
+    return(gftype == GRPFTYPE_DATA && tempOfGroup(Hash, gftype, artBase, iter, 1, want, live));
 }
 
 /*
@@ -1705,15 +1917,20 @@ tempRewriteName(const char *dirPath, const char *name)
  */
 static int
 tempOfGroup(const char *Hash, int gftype, artno_t artBase, int iter, int gz,
-							const char *want)
+							const char *want, const char **live)
 {
     hash_t hv = hhash(Hash);
     Group *group;
 
     for (group = GHash[hv.h1 & GHMASK]; group; group = group->gr_Next) {
 	if (strcmp(group->gr_Hash, Hash) == 0 &&
-	    tempNameIs(group->gr_GroupName, gftype, artBase, iter, gz, want))
+	    tempNameIs(group->gr_GroupName, gftype, artBase, iter, gz, want)) {
+	    /* Use the iteration in the file name, even if the active
+	     * record already names a different one. */
+	    *live = GFName(group->gr_GroupName, GRPFTYPE_OVER, 0, 0, iter,
+			    &DOpts.ReaderGroupHashMethod);
 	    return(1);
+	}
     }
     return(0);
 }
@@ -1734,6 +1951,23 @@ DeleteJunkFile(const char *dirPath, const char *name)
 	printf("Removing old temp file: %s\n", path);
     if (ForReal)
 	remove(path);
+}
+
+/* Do not shrink straight into the next growth step (two thirds full).
+ * The administrator's explicit maximum is applied after this floor. */
+static int
+resizeFloor(const Group *group, int oldSize)
+{
+    artno_t span;
+
+    if (group->gr_EndNo < group->gr_StartNo)
+	return(0);
+    if ((unsigned long long)group->gr_EndNo - group->gr_StartNo >=
+						(unsigned int)oldSize)
+	return(oldSize);
+    span = group->gr_EndNo - group->gr_StartNo + 1;
+    span += (span + 1) / 2;
+    return(span < oldSize ? (int)span : oldSize);
 }
 
 /*
@@ -1947,6 +2181,7 @@ ProcessOverviewFile(const char *dirPath, const char *name, int type, int top)
 	 */
 	int fd;
 	int retry = 0;
+	int resized = 0;
 
 again:
 	if ((fd = open(path, O_RDWR)) >= 0) {
@@ -2104,7 +2339,7 @@ again:
 		 * power of 2 divided by 3.
 		 *
 		 */
-		if (ResizeOpt > 0 || rewrite) {
+		if (!resized && (ResizeOpt > 0 || rewrite)) {
 		    int numArts = group->gr_EndNo - group->gr_StartNo + 1;
 		    int maxArts = oh.oh_MaxArts;
 		    int artAge;
@@ -2155,6 +2390,12 @@ again:
 		     * we save a considerable amount of space.
 		     */
 
+		    if (numArts < maxArts) {
+			int floor = resizeFloor(group, maxArts);
+			if (numArts < floor)
+			    numArts = floor;
+		    }
+
 		    if (save.oe_MaxArts > 0 && numArts > save.oe_MaxArts)
 			numArts = save.oe_MaxArts;
 		    if (save.oe_MinArts >= 0 && numArts < save.oe_MinArts)
@@ -2173,9 +2414,25 @@ again:
 				needResize = 1;
 			if (numArts >= 1000 && d > 200)
 				needResize = 1;
-			if (needResize &&
-			    ResizeGroup(group, fd, &oh, numArts, OldDataEntries, &fdLocked) < 0)
-			    gone = 1;
+			if (needResize) {
+			    int rewriteFd = -1;
+			    int rr = ResizeGroup(group, fd, &oh, numArts,
+					OldDataEntries, &fdLocked,
+					rewrite ? &rewriteFd : NULL);
+			    if (rr < 0)
+				gone = 1;
+			    else if (rewriteFd >= 0) {
+				/* The new index is already locked for -R. */
+				close(fd);
+				fd = rewriteFd;
+			    } else if (rr > 0) {
+				/* Replacement committed: drop the old inode's
+				 * lock, reopen and validate the current one. */
+				close(fd);
+				resized = 1;
+				goto again;
+			    }
+			}
 		    }
 		}
 
@@ -2231,19 +2488,15 @@ again:
 								why, path);
 	    return;
 	}
-	if ((stale = dataFileStale(group, artBase, path, &dataEntries)) < 0)
+	if ((stale = dataFileStale(group, artBase, path, &dataEntries,
+							groupZ == NULL)) < 0)
 	    return;
-	if (stale && groupZ != NULL &&
-		(stale = dataFileStale(groupZ, artBase, path, NULL)) < 0)
-	    return;
-	if (stale) {
-	    if (VerboseOpt)
-		printf("Deleting stale overview data for %s: %s (artBase=%lld  StartNo=%lld  EndNo=%lld\n",
-				group->gr_GroupName, path,
-				artBase, group->gr_StartNo, group->gr_EndNo
-		);
-	    if (ForReal)
-		remove(path);
+	if (stale && groupZ != NULL) {
+	    stale = dataFileStale(groupZ, artBase, path, NULL, 0);
+	    if (stale < 0)
+		return;
+	    if (stale)
+		removeStaleDataFile(group, artBase, path);
 	}
 
 	/*
@@ -2359,78 +2612,120 @@ gzNameTaken(Group *group, const char *path, artno_t artBase, int hier,
     return(1);
 }
 
+static void
+removeStaleDataFile(Group *group, artno_t artBase, const char *path)
+{
+    if (VerboseOpt)
+	printf("Deleting stale overview data for %s: %s (artBase=%lld  StartNo=%lld  EndNo=%lld)\n",
+		group->gr_GroupName, path, artBase, group->gr_StartNo, group->gr_EndNo);
+    if (ForReal)
+	remove(path);
+}
+
 /*
- * dataFileStale() - the data file path (artBase) is outside the range of
- * group, or is not aligned to its over file's slots; 1 = stale, 0 = not,
- * -1 = the group left the active file after the scan began (skip the file).
- * The data entries per file come from the header of the group's over file,
- * which is opened by its path from the group home: the working directory is
- * the directory of the file being checked (scanDirectory() changes into it),
- * and the over file of the group may be in another one (the compressed
- * reading of a hierarchy ".gz" data file, whose group "X" has its files in
- * the directory of X, not in that of the file).  OD_HARTS is used when that
- * file cannot be read or gives no valid value: it is only a guess, and the
- * wrong one for a group with another number of data entries (dexpire.ctl
- * "e"), which then can judge a live data file stale, so the over file must
- * be found.  The data entries are returned in *dataEntries.
+ * The in-memory beginning is the result of the index pass, which already
+ * stopped at the first unresolved slot. Recheck only this file's slots
+ * against it. A late article in another file is handled when checking that
+ * file and when publishing NB. Do not cache this file's slot state.
+ *
+ * For a file with one owner, keep the locks through removal. Use the same
+ * lock order as the writer: structure, data inode, active record, slots.
+ * Skip a busy inode so we never remove an in-flight append. For a name
+ * shared by two groups, the caller still checks both owners before removal.
  */
 static int
-dataFileStale(Group *group, artno_t artBase, const char *path, int *dataEntries)
+dataFileStale(Group *group, artno_t artBase, const char *path, int *dataEntries,
+		int removeFile)
 {
-    int recLen;
-    int de;
-    int n;
-    char ovname[PATH_MAX];
-    char ovpath[PATH_MAX];
-    const char *rec = KPDBReadRecord(KDBActive, group->gr_GroupName,
-                                                        KP_LOCK, &recLen);
+    int fd, dataFd = -1, recLen, de, r = -1;
+    struct stat opened;
+    OverHead oh;
+    const char *rec;
+    artno_t begin, end, first, limit, fileLast;
 
-    /* the group left the active file after the scan began: skip it */
-    if (rec == NULL) {
-	groupGone(group, "skipped");
+    fd = openGroupOverview(group, &oh);
+    if (fd < 0)
 	return(-1);
-    }
-    /*
-     * Refresh the EndNo
-     */
-    group->gr_EndNo = strtoll(KPDBGetField(rec, recLen, "NE",
-							NULL, "-1"), NULL, 10);
-    KPDBUnlock(KDBActive, rec);
-
-    /*
-     * GFName() with wantdir 1 is the path below the group home for every
-     * layout (crc "ab/over.0.<hash>", md5 and hierarchy as well); wantdir 2
-     * puts the group home in front for crc and md5, but not for the
-     * hierarchy layout, whose path stays relative to the group home and so
-     * does not open from the directory scanDirectory() is in.
-     */
-    snprintf(ovname, sizeof(ovname), "%s",
-			GFName(group->gr_GroupName, GRPFTYPE_OVER, 0, 1,
-				group->gr_Iter,
-				&DOpts.ReaderGroupHashMethod));
-    n = snprintf(ovpath, sizeof(ovpath), "%s/%s", PatExpand(GroupHomePat),
-								ovname);
-    if (n < 0 || (size_t)n >= sizeof(ovpath))
-	de = OD_HARTS;
-    else
-	de = getDataEntries(ovpath);
-    if (de <= 0 || ((de ^ (de - 1)) != (de << 1) - 1))
+    de = oh.oh_Version < 3 ? OD_HARTS : oh.oh_DataEntries;
+    if (de <= 0 || (de & (de - 1)) != 0)
 	de = OD_HARTS;
     if (dataEntries)
 	*dataEntries = de;
+    if (removeFile && ForReal) {
+	if (lstat(path, &opened) < 0)
+	    goto done;
+	if (S_ISREG(opened.st_mode)) {
+	    struct stat locked;
 
-    /* data files have been rewritten if DataEntries has been changed */
-    if (artBase + de <= group->gr_StartNo ||
-	artBase >= group->gr_EndNo + de ||
-	group->gr_StartNo > group->gr_EndNo ||
-	(artBase & (de-1))
-    ) {
-	if (DebugOpt)
-	    printf("%s artBase=%lld oh_DataEntries=%d\n",
-			    group->gr_GroupName, artBase, de);
-	return(1);
+	    dataFd = open(path, O_RDONLY | O_NONBLOCK);
+	    if (dataFd < 0 || hflock(dataFd, 0, XLOCK_SH | XLOCK_NB) < 0 ||
+		fstat(dataFd, &locked) < 0 || opened.st_dev != locked.st_dev ||
+		opened.st_ino != locked.st_ino)
+		goto done;
+	}
     }
-    return(0);
+    rec = KPDBReadRecord(KDBActive, group->gr_GroupName, KP_LOCK, &recLen);
+    if (rec == NULL) {
+	groupGone(group, "skipped");
+	goto done;
+    }
+    if (strtol(KPDBGetField(rec, recLen, "ITER", NULL, "0"), NULL, 10) !=
+	group->gr_Iter || hflock(fd, 0, XLOCK_SH) < 0)
+	goto unlock;
+    begin = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
+    end = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
+    group->gr_EndNo = end;
+    if (end >= begin && (unsigned long long)end - begin >= (unsigned int)oh.oh_MaxArts)
+	begin = end - oh.oh_MaxArts + 1;
+
+    if (!removeFile) {
+	/* Keep the full-prefix check for the shared-name exception. */
+	limit = group->gr_StartNo;
+	if (end != LLONG_MAX && limit > end + 1)
+	    limit = end + 1;
+	if (advancePastExpired(fd, &oh, group, &begin, limit) < 0)
+	    goto unlock;
+    }
+    r = 1;
+    if (begin > end || (artBase & (de - 1)) ||
+	(artBase <= begin && (unsigned long long)begin - artBase >= (unsigned int)de) ||
+	(artBase >= end && (unsigned long long)artBase - end >= (unsigned int)de))
+	goto stale;
+
+    r = 0;
+    if (!removeFile)
+	goto unlock;
+    fileLast = artBase + (de - 1);    /* aligned, so this cannot overflow */
+    if (fileLast > end)
+	fileLast = end;
+    if (group->gr_CheckedStart <= 0 ||
+	fileLast >= group->gr_StartNo || fileLast < artBase)
+	goto unlock;
+    first = (begin > artBase) ? begin : artBase;
+    limit = fileLast + 1;    /* fileLast < gr_StartNo */
+    if (advancePastExpired(fd, &oh, group, &first, limit) < 0) {
+	r = -1;
+	goto unlock;
+    }
+    r = (first == limit);
+
+stale:
+    if (r && removeFile) {
+	struct stat named;
+
+	/* Compression or restoration may have changed the name while
+	 * we waited for the active record and slot locks. */
+	if (!ForReal || (lstat(path, &named) == 0 &&
+	    opened.st_dev == named.st_dev && opened.st_ino == named.st_ino))
+	    removeStaleDataFile(group, artBase, path);
+    }
+unlock:
+    KPDBUnlock(KDBActive, rec);
+done:
+    if (dataFd >= 0)
+	close(dataFd);
+    close(fd);
+    return(r);
 }
 
 int
@@ -2889,6 +3184,234 @@ SetField(char **pptr, const char *str)
     return(1);
 }
 
+#define GAP_WAIT_SECS (24 * 60 * 60)
+
+/*
+ * Each scan keeps one data block open. Plain files can grow while the
+ * index is shared, so use pread. Inflate a compressed block only once,
+ * even when the articles arrived out of order.
+ */
+typedef struct ReceiptScan {
+    const Group *group;
+    const OverHead *oh;
+    artno_t base;
+    int fd;
+    char *inflated;
+    unsigned long long length;
+} ReceiptScan;
+
+#define RECEIPT_SCAN(g, h) { (g), (h), -1, -1, NULL, 0 }
+
+static void
+closeReceiptBlock(ReceiptScan *scan)
+{
+    if (scan->fd >= 0)
+	close(scan->fd);
+    scan->fd = -1;
+    free(scan->inflated);
+    scan->inflated = NULL;
+    scan->length = 0;
+}
+
+/* The working directory is the one holding this index, also for an
+ * alternate hierarchy layout. Use the same gzip limit as RewriteData. */
+static void
+openReceiptBlock(ReceiptScan *scan, artno_t base)
+{
+    const Group *group = scan->group;
+    const char *name = GFName(group->gr_GroupName, GRPFTYPE_DATA, base, 0,
+		    group->gr_Iter, &DOpts.ReaderGroupHashMethod);
+    char path[PATH_MAX];
+    struct stat st;
+    unsigned char tail[4];
+    int fd, ok;
+    gzFile gz;
+
+    closeReceiptBlock(scan);
+    scan->base = base;
+    scan->fd = dataOpen(name);
+    if (scan->fd >= 0) {
+	/* A feed appends before publishing the slot. Do not mistake
+	 * pending bytes at the old offset for a cancelled receipt.
+	 * Never wait for this lock while holding the slot lock. */
+	if (hflock(scan->fd, 0, XLOCK_SH | XLOCK_NB) < 0 ||
+	    fstat(scan->fd, &st) < 0 || st.st_nlink == 0) {
+	    closeReceiptBlock(scan);
+	    return;
+	}
+	scan->length = st.st_size;
+	hflock(scan->fd, 0, XLOCK_UN);
+	return;
+    }
+    if (errno != ENOENT ||
+	snprintf(path, sizeof(path), "%s.gz", name) >= (int)sizeof(path) ||
+	(fd = dataOpen(path)) < 0)
+	return;
+    if (fstat(fd, &st) < 0 || st.st_size < 18 ||
+	pread(fd, tail, 4, st.st_size - 4) != 4 ||
+	(gz = gzdopen(fd, "rG")) == NULL) {
+	close(fd);
+	return;
+    }
+    scan->length = tail[0] | (unsigned)tail[1] << 8 |
+	(unsigned)tail[2] << 16 | (unsigned)tail[3] << 24;
+    ok = scan->length > 0 && scan->length <= 64 * 1048576 &&
+	(scan->inflated = malloc(scan->length)) != NULL &&
+	gzread(gz, scan->inflated, (unsigned)scan->length) == (int)scan->length &&
+	GzReadEnd(gz, NULL) == Z_OK;
+    if (gzclose(gz) != Z_OK || !ok)
+	closeReceiptBlock(scan);
+}
+
+/*
+ * Above the first 31-bit turn, a matching slot can be left over from
+ * another turn, even if the current capacity would put that old number
+ * elsewhere (a resize may have moved it). A cancel or legacy expiry
+ * marker has lost even the low bits. Require both the Message-ID hash
+ * and the full number in this group's Xref before trusting such a row.
+ * New high trackonly rows carry the full number instead (WriteOverview).
+ * Older trackonly rows and unreadable headers give no such proof.
+ */
+static int
+hasReceipt(ReceiptScan *scan, const OverArt *oa, artno_t no)
+{
+    const OverHead *oh = scan->oh;
+    int entries = oh->oh_Version < 3 ? OD_HARTS : oh->oh_DataEntries;
+    int len = oa->oa_Bytes;
+    int pos = oa->oa_SeekPos;
+    int guard = pos > 0;
+    artno_t base;
+    const char *record;
+    char *buf = NULL;
+    int ok;
+
+    if (no <= 0 || oa->oa_TimeRcvd <= 0)
+	return(0);
+    if (OA_ARTVALID(oa)) {
+	if (!OA_ARTNOEQ(no, oa->oa_ArtNo))
+	    return(0);
+	if (no <= OA_ARTNOMASK + 1 && !(pos == -1 && len == 0))
+	    return(1);
+    } else if (oa->oa_ArtNo != -1 && oa->oa_ArtNo != -2) {
+	return(0);
+    } else if (oa->oa_Lines < 0) {
+	return(expiredReceiptNo(oa) == no);
+    }
+    if (pos == -1 && len == 0)
+	return(oa->oa_Lines == OA_ARTNOSET(no) &&
+	       oa->oa_ArtSize == (no >> 31) + INT_MIN);
+    if (pos < 0 || len <= 0 || len > OVER_HMAPSIZE / 2)
+	return(0);
+    if (entries <= 0 || (entries & (entries - 1)) != 0)
+	entries = OD_HARTS;
+    base = no & ~((artno_t)entries - 1);
+    if (scan->base != base)
+	openReceiptBlock(scan, base);
+    if ((unsigned long long)pos + len >= scan->length)
+	return(0);
+    if (scan->inflated) {
+	record = scan->inflated + pos;
+    } else {
+	int count = guard + len + 1;
+
+	if (scan->fd < 0 || (buf = malloc(count)) == NULL)
+	    return(0);
+	if (pread(scan->fd, buf, count, pos - guard) != count) {
+	    free(buf);
+	    return(0);
+	}
+	record = buf + guard;
+    }
+    ok = (!guard || record[-1] == 0) && record[len] == 0 &&
+	memchr(record, 0, len) == NULL &&
+	OverHeaderArticleNo(record, len, scan->group->gr_GroupName,
+			    oa->oa_MsgHash) == no;
+    free(buf);
+    return(ok);
+}
+
+/* There is at most one current number for a physical slot. */
+static artno_t
+slotReceiptNo(ReceiptScan *scan, const OverArt *oa, long long index)
+{
+    artno_t end = scan->group->gr_EndNo;
+    int slots = scan->oh->oh_MaxArts;
+    artno_t no;
+
+    if (end <= 0 || index >= slots)
+	return(0);
+    no = end - (end % slots + slots - index) % slots;
+    return(hasReceipt(scan, oa, no) ? no : 0);
+}
+
+/* Some cancellation tools retain only the pointer to the original
+ * header. Save its proof before the data file can be removed. */
+static void
+saveMarker(ReceiptScan *scan, int fd, long long index, OverArt *oa)
+{
+    if (ForReal && (oa->oa_ArtNo == -1 || oa->oa_ArtNo == -2) &&
+	oa->oa_Lines >= 0 && oa->oa_Bytes >= 0) {
+	artno_t no = slotReceiptNo(scan, oa, index);
+
+	if (no > 0)
+	    expireOverArt(fd, (off_t)scan->oh->oh_HeadSize +
+			  index * sizeof(OverArt), oa, no);
+    }
+}
+
+static void
+findGapProof(Group *group, int fd, const OverArt *map, ReceiptScan *scan, time_t now)
+{
+    const char *rec;
+    int recLen;
+    int slots = scan->oh->oh_MaxArts;
+    artno_t no;
+
+    if (now <= GAP_WAIT_SECS)
+	return;
+    rec = KPDBReadRecord(KDBActive, group->gr_GroupName, KP_LOCK, &recLen);
+    if (rec == NULL)
+	return;
+    if (strtol(KPDBGetField(rec, recLen, "ITER", NULL, "0"), NULL, 10) !=
+	group->gr_Iter || hflock(fd, 0, XLOCK_SH) < 0) {
+	KPDBUnlock(KDBActive, rec);
+	return;
+    }
+    /* A writer waiting on the structural lock may already have advanced
+     * NE. Keep the range that was actually copied during a resize. */
+    KPDBUnlock(KDBActive, rec);
+    /* Search from the high end. Only the highest old receipt matters. */
+    for (no = group->gr_EndNo; no > 0 && group->gr_EndNo - no < slots; --no) {
+	const OverArt *oa = &map[no % slots];
+
+	if (oa->oa_TimeRcvd > 0 && oa->oa_TimeRcvd < now - GAP_WAIT_SECS &&
+	    hasReceipt(scan, oa, no)) {
+	    group->gr_GapThrough = no;
+	    break;
+	}
+    }
+    hflock(fd, 0, XLOCK_UN);
+}
+
+/*
+ * Visit the slots in article-number order. A missing slot within a day
+ * can pass only if the exact article expired or was cancelled. A legacy
+ * marker can belong to a different turn of this ring.
+ */
+static int
+stepExpiredPrefix(Group *group, artno_t first, long long step, const OverArt *oa)
+{
+    artno_t no = group->gr_StartNo;
+    int matches = matchesLiveSlot(oa, no);
+
+    if (no - first != step || no > group->gr_EndNo || no == LLONG_MAX)
+	return(0);
+    if (matches || (no >= group->gr_GapThrough && expiredReceiptNo(oa) != no))
+	return(0);
+    ++group->gr_StartNo;
+    return(1);
+}
+
 /*
  * Scan overview records from beginning article to ending article
  */
@@ -2904,6 +3427,7 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
     int canceled = 0;
     int stale = 0;
     long long n;
+    artno_t first = group->gr_StartNo;
     time_t t = time(NULL);
 
     if (fstat(fd, &st) != 0)
@@ -2930,10 +3454,17 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
      */
 
     {
-	long long i;
+	long long step;
+	ReceiptScan scan = RECEIPT_SCAN(group, oh);
 
-	for (i = 0; i < n; ++i) {
-	    const OverArt *oa = &oaBase[i];
+	findGapProof(group, fd, oaBase, &scan, t);
+	group->gr_CheckedStart = first;
+
+	for (step = 0; step < n; ++step) {
+	    long long i = ((first & 0x7FFFFFFFFFFFFFFFLL) % n + step) % n;
+	    OverArt snapshot = oaBase[i];
+	    const OverArt *oa = &snapshot;
+	    int marked = 0;
 	    int expiredart = 0;
 	    int artno = oa->oa_ArtNo;
 
@@ -2941,7 +3472,6 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
 		printf("entry %lld artNo %d\n", i, artno);
 	    }
 	    if (OA_ARTVALID(oa)) {
-		hash_t mh = oa->oa_MsgHash;
 		int rcvd = oa->oa_TimeRcvd;
 		int dt = (int)(t - rcvd);
 
@@ -2951,7 +3481,8 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
 		) {
 		    expiredart = 1;
 		    if (ForReal)
-			expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt), &mh, rcvd);
+			marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
+					     &snapshot, slotReceiptNo(&scan, oa, i));
 		    ++count;
 		}
 
@@ -2959,38 +3490,23 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
 		    printf("DT %d/%d %08lx %08lx %s\n", dt, expireSecs, (long)t, (long)oa->oa_TimeRcvd, expiredart ? "(expired)" : "(kept)");
 
 	    }
-	}
-    }
-
-    {
-	/*
-	 * Update active file begin sequence number
-	 */
-	while (group->gr_StartNo <= group->gr_EndNo) {
-	    long long i = (group->gr_StartNo & 0x7FFFFFFFFFFFFFFFLL) % n;
-	    const OverArt *oa = &oaBase[i];
-
-	    if (VerboseOpt > 2)
-		printf("test %d vs %lld (i = %lld)\n", oa->oa_ArtNo, group->gr_StartNo, i);
-	    if (OA_ARTNOEQ(group->gr_StartNo, oa->oa_ArtNo))
-		break;
-	    ++group->gr_StartNo;
-	    switch(oa->oa_ArtNo) {
-	    case -2:
-		++expired;
-		break;
-	    case -1:
-		++canceled;
-		break;
-	    default:
-		++stale;
-		break;
+	    if (!marked)
+		saveMarker(&scan, fd, i, &snapshot);
+	    if (stepExpiredPrefix(group, first, step, oa)) {
+		++jumped;
+		if (marked || oa->oa_ArtNo == -2)
+		    ++expired;
+		else if (oa->oa_ArtNo == -1)
+		    ++canceled;
+		else
+		    ++stale;
 	    }
-	    ++jumped;
 	}
-	if (jumped)
-	    group->gr_State |= GRF_EDITEDBEG | GRF_MODIFIED;
+	closeReceiptBlock(&scan);
     }
+
+    if (jumped)
+	group->gr_State |= GRF_EDITEDBEG | GRF_MODIFIED;
     if (VerboseOpt && (jumped || count)) {
 	printf("expired %-4d NB += %-4d (%3d can, %3d stale, %3d exprd) left %-4d expires in %6.2f days, grp=%s\n", 
 	    count,
@@ -3021,6 +3537,8 @@ ExpireBySpool(Group *group, int fd, OverHead *oh)
     int canceled = 0;
     int stale = 0;
     long long n;
+    artno_t first = group->gr_StartNo;
+    time_t t = time(NULL);
 
     if (fstat(fd, &st) != 0)
 	return;
@@ -3046,14 +3564,20 @@ ExpireBySpool(Group *group, int fd, OverHead *oh)
      */
 
     {
-	long long i;
+	long long step;
+	ReceiptScan scan = RECEIPT_SCAN(group, oh);
 
-	for (i = 0; i < n; ++i) {
-	    const OverArt *oa = &oaBase[i];
+	findGapProof(group, fd, oaBase, &scan, t);
+	group->gr_CheckedStart = first;
+
+	for (step = 0; step < n; ++step) {
+	    long long i = ((first & 0x7FFFFFFFFFFFFFFFLL) % n + step) % n;
+	    OverArt snapshot = oaBase[i];
+	    const OverArt *oa = &snapshot;
+	    int marked = 0;
 
 	    if (oa && OA_ARTVALID(oa)) {
 		hash_t dh = oa->oa_MsgHash;
-		int rcvd = oa->oa_TimeRcvd;
 		History dh_lookup;
 
 		/*
@@ -3067,42 +3591,28 @@ ExpireBySpool(Group *group, int fd, OverHead *oh)
 		if ((HistoryLookupByHash(dh, &dh_lookup) == -1) ||
 						H_EXPIRED(dh_lookup.exp)) {
 		    if (ForReal)
-			expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt), &dh, rcvd);
+			marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
+					     &snapshot, slotReceiptNo(&scan, oa, i));
 		    ++count;
 		}
 	    }
-	}
-    }
-
-    {
-	/*
-	 * Update history file begin sequence number
-	 */
-	while (group->gr_StartNo <= group->gr_EndNo) {
-	    long long i = (group->gr_StartNo & 0x7FFFFFFFFFFFFFFFLL) % n;
-	    const OverArt *oa = &oaBase[i];
-
-	    if (VerboseOpt > 2)
-		printf("test %d vs %lld (i = %lld)\n", oa->oa_ArtNo, group->gr_StartNo, i);
-	    if (OA_ARTNOEQ(group->gr_StartNo, oa->oa_ArtNo))
-		break;
-	    ++group->gr_StartNo;
-	    switch(oa->oa_ArtNo) {
-	    case -2:
-		++expired;
-		break;
-	    case -1:
-		++canceled;
-		break;
-	    default:
-		++stale;
-		break;
+	    if (!marked)
+		saveMarker(&scan, fd, i, &snapshot);
+	    if (stepExpiredPrefix(group, first, step, oa)) {
+		++jumped;
+		if (marked || oa->oa_ArtNo == -2)
+		    ++expired;
+		else if (oa->oa_ArtNo == -1)
+		    ++canceled;
+		else
+		    ++stale;
 	    }
-	    ++jumped;
 	}
-	if (jumped)
-	    group->gr_State |= GRF_EDITEDBEG | GRF_MODIFIED;
+	closeReceiptBlock(&scan);
     }
+
+    if (jumped)
+	group->gr_State |= GRF_EDITEDBEG | GRF_MODIFIED;
     if (VerboseOpt && (jumped || count)) {
 	printf("expired %-4d NB += %-4d (%3d can, %3d stale, %3d exprd) left %-4d expires by spool, grp=%s\n", 
 	    count,
@@ -3135,6 +3645,7 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
     int canceled = 0;
     int stale = 0;
     long long n;
+    artno_t first = group->gr_StartNo;
     time_t t = time(NULL);
 
     if (fstat(fd, &st) != 0)
@@ -3161,10 +3672,17 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
      */
 
     {
-	long long i;
+	long long step;
+	ReceiptScan scan = RECEIPT_SCAN(group, oh);
 
-	for (i = 0; i < n; ++i) {
-	    const OverArt *oa = &oaBase[i];
+	findGapProof(group, fd, oaBase, &scan, t);
+	group->gr_CheckedStart = first;
+
+	for (step = 0; step < n; ++step) {
+	    long long i = ((first & 0x7FFFFFFFFFFFFFFFLL) % n + step) % n;
+	    OverArt snapshot = oaBase[i];
+	    const OverArt *oa = &snapshot;
+	    int marked = 0;
 
 	    if (oa && OA_ARTVALID(oa)) {
 		hash_t mh = oa->oa_MsgHash;
@@ -3180,42 +3698,28 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
 		     (dt > expireSecs || dt < -(60 * 60 * 24)))
 		) {
 		    if (ForReal)
-			expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt), &mh, rcvd);
+			marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
+					     &snapshot, slotReceiptNo(&scan, oa, i));
 		    ++count;
 		}
 	    }
-	}
-    }
-
-    {
-	/*
-	 * Update history file begin sequence number
-	 */
-	while (group->gr_StartNo <= group->gr_EndNo) {
-	    long long i = (group->gr_StartNo & 0x7FFFFFFFFFFFFFFFLL) % n;
-	    const OverArt *oa = &oaBase[i];
-
-	    if (VerboseOpt > 2)
-		printf("test %d vs %lld (i = %lld)\n", oa->oa_ArtNo, group->gr_StartNo, i);
-	    if (OA_ARTNOEQ(group->gr_StartNo, oa->oa_ArtNo))
-		break;
-	    ++group->gr_StartNo;
-	    switch(oa->oa_ArtNo) {
-	    case -2:
-		++expired;
-		break;
-	    case -1:
-		++canceled;
-		break;
-	    default:
-		++stale;
-		break;
+	    if (!marked)
+		saveMarker(&scan, fd, i, &snapshot);
+	    if (stepExpiredPrefix(group, first, step, oa)) {
+		++jumped;
+		if (marked || oa->oa_ArtNo == -2)
+		    ++expired;
+		else if (oa->oa_ArtNo == -1)
+		    ++canceled;
+		else
+		    ++stale;
 	    }
-	    ++jumped;
 	}
-	if (jumped)
-	    group->gr_State |= GRF_EDITEDBEG | GRF_MODIFIED;
+	closeReceiptBlock(&scan);
     }
+
+    if (jumped)
+	group->gr_State |= GRF_EDITEDBEG | GRF_MODIFIED;
     if (VerboseOpt && (jumped || count)) {
 	printf("expired %-4d NB += %-4d (%3d can, %3d stale, %3d exprd) left %-4d expires in %6.2f days, grp=%s\n", 
 	    count,
@@ -3242,6 +3746,7 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
     artno_t endNo;
     artno_t artNo;
     int rblt;
+    int lockedThroughResize = *fdl;
     long long n;
     int ok = 1;
     char ovPath1[PATH_MAX];
@@ -3339,8 +3844,35 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 	endNo = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
 	KPDBUnlock(KDBActive, rec);
     }
-    if (group->gr_State & GRF_MODIFIED)
+    /* A writer can assign a number while waiting for the new index,
+     * but cannot have written its slot while we hold the exclusive lock.
+     * Rebuild exactly the resized snapshot, including its oldest slot. */
+    if (lockedThroughResize) {
 	startNo = group->gr_StartNo;
+	endNo = group->gr_EndNo;
+    } else if (group->gr_State & GRF_EDITEDBEG) {
+	/* A late writer could have filled a gap while -R waited for
+	 * the exclusive lock. Check the staged prefix before dropping it. */
+	if (endNo - startNo >= n)
+	    startNo = endNo - n + 1;
+	if (advancePastExpired(fd, oh, group, &startNo, group->gr_StartNo) < 0) {
+	    fprintf(stderr, "Cannot recheck overview for %s before rewrite\n",
+							group->gr_GroupName);
+	    xunmap((void *)oaBase, n * sizeof(OverArt));
+	    free(oaBaseNew);
+	    ++RewriteFailed;
+	    return(-1);
+	}
+	group->gr_StartNo = startNo;
+    }
+    /* NE may have advanced while the resize or expiry was in progress.
+     * A ring holds at most n consecutive article numbers. */
+    if (endNo - startNo >= n) {
+	startNo = endNo - n + 1;
+	group->gr_StartNo = startNo;
+	group->gr_State |= GRF_EDITEDBEG | GRF_MODIFIED;
+    }
+
 
     /*
      * Scan entire overview index, building replacement data.* files on the
@@ -3352,17 +3884,28 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 	const char *cacheBase = NULL;
 	int cacheSize = 0;
 	artno_t cacheArtBase = -1;
+	ReceiptScan scan = RECEIPT_SCAN(group, oh);
 
 	for (artNo = startNo; artNo <= endNo; ++artNo) {
 	    long long i = ((artNo & 0x7FFFFFFFFFFFFFFFLL) % n);
 	    const OverArt *oa = &oaBase[i];
 
-	    if (! OA_ARTVALID(oa))
+	    if (! OA_ARTVALID(oa)) {
+		if (hasReceipt(&scan, oa, artNo)) {
+		    oaBaseNew[i] = *oa;
+		    tagReceipt(&oaBaseNew[i], artNo);
+		    /* The rewrite omits cancelled and expired headers. */
+		    oaBaseNew[i].oa_SeekPos = -1;
+		    oaBaseNew[i].oa_Bytes = -1;
+		}
 		continue;
+	    }
 
 	    if (! OA_ARTNOEQ(artNo, oa->oa_ArtNo)) {
-		printf("artNo != oa_ArtNo, panic XXXXXXXXXXXX\n");
-		exit(1);
+		printf("Overview slot changed for %s:%lld, group not rewritten\n",
+				group->gr_GroupName, (long long)artNo);
+		ok = 0;
+		break;
 	    }
 
 	    if (cacheArtBase == -1 ||
@@ -3529,6 +4072,7 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 					oldDataEntries - 1, newDataEntries - 1, artNo) < 0)
 		ok = 0;
 	}
+	closeReceiptBlock(&scan);
 	if (rewriteDataFile(group, (char*)NULL, 0, (OverArt*)NULL, (OverArt*)NULL, (char*)NULL, 0, 0, (artno_t)0) < 0)
 	    ok = 0;
 	if (cacheBase != NULL) {
@@ -3727,9 +4271,8 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
      *
      * If the rename fails, the old over. file must not stay as it is: its
      * data. files are gone and its offsets do not fit the new ones.  Write
-     * the new index into it in place instead, as ResizeGroup() does under
-     * the same lock.  The run still fails: something is wrong with the
-     * file system.
+     * the new index into it in place instead.  The run still fails:
+     * something is wrong with the file system.
      */
 
     if (DebugOpt > 1)
@@ -3954,9 +4497,12 @@ rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverAr
  */
 
 int
-ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries, int *fdl)
+ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries, int *fdl, int *rewriteFd)
 {
     int oldSize = oh->oh_MaxArts;
+    artno_t oldStart = group->gr_StartNo;
+    int oldState = group->gr_State;
+    int replaced = 0;
     struct stat st;
 
     if (*fdl==0) {
@@ -3999,7 +4545,10 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
      * Resize a group.  We 'own' the overview index file (because other 
      * processes must get a shared lock on offset 4 and we got the exclusive
      * lock).  We can do anything we want with it, but we must rewrite the
-     * file in-place to maintain lock consistancy.
+     * replacement completely before publishing it.  A reader already
+     * waiting on this inode checks st_nlink after obtaining its lock and
+     * reopens it. For -R the caller keeps the new index locked instead
+     * of reopening it and racing an incoming feed for a second lock.
      *
      * Resize the group by copying the existing data into an array, validating
      * it based on known information, then putting it back.
@@ -4012,6 +4561,7 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 	OverArt *oa = NULL;
 #endif
 	OverArt *ob = calloc(newSize, sizeof(OverArt));
+	ReceiptScan scan = RECEIPT_SCAN(group, oh);
 	long long n;
 	long long i;
 	int recLen;
@@ -4054,9 +4604,8 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 #endif
 
 	/*
-	 * We need to get the NE field again now that we have locked the
-	 * over.* file because it could have been adjusted by dreaderd
-	 * since we originally got it.
+	 * Read both ends again. A late slave article can lower NB
+	 * while we wait for the index lock.
 	 *
 	 * If the group has left the active file meanwhile, do not resize:
 	 * with no range, nothing would be copied and the index would be
@@ -4075,9 +4624,54 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 #endif
 	    return(-1);
 	}
+	if (strtol(KPDBGetField(rec, recLen, "ITER", NULL, "0"), NULL, 10)
+						!= group->gr_Iter) {
+	    KPDBUnlock(KDBActive, rec);
+	    groupGone(group, "iteration changed, not resized");
+	    ++NoResizedGroups;
+	    free(ob);
+#ifdef READOA
+	    free(oa);
+#else
+	    xunmap((void *)oa, n * sizeof(OverArt));
+#endif
+	    return(-1);
+	}
+	group->gr_StartNo = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"),
+								NULL, 10);
 	group->gr_EndNo = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"),
 								NULL, 10);
 	KPDBUnlock(KDBActive, rec);
+	if (group->gr_EndNo - group->gr_StartNo >= oldSize) {
+	    group->gr_StartNo = group->gr_EndNo - oldSize + 1;
+	    group->gr_State |= GRF_EDITEDBEG | GRF_MODIFIED;
+	}
+
+	/* The range may have grown while we waited for the structural
+	 * lock.  Keep it unless the administrator explicitly capped it. */
+	{
+	    OverExpire limits;
+	    int keep = resizeFloor(group, oldSize);
+	    GetOverExpire(group->gr_GroupName, &limits);
+	    if (limits.oe_MaxArts > 0 && keep > limits.oe_MaxArts)
+		keep = limits.oe_MaxArts;
+	    if (newSize < keep) {
+		OverArt *larger = calloc((size_t)keep, sizeof(OverArt));
+		if (larger == NULL) {
+		    free(ob);
+#ifdef READOA
+		    free(oa);
+#else
+		    xunmap((void *)oa, n * sizeof(OverArt));
+#endif
+		    ++RewriteFailed;
+		    return(-1);
+		}
+		free(ob);
+		ob = larger;
+		newSize = keep;
+	    }
+	}
 
 	if (group->gr_EndNo - group->gr_StartNo >= newSize) {
 	    if (VerboseOpt)
@@ -4098,8 +4692,12 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 	for (i = group->gr_StartNo; i <= group->gr_EndNo; ++i) {
 	    OverArt *op = &oa[(i & 0x7FFFFFFFFFFFFFFFLL) % oh->oh_MaxArts];
 
-	    if (OA_ARTNOEQ(i, op->oa_ArtNo)) {
-		ob[(i & 0x7FFFFFFFFFFFFFFFLL) % newSize] = *op;
+	    if (OA_ARTNOEQ(i, op->oa_ArtNo) || hasReceipt(&scan, op, i)) {
+		OverArt *copy = &ob[(i & 0x7FFFFFFFFFFFFFFFLL) % newSize];
+
+		*copy = *op;
+		if (op->oa_ArtNo < 0)
+		    tagReceipt(copy, i);
 		if (VerboseOpt > 2)
 		    printf("resize %s copying ArtNo at %lld (got %d wanted %d)\n", 
 				group->gr_GroupName,
@@ -4116,51 +4714,84 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 	    }
 	}
 
+	closeReceiptBlock(&scan);
+
 	/*
 	 * Rewrite.  Only if ForReal.  Note that oh_MaxArts isn't updated 
 	 * (for use in other parts of dexpireover) if not for real.
 	 */
 
 	if (ForReal) {
-	    long long obsize;
+	    OverHead next = *oh;
+	    char name[PATH_MAX];
+	    char temp[PATH_MAX + 1];
+	    int tfd = -1;
+	    int ok = 1;
+	    long long obsize = (long long)newSize * sizeof(OverArt);
 
-	    /* Take this opportunity to set the correct version */
-	    if (oh->oh_Version < OH_VERSION) {
-		printf("Upgrading overinfo header version %d->%d\n",
-						oh->oh_Version, OH_VERSION);
-		oh->oh_Version = OH_VERSION;
-		strncpy(oh->oh_Gname, group->gr_GroupName,
-						sizeof(oh->oh_Gname) - 1);
-		oh->oh_Gname[sizeof(oh->oh_Gname) - 1] = '\0';
-		oh->oh_HeadSize = sizeof(OverHead);
-		oh->oh_DataEntries = OldDataEntries;
+	    /* The caller is in the scanned directory, including a legacy
+	     * hierarchy directory; only the basename is generated here. */
+	    snprintf(name, sizeof(name), "%s", GFName(group->gr_GroupName,
+		GRPFTYPE_OVER, 0, 0, group->gr_Iter, &DOpts.ReaderGroupHashMethod));
+	    if (next.oh_Version < OH_VERSION) {
+		next.oh_Version = OH_VERSION;
+		strncpy(next.oh_Gname, group->gr_GroupName, sizeof(next.oh_Gname) - 1);
+		next.oh_Gname[sizeof(next.oh_Gname) - 1] = '\0';
+		next.oh_HeadSize = sizeof(OverHead);
+		next.oh_DataEntries = OldDataEntries;
 	    }
-	    lseek(fd, 0L, 0);
-	    if (ftruncate(fd, oh->oh_HeadSize + newSize * sizeof(OverArt)) < 0) {
-	        fprintf(stderr, "ftruncate of new group over.* file failed (%s): %s\n", 
-						group->gr_GroupName,
-						strerror(errno));
+	    next.oh_MaxArts = newSize;
+	    /* An existing hierarchy index may already use all 255 bytes.
+	     * Replace "o." with ".r" when there is no room for a dot. */
+	    if (DOpts.ReaderGroupHashMethod.gh_type == HASHGRP_HIER &&
+		strlen(name) == HIER_FILE_NAME_MAX)
+		snprintf(temp, sizeof(temp), ".r%s", name + 2);
+	    else
+		snprintf(temp, sizeof(temp), ".%s", name);
+	    tfd = createTempFile(temp);
+	    if (tfd < 0)
+		ok = 0;
+	    else {
+		/* Retain the original access mode and ownership. */
+		if (fchown(tfd, st.st_uid, st.st_gid) < 0 ||
+		    fchmod(tfd, st.st_mode & 07777) < 0 ||
+		    x64write(tfd, &next, sizeof(next)) != sizeof(next) ||
+		    lseek(tfd, next.oh_HeadSize, SEEK_SET) != next.oh_HeadSize ||
+		    x64write(tfd, ob, obsize) != obsize || fsync(tfd) < 0)
+		    ok = 0;
+		if (rewriteFd) {
+		    if (ok && hflock(tfd, 4, XLOCK_EX) < 0)
+			ok = 0;
+		} else if (close(tfd) < 0) {
+		    ok = 0;
+		}
+		if (ok && rename(temp, name) < 0)
+		    ok = 0;
+		if (rewriteFd) {
+		    if (ok)
+			*rewriteFd = tfd;
+		    else
+			close(tfd);
+		}
 	    }
-	    oh->oh_MaxArts = newSize;
-	    if (x64write(fd, oh, sizeof(OverHead)) != sizeof(OverHead)) {
-		fprintf(stderr, "write of new group over.* OverHead failed (%s): %s\n",
-						group->gr_GroupName,
-						strerror(errno));
+	    if (!ok) {
+		fprintf(stderr, "Resize of group %s failed, original index retained: %s\n",
+		    group->gr_GroupName, strerror(errno));
+		if (tfd >= 0)
+		    unlink(temp);
+		free(ob);
+#ifdef READOA
+		free(oa);
+#else
+		xunmap((void *)oa, n * sizeof(OverArt));
+#endif
+		group->gr_StartNo = oldStart;
+		group->gr_State = oldState;
+		++RewriteFailed;
+		return(-1);	/* no expiry or rewrite of this group */
 	    }
-
-	    /*
-	     * This is no longer an atomic write.  We do hold
-	     * a write lock, in theory this should be OK.  Have
-	     * to write chunks because write can't handle > 32bit
-	     */
-
-	    obsize = newSize * sizeof(OverArt);
-	    if (x64write(fd, ob, obsize) != obsize) {
-		fprintf(stderr, "write of new group over.* data failed (%s, %lld): %s\n",
-						group->gr_GroupName,
-						obsize,
-						strerror(errno));
-	    }
+	    *oh = next;
+	    replaced = 1;
 	}
 
 	free(ob);
@@ -4170,12 +4801,19 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
         xunmap((void *)oa, n * sizeof(OverArt));
 #endif
     }
+    /* Ordinary expiry reopens the replacement shared. For -R the
+     * replacement stays locked exclusively through the data rebuild. */
+    if (!replaced && hflock(fd, 4, XLOCK_SH) < 0) {
+	++RewriteFailed;
+	return(-1);
+    }
+    *fdl = replaced && rewriteFd != NULL;
     ++ResizedGroups;
 
     if (VerboseOpt && oldSize != newSize) {
 	printf("resized maxArts from %d to %d grp=%s\n", oldSize, newSize, group->gr_GroupName);
     }
-    return(0);
+    return(replaced);
 }
 
 int
@@ -4289,29 +4927,6 @@ expOverListCheckExpired(hash_t *hv)
     }
 
     return -1;
-}
-
-int
-getDataEntries(const char *path)
-{
-    /*
-     * over. file	(fixed length file)
-     */
-    int fd;
-    OverHead oh;
-    int de = OD_HARTS;
-
-    if ((fd = open(path, O_RDONLY)) >= 0) {
-	int r;
-	r = (read(fd, &oh, sizeof(oh)) == sizeof(oh));
-	if (oh.oh_Version > OH_VERSION ||
-		oh.oh_ByteOrder != OH_BYTEORDER)
-	    r = 0;
-	if (r == 1 && oh.oh_Version >= 3)
-	    de = oh.oh_DataEntries;
-	close(fd);
-    }
-    return(de);
 }
 
 long long

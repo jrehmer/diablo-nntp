@@ -198,7 +198,7 @@ NNTPGroup(Connection *conn, char **pptr)
 	return;
     }
     if (SelectGroup(conn, group) < 0) {
-	MBLogPrintf(conn, &conn->co_TMBuf, "411 No such group %s\r\n", group);
+	MBLogPrintf(conn, &conn->co_TMBuf, "411 No such group %s\r\n", ReplyEcho(group));
 	NNCommand(conn);
 	return;
     }
@@ -262,7 +262,9 @@ artGroupReadable(const Connection *conn, const char *g, int l)
  *		   read, or NULL if it may.  hdr (len bytes) is the article's
  *		   header (CRLF or LF lines; it stops at the empty line), or
  *		   only its Xref and Newsgroups lines; complete says it holds
- *		   the whole header even without the empty line.  As
+ *		   the whole header even without the empty line.  A line of
+ *		   CR LF is taken for the empty line: from a file with LF line
+ *		   ends, where it is a header line, pass only those lines.  As
  *		   INN's PERMartok(): the groups are taken from Xref (the
  *		   first word, the server, and each ":number" dropped), else
  *		   from Newsgroups; the article is readable if any of them is

@@ -470,7 +470,7 @@ func histMagic(t *testing.T, hist string) uint32 {
 // the old one open (its CHECK found the article) reopens the new file: it finds the article
 // there and adds the next one to it.
 func TestMsgIdHashDhisexpire(t *testing.T) {
-	const hmagic3, hdead = 0xa1b2c3d5, 0xdeadf5e6
+	const hmagic3, hdead uint32 = 0xa1b2c3d5, 0xdeadf5e6
 	s := NewSite(t, SiteOptions{Config: map[string]string{"msgidhash": "siphash"}})
 	hist := filepath.Join(s.Dir, "dhistory")
 	ids := []string{msgID(t), msgID(t)}

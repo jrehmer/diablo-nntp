@@ -21,7 +21,7 @@ import (
 func TestDoverctlConvertCleanSignal(t *testing.T) {
 	so := preloadShim(t, "scanhold", holdOpendirSource+scanHoldPart)
 	for _, tc := range []convertSignalCase{
-		{name: "clean_last_group", held: "e2e.zz", args: []string{"convert", "hierarchy", "crc", "clean"},
+		{name: "clean_last_group", held: "e2e.zz", emptyHeld: true, args: []string{"convert", "hierarchy", "crc", "clean"},
 			stderr: "every group was handled", stdout: "Clean skipped: the conversion was interrupted",
 			moreStdout: []string{"Don't forget to set the new hash method in diablo.config"}, anyFiles: true},
 		{name: "clean_cut", held: "e2e.a", after: []string{"e2e.b"}, args: []string{"convert", "hierarchy", "crc", "clean"},

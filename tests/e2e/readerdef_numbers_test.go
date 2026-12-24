@@ -71,12 +71,12 @@ func runDetached(tb testing.TB, s *Site, cmd *exec.Cmd) {
 // (-b 3, its first descriptor after stderr). dreaderd used to bind the port itself, only
 // after it had started and read its configuration: in that gap a socket of a parallel test
 // could take the port, and dreaderd exited with "bind: Address already in use" before it
-// logged anything. The gap left is the one startReader has, between NoStart closing the
-// site's socket and this listen, and losing the port there fails the test at once.
+// logged anything. When the port was taken before that, between NoStart closing the site's
+// socket and this listen, the site moves to another one (listenOn).
 func startReaderNoWait(tb testing.TB, s *Site) {
 	tb.Helper()
 	port := s.Addr[strings.LastIndex(s.Addr, ":")+1:]
-	l := listenOn(tb, s.Addr)
+	l := listenOn(tb, s)
 	defer l.Close()
 	f, err := l.File() // a copy of the descriptor, inherited by dreaderd
 	if err != nil {
@@ -162,27 +162,15 @@ func accessWith(line string) string {
 }
 
 // TestReaderdefNumbersValidated (D-161): a readerdef number that is not all digits (or is out
-// of range) is logged ("bad value") and makes dreader.access invalid: it is not installed.
-// On a first start there is no other access cache, so dreaderd refuses every client and stays
-// up; atoi() made
+// of range) is logged ("bad value") and makes dreader.access invalid: it is not installed, and
+// dreaderd does not start with it (D-529); atoi() made
 // "abc" 0 and "1x" 1, and dreaderd served with limits the admin never wrote.
 func TestReaderdefNumbersValidated(t *testing.T) {
 	for _, bad := range badReaderdefNumbers {
 		t.Run(strings.ReplaceAll(bad, " ", "_"), func(t *testing.T) {
 			s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: accessWith(bad), NoStart: true,
 				Config: map[string]string{"path_generallog": "%s/general.log"}})
-			startReaderNoWait(t, s)
-			var log string
-			testkit.WaitFor(t, 5*time.Second, "bad value in the log", func() bool {
-				log = generalLog(s)
-				return strings.Contains(log, "bad value")
-			})
-			if !strings.Contains(log, "'"+strings.Fields(bad)[0]+"'") {
-				t.Errorf("the log does not name the option %q:\n%s", bad, log)
-			}
-			if g := readerGreeting(s.Addr); strings.HasPrefix(g, "200") || strings.HasPrefix(g, "201") {
-				t.Errorf("dreaderd with %q in dreader.access gave service: %q", bad, strings.TrimSpace(g))
-			}
+			wantNoStart(t, s, nil, "bad value", "'"+strings.Fields(bad)[0]+"'")
 		})
 	}
 }
@@ -195,7 +183,7 @@ func TestReaderdefNumbersRejectedReload(t *testing.T) {
 	if g := readerGreeting(s.Addr); !strings.HasPrefix(g, "200") && !strings.HasPrefix(g, "201") {
 		t.Fatalf("no service before the change: %q", g)
 	}
-	s.WriteFile(t, "dreader.access", accessWith("maxconnperhost 1x"))
+	writeAccessAtomic(t, s, accessWith("maxconnperhost 1x"))
 	// a new connection makes dreaderd look at dreader.access
 	var log string
 	testkit.WaitFor(t, 10*time.Second, "bad value in the log", func() bool {

@@ -15,6 +15,7 @@ import (
 // readFailSource is an LD_PRELOAD shim: read() of a descriptor whose path ends in
 // READFAIL_PATH fails with EIO on its READFAIL_CALL-th call (counted over those descriptors
 // only) and every call after it, and appends a line to the file READFAIL_MARK when it does.
+// With READFAIL_EOF set such a call returns 0, as at the end of the file, instead of the error.
 // __read_chk is read() as a build with _FORTIFY_SOURCE calls it for a buffer of known size.
 const readFailSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
@@ -63,7 +64,7 @@ read(int fd, void *buf, size_t len)
     if (real == NULL)
 	real = (ssize_t (*)(int, void *, size_t))dlsym(RTLD_NEXT, "read");
     if (fail(fd))
-	return -1;
+	return getenv("READFAIL_EOF") != NULL ? 0 : -1;
     return real(fd, buf, len);
 }
 

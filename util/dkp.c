@@ -65,6 +65,7 @@ main(int ac, char **av)
     int forceSort = 0;
     int deleteMode = 0;
     int trimMode = 0;
+    int skipBusy = 0;
     KPDB *db;
 
     for (i = 1; i < ac; ++i) {
@@ -100,6 +101,9 @@ main(int ac, char **av)
 	case 't':
 	    trimMode = 1;
 	    break;
+	case 'B':
+	    skipBusy = 1;
+	    break;
 	case 'V':
 	    PrintVersion();
 	    break;
@@ -108,8 +112,12 @@ main(int ac, char **av)
 	}
     }
 
+    if (skipBusy && (!trimMode || fileName == NULL)) {
+	fprintf(stderr, "Usage: dkp -t -B filename\n");
+	return(1);
+    }
     if (fileName == NULL) {
-	printf("DKP [-d] [-s] [-r] [-w] filename [key [tok=data]]\n");
+	printf("DKP [-d] [-s] [-r] [-w] [-t [-B]] filename [key [tok=data]]\n");
 	exit(0);
     }
 
@@ -137,6 +145,21 @@ main(int ac, char **av)
 	    }
 
 	    if (hflock(fd, 0, XLOCK_EX|XLOCK_NB) < 0) {
+		int error = errno;
+
+		if (skipBusy && (error == EACCES || error == EAGAIN)) {
+		    printf("Trim skipped: %s is busy\n", fileName);
+		    close(fd);
+		    free(buf);
+		    return(0);
+		}
+		if (skipBusy) {
+		    fprintf(stderr, "Unable to exclusively lock %s: %s\n",
+			    fileName, strerror(error));
+		    close(fd);
+		    free(buf);
+		    return(1);
+		}
 		printf("Unable to exclusively lock %s, someone else is using it\n", fileName);
 		exit(1);
 	    }

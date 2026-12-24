@@ -16,7 +16,8 @@
 #  - Lines starting with a '#' are skipped
 #  - Multiple of all definitions are allowed.
 #  - If you use 2 of the same name, the first one will be used.
-#  - A maximum of 128 characters is allowed for the name of each definition
+#  - A maximum of 127 characters is allowed for the name of each definition.
+#    The name is the whole rest of the line, so put no note after it.
 #  - A name of DEFAULT is reserved for each definition and using it
 #    will override the defaults. Use with caution.
 #
@@ -136,12 +137,17 @@
 #		   RFC 8315 and kept for readers and servers that only check it.
 # interface	 : IP address for which we accept connections for this vserver
 #		   May be a cidr ip/mask. Max 4 per vserver.
-#		   Default: All interfaces
+#		   Default: none. The vserver is then used only by a readerdef
+#		   that names it (one called DEFAULT by each that names none),
+#		   and its accessfile is not read.
 #		   This option is more useful when used in addition to the
 #		   'accessfile' directive and can effectively allow true
 #		   virtual server capability.
 # accessfile	 : Which access file to use if we matched on an interface
 #		   Note that the file only accepts 'access' lines - see below
+#		   An 'access' line that can't be used is logged and left
+#		   out. Any other line, except a comment or an empty line,
+#		   refuses every client that gets as far as it.
 #		   All the definitions must exist in %s/dreader.access
 #		   If '%s' is used, the file is relative to PathLib
 #		   Default: %s/dreader.access
@@ -193,8 +199,8 @@
 #
 ###################################################
 # This defines a group access list.
-# - A default of !* is implied at the beginning of the list if a list
-#   is defined.
+# - A default of !* is implied at the beginning of the list if it has a
+#   'group' option. A groupdef without one allows every group.
 # - The value is a wildmat pattern.
 # - Use a single wildmat value per 'group' option.
 #
@@ -290,6 +296,11 @@
 # auth defaults are empty (i.e: no authentication required)
 #
 # read   : connections can read articles (default is 'no')
+#          Without it, GROUP, the group lists and article, overview
+#          and header data are refused (480, or 502 after a login).
+#          Add 'read yes' to a readerdef whose clients or peers must read:
+#          post-only newsreaders that send GROUP or LIST before POST, and
+#          a feed+post readerdef that a frontend uses as its spool server.
 # post   : connections can post articles (default is 'no')
 # feed   : connections can feed articles to this server (default is 'no')
 # status : connections are given a short status report and disconnected.
@@ -404,8 +415,8 @@
 # an IP address/range or CIDR pattern. The defaults are 'no'.
 #
 # denymismatcheddns : Deny hosts that have a mismatched Fwd/Rev DNS entry
-#			When matching against a host/domain, mismatched
-#			DNS entries are always rejected.
+#			When matching against a host/domain, the line
+#			does not apply to mismatched DNS entries.
 #
 # useverifieddns    : If the Fwd/Rev DNS entries match, then use the DNS
 #			entry in logging. Default is to log with IP, unless
@@ -493,6 +504,8 @@ end
 # 
 # If the hostpattern consists only of '0'..'9', '.', '/', '*', '?' then
 # it is considered to be an IP address or CIDR block.
+# With a ':' in it, it can have the letters of an IPv6 address as well,
+# small or capital: 2001:db8::/32 or 2001:DB8::/32.
 #
 # If the hostpattern contains any other character, then it is
 # considered to be a hostname.
@@ -504,8 +517,10 @@ end
 # compared to the DNS hostname of the incoming entry.
 # 
 # If the hostpattern is a host/domain pattern and the DNS Fwd/Rev don't
-# match, then the connection is rejected. This is a security measure to
-# prevent DNS spoofing which could match certain patterns. If you need
+# match, then the line does not apply. This is a security measure to
+# prevent DNS spoofing which could match certain patterns. An earlier
+# line with an IP hostpattern can still let the host in, unless its
+# readerdef has "denymismatcheddns yes". If you need
 # to allow hosts with mismatched Fwd/Rev DNS , then use an IP hostpattern.
 #
 # If the hostpattern is prefixed with 'db:', then the IP address is
@@ -523,7 +538,7 @@ end
 #
 # hostpattern refers to an IP address/wildcard/CIDR or a hostname/wildcard.
 #	      Multiple hostpatterns can be specified as a comma separated
-#             list.
+#             list. There must be no blanks in the list.
 #
 # readerdefname refers to a readerdef defined above.
 #
@@ -558,10 +573,20 @@ access	jane@*.example.com	rp
 access	feed.example.com	feed
 
 # Readers behind a proxy: "useproxied yes" (first line "proxied ip:port") and "haproxy yes"
-# (PROXY protocol v1) take the client address from the first line the client sends. Any
-# client that matches the readerdef's access line can send it, so also list the proxy
-# addresses with proxyfrom (an address or address/bits, repeated up to 8 times): other peers
-# are refused with 400. Without proxyfrom a notice is logged at start.
+# (PROXY protocol v1) take the client address from the first line the client sends. List
+# the proxy addresses with proxyfrom (an address or address/bits, repeated up to 8 times):
+# other peers are refused with 400. Without proxyfrom dreaderd does not start with this
+# file: it prints and logs the error. To accept the line
+# from any peer, as a readerdef without proxyfrom did before, list proxyfrom 0.0.0.0/0 and
+# proxyfrom ::/0: both are needed, because an IPv4-mapped IPv6 peer (::ffff:a.b.c.d) is
+# compared with the IPv4 entries only, and a proxyfrom ::ffff:... entry never matches any
+# peer; list the IPv4 address instead. If a proxyfrom entry is rejected (bad address or
+# /bits, an entry of 64 characters or more, more than 8 entries), dreaderd does not start
+# either.
+# The client's own access line and readerdef are checked before any command is run: a
+# command that dreaderd read together with the proxy's line is dropped without an answer.
+# Only the first line of a connection names a client. One readerdef can serve the proxy
+# and its clients: a client's lines are always commands.
 #
 # readerdef proxied
 #     useproxied yes

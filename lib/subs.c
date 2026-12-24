@@ -27,6 +27,7 @@ Prototype const char *PatLogExpand(const char *pat);
 Prototype const char *PatSpoolExpand(const char *pat);
 Prototype const char *PatRunExpand(const char *pat);
 Prototype int CidrMatch(const char *cidr, const char *ip);
+Prototype int CidrValid(const char *cidr);
 Prototype int IsIpAddr(char *a);
 Prototype char *SanitiseAddr(char *addr);
 Prototype int GetIPHostNoNameDefinite(void);
@@ -34,10 +35,13 @@ Prototype int GetIPHost(struct sockaddr *sa, char *hname, int hnamelen, char *ip
 Prototype int TestForwardLookup(const char *hostName, const char *ipst, const struct sockaddr *res);
 Prototype char *NetAddrToSt(int fd, struct sockaddr *sa, int ip4conv, int port, int v6spec);
 Prototype int ValidGroupName(const char *name);
+Prototype int StrictGroupName(const char *name, int len);
 Prototype void SanitizeString(char *name);
 Prototype void SanitizeDescString(char *name);
+Prototype const char *ReplyEcho(const char *s);
 Prototype char *StrnCpyNull(char *dst, const char *src, size_t maxlen);
 Prototype const char *ftos(double d);
+Prototype const char *DgrpctlArgs(const char *group, int flag, const char *desc);
 Prototype long bsizetol(char *p);
 Prototype double bsizektod(char *p);
 Prototype long btimetol(char *p);
@@ -58,6 +62,7 @@ Prototype int TimeSpec(char *t, char *def);
 Prototype int ParseIntRange(const char *str, int base, long min, long max, int *out);
 Prototype int NntpCode(const char *line);
 Prototype int WireBareLF(const char *art, int b, int e, int dot);
+Prototype int WireLoneDot(const char *art, int i);
 Prototype int WireTerminator(const char *art, int b, int e);
 
 u_long ascToAddr(const char *str);
@@ -398,7 +403,7 @@ IsIpAddr(char *a)
 
 #ifdef INET6
     if (strchr(a, ':') != NULL)
-	spanstr = "0123456789abcdefgh.:/*?[]";
+	spanstr = "0123456789abcdefghABCDEF.:/*?[]";	/* RFC 4291 writes capitals */
     else
 #endif
 	spanstr = "0123456789./*?";
@@ -639,6 +644,49 @@ CidrMatch(const char *cidr, const char *ip)
 }
 
 /*
+ * CidrValid() - 1 if CidrMatch() can use the pattern cidr: an IPv6 address
+ *		 (only in a build with INET6), or one to four decimal numbers
+ *		 from 0 to 255 with dots between them, as ascToAddr() reads
+ *		 them; with a mask that CidrMatch() takes, or none.
+ */
+int
+CidrValid(const char *cidr)
+{
+    const char *mp = strchr(cidr, '/');
+    const char *p = cidr;
+    char *end;
+    int n;
+
+#ifdef INET6
+    if (strchr(cidr, ':') != NULL) {
+	char addr[64];
+	char a6[16];
+
+	snprintf(addr, sizeof(addr), "%.*s", (int)strcspn(cidr, "/"), cidr);
+	return(cidrMaskBits(cidr, 128) >= 0 &&
+				inet_pton(AF_INET6, addr, a6) == 1);
+    }
+#endif
+    if (mp != NULL && strchr(mp, '.') != NULL) {
+	struct in_addr ia;
+
+	if (inet_aton(mp + 1, &ia) == 0)
+	    return(0);
+    } else if (cidrMaskBits(cidr, 32) < 0)
+	return(0);
+    for (n = 1; n <= 4 && isdigit((unsigned char)*p); ++n) {
+	if (strtol(p, &end, 10) > 255)
+	    return(0);
+	if (*end == 0 || end == mp)
+	    return(1);
+	if (*end != '.')
+	    return(0);
+	p = end + 1;
+    }
+    return(0);
+}
+
+/*
  * Returns 0 with the name in hname, -1 if there is definitely no name, -2 if
  * the lookup failed or may have failed temporarily, with hname empty.
  *
@@ -813,6 +861,28 @@ ValidGroupName(const char *name)
     return(r);
 }
 
+/*
+ * StrictGroupName() - 1 when the len characters at name are a newsgroup name as RFC
+ * 5536 section 3.1.4 writes one: ASCII letters, digits, "+", "-", "_", and single
+ * dots inside; else 0.  ValidGroupName() takes more (D-342).
+ */
+int
+StrictGroupName(const char *name, int len)
+{
+    int i;
+
+    for (i = 0; i < len; ++i) {
+	char c = name[i];
+
+	if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+	    (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '_')
+	    continue;
+	if (c != '.' || i == 0 || i == len - 1 || name[i-1] == '.')
+	    return(0);
+    }
+    return(len > 0);
+}
+
 void
 SanitizeString(char *name)
 {
@@ -855,6 +925,50 @@ SanitizeDescString(char *name)
 }
 
 /*
+ * ReplyEcho() - a word the client sent (from its command line, or MsgId()'s
+ *		 badmsgid), as a reply line may echo it.  dreaderd and the
+ *		 diablo feeder both use it.
+ *
+ *		 RFC 3977 3.1: the first line of a response ends in CRLF
+ *		 and is at most 512 octets; 9.4.1 and 9.8: the text after
+ *		 the code is U-CHAR, which has no NUL, CR or LF, and a
+ *		 message-id argument is printable US-ASCII.  A client's
+ *		 word is not that: "CHECK <a\rb@x>" has a bare CR in it
+ *		 (dreaderd splits command lines at LF only), "IHAVE <a\tb@x>"
+ *		 a TAB, and a dreaderd command line may be up to
+ *		 CLIENT_MAXLINE long.
+ *
+ *		 Each control byte (below 0x20: CR, LF, TAB and the rest;
+ *		 and DEL) is replaced with '?', not removed: the reply still
+ *		 shows where the bad byte was, and a refused "<a\rb@x>"
+ *		 cannot read as the well-formed "<ab@x>".  At most MAXGNAME
+ *		 bytes are kept (the longest group name GROUP takes; a
+ *		 message-id is shorter), so the reply stays within the 512
+ *		 octets and within dreaderd's MBLogPrintf() buffer, which
+ *		 would cut off its CRLF.  NUL ends the C string; a command
+ *		 line with a NUL in it is refused before (dreaderd
+ *		 NNCommand2(), diablo DoSession()).
+ *
+ *		 The result is good until the next ReplyEcho() call.
+ */
+const char *
+ReplyEcho(const char *s)
+{
+    static char buf[MAXGNAME + 1];
+    int i;
+
+    if (s == NULL)
+	s = "";
+    for (i = 0; i < MAXGNAME && s[i]; ++i) {
+	unsigned char c = (unsigned char)s[i];
+
+	buf[i] = (c < 0x20 || c == 0x7f) ? '?' : (char)c;
+    }
+    buf[i] = 0;
+    return(buf);
+}
+
+/*
  * StrnCpyNull()
  *
  * Like strcpy, but gracefully handles null pointers and limits the length
@@ -878,6 +992,76 @@ StrnCpyNull(char *dst, const char *src, size_t maxlen)
     	}
     }
     return dst;
+}
+
+/*
+ * ShellWordAt() - s in single quotes at buf + n, as DgrpctlArgs() describes;
+ *		   returns the new length.  The text is cut where the rest
+ *		   would not fit in size, always with the closing quote and
+ *		   the NUL.
+ */
+static size_t
+ShellWordAt(char *buf, size_t size, size_t n, const char *s)
+{
+    if (n + 3 > size)
+	return(n);
+    buf[n++] = '\'';
+    for (; *s; ++s) {
+	if (*s == '\'') {
+	    if (n + 4 + 2 > size)
+		break;
+	    memcpy(buf + n, "'\\''", 4);
+	    n += 4;
+	} else {
+	    if (n + 1 + 2 > size)
+		break;
+	    buf[n++] = *s;
+	}
+    }
+    buf[n++] = '\'';
+    buf[n] = 0;
+    return(n);
+}
+
+/*
+ * DgrpctlArgs() - the arguments of a dgrpctl command that makes a change a
+ *		   checkgroups did not make, for the admin to run in a shell:
+ *		   dreaderd writes such "dgrpctl newgroup", "modgroup" and
+ *		   "rmgroup" lines to the control log (and so to the mail), and
+ *		   "dgrpctl checkgroups" without exec prints them.  The group,
+ *		   and when desc is not NULL also the flag (y or m), an empty
+ *		   moderator and the description:
+ *			'<group>'
+ *			'<group>' <flag> "" '<desc>'
+ *
+ *		   The group and the description come from the checkgroups
+ *		   text, and ValidGroupName() and SanitizeDescString() leave
+ *		   characters such as " $ ` \ ; and ' in them.  So each is
+ *		   written in single quotes, inside which sh(1) takes every
+ *		   character as it is, and a single quote in it as '\'' (the
+ *		   quotes closed, a quote after a backslash, the quotes opened
+ *		   again): the shell gives dgrpctl each of them as one
+ *		   argument, exactly as it was.
+ *
+ *		   A group shorter than MAXGNAME and a description of at most
+ *		   255 bytes (as dreaderd and dgrpctl keep them) always fit;
+ *		   longer text would be cut, still in its quotes.  The result
+ *		   is good until the next DgrpctlArgs() call.
+ */
+const char *
+DgrpctlArgs(const char *group, int flag, const char *desc)
+{
+    /* each byte quoted takes at most 4, a single quote */
+    static char buf[16 + 4 * (MAXGNAME + 256)];
+    size_t n;
+
+    n = ShellWordAt(buf, sizeof(buf), 0, group);
+    if (desc != NULL) {
+	snprintf(buf + n, sizeof(buf) - n, " %c \"\" ", flag);
+	n += strlen(buf + n);
+	n = ShellWordAt(buf, sizeof(buf), n, desc);
+    }
+    return(buf);
 }
 
 #define ONE_K	1024.0	
@@ -1595,11 +1779,12 @@ NntpCode(const char *line)
 /*
  * WireBareLF() - the offset of the first bare LF (an LF with no CR
  *		  before it) in art[b..e), or -1.  With dot set, only a
- *		  bare LF that a "." follows inside art[b..e) counts.  art
+ *		  bare LF that a "." follows inside art[b..e) counts, or
+ *		  one that ends a line of "." alone (WireLoneDot()).  art
  *		  is the start of the article, so the byte before art[b]
  *		  decides for an LF at b.
  *
- * An article stored in wire format holds the bytes the peer sent: lines
+ * An article stored in wire format has the line ends the peer sent: lines
  * that end in CRLF, a "." at the start of a line stuffed to "..", the
  * "." CRLF terminator.  Only CRLF "." CRLF ends an article, and a line
  * starts only after a CRLF (RFC 3977 3.1.1), so a bare LF is data and so
@@ -1618,11 +1803,28 @@ WireBareLF(const char *art, int b, int e, int dot)
 	int i = p - art;
 
 	if ((i == 0 || art[i - 1] != '\r') &&
-		(!dot || (i + 1 < e && art[i + 1] == '.')))
+		(!dot || (i + 1 < e && art[i + 1] == '.') ||
+		 WireLoneDot(art, i)))
 	    return(i);
 	b = i + 1;
     }
     return(-1);
+}
+
+/*
+ * WireLoneDot() - 1 if the bare LF at art[i] ends a line that is only a ".",
+ *		   after a CRLF or first of all.  With CRLF, and for a
+ *		   receiver that ends lines at any LF, that line is the end
+ *		   of the article, so it goes out stuffed, as ".." CRLF.
+ *		   Only an article stored before the feeder took the dot off
+ *		   such a line (LoadArticle()) has one.  A "." line after a
+ *		   bare LF is not counted: it is stuffed for that LF.
+ */
+int
+WireLoneDot(const char *art, int i)
+{
+    return(i > 0 && art[i - 1] == '.' &&
+	(i == 1 || (i > 2 && art[i - 2] == '\n' && art[i - 3] == '\r')));
 }
 
 /*

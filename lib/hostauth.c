@@ -10,7 +10,7 @@
 
 #include "defs.h"
 
-Prototype int LoadHostAccess(time_t t, int force, int rebuildtime);
+Prototype int LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd);
 Prototype char *Authenticate(int fd, struct sockaddr *res, char *ipst, char *label);
 Prototype void DumpHostCache(const char *fname);
 
@@ -69,7 +69,7 @@ void loadDnewsFeeds(FILE *fo, int t, int *count);
  */
 
 int
-LoadHostAccess(time_t t, int force, int rebuildtime)
+LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd)
 {
     struct stat st = { 0 };
     pid_t pid;
@@ -126,11 +126,23 @@ LoadHostAccess(time_t t, int force, int rebuildtime)
 	pid = fork();
     else
 	pid = 0;
+    if (pid < 0)
+	logit(LOG_ERR, "host cache not rebuilt: fork: %s", strerror(errno));
     if (pid == 0) {
 	FILE *fo;
         int lockfd;
 	char buf[PATH_MAX];
 	int count = 0;
+
+	/* Let stop end an old rebuild before it publishes an outdated cache.
+	 * Only the forked child inherited the feeder's shutdown handler. */
+	if (t != 0)
+	    rsignal(SIGTERM, SIG_DFL);
+	/* A slow lookup must not keep either listener after the master exits. */
+	if (lfd >= 0)
+	    close(lfd);
+	if (ufd >= 0)
+	    close(ufd);
 
 	if ((lockfd = open(PatDbExpand(DHostsLockPat), O_RDWR|O_CREAT, 0644)) < 0) {
 	    if (t != 0)
@@ -139,8 +151,7 @@ LoadHostAccess(time_t t, int force, int rebuildtime)
 	    else
 		printf("%s : Unable to create lockfile (%s)\n",
 				PatDbExpand(DHostsLockPat), strerror(errno));
-	    exit(0);
-	    
+	    exit(1);
 	}
 	if (xflock(lockfd, XLOCK_EX|XLOCK_NB) == -1) {
 	    if (t != 0)
@@ -505,8 +516,20 @@ loadDnewsFeeds(FILE *fo, int t, int *count)
 
     bzero(&HA, sizeof(HA));
     while (igets(buf, sizeof(buf), fi) != NULL) {
-	char *cmd = strtok(buf, " \t\n");
-	char *p = (cmd != NULL) ? strtok(NULL, " \t\n") : NULL;
+	char *cmd;
+	char *p;
+
+	/* igets() could not follow it, and has logged why: keep the old cache */
+	if (strncmp(buf, "%include", 8) == 0) {
+	    if (t == 0) {
+		buf[strcspn(buf, "\r\n")] = 0;
+		fprintf(stderr, "%s: cannot be read: %s\n",
+				PatLibExpand(DNewsfeedsPat), buf);
+	    }
+	    exit(1);
+	}
+	cmd = strtok(buf, " \t\n");
+	p = (cmd != NULL) ? strtok(NULL, " \t\n") : NULL;
 	if (IgetsTooLong) {	/* skipped whole (D-94) */
 	    logit(LOG_ERR, "%s: a line is too long (at most %d characters), ignored",
 		PatLibExpand(DNewsfeedsPat), (int)sizeof(buf) - 2);
@@ -541,6 +564,11 @@ loadDnewsFeeds(FILE *fo, int t, int *count)
 	    bzero(&HA, sizeof(HA));
 	    continue;
 	}
+    }
+    if (IgetsError) {		/* logged by igets(): keep the old cache */
+	if (t == 0)
+	    fprintf(stderr, "%s: read error\n", PatLibExpand(DNewsfeedsPat));
+	exit(1);
     }
     iclose(fi);
 }
