@@ -953,7 +953,7 @@ main(int ac, char **av)
     }
 
 #ifdef	USE_PRCTL
-    {
+    if (!AccessCheck) {		/* the core files of a daemon */
 	struct rlimit rlp = { RLIM_INFINITY, RLIM_INFINITY };
 
 	if (setrlimit(RLIMIT_CORE, &rlp) < 0) {
