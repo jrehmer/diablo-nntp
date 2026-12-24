@@ -80,6 +80,9 @@ command.  The groupdef command may occur before OR after the newsfeed that
 references it, and groupdef's can be recursive.  see
 .B groupdef
 for more information.
+A groupdef can also hold the other options of a feed, except hostname, host,
+inhost and hashfeed.  What the label sets itself counts first, then what its
+grouprefs set, in their order, then the GLOBAL label.
 .PP
 .B filter
 effects INBOUND feeds.  Articles coming FROM the specified label (see
