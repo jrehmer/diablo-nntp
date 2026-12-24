@@ -284,6 +284,8 @@ dodumpfile(char *filename)
 	int rerrno = errno;
 
 	fclose(f);
+	/* A peer close during exit's flush must not hide the file error. */
+	signal(SIGPIPE, SIG_IGN);
 	fprintf(stderr, "Error reading %s: %s\n", filename, strerror(rerrno));
 	exit(1);
     }
