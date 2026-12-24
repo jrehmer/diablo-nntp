@@ -922,6 +922,19 @@ ArtTypeMatch(int articletype, ArtTypeList *acctypes)
     int res = 0;
     if (acctypes == NULL)
 	return(1);
+    /*
+     * A type that is not known (drequeue): does the list take any type at
+     * all, one that it does not name (0) or one that it names?  "none",
+     * "!all" and "all,!all" do not.
+     */
+    if (articletype == ARTTYPE_NOTKNOWN) {
+	ArtTypeList *at;
+
+	res = ArtTypeMatch(ARTTYPE_NONE, acctypes);
+	for (at = acctypes; at != NULL && res == 0; at = at->next)
+	    res = ArtTypeMatch(at->arttype, acctypes);
+	return(res);
+    }
     if (acctypes->negate)
 	res = 1;
     while (acctypes != NULL) {
@@ -933,9 +946,6 @@ ArtTypeMatch(int articletype, ArtTypeList *acctypes)
 	    acctypes = acctypes->next;
 	    continue;
 	}
-	/* a type that is not known (drequeue) passes every rule but "none" */
-	if (articletype == ARTTYPE_NOTKNOWN)
-	    return(1);
 	if ((articletype & acctypes->arttype) == acctypes->arttype ||
 					acctypes->arttype == ARTTYPE_ALL)
 		res = !acctypes->negate;
