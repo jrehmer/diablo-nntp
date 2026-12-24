@@ -1338,6 +1338,7 @@ TestSpoolArticleReplyCode 30.18
 TestSpoolCtlBadReloadKeepsRunning 103.30
 TestSpoolCtlBadReloadRetried 83.65
 TestSpoolCtlDontstoreWithoutSpools 0.04
+TestSpoolCtlErrorNamesFile 0.05
 TestSpoolCtlIncomplete 45.00
 TestSpoolCtlKeeptimeRefused 0.12
 TestSpoolCtlSizeForms 0.09
