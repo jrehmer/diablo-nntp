@@ -1516,7 +1516,6 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			    err = 0;
 			    if (strcmp(nf->nf_Label, "GLOBAL") == 0) {
 				NFGlob = nf;
-				setLinkGLOBAL(&nf->nf_LinkInfo);
 			    } else {
 				char *gl = "GLOBAL";
 
@@ -1713,18 +1712,11 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			    nf->nf_ArtTypes = NULL;
 			    strcpy(nf->nf_Label, s2);
 			    /*
-			     * Not set (-1), as in GLOBAL (setLinkGLOBAL()): a
-			     * label that refers to this groupdef took the 0 of
-			     * zalloc() for a value set here (setLinkDefaults()).
-			     * Only these three: GLOBAL has a value for all other
-			     * numbers, so a 0 here reaches a label only when
-			     * there is no GLOBAL label.  There it keeps realtime
-			     * and nobatch off, which dspoolout takes as on while
-			     * they are not set.
+			     * Not set (-1), as in a label: a label that refers
+			     * to this groupdef would take the 0 of zalloc() for
+			     * a value set here (setLinkDefaults()).
 			     */
-			    nf->nf_LinkInfo.li_LogAfter = -1;
-			    nf->nf_LinkInfo.li_GreetTimeout = -1;
-			    nf->nf_LinkInfo.li_ReconnectDelay = -1;
+			    setLinkStart(&nf->nf_LinkInfo);
 			    pfNode = &nf->nf_FilterBase;
 			    paNode = &nf->nf_PathAliasBase;
 			    psaNode = &nf->nf_SpamPathAliasBase;
@@ -2185,6 +2177,7 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 	 */
 	{
 	    NewsFeed *nf;
+	    NewslinkInfo builtin;
 
 	    for (nf = NFBase; nf; nf = nf->nf_Next)
 		resolveFeedGroupLists(nf);
@@ -2207,12 +2200,23 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 	     * one that is most likely to be short.
 	     *
 	     * We must also resolve global defaults in
+	     *
+	     * What a label sets itself counts first, then the first of its
+	     * groupdefs that has a value, then GLOBAL, then the built-in
+	     * value (D-575).  The first node of a label is the implicit
+	     * groupref to GLOBAL, so its own grouprefs are resolved first,
+	     * from the second node on.  The second call walks them again,
+	     * after GLOBAL, and finds nothing left to set.
 	     */
 
+	    bzero(&builtin, sizeof(builtin));
+	    setLinkGLOBAL(&builtin);
 	    for (nf = NFBase; nf; nf = nf->nf_Next) {
+		resolveDefaults(nf, nf->nf_FilterBase->no_Next);
 		resolveDefaults(nf, nf->nf_FilterBase);
 		if (NFGlob)
 		    resolveDefaults(nf, NFGlob->nf_FilterBase);
+		setLinkDefaults(&nf->nf_LinkInfo, &builtin);
 	    }
 
 	    /*
@@ -2438,7 +2442,8 @@ feedSpamFeedOK(int feed, int article)
 }
 
 /*
- * Set the starting values for GLOBAL - these can be overwritten
+ * Set the built-in values: a label gets them for what is set neither in it,
+ * nor in its groupdefs, nor in GLOBAL.  -1: dnewslink has its own default.
  */
 void
 setLinkGLOBAL(NewslinkInfo *nf)
@@ -2473,8 +2478,10 @@ setLinkGLOBAL(NewslinkInfo *nf)
 }
 
 /*
- * Set the initial values for each newsfeed link entry. These will
- * all get overwritten by the GLOBAL or user specified entries.
+ * Set the initial values for each newsfeed link entry: a label, a groupdef
+ * or GLOBAL. In a label these will all get overwritten by the user
+ * specified entries, those of its groupdefs or GLOBAL, or the built-in
+ * values (setLinkGLOBAL()).
  *
  * They are set to -1, because we need to use 0
  */
