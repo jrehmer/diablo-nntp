@@ -588,6 +588,7 @@ TestDnocemSpoolRefusal 1.77
 TestDnocemTempFileCloseFails 0.60
 TestDoutqRunning 0.15
 TestDoverctlCleanCrcHashCollision 0.15
+TestDoverctlCleanDataStdoutStalled 0.10
 TestDoverctlCleanFollowsOldNameSymlink 0.15
 TestDoverctlCleanGroupCreatedDuringClean 0.25
 TestDoverctlCleanHierarchyGz 0.15
@@ -622,7 +623,7 @@ TestDoverctlCleanOverFileSetUp 1.80
 TestDoverctlCleanOverFileStdoutStalled 0.20
 TestDoverctlCleanOverFileSymlink 0.10
 TestDoverctlCleanRemovesUnknownEntries 0.02
-TestDoverctlCleanShortResizeName 0.02
+TestDoverctlCleanShortResizeName 0.01
 TestDoverctlCleanSignalBeforeRescan 0.40
 TestDoverctlCleanSignalDuringActiveScan 1.30
 TestDoverctlCleanSkipsNewNameSymlink 0.30
