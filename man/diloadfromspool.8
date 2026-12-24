@@ -49,10 +49,10 @@ This command is typically used to recover a lost or partially lost dhistory
 database from the spool.  The program may be run without shutting down an 
 active Diablo system.
 .PP
-Articles are sanity-checked before being added.  The number of lines must
-match the Lines: header (only in a spool file of the old format, which has no
-header in front of each article) and the NUL guard character is expected to exist
-after each article.
+Articles are sanity-checked before being added.  In a spool file of the old
+format, which has no header in front of each article, an article can have
+fewer lines than its Lines: header says, but not more.  The NUL guard character
+is expected to exist after each article.
 .PP
 In a spool file of the present format each article has a header with its
 lengths in front of it.  When an article is not whole, for example because the
@@ -63,11 +63,13 @@ neither this article nor the rest of this spool file is loaded:
 Failed from offset 5082 of D.01c93d84/B.036b (spool 00), the rest of the file is not loaded: the file ends before the article does
 .fi
 .PP
-What is left out has no entry in the history, so the feeder takes it again
-when a peer offers it.  "Failed at offset" means that only the article at
+What is left out gets no new entry: with a new history the feeder takes it
+again when a peer offers it, but an entry that an existing history already has
+for it stays.  "Failed at offset" means that only the article at
 this offset was left out.  On an active system there can be such a
-line for the article that is being written, or behind the last article of a
-file, though nothing is missing.
+line behind the last article of a file though nothing is missing, or for the
+article that is being written: a new history made beside the running diablo
+gets that one only in a second run with \-u.
 .PP
 .B -a
 Instruction DILoadFromSpool to scan the entire spool.  This could take
@@ -123,7 +125,7 @@ Instruct diloadfromspool to only scan the spool object specified. The
 spool object is the spool object number as specified in dspool.ctl.
 .PP
 When spool directories or spool files are named on the command line as well,
-they are taken as part of this spool object and scanned first, and then the
+they must belong to this spool object and are scanned first, and then the
 whole spool object is scanned.  To scan only a part of a spool
 object, use \-tb and \-te instead of a name.  This works from any directory:
 .PP
