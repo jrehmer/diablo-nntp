@@ -1356,6 +1356,12 @@ TestVserverAccessFileCannotBeOpened 0.06
 TestVserverAccessFileDefaultReaderdef 0.35
 TestVserverAccessFileEmptyIdentUser 0.06
 TestVserverAccessFileGoodLines 0.06
+TestVserverAccessFileList 2.47
+TestVserverAccessFileListBadPattern 0.95
+TestVserverAccessFileListIPv6 0.10
+TestVserverAccessFileListLogin 0.49
+TestVserverAccessFileListNextClient 0.15
+TestVserverAccessFileListTwoVservers 0.14
 TestVserverAccessFileLongComment 0.06
 TestVserverAccessFileLongestReaderdef 0.20
 TestVserverAccessFileOnlyAccessAtEnd 0.06
