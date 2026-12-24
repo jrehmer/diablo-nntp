@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -234,6 +235,60 @@ func TestDrequeueRulesKnownValues(t *testing.T) {
 				c.dist, c.path, "0", c.kind, "L5", ""}, "\t") + "\n"
 			if got := drequeueRuleRun(t, s, rules, id, line); !slices.Equal(got, c.want) {
 				t.Errorf("queued for %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestDrequeueRulesCutLine (D-574): drequeue reads at most 8191 bytes of a line, so a longer one
+// loses its last groups and all fields after them. What is missing there does not count as not
+// known, so a label with adddist, a positive arttypes, minpath 2 or onlyspam still gets nothing
+// from it. Here the line has 65 groups with names of 130 octets, one more than "maxcross 64"
+// allows, and drequeue sees fewer. The line after it, which ends with the file and not with a
+// newline, is whole: its missing values are not known, and all labels get it.
+//
+// On main the first case fails only for the line after it; the second one ends in a segmentation
+// fault there, because the cut line has no distribution.
+func TestDrequeueRulesCutLine(t *testing.T) {
+	groups := make([]string, 65)
+	for i := range groups {
+		g := fmt.Sprintf("e2e.group%02d.", i)
+		groups[i] = g + strings.Repeat("x", 130-len(g))
+	}
+	for _, c := range []struct {
+		name  string
+		rules []drequeueRule
+		cut   []string // the labels that get the cut line
+	}{
+		{"type, path and spam", []drequeueRule{
+			{"plain", nil},
+			{"typecross", []string{"arttypes binary", "maxcross 64"}},
+			{"typeyes", []string{"arttypes binary"}},
+			{"pathmin", []string{"minpath 2"}},
+			{"spamonly", []string{"onlyspam"}},
+		}, []string{"plain"}},
+		{"distribution", []drequeueRule{
+			{"plain", nil},
+			{"distyes", []string{"adddist world"}},
+			{"distno", []string{"deldist world"}},
+		}, []string{"plain", "distno"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: drequeueRuleFeeds(c.rules)})
+			long, short := msgID(t), msgID(t)
+			line := func(id, groups string) string {
+				return strings.Join([]string{"SOUT", "D.00000000/B.0000", "0,1000", id, groups, " ", " ", "0", "0", ""}, "\t")
+			}
+			in := line(long, strings.Join(groups, ",")) + "\n" + line(short, "e2e.test")
+			if got := drequeueRuleRun(t, s, c.rules, long, in); !slices.Equal(got, c.cut) {
+				t.Errorf("the cut line is queued for %q, want %q", got, c.cut)
+			}
+			var all []string
+			for _, r := range c.rules {
+				all = append(all, r.label)
+			}
+			if got := drequeueRuleQueued(t, s, c.rules, short); !slices.Equal(got, all) {
+				t.Errorf("the line after it is queued for %q, want %q", got, all)
 			}
 		})
 	}

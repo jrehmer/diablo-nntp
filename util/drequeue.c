@@ -109,6 +109,9 @@ main(int ac, char **av)
     LoadNewsFeed(0, 1, hlabel);
 
     while (fgets(buf, sizeof(buf), stdin) != NULL) {
+	/* a line longer than buf: this is its first part only */
+	int cut = (strchr(buf, '\n') == NULL && !feof(stdin));
+
         s1 = strtok(buf, " \t\n");
         if (s1 == NULL)
             continue;
@@ -134,18 +137,24 @@ main(int ac, char **av)
             if (cSize != NULL && cSize[0] == 'T')
                 cSize = strtok(NULL, "\t\n");
             if (path && offsize && msgid && nglist) {
-                int spamArt = -1;	/* no line has it: not known */
+                int spamArt = cut ? 0 : -1;	/* no line has it: not known */
 		/*
 		 * diloadfromspool -Q does not know the distribution, the
 		 * path and the type of an article: it writes a blank for
 		 * them, and 0 for the type.  A line may also end before
 		 * them.  FeedWrite() gets NULL for such a value, so that the
 		 * rules of a label that need it do not refuse the article.
+		 *
+		 * Not for a line that was cut: some of its groups may be
+		 * missing too, so it must not get past more rules.  There a
+		 * missing value is no distribution, a path of one element,
+		 * no type and no spam.
 		 */
-		int distKnown = !isBlank(dist);
-		int pathKnown = !isBlank(npath);
-		int typeKnown = !isBlank(artType) && strtol(artType, NULL, 16) != 0;
+		int distKnown = cut || !isBlank(dist);
+		int pathKnown = cut || !isBlank(npath);
+		int typeKnown = cut || (!isBlank(artType) && strtol(artType, NULL, 16) != 0);
 
+		if (dist == NULL) dist = " ";
 		if (npath == NULL) npath = "1";
 		if (headOnly == NULL) headOnly = "0";
 		if (artType == NULL) artType = "000000";
