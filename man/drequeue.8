@@ -32,15 +32,19 @@ label
 will requeue articles to all or a specified newsfeed based on data
 read from standard input.
 .PP
-The input data consists of lines prefixed with ``SOUT'' and space
+The input data consists of lines prefixed with ``SOUT'' and tab
 delimited fields consisting of:
 .PP
-ArticlePath MsgID offset,size newsgroups
+ArticlePath offset,size MsgID newsgroups
 .PP
 The output is written to newsfeed dqueue files if that feed requires
 the article. Note that the only article restricting that can currently
-be honoured is based on newsgroups and article size. All other dnewsfeeds
+be honoured is based on newsgroups, article size and MsgID (hashfeed). All other dnewsfeeds
 restrictions will be ignored.
+.PP
+The list of diloadfromspool does not have the distribution, type and path of
+the articles, so a label with ``adddist'', ``arttypes binary'' or ``minpath'',
+for example, can get articles that diablo would not queue for it.
 .PP
 .B \-a
 Requeue articles to all labels in dnewsfeeds
