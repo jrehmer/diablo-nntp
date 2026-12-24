@@ -891,6 +891,7 @@ TestKPDBBlankLine 0.10
 TestKPDBConcurrentUpdate 0.03
 TestKPDBInterruptedSortResorts 0.88
 TestKPDBKilledSort 2.38
+TestKPDBKilledSortMarkerRead 2.40
 TestKPDBLockFailureStops 0.96
 TestKPDBLockInterrupted 0.15
 TestKPDBLockRelookup 0.64
