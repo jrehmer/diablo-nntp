@@ -241,7 +241,7 @@ func TestReaderProxyFromRejectedReload(t *testing.T) {
 			}
 			access := rpProxyAccess(tc.entries...)
 			errs := proxyFromErrors(access, "rp", "useproxied", tc)
-			s.WriteFile(t, "dreader.access", access)
+			writeAccessAtomic(t, s, access)
 			// every connection is a pass of dreaderd's main loop, which reads a changed file
 			testkit.Poll(testkit.Deadline(), func() bool {
 				readerGreeting(s.Addr)
