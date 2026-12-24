@@ -216,7 +216,7 @@ FeedAdd(const char *msgid, time_t t, History *h, const char *nglist, const char 
  * drequeue calls it too, for articles of which it may not know everything:
  * npath, dist or artType NULL and spamArt -1 mean "not known", and the rules
  * of a label that need this value (alias, spamalias, maxpath and minpath;
- * adddist and deldist; arttypes, if they take some type; nospam and
+ * adddist and deldist; arttypes, if they take any article; nospam and
  * onlyspam) do not refuse the article then.  The master always has the path,
  * the distribution and the type.  Its spamArt is -1 too when the external
  * filter could not judge the article (DiabFilter()).

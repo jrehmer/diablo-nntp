@@ -84,8 +84,9 @@ func drequeueRuleRun(t *testing.T, s *Site, rules []drequeueRule, id, lines stri
 // off after the newsgroups, and one with a blank type and size, as diloadfromspool writes it for
 // spool files of the old format, go to "drequeue -a". Every label whose rules need one of the
 // missing values gets the article, also with a negative rule and with several together. A label
-// whose arttypes take no type at all, such as "none" or "!all", still gets nothing, and the rules
-// by group, number of groups, size and Message-ID go on as they are.
+// whose arttypes take no article still gets nothing: "none", "!all", or "yenc,!binary", because an
+// article of type yenc is always binary too. The rules by group, number of groups, size and
+// Message-ID go on as they are.
 //
 // Fails on main: nothing for the labels above, and a segmentation fault for the line that is cut
 // off, at the first label with adddist or deldist.
@@ -103,6 +104,9 @@ func TestDrequeueRulesNotInList(t *testing.T) {
 		{"typenotnone", []string{"arttypes !none"}},
 		{"typenotdefault", []string{"arttypes all,!default"}},
 		{"typeallbut", []string{"arttypes !all,html"}},
+		{"typecancel", []string{"arttypes !control,cancel"}},
+		{"typeyenc", []string{"arttypes !binary,yenc"}},
+		{"typepartial", []string{"arttypes partial,!mime"}},
 		{"pathmin", []string{"minpath 2"}},
 		{"pathmore", []string{"minpath 9"}},
 		{"pathmax", []string{"maxpath 1"}},
@@ -117,6 +121,10 @@ func TestDrequeueRulesNotInList(t *testing.T) {
 		{"typeallnotall", []string{"arttypes all,!all"}},
 		{"typenonenot", []string{"arttypes none,!binary"}},
 		{"typesame", []string{"arttypes html,!html"}},
+		{"typenocancel", []string{"arttypes cancel,!control"}},
+		{"typenoyenc", []string{"arttypes yenc,!binary"}},
+		{"typenohtml", []string{"arttypes html,!mime"}},
+		{"typenopartial", []string{"arttypes partial,!mime,!binary"}},
 		{"group", []string{"delgroup e2e.*"}},
 		{"groupany", []string{"delgroupany e2e.test"}},
 		{"required", []string{"requiregroup control.*"}},
@@ -150,7 +158,7 @@ func TestDrequeueRulesNotInList(t *testing.T) {
 		byDiablo = drequeueRuleQueued(t, s, rules, id)
 		return len(byDiablo) > 0
 	})
-	want := []string{"plain", "distyes", "typeyes", "typenotnone", "typenotdefault", "pathmin", "spamno"}
+	want := []string{"plain", "distyes", "typeyes", "typenotnone", "typenotdefault", "typecancel", "typeyenc", "pathmin", "spamno"}
 	hashed := byDiablo[len(byDiablo)-1]
 	if hashed != "hashone" && hashed != "hashtwo" || !slices.Equal(byDiablo, append(slices.Clone(want), hashed)) {
 		t.Fatalf("setup: diablo queued the article for %q, want %q and one of hashone and hashtwo", byDiablo, want)
