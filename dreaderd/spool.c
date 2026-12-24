@@ -132,12 +132,14 @@ NNSpoolCommand1(Connection *conn)
 	MBPrintf(&conn->co_TMBuf, "head %s%s\r\n", sreq->sr_MsgId, smaxage);
 	conn->co_ServerArticleRequestedCount++;
 	NNSpoolResponse1(conn);
-    } else if (conn->co_Desc->d_LocalSpool &&
+    } else if (conn->co_Desc->d_LocalSpool && sreq->sr_MaxAge == 0 &&
 	    !(sreq->sr_CConn && sreq->sr_CConn->co_ArtMode == COM_NOCEMFETCH)) {
 	/*
 	 * the local spool file goes straight to the client's output
 	 * (NNSendLocalArticle()); the body of a feed's NoCeM notice
-	 * (readernocemfetch) must not, it is fetched with "article"
+	 * (readernocemfetch) must not, it is fetched with "article".
+	 * So is an article with an age limit: the spool server knows
+	 * when it arrived, and "whereis" takes no limit.
 	 */
 	if (strcmp(conn->co_Desc->d_LocalSpool, "/") == 0)
 	    MBPrintf(&conn->co_TMBuf, "whereis %s\r\n", sreq->sr_MsgId);
@@ -484,7 +486,7 @@ NNGetLocal1(Connection *conn)
     } else {
 	/* else we haven't got the response yet */
 	/* note that we get here at least every 30s or so via forceallcheck */
-	if (conn->co_Desc->d_Timeout && (time(NULL) > sreq->sr_Time + conn->co_Desc->d_Timeout)) {
+	if (conn->co_Desc->d_Timeout && (time(NULL) > sreq->sr_SentTime + conn->co_Desc->d_Timeout)) {
 	    logit(LOG_ERR, "Timeout elapsed waiting for %s to answer request %s (1), closing spool server", conn->co_Desc->d_Id, sreq->sr_MsgId);
 	    NNServerTerminate(conn);
 	}
@@ -635,7 +637,7 @@ NNSpoolResponse1(Connection *conn)
     } else {
 	/* else we haven't got the response yet */
 	/* note that we get here at least every 30s or so via forceallcheck */
-	if (conn->co_Desc->d_Timeout && (time(NULL) > sreq->sr_Time + conn->co_Desc->d_Timeout)) {
+	if (conn->co_Desc->d_Timeout && (time(NULL) > sreq->sr_SentTime + conn->co_Desc->d_Timeout)) {
 	    logit(LOG_ERR, "Timeout elapsed waiting for %s to answer request %s (2), closing spool server", conn->co_Desc->d_Id, sreq->sr_MsgId);
 	    NNServerTerminate(conn);
 	}
@@ -710,7 +712,7 @@ NNSpoolHdrResponse(Connection *conn)
     if (len < 0) {
 	NNServerTerminate(conn);
     } else if (conn->co_Desc->d_Timeout &&
-	       time(NULL) > sreq->sr_Time + conn->co_Desc->d_Timeout) {
+	       time(NULL) > sreq->sr_SentTime + conn->co_Desc->d_Timeout) {
 	logit(LOG_ERR, "Timeout waiting for %s HEAD %s, closing spool server",
 	    conn->co_Desc->d_Id, sreq->sr_MsgId);
 	NNServerTerminate(conn);
@@ -926,7 +928,7 @@ NNSpoolResponse2(Connection *conn)
     } else {
 	/* else we haven't got the response yet */
 	/* note that we get here at least every 30s or so via forceallcheck */
-	if (conn->co_Desc->d_Timeout && (time(NULL) > sreq->sr_Time + conn->co_Desc->d_Timeout)) {
+	if (conn->co_Desc->d_Timeout && (time(NULL) > sreq->sr_SentTime + conn->co_Desc->d_Timeout)) {
 	    logit(LOG_ERR, "Timeout elapsed waiting for %s to answer request %s (3), closing spool server", conn->co_Desc->d_Id, sreq->sr_MsgId);
 	    NNServerTerminate(conn);
 	}
@@ -1045,7 +1047,7 @@ NNSpoolResponse3(Connection *conn)
     /* still waiting for input */
     if (len == 0) {
 	/* note that we get here at least every 30s or so via forceallcheck */
-	if (conn->co_Desc->d_Timeout && (time(NULL) > sreq->sr_Time + conn->co_Desc->d_Timeout)) {
+	if (conn->co_Desc->d_Timeout && (time(NULL) > sreq->sr_SentTime + conn->co_Desc->d_Timeout)) {
 	    logit(LOG_ERR, "Timeout elapsed waiting for %s to answer request %s (4), closing spool server", conn->co_Desc->d_Id, sreq->sr_MsgId);
 	    NNServerTerminate(conn);
 	}

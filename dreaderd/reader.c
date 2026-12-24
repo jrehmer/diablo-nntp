@@ -31,6 +31,7 @@ Prototype void LogCmd(Connection *conn, char dir, char *msg);
 Prototype void GroupStats(Connection *conn);
 
 Prototype KPDB *KDBActive;
+Prototype int TerminatePending;
 
 void HandleReaderMsg(ForkDesc *desc);
 int makeReaderSlot(void);

@@ -83,19 +83,19 @@ const interruptedFetchDriver = `
 #include <string.h>
 #include <time.h>
 enum { COF_CLOSESERVER=1, COF_ININIT=2, COF_INPROGRESS=4,
-       THREAD_POST=1, THREAD_LIMSIZE=1000,
+       THREAD_SPOOL=0, THREAD_POST=1, THREAD_LIMSIZE=1000,
        COM_ARTICLE=0, COM_STAT=1, COM_BODY=2, COM_BODYWVF=3,
        COM_BODYNOSTAT=4, COM_HEAD=5, COM_NOCEMFETCH=6, NCMS_FETCHED=0x40,
        LOG_ERR=3 };
 #define logit(...) ((void)0)
-typedef struct { int mh_Bytes; } Buf;
+typedef struct { int mh_Bytes, mh_RError; } Buf;
 typedef struct { int d_Count, d_Type, d_Timeout; const char *d_Id; } Desc;
 typedef struct Connection Connection;
 typedef struct ServReq {
     struct ServReq *sr_Next;
     Connection *sr_CConn, *sr_SConn;
-    time_t sr_Time;
-    int sr_SpoolOutput, cacheOpen, sr_Denied;
+    time_t sr_Time, sr_SentTime;
+    int sr_SpoolOutput, cacheOpen, sr_Denied, sr_MaxPri;
     FILE *sr_Cache;
     const char *sr_MsgId;
 } ServReq;
@@ -140,6 +140,10 @@ static void FreeSReq(ServReq *r) { abort(); }
 static void requeueDropCache(ServReq *r) { r->cacheOpen = 0; }
 static void QueueServerRequests(void) {}
 static void NNTerminate(Connection *c) {}
+static void serverAway(int type) { ++ServersTerminated; }
+static void MBFree(Buf *b) { b->mh_Bytes = 0; }
+/* only for a line that is too long (mh_RError) */
+static const char *notAvailableReply(ServReq *r) { abort(); }
 `
 
 const interruptedFetchCases = `
