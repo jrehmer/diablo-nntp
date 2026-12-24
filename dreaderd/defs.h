@@ -50,11 +50,18 @@ struct DnsRes;
  *
  * THREAD_PSIZE is the number of post requests that can be queued to
  * a spool thread before we back off to a higher d_Pri.
+ *
+ * THREAD_LIMSIZE is the count of a server that takes no request: it is
+ * not ready yet, or is being closed.
+ *
+ * THREAD_ANYSIZE lets a request go to any server that is connected,
+ * however many it has: one that another server has refused.
  */
 
 #define THREAD_QSIZE	16	/* for spool access		*/
 #define THREAD_PSIZE	2	/* for posting			*/
-#define THREAD_LIMSIZE	(((THREAD_QSIZE > THREAD_PSIZE) ? THREAD_QSIZE : THREAD_PSIZE) * 2)
+#define THREAD_LIMSIZE	0x40000000
+#define THREAD_ANYSIZE	(THREAD_LIMSIZE / 2)
 
 #ifndef INET6
 typedef struct sockaddr sockaddr_storage;
@@ -656,7 +663,7 @@ typedef struct Connection {
     int		co_Retention;
     struct GroupList *co_GroupDef;
     struct timeval co_RateTv;
-    int		co_RateCounter;
+    long long	co_RateCounter;
     int		co_RateLimitRangeCurrentRandom;
     HashFeed_MatchList	*co_RequestHash;
 
@@ -775,11 +782,14 @@ typedef struct ServReq {
     int		sr_GrpIter;	/* Group iteration, for cachehits hash */
     artno_t	sr_endNo;	/* last group article, for cachehits */
     char	*sr_MsgId;	/* request related to messageid	*/
-    time_t	sr_Time;	/* time of request for timeout calc	*/
+    time_t	sr_Time;	/* time of request, for the slow answer log (d_Timewarn) */
+    time_t	sr_SentTime;	/* when its server got it, for d_Timeout */
     FILE	*sr_Cache;	/* cache write (locked for duration)	*/
     int		sr_TimeRcvd;	/* article received time (NNRetrieveHead) */
     int		sr_Rolodex;	/* see server.c		*/
     int		sr_NoPass;	/* see server.c		*/
+    int		sr_Pri;		/* priority of the first server asked	*/
+    int		sr_MaxPri;	/* > 0: only servers of a better priority, see server.c */
     int		sr_MaxAge;	/* Maximum age allowed	*/
     int		sr_HeadOnly;	/* HDR/XHDR fallback: HEAD, not ARTICLE */
     char	*sr_AccHdr;	/* D-195: its Xref and Newsgroups lines, for the groups check */

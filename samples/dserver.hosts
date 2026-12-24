@@ -53,6 +53,8 @@
 #		pass before the server notices and takes action.  Setting
 #		this value to less than 60 seconds is probably a bad idea
 #		(If 'T' is specified with no #, use default of 180).
+#		With 'o' it does the same for a post that is not answered:
+#		it is offered again, to another outgoing server if possible.
 #
 # options:
 #	bind=	Set the local bind IP address/hostname

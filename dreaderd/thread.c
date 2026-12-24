@@ -131,7 +131,8 @@ FindLeastUsedThread(int type, int maxCount, int minPri, int *prand, int nopass, 
 
 	/*
 	 * nopass is used when scanning servers at the same priority, so we
-	 * know when we've looped.
+	 * know when we've looped.  They are taken one after the other, not
+	 * by their load: a busier one that is passed is not looked at again.
 	 */
 
 	if (i == nopass)
@@ -151,6 +152,8 @@ FindLeastUsedThread(int type, int maxCount, int minPri, int *prand, int nopass, 
 		best = desc;
 		if (prand != NULL)
 		    *prand = i;
+		if (nopass >= 0)
+		    break;
 	    } else if (desc->d_Pri < best->d_Pri) {
 		/*
 		 * found one with a better (lower) priority

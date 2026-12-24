@@ -1539,6 +1539,32 @@ NNPostCommand1(Connection *conn)
     NNPostResponse1(conn);
 }
 
+/*
+ * postServerTimedOut() - flag T of dserver.hosts for a post server: 1 when
+ *			  its reply is overdue.  The time counts from the
+ *			  IHAVE, or from the last bytes the server took: a
+ *			  large article may need longer than T to go out.
+ *			  Looked at by the pass over all descriptors, at
+ *			  least every 30 seconds or so.  The caller closes
+ *			  the connection as after a lost one: its posts go
+ *			  to the next post server, or to a new connection.
+ */
+static int
+postServerTimedOut(Connection *conn)
+{
+    ServReq *sreq = conn->co_SReq;
+    int timeout = conn->co_Desc->d_Timeout;
+    time_t now = time(NULL);
+
+    if (timeout == 0 || sreq == NULL ||
+	    now <= sreq->sr_SentTime + timeout ||
+	    now <= conn->co_LastActiveTime + timeout)
+	return(0);
+    logit(LOG_ERR, "Timeout elapsed waiting for %s to answer post %s, closing post server",
+	conn->co_Desc->d_Id, sreq->sr_MsgId);
+    return(1);
+}
+
 void
 NNPostResponse1(Connection *conn)
 {
@@ -1588,7 +1614,7 @@ NNPostResponse1(Connection *conn)
 		PostLogRefused(conn->co_SReq->sr_CConn, conn->co_SReq->sr_MsgId, errMsg);
 	    NNFinishSReq(conn, errMsg, 0);
 	}
-    } else if (len < 0) {
+    } else if (len < 0 || postServerTimedOut(conn)) {
 	NNServerTerminate(conn);
     } /* else we haven't gotten the reponse yet */
 }
@@ -1718,7 +1744,7 @@ NNPostResponse2(Connection *conn)
 	    postFreeIHaveMsgId(conn->co_SReq->sr_CConn);
 	    NNFinishSReq(conn, errMsg, 0);
 	}
-    } else if (len < 0) {
+    } else if (len < 0 || postServerTimedOut(conn)) {
 	NNServerTerminate(conn);
     } /* else we haven't gotten the reponse yet */
 }
@@ -1809,6 +1835,7 @@ BreakIfBadGroup(char *groups, Connection *conn)
 
 	if (i != j) {
 		if (accessgroups != NULL && !GroupFindWild(groups + i, accessgroups)) {
+		    groups[j] = c;	/* the caller frees strlen() + 1 bytes */
 		    r = -1;
 		    break;
 		}
