@@ -82,6 +82,7 @@ typedef struct Partition {
     uint16		spoolnum;	/* the spool object it belongs to */
     struct Partition	*object;	/* itself, for an N.* the P.* it lies in: that
 					 * one's partsize is of the whole object */
+    int			nxx;		/* there are N.* directories in it */
     struct Partition	*next;
 } Partition;
 
@@ -431,6 +432,7 @@ CleanAllSpools(void)
 		p->unsure = unsurePart(p->partname, 0);
 		p->spoolnum = spoolnum;
 		p->object = p;
+		p->nxx = 0;
 		p->filesys = findFileSys(p->partname);
 		p->next = Partitions;
 		Partitions = p;
@@ -820,10 +822,21 @@ cleanupDirectories(void)
 	if (part->filesys->fsfreefiles >= 0)
 	    part->filesys->fsfreefiles += c;
 	if (part->expmethod == EXM_DIRSIZE || part->maxsize) {
+	    double size = remsize;
+
+	    /*
+	     * The scan counts the directory itself too, remsize only the
+	     * files removed.  With N.xx directories a removed one takes all
+	     * that the scan counted for it out of the total: what stayed in
+	     * it could cost one more directory in another N.xx.  Without
+	     * them the count is what it has always been.
+	     */
+	    if (part->object->nxx && SpoolEntries[i]->removed)
+		size = SpoolEntries[i]->dirsize;
 	    SpoolEntries[i]->dirsize = remsize;
-	    part->partsize -= remsize;
+	    part->partsize -= size;
 	    if (part->object != part)
-		part->object->partsize -= remsize;
+		part->object->partsize -= size;
 	} else if (!NotForReal && (part->minfree || part->minfreefiles))
 	    part->filesys->fsfree = freeSpaceOn(part->partname, 1,
 					&part->filesys->fsfreefiles);
@@ -944,6 +957,8 @@ scanDirectory(Partition *scanpart)
 		    p->unsure = unsurePart(p->partname, 0);
 		    p->spoolnum = scanpart->spoolnum;
 		    p->object = scanpart->object;
+		    p->nxx = 0;
+		    scanpart->nxx = 1;
 		    p->keeptime = scanpart->keeptime;
 		    p->maxsize = scanpart->maxsize;
 		    p->minfree = scanpart->minfree;

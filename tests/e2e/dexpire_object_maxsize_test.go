@@ -136,3 +136,54 @@ func TestDexpireMaxsizeSpooldirs(t *testing.T) {
 		})
 	}
 }
+
+// TestDexpireMaxsizeSpooldirsOwnSize (D-576): the size of a spool directory as dexpire counts it
+// has two parts, the articles and the directory itself (st_size, 4096 bytes on ext4). Four
+// directories lie by turns in N.00 and N.01, so large that three of them just fit in maxsize.
+// Only the oldest may go. When the removal takes off the articles alone, the total stays
+// too high by the size of the removed directory, and the oldest one of the other N.xx goes too.
+func TestDexpireMaxsizeSpooldirsOwnSize(t *testing.T) {
+	const maxsize = 1 << 20
+	slot := time.Now().Unix() / 60 / 10
+	dirs := make([]string, 4) // oldest first
+	s := NewSite(t, SiteOptions{
+		NoStart:  true,
+		SpoolCtl: "spool 01\n    maxsize 1m\n    spooldirs 2\nend\nmetaspool m\n    spool 01\nend\nexpire * m\n",
+		Setup: func(tb testing.TB, s *Site) {
+			for i := range dirs {
+				gmt := (slot - 10 + int64(i)) * 10
+				dirs[i] = filepath.Join(s.Dir, "spool", "news", "P.01", fmt.Sprintf("N.%02x", (gmt/10)%2), fmt.Sprintf("D.%08x", gmt))
+				if err := os.MkdirAll(dirs[i], 0o755); err != nil {
+					tb.Fatal(err)
+				}
+				f := filepath.Join(dirs[i], "B.0001")
+				if err := os.WriteFile(f, nil, 0o644); err != nil {
+					tb.Fatal(err)
+				}
+				fi, err := os.Stat(dirs[i])
+				if err != nil {
+					tb.Fatal(err)
+				}
+				if fi.Size() < 2 || fi.Size() > maxsize/3 {
+					tb.Skipf("a directory with one file has a size of %d bytes here", fi.Size())
+				}
+				if err := os.Truncate(f, maxsize/3-fi.Size()); err != nil {
+					tb.Fatal(err)
+				}
+			}
+		},
+	})
+	dry := s.Run(t, "dexpire", "-n", "-h0", "-v")
+	if want := "(1 directories) removed"; !strings.Contains(dry, want) {
+		t.Errorf("dexpire -n does not say %q:\n%s", want, dry)
+	}
+	out := s.Run(t, "dexpire", "-a", "-h0", "-v", "-O1")
+	for i, d := range dirs {
+		if _, err := os.Stat(d); (err == nil) != (i > 0) {
+			t.Errorf("directory %d of 4, oldest first: %v; only the oldest has to go", i+1, err)
+		}
+	}
+	if t.Failed() {
+		t.Logf("dexpire -a -h0 -v -O1:\n%s", out)
+	}
+}
