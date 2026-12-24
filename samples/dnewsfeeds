@@ -21,7 +21,8 @@
 #  directives normally specified in a label to also be specified in a 
 #  group recursion, except hostname, host, inhost and hashfeed.  What the
 #  label sets itself counts first, then what its grouprefs set, in their
-#  order, then GLOBAL.  The lines for groups, aliases, filters and spam
+#  order, then GLOBAL; a 0 or off counts as not set, except in the options
+#  only used by dspoolout.  The lines for groups, aliases, filters and spam
 #  hosts are a list instead: GLOBAL's come first, and a later line wins.
 #
 #  WARNING!  control messages add a pseudo-newsgroup called 'control.MSGTYPE'

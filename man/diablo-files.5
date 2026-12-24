@@ -82,7 +82,8 @@ references it, and groupdef's can be recursive.  see
 for more information.
 A groupdef can also hold the other options of a feed, except hostname, host,
 inhost and hashfeed.  What the label sets itself counts first, then what its
-grouprefs set, in their order, then the GLOBAL label.
+grouprefs set, in their order, then the GLOBAL label; a 0 or off counts as
+not set, except in the options only used by dspoolout (see samples/dnewsfeeds).
 .PP
 .B filter
 effects INBOUND feeds.  Articles coming FROM the specified label (see
