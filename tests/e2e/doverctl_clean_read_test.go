@@ -106,41 +106,30 @@ func TestDoverctlCleanKeepsUnreadableOverview(t *testing.T) {
 			if tc.fault != "" {
 				preload = lockFaultEnv(preloadShim(t, "clean_read_error", cleanReadErrorSource))
 			}
-			st, spool := spoolStore(t)
-			s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{group},
-				Config: map[string]string{"readergrouphash": "crc"},
-				Files:  map[string]string{"dexpire.ctl": "e2e.*:x30:e4\n"}})
-			var articles [][]string
-			for i := 1; i <= 6; i++ {
-				articles = append(articles, newArticle(msgID(t), group, fmt.Sprintf("overview %d", i), "body"))
-			}
-			feedReader(t, s, st, group, articles...)
-			if got := readOver(t, s, group, 6); len(got) != 6 {
-				t.Fatalf("OVER 1-6: got %d rows, want 6", len(got))
-			}
-			s.Proc.Stop()
-
-			home := strings.TrimSpace(s.Run(t, "dpath", "group"))
+			s, home := overSite(t, map[string]string{"readergrouphash": "crc"})
 			dir, hash := groupFiles(t, s, group)
+			if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			index := filepath.Join(home, dir, "over.0."+hash)
 			data := filepath.Join(home, dir, "data.4."+hash)
-			files := []string{index, filepath.Join(home, dir, "data.0."+hash), data}
-			before := hfxSnapshot(t, files)
-			header := before[index]
+			first := filepath.Join(home, dir, "data.0."+hash)
+			// Block 4 is valid here, but looks misaligned if clean guesses 256.
+			header := overHead(group)
 			const dataEntriesOffset = 16 + 256
-			if len(header) < dataEntriesOffset+4 || binary.NativeEndian.Uint32(header[dataEntriesOffset:]) != 4 {
-				t.Fatalf("%s does not have a four-entry data block in its header", index)
-			}
+			binary.NativeEndian.PutUint32(header[dataEntriesOffset:], 4)
 			switch tc.name {
 			case "newer_version":
 				binary.NativeEndian.PutUint32(header[0:], 99)
-				writeOver(t, index, header)
 			case "other_byte_order":
 				for _, off := range []int{0, 4, 8, 12, dataEntriesOffset} {
 					binary.NativeEndian.PutUint32(header[off:], bits.ReverseBytes32(binary.NativeEndian.Uint32(header[off:])))
 				}
-				writeOver(t, index, header)
 			}
+			writeOver(t, index, header)
+			writeOver(t, first, []byte("first block"))
+			writeOver(t, data, []byte("second block"))
+			before := hfxSnapshot(t, []string{index, first, data})
 
 			for _, dry := range []bool{true, false} {
 				args := []string{"clean"}
