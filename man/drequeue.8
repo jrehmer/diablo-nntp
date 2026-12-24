@@ -41,6 +41,9 @@ The distribution, path, header-only flag (0 or 1) and type of the article can
 follow, in this order. One of these that is not known is a single blank, or 0
 for the type, as diloadfromspool \-Q writes it; it must not be empty.
 .PP
+A line can have at most 8190 bytes; a longer one is cut, and its article goes
+only to labels whose rules the first part satisfies.
+.PP
 The output is written to newsfeed dqueue files if that feed requires
 the article. Note that the only article restricting that can currently
 be honoured is based on newsgroups, article size and MsgID (hashfeed). All other dnewsfeeds
