@@ -590,6 +590,7 @@ TestDoverctlCleanHierarchyGzCreatedDuringClean 0.30
 TestDoverctlCleanHierarchyGzGroupName 0.30
 TestDoverctlCleanHierarchyOneCharComponent 0.15
 TestDoverctlCleanIterChangeDuringClean 0.30
+TestDoverctlCleanKeepsUnreadableOverview 0.90
 TestDoverctlCleanLeavesForeignDirs 0.45
 TestDoverctlCleanMd5NumBuckets 0.30
 TestDoverctlCleanMd5OneCharDirs 0.15

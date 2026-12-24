@@ -1,0 +1,1 @@
+- `doverctl clean` keeps a group's overview index on a read error, an unsupported version or a different byte order. If it cannot determine the data block size for one of these reasons, it leaves the data file alone. A read error is reported even without `-v` and gives exit status 1 (D-352).
