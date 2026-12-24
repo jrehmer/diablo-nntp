@@ -827,27 +827,17 @@ NNSpoolResponse2(Connection *conn)
 	    while (isspace((unsigned char)*ptr))
 		ptr++;
 	    if (*ptr) {
-		char line[8192];
-		int e;
-
 		l = (buf + l) - ptr + 1;
 		if (l < 0)
 		    l = 0;
-		e = snprintf(line, sizeof(line), "Xref: %s ", vserver);
-		/*
-		 * the header comes from the spool server: cut it to what fits
-		 * after the cluster name, with CRLF and NUL, as cache.c does
-		 */
-		if (l > (int)sizeof(line) - e - 3)
-		    l = (int)sizeof(line) - e - 3;
-		memcpy(&line[e], ptr, l);
-		line[e + l] = '\0';
-		strcat(line, "\r\n");
 
 		switch(sreq->sr_CConn->co_ArtMode) {
 		    case COM_HEAD:
 		    case COM_ARTICLE:
-			MBWrite(&sreq->sr_CConn->co_ArtBuf, line, strlen(line));
+			/* the rest of the line goes out whole, whatever its length */
+			MBPrintf(&sreq->sr_CConn->co_ArtBuf, "Xref: %s ", vserver);
+			MBWrite(&sreq->sr_CConn->co_ArtBuf, ptr, l);
+			MBWrite(&sreq->sr_CConn->co_ArtBuf, "\r\n", 2);
 			break;
 		}
 		doneconn = 1;
@@ -873,27 +863,17 @@ NNSpoolResponse2(Connection *conn)
 	    if (*ptr && (strncmp(vserver, ptr, vsl) ||
 			 ((ptr[vsl] != '\0') &&
 			  (ptr[vsl] != '!')))) {
-		char line[8192];
-		int e;
-
 		l = (buf + l) - ptr + 1;
 		if (l < 0)
 		    l = 0;
-		e = snprintf(line, sizeof(line), "Path: %s!", vserver);
-		/*
-		 * the header comes from the spool server: cut it to what fits
-		 * after the cluster name, with CRLF and NUL, as cache.c does
-		 */
-		if (l > (int)sizeof(line) - e - 3)
-		    l = (int)sizeof(line) - e - 3;
-		memcpy(&line[e], ptr, l);
-		line[e + l] = '\0';
-		strcat(line, "\r\n");
 
 		switch(sreq->sr_CConn->co_ArtMode) {
 		    case COM_HEAD:
 		    case COM_ARTICLE:
-			MBWrite(&sreq->sr_CConn->co_ArtBuf, line, strlen(line));
+			/* the rest of the line goes out whole, whatever its length */
+			MBPrintf(&sreq->sr_CConn->co_ArtBuf, "Path: %s!", vserver);
+			MBWrite(&sreq->sr_CConn->co_ArtBuf, ptr, l);
+			MBWrite(&sreq->sr_CConn->co_ArtBuf, "\r\n", 2);
 			break;
 		}
 		doneconn = 1;
