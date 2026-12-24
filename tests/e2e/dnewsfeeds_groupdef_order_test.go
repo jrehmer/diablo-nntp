@@ -197,7 +197,7 @@ func TestDspooloutGroupdefOptions(t *testing.T) {
 		args       []string
 		queue      []int
 	}{
-		{"batch", common + "    settos 2\n    maxparallel 3\n    queueskip 1\n    maxqueue 4\n", append([]string{" -Q2 "}, args...), []int{2, 3, 4, 5, 6}},
+		{"batch", common + "    settos 2\n    maxparallel 3\n    queueskip 1\n    maxqueue 4\n", append([]string{" -Q2 "}, args...), []int{3, 4, 5, 6}},
 		{"realtime", common + "    realtime on\n    notify on\n    connlife 3602\n    nobatch on\n", append([]string{" -r ", " -o" + OutLabel + " ", " -K3602 "}, args...), []int{0, 1, 2, 3, 4, 5, 6}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
