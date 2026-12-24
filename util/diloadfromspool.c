@@ -298,12 +298,12 @@ main(int ac, char **av)
 	    if (stat(FileAry[i], &st) == 0 &&
 			spoolName(FileAry[i], &gmt, NULL) &&
 			spoolOfName(FileAry[i], gmt, spoolObj) == (uint16)-1) {
-		char obj[32] = "no spool object";
+		char why[80] = "no spool object in dspool.ctl has this directory";
 
 		if (spoolObj != (uint16)-1)
-		    snprintf(obj, sizeof(obj), "not spool object %02d", spoolObj);
-		fprintf(stderr, "Unable to load %s: %s in dspool.ctl has this directory. Nothing was loaded. To load this time from a spool object, use -S <object> -tb D.%08x -te D.%08x\n",
-			FileAry[i], obj, gmt, gmt);
+		    snprintf(why, sizeof(why), "this is not a directory of spool object %02d in dspool.ctl", spoolObj);
+		fprintf(stderr, "Unable to load %s: %s. Nothing was loaded. To load this time from a spool object, use -S <object> -tb D.%08x -te D.%08x\n",
+			FileAry[i], why, gmt, gmt);
 		exit(1);
 	    }
 	}
@@ -563,8 +563,8 @@ ScanSpoolObject(uint16 spoolobj)
  *		     feeder looks there for the articles of this object.  It
  *		     can be one of another object (a spool object with
  *		     spooldirs in path_spool, where spool 00 is too), which is
- *		     then loaded with that one, or of none: spooldirs or the
- *		     path was changed after its articles were stored.
+ *		     then loaded with that one, or of none: spooldirs was
+ *		     changed after its articles were stored, for example.
  */
 static void
 loadDirectory(char *dpath, int gmt, uint16 spoolobj)

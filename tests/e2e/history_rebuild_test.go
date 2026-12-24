@@ -988,7 +988,7 @@ func TestHistoryRebuildNamedDirectory(t *testing.T) {
 		{"no object has it", other, []string{name}, []string{"Unable to load " + name + ": no spool object", "-S <object> -tb " + name + " -te " + name}},
 		{"no object has the file", other, []string{name + "/B.0003"}, []string{"Unable to load " + name + "/B.0003: no spool object", "-S <object> -tb " + name + " -te " + name}},
 		{"the second name", spool, []string{dir("00"), wrong}, []string{"Unable to load " + wrong + ": no spool object"}},
-		{"-S of another object", spool, []string{"-S", "3", dir("00")}, []string{"Unable to load " + dir("00") + ": not spool object 03"}},
+		{"-S of another object", spool, []string{"-S", "3", dir("00")}, []string{"Unable to load " + dir("00") + ": this is not a directory of spool object 03 in dspool.ctl."}},
 		{"-S of no object", spool, []string{"-S", "7", dir("00")}, []string{"no spool object 7 in dspool.ctl"}},
 		{"-S 65539", spool, []string{"-S", "65539", dir("00")}, []string{`-S needs the number of a spool object`, `"65539"`}},
 		{"-S99999999999999999999", spool, []string{"-S99999999999999999999"}, []string{`-S needs the number of a spool object`}},
