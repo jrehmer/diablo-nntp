@@ -340,6 +340,8 @@ TestDexpireKeepsNewestDir 2.05
 TestDexpireKeeptimeTwoSpools 10.01
 TestDexpirecachePendingMarker 0.08
 TestDexpirecacheReplace 0.15
+TestDexpireMaxsizeSpooldirs 10.40
+TestDexpireMaxsizeSpooldirsOwnSize 0.02
 TestDexpireoverBadMaxArts 0.04
 TestDexpireoverCompressionFailure 0.07
 TestDexpireoverCrcDataEntries 0.05
