@@ -933,6 +933,9 @@ ArtTypeMatch(int articletype, ArtTypeList *acctypes)
 	    acctypes = acctypes->next;
 	    continue;
 	}
+	/* a type that is not known (drequeue) passes every rule but "none" */
+	if (articletype == ARTTYPE_NOTKNOWN)
+	    return(1);
 	if ((articletype & acctypes->arttype) == acctypes->arttype ||
 					acctypes->arttype == ARTTYPE_ALL)
 		res = !acctypes->negate;

@@ -25,6 +25,7 @@ void writeFeedOut(const char *label, const char *file, const char *msgid, const 
 int flushFeeds(int justClose);
 void flushFeedOut(Feed *fe);
 static void openFailed(Feed *fe);
+static int isBlank(const char *field);
 
 void
 Usage(void)
@@ -133,7 +134,18 @@ main(int ac, char **av)
             if (cSize != NULL && cSize[0] == 'T')
                 cSize = strtok(NULL, "\t\n");
             if (path && offsize && msgid && nglist) {
-                int spamArt = 0;
+                int spamArt = -1;	/* no line has it: not known */
+		/*
+		 * diloadfromspool -Q does not know the distribution, the
+		 * path and the type of an article: it writes a blank for
+		 * them, and 0 for the type.  A line may also end before
+		 * them.  FeedWrite() gets NULL for such a value, so that the
+		 * rules of a label that need it do not refuse the article.
+		 */
+		int distKnown = !isBlank(dist);
+		int pathKnown = !isBlank(npath);
+		int typeKnown = !isBlank(artType) && strtol(artType, NULL, 16) != 0;
+
 		if (npath == NULL) npath = "1";
 		if (headOnly == NULL) headOnly = "0";
 		if (artType == NULL) artType = "000000";
@@ -151,7 +163,10 @@ main(int ac, char **av)
 			cSize != NULL ? cSize : ""
 		    );
 
-    		FeedWrite(0, fwCallBack, msgid, path, offsize, nglist, npath, dist, headOnly, artType, spamArt, lines, -1, -1, cSize);
+    		FeedWrite(0, fwCallBack, msgid, path, offsize, nglist,
+			pathKnown ? npath : NULL, distKnown ? dist : NULL,
+			headOnly, typeKnown ? artType : NULL, spamArt, lines,
+			-1, -1, cSize);
 	    }
 	}
     }
@@ -162,6 +177,13 @@ main(int ac, char **av)
     if (flushFeeds(0) > 0)
 	exit(1);
     exit(0);
+}
+
+/* a field of the SOUT line that is missing or has only blanks */
+static int
+isBlank(const char *field)
+{
+    return(field == NULL || field[strspn(field, " ")] == 0);
 }
 
 int 
