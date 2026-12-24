@@ -56,9 +56,7 @@
 #
 #   minfree  : Specify how much space must be free before dexpire is happy
 #	       Size is specified in KB.
-#	       A size is a whole number. Put 'm', 'g' or 't' directly
-#	       after it for MB, GB or TB: 2560g, not 2.5t or 2560 g.
-#	       The same goes for maxsize.
+#	       Must be a whole number.
 #   minfreefiles  : Specify how many files (inodes) need to be free on
 #	       this spool object. WARNING: If some other software is
 #	       using the spool, be careful it doesn't suddenly create
@@ -69,13 +67,14 @@
 #	       NOTE: dexpire will free space until this target is reached,
 #	       more space than this will be used for a period of time
 #	       between dexpire runs. Specified in KB.
+#	       Must be a whole number.
 #	       With spooldirs, this is the limit for all N.xx directories
 #	       together. If they are separate partitions, use minfree: it
 #	       is checked for each of them.
 #   keeptime : The amount of time (in seconds) to keep articles on
 #	       this spool. You can use a suffix of 'd', 'h', 'm' to
 #	       specify days, hours or minutes.
-#	       It is a whole number, too: 36h, not 1.5d.
+#	       Must be a whole number.
 #   compresslvl: Set a compression level for
 #		 this spool object. This option cannot be changed without
 #		 losing the contents of the spool object, although the
