@@ -3455,7 +3455,8 @@ ProcessFile(const char *dirPath, const char *name, int top)
 	ReportDataCheck(&index, group, artBase, path);
 	if (groupZ)
 	    ReportDataCheck(&indexZ, groupZ, artBase, path);
-	if (stale) {
+	/* A rewrite may have removed the data file since the directory scan. */
+	if (stale && rmErrno != ENOENT) {
 	    printf("Deleting stale overview data %s: %s\n", group->gr_GroupName, path);
 	    if (rmErrno) {
 		printf("Unable to remove %s: %s\n", path, strerror(rmErrno));

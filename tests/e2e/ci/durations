@@ -588,6 +588,7 @@ TestDnocemSpoolRefusal 1.77
 TestDnocemTempFileCloseFails 0.60
 TestDoutqRunning 0.15
 TestDoverctlCleanCrcHashCollision 0.15
+TestDoverctlCleanDataGone 0.10
 TestDoverctlCleanDataStdoutStalled 0.10
 TestDoverctlCleanFollowsOldNameSymlink 0.15
 TestDoverctlCleanGroupCreatedDuringClean 0.25

@@ -242,6 +242,47 @@ func TestDoverctlCleanShortResizeName(t *testing.T) {
 	}
 }
 
+// A rewrite can remove a block after clean lists it. Pause at remove()
+// to get the same ENOENT without depending on the order of two scans.
+func TestDoverctlCleanDataGone(t *testing.T) {
+	so := preloadShim(t, "cleandatagone", coRemoveGateSource)
+	s, home := overSite(t, map[string]string{"readergrouphash": "hierarchy"})
+	index := filepath.Join(home, "e2e", "o.0.e2e.test")
+	data := filepath.Join(home, "e2e", "d.4.e2e.test")
+	header := overHead("e2e.test")
+	writeOver(t, index, header)
+	writeOver(t, data, []byte("misaligned"))
+	gates := t.TempDir()
+	held, resume := filepath.Join(gates, "held"), filepath.Join(gates, "go")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "doverctl"), "-v", "clean")
+	cmd.Dir = s.Dir
+	cmd.Env = append(append(os.Environ(), s.Env...), lockFaultEnv(so),
+		"REMOVEGATE_MATCH="+filepath.Base(data), "REMOVEGATE_HELD="+held, "REMOVEGATE_GO="+resume)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if !waitMarker(held, 10*time.Second) {
+		t.Error("clean did not reach remove for the stale block")
+	} else if err := os.Remove(data); err != nil {
+		t.Error(err)
+	}
+	if err := os.WriteFile(resume, nil, 0o600); err != nil {
+		cancel()
+		t.Error(err)
+	}
+	if err := cmd.Wait(); err != nil || strings.Contains(out.String(), "Unable to remove") ||
+		strings.Contains(out.String(), "Deleting stale overview data") {
+		t.Fatalf("clean reported removal of an already absent block: %v\n%s", err, out.String())
+	}
+	if got, err := os.ReadFile(index); err != nil || !bytes.Equal(got, header) {
+		t.Errorf("clean changed the live index: %v", err)
+	}
+}
+
 // TestDoverctlCleanDataStdoutStalled pauses the debug line about a stale
 // data file. A rewrite must be able to take the index lock while it waits.
 func TestDoverctlCleanDataStdoutStalled(t *testing.T) {
