@@ -505,9 +505,9 @@ ScanSpoolObject(uint16 spoolobj)
 	    if (path == NULL || !*path)
 		continue;
 	    if (chdir(PatExpand(SpoolHomePat)) == -1 || chdir(path) == -1) {
-		fprintf(stderr, "Unable to chdir(%s/%s): %s\n",
-				PatExpand(SpoolHomePat), path, strerror(errno));
-		exit(1);
+		readFailed(path, spoolnum);
+		LoadFailed = 1;		/* dexpire never removes this one */
+		continue;
 	    }
 
 	    ScanSpool(spoolnum);
