@@ -60,6 +60,17 @@ int spoolSizeGb(char *part);
 void dumpSpoolConfig(void);
 static size_t spoolHomeLen(const char *shome);
 static void stripSlash(char *path);
+static void checkValue(int ok, const char *cmd, const char *arg, const char *const *units, const char *form, int line);
+
+/*
+ * The forms of a size in dspool.ctl, for checkValue(): the units that must
+ * not stand alone behind the number (k may: a plain number is in KB), and
+ * what the error says.
+ */
+static const char *const SizeUnits[] = {
+    "m", "mb", "mib", "g", "gb", "gib", "t", "tb", "tib", NULL
+};
+#define SIZE_FORM "a size is a whole number, in KB or with k, m, g or t directly after it, as in 2560g"
 
 /*
  * A spool path may be spelled with a trailing slash (path_spool "/news/spool/"
@@ -634,6 +645,38 @@ findLabel(LabelList *ll, char *label)
     return(0);
 }
 
+/*
+ * checkValue() - stop when the value arg of the option cmd in dspool.ctl
+ *		  cannot be used: ok is 0, or arg is a number alone and the
+ *		  next word is one of units, as in "100 g", which would count
+ *		  as 100 KB.  With a value that is taken for less than it says,
+ *		  dexpire deletes articles.  The reason goes to stderr too:
+ *		  dexpire and the other tools log to syslog by default, where
+ *		  who runs them does not see it.
+ */
+static void
+checkValue(int ok, const char *cmd, const char *arg, const char *const *units, const char *form, int line)
+{
+    const char *next = strtok(NULL, " \t\n\r");
+    int apart = 0;		/* the unit is a word of its own */
+    char why[1024];
+
+    if (ok && next != NULL && isdigit((unsigned char)arg[strlen(arg) - 1])) {
+	for (; *units != NULL; ++units) {
+	    if (strcasecmp(next, *units) == 0)
+		apart = 1;
+	}
+    }
+    if (ok && !apart)
+	return;
+    snprintf(why, sizeof(why), "%s: Bad %s '%s%s%s' in line %d: %s",
+		PatLibExpand(DSpoolCtlPat), cmd, arg, apart ? " " : "",
+		apart ? next : "", line, form);
+    fprintf(stderr, "%s\n", why);
+    logit(LOG_ERR, "%s", why);
+    exit(1);
+}
+
 uint32 SpoolGmtMin = (uint32)-1;
 time_t SpoolMTime = 0;
 static time_t SpoolBadMTime = 0;	/* a dspool.ctl a reload refused */
@@ -791,12 +834,14 @@ loadSpoolCtl(FILE *fi)
 	if (status == EXSTAT_SPOOL) {
 	    if (strcmp(cmd, "minfree") == 0) {
 		spoolObj->so_MinFree = bsizektod(arg);
+		checkValue(spoolObj->so_MinFree >= 0, cmd, arg, SizeUnits, SIZE_FORM, line);
 		continue;
 	    } else if (strcmp(cmd, "minfreefiles") == 0) {
 		spoolObj->so_MinFreeFiles = atol(arg);
 		continue;
 	    } else if (strcmp(cmd, "maxsize") == 0) {
 		spoolObj->so_MaxSize = bsizektod(arg);
+		checkValue(spoolObj->so_MaxSize >= 0, cmd, arg, SizeUnits, SIZE_FORM, line);
 		continue;
 	    } else if (strcmp(cmd, "keeptime") == 0) {
 		spoolObj->so_KeepTime = btimetol(arg);
@@ -852,6 +897,7 @@ loadSpoolCtl(FILE *fi)
 	if (status == EXSTAT_META) {
 	    if (strcmp(cmd, "maxsize") == 0) {
 		metaSpool->ms_MaxSize = bsizektod(arg);
+		checkValue(metaSpool->ms_MaxSize >= 0, cmd, arg, SizeUnits, SIZE_FORM, line);
 		continue;
 	    } else if (strcmp(cmd, "maxcross") == 0) {
 		/* a number of newsgroups, not a size in KB */
