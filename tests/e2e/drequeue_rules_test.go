@@ -1,0 +1,221 @@
+package e2e
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	testkit "github.com/go-while/nntp-testkit"
+)
+
+// drequeueRule is a label of dnewsfeeds that takes every group, with further rules.
+type drequeueRule struct {
+	label string
+	rules []string
+}
+
+// drequeueRuleFeeds returns the dnewsfeeds entries of the labels. GLOBAL has a spamalias, so
+// that this rule is looked at too.
+func drequeueRuleFeeds(rules []drequeueRule) string {
+	var b strings.Builder
+	b.WriteString("label GLOBAL\n    spamalias spam.example.com\nend\n")
+	b.WriteString("label peer\n    inhost " + PeerIP + "\n    alias e2e.peer\nend\n")
+	for _, r := range rules {
+		b.WriteString("label " + r.label + "\n    hostname 127.0.0.1\n    addgroup *\n")
+		for _, l := range r.rules {
+			b.WriteString("    " + l + "\n")
+		}
+		b.WriteString("end\n")
+	}
+	return b.String()
+}
+
+// drequeueRuleQueued returns the labels, in their order, whose queue file has the article id.
+func drequeueRuleQueued(t *testing.T, s *Site, rules []drequeueRule, id string) []string {
+	t.Helper()
+	var got []string
+	for _, r := range rules {
+		b, err := os.ReadFile(filepath.Join(s.Dir, "dqueue", r.label))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), id) {
+			got = append(got, r.label)
+		}
+	}
+	return got
+}
+
+// drequeueRuleRun empties the queue files, gives the lines to "drequeue -a", which has to exit
+// 0, and returns the labels that got the article id.
+func drequeueRuleRun(t *testing.T, s *Site, rules []drequeueRule, id, lines string) []string {
+	t.Helper()
+	for _, r := range rules {
+		if err := os.Remove(filepath.Join(s.Dir, "dqueue", r.label)); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), testkit.Deadline())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "drequeue"), "-a")
+	cmd.Dir = s.Dir
+	cmd.Env = append(os.Environ(), s.Env...)
+	cmd.Stdin = strings.NewReader(lines)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Errorf("drequeue -a: %v\n%.600s", err, out)
+	}
+	return drequeueRuleQueued(t, s, rules, id)
+}
+
+// TestDrequeueRulesNotInList (D-574): the list of "diloadfromspool -Q" has no distribution, no
+// path and no type of an article, only blanks and a 0. drequeue took them for the values: an
+// article without a distribution, with a path of one element and of no type. So a label with
+// adddist, a positive arttypes, minpath 2 or onlyspam got nothing, without a message and with exit
+// status 0, although drequeue(8) says that all restrictions but those by newsgroups and size are
+// ignored.
+//
+// A running diablo takes a binary with "Distribution: world". Its list line, the same line cut
+// off after the newsgroups, and one with blanks to its end, as for spool files of the format without an
+// article header, go to "drequeue -a". Every label gets the article whose rules need one of these values,
+// also a negative one and several together; "arttypes none", which takes no article of any type,
+// and the rules by group, size, number of groups and Message-ID go on as they are.
+func TestDrequeueRulesNotInList(t *testing.T) {
+	ignored := []drequeueRule{
+		{"plain", nil},
+		{"distyes", []string{"adddist world"}},
+		{"distother", []string{"adddist local"}},
+		{"distno", []string{"deldist world"}},
+		{"distboth", []string{"adddist local", "deldist world"}},
+		{"typeyes", []string{"arttypes binary"}},
+		{"typeother", []string{"arttypes html"}},
+		{"typeno", []string{"arttypes !binary"}},
+		{"typeboth", []string{"arttypes all,!binary"}},
+		{"pathmin", []string{"minpath 2"}},
+		{"pathmore", []string{"minpath 9"}},
+		{"pathmax", []string{"maxpath 1"}},
+		{"pathalias", []string{"alias e2e.peer"}},
+		{"spamonly", []string{"onlyspam"}},
+		{"spamno", []string{"nospam"}},
+		{"several", []string{"adddist local", "arttypes html", "minpath 9", "onlyspam", "minsize 1", "maxcross 1"}},
+	}
+	applied := []drequeueRule{
+		{"typenone", []string{"arttypes none"}},
+		{"group", []string{"delgroup e2e.*"}},
+		{"groupany", []string{"delgroupany e2e.test"}},
+		{"required", []string{"requiregroup control.*"}},
+		{"crossmin", []string{"mincross 2"}},
+		{"sizemax", []string{"maxsize 10"}},
+		{"sizemin", []string{"minsize 1m"}},
+		{"severalmax", []string{"adddist local", "arttypes html", "minpath 9", "onlyspam", "maxsize 10"}},
+	}
+	hash := []drequeueRule{
+		{"hashone", []string{"hashfeed 1/2"}},
+		{"hashtwo", []string{"hashfeed 2/2"}},
+	}
+	rules := slices.Concat(ignored, applied, hash)
+	s := NewSite(t, SiteOptions{Newsfeeds: drequeueRuleFeeds(rules)})
+
+	id := msgID(t)
+	body := []string{"=ybegin line=128 size=1280 name=a.bin"}
+	for range 10 {
+		body = append(body, strings.Repeat("k", 128))
+	}
+	body = append(body, "=yend size=1280 crc32=00000000")
+	art := append([]string{"Distribution: world"}, newArticle(id, "e2e.test", "a.bin", body...)...)
+	p := s.Peer(t)
+	ihave(t, p, art)
+	p.ExpectCmd(205, "QUIT")
+
+	// What diablo itself queues, with all values known.
+	var byDiablo []string
+	testkit.WaitFor(t, 10*time.Second, "the article in dqueue/plain", func() bool {
+		s.Dicmd(t, "flush")
+		byDiablo = drequeueRuleQueued(t, s, rules, id)
+		return len(byDiablo) > 0
+	})
+	want := []string{"plain", "distyes", "typeyes", "pathmin", "spamno"}
+	hashed := byDiablo[len(byDiablo)-1]
+	if hashed != "hashone" && hashed != "hashtwo" || !slices.Equal(byDiablo, append(slices.Clone(want), hashed)) {
+		t.Fatalf("setup: diablo queued the article for %q, want %q and one of hashone and hashtwo", byDiablo, want)
+	}
+
+	want = nil
+	for _, r := range ignored {
+		want = append(want, r.label)
+	}
+	want = append(want, hashed)
+
+	list := s.Run(t, "diloadfromspool", "-Q", "-a")
+	line, _, _ := strings.Cut(list, "\n")
+	f := strings.Split(line, "\t")
+	if len(f) != 10 || f[0] != "SOUT" || f[3] != id || f[4] != "e2e.test" || strings.Trim(f[5]+f[6], " ") != "" {
+		t.Fatalf("setup: diloadfromspool -Q -a: %q, want a line with %s and without its distribution and path", list, id)
+	}
+	for _, c := range []struct{ name, line string }{
+		{"line of diloadfromspool", line},
+		{"line that ends after the newsgroups", strings.Join(f[:5], "\t")},
+		{"line with a blank type and size", strings.Join(append(slices.Clone(f[:5]), " ", " ", "0", " ", " "), "\t")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := drequeueRuleRun(t, s, rules, id, c.line+"\n")
+			for _, l := range want {
+				if !slices.Contains(got, l) {
+					t.Errorf("not queued for label %s", l)
+				}
+			}
+			for _, l := range got {
+				if !slices.Contains(want, l) {
+					t.Errorf("queued for label %s", l)
+				}
+			}
+		})
+	}
+}
+
+// TestDrequeueRulesKnownValues (D-574): a value that a SOUT line does have counts as before, for the
+// labels that ask for it and for those that refuse it, also when another value of the same line is
+// missing.
+func TestDrequeueRulesKnownValues(t *testing.T) {
+	rules := []drequeueRule{
+		{"distyes", []string{"adddist world"}},
+		{"distno", []string{"deldist world"}},
+		{"typeyes", []string{"arttypes binary"}},
+		{"typeno", []string{"arttypes !binary"}},
+		{"pathmin", []string{"minpath 3"}},
+		{"pathmax", []string{"maxpath 2"}},
+		{"pathalias", []string{"alias b.example.com"}},
+	}
+	s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: drequeueRuleFeeds(rules)})
+	const (
+		long  = "a.example.com!b.example.com!not-for-mail"
+		short = "a.example.com!not-for-mail"
+		spam  = "a.example.com!spam.example.com!not-for-mail"
+	)
+	for _, c := range []struct {
+		name             string
+		dist, path, kind string
+		want             []string
+	}{
+		{"binary, world, three in the path", "world", long, "040200", []string{"distyes", "typeyes", "pathmin"}},
+		{"text, local, two in the path", "local", short, "000001", []string{"distno", "typeno", "pathmax", "pathalias"}},
+		{"spamalias in the path", "world", spam, "040200", nil},
+		{"no distribution", " ", long, "040200", []string{"distyes", "distno", "typeyes", "pathmin"}},
+		{"no path", "local", " ", "000001", []string{"distno", "typeno", "pathmin", "pathmax", "pathalias"}},
+		{"no type", "world", short, "0", []string{"distyes", "typeyes", "typeno", "pathmax", "pathalias"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			id := msgID(t)
+			line := strings.Join([]string{"SOUT", "D.00000000/B.0000", "0,1000", id, "e2e.test",
+				c.dist, c.path, "0", c.kind, "L5", ""}, "\t") + "\n"
+			if got := drequeueRuleRun(t, s, rules, id, line); !slices.Equal(got, c.want) {
+				t.Errorf("queued for %q, want %q", got, c.want)
+			}
+		})
+	}
+}
