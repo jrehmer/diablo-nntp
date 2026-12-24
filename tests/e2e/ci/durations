@@ -234,7 +234,7 @@ TestDeepRevCacheTruncateBeforeRename 0.24
 TestDeepRevCheckgroupsLongLines 0.43
 TestDeepRevCidrBadMask 3.46
 TestDeepRevCommonPathBareCR 0.16
-TestDeepRevCrashHandlerForkLoop 11.09
+TestDeepRevCrashHandlerForkLoop 2.09
 TestDeepRevDamagedSpoolHeader 0.09
 TestDeepRevDataFileFailureReleasesGroup 0.69
 TestDeepRevDelayedCloseWalk 16.28
@@ -382,6 +382,7 @@ TestDexpireoverWildOverFileUnusable 0.22
 TestDexpireoverWildTwoEmptyColliders 0.21
 TestDexpireReadErrorNoRemoval 20.16
 TestDexpirescoringDamaged 0.07
+TestDexpirescoringHighMark 0.08
 TestDexpirescoringLastEntry 0.09
 TestDexpirescoringLockFailure 1.31
 TestDexpireSecondPassHistory 0.23
@@ -850,6 +851,8 @@ TestKPDBTornLineEdges 0.02
 TestKPDBTornTail 0.03
 TestKPDBTornUpdateDoesNotShadow 0.01
 TestKPDBWriteNullToken 0.70
+TestLocalspoolAgeLimit 2.70
+TestLocalspoolBlankFirstLine 0.17
 TestLocalspoolDfaBodyFirstDot 0.22
 TestLocalspoolDfaBufferEnd 0.34
 TestLocalspoolDfaDotHeader 0.91
@@ -868,6 +871,7 @@ TestLocalspoolHeaderEndPastFile 0.13
 TestLocalspoolHeaderEndReadError 0.20
 TestLocalspoolHeaderEndSameBytes 4.88
 TestLocalspoolHeaderedRecordFallsBack 0.05
+TestLocalspoolReadError 4.30
 TestLogNoBlankLines 0.33
 TestLongPgpKeyAndSignature 0.09
 TestLongPgpMessageNotRejectedAsBinary 0.11

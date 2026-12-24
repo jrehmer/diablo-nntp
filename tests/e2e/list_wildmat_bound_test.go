@@ -477,10 +477,12 @@ func TestReaderListDeletedRowsMixed(t *testing.T) {
 // (KPDBScanNextMax() in lib/kpdb.c), some 80 passes for this file. Long rows and rows between
 // records are TestReaderListDeletedRowsMixed's (content only).
 //
-// Another client, connected before, asks for the DATE again and again (2 ms apart) while LIST
-// ACTIVE runs. The LIST runs three times on one connection. A run passes when at least
-// listYieldMinDates (4) DATEs were answered while the LIST ran (their answer came before the
-// LIST's final "."; one sent after it is not counted) and the median wait of those DATEs is
+// Another client, connected before, asks for the DATE again and again while LIST ACTIVE runs,
+// the next one as soon as the last is answered. (With a pause of 2 ms between them, which takes
+// 10-20 ms on NetBSD, only 2 or 3 were sent there during a LIST of 19-39 ms.) The LIST runs
+// three times on one connection. A run passes when at least listYieldMinDates (4) DATEs were
+// answered while the LIST ran (their answer came before the LIST's final "."; one sent after it
+// is not counted) and the median wait of those DATEs is
 // below a quarter of the LIST's own time (no fixed bound, as in TestReaderListScanYields: a
 // slow or loaded host slows both); at least 2 of the 3 runs must pass. Each LIST must end with
 // 215 and list e2e.other, e2e.test and zz.after, each once.
@@ -510,14 +512,11 @@ func TestReaderListDeletedRowsMixed(t *testing.T) {
 //
 // When a pass stopped after 1000 deleted rows, the LIST took about 2,500 passes, a round of the
 // reader loop each, and 60-107 ms where the walk alone took 27-35 ms. With the bound in bytes
-// the pool runs with this layout had LISTs of 22-175 ms, 9-26 DATEs answered during each,
-// medians of 0.23-0.75 ms. On main and on the change before the bounded walk 0-1 DATEs were
-// answered during each LIST (0 of 12 runs ok), and the test fails there.
+// the pool runs with this layout had LISTs of 22-175 ms, 9-26 DATEs answered during each (sent
+// 2 ms apart then), medians of 0.23-0.75 ms. On main and on the change before the bounded walk
+// 0-1 DATEs were answered during each LIST (0 of 12 runs ok), and the test fails there.
 func TestReaderListDeletedRowsYield(t *testing.T) {
-	const (
-		gap  = 2 * time.Millisecond
-		runs = 3
-	)
+	const runs = 3
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true})
 	writeDeletedRuns(t, s, 100000, 2400000)
@@ -597,7 +596,7 @@ func TestReaderListDeletedRowsYield(t *testing.T) {
 			select {
 			case res = <-done:
 				finished = true
-			case <-time.After(gap):
+			default: // no pause: see the comment above
 			}
 		}
 		took := res.end.Sub(start)
@@ -631,13 +630,10 @@ func TestReaderListDeletedRowsYield(t *testing.T) {
 }
 
 // listYieldMinDates is how many DATEs TestReaderListDeletedRowsYield wants answered during a
-// LIST. Its DATE loop sends one every 2 ms plus the wait for the answer (median 0.22-0.5 ms in
-// the pool runs) when the reader serves it between passes, about one per 2.3-2.5 ms of LIST:
-// the pool runs had 10-19 during LISTs of 23-100 ms (10 in the shortest ones, 23-33 ms), counted
-// then with the DATE sent after the LIST's end, so 9-18 by this count. 4 holds down to a LIST of
-// about 10-11 ms, less than half the shortest pool LIST. Without the bounded walk, and with
-// this test's data (short deleted rows only between the records), at most 2 are answered during
-// the LIST (pool runs: 1-2): the first DATE can get in before the LIST's command is read, the
+// LIST. Its DATE loop sends the next one when the last is answered, so a reader that serves it
+// between passes (some 80 for this file) answers far more than 4. Without the bounded walk, and
+// with this test's data (short deleted rows only between the records), at most 2 are answered
+// during the LIST (pool runs: 0-2): the first DATE can get in before the LIST's command is read, the
 // next waits for the whole walk.
 // A minimum that grows with the LIST's time was not taken: a quota pause (up to 50 ms, see the
 // test) takes DATEs out of a LIST without making the scan any worse.

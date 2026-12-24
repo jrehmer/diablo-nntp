@@ -132,12 +132,14 @@ NNSpoolCommand1(Connection *conn)
 	MBPrintf(&conn->co_TMBuf, "head %s%s\r\n", sreq->sr_MsgId, smaxage);
 	conn->co_ServerArticleRequestedCount++;
 	NNSpoolResponse1(conn);
-    } else if (conn->co_Desc->d_LocalSpool &&
+    } else if (conn->co_Desc->d_LocalSpool && sreq->sr_MaxAge == 0 &&
 	    !(sreq->sr_CConn && sreq->sr_CConn->co_ArtMode == COM_NOCEMFETCH)) {
 	/*
 	 * the local spool file goes straight to the client's output
 	 * (NNSendLocalArticle()); the body of a feed's NoCeM notice
-	 * (readernocemfetch) must not, it is fetched with "article"
+	 * (readernocemfetch) must not, it is fetched with "article".
+	 * So is an article with an age limit: the spool server knows
+	 * when it arrived, and "whereis" takes no limit.
 	 */
 	if (strcmp(conn->co_Desc->d_LocalSpool, "/") == 0)
 	    MBPrintf(&conn->co_TMBuf, "whereis %s\r\n", sreq->sr_MsgId);

@@ -1129,6 +1129,8 @@ main(int ac, char **av)
     logit(LOG_NOTICE, "Waiting for connections");
     TimeStart = time(NULL);
     for (;;) {
+	int retryReaders = 0;
+
 	/*
 	 * handle required forks and child process cleanup
 	 *
@@ -1236,6 +1238,7 @@ main(int ac, char **av)
 			if (!Exiting)
 			    logit(LOG_CRIT, "Lost reader process %d", (int)pid);
 			--NumReaderForks;
+			retryReaders = 1;
 			delReaderForkSlot(pid);
 			ReaderOutDrop(desc);
 			NumActive -= desc->d_Count;
@@ -1244,6 +1247,7 @@ main(int ac, char **av)
 			if (!Exiting)
 			    logit(LOG_CRIT, "Lost feeder process %d", (int)pid);
 			--NumReaderFeedForks;
+			retryReaders = 1;
 			delReaderForkSlot(pid);
 			ReaderOutDrop(desc);
 			NumActive -= desc->d_Count;
@@ -1299,15 +1303,37 @@ main(int ac, char **av)
 	 */
 	{
 	    struct timeval tv;
-	    fd_set rfds = SFds;
-	    fd_set wfds = ReaderOutFds;
-	    int i;
+	    fd_set rfds, wfds = ReaderOutFds;
+	    int enabled, i;
+
+	    /* Check capacity after forks and reaps, before copying SFds.
+	     * Busy DNS workers leave the listeners on: SendDns() queues
+	     * or refuses the connection. */
+	    if (ListenPauseUntil > 0 && MonoMs() >= ListenPauseUntil)
+		ListenPauseUntil = 0;
+	    enabled = !Exiting && ListenPauseUntil == 0 && ReaderSlotsFree();
+	    if (enabled != ListenersEnabled) {
+		ListenersEnabled = enabled;
+		for (i = 0; i < MaxFds; ++i) {
+		    ForkDesc *d = FindThread(i, -1);
+
+		    if (d == NULL || d->d_Type != THREAD_LISTEN || d->d_Fd < 0)
+			continue;
+		    if (enabled)
+			FD_SET(d->d_Fd, &SFds);
+		    else
+			FD_CLR(d->d_Fd, &SFds);
+		}
+	    }
+	    rfds = SFds;
 
 	    if (Exiting)
 		NextTimeout(&tv, 50);
 	    else
 	    {
-		int ms = (DnsQAuth.ql_Head || DnsQNew.ql_Head || ReaderOutLen) ?
+		/* wait3() follows the fork loops. Return soon to replace a lost worker. */
+		int ms = (retryReaders || DnsQAuth.ql_Head ||
+			  DnsQNew.ql_Head || ReaderOutLen) ?
 			250 : 10 * 1000;
 
 		if (ReaderOutBackoff && ms > READEROUT_BACKOFF_MS)
@@ -1487,49 +1513,6 @@ main(int ac, char **av)
 	if (ReaderOutLen || ReaderOutBackoff) {
 	    ScanThreads(THREAD_READER, ReaderOutTick);
 	    ScanThreads(THREAD_FEEDER, ReaderOutTick);
-	}
-
-	/*
-	 * Disable listen socket if we are full up or out of descriptors,
-	 * enable listen socket otherwise.  Busy DNS workers do not turn it
-	 * off: SendDns() queues or refuses the connection.  NOTE: NumPending
-	 * is included in the NumActive number; the connections of the
-	 * feed-only processes are not counted (ReaderSlotsFree()).
-	 */
-	if (ListenPauseUntil > 0 && MonoMs() >= ListenPauseUntil)
-	    ListenPauseUntil = 0;
-	if (ListenPauseUntil == 0 && ReaderSlotsFree()) {
-	    if (ListenersEnabled == 0) {
-		int i;
-
-		ListenersEnabled = 1;
-		for (i = 0; i < MaxFds; ++i) {
-		    ForkDesc *desc;
-
-		    if ((desc = FindThread(i, -1)) != NULL && 
-			desc->d_Fd >= 0 &&
-			desc->d_Type == THREAD_LISTEN
-		    ) {
-			FD_SET(desc->d_Fd, &SFds);
-		    }
-		}
-	    }
-	} else {
-	    if (ListenersEnabled == 1) {
-		int i;
-
-		ListenersEnabled = 0;
-		for (i = 0; i < MaxFds; ++i) {
-		    ForkDesc *desc;
-
-		    if ((desc = FindThread(i, -1)) != NULL && 
-			desc->d_Fd >= 0 &&
-			desc->d_Type == THREAD_LISTEN
-		    ) {
-			FD_CLR(desc->d_Fd, &SFds);
-		    }
-		}
-	    }
 	}
 	InstallAccessCache();
 	/* Clean out the delayed closes */

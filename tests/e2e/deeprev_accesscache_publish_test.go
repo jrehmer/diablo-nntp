@@ -40,7 +40,7 @@ func TestDeepRevAccessCacheRemovedWhenNotOneSet(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	testkit.WaitFor(t, 15*time.Second, "the install of B whose put-back fails", func() bool {
 		return len(shimMarked(mark, "refused rename of")) >= 2 && len(shimMarked(mark, "refused unlink")) >= 5 &&
 			strings.Contains(generalLog(s), "access cache files removed")
@@ -79,7 +79,7 @@ func TestDeepRevAccessCacheLockNotRemovable(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	testkit.WaitFor(t, 15*time.Second, "the install of B whose put-back and removals fail", func() bool {
 		return len(shimMarked(mark, "refused unlink of "+filepath.Join(s.Dir, ".accesslock"))) > 0
 	})
@@ -135,7 +135,7 @@ func TestDeepRevAccessCacheLockFstatFails(t *testing.T) {
 	if err := os.WriteFile(fstatFlag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	testkit.WaitFor(t, 15*time.Second, "B installed", func() bool {
 		return strings.Count(generalLog(s), "Installing access cache") >= 2
 	})

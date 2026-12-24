@@ -158,6 +158,43 @@ DFAPathDecide(ServReq *sreq, DirectFileAccess *dfa, const char *vs)
     dfa->dfa_PLen = 0 ;
 }
 
+/*
+ * localArticleFailed() - the article cannot be read from its spool file: log
+ *			  why and finish the request.  With nothing of it sent
+ *			  yet the request goes to the next spool server, or
+ *			  the client is told that there is no such article;
+ *			  else the reply is ended as after a lost connection,
+ *			  on a line of its own: a block of the file mostly
+ *			  ends inside a line.
+ *			  The spool server has no part in this: its connection
+ *			  stays open (closed, the request would be sent again
+ *			  over the next one, with the same end).
+ */
+static void
+localArticleFailed(Connection *conn, const char *why)
+{
+    ServReq *sreq = conn->co_SReq;
+    DirectFileAccess *dfa = conn->co_DirectFA;
+    /* dfa_InHdr is 0 at the start of a header line; JMPBDY has sent the status line only */
+    int inLine = (dfa->dfa_InHdr == INBODY) ? dfa->dfa_LF != CRLF :
+      (dfa->dfa_InHdr != 0 && dfa->dfa_InHdr != JMPBDY) ;
+    int afterCR = (dfa->dfa_LF == CR) ;	/* the CR of its line end is out already */
+
+    logit(LOG_ERR, "localspool of %s: cannot send article %s from its file: %s",
+      conn->co_Desc->d_Id, sreq->sr_MsgId, why) ;
+    DelDFA(conn) ;
+    if (sreq->sr_CConn == NULL) {
+      NNFinishSReq(conn, NULL, 0) ;
+    } else if (sreq->sr_SpoolOutput) {
+      if (inLine)
+          MBPrintf(&sreq->sr_CConn->co_ArtBuf, "%s", afterCR ? "\n" : "\r\n") ;
+      NNFinishInterruptedSpool(conn) ;
+    } else {
+      MBFree(&sreq->sr_CConn->co_ArtBuf) ;
+      NNFinishSReq(conn, notAvailableReply(sreq), 1) ;
+    }
+}
+
 /* Reading buffer */
 void
 NNSLA_Loop(Connection *conn)
@@ -180,10 +217,13 @@ NNSLA_Loop(Connection *conn)
               return;
           } else {
               /* ooops, real error */
-              DelDFA(conn) ;
-              NNServerTerminate(conn) ;
+              localArticleFailed(conn, strerror(errno)) ;
               return;
           }
+      }
+      if (rs == 0 && dfa->dfa_Size > 0) {
+          localArticleFailed(conn, "the file ends too early") ;
+          return;
       }
 
       switch (NNCopyLocalArticle(conn, rs)) {
@@ -207,7 +247,8 @@ NNSLA_Loop(Connection *conn)
                   NNFinishSReq(conn, ".\r\n", 0) ;
                   return;
               }
-              if (FastCopyOpt && sreq->sr_CConn) {
+              if (FastCopyOpt && sreq->sr_CConn && sreq->sr_CConn->co_ArtBuf.mh_Bytes) {
+                  sreq->sr_SpoolOutput = 1 ;
                   MBCopy(&sreq->sr_CConn->co_ArtBuf, &sreq->sr_CConn->co_TMBuf);
               }
               break ;
@@ -224,13 +265,7 @@ NNSLA_Loop(Connection *conn)
               return;
           case BLOCK_ERROR :
           default :
-              DelDFA(conn);
-              if (sreq->sr_Cache) {
-                  AbortCache(fileno(sreq->sr_Cache), sreq->sr_MsgId, 0);
-                  fclose(sreq->sr_Cache) ;
-                  sreq->sr_Cache = NULL ;
-              }
-              NNServerTerminate(conn);
+              localArticleFailed(conn, "its header cannot be read") ;
               return;
       }
     } while (rs) ;
@@ -416,9 +451,8 @@ NNCopyLocalArticle(Connection *conn, int rs)
                   case ' ' : /* header continuation... */
                       if (dfa->dfa_LF < 0) {
                           dfa->dfa_InHdr = dfa->dfa_LF ;
-                      } else { /* this should not happen : we should be in HDRCPY or HDRDEL */
-                          logit(LOG_ERR, "NNGetLocal2: bad header continuation (%i)", dfa->dfa_LF) ;
-                          return BLOCK_ERROR;
+                      } else { /* no header before it, the article starts so: just copy the line */
+                          dfa->dfa_InHdr = HDRCPY ;
                       }
                       break ;
                   case '\n' : /* fin des entetes */

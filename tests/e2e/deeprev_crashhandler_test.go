@@ -10,6 +10,7 @@ import (
 	"time"
 
 	testkit "github.com/go-while/nntp-testkit"
+	"github.com/go-while/nntp-testkit/client"
 )
 
 // TestDeepRevCrashHandlerForkLoop (L4-08): with "readercrash <command>" a reader process
@@ -87,6 +88,16 @@ func TestDeepRevCrashHandlerForkLoop(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// Start the greeting budget when we first see the parent's reap log
+	// for this site's sole reader, even during the crash command watch.
+	var observed time.Time
+	observeReap := func() bool {
+		if observed.IsZero() && strings.Contains(generalLog(s), "Lost reader process ") {
+			observed = time.Now()
+		}
+		return !observed.IsZero()
+	}
+
 	// One run is right. Watch for more for two seconds.
 	limit = time.Now().Add(2 * time.Second)
 	for time.Now().Before(limit) {
@@ -95,11 +106,25 @@ func TestDeepRevCrashHandlerForkLoop(t *testing.T) {
 			t.Fatalf("the crash command ran %d times (and counting) for one fault: the faulting reader returns from the signal handler into the fault and forks again without end",
 				n)
 		}
+		observeReap()
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	// The main process starts a new reader: a client is served again.
-	r := s.Reader(t)
+	// A core dump can outlast the two-second check.
+	if observed.IsZero() {
+		testkit.WaitFor(t, 30*time.Second, "the reader reap log entry", observeReap)
+	}
+	// A disabled listener used to cost a full ten-second select timeout.
+	const bound = 5 * time.Second
+	remaining := bound - time.Since(observed)
+	if remaining <= 0 {
+		t.Fatalf("no time left to dial within %v of observing the reader reap log entry", bound)
+	}
+	r := client.DialWith(t, s.Addr, remaining)
+	if elapsed := time.Since(observed); elapsed > bound || !strings.HasPrefix(r.Greeting, "200 ") {
+		t.Fatalf("replacement greeting %q after %v, want 200 within %v of observing the reader reap log entry", r.Greeting, elapsed, bound)
+	}
+	r.Deadline = testkit.Deadline()
 	r.ExpectCmd(111, "DATE")
 	r.ExpectCmd(205, "QUIT")
 }

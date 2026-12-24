@@ -197,7 +197,7 @@ func TestDeepRevAccessCacheStampWriteFailsLater(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	testkit.WaitFor(t, 20*time.Second, "a refused stamp write of the later install", func() bool {
 		return len(shimMarked(mark, "refused write")) > 0
 	})
@@ -269,7 +269,7 @@ func TestDeepRevAccessCacheRetryPaced(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	testkit.WaitFor(t, 20*time.Second, "a refused stamp write of the install of B", func() bool {
 		return len(shimMarked(mark, "refused write")) > 0
 	})
@@ -359,7 +359,7 @@ func TestDeepRevAccessCacheRetryIdle(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	testkit.WaitFor(t, 25*time.Second, "the first refused stamp write of the install of B, with no client", func() bool {
 		return len(shimMarked(mark, "refused write")) > 0
 	})
@@ -490,7 +490,7 @@ func TestDeepRevAccessCacheStampCloseFails(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	testkit.WaitFor(t, 15*time.Second, "a failed close of the lock file", func() bool {
 		return len(shimMarked(mark, "failed close")) > 0
 	})

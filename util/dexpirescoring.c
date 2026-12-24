@@ -193,13 +193,14 @@ main(int ac, char **av) {
 	    che = FindCacheHitEntry(&ch);
 	    if (che != NULL) {
 		int new;
-		new = che->che_NewArt+endNo-che->che_LastHi;
+		/* Like dreaderd, count modulo 2^32: LastHi stores only those bits. */
+		new = (int)(che->che_NewArt + (uint32)endNo - che->che_LastHi);
 		che->che_LastHi = endNo;
 		if (expire>1) {
 		    DecayReadArt(&che->che_ReadArt, expire);
 		    DecayHits(&che->che_Hits, expire);
 		    che->che_NewArt = (int)((float)new/expire);
-		    new = che->che_NewArt+endNo-che->che_LastHi;
+		    new = (int)(che->che_NewArt + (uint32)endNo - che->che_LastHi);
 		} else {
 		    che->che_NewArt = new;
 		}
