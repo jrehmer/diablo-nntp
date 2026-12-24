@@ -37,11 +37,15 @@ delimited fields consisting of:
 .PP
 ArticlePath offset,size MsgID newsgroups
 .PP
+The distribution, path, header-only flag (0 or 1) and type of the article can
+follow, in this order. A field that is not known is one blank, or 0 for the
+type, as diloadfromspool \-Q writes it; it must not be empty.
+.PP
 The output is written to newsfeed dqueue files if that feed requires
 the article. Note that the only article restricting that can currently
 be honoured is based on newsgroups, article size and MsgID (hashfeed). All other dnewsfeeds
-restrictions will be ignored, except ``arttypes none'' and those for a
-distribution, path or type that the line has after the newsgroups.
+restrictions will be ignored, except ``arttypes'' that take no article, such
+as ``none'', and those for a distribution, path or type that the line has.
 .PP
 The list of diloadfromspool does not have the distribution, type and path of
 the articles, so a label with ``adddist'', ``arttypes binary'' or ``minpath'',
