@@ -4204,6 +4204,7 @@ InstallAccessCache(void) {
     int rdNameCount = 0;
     char **vsNames = NULL;	/* the vserverdef names */
     int vsNameCount = 0;
+    int vsAccessFile = 0;	/* an interface has access lines in an accessfile */
     int rdLine = 0;		/* line of the current definition */
     time_t seen;
     char vsnewbuf[PATH_MAX];
@@ -4487,6 +4488,8 @@ InstallAccessCache(void) {
 				    parseError = 1;
 				}
 		    }
+		    if (*vserver.vs_AccessFile && *vserver.vs_Interface[0])
+			vsAccessFile = 1;
 		    if (addDefName(&vsNames, &vsNameCount, vserver.vs_Name) < 0) {
 			readError = 1;	/* no memory: no fault of the file */
 			readErrno = ENOMEM;
@@ -5341,6 +5344,15 @@ InstallAccessCache(void) {
 	parseError = 1;
     if (!readError && checkAccessRefs(acRefs, acRefCount, rdNames, rdNameCount) > 0)
 	parseError = 1;
+    /*
+     * Rules that let nobody in: an editor that saves the file in place
+     * leaves it empty for a moment.  Not said after another error, which can
+     * be that of an access line.
+     */
+    if (!readError && !parseError && acRefCount == 0 && !vsAccessFile) {
+	logit(LOG_ERR, "dreader.access: no access line, and no vserverdef with an interface and an accessfile: no client could connect");
+	parseError = 1;
+    }
     free(glRefs);
     free(acRefs);
     freeDefNames(grNames, grNameCount);
