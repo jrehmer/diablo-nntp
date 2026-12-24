@@ -296,7 +296,7 @@ func TestTakethisLongLineFraming(t *testing.T) {
 		})
 		t.Run("accepted "+c.name, func(t *testing.T) {
 			_, spool := spoolStore(t)
-			s := NewReaderSite(t, ReaderOptions{Spool: spool})
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: longLineLimits})
 			check(t, send(t, s, "", c.parts), "439 ")
 		})
 	}
