@@ -224,6 +224,13 @@ void
 MBWrite(MBufHead *mh, const void *data, int len)
 {
     /*
+     * Goes on from mbuf to mbuf: a line of an article can take thousands
+     * of them, and looking for the last one from the head each time would
+     * take a time that grows with the square of its length.
+     */
+    MBuf **pmbuf = &mh->mh_MBuf;
+
+    /*
      * If nothing is queued, attempt to write the data buffer
      * directly to the descriptor
      */
@@ -237,7 +244,6 @@ MBWrite(MBufHead *mh, const void *data, int len)
      */
 
     while (len) {
-	MBuf **pmbuf = &mh->mh_MBuf;
 	MBuf *mbuf;
 	int n;
 

@@ -25,7 +25,8 @@ Prototype int	NWriteServers;
 Prototype int	NWriteServAct;
 
 /*
- * Longest line taken from a spool server (newline included).  A longer
+ * Longest line taken from a server (newline included), until the first
+ * article is asked for: then ArtMaxLine() (NNSpoolCommand1()).  A longer
  * one makes MBReadLine() report EOF and the connection is dropped, so a
  * broken or hostile server cannot make us buffer without end.
  */
@@ -1354,6 +1355,18 @@ NNServerIdle(Connection *conn)
     conn->co_State = "sidle";
 
     /*
+     * The memory of a line of many megabytes would stay with this connection
+     * for as long as it is open.  Nothing is buffered between two requests:
+     * give it back.  A pool that is not alone means more than the usual few
+     * buffers (they fit in one).
+     */
+    if (conn->co_BufPool != NULL && conn->co_BufPool->mp_Next != NULL &&
+	conn->co_RMBuf.mh_Bytes == 0 && conn->co_TMBuf.mh_MBuf == NULL) {
+	MBFree(&conn->co_RMBuf);
+	freePool(&conn->co_BufPool);
+    }
+
+    /*
      * A reply that was out of step (COF_BROKEN) may have left lines unread:
      * the next request would take them for its reply.  Close instead.
      */
@@ -1410,6 +1423,12 @@ NNServerTerminate(Connection *conn)
 	return;
 
     conn->co_Flags |= COF_CLOSESERVER;
+    if (conn->co_RMBuf.mh_RError && conn->co_SReq != NULL &&
+	    (conn->co_Flags & COF_INPROGRESS) &&
+	    conn->co_Desc->d_Type == THREAD_SPOOL)
+	logit(LOG_ERR, "spool server %s: article %s has a line longer than %d bytes, closing it"
+	    " (limit set by feedermaxartsize in diablo.config)",
+	    conn->co_Desc->d_Id, conn->co_SReq->sr_MsgId, conn->co_RMBuf.mh_MaxLine);
     if ((sreq = conn->co_SReq) && sreq->sr_CConn && sreq->sr_SpoolOutput) {
 	/* Keep the closing spool unavailable while NNFinishSReq resumes
 	 * the client. Its NNServerIdle callback sees COF_CLOSESERVER. */
@@ -1420,7 +1439,7 @@ NNServerTerminate(Connection *conn)
 	    (conn->co_Flags & COF_INPROGRESS) &&
 	    conn->co_Desc->d_Type == THREAD_SPOOL) {
 	/*
-	 * The article has a line longer than SERVER_MAXLINE.  Asked again
+	 * The article has a line longer than ArtMaxLine().  Asked again
 	 * the server would send the same line: the client gets its answer
 	 * now, and nothing of what waits in co_ArtBuf.
 	 */

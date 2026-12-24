@@ -121,6 +121,8 @@ NNSpoolCommand1(Connection *conn)
     if (DebugOpt)
 	printf("NNSpoolCommand1: article %s\n", sreq->sr_MsgId);
 
+    conn->co_RMBuf.mh_MaxLine = ArtMaxLine(0);
+
     smaxage[0] = 0;
     if (sreq->sr_MaxAge)
 	snprintf(smaxage, sizeof(smaxage), " a%d", sreq->sr_MaxAge);
