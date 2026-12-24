@@ -63,13 +63,18 @@ static void stripSlash(char *path);
 static void checkValue(int ok, const char *cmd, const char *arg, const char *const *units, const char *form, int line);
 
 /*
- * The forms of a size in dspool.ctl, for checkValue(): the units that must
- * not stand alone behind the number (k may: a plain number is in KB), and
- * what the error says.
+ * The forms of a size and of a time in dspool.ctl, for checkValue(): the
+ * units that must not stand alone behind the number (k and s may: a plain
+ * number is in KB or seconds), and what the error says.
  */
 static const char *const SizeUnits[] = {
     "m", "mb", "mib", "g", "gb", "gib", "t", "tb", "tib", NULL
 };
+static const char *const TimeUnits[] = {
+    "m", "min", "minutes", "h", "hour", "hours", "d", "day", "days",
+    "w", "week", "weeks", "month", "months", "y", "year", "years", NULL
+};
+#define TIME_FORM "a time is a whole number, in seconds or with d, h or m directly after it, as in 36h"
 #define SIZE_FORM "a size is a whole number, in KB or with k, m, g or t directly after it, as in 2560g"
 
 /*
@@ -844,6 +849,12 @@ loadSpoolCtl(FILE *fi)
 		checkValue(spoolObj->so_MaxSize >= 0, cmd, arg, SizeUnits, SIZE_FORM, line);
 		continue;
 	    } else if (strcmp(cmd, "keeptime") == 0) {
+		char *unit;
+
+		/* btimetol() takes "1.5d" for 5 days, and "2w" for 2 seconds */
+		(void)strtol(arg, &unit, 0);
+		checkValue(unit != arg && strchr("dDhHmMsS#", *unit) != NULL,
+				cmd, arg, TimeUnits, TIME_FORM, line);
 		spoolObj->so_KeepTime = btimetol(arg);
 		continue;
 	    } else if (strcmp(cmd, "expiremethod") == 0) {

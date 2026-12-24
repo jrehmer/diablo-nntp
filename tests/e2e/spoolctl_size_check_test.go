@@ -194,3 +194,46 @@ func TestSpoolCtlSizeRefusedByAll(t *testing.T) {
 		}
 	})
 }
+
+// TestSpoolCtlKeeptimeRefused (D-581): the keeptime of a spool is a whole number too, in seconds
+// or with d, h or m. Before, "12.5d" was 5 days and 12 seconds, and "2w" and "30 d" were 2 and
+// 30 seconds, without a message; dexpire removed what was older.
+func TestSpoolCtlKeeptimeRefused(t *testing.T) {
+	const day = 24 * 60
+	for _, tc := range []struct{ value, shown string }{
+		{"12.5d", "12.5d"},
+		{"2w", "2w"},
+		{"1y", "1y"},
+		{"08d", "08d"}, // this was 0, no limit
+		{"abc", "abc"},
+		{"30 d", "30 d"},
+		{"2 weeks # comment", "2 weeks"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			s, dirs := spoolValueSite(t, "keeptime "+tc.value, "maxcross 10", 7*day, 6*day, 20)
+			refusedSpoolValue(t, s, dirs, "keeptime", tc.shown, 2)
+		})
+	}
+	// what was right before, and still is
+	for _, tc := range []struct{ value, want string }{
+		{"0", "0"},
+		{"86400", "86400"},
+		{"86400 # 1 d", "86400"},
+		{"86400 s", "86400"},
+		{"86400#comment", "86400"},
+		{"30d", "2592000"},
+		{"36H", "129600"},
+		{"90m", "5400"},
+		{"90s", "90"},
+		{"1d12h", "129600"},
+		{"30days", "2592000"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			s, _ := spoolValueSite(t, "keeptime "+tc.value, "maxcross 10", 20)
+			out, err := s.TryRun("dexpire", "-n", "-h0", "-d4")
+			if err != nil || !strings.Contains(out, "SPOOL keeptime : "+tc.want+"\n") {
+				t.Errorf("keeptime %s: want %s seconds: %v\n%s", tc.value, tc.want, err, out)
+			}
+		})
+	}
+}
