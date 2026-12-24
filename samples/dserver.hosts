@@ -81,6 +81,7 @@
 #		An article the spool server cannot give as plain text in
 #		the file (stored compressed, or in wire format) is fetched
 #		from it with ARTICLE instead.
+#		So is an article for a reader with an age limit (maxagepolicy).
 #
 #	hash= Specify which server of a group to send this request to
 #	      based on a hash of the MessageID. The value is specified as

@@ -797,7 +797,7 @@ typedef struct ServReq {
     int		sr_AccIn;	/* 1: in an Xref or Newsgroups line, for continuations */
     int		sr_AccCut;	/* 1: such a line was left out: the check fails closed */
     int		sr_Denied;	/* D-195: the reader may not read this article */
-    int		sr_SpoolOutput;	/* network fetch moved data to the client's transmit buffer */
+    int		sr_SpoolOutput;	/* the fetch moved data to the client's transmit buffer */
     int		sr_Post;	/* 1: a POST (SWrite, post servers), 0: a fetch */
 } ServReq;
 

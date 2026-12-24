@@ -15,6 +15,7 @@ Prototype void NNArticleRetrieveByMessageId(Connection *conn, const char *msgid,
 Prototype void NNServerIdle(Connection *conn);
 Prototype void NNServerTerminate(Connection *conn);
 Prototype void NNFinishSReq(Connection *conn, const char *ctl, int requeue);
+Prototype const char *notAvailableReply(ServReq *sreq);
 Prototype void NNServerRequest(Connection *conn, const char *grp, const char *msgid, const int maxage, int req, int TimeRcvd, int grpIter, artno_t endNo);
 
 Prototype int   ServersTerminated;
@@ -760,7 +761,7 @@ queueServerRequest(ServReq *sreq, int type, int maxq)
  *			 no server takes care of, by what it has asked and
  *			 what of the answer is out already.
  */
-static const char *
+const char *
 notAvailableReply(ServReq *sreq)
 {
     if (sreq->sr_Post)
