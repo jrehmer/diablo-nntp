@@ -974,6 +974,7 @@ TestNewsgroupsLongLineLimit 0.05
 TestNewsgroupsSpaceActive 0.06
 TestNewsgroupsSpaceAfterComma 0.05
 TestNewsgroupsSpaceInsideList 0.05
+TestNocemGpgChoice 0.00
 TestNocemReaderFetch 0.83
 TestNocemReaderFetchSpoolStalls 101.63
 TestNocemReaderFromDiablo 0.59
@@ -1099,6 +1100,9 @@ TestReaderBusySpoolServerIsAsked 13.00
 TestReaderByteLimitRateLimitNoSpin 5.63
 TestReaderByteLimitStopsPipelined 0.06
 TestReaderCacheAgeLimitAsksSpool 2.06
+TestReaderCacheArticleWithCutLine 0.15
+TestReaderCacheCutArticle 35.00
+TestReaderCacheCutArticleReadFails 0.80
 TestReaderCacheHeaderRewrite 0.09
 TestReaderCacheHitsConcurrent 0.60
 TestReaderCacheHitsOneEntry 0.11

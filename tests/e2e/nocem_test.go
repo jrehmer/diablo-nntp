@@ -34,12 +34,33 @@ type nocemKeys struct {
 	gpgv string
 }
 
+func nocemGpgPath() (string, error) {
+	gpg, err := exec.LookPath("gpg2")
+	if err != nil {
+		gpg, err = exec.LookPath("gpg")
+	}
+	return gpg, err
+}
+
+// D-391: gpg can be version 1 even when gpg2 is installed. Only test
+// which name is selected. The notice tests use the real programs.
+func TestNocemGpgChoice(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	for _, name := range []string{"gpg", "gpg2"} {
+		want := filepath.Join(bin, name)
+		if err := os.Symlink("/bin/sh", want); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := nocemGpgPath(); err != nil || got != want {
+			t.Errorf("selected %q with error %v, want %q", got, err, want)
+		}
+	}
+}
+
 func newNocemKeys(t *testing.T) *nocemKeys {
 	t.Helper()
-	gpg, err := exec.LookPath("gpg")
-	if err != nil {
-		gpg, err = exec.LookPath("gpg2")
-	}
+	gpg, err := nocemGpgPath()
 	if err != nil {
 		t.Skip("gpg is not installed")
 	}
