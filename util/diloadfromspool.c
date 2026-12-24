@@ -301,7 +301,7 @@ main(int ac, char **av)
 		char why[80] = "no spool object in dspool.ctl has this directory";
 
 		if (spoolObj != (uint16)-1)
-		    snprintf(why, sizeof(why), "this is not a directory of spool object %02d in dspool.ctl", spoolObj);
+		    snprintf(why, sizeof(why), "spool object %02d in dspool.ctl does not have this directory", spoolObj);
 		fprintf(stderr, "Unable to load %s: %s. Nothing was loaded. To load this time from a spool object, use -S <object> -tb D.%08x -te D.%08x\n",
 			FileAry[i], why, gmt, gmt);
 		exit(1);
