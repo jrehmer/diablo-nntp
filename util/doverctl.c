@@ -105,6 +105,7 @@ int getDataEntries(const char *path);
 #define GHSIZE		1024
 #define GHMASK		(GHSIZE-1)
 
+static int GroupHomeFd = AT_FDCWD;
 int Action = 0;
 GroupHashType SrcHash;
 GroupHashType DstHash;
@@ -2394,6 +2395,7 @@ CleanSpool(char *cleanDir)
 	int isLink;
 	DirFrame top;
 
+	GroupHomeFd = dirfd(dir);
 	while ((den = readdir(dir)) != NULL) {
 	    /*
 	     * Only a directory the layout can have made (D-326).  Not by
@@ -2456,6 +2458,7 @@ CleanSpool(char *cleanDir)
 	    }
 	}
 	closedir(dir);
+	GroupHomeFd = AT_FDCWD;
     }
     /*
      * The files at the top of the group home (D-338): hierarchy and
@@ -2468,6 +2471,62 @@ CleanSpool(char *cleanDir)
      */
     if (DOpts.ReaderGroupHashMethod.gh_type == HASHGRP_HIER)
 	CleanTop();
+}
+
+/*
+ * D-353: dexpireover holds dexpireover.lock shared from before it creates
+ * a temporary file through its last rename. A temporary file itself can
+ * already be closed, and its original data file can already be gone.
+ * Take the lock exclusively without waiting, through the unlink. Leave
+ * the lock file in place so every worker opens the same inode. Never
+ * wait on output while holding up a worker. Both callers are in dirPath.
+ */
+static void
+DeleteTemp(const char *dirPath, const char *name, int top)
+{
+    struct stat st;
+    int fd, error = 0;
+    int flags = O_RDWR | O_NONBLOCK | O_NOFOLLOW;
+
+    if (ForReal)
+	flags |= O_CREAT;
+    fd = openat(GroupHomeFd, "dexpireover.lock", flags, 0644);
+    if (fd < 0) {
+	if (ForReal || errno != ENOENT)
+	    error = errno;
+    } else {
+	if (fstat(fd, &st) < 0)
+	    error = errno;
+	else if (!S_ISREG(st.st_mode))
+	    error = EINVAL;
+	else if (xflock(fd, XLOCK_EX | XLOCK_NB) < 0) {
+	    error = errno;
+	    if (error == EAGAIN || error == EACCES) {
+		close(fd);
+		if (VerboseOpt)
+		    printf("Temporary files in use, keeping %s/%s\n", dirPath, name);
+		return;
+	    }
+	} else if (ForReal && unlink(name) < 0) {
+	    error = errno;
+	    close(fd);
+	    if (error != ENOENT) {
+		printf("Unable to remove %s/%s: %s\n", dirPath, name, strerror(error));
+		++Failures;
+	    }
+	    return;
+	}
+	close(fd);
+    }
+    if (error) {
+	printf("Unable to lock dexpireover.lock, keeping %s/%s: %s\n",
+				dirPath, name, strerror(error));
+	++Failures;
+	return;
+    }
+    printf("Deleting %s file: %s/%s\n", top ? "old temp" : "unknown/stale",
+				dirPath, name);
+    ++RemovedFiles;
 }
 
 /*
@@ -2518,10 +2577,9 @@ CleanTop(void)
 	    }
 	    if (!S_ISREG(st.st_mode))
 		continue;
-	    if (temp) {
-		printf("Deleting old temp file: %s/%s\n", home, den->d_name);
-		DeleteFile(home, den->d_name);
-	    } else
+	    if (temp)
+		DeleteTemp(home, den->d_name, 1);
+	    else
 		ProcessFile(home, den->d_name, 1);
 	    if (MustExit)
 		exit(1);
@@ -3025,8 +3083,15 @@ ProcessFile(const char *dirPath, const char *name, int top)
      * the files after the conversion.
      */
     if ((type = ExtractGroupHashInfoGz(name, DOpts.ReaderGroupHashMethod.gh_type, Hash, HashZ, &artBase, &iter)) == HASHGRP_NONE) {
-	printf("Deleting unknown/stale file: %s/%s\n", dirPath, name);
-	DeleteFile(dirPath, name);
+	/* Includes the shortened .r0. index name of ResizeGroup(). */
+	if (name[0] == '.' && (strncmp(name, ".r0.", 4) == 0 ||
+	    ExtractGroupHashInfo(name + 1, DOpts.ReaderGroupHashMethod.gh_type,
+				    Hash, &artBase, &iter) != HASHGRP_NONE)) {
+	    DeleteTemp(dirPath, name, 0);
+	} else {
+	    printf("Deleting unknown/stale file: %s/%s\n", dirPath, name);
+	    DeleteFile(dirPath, name);
+	}
 	return;
     }
 
