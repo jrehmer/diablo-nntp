@@ -56,6 +56,9 @@
 #
 #   minfree  : Specify how much space must be free before dexpire is happy
 #	       Size is specified in KB.
+#	       A size is a whole number. Put 'm', 'g' or 't' directly
+#	       after it for MB, GB or TB: 2560g, not 2.5t or 2560 g.
+#	       The same goes for maxsize.
 #   minfreefiles  : Specify how many files (inodes) need to be free on
 #	       this spool object. WARNING: If some other software is
 #	       using the spool, be careful it doesn't suddenly create
@@ -69,6 +72,7 @@
 #   keeptime : The amount of time (in seconds) to keep articles on
 #	       this spool. You can use a suffix of 'd', 'h', 'm' to
 #	       specify days, hours or minutes.
+#	       It is a whole number, too: 36h, not 1.5d.
 #   compresslvl: Set a compression level for
 #		 this spool object. This option cannot be changed without
 #		 losing the contents of the spool object, although the
