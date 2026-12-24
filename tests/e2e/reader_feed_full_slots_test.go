@@ -127,10 +127,12 @@ func TestReaderFeedBesideFullReaders(t *testing.T) {
 	wantFeeds(t, s, 1)
 
 	ws[2].nc.Close()
-	const taken, free = "all 1 reader slots are taken", "reader slots are free again, 3 readers had to wait"
-	testkit.WaitFor(t, 40*time.Second, "log line "+free, func() bool { return logLines(s, free) == 1 })
-	if n := logLines(s, taken); n != 1 {
-		t.Errorf("%d log lines with %q, want 1", n, taken)
+	const taken, free = "all 1 reader slots are taken", "reader slots are free again, "
+	testkit.WaitFor(t, 40*time.Second, "log line "+free, func() bool { return logLines(s, free) > 0 })
+	// 4 when the first session had to wait too, for the end of the site's start-up check
+	three, four := logLines(s, free+"3 readers had to wait"), logLines(s, free+"4 readers had to wait")
+	if n := logLines(s, taken); n != 1 || three+four != 1 {
+		t.Errorf("%d log lines with %q, %d with 3 readers and %d with 4, want one and one", n, taken, three, four)
 	}
 }
 
