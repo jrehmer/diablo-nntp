@@ -63,8 +63,9 @@ void DoArticle(History *h, const char *id, char *nglist, char *dist,
 int strSort(const void *s1, const void *s2);
 static void addFile(char *name);
 static int spoolName(const char *name, int *gmt, int *iter);
-static uint16 spoolOfName(const char *name, int gmt);
+static uint16 spoolOfName(const char *name, int gmt, uint16 spoolobj);
 static void readFailed(const char *path, uint16 spoolobj);
+static void loadDirectory(char *dpath, int gmt, uint16 spoolobj);
 static void artFailed(const char *fpath, uint16 spoolobj, int b, int rest, const char *what, const char *why);
 static int spoolArtStart(const char *base, int bytes, int b);
 static const char *spoolArtBad(const char *base, int bytes, int b, SpoolArtHdr *ah, int *next);
@@ -283,10 +284,11 @@ main(int ac, char **av)
     /*
      * The name D.xxxxxxxx does not say which spool object the directory
      * belongs to, and a history entry with the wrong one leads nowhere.
-     * Without -S the object is looked up, and that before the history is
-     * opened: nothing is written when it cannot be told for one name.
+     * Without -S the object is looked up; the one of -S must have the
+     * directory.  That is before the history is opened: nothing is written
+     * when it is not so for one name.
      */
-    if (spoolObj == (uint16)-1) {
+    {
 	int i;
 
 	for (i = 0; i < FileIdx; ++i) {
@@ -295,9 +297,13 @@ main(int ac, char **av)
 
 	    if (stat(FileAry[i], &st) == 0 &&
 			spoolName(FileAry[i], &gmt, NULL) &&
-			spoolOfName(FileAry[i], gmt) == (uint16)-1) {
-		fprintf(stderr, "Unable to tell the spool object of %s: it is not in the directory of one in dspool.ctl. Nothing was loaded. To load this time from a spool object, use -S <object> -tb D.%08x -te D.%08x\n",
-			FileAry[i], gmt, gmt);
+			spoolOfName(FileAry[i], gmt, spoolObj) == (uint16)-1) {
+		char obj[32] = "no spool object";
+
+		if (spoolObj != (uint16)-1)
+		    snprintf(obj, sizeof(obj), "not spool object %02d", spoolObj);
+		fprintf(stderr, "Unable to load %s: %s in dspool.ctl has this directory. Nothing was loaded. To load this time from a spool object, use -S <object> -tb D.%08x -te D.%08x\n",
+			FileAry[i], obj, gmt, gmt);
 		exit(1);
 	    }
 	}
@@ -320,18 +326,18 @@ main(int ac, char **av)
 
 	for (i = 0; i < FileIdx; ++i) {
 	    struct stat st;
-	    uint16 so = spoolObj;
+	    uint16 so = (uint16)-1;
 	    int t;
 
 	    if (VerboseOpt > 1)
 		printf("Check: %s\n", FileAry[i]);
 
-	    if (so == (uint16)-1 && spoolName(FileAry[i], &t, NULL))
-		so = spoolOfName(FileAry[i], t);
+	    if (spoolName(FileAry[i], &t, NULL))
+		so = spoolOfName(FileAry[i], t, spoolObj);
 	    if (stat(FileAry[i], &st) == 0) {
 		if (so == (uint16)-1 && spoolName(FileAry[i], &t, NULL)) {
 		    /* moved here since it was looked up above */
-		    fprintf(stderr, "Unable to tell the spool object of %s\n",
+		    fprintf(stderr, "Unable to load %s: no spool object has it\n",
 								FileAry[i]);
 		    LoadFailed = 1;
 		} else if (S_ISDIR(st.st_mode)) {
@@ -428,38 +434,43 @@ spoolName(const char *name, int *gmt, int *iter)
 }
 
 /*
- * spoolOfName() - the spool object of a directory, or of a file in it, that
- *		   is named on the command line.  It is the one whose directory
- *		   for the time gmt, where the feeder looks for the articles
- *		   (below N.xx with spooldirs), is that same directory.
- *		   Returns (uint16)-1 if there is none.
+ * spoolOfName() - the spool object of a spool directory, or of a file in it.
+ *		   It is the one whose directory for the time gmt, where the
+ *		   feeder looks for the articles (below N.xx with spooldirs),
+ *		   is that same directory.  With spoolobj only this object
+ *		   is looked at, else ((uint16)-1) all of them.  Returns
+ *		   (uint16)-1 if there is none.
  */
 static uint16
-spoolOfName(const char *name, int gmt)
+spoolOfName(const char *name, int gmt, uint16 spoolobj)
 {
     char path[PATH_MAX];
     struct stat st;
     struct stat st2;
-    uint16 spoolnum;
     char *p;
     int i;
 
     snprintf(path, sizeof(path), "%s", name);
-    if (stat(path, &st) == 0 && !S_ISDIR(st.st_mode) &&
-					(p = strrchr(path, '/')) != NULL)
-	*p = 0;
     if (stat(path, &st) != 0)
 	return((uint16)-1);
-    for (i = GetFirstSpool(&spoolnum, NULL, NULL, NULL, NULL, NULL, NULL); i;
-	    i = GetNextSpool(&spoolnum, NULL, NULL, NULL, NULL, NULL, NULL)) {
+    if (!S_ISDIR(st.st_mode) && (p = strrchr(path, '/')) != NULL) {
+	*p = 0;
+	if (stat(path, &st) != 0)
+	    return((uint16)-1);
+    }
+    /* not with GetNextSpool(): ScanSpoolObject() is in the middle of that */
+    for (i = 0; i < MAX_SPOOL_OBJECTS; ++i) {
 	History h = { 0 };
 
-	h.exp = 100 + spoolnum;
+	if ((spoolobj != (uint16)-1 && spoolobj != i) ||
+				GetSpoolPath(i, gmt, ARTFILE_DIR) == NULL)
+	    continue;
+	h.exp = 100 + i;
 	h.gmt = gmt;
 	ArticleFileName(path, sizeof(path), &h, ARTFILE_DIR);
 	if (stat(path, &st2) == 0 && st2.st_dev == st.st_dev &&
 						st2.st_ino == st.st_ino)
-	    return(spoolnum);
+	    return(i);
     }
     return((uint16)-1);
 }
@@ -538,12 +549,36 @@ ScanSpoolObject(uint16 spoolobj)
 	
 		    p = strstr(FileAry[i], "D.");
 		    if (p && sscanf(p, "D.%x", &gmt) == 1) {
-			ScanSpoolDirectory(FileAry[i], gmt, spoolnum);
+			loadDirectory(FileAry[i], gmt, spoolnum);
 		    }
 		}
 	    }
 	    FileIdx = 0;
 	}
+    }
+}
+
+/*
+ * loadDirectory() - load a directory found below a spool object, if the
+ *		     feeder looks there for the articles of this object.  It
+ *		     can be one of another object (a spool object with
+ *		     spooldirs in path_spool, where spool 00 is too), which is
+ *		     then loaded with that one, or of none: spooldirs or the
+ *		     path was changed after its articles were stored.
+ */
+static void
+loadDirectory(char *dpath, int gmt, uint16 spoolobj)
+{
+    struct stat st;
+
+    if (spoolOfName(dpath, gmt, spoolobj) == spoolobj) {
+	ScanSpoolDirectory(dpath, gmt, spoolobj);
+    } else if (stat(dpath, &st) != 0) {
+	readFailed(dpath, spoolobj);
+    } else if (spoolOfName(dpath, gmt, (uint16)-1) == (uint16)-1) {
+	fprintf(stderr, "Unable to load %s (spool %02d): no spool object in dspool.ctl has this directory, the feeder would not find its articles\n",
+							dpath, spoolobj);
+	LoadFailed = 1;
     }
 }
 

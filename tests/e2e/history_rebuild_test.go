@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	testkit "github.com/go-while/nntp-testkit"
 	"github.com/go-while/nntp-testkit/client"
 	"github.com/go-while/nntp-testkit/proc"
 )
@@ -523,6 +524,96 @@ func TestHistoryRebuildLongerRest8Bit(t *testing.T) {
 	}
 }
 
+// TestHistoryRebuildFeederPlaces (D-562): only a directory where the feeder looks for the articles
+// of a spool object is loaded for that object. "in path_spool": spool 01 has spooldirs and the path
+// of path_spool, where spool 00 always is too; its articles get entries for spool 01, without a
+// duplicate, and spool 00 has nothing to say about them. "taken out" and "5 to 2": spooldirs of
+// spool 01 is changed in dspool.ctl after its articles were stored. Those in a directory where the
+// feeder does not look any more get no entry, there is one line for each such directory, the exit
+// status is 1, and the feeder takes the articles again.
+func TestHistoryRebuildFeederPlaces(t *testing.T) {
+	ctl := func(path, dirs string) string {
+		return "spool 00\n    minfree 1m\nend\nspool 01\n    path " + path + "\n    minfree 1m\n" + dirs +
+			"end\nmetaspool m\n    spool 01\nend\nexpire * m\n"
+	}
+	// two times: with spooldirs 5 and 2 the first has the same N.xx, the second another one
+	var slots []int64
+	for s := rebuildSlot(); len(slots) < 2; s -= 10 {
+		if (s/10%5 == s/10%2) == (len(slots) == 0) {
+			slots = append(slots, s)
+		}
+	}
+	for _, c := range []struct {
+		name, ctl, below string
+		loaded           int // of the two articles
+	}{
+		{"in path_spool", ctl("@home@/spool/news", "    spooldirs 5\n"), "", 2},
+		{"control", ctl("P.01", "    spooldirs 5\n"), "P.01/", 2},
+		{"taken out", ctl("P.01", ""), "P.01/", 0},
+		{"5 to 2", ctl("P.01", "    spooldirs 2\n"), "P.01/", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ids := rebuildIDs(t, 2)
+			var dirs []string // below the spool object
+			for _, s := range slots {
+				dirs = append(dirs, fmt.Sprintf("N.%02x/D.%08x", s/10%5, s))
+			}
+			s := NewSite(t, SiteOptions{NoStart: true, SpoolCtl: c.ctl, Setup: func(tb testing.TB, s *Site) {
+				for i, d := range dirs {
+					rebuildWrite(tb, s, c.below+d+"/B.0001", rebuildArt(rebuildText(ids[i]), false))
+				}
+				PrimeHostCache(tb, s)
+			}})
+			hist := filepath.Join(s.Dir, "dhistory")
+			for _, args := range [][]string{{"-S", "1"}, {"-a", "-f", "-F", hist}} {
+				os.Remove(hist)
+				stdout, stderr, exit := rebuildRun(t, s, s.Dir, args...)
+				if last := fmt.Sprintf("diload: %d/%d entries loaded (0 duplicate)\n", c.loaded, c.loaded); !strings.HasSuffix(stdout, last) {
+					t.Errorf("%q: the output does not end with %q", args, last)
+				}
+				if n := strings.Count(stderr, "Unable to load "); n != 2-c.loaded || n == 0 && stderr != "" {
+					t.Errorf("%q: %d directories reported, want %d: %q", args, n, 2-c.loaded, stderr)
+				}
+				for _, d := range dirs[c.loaded:] {
+					if !strings.Contains(stderr, "Unable to load "+d+" (spool 01): no spool object in dspool.ctl has this directory") {
+						t.Errorf("%q: no line for %s", args, d)
+					}
+				}
+				if want := min(1, 2-c.loaded); exit != want {
+					t.Errorf("%q: exit status %d, want %d", args, exit, want)
+				}
+			}
+			rebuildStart(t, s)
+			testkit.WaitFor(t, testkit.Deadline(), "dhosts.cache", func() bool {
+				_, err := os.Stat(filepath.Join(s.Dir, "dhosts.cache"))
+				return err == nil
+			})
+			for i, id := range ids {
+				if i < c.loaded {
+					if e := rebuildLookup(s, hist, id); !strings.Contains(e, " spool=01 ") {
+						t.Errorf("article %d has the entry %q, want one for spool 01", i+1, e)
+					}
+					if reply, whole := rebuildServed(t, s, id); !whole {
+						t.Errorf("article %d is not served: %s", i+1, reply)
+					}
+					continue
+				}
+				if e := rebuildLookup(s, hist, id); e != "" {
+					t.Errorf("article %d has an entry: %s", i+1, e)
+				}
+				p := s.Peer(t)
+				p.ExpectCmd(335, "IHAVE %s", id)
+				p.MustSend(client.Stuff(newArticle(id, "e2e.test", "again", "body of "+id)))
+				p.ExpectStatus(235, "IHAVE "+id)
+				p.ExpectCmd(205, "QUIT")
+				if reply, whole := rebuildServed(t, s, id); !whole {
+					t.Errorf("article %d, taken again, is not served: %s", i+1, reply)
+				}
+			}
+		})
+	}
+}
+
 // rebuildLongerRest is a file whose last article is followed by the end of a longer one that was in
 // its place before.
 func rebuildLongerRest(a [][]byte) []rebuildPiece {
@@ -824,8 +915,8 @@ func TestHistoryRebuildSpooldirs(t *testing.T) {
 
 // TestHistoryRebuildNamedDirectory (D-564): a spool directory or file named on the command line,
 // without -S. The entry must have the spool object that the directory belongs to, so that
-// dreadart finds the article. When no spool object has the directory, or -S does not name one that
-// is in dspool.ctl, nothing is written, also not for the good names before it.
+// dreadart finds the article. When no spool object has the directory, or not the one of -S, or -S
+// does not name one that is in dspool.ctl, nothing is written, also not for the good names before.
 func TestHistoryRebuildNamedDirectory(t *testing.T) {
 	s, ids, files := rebuildSpoolsSite(t)
 	hist := filepath.Join(s.Dir, "dhistory")
@@ -882,9 +973,10 @@ func TestHistoryRebuildNamedDirectory(t *testing.T) {
 		args      []string
 		want      []string // in the one line on standard error
 	}{
-		{"no object has it", other, []string{name}, []string{"spool object of " + name + ":", "-S <object> -tb " + name + " -te " + name}},
-		{"no object has the file", other, []string{name + "/B.0003"}, []string{"spool object of " + name + "/B.0003:", "-S <object> -tb " + name + " -te " + name}},
-		{"the second name", spool, []string{dir("00"), wrong}, []string{"spool object of " + wrong + ":"}},
+		{"no object has it", other, []string{name}, []string{"Unable to load " + name + ": no spool object", "-S <object> -tb " + name + " -te " + name}},
+		{"no object has the file", other, []string{name + "/B.0003"}, []string{"Unable to load " + name + "/B.0003: no spool object", "-S <object> -tb " + name + " -te " + name}},
+		{"the second name", spool, []string{dir("00"), wrong}, []string{"Unable to load " + wrong + ": no spool object"}},
+		{"-S of another object", spool, []string{"-S", "3", dir("00")}, []string{"Unable to load " + dir("00") + ": not spool object 03"}},
 		{"-S of no object", spool, []string{"-S", "7", dir("00")}, []string{"no spool object 7 in dspool.ctl"}},
 		{"-S 65539", spool, []string{"-S", "65539", dir("00")}, []string{`-S needs the number of a spool object`, `"65539"`}},
 		{"-S99999999999999999999", spool, []string{"-S99999999999999999999"}, []string{`-S needs the number of a spool object`}},
