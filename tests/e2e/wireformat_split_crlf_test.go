@@ -14,7 +14,7 @@ import (
 )
 
 // splitDataMaxes returns the candidate sizes of the feeder's input-buffer pieces. The feeder
-// reads an article in pieces of at most bu_DataMax octets (lib/buffer.c bopen: size, one page as
+// reads an article in pieces of at most bu_DataMax octets (lib/buffer.c bopen: one page, as
 // feederbuffersize is 1, less offsetof(Buffer, bu_Buf) and an int); a line longer than that
 // comes in pieces of exactly bu_DataMax octets from its start. offsetof(Buffer, bu_Buf) is 48
 // on a 32-bit build and 64 on a 64-bit build (six ints, then three pointers and three more ints,
@@ -22,7 +22,12 @@ import (
 // 40..72 in steps of 4, so for these layouts one of them is the real bu_DataMax and the
 // cases built from it put a CR at the end of a full piece: the test cannot pass without
 // hitting the boundary (on main it fails there, see the README).
-func splitDataMaxes(size int) []int {
+func splitDataMaxes() []int {
+	return splitDataMaxesOf(os.Getpagesize())
+}
+
+// splitDataMaxesOf is splitDataMaxes for a feederbuffersize of size octets.
+func splitDataMaxesOf(size int) []int {
 	var ds []int
 	for h := 40; h <= 72; h += 4 {
 		ds = append(ds, size-h-4)
@@ -94,7 +99,7 @@ func TestWireFormatCRLFSplitAcrossBuffer(t *testing.T) {
 			"feederbuffersize": "128k", "feedermaxheadersize": "1m"}},
 	} {
 		t.Run(m.name, func(t *testing.T) {
-			ds := splitDataMaxes(m.size)
+			ds := splitDataMaxesOf(m.size)
 			t.Logf("buffer size %d, candidate piece sizes %v", m.size, ds)
 			s := NewSite(t, SiteOptions{Config: m.conf})
 
@@ -197,7 +202,7 @@ func TestWireFormatCRLFSplitAcrossBuffer(t *testing.T) {
 // (the article was accepted); text mode already put it back. Every candidate piece size
 // (splitDataMaxes) must get 437, in both modes.
 func TestWireFormatBareCRAtBufferBoundary(t *testing.T) {
-	ds := splitDataMaxes(os.Getpagesize())
+	ds := splitDataMaxes()
 	for _, mode := range []string{"off", "on"} {
 		t.Run("wireformat-"+mode, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{Config: map[string]string{"wireformat": mode, "rejectartswithbarecr": "on"}})

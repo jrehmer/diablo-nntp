@@ -748,11 +748,16 @@ func hdotAsk(t *testing.T, s *Site, cmd, id string) string {
 // the lines a receiver of the original reads, with wireformat off and on. With it on the spool
 // holds each line with a dot in front only when it needs one, and the lengths in its spool
 // header, the size and line count in the queue line, and the Bytes: of a header feed are those
-// of what is stored.
+// of what is stored. The same with feederarttypes off, where the feeder copies body lines together.
 func TestFeederStoredDotLines(t *testing.T) {
-	for _, wf := range []string{"off", "on"} {
-		t.Run("wireformat-"+wf, func(t *testing.T) {
-			s := NewSite(t, SiteOptions{Newsfeeds: OutNewsfeeds, Config: map[string]string{"wireformat": wf}})
+	for _, m := range []struct{ name, wf, artTypes string }{
+		{"wireformat-off", "off", "on"},
+		{"wireformat-on", "on", "on"},
+		{"lines-together", "on", "off"},
+	} {
+		t.Run(m.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{Newsfeeds: OutNewsfeeds,
+				Config: map[string]string{"wireformat": m.wf, "feederarttypes": m.artTypes}})
 			id := msgID(t)
 			head, _ := splitArticle(newArticle(id, "e2e.test", "stored dot lines"))
 			head = append(head, ".X-One: a", "..X-Two: b", "...X-Three: c", "X-Four: d\n", ".X-Five: e", "..X-Six: f\n", "..X-Seven: g")
@@ -785,7 +790,7 @@ func TestFeederStoredDotLines(t *testing.T) {
 			if want := fmt.Sprintf("L%d", len(body)); !slices.Contains(q, want) {
 				t.Errorf("queue line %q, want %s", q, want)
 			}
-			if wf == "off" {
+			if m.wf == "off" {
 				return
 			}
 

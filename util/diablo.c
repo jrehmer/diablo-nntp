@@ -3399,7 +3399,8 @@ SendArticle(const char *data, int fsize, FILE *fo, int doHead, int doBody)
 /*
  * WireBodySpan() - after a line that ended with CRLF, return the length of
  * the whole CRLF lines at the start of p and add their number to *lines.
- * It stops at the end of the article, a line ended by a bare LF or a line
+ * It stops at a line that starts with a single dot (the end of the article,
+ * or a line the peer did not dot-stuff), a line ended by a bare LF or a line
  * that is not complete: those are left to the loop in LoadArticle().
  */
 static int
@@ -3410,7 +3411,7 @@ WireBodySpan(const char *p, int bytes, int *lines)
     const char *nl;
 
     while ((nl = memchr(p, '\n', end - p)) != NULL) {
-	if (nl == p || nl[-1] != '\r' || (nl - p == 2 && *p == '.'))
+	if (nl == p || nl[-1] != '\r' || (*p == '.' && p[1] != '.'))
 	    break;
 	++*lines;
 	p = nl + 1;
