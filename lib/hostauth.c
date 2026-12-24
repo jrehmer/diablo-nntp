@@ -10,7 +10,7 @@
 
 #include "defs.h"
 
-Prototype int LoadHostAccess(time_t t, int force, int rebuildtime);
+Prototype int LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd);
 Prototype char *Authenticate(int fd, struct sockaddr *res, char *ipst, char *label);
 Prototype void DumpHostCache(const char *fname);
 
@@ -69,7 +69,7 @@ void loadDnewsFeeds(FILE *fo, int t, int *count);
  */
 
 int
-LoadHostAccess(time_t t, int force, int rebuildtime)
+LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd)
 {
     struct stat st = { 0 };
     pid_t pid;
@@ -133,6 +133,16 @@ LoadHostAccess(time_t t, int force, int rebuildtime)
         int lockfd;
 	char buf[PATH_MAX];
 	int count = 0;
+
+	/* Let stop end an old rebuild before it publishes an outdated cache.
+	 * Only the forked child inherited the feeder's shutdown handler. */
+	if (t != 0)
+	    rsignal(SIGTERM, SIG_DFL);
+	/* A slow lookup must not keep either listener after the master exits. */
+	if (lfd >= 0)
+	    close(lfd);
+	if (ufd >= 0)
+	    close(ufd);
 
 	if ((lockfd = open(PatDbExpand(DHostsLockPat), O_RDWR|O_CREAT, 0644)) < 0) {
 	    if (t != 0)

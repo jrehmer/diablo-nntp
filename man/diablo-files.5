@@ -65,6 +65,8 @@ exist in the Newsgroups: line *AT ALL*, no distribution to *any* of the
 other newsgroups will occur.  i.e. if you say 'delgroupany alt.warez*', it
 means that if an article is posted to comp.sys.amiga.misc and alt.warez*,
 the article will NOT be propogated.
+A later matching addgroup or delgroup rule overrides delgroupany for that
+group.  Put delgroupany after those rules when it must take precedence.
 .PP
 .B requiregroup
 An extremely exclusive filter that is the inverse of delgroupany.  The 
@@ -86,8 +88,8 @@ to labels) are rejected
 if any listed newsgroup matches the wildcard specified in any of the
 filter commands.  You normally use this to reject articles cross posted
 to your local newsgroups that are propogated from outside entities.  Note
-that the history file is not updated, just in case the article is also
-brought in from a valid 'local' newsfeed.
+that the rejection is recorded in the history file, so a later copy from
+any newsfeed is refused while that history entry is remembered.
 .PP
 The following options affect OUTBOUND feeds only: Diablo will not send an
 article to an outbound feed when the stated condition holds.
@@ -143,7 +145,7 @@ diablo.hosts) is refused with "502 ... Transfer permission denied".
 There is also the 
 .B groupdef
 command, which must occur outside any feed commands.  The groupdef command
-is followed by a set of groupadd, groupdel, groupdelany, and/or groupref
+is followed by a set of addgroup, delgroup, delgroupany, and/or groupref
 commands to create a grouplist.  The groupdef command is terminated by an
 end command.  Grouplist definitions may be referenced by feeds via the
 groupref command, and may be referenced by other grouplists.

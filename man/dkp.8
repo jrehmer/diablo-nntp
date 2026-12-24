@@ -4,7 +4,7 @@
 dkp \- Diablo program to manage DKP databases
 .PP
 .SH SYNOPSIS
-.B dkp [-x] [-r] [-w] [-d] [-s] [-t] filename [key [tok=data]] [ < input ]
+.B dkp [-x] [-r] [-w] [-d] [-s] [-t [-B]] filename [key [tok=data]] [ < input ]
 
 .SH DESCRIPTION
 .IR DKP 
@@ -42,6 +42,16 @@ if no other processes have the specified KP database open.  It should
 be done on dactive.kp once a month.  If you are generating a fresh dactive.kp
 from some other source, always run dkp -t on it to clear out all the temporary
 junk.
+.PP
+.B -B
+\- With
+.BR -t ,
+if another process holds a conflicting lock, report that the trim was
+skipped and exit 0 without changing the file.  Other lock failures
+still give exit status 1.  Without
+.BR -B ,
+a busy file also gives exit status 1.
+.PP
 .B filename
 \- specify the name of the KP database file.  This is a required
 parameter.

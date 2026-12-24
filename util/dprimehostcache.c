@@ -89,7 +89,7 @@ main(int ac, char *av[])
 	printf("Storing cache data into : %s\n",
 					PatDbExpand(DHostsCachePat));
 
-	LoadHostAccess(0, 1, 0);
+	LoadHostAccess(0, 1, 0, -1, -1);
 
 	printf("Complete.\n");
     }

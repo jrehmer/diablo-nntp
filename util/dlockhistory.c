@@ -206,7 +206,7 @@ main(int argc, char **argv) {
 	if (!Opened) {
 	    if (stat(HistoryFile, &st) == 0)
 		PrevIno = st.st_ino;
-	    HistoryOpen(HistoryFile, HGF_MLOCK);
+	    HistoryOpen(HistoryFile, HGF_MLOCK|HGF_FILEHASH|HGF_READONLY);
 	    Opened = 1;
 	}
 	sleep(SleepTime);
