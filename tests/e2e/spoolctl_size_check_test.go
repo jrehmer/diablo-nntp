@@ -38,6 +38,10 @@ func spoolValueSite(t *testing.T, spoolOpt, metaOpt string, ages ...int64) (*Sit
 	return s, dirs
 }
 
+// caseName is value as the name of a subtest. NewSite names the site's directory after the test,
+// and a # in a path begins a comment in diablo.config.
+func caseName(value string) string { return strings.ReplaceAll(value, "#", "hash") }
+
 func missingDirs(dirs []string) (gone []string) {
 	for _, d := range dirs {
 		if _, err := os.Stat(d); err != nil {
@@ -86,7 +90,7 @@ func TestSpoolCtlSizeRefused(t *testing.T) {
 		{"100 g", "100 g"},
 		{"100 GiB # comment", "100 GiB"},
 	} {
-		t.Run(tc.value, func(t *testing.T) {
+		t.Run(caseName(tc.value), func(t *testing.T) {
 			s, dirs := spoolValueSite(t, "maxsize "+tc.value, "maxcross 10", 60, 40, 20)
 			refusedSpoolValue(t, s, dirs, "maxsize", tc.shown, 2)
 			s, dirs = spoolValueSite(t, "minfree "+tc.value, "maxcross 10", 60, 40, 20)
@@ -117,7 +121,7 @@ func TestSpoolCtlSizeForms(t *testing.T) {
 		{"4 the limit", "4.000K"},
 		{"4g m", "4.000G"},
 	} {
-		t.Run(tc.value, func(t *testing.T) {
+		t.Run(caseName(tc.value), func(t *testing.T) {
 			s, _ := spoolValueSite(t, "minfree "+tc.value+"\n    maxsize "+tc.value, "maxsize "+tc.value, 20)
 			out, err := s.TryRun("dexpire", "-n", "-h0", "-d4")
 			if err != nil {
@@ -170,12 +174,12 @@ func TestSpoolCtlSizeRefusedByAll(t *testing.T) {
 		}
 		for _, args := range [][]string{
 			{"dexpire", "-a", "-h0"},
-			{"dcancel", "-h", id},
+			{"dcancel", "-h"},
 			{"dreadart", id},
 			{"dfeedtest", "-X", "-n", "e2e.test"},
 			{"diloadfromspool", "-Q", "-a"},
 			{"dspoolrefeed", "-o", "out"},
-			{"didump", "-v"},
+			{"didump", "-v", "dhistory"},
 			{"dilookup", id},
 		} {
 			if out, err := s.TryRun(args[0], args[1:]...); err == nil || !strings.Contains(out, want) {
@@ -209,7 +213,7 @@ func TestSpoolCtlKeeptimeRefused(t *testing.T) {
 		{"30 d", "30 d"},
 		{"2 weeks # comment", "2 weeks"},
 	} {
-		t.Run(tc.value, func(t *testing.T) {
+		t.Run(caseName(tc.value), func(t *testing.T) {
 			s, dirs := spoolValueSite(t, "keeptime "+tc.value, "maxcross 10", 7*day, 6*day, 20)
 			refusedSpoolValue(t, s, dirs, "keeptime", tc.shown, 2)
 		})
@@ -228,7 +232,7 @@ func TestSpoolCtlKeeptimeRefused(t *testing.T) {
 		{"1d12h", "129600"},
 		{"30days", "2592000"},
 	} {
-		t.Run(tc.value, func(t *testing.T) {
+		t.Run(caseName(tc.value), func(t *testing.T) {
 			s, _ := spoolValueSite(t, "keeptime "+tc.value, "maxcross 10", 20)
 			out, err := s.TryRun("dexpire", "-n", "-h0", "-d4")
 			if err != nil || !strings.Contains(out, "SPOOL keeptime : "+tc.want+"\n") {
