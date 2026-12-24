@@ -264,7 +264,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-248](#d-248-the-newgroups-cache-is-built-from-the-first-connections-listgroups) | Low | The NEWGROUPS cache is built from the first connection's listgroups | open |
 | [D-249](#d-249-newnews-runs-the-next-pipelined-command-inside-its-list) | Low | NEWNEWS runs the next pipelined command inside its list | fixed (#461) |
 | [D-250](#d-250-newnews-with-a-wide-wildmat-walks-all-groups-in-one-turn) | Low | NEWNEWS with a wide wildmat walks all groups in one turn | open |
-| [D-251](#d-251-an-overview-data-file-over-2-gb-stops-the-reader-process) | Low | An overview data file over 2 GB stops the reader process | open |
+| [D-251](#d-251-an-overview-data-file-over-2-gb-stops-the-reader-process) | Low | An overview data file over 2 GB stops the reader process | partly fixed (#663: the reader process goes on; articles past 2 GB are still missing) |
 | [D-252](#d-252-dexpireover--o-deletes-a-group-that-got-an-article-during-the-run) | Low | dexpireover -O deletes a group that got an article during the run | fixed (#431) |
 | [D-253](#d-253-xzver-leaks-its-deflate-state-when-the-connection-ends-during-the-list) | Medium | XZVER leaks its deflate state when the connection ends during the list | fixed (this PR) |
 | [D-254](#d-254-group-creation-can-reset-ne-of-a-numbered-group) | Low | Group creation can reset NE of a numbered group | fixed (#507) |
@@ -1886,6 +1886,7 @@ Plan: bound the groups per pass and yield via WFds.
 ### D-251 An overview data file over 2 GB stops the reader process
 `dreaderd/group.c:1051` stores the append position in the int `oa_SeekPos`; past 2 GB it is negative, and `:1462-1474` exits on "mmap() failed B" for each access to the group. Lines are at main 9dc51c18. Who: nobody in practice. Crash: every reader process that touches the group (exit 1). Effect: lost service. Conditions: an overview data file over 2 GB (a large `e`, non-default). Found in go-while's deep review round 2 of main 1c80d48f; shown from the code, not run. Effort: M.
 Plan: refuse appends past INT_MAX and take a negative `oa_SeekPos` as no data, without exit(1). A 64-bit field would change the on-disk format.
+Partly fixed (#663): `GetOverRecord()` takes a negative `oa_SeekPos` as no data and does not map the file, so the reader process goes on and lists the articles below 2 GB (shown by a run in Jesse's review). Open: the feed still answers 239 for an article past 2 GB, and it is missing in OVER without a line in the log.
 
 ### D-252 dexpireover -O deletes a group that got an article during the run
 `util/dexpireover.c:549-561` decides on the LMTS read at the start, also when the group got an article during the run. Who: the local admin or cron (race). Crash: none. Effect: data loss. Conditions: `dexpireover -O`; timing. Found in go-while's deep review round 2 of main 1c80d48f; shown from the code, not run. Effort: S.
