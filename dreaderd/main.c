@@ -168,6 +168,7 @@ typedef struct DnsQ {
     DnsRes dq_Res;
     double dq_When;		/* MonoMs() when queued */
     int dq_Known;		/* lookup result known: no lookups */
+    int dq_Sent;		/* SlotQ: the client has sent something */
 } DnsQ;
 typedef struct DnsQList {
     DnsQ *ql_Head;
@@ -177,6 +178,16 @@ typedef struct DnsQList {
 } DnsQList;
 static DnsQList DnsQAuth = { NULL, &DnsQAuth.ql_Head, 0, 0 };
 static DnsQList DnsQNew = { NULL, &DnsQNew.ql_Head, 0, 0 };
+
+/*
+ * Readers that wait for a reader slot, in the order in which they came
+ * (D-587).  dreaderd knows only after the lookup whether a client is a feed,
+ * which takes no reader slot.  So while the slots are taken and a feed-only
+ * process has room, new clients are accepted and looked up, and the readers
+ * among them wait here without a greeting, at most readerdnsqueue of them.
+ */
+static DnsQList SlotQ = { NULL, &SlotQ.ql_Head, 0, 0 };
+static int SlotWaited;		/* readers that came here since SlotQTick() logged */
 static int DnsQFdCap;		/* queue new connections only below this fd */
 static int DnsQAuthFdCap;	/* queue AUTHINFO logins only below this fd */
 static double ListenPauseUntil;	/* MonoMs(): listeners off until then */
@@ -240,6 +251,10 @@ static void ReaderBroken(ForkDesc *reader);
 static ForkDesc *PickReader(int type);
 static int ReaderSlotsFree(void);
 static int ReaderSlotsUsed(void);
+static int FeedMayConnect(void);
+static int SlotForNew(void);
+static int SlotQWatch(fd_set *rfds);
+static void SlotQGone(fd_set *rfds);
 static void CloseQueuedFds(void);
 
 double TotalClientGroups = 0.0;
@@ -1263,7 +1278,8 @@ main(int ac, char **av)
 			}
 			/* also for an in-flight accounting request (no pending descriptor) */
 			NumPending -= desc->d_Count; /* note: d_Count may already be 0 */
-			NumActive -= desc->d_Count;
+			if (!desc->d_NoSlot)
+			    NumActive -= desc->d_Count;
 			desc->d_Count = 0;
 		    } else if (desc->d_Type == THREAD_READER) {
 			if (!Exiting)
@@ -1335,14 +1351,15 @@ main(int ac, char **av)
 	{
 	    struct timeval tv;
 	    fd_set rfds, wfds = ReaderOutFds;
-	    int enabled, i;
+	    int enabled, i, nfds;
 
 	    /* Check capacity after forks and reaps, before copying SFds.
 	     * Busy DNS workers leave the listeners on: SendDns() queues
 	     * or refuses the connection. */
 	    if (ListenPauseUntil > 0 && MonoMs() >= ListenPauseUntil)
 		ListenPauseUntil = 0;
-	    enabled = !Exiting && ListenPauseUntil == 0 && ReaderSlotsFree();
+	    enabled = !Exiting && ListenPauseUntil == 0 &&
+			(ReaderSlotsFree() || FeedMayConnect());
 	    if (enabled != ListenersEnabled) {
 		ListenersEnabled = enabled;
 		for (i = 0; i < MaxFds; ++i) {
@@ -1364,7 +1381,7 @@ main(int ac, char **av)
 	    {
 		/* wait3() follows the fork loops. Return soon to replace a lost worker. */
 		int ms = (retryReaders || DnsQAuth.ql_Head ||
-			  DnsQNew.ql_Head || ReaderOutLen) ?
+			  DnsQNew.ql_Head || SlotWaited || ReaderOutLen) ?
 			250 : 10 * 1000;
 
 		if (ReaderOutBackoff && ms > READEROUT_BACKOFF_MS)
@@ -1421,8 +1438,10 @@ main(int ac, char **av)
 		}
 	    }
 
-	    select(MaxFds, &rfds, &wfds, NULL, &tv);
+	    nfds = SlotQWatch(&rfds);
+	    select(nfds, &rfds, &wfds, NULL, &tv);
 	    gettimeofday(&CurTime, NULL);
+	    SlotQGone(&rfds);
 
 	    for (i = 0; i < MaxFds; ++i) {
 		if (FD_ISSET(i, &wfds)) {
@@ -1898,6 +1917,8 @@ DoCommand(int ufd)
 			    (opt = strtok(NULL, " \t\n")) != NULL) {
 			    if (SetCommand(fo, cmd, opt, &cmdErr) == 0) {
 				CheckConfigOptions(1);
+				/* readerthreads may have changed */
+				MaxConnects = DOpts.ReaderThreads * DOpts.ReaderForks;
 				fprintf(fo, "Set '%s' to '%s'\n", cmd, opt);
 			    } else if (cmdErr == 1) {
 				fprintf(fo, "Invalid config command: %s %s\n",
@@ -2008,7 +2029,15 @@ TrySendDns(int fd, struct sockaddr_in *rsin, DnsRes *dres)
     if (best != NULL) {
 	DnsReq dreq;
 
-	++NumActive;
+	/*
+	 * A new client while no reader slot is free, or while others wait
+	 * for one: it may be a feed.  It holds no slot during its lookup;
+	 * HandleDnsThread() counts it.
+	 */
+	best->d_NoSlot = (dres == NULL &&
+			    (SlotQ.ql_Head != NULL || !SlotForNew()));
+	if (!best->d_NoSlot)
+	    ++NumActive;
 	++NumPending;
 	++best->d_Count;
 
@@ -2085,7 +2114,8 @@ TrySendDns(int fd, struct sockaddr_in *rsin, DnsRes *dres)
 	    best->d_FdPend = -1;
 	    --best->d_Count;
 	    --NumPending;
-	    --NumActive;
+	    if (!best->d_NoSlot)
+		--NumActive;
 	    if (DnsSockType != SOCK_SEQPACKET) {
 		best->d_Dead = 1;
 		if (best->d_Pid > 0)
@@ -2495,6 +2525,7 @@ DnsQAdd(DnsQList *ql, int fd, struct sockaddr_in *rsin, DnsRes *dres, int known)
 	dq->dq_Res = *dres;
     dq->dq_When = MonoMs();
     dq->dq_Known = known;
+    dq->dq_Sent = 0;
     *ql->ql_Tail = dq;
     ql->ql_Tail = &dq->dq_Next;
     ++ql->ql_Len;
@@ -2676,6 +2707,8 @@ DnsQDispatch(DnsQList *ql)
     while ((dq = ql->ql_Head) != NULL) {
 	char c;
 
+	if (ql == &SlotQ && !SlotForNew())
+	    return(1);		/* there may be a worker, but no slot */
 	if (recv(dq->dq_Fd, &c, 1, MSG_PEEK | MSG_DONTWAIT) == 0) {
 	    /* the client closed while waiting */
 	    close(dq->dq_Fd);
@@ -2690,18 +2723,128 @@ DnsQDispatch(DnsQList *ql)
     return(1);
 }
 
+/*
+ * Let a reader for whom there is no slot wait for one.  When there is one,
+ * DnsQueueRun() gives the client to a DNS worker again, as dreader.access may
+ * have changed by then; the names found now are kept.  Returns 0 if it may
+ * not wait: readerdnsqueue readers wait already, descriptors run short, or as
+ * many from its address wait as its maxconnperhost allows sessions (a proxy's
+ * address stands for many clients and has no such limit).
+ */
+static int
+SlotQAdd(ForkDesc *desc, const DnsRes *dres)
+{
+    const DnsQ *dq;
+    DnsRes res;
+    int hlimit = dres->dr_ReaderDef->rd_MaxConnPerHost;
+    int n = 0;
+
+    if (dres->dr_Flags & (DF_USEPROXIED|DF_HAPROXY))
+	hlimit = 0;
+    else if (hlimit < 0)
+	hlimit = READER_MAXCONNPERHOST;
+    for (dq = SlotQ.ql_Head; dq != NULL; dq = dq->dq_Next)
+	n += DnsCacheSameAddr((struct sockaddr *)&dq->dq_RSin,
+				(struct sockaddr *)&desc->d_SaveRSin);
+    if (SlotQ.ql_Len >= DOpts.ReaderDnsQueue || desc->d_FdPend >= DnsQFdCap ||
+	    (hlimit && n >= hlimit))
+	return(0);
+    bzero(&res, sizeof(res));
+    res.dr_Lookup = dres->dr_Lookup;
+    memcpy(res.dr_RevHost, dres->dr_RevHost, sizeof(res.dr_RevHost));
+    res.dr_LookupAddr = dres->dr_LookupAddr;
+    if (!DnsQAdd(&SlotQ, desc->d_FdPend, (void *)&desc->d_SaveRSin, &res, 1))
+	return(0);
+    if (SlotWaited++ == 0)
+	logit(LOG_NOTICE, "all %d reader slots are taken, new readers wait for one",
+	    NumReaderForks * DOpts.ReaderThreads);
+    return(1);
+}
+
+/*
+ * select() watches the clients in SlotQ too, so that one that goes away
+ * leaves the queue at once.  One that has sent something keeps its place and
+ * is not watched any more: what it sent stays unread, so select() would
+ * return for it every time.  Returns the first argument for select().
+ */
+static int
+SlotQWatch(fd_set *rfds)
+{
+    const DnsQ *dq;
+    int n = MaxFds;
+
+    for (dq = SlotQ.ql_Head; dq != NULL; dq = dq->dq_Next) {
+	if (dq->dq_Sent)
+	    continue;
+	FD_SET(dq->dq_Fd, rfds);
+	if (n <= dq->dq_Fd)
+	    n = dq->dq_Fd + 1;
+    }
+    return(n);
+}
+
+static void
+SlotQGone(fd_set *rfds)
+{
+    DnsQ **pdq = &SlotQ.ql_Head;
+    DnsQ *dq;
+
+    while ((dq = *pdq) != NULL) {
+	if (!dq->dq_Sent && FD_ISSET(dq->dq_Fd, rfds)) {
+	    char c;
+	    int n = recv(dq->dq_Fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
+
+	    FD_CLR(dq->dq_Fd, rfds);
+	    if (n == 0 || (n < 0 && errno != EINTR && errno != EAGAIN &&
+			    errno != EWOULDBLOCK)) {
+		close(dq->dq_Fd);
+		DnsQRemove(&SlotQ, pdq);
+		continue;
+	    }
+	    dq->dq_Sent = (n > 0);
+	}
+	pdq = &dq->dq_Next;
+    }
+}
+
+/*
+ * When dreaderd exits, the clients in SlotQ get a 400.  Else log once that
+ * there are free slots again: when none was missing for 10 seconds, so a
+ * server that is just about full does not fill its log.
+ */
+static void
+SlotQTick(double now)
+{
+    static double missing;	/* MonoMs(): no slot was free then */
+
+    while (Exiting && SlotQ.ql_Head != NULL) {
+	DnsTooBusy(SlotQ.ql_Head->dq_Fd);
+	DnsQRemove(&SlotQ, &SlotQ.ql_Head);
+    }
+    if (SlotWaited == 0)
+	return;
+    if (SlotQ.ql_Head != NULL || !ReaderSlotsFree()) {
+	missing = now;
+    } else if (now - missing >= 10 * 1000) {
+	logit(LOG_NOTICE, "reader slots are free again, %d readers had to wait for one",
+	    SlotWaited);
+	SlotWaited = 0;
+    }
+}
+
 void
 DnsQueueRun(void)
 {
     double now;
 
     DnsRefuseFlush();
-    if (DnsQAuth.ql_Head == NULL && DnsQNew.ql_Head == NULL)
+    if (DnsQAuth.ql_Head == NULL && DnsQNew.ql_Head == NULL && SlotWaited == 0)
 	return;
     now = MonoMs();
     DnsQExpire(&DnsQAuth, now);
     DnsQExpire(&DnsQNew, now);
-    if (DnsQDispatch(&DnsQAuth))
+    SlotQTick(now);
+    if (DnsQDispatch(&DnsQAuth) && DnsQDispatch(&SlotQ))
 	DnsQDispatch(&DnsQNew);
     if (DnsEstChanged && DnsQNew.ql_Head != NULL)
 	DnsQTrim(now);
@@ -2927,6 +3070,42 @@ ReaderSlotsUsed(void)
 }
 
 /*
+ * No reader slot is free: accept clients all the same, because a feed may be
+ * among them and a feed-only process has room for it?  Only while no client
+ * waits for a DNS worker and at most half of the workers get busy by it: the
+ * others stay in the listen backlog, and logins find a worker.
+ */
+static int
+FeedMayConnect(void)
+{
+    return(NumPending * 2 < NumDnsForks && DnsQAuth.ql_Head == NULL &&
+	    DnsQNew.ql_Head == NULL &&
+	    FindLeastUsedThread(THREAD_FEEDER, DOpts.ReaderThreads, 0, NULL, -1, NULL, NULL) != NULL);
+}
+
+/*
+ * Is there a reader slot for a client that has none?  A login or a proxied
+ * client that waits for a DNS worker is not in NumActive for that time, but
+ * needs its slot again: that one is not free.
+ *
+ * Without feed-only processes nobody is accepted while the slots are taken,
+ * and without reader processes a reader gets a 400: no client waits then.
+ */
+static int
+SlotForNew(void)
+{
+    const DnsQ *dq;
+    int used;
+
+    if (DOpts.ReaderFeedForks == 0 || DOpts.ReaderForks == 0)
+	return(1);
+    used = ReaderSlotsUsed() + DnsQAuth.ql_Len;
+    for (dq = DnsQNew.ql_Head; dq != NULL; dq = dq->dq_Next)
+	used += dq->dq_HasRes;
+    return(used < NumReaderForks * DOpts.ReaderThreads);
+}
+
+/*
  * The picked reader has a queue (its socket is full): prefer the least
  * used reader without one, else keep to the least used of all.
  */
@@ -3131,9 +3310,10 @@ ReaderOutDrop(ForkDesc *reader)
 
 /*
  * In a new child of the main process: close the client descriptors the
- * main process holds for later (queued for a reader or a DNS worker, or
- * waiting for a delayed close).  A copy left open in the child would keep
- * the connection open after the reader and the main process closed theirs.
+ * main process holds for later (queued for a reader, a DNS worker or a
+ * reader slot, or waiting for a delayed close).  A copy left open in the
+ * child would keep the connection open after the reader and the main process
+ * closed theirs.
  */
 static void
 CloseQueuedFds(void)
@@ -3154,6 +3334,8 @@ CloseQueuedFds(void)
 	close(dq->dq_Fd);
     for (dq = DnsQNew.ql_Head; dq != NULL; dq = dq->dq_Next)
 	close(dq->dq_Fd);
+    for (dq = SlotQ.ql_Head; dq != NULL; dq = dq->dq_Next)
+	close(dq->dq_Fd);
     for (pc = NeedClosing; pc != NULL; pc = pc->next)
 	if (pc->fd >= 0)
 	    close(pc->fd);
@@ -3169,6 +3351,7 @@ HandleDnsThread(ForkDesc *desc)
     const char *error2 = NULL;
     const char *vsname = "-";	/* only known once SetAuthDetails() ran */
     char errbuf[1024], *p;
+    int noslot = 0;		/* a new client, and there is no reader slot */
     int r;
 #ifdef READER_BAN_LISTS
     int bantime;
@@ -3201,6 +3384,11 @@ HandleDnsThread(ForkDesc *desc)
     }
     --desc->d_Count;
     --NumPending;
+    if (desc->d_NoSlot) {
+	/* one may be free by now, but the readers that wait go first */
+	noslot = (SlotQ.ql_Head != NULL || !SlotForNew());
+	++NumActive;
+    }
 
     /* worker time, for DnsQAdmit() */
     DnsSample(desc->d_SendKnown, MonoMs() - desc->d_SendMs);
@@ -3333,7 +3521,7 @@ HandleDnsThread(ForkDesc *desc)
             snprintf(errbuf, sizeof(errbuf), "180 %s status: connect=%d failed=%d dns=%d/%d act=%d/%d\r\n", dres.dr_VServerDef->vs_HostName,
 		    ConnectCount, FailCount, 
 		    NumPending, DOpts.ReaderDns,
-		    ReaderSlotsUsed(), MaxConnects
+		    ReaderSlotsUsed() - noslot, MaxConnects
 		    );
 	    WriteBestEffort(desc->d_FdPend, errbuf, strlen(errbuf));
 	    close(desc->d_FdPend);
@@ -3355,6 +3543,12 @@ HandleDnsThread(ForkDesc *desc)
 	    if (reader != NULL && reader->d_OutQ != NULL)
 		reader = PickReader(THREAD_FEEDER);
 	    dres.dr_Flags |= DF_FEEDONLY;
+	} else if (noslot) {
+	    if (SlotQAdd(desc, &dres)) {
+		desc->d_FdPend = -1;
+		--NumActive;
+		return;
+	    }
 	} else {
 	    reader = FindLeastUsedThread(THREAD_READER, DOpts.ReaderThreads, 0, &RandCounter, -1, NULL, NULL);
 	    if (reader != NULL && reader->d_OutQ != NULL)
@@ -3599,7 +3793,8 @@ HandleDnsThread(ForkDesc *desc)
 		error2
 	    );
 	}
-	if (!DelayedClose) {
+	/* the number of those without a slot has no limit but descriptors */
+	if (!DelayedClose || (noslot && desc->d_FdPend >= DnsQFdCap)) {
 	    WriteBestEffort(desc->d_FdPend, error1, strlen(error1));
 	    close(desc->d_FdPend);
 	    desc->d_FdPend = -1;
@@ -3624,7 +3819,9 @@ HandleDnsThread(ForkDesc *desc)
 	strncpy(pc->msgbuf, error1, sizeof(pc->msgbuf) - 1);
 	pc->msgbuf[sizeof(pc->msgbuf) - 1] = '\0';
 	pc->when = time(NULL) + DelayedClose;
-	pc->quickclose = 0;
+	pc->quickclose = noslot;	/* 1: not in NumActive */
+	if (noslot)
+	    --NumActive;
 	pc->next = NULL;
 	desc->d_FdPend = -1;
 	deleteDnsResHash(&dres, desc);
