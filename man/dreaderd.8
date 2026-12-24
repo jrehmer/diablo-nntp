@@ -417,6 +417,15 @@ for debugging: a reader or DNS process that crashes (SIGSEGV and the
 like) stays alive instead of exiting, so a debugger can be attached.
 
 .PP
+.B \-t
+check dreader.access and exit.  dreaderd reads the file as at a start with
+the same options and prints its errors.  The exit status is 1 when
+dreaderd would not start with the file or cannot read it, else 0.
+Nothing is changed or logged, except messages about diablo.config itself,
+so another dreaderd may run.  The accessfile of a vserverdef is not
+checked.
+
+.PP
 .B \-V
 print the version and exit.
 

@@ -3,6 +3,8 @@ TestAccessBackendAnswerOfItsLine 0.60
 TestAccessCacheAuthDefLayout 0.07
 TestAccessCacheOldLDAPAuthdefRefused 0.08
 TestAccessCacheWithStdinClosed 0.27
+TestAccessCheckNotLogged 0.30
+TestAccessCheckOption 0.09
 TestAccessDefUnknownOption 0.79
 TestAccessDenyOptions 5.29
 TestAccessDenyOptionsBackendReaderdef 5.04
@@ -422,6 +424,7 @@ TestDhisexpireWriterTimeout 1.02
 TestDhistorySaveBiweeklyAtrim 0.09
 TestDhistorySaveDumphist 0.12
 TestDhistorySaveDumphistNoDir 0.04
+TestDiabloCtlAccessCheck 6.47
 TestDiabloCtlActiveFileDetails 0.36
 TestDiabloCtlActiveFileReading 1.02
 TestDiabloCtlChecks 4.12
@@ -830,6 +833,18 @@ TestHistoryOpenBadHeaderSizes 0.05
 TestHistoryOpenDuringDhisexpireFailure 3.17
 TestHistoryOpenWaitsForFastWriter 0.05
 TestHistoryReadOnlyWaitsForCreator 0.04
+TestHistoryRebuildArticleInText 5.00
+TestHistoryRebuildCutByFewBytes 1.80
+TestHistoryRebuildCutLastArticle 13.80
+TestHistoryRebuildDamagedArticle 17.00
+TestHistoryRebuildFeederPlaces 1.80
+TestHistoryRebuildHistoryNotWritten 1.20
+TestHistoryRebuildLongerRest8Bit 0.20
+TestHistoryRebuildNamedDirectory 3.00
+TestHistoryRebuildOldFormat 1.60
+TestHistoryRebuildReadsInsideFile 0.20
+TestHistoryRebuildSpooldirs 1.80
+TestHistoryRebuildUnreadable 3.10
 TestHistoryReopenAfterSwap 0.03
 TestHistoryUpdateDuringDhisexpire 2.37
 TestHistoryUpdateLockFailure 1.12

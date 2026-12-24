@@ -320,7 +320,7 @@ Usage(void)
     fprintf(stderr, "                [-f val] [-h hostname ] [-M readerprocs ] [-N readthreads]\n");
     fprintf(stderr, "                [-P [bindip:]port ]\n");
     fprintf(stderr, "                [-r rtstatusfile ] [ -S[T|R]# ] [-s statusline ]\n");
-    fprintf(stderr, "                [ -V ] [-X xrefhost ] [ -x xrefslavehost ] [ -Z ]\n");
+    fprintf(stderr, "                [ -t ] [ -V ] [-X xrefhost ] [ -x xrefslavehost ] [ -Z ]\n");
     fprintf(stderr, "\n");
     fprintf(stderr, "where:\n");
     fprintf(stderr, "   -p pathhost      Set the default Path: entry for this host:\n");
@@ -340,6 +340,7 @@ Usage(void)
     fprintf(stderr, "   -r rtstatusfile  Set the filename to store realtime status data\n");
     fprintf(stderr, "   -S[T:R]#         Set TCP rx/tx buffer sizes\n");
     fprintf(stderr, "   -s statusline    Use this area of process space to write status data\n");
+    fprintf(stderr, "   -t               Only check dreader.access, start nothing\n");
     fprintf(stderr, "   -V               Print version\n");
     fprintf(stderr, "   -X               Set the default Xref: hostname shown to clients\n");
     fprintf(stderr, "   -x               Set the Xref: hostname that must match incoming\n");
@@ -543,6 +544,23 @@ main(int ac, char **av)
 	    ptr = (*ptr) ? ptr : av[++i];
 	    SetStatusLine(ptr, strlen(ptr));
 	    break;
+	case 't':
+	    AccessCheck = 1;
+	    /*
+	     * A check is not logged, stderr has its errors.  A log that a
+	     * line of diablo.config has opened by now ends here.  When that
+	     * made a new file as root, news gets it, as at a start.
+	     */
+	    {
+		struct passwd *pw = getpwnam("news");
+		struct group *gr = getgrnam("news");
+
+		if (pw != NULL && gr != NULL)
+		    ChownGeneralLog(pw->pw_uid, gr->gr_gid);
+	    }
+	    GeneralLogPat = "NONE";
+	    CloseLog(NULL, 1);
+	    break;
 	case 'V':
 	    PrintVersion();
 	    break;
@@ -681,7 +699,9 @@ main(int ac, char **av)
      * bind to our socket prior to changing uid/gid
      */
 
-    if (passedfd < 0)
+    if (AccessCheck) {
+	/* -t opens no port */
+    } else if (passedfd < 0)
     {
 	BindList *bl;
 
@@ -831,7 +851,7 @@ main(int ac, char **av)
      * Fork if not in debug mode and detach from terminal
      */
 
-    if (DebugOpt == 0) {
+    if (DebugOpt == 0 && !AccessCheck) {
 	pid_t pid;
 	int fd;
 	int fds[2];
@@ -915,17 +935,17 @@ main(int ac, char **av)
          */
         if (geteuid() == 0) {
             if (setgroups(1, &gid) < 0) {
-                syslog(LOG_CRIT, "Unable to set supplementary groups to news: %s",
+                logit(LOG_CRIT, "Unable to set supplementary groups to news: %s",
                        strerror(errno));
                 exit(1);
             }
             if (setgid(gr->gr_gid) < 0) {
-                syslog(LOG_CRIT, "Unable to set group ID to news: %s",
+                logit(LOG_CRIT, "Unable to set group ID to news: %s",
                        strerror(errno));
                 exit(1);
             }
             if (setuid(pw->pw_uid) < 0) {
-                syslog(LOG_CRIT, "Unable to set user ID to news: %s",
+                logit(LOG_CRIT, "Unable to set user ID to news: %s",
                        strerror(errno));
                 exit(1);
             }
@@ -933,7 +953,7 @@ main(int ac, char **av)
     }
 
 #ifdef	USE_PRCTL
-    {
+    if (!AccessCheck) {		/* the core files of a daemon */
 	struct rlimit rlp = { RLIM_INFINITY, RLIM_INFINITY };
 
 	if (setrlimit(RLIMIT_CORE, &rlp) < 0) {
@@ -976,6 +996,17 @@ main(int ac, char **av)
 	strdupfree(&DOpts.ReaderXRefHost, DOpts.ReaderPathHost, NULL);
     if (DOpts.ReaderXRefHost == NULL)
 	strdupfree(&DOpts.ReaderXRefHost, DOpts.ReaderHostName, NULL);
+
+    /*
+     * -t: read dreader.access as a start does, with the user and the names a
+     * start has here, before anything is written: a dreaderd may run (D-535)
+     */
+    if (AccessCheck) {
+	InstallAccessCache();
+	if (AccessStart == 0)
+	    printf("dreaderd: a start would accept %s\n", PatLibExpand(DReaderAccessPat));
+	exit(AccessStart ? 1 : 0);
+    }
 
     /*
      * Setup realtime status file name and remove file in case

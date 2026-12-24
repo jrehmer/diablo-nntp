@@ -61,6 +61,8 @@ tried.  The checks:
 		diablo only with "active" on or naming the file in diablo.config)
 		exists, and is not older than DIABLO_ACTIVE_MAXAGE hours when
 		that is set.
+  access rules	dreaderd only: a start would accept dreader.access
+		("dreaderd -t" prints the errors).
   unclean stop	the pid file is left, no process runs, and the daemon's log
 		has not changed for DIABLO_MAX_DOWNTIME minutes (off unless set).
   history	not a failure when missing: diablo makes a new one, which is

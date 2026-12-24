@@ -33,7 +33,8 @@ the news group or relax that one file.
 Starting the daemons at boot: samples/init/ has a systemd unit, FreeBSD rc.d
 scripts, an SMF manifest for illumos/SmartOS and SysV init scripts; they only
 call adm/diablo-ctl, whose settings (diablo-ctl.conf) also switch on checks
-before a start (mounts, history, active file, unclean shutdown) and an
+before a start (mounts, history, active file, unclean shutdown, and for
+dreaderd the errors in dreader.access) and an
 optional dkp trim of the active file.  The checks are on by default and a start
 is refused when one fails, for example dreaderd without an active file at a
 site set up by hand: create it (README.READER) or start once with

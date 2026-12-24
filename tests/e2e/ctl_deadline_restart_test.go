@@ -46,6 +46,7 @@ esac
 `, 0700)
 	for _, name := range []string{"diablo", "dreaderd"} {
 		f.put(t, "bin/"+name, `#!/bin/sh
+[ "$1" = -t ] && exit 0 # the check of dreader.access before a start (D-535)
 name=${0##*/}
 echo "start $name" >>"$CTL_FIXTURE/events"
 : >"$CTL_FIXTURE/running.$name"

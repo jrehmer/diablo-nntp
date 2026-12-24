@@ -13,7 +13,14 @@
  *
  *	NOTE:  File specifications must be in the form of D.directory for
  *	a spool directory, or D.directory/B.file for a spool file in order
- *	for diloadfromspool to figure out the history file fields.
+ *	for diloadfromspool to figure out the history file fields.  On a
+ *	spool object with spooldirs N.xx/ may come before either.
+ *
+ *	The spool is data from disk, and after a crash some of it can be
+ *	damaged.  An article that is not whole is left out, with the rest of
+ *	its file, and reported on standard error (artFailed()), and the exit
+ *	status stays 0.  When
+ *	something could not be read or written at all, it is 1.
  *
  * (c)Copyright 1998, Matthew Dillon, All Rights Reserved.  Refer to
  *    the COPYRIGHT file in the base directory of this distribution 
@@ -41,6 +48,9 @@ char msgId[MAXMSGIDLEN];
 char newsgroups[16384];
 uint32 GmtStart = 0;
 uint32 GmtEnd = 0;
+const char *HistName;		/* the history file the entries go to */
+int LoadFailed = 0;		/* something could not be read: exit status 1 */
+int DamageCount = 0;		/* damaged places reported by artFailed() */
 
 void ScanSpoolObject(uint16 spoolobj);
 void ScanSpool(uint16 spoolobj);
@@ -51,6 +61,14 @@ void ScanSpoolFileMapOld(const char *base, int bytes, int gmt, int iter, char *d
 void DoArticle(History *h, const char *id, char *nglist, char *dist,
 		char *npath, int headOnly, char *artType, char *cSize);
 int strSort(const void *s1, const void *s2);
+static void addFile(char *name);
+static int spoolName(const char *name, int *gmt, int *iter);
+static uint16 spoolOfName(const char *name, int gmt, uint16 spoolobj);
+static void readFailed(const char *path, uint16 spoolobj);
+static void loadDirectory(char *dpath, int gmt, uint16 spoolobj);
+static void artFailed(const char *fpath, uint16 spoolobj, int b, int rest, const char *what, const char *why);
+static int spoolArtStart(const char *base, int bytes, int b);
+static const char *spoolArtBad(const char *base, int bytes, int b, SpoolArtHdr *ah, int *next);
 
 void
 Usage(void)
@@ -121,6 +139,10 @@ main(int ac, char **av)
     LoadDiabloConfig(ac, av);
 
     FileAry = calloc(FileMax, sizeof(char *));
+    if (FileAry == NULL) {
+	perror("calloc");
+	exit(1);
+    }
 
     {
 	int i;
@@ -129,11 +151,7 @@ main(int ac, char **av)
 	    char *ptr = av[i];
 
 	    if (*ptr != '-') {
-		if (FileIdx == FileMax) {
-		    FileMax = FileMax * 2;
-		    FileAry = realloc(FileAry, sizeof(char *) * FileMax);
-		}
-		FileAry[FileIdx++] = ptr;
+		addFile(ptr);
 		continue;
 	    }
 	    ptr += 2;
@@ -174,7 +192,20 @@ main(int ac, char **av)
 		QuietOpt = 1;
 		break;
 	    case 'S':
-		spoolObj = (*ptr) ? strtol(ptr, NULL, 10) : strtol(av[++i], NULL, 10);
+		{
+		    const char *arg = (*ptr) ? ptr : av[++i];
+		    char *end;
+		    long n;
+
+		    if (arg == NULL || !isdigit((unsigned char)*arg) ||
+			(n = strtol(arg, &end, 10)) >= MAX_SPOOL_OBJECTS ||
+			*end != 0) {
+			fprintf(stderr, "-S needs the number of a spool object (0 to %d), not \"%s\"\n",
+			    MAX_SPOOL_OBJECTS - 1, (arg != NULL) ? arg : "");
+			exit(1);
+		    }
+		    spoolObj = n;
+		}
 		break;
 	    case 't':
 		    if (*ptr == 'b') {
@@ -243,17 +274,51 @@ main(int ac, char **av)
 
     LoadSpoolCtl(0, 1);
 
+    if (spoolObj != (uint16)-1 &&
+			GetSpoolPath(spoolObj, 0, ARTFILE_DIR) == NULL) {
+	fprintf(stderr, "There is no spool object %d in dspool.ctl\n",
+							(int)spoolObj);
+	exit(1);
+    }
+
+    /*
+     * The name D.xxxxxxxx does not say which spool object the directory
+     * belongs to, and a history entry with the wrong one leads nowhere.
+     * Without -S the object is looked up; the one of -S must have the
+     * directory.  That is before the history is opened: nothing is written
+     * when it is not so for one name.
+     */
+    {
+	int i;
+
+	for (i = 0; i < FileIdx; ++i) {
+	    struct stat st;
+	    int gmt;
+
+	    if (stat(FileAry[i], &st) == 0 &&
+			spoolName(FileAry[i], &gmt, NULL) &&
+			spoolOfName(FileAry[i], gmt, spoolObj) == (uint16)-1) {
+		char why[80] = "no spool object in dspool.ctl has this directory";
+
+		if (spoolObj != (uint16)-1)
+		    snprintf(why, sizeof(why), "spool object %02d in dspool.ctl does not have this directory", spoolObj);
+		fprintf(stderr, "Unable to load %s: %s. Nothing was loaded. To load this time from a spool object, use -S <object> -tb D.%08x -te D.%08x\n",
+			FileAry[i], why, gmt, gmt);
+		exit(1);
+	    }
+	}
+    }
+
     if (RequeueOpt) {
 	ForReal = 0;
 	QuietOpt = 1;
     } else {
 
-	/*
-	 * historyFileName can be NULL and causes the default dhistory path
-	 * to be used.
-	 */
+	/* without -F the default dhistory path is used */
 
-	HistoryOpen(historyFileName, flags);
+	HistName = (historyFileName != NULL) ? historyFileName :
+					strdup(PatDbExpand(DHistoryPat));
+	HistoryOpen(HistName, flags);
     }
 
     {
@@ -261,53 +326,188 @@ main(int ac, char **av)
 
 	for (i = 0; i < FileIdx; ++i) {
 	    struct stat st;
+	    uint16 so = (uint16)-1;
+	    int t;
 
 	    if (VerboseOpt > 1)
 		printf("Check: %s\n", FileAry[i]);
 
+	    if (spoolName(FileAry[i], &t, NULL))
+		so = spoolOfName(FileAry[i], t, spoolObj);
 	    if (stat(FileAry[i], &st) == 0) {
-		if (S_ISDIR(st.st_mode)) {
+		if (so == (uint16)-1 && spoolName(FileAry[i], &t, NULL)) {
+		    /* moved here since it was looked up above */
+		    fprintf(stderr, "Unable to load %s: no spool object has it\n",
+								FileAry[i]);
+		    LoadFailed = 1;
+		} else if (S_ISDIR(st.st_mode)) {
 		    int gmt;
 
-		    if (sscanf(FileAry[i], "D.%x", &gmt) == 1) {
-			ScanSpoolDirectory(FileAry[i], gmt, spoolObj);
+		    if (spoolName(FileAry[i], &gmt, NULL)) {
+			ScanSpoolDirectory(FileAry[i], gmt, so);
 		    } else {
 			fprintf(stderr, "Illegal path format for dir: %s\n",
 								FileAry[i]);
+			LoadFailed = 1;
 		    }
 		} else {
 		    int gmt;
 		    int iter;
 
-		    if (sscanf(FileAry[i], "D.%x/B.%x", &gmt, &iter) == 2) {
-			ScanSpoolFile(FileAry[i], gmt, iter, spoolObj);
+		    if (spoolName(FileAry[i], &gmt, &iter)) {
+			ScanSpoolFile(FileAry[i], gmt, iter, so);
 		    } else {
 			fprintf(stderr, "Illegal path format for file: %s\n",
 								FileAry[i]);
+			LoadFailed = 1;
 		    }
 		}
 	    } else {
-		printf("Unable to stat: %s (%s)\n", FileAry[i], strerror(errno));
+		fprintf(stderr, "Unable to stat: %s (%s)\n", FileAry[i], strerror(errno));
+		LoadFailed = 1;
 	    }
 	}
     }
     if (aflag || spoolObj != (uint16)-1) {
+	FileIdx = 0;		/* done with the names */
 	ScanSpoolObject(spoolObj);
     }
+    if (DamageCount)
+	fprintf(stderr, "diload: %d damaged places in spool files (the lines with Failed), nothing was loaded from there\n",
+							DamageCount);
+    if (LoadFailed)
+	fprintf(stderr, "diload: not everything could be read (see above): %s is not complete\n",
+			RequeueOpt ? "the list" : "the history");
     printf("diload: %d/%d entries loaded (%d duplicate)\n", LoadCount,
 					LoadCount + LoadDupCount, LoadDupCount);
 
     if (!RequeueOpt) 
     {
-	int r = HistoryClose();
-
-	if (r == RCOK)
-	    return(0);
-	else
+	if (HistoryClose() != RCOK) {
+	    fprintf(stderr, "Unable to write the hash table of %s: %s. This history cannot be used\n",
+						HistName, strerror(errno));
 	    return(1);
+	}
+    } else if (fflush(stdout) != 0 || ferror(stdout)) {
+	/* what was still in the buffer (see DoArticle()) */
+	fprintf(stderr, "Unable to write the list: %s\n", strerror(errno));
+	return(1);
     }
-    return(0);
+    return(LoadFailed);
     /* not reached */
+}
+
+/*
+ * addFile() - append a name to FileAry
+ */
+static void
+addFile(char *name)
+{
+    if (FileIdx == FileMax) {
+	FileMax = FileMax * 2;
+	FileAry = realloc(FileAry, FileMax * sizeof(char *));
+    }
+    if (FileAry == NULL || name == NULL) {
+	perror("Unable to list the spool directories");
+	exit(1);
+    }
+    FileAry[FileIdx++] = name;
+}
+
+/*
+ * spoolName() - get the time from the name of a spool directory on the
+ *		 command line: D.xxxxxxxx or, on a spool object with
+ *		 spooldirs, N.xx/D.xxxxxxxx.  With iter the name is that of a
+ *		 spool file in it (/B.xxxx).  Returns 0 for any other form.
+ */
+static int
+spoolName(const char *name, int *gmt, int *iter)
+{
+    const char *p;
+    int sd;
+
+    if (sscanf(name, "N.%x", &sd) == 1 && (p = strchr(name, '/')) != NULL)
+	name = p + 1;
+    if (iter == NULL)
+	return(sscanf(name, "D.%x", gmt) == 1);
+    return(sscanf(name, "D.%x/B.%x", gmt, iter) == 2);
+}
+
+/*
+ * spoolOfName() - the spool object of a spool directory, or of a file in it.
+ *		   It is the one whose directory for the time gmt, where the
+ *		   feeder looks for the articles (below N.xx with spooldirs),
+ *		   is that same directory.  With spoolobj only this object
+ *		   is looked at, else ((uint16)-1) all of them.  Returns
+ *		   (uint16)-1 if there is none.
+ */
+static uint16
+spoolOfName(const char *name, int gmt, uint16 spoolobj)
+{
+    char path[PATH_MAX];
+    struct stat st;
+    struct stat st2;
+    char *p;
+    int i;
+
+    snprintf(path, sizeof(path), "%s", name);
+    if (stat(path, &st) != 0)
+	return((uint16)-1);
+    if (!S_ISDIR(st.st_mode) && (p = strrchr(path, '/')) != NULL) {
+	*p = 0;
+	if (stat(path, &st) != 0)
+	    return((uint16)-1);
+    }
+    /* not with GetNextSpool(): ScanSpoolObject() is in the middle of that */
+    for (i = 0; i < MAX_SPOOL_OBJECTS; ++i) {
+	History h = { 0 };
+
+	if ((spoolobj != (uint16)-1 && spoolobj != i) ||
+				GetSpoolPath(i, gmt, ARTFILE_DIR) == NULL)
+	    continue;
+	h.exp = 100 + i;
+	h.gmt = gmt;
+	ArticleFileName(path, sizeof(path), &h, ARTFILE_DIR);
+	if (stat(path, &st2) == 0 && st2.st_dev == st.st_dev &&
+						st2.st_ino == st.st_ino)
+	    return(i);
+    }
+    return((uint16)-1);
+}
+
+/*
+ * readFailed() - report a directory or file of the spool that cannot be
+ *		  read, with errno.  The rest is still loaded, but the exit
+ *		  status is 1.  One that is gone since it was listed is no
+ *		  failure: dexpire may run at the same time.
+ */
+static void
+readFailed(const char *path, uint16 spoolobj)
+{
+    if (errno == ENOENT) {
+	fprintf(stderr, "Not read: %s (spool %02d): it was removed meanwhile\n",
+							path, spoolobj);
+	return;
+    }
+    fprintf(stderr, "Unable to read %s (spool %02d): %s\n", path, spoolobj,
+							strerror(errno));
+    LoadFailed = 1;
+}
+
+/*
+ * artFailed() - report a damaged article at offset b of a spool file: it is
+ *		 not loaded and, with rest, neither is what follows it in the
+ *		 file.  This is one line on standard error, as the output of
+ *		 -Q is for drequeue.
+ */
+static void
+artFailed(const char *fpath, uint16 spoolobj, int b, int rest, const char *what, const char *why)
+{
+    fprintf(stderr, "\tFailed %s offset %d of %s (spool %02d)%s: %s%s%s\n",
+	rest ? "from" : "at", b, fpath, spoolobj,
+	rest ? ", the rest of the file is not loaded" : "",
+	what, why ? ": " : "", why ? why : "");
+    ++DamageCount;
 }
 
 void
@@ -324,9 +524,9 @@ ScanSpoolObject(uint16 spoolobj)
 	    if (path == NULL || !*path)
 		continue;
 	    if (chdir(PatExpand(SpoolHomePat)) == -1 || chdir(path) == -1) {
-		fprintf(stderr, "Unable to chdir(%s/%s): %s\n",
-				PatExpand(SpoolHomePat), path, strerror(errno));
-		exit(1);
+		readFailed(path, spoolnum);
+		LoadFailed = 1;		/* dexpire never removes this one */
+		continue;
 	    }
 
 	    ScanSpool(spoolnum);
@@ -349,7 +549,7 @@ ScanSpoolObject(uint16 spoolobj)
 	
 		    p = strstr(FileAry[i], "D.");
 		    if (p && sscanf(p, "D.%x", &gmt) == 1) {
-			ScanSpoolDirectory(FileAry[i], gmt, spoolnum);
+			loadDirectory(FileAry[i], gmt, spoolnum);
 		    }
 		}
 	    }
@@ -358,18 +558,46 @@ ScanSpoolObject(uint16 spoolobj)
     }
 }
 
+/*
+ * loadDirectory() - load a directory found below a spool object, if the
+ *		     feeder looks there for the articles of this object.  It
+ *		     can be one of another object (a spool object with
+ *		     spooldirs in path_spool, where spool 00 is too), which is
+ *		     then loaded with that one, or of none: spooldirs was
+ *		     changed after its articles were stored, for example.
+ */
+static void
+loadDirectory(char *dpath, int gmt, uint16 spoolobj)
+{
+    struct stat st;
+
+    if (spoolOfName(dpath, gmt, spoolobj) == spoolobj) {
+	ScanSpoolDirectory(dpath, gmt, spoolobj);
+    } else if (stat(dpath, &st) != 0) {
+	readFailed(dpath, spoolobj);
+    } else if (spoolOfName(dpath, gmt, (uint16)-1) == (uint16)-1) {
+	fprintf(stderr, "Unable to load %s (spool %02d): no spool object in dspool.ctl has this directory, the feeder would not find its articles\n",
+							dpath, spoolobj);
+	LoadFailed = 1;
+    }
+}
+
 void
 ScanSpool(uint16 spoolobj)
 {
     DIR *dir;
+    char cwd[PATH_MAX];
 
     if (VerboseOpt)
 	printf("Scanning spool %02d\n", spoolobj);
 
+    if (getcwd(cwd, sizeof(cwd)) == NULL)
+	strcpy(cwd, ".");
+
     if ((dir = opendir(".")) != NULL) {
 	den_t *den;
 
-	while ((den = readdir(dir)) != NULL) {
+	while ((errno = 0, den = readdir(dir)) != NULL) {
 	    int gmt;
 	    int sd;
 
@@ -377,25 +605,42 @@ ScanSpool(uint16 spoolobj)
 		if ((GmtStart != 0 && gmt < GmtStart) ||
 					(GmtEnd != 0 && gmt > GmtEnd))
 		    continue;
-		if (FileIdx == FileMax) {
-		    FileMax = FileMax * 2;
-		    FileAry = realloc(FileAry, FileMax * sizeof(char *));
-		}
-		FileAry[FileIdx++] = strdup(den->d_name);
+		addFile(strdup(den->d_name));
 	    } else if (sscanf(den->d_name, "N.%x", &sd) == 1) {
+		int i = FileIdx;
+
 		if (chdir(den->d_name) < 0) {
-		    fprintf(stderr, "Unable to chdir(%s): %s\n",
-					den->d_name, strerror(errno));
+		    readFailed(den->d_name, spoolobj);
 		    continue;
 		}
 		ScanSpool(spoolobj);
-		if (chdir("..") < 0) {
-		    fprintf(stderr, "Unable to chdir(..): %s\n", strerror(errno));
+		if (fchdir(dirfd(dir)) < 0) {
+		    fprintf(stderr, "Unable to chdir(%s): %s\n", cwd, strerror(errno));
 		    exit(1);
+		}
+		/*
+		 * The directories found in there are read from here, so
+		 * their names are N.xx/D.xxxxxxxx.
+		 */
+		for (; i < FileIdx; ++i) {
+		    size_t l = strlen(den->d_name) + strlen(FileAry[i]) + 2;
+		    char *name = malloc(l);
+
+		    if (name == NULL) {
+			perror("Unable to list the spool directories");
+			exit(1);
+		    }
+		    snprintf(name, l, "%s/%s", den->d_name, FileAry[i]);
+		    free(FileAry[i]);
+		    FileAry[i] = name;
 		}
 	    }
 	}
+	if (errno)
+	    readFailed(cwd, spoolobj);
 	closedir(dir);
+    } else {
+	readFailed(cwd, spoolobj);
     }
 }
 
@@ -414,7 +659,7 @@ ScanSpoolDirectory(char *dpath, int gmt, uint16 spoolobj)
 	den_t *den;
 	char path[PATH_MAX];
 
-	while ((den = readdir(dir)) != NULL) {
+	while ((errno = 0, den = readdir(dir)) != NULL) {
 	    int iter;
 
 	    if (gmt && sscanf(den->d_name, "B.%x", &iter) == 1) {
@@ -422,7 +667,11 @@ ScanSpoolDirectory(char *dpath, int gmt, uint16 spoolobj)
 		ScanSpoolFile(path, gmt, iter, spoolobj);
 	    }
 	}
+	if (errno)
+	    readFailed(dpath, spoolobj);
 	closedir(dir);
+    } else {
+	readFailed(dpath, spoolobj);
     }
 }
 
@@ -432,6 +681,7 @@ ScanSpoolFile(char *fpath, int gmt, int iter, uint16 spoolobj)
     int fd;
     char *base;
     int bytes;
+    int i;
     struct stat st;
 
     if (VerboseOpt)
@@ -439,11 +689,22 @@ ScanSpoolFile(char *fpath, int gmt, int iter, uint16 spoolobj)
 
     errno = 0;
     if ((fd = open(fpath, O_RDONLY)) < 0) {
-	printf("    %s\t%s\n", fpath, strerror(errno));
+	readFailed(fpath, spoolobj);
 	return;
     }
     if (fstat(fd, &st) < 0) {
-	printf("    %s\t%s\n", fpath, strerror(errno));
+	readFailed(fpath, spoolobj);
+	close(fd);
+	return;
+    }
+    /* a new file is empty until its first article is written */
+    if (st.st_size == 0) {
+	close(fd);
+	return;
+    }
+    if (st.st_size > 0x7FFFFFFF) {	/* diablo stops at SPOOL_MAX_FILE_SIZE */
+	errno = EFBIG;
+	readFailed(fpath, spoolobj);
 	close(fd);
 	return;
     }
@@ -451,7 +712,7 @@ ScanSpoolFile(char *fpath, int gmt, int iter, uint16 spoolobj)
 
     base = xmap(NULL, bytes, PROT_READ, MAP_SHARED, fd, 0);
     if (base == NULL) {
-	printf("    %s\t%s\n", fpath, strerror(errno));
+	readFailed(fpath, spoolobj);
 	close(fd);
 	return;
     }
@@ -459,8 +720,15 @@ ScanSpoolFile(char *fpath, int gmt, int iter, uint16 spoolobj)
     if (!QuietOpt)
 	printf("    %s: ", fpath);
 
-    if (bytes > 2 && (uint8)*base == (uint8)STORE_MAGIC1 &&
-				(uint8)*(base + 1) == (uint8)STORE_MAGIC2)
+    /*
+     * An article of the old format has nothing before it and starts with
+     * the name of its first header line.  Any other file is one of the
+     * present format, also when its beginning is damaged (zeros after a
+     * crash): text behind that must not be loaded as an old article.
+     */
+    for (i = 0; i < bytes && base[i] > ' ' && base[i] < 0x7f && base[i] != ':'; ++i)
+	;
+    if (i == 0 || i == bytes || base[i] != ':')
 	ScanSpoolFileMap(base, bytes, gmt, iter, fpath, spoolobj, fd);
     else
 	ScanSpoolFileMapOld(base, bytes, gmt, iter, fpath, spoolobj);
@@ -469,6 +737,78 @@ ScanSpoolFile(char *fpath, int gmt, int iter, uint16 spoolobj)
 	printf("\n");
     xunmap(base, bytes);
     close(fd);
+}
+
+/*
+ * spoolArtStart() - does the file end at b, or an article header start
+ *		     there?  (Of one at the last byte of the file only the
+ *		     first byte can be seen.)
+ */
+static int
+spoolArtStart(const char *base, int bytes, int b)
+{
+    return(b == bytes || ((uint8)base[b] == STORE_MAGIC1 &&
+		(b + 1 == bytes || (uint8)base[b + 1] == STORE_MAGIC2)));
+}
+
+/*
+ * spoolArtBad() - is there no whole article of the present format at offset b
+ *		   of a mapped spool file?  A whole one has a header as diablo
+ *		   writes it, whose lengths fit each other and the file, and a
+ *		   NUL at its end.  Returns NULL if there is one, with its
+ *		   header in *ah and the offset after its NUL in *next, else
+ *		   what is wrong.
+ */
+static const char *
+spoolArtBad(const char *base, int bytes, int b, SpoolArtHdr *ah, int *next)
+{
+    static const uint8 start[4] = {
+	STORE_MAGIC1, STORE_MAGIC2, STOREAPI_REVISION, sizeof(SpoolArtHdr)
+    };
+    uint32 left = bytes - b;
+    int gz;
+    int i;
+
+    if (!spoolArtStart(base, bytes, b))
+	return("no article header here");
+    if (left < sizeof(*ah))
+	return("the file ends inside the article header");
+    bcopy(base + b, ah, sizeof(*ah));
+    gz = (ah->StoreType & STORETYPE_GZIP) != 0;
+    if (ah->Version != STOREAPI_REVISION || ah->HeadLen != sizeof(*ah) ||
+	ah->ArtLen == 0 || ah->ArtLen >= SPOOL_MAX_FILE_SIZE ||
+	ah->ArtHdrLen > ah->ArtLen ||
+	(gz ? ah->StoreLen <= ah->HeadLen :
+	      ah->StoreLen != ah->HeadLen + ah->ArtLen + 1))
+	return("damaged article header");
+    /* StoreLen counts the NUL, but not for a compressed article */
+    if (ah->StoreLen > left || (gz && ah->StoreLen == left))
+	return("the file ends before the article does");
+    *next = b + ah->StoreLen + gz;
+    if (base[*next - 1] != 0)
+	return("no NUL after the article");
+    /*
+     * The next article starts here, or the file ends.  If not, the article
+     * can still be whole: diablo writes over an article that it has taken
+     * back, and what is left of a longer one stays behind the new one until
+     * the file is closed.  But when an article was cut off and others were
+     * appended, its length leads into one of these, and the NUL can be a
+     * zero in that one's header.  The first zero there comes behind the
+     * magic, the version, the header length and the type, so these stand
+     * just before the NUL then.  All of them are compared, as the first
+     * ones can also be text.  The data of a compressed article tell by
+     * themselves.
+     */
+    if (gz || spoolArtStart(base, bytes, *next))
+	return(NULL);
+    for (i = *next - (int)sizeof(*ah); i + (int)sizeof(start) < *next - 1; ++i) {
+	int type = (uint8)base[i + sizeof(start)] & ~STORETYPE_GZIP;
+
+	if (memcmp(base + i, start, sizeof(start)) == 0 &&
+		(type == STORETYPE_TEXT || type == STORETYPE_WIRE))
+	    return("the article is cut off");
+    }
+    return((base[*next - 2] == '\n') ? NULL : "the article is cut off");
 }
 
 void
@@ -484,27 +824,42 @@ ScanSpoolFileMap(const char *base, int bytes, int gmt, int iter, char *dpath, ui
     int headOnly;
 
     while (b < bytes) {
-	bcopy(base + b, &ah, sizeof(ah));
-	if ((uint8)ah.Magic1 != STORE_MAGIC1 ||
-					(uint8)ah.Magic2 != STORE_MAGIC2) {
-	    printf("\tFailed at offset %d: invalid header magic (%d:%d)\n", b,
-						ah.Magic1, ah.Magic2);
-	    ScanSpoolFileMapOld(base + b, bytes - b, gmt, iter, dpath, spoolobj);
-	    return;
+	const char *id;
+	const char *what;	/* what is wrong with the article */
+	const char *why = NULL;
+	char zbuf[256];
+	int next;		/* where the next article starts */
+
+	/*
+	 * Behind a damaged article nothing tells for sure where the next one
+	 * starts: a header can also be text.  So the rest of the file is
+	 * left out.  It gets no entry here, and with a new history the
+	 * feeder takes its articles again when a peer offers them.
+	 */
+	if ((what = spoolArtBad(base, bytes, b, &ah, &next)) != NULL) {
+	    artFailed(dpath, spoolobj, b, 1, what, NULL);
+	    break;
 	}
 	arthdrlen = ah.ArtHdrLen;
 	if (ah.StoreType & STORETYPE_GZIP) {
 	    gzFile gzf;
 	    long len = ah.ArtLen;
+	    int dfd;
 
-	    artbase = (char *)malloc(ah.ArtLen + 2);
-	    bzero(artbase, ah.ArtLen + 2);
+	    artbase = (char *)calloc(1, (size_t)ah.ArtLen + 2);
+	    if (artbase == NULL) {
+		readFailed(dpath, spoolobj);
+		b = next;
+		continue;
+	    }
 	    lseek(fd, b + ah.HeadLen, 0);
 	    /*
 	     * "G": gzip only.  In the auto-detect mode zlib 1.3.2 reads a
 	     * damaged first block as the end of an empty stream (D-347).
 	     */
-	    if ((gzf = gzdopen(dup(fd), "rG")) != NULL) {
+	    errno = 0;
+	    dfd = dup(fd);
+	    if (dfd >= 0 && (gzf = gzdopen(dfd, "rG")) != NULL) {
 		int n = gzread(gzf, artbase, len);
 		const char *zmsg;
 		/*
@@ -517,24 +872,50 @@ ScanSpoolFileMap(const char *base, int bytes, int gmt, int iter, char *dpath, ui
 					GzReadError(gzf, &zmsg);
 
 		if (n != len || zerr != Z_OK) {
-		    fprintf(stderr, "\tFailed at offset %d of %s: cannot uncompress the article: %s\n",
-			b, dpath, (zerr != Z_OK) ? zmsg : "it ends early");
+		    what = "cannot uncompress the article";
+		    /* a copy: gzclose() frees zlib's text */
+		    snprintf(zbuf, sizeof(zbuf), "%s",
+				(zerr != Z_OK) ? zmsg : "it ends early");
+		    why = zbuf;
 		    arthdrlen = 0;
+		    /* a read error or no memory: it may not be damaged */
+		    if (zerr == Z_ERRNO || zerr == Z_MEM_ERROR)
+			LoadFailed = 1;
 		}
 		gzclose(gzf);
 	    } else {
-		fprintf(stderr, "\tFailed at offset %d of %s: cannot uncompress the article: %s\n",
-		    b, dpath, strerror(errno ? errno : ENOMEM));
-		arthdrlen = 0;
+		if (errno == 0)
+		    errno = ENOMEM;
+		readFailed(dpath, spoolobj);
+		if (dfd >= 0)
+		    close(dfd);
+		free(artbase);
+		b = next;
+		continue;
 	    }
 	} else {
 	    artbase = (char *)base + b + ah.HeadLen;
+	    /*
+	     * An article ends with a newline.  With a NUL there the file has
+	     * its length, but the last of the data never got to the disk.
+	     */
+	    if (artbase[ah.ArtLen - 1] == 0)
+		what = "the end of the article is missing";
 	}
 	artpos = artbase;
 	msgId[0] = 0;
 	newsgroups[0] = 0;
 	while (arthdrlen > 11) {
 	    int l;
+
+	    /*
+	     * The empty line ends the header, also when ArtHdrLen is too
+	     * large: a line of the body can look like a Message-ID.  (CR LF
+	     * is empty only in wire format, in a text spool it is a CR.)
+	     */
+	    if (artpos[0] == '\n' || ((ah.StoreType & STORETYPE_WIRE) &&
+				artpos[0] == '\r' && artpos[1] == '\n'))
+		break;
 
 	    /*
 	     * Scan line
@@ -557,8 +938,10 @@ ScanSpoolFileMap(const char *base, int bytes, int gmt, int iter, char *dpath, ui
 	    arthdrlen -= l;
 	    artpos += l;
 	}
-	if (msgId[0]) {
-	    const char *id = MsgId(msgId, NULL);
+	id = MsgId(msgId, NULL);
+	if (what == NULL && strcmp(id, "<>") == 0)
+	    what = "no valid Message-ID in the article";
+	if (what == NULL) {
 	    History h = { 0 };
 
 	    h.hv = msgidhash(id);
@@ -580,14 +963,16 @@ ScanSpoolFileMap(const char *base, int bytes, int gmt, int iter, char *dpath, ui
 	    DoArticle(&h, id, newsgroups, " ", " ", headOnly, "0", cSize);
 	    count++;
 	} else {
-	    if (VerboseOpt)
-		printf("No Message-ID for %d,%d\n", b, ah.StoreLen - 1);
+	    /* its header is right, and so is its end if one follows */
+	    int rest = !spoolArtStart(base, bytes, next);
+
+	    artFailed(dpath, spoolobj, b, rest, what, why);
+	    if (rest)
+		next = bytes;
 	}
-	b += ah.StoreLen;
-	if (ah.StoreType & STORETYPE_GZIP) {
+	b = next;
+	if (ah.StoreType & STORETYPE_GZIP)
 	    free(artbase);
-	    b++;
-	}
     }
     if (!QuietOpt)
 	printf("%d entries", count);
@@ -603,12 +988,26 @@ ScanSpoolFileMapOld(const char *base, int bytes, int gmt, int iter, char *dpath,
      * scan file
      */
 
-    printf(" (old format) ");
+    if (!QuietOpt)	/* with -Q drequeue would not see the line after it */
+	printf(" (old format) ");
     while (b < bytes) {
+	const char *id;
 	int i = b;
 	int inHeader = 1;
 	int linesLeft = -1;
 	int numLines = 0;
+
+	/*
+	 * Zeros where an article should start are one damaged place, not an
+	 * empty article each.
+	 */
+	while (i < bytes && base[i] == 0)
+	    ++i;
+	if (i > b) {
+	    artFailed(dpath, spoolobj, b, 0, "no article here", NULL);
+	    b = i;
+	    continue;
+	}
 
 	msgId[0] = 0;
 	newsgroups[0] = 0;
@@ -638,11 +1037,17 @@ ScanSpoolFileMapOld(const char *base, int bytes, int gmt, int iter, char *dpath,
 	    if (inHeader) {
 		if (l - i == 1) {
 		    inHeader = 0;
-		} else if (strncasecmp(base + i, "Lines:", 6) == 0) {
-		    linesLeft = strtol(base + i + 6, NULL, 0);
-		} else if (strncasecmp(base + i, "Message-ID:", 11) == 0) {
+		} else if (l - i > 6 && strncasecmp(base + i, "Lines:", 6) == 0) {
+		    char num[32];	/* strtol() needs an end, the map has none */
+		    int k = i + 6;
+
+		    while (k < l && isspace((unsigned char)base[k]))
+			++k;
+		    diablo_strlcpynl(num, base + k, l - k, sizeof(num));
+		    linesLeft = strtol(num, NULL, 0);
+		} else if (l - i > 11 && strncasecmp(base + i, "Message-ID:", 11) == 0) {
 		    diablo_strlcpynl(msgId, base + i + 11, l - i - 11, sizeof(msgId));
-		} else if (strncasecmp(base + i, "Newsgroups:", 11) == 0) {
+		} else if (l - i > 11 && strncasecmp(base + i, "Newsgroups:", 11) == 0) {
 		    diablo_strlcpynl2(newsgroups, ',', base + i + 11, l - i - 11, sizeof(newsgroups));
 		}
 	    } else {
@@ -651,8 +1056,8 @@ ScanSpoolFileMapOld(const char *base, int bytes, int gmt, int iter, char *dpath,
 	    }
 	    i = l;
 	}
-	if (i < bytes && base[i] == 0) {
-	    const char *id = MsgId(msgId, NULL);
+	id = MsgId(msgId, NULL);
+	if (i < bytes && base[i] == 0 && strcmp(id, "<>") != 0) {
 	    History h = { 0 };
 
 	    h.hv = msgidhash(id);
@@ -667,10 +1072,12 @@ ScanSpoolFileMapOld(const char *base, int bytes, int gmt, int iter, char *dpath,
 	    count++;
 	    ++i;
 	} else {
-	    if (!QuietOpt) {
-		printf("\tFailed %d,%d %s\n", b, i - b, MsgId(msgId, NULL));
-		fflush(stdout);
-	    }
+	    const char *what = "no valid Message-ID in the article";
+
+	    if (i >= bytes)
+		what = "the file ends before the article does";
+	    else if (base[i] != 0)
+		what = "no NUL after the article";
 	    /*
 	    write(1, base + b, i - b);
 	    write(1, "*", 1);
@@ -681,6 +1088,7 @@ ScanSpoolFileMapOld(const char *base, int bytes, int gmt, int iter, char *dpath,
 		++i;
 	    if (i < bytes)
 		++i;
+	    artFailed(dpath, spoolobj, b, 0, what, NULL);
 	}
 	b = i;
     }
@@ -696,10 +1104,13 @@ DoArticle(History *h, const char *id, char *nglist, char *dist,
     if (RequeueOpt) {
 	char path[PATH_MAX];
 	ArticleFileName(path, (int)sizeof(path), h, ARTFILE_FILE_REL);
-	printf("SOUT\t%s\t%lld,%ld\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
+	if (printf("SOUT\t%s\t%lld,%ld\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
 	    path, (long long)h->boffset, (long)h->bsize, id, nglist, dist,
 	    npath, headOnly, artType, cSize
-	);
+	) < 0) {
+	    fprintf(stderr, "Unable to write the list: %s. Stopped, it is not complete\n", strerror(errno));
+	    exit(1);
+	}
 	++LoadCount;
     } else {
 	History htmp;
@@ -718,9 +1129,25 @@ DoArticle(History *h, const char *id, char *nglist, char *dist,
 	    }
 	    ++LoadDupCount;
 	} else {
+	    int added = RCOK;
+
 	    if (ForReal && !UnExpireOpt)
-		HistoryAdd(id, h);
-	    ++LoadCount;
+		added = HistoryAdd(id, h);
+	    if (added == RCALREADY) {
+		/* a running diablo has added it since the lookup */
+		r = 0;
+		++LoadDupCount;
+	    } else if (added != RCOK) {
+		/*
+		 * A full disk, for example.  With -f the hash table is not
+		 * written either, so nothing can be found in this file.
+		 */
+		fprintf(stderr, "Unable to add the history entry for %s to %s: %s. Stopped, this history is not complete\n",
+					id, HistName, strerror(errno));
+		exit(1);
+	    } else {
+		++LoadCount;
+	    }
 	}
     }
     if (VerboseOpt > 1 || (VerboseOpt && r != 0))

@@ -629,7 +629,8 @@ LoadDiabloConfig(int ac, char **av)
 	fclose(fi);
 	/*
 	 * Only now: logged while the lines are read, it would go to syslog
-	 * when path_generallog comes after it, and the log stays there.
+	 * when path_generallog comes after it, and the log stays there
+	 * until openLog() looks again, ten seconds later.
 	 */
 	if (ignoredSpoolPath) {
 	    fprintf(stderr, "diablo.config: path_dnntpspool is no longer used, ignored (dnntpspool.ctl is not read: its feeds go in dnewsfeeds)\n");
