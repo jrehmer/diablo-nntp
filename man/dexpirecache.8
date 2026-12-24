@@ -41,7 +41,7 @@ holding
 has less free space than
 .BR \-f ,
 it removes cache files, least recently used first (by access time),
-until enough space is free.  A *.tmp file, of any length, is a
+until it estimates that enough space will be free.  A *.tmp file, of any length, is a
 pre-cache file: an empty marker of the lazy or scoring cache, or one a dreaderd
 process may still be writing and holds locked.  It is removed, never
 truncated, and only when dexpirecache can open it and take its lock
@@ -96,7 +96,7 @@ The cache directory.  Default: path_cache from diablo.config
 Use this diablo.config instead of the default.
 .TP
 .BI \-f " kbytes"
-Keep at least this many kilobytes free.
+Aim to keep at least this many kilobytes free.
 .TP
 .B \-m
 Remove only empty, unlocked cache markers named like 01234567.89abcdef.tmp
@@ -117,8 +117,13 @@ is not applied and a message says so, while
 still is.
 .TP
 .B \-t
-Truncate cache files to zero length instead of removing them
-(*.tmp files are still removed).
+Replace each selected article with an empty file so readers that already
+opened the article can finish reading it.
+The estimate counts the space released by replacing the file.
+The space may stay in use until the last reader releases it.
+If the empty file cannot be installed, dexpirecache tries to remove the
+cache entry instead.
+It still removes *.tmp files only when it can lock them.
 .TP
 .B \-v
 Be verbose.
