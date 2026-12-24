@@ -181,10 +181,11 @@ expire * trad
 
 // TestFeederCorruptSpoolHeader: a compressed article whose spool header has a bad length
 // (ArtLen far too large, so large that the buffer size wraps, or not matching the history
-// entry; HeadLen not the header's size) is refused with 430 and logged, without sizing a
+// entry; HeadLen not the header's size; ArtHdrLen above ArtLen) is refused with 430 and logged, without sizing a
 // buffer from it, and the connection keeps serving. **Fails** on main and before this fix:
 // no check, so the buffer size wrapped (ArtLen 0xfffffff0 allocated 10 bytes and the
-// article was inflated into it) or HeadLen copied past the header.
+// article was inflated into it) or HeadLen copied past the header. With only ArtHdrLen unchecked (until
+// 8675e980) BODY read behind the buffer and the child crashed.
 func TestFeederCorruptSpoolHeader(t *testing.T) {
 	s := NewSite(t, SiteOptions{
 		SpoolCtl: compressedSpoolCtl,
@@ -225,6 +226,8 @@ func TestFeederCorruptSpoolHeader(t *testing.T) {
 		{"ArtLen 2 GB", 12, binary.NativeEndian.AppendUint32(nil, 0x80000000), "artlen 2147483648"},
 		{"ArtLen off by one", 12, binary.NativeEndian.AppendUint32(nil, artLen+1), "artlen " + strconv.Itoa(int(artLen+1))},
 		{"HeadLen 200", 3, []byte{200}, "headlen 200"},
+		{"ArtHdrLen above ArtLen", 8, binary.NativeEndian.AppendUint32(nil, artLen+1), "arthdrlen " + strconv.Itoa(int(artLen+1))},
+		{"ArtHdrLen 1 GB", 8, binary.NativeEndian.AppendUint32(nil, 1<<30), "arthdrlen 1073741824"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := f.WriteAt(tc.val, tc.off); err != nil {
@@ -233,6 +236,7 @@ func TestFeederCorruptSpoolHeader(t *testing.T) {
 			defer func() { _, _ = f.WriteAt(hdr, 0) }()
 			c := s.Peer(t)
 			c.ExpectCmd(430, "ARTICLE %s", a)
+			c.ExpectCmd(430, "BODY %s", a)
 			if got := fetchBody(t, c, b); got != nil && !slices.Equal(got, []string{"body of b"}) {
 				t.Errorf("ARTICLE %s after the refused one: body %q", b, got)
 			}

@@ -211,7 +211,8 @@ for the overview (\fB:bytes\fP and \fB:lines\fP) and does not store as a
 header; an older dreaderd reads the size alone.
 The line count comes from the queue entry
 .RB ( L\fIlines\fP ,
-written by diablo when the article came in), so the bodies are not read;
+written by diablo when the article came in), so the body lines are not
+counted again, but the whole article is read from the spool;
 for an entry without one (an older diablo, or a file made by hand)
 dnewslink sends the size alone.
 With
@@ -224,7 +225,7 @@ keeps it, so the counts of the first feed are passed on.
 .PP
 This option will enable generation of Lines: headers in headfeed mode
 (see above) for articles that have none, with the line count of the queue
-entry (the body is read and counted only for an entry without one).
+entry (they are counted here only for an entry without one).
 dreaderd does not need it: it takes the line count from the Bytes: line.  The Lines: header is obsolete
 (RFC 5536 3.3.1); use this only for another header-only server that wants
 one.  Specifying the 'genlines' option in dnewsfeeds will make dspoolout
