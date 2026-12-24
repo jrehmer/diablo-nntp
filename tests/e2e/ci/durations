@@ -512,6 +512,7 @@ TestDnewsfeedsReloadWithoutArgument 61.25
 TestDnewsfeedsRulesReload 66.00
 TestDnewslinkAddrFallbackSilentIPv6 6.67
 TestDnewslinkBadCompressLevel 3.02
+TestDnewslinkBadPlace 0.60
 TestDnewslinkBatchTemplatePercentLabel 0.04
 TestDnewslinkBindAddressPerFamily 0.31
 TestDnewslinkCheck431DuringReplay 0.02
@@ -657,6 +658,8 @@ TestDoverctlConvertTopRange 0.07
 TestDoverctlConvertUnreadableSource 0.20
 TestDoverctlUnknownActionPreservesOverview 0.49
 TestDreadartLongDumpLine 0.04
+TestDreadartShortSize 0.30
+TestDreadartShortSpoolCloses 0.2
 TestDreaderdOverDirRemovedBeforeCreate 1.00
 TestDreaderdOverDirRemovedBeforeMkdir 1.00
 TestDreadoverHeaderOnlyOver 0.02
@@ -1404,3 +1407,4 @@ TestReaderXPatMaxLen 0.03
 TestReaderXPatMaxLenOption 0.06
 TestReaderListDeletedRowsYield 10
 TestReaderListDeletedRowsMixed 4
+TestSpoolReadNotMapped 1

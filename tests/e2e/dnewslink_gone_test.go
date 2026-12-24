@@ -165,7 +165,7 @@ func TestDnewslinkGoneNoCheck(t *testing.T) {
 	wantGoneLog(t, out, 3, 0, 0)
 }
 
-// unreadable adds an entry whose spool file is there but whose article cannot be mapped
+// unreadable adds an entry whose spool file is there but whose article cannot be read
 // (its size does not end on the article's terminator, as in a corrupted queue line): it
 // passes the check before the offer and fails only when the article is to be sent.
 func unreadable(id string) func(q []string) []string {
@@ -178,7 +178,7 @@ func unreadable(id string) func(q []string) []string {
 	}
 }
 
-// TestDnewslinkUnreadableAfterCheck: an article that cannot be mapped once the peer has
+// TestDnewslinkUnreadableAfterCheck: an article that cannot be read once the peer has
 // answered 238 to its CHECK gets no TAKETHIS (CHECK replies are advisory, RFC 4644 2.4.2)
 // and certainly no empty article; the rest of the queue goes on.
 func TestDnewslinkUnreadableAfterCheck(t *testing.T) {
@@ -203,7 +203,31 @@ func TestDnewslinkUnreadableAfterCheck(t *testing.T) {
 	wantGoneLog(t, out, 3, 1, 0)
 }
 
-// TestDnewslinkUnreadableIHAVE: without streaming the article is mapped only after the
+// TestDnewslinkBadPlace: a queue line with a negative size or a huge offset is a bad entry: it is
+// counted and dropped. It must not become a read error, which would keep it in the queue for good.
+func TestDnewslinkBadPlace(t *testing.T) {
+	for _, place := range []string{"319,-318", "319,-1", "9223372036854775807,300"} {
+		t.Run(place, func(t *testing.T) {
+			peer, got := newPeer(t, &fakeserver.PeerOptions{})
+			s := NewSite(t, SiteOptions{Newsfeeds: OutNewsfeeds})
+			ids, gone := goneQueue(t, s, func(q []string) []string {
+				f := strings.Fields(q[0])
+				bad := strings.Join(append([]string{f[0], "<badplace@e2e.test>", place}, f[3:]...), " ")
+				return append(q[:1], append([]string{bad}, q[1:]...)...)
+			})
+			out := s.dnewslink(t, peer, OutLabel, "-d")
+			checkGone(t, s, peer, got, ids, gone, out)
+			wantGoneLog(t, out, 3, 1, 0)
+			for _, f := range s.queueFiles(t) {
+				if strings.Contains(f, "badplace@e2e.test") {
+					t.Errorf("the bad line is still queued:\n%s", f)
+				}
+			}
+		})
+	}
+}
+
+// TestDnewslinkUnreadableIHAVE: without streaming the article is read only after the
 // peer's 335, so an offer the peer refuses costs no read. If it then cannot be read, IHAVE
 // has no way to take the offer back: the peer gets an empty article (as innfeed sends), the
 // entry is counted bad and dropped, and the rest of the queue goes on.
