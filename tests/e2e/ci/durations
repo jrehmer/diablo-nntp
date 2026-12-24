@@ -1089,6 +1089,7 @@ TestReaderAccessCacheStampDiffers 2.58
 TestReaderAccessLongCommentIgnored 0.05
 TestReaderAccessLongLineRefused 0.26
 TestReaderAgeArgNarrowsPolicy 2.11
+TestReaderArticleLongLine 11.00
 TestReaderAuthinfoAfterLogin 0.06
 TestReaderAuthinfoCodes 0.06
 TestReaderAuthinfoNotLogged 0.10
@@ -1171,6 +1172,7 @@ TestReaderDNSQueueOptions 2.21
 TestReaderDNSQueueStreamIPC 0.24
 TestReaderEOFBeforeFirstCommand 0.20
 TestReaderFeedAndRead 0.06
+TestReaderFeedArticleLongLine 2.50
 TestReaderFeedBareLFControlInBody 0.06
 TestReaderFeedBareLFDotIsData 0.06
 TestReaderFeedDroppedFoldedHeaderFromFeeder 6.21
@@ -1218,6 +1220,7 @@ TestReaderInitialTimeoutNoCommand 4.59
 TestReaderInitialTimeoutProxyLine 3.00
 TestReaderInitialTimeoutRateLimitedGreeting 2.93
 TestReaderInitialTimeoutSessionTimeout 1.06
+TestReaderLineNeverEnds 2.00
 TestReaderListActiveAfterRecordRewrite 0.07
 TestReaderListenBacklog 0.22
 TestReaderListenLineIdent 0.26
@@ -1269,6 +1272,7 @@ TestReaderPerlAuthFullCode 0.08
 TestReaderPidsFromLog 0.00
 TestReaderPipedGeneralLogProgramEnds 12.85
 TestReaderPost 0.05
+TestReaderPostArticleLongLine 3.00
 TestReaderPostBareLFHeaders 0.07
 TestReaderPostBytesCountedOnce 0.27
 TestReaderPostDate 0.08
