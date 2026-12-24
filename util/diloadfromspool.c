@@ -64,11 +64,9 @@ static void addFile(char *name);
 static int spoolName(const char *name, int *gmt, int *iter);
 static uint16 spoolOfName(const char *name, int gmt);
 static void readFailed(const char *path, uint16 spoolobj);
-static void artFailed(const char *fpath, uint16 spoolobj, int from, int to, const char *what, const char *why);
+static void artFailed(const char *fpath, uint16 spoolobj, int b, int rest, const char *what, const char *why);
+static int spoolArtStart(const char *base, int bytes, int b);
 static const char *spoolArtBad(const char *base, int bytes, int b, SpoolArtHdr *ah, int *next);
-static int spoolArtNext(const char *base, int bytes, int b);
-static int spoolArtCut(const char *base, int bytes, int b, int next);
-static int spoolArtResync(const char *base, int bytes, int b, int next);
 
 void
 Usage(void)
@@ -472,22 +470,18 @@ readFailed(const char *path, uint16 spoolobj)
 }
 
 /*
- * artFailed() - report a damaged article at offset from of a spool file or,
- *		 with to, a damaged stretch up to the offset to.  Nothing of
- *		 it is loaded.  This is one line on standard error, as the
- *		 output of -Q is for drequeue.
+ * artFailed() - report a damaged article at offset b of a spool file: it is
+ *		 not loaded and, with rest, neither is what follows it in the
+ *		 file.  This is one line on standard error, as the output of
+ *		 -Q is for drequeue.
  */
 static void
-artFailed(const char *fpath, uint16 spoolobj, int from, int to, const char *what, const char *why)
+artFailed(const char *fpath, uint16 spoolobj, int b, int rest, const char *what, const char *why)
 {
-    char range[64];
-
-    if (to)
-	snprintf(range, sizeof(range), "from offset %d to %d", from, to);
-    else
-	snprintf(range, sizeof(range), "at offset %d", from);
-    fprintf(stderr, "\tFailed %s of %s (spool %02d): %s%s%s\n", range, fpath,
-			spoolobj, what, why ? ": " : "", why ? why : "");
+    fprintf(stderr, "\tFailed %s offset %d of %s (spool %02d)%s: %s%s%s\n",
+	rest ? "from" : "at", b, fpath, spoolobj,
+	rest ? ", the rest of the file is not loaded" : "",
+	what, why ? ": " : "", why ? why : "");
     ++DamageCount;
 }
 
@@ -638,6 +632,7 @@ ScanSpoolFile(char *fpath, int gmt, int iter, uint16 spoolobj)
     int fd;
     char *base;
     int bytes;
+    int i;
     struct stat st;
 
     if (VerboseOpt)
@@ -677,16 +672,14 @@ ScanSpoolFile(char *fpath, int gmt, int iter, uint16 spoolobj)
 	printf("    %s: ", fpath);
 
     /*
-     * In a file of the present format each article has a header before it,
-     * which starts with STORE_MAGIC1.  The beginning of the file can be
-     * damaged, so a whole article with a header anywhere in it tells the
-     * format too.  An article of the old format starts with the name of its
-     * first header line.  Zeros at the beginning are left by a crash: the
-     * file is taken for one of the present format, or text after them could
-     * be loaded as an article of the old one.
+     * An article of the old format has nothing before it and starts with
+     * the name of its first header line.  Any other file is one of the
+     * present format, also when its beginning is damaged (zeros after a
+     * crash): text behind that must not be loaded as an old article.
      */
-    if ((uint8)*base == (uint8)STORE_MAGIC1 || *base == 0 ||
-				spoolArtNext(base, bytes, 0) < bytes)
+    for (i = 0; i < bytes && base[i] > ' ' && base[i] < 0x7f && base[i] != ':'; ++i)
+	;
+    if (i == 0 || i == bytes || base[i] != ':')
 	ScanSpoolFileMap(base, bytes, gmt, iter, fpath, spoolobj, fd);
     else
 	ScanSpoolFileMapOld(base, bytes, gmt, iter, fpath, spoolobj);
@@ -698,23 +691,33 @@ ScanSpoolFile(char *fpath, int gmt, int iter, uint16 spoolobj)
 }
 
 /*
- * spoolArtBad() - look for a whole article of the present format at offset
- *		   b of a mapped spool file: a header as diablo writes it,
- *		   whose lengths fit each other and the file, and the NUL
- *		   after the article.  Returns NULL if there is one, else
- *		   what is wrong.  *ah is its header.  *next is the offset
- *		   after its NUL, or 0 when that cannot be told.
+ * spoolArtStart() - does the file end at b, or an article header start
+ *		     there?  (Of one at the last byte of the file only the
+ *		     first byte can be seen.)
+ */
+static int
+spoolArtStart(const char *base, int bytes, int b)
+{
+    return(b == bytes || ((uint8)base[b] == STORE_MAGIC1 &&
+		(b + 1 == bytes || (uint8)base[b + 1] == STORE_MAGIC2)));
+}
+
+/*
+ * spoolArtBad() - is there no whole article of the present format at offset b
+ *		   of a mapped spool file?  A whole one has a header as diablo
+ *		   writes it, whose lengths fit each other and the file, and a
+ *		   NUL at its end.  Returns NULL if there is one, with its
+ *		   header in *ah and the offset after its NUL in *next, else
+ *		   what is wrong.
  */
 static const char *
 spoolArtBad(const char *base, int bytes, int b, SpoolArtHdr *ah, int *next)
 {
     uint32 left = bytes - b;
-    uint32 nul;
     int gz;
+    int i;
 
-    *next = 0;
-    if ((uint8)base[b] != STORE_MAGIC1 ||
-			(left > 1 && (uint8)base[b + 1] != STORE_MAGIC2))
+    if (!spoolArtStart(base, bytes, b))
 	return("no article header here");
     if (left < sizeof(*ah))
 	return("the file ends inside the article header");
@@ -726,89 +729,28 @@ spoolArtBad(const char *base, int bytes, int b, SpoolArtHdr *ah, int *next)
 	(gz ? ah->StoreLen <= ah->HeadLen :
 	      ah->StoreLen != ah->HeadLen + ah->ArtLen + 1))
 	return("damaged article header");
-    /*
-     * StoreLen counts the NUL, but not for a compressed article: there it
-     * is the length of the header and the gzip member.
-     */
+    /* StoreLen counts the NUL, but not for a compressed article */
     if (ah->StoreLen > left || (gz && ah->StoreLen == left))
 	return("the file ends before the article does");
-    nul = ah->StoreLen - (gz ? 0 : 1);
-    *next = b + nul + 1;
-    if (base[b + nul] != 0)
+    *next = b + ah->StoreLen + gz;
+    if (base[*next - 1] != 0)
 	return("no NUL after the article");
     /*
-     * An article ends with a newline.  With a NUL there the file has its
-     * full length, but the last of the data never got to the disk.
+     * The next article starts here, or the file ends.  If not, the article
+     * can still be whole: diablo writes over an article that it has taken
+     * back, and what is left of a longer one stays behind the new one until
+     * the file is closed.  But when an article was cut off and others were
+     * appended, its length leads into one of these, and the NUL can be a
+     * zero in that one's header, which then starts just before it.  The
+     * data of a compressed article tell by themselves.
      */
-    if (!gz && base[b + nul - 1] == 0)
-	return("the end of the article is missing");
-    return(NULL);
-}
-
-/*
- * spoolArtNext() - the offset of the first whole article of the present
- *		    format at b or later, or bytes if there is none.
- */
-static int
-spoolArtNext(const char *base, int bytes, int b)
-{
-    SpoolArtHdr ah;
-    const char *p;
-    int next;
-
-    for (; b < bytes; ++b) {
-	if ((p = memchr(base + b, STORE_MAGIC1, bytes - b)) == NULL)
-	    break;
-	b = p - base;
-	if (spoolArtBad(base, bytes, b, &ah, &next) == NULL)
-	    return(b);
+    if (gz || spoolArtStart(base, bytes, *next))
+	return(NULL);
+    for (i = *next - (int)sizeof(*ah); i < *next - 1; ++i) {
+	if (spoolArtStart(base, bytes, i))
+	    return("the article is cut off");
     }
-    return(bytes);
-}
-
-/*
- * spoolArtCut() - was the article at b cut off and others appended behind
- *		   it, and is the NUL before next, its end by its own header,
- *		   there by chance?  Then no article starts at next, and one
- *		   that starts before next ends after it.  (An article that a
- *		   peer has put into the text of this one ends before next.)
- */
-static int
-spoolArtCut(const char *base, int bytes, int b, int next)
-{
-    SpoolArtHdr ah;
-    int n = b;
-    int end;
-
-    if (next == bytes || spoolArtBad(base, bytes, next, &ah, &end) == NULL)
-	return(0);
-    while ((n = spoolArtNext(base, bytes, n + 1)) < next) {
-	(void)spoolArtBad(base, bytes, n, &ah, &end);
-	if (end > next)
-	    return(1);
-	n = end - 1;
-    }
-    return(0);
-}
-
-/*
- * spoolArtResync() - where to go on after the damaged article at b.  That is
- *		      next, its end by its own header, if the file ends or a
- *		      whole article starts there.  Else the article was cut
- *		      off and others were appended behind it, so its length
- *		      leads into one of them or past them all: go on at the
- *		      first whole article after b.
- */
-static int
-spoolArtResync(const char *base, int bytes, int b, int next)
-{
-    SpoolArtHdr ah;
-    int n;
-
-    if (next == bytes ||
-	(next != 0 && spoolArtBad(base, bytes, next, &ah, &n) == NULL))
-	return(next);
-    return(spoolArtNext(base, bytes, b + 1));
+    return((base[*next - 2] == '\n') ? NULL : "the article is cut off");
 }
 
 void
@@ -830,16 +772,16 @@ ScanSpoolFileMap(const char *base, int bytes, int gmt, int iter, char *dpath, ui
 	char zbuf[256];
 	int next;		/* where the next article starts */
 
-	what = spoolArtBad(base, bytes, b, &ah, &next);
-	if (what == NULL && spoolArtCut(base, bytes, b, next))
-	    what = "the article is cut off";
-	if (what != NULL) {
-	    next = spoolArtResync(base, bytes, b, next);
-	    artFailed(dpath, spoolobj, b, next, what, NULL);
-	    b = next;
-	    continue;
+	/*
+	 * Behind a damaged article nothing tells for sure where the next one
+	 * starts: a header can also be text.  So the rest of the file is
+	 * left out.  Without an entry its articles are taken again when a
+	 * peer offers them.
+	 */
+	if ((what = spoolArtBad(base, bytes, b, &ah, &next)) != NULL) {
+	    artFailed(dpath, spoolobj, b, 1, what, NULL);
+	    break;
 	}
-	/* all of the article, by the lengths in ah, is inside the map */
 	arthdrlen = ah.ArtHdrLen;
 	if (ah.StoreType & STORETYPE_GZIP) {
 	    gzFile gzf;
@@ -895,6 +837,12 @@ ScanSpoolFileMap(const char *base, int bytes, int gmt, int iter, char *dpath, ui
 	    }
 	} else {
 	    artbase = (char *)base + b + ah.HeadLen;
+	    /*
+	     * An article ends with a newline.  With a NUL there the file has
+	     * its length, but the last of the data never got to the disk.
+	     */
+	    if (artbase[ah.ArtLen - 1] == 0)
+		what = "the end of the article is missing";
 	}
 	artpos = artbase;
 	msgId[0] = 0;
@@ -948,10 +896,12 @@ ScanSpoolFileMap(const char *base, int bytes, int gmt, int iter, char *dpath, ui
 	    DoArticle(&h, id, newsgroups, " ", " ", headOnly, "0", cSize);
 	    count++;
 	} else {
-	    int to = spoolArtResync(base, bytes, b, next);
+	    /* its header is right, and so is its end if one follows */
+	    int rest = !spoolArtStart(base, bytes, next);
 
-	    artFailed(dpath, spoolobj, b, (to != next) ? to : 0, what, why);
-	    next = to;
+	    artFailed(dpath, spoolobj, b, rest, what, why);
+	    if (rest)
+		next = bytes;
 	}
 	b = next;
 	if (ah.StoreType & STORETYPE_GZIP)
@@ -981,13 +931,13 @@ ScanSpoolFileMapOld(const char *base, int bytes, int gmt, int iter, char *dpath,
 	int numLines = 0;
 
 	/*
-	 * Zeros where an article should start are one damaged stretch, not
-	 * an empty article each.
+	 * Zeros where an article should start are one damaged place, not an
+	 * empty article each.
 	 */
 	while (i < bytes && base[i] == 0)
 	    ++i;
 	if (i > b) {
-	    artFailed(dpath, spoolobj, b, i, "no article here", NULL);
+	    artFailed(dpath, spoolobj, b, 0, "no article here", NULL);
 	    b = i;
 	    continue;
 	}
@@ -1068,7 +1018,7 @@ ScanSpoolFileMapOld(const char *base, int bytes, int gmt, int iter, char *dpath,
 		++i;
 	    if (i < bytes)
 		++i;
-	    artFailed(dpath, spoolobj, b, i, what, NULL);
+	    artFailed(dpath, spoolobj, b, 0, what, NULL);
 	}
 	b = i;
     }
