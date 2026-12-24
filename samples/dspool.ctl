@@ -66,6 +66,9 @@
 #	       NOTE: dexpire will free space until this target is reached,
 #	       more space than this will be used for a period of time
 #	       between dexpire runs. Specified in KB.
+#	       With spooldirs, this is the limit for all N.xx directories
+#	       together. If they are separate partitions, use minfree: it
+#	       is checked for each of them.
 #   keeptime : The amount of time (in seconds) to keep articles on
 #	       this spool. You can use a suffix of 'd', 'h', 'm' to
 #	       specify days, hours or minutes.
