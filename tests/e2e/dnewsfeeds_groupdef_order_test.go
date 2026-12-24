@@ -170,14 +170,14 @@ func TestDnewsfeedsGroupdefBeforeGlobal(t *testing.T) {
 	}
 }
 
-// TestDnewsfeedsGroupdefZero: a 0 or off in a groupdef is a value for the options of dspoolout, so
-// it switches off what GLOBAL has on. For the limits of the articles, such as maxsize, 0 counts as
+// TestDnewsfeedsGroupdefZero: a 0 or off in a groupdef is a value for the options of dspoolout and
+// for delayinfeed, which diablo uses, so it switches off what GLOBAL has on. For the limits of the articles, such as maxsize, 0 counts as
 // not set, there and in the label, as before.
 func TestDnewsfeedsGroupdefZero(t *testing.T) {
-	s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: "label GLOBAL\n    maxqueue 10\n    headfeed on\n    realtime on\n    check off\n    maxsize 1m\nend\n" +
-		"groupdef OFF\n    maxqueue 0\n    headfeed off\n    realtime off\n    check on\n    maxsize 0\nend\n" + outLabel("ref", "    groupref OFF\n")})
+	s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: "label GLOBAL\n    maxqueue 10\n    headfeed on\n    realtime on\n    check off\n    delayinfeed 3600\n    maxsize 1m\nend\n" +
+		"groupdef OFF\n    maxqueue 0\n    headfeed off\n    realtime off\n    check on\n    delayinfeed 0\n    maxsize 0\nend\n" + outLabel("ref", "    groupref OFF\n")})
 	got := dumpedLabels(t, s)["ref"]
-	for f, w := range map[string]string{"MaxQueueFile": "0", "Headfeed": "0", "RealTime": "0", "Check": "1", "MaxArtSize": "1048576"} {
+	for f, w := range map[string]string{"MaxQueueFile": "0", "Headfeed": "0", "RealTime": "0", "Check": "1", "DelayInFeed": "0", "MaxArtSize": "1048576"} {
 		if got[f] != w {
 			t.Errorf("%s is %s, want %s", f, got[f], w)
 		}
