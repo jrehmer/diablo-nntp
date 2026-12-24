@@ -548,8 +548,16 @@ main(int ac, char **av)
 	    AccessCheck = 1;
 	    /*
 	     * A check is not logged, stderr has its errors.  A log that a
-	     * line of diablo.config has opened by now ends here.
+	     * line of diablo.config has opened by now ends here.  When that
+	     * made a new file as root, news gets it, as at a start.
 	     */
+	    {
+		struct passwd *pw = getpwnam("news");
+		struct group *gr = getgrnam("news");
+
+		if (pw != NULL && gr != NULL)
+		    ChownGeneralLog(pw->pw_uid, gr->gr_gid);
+	    }
 	    GeneralLogPat = "NONE";
 	    CloseLog(NULL, 1);
 	    break;
