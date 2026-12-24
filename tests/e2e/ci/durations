@@ -1339,6 +1339,10 @@ TestSpoolCtlBadReloadKeepsRunning 103.30
 TestSpoolCtlBadReloadRetried 83.65
 TestSpoolCtlDontstoreWithoutSpools 0.04
 TestSpoolCtlIncomplete 45.00
+TestSpoolCtlKeeptimeRefused 0.12
+TestSpoolCtlSizeForms 0.09
+TestSpoolCtlSizeRefused 0.34
+TestSpoolCtlSizeRefusedByAll 61.23
 TestSpoolCtlSizeSuffix 0.05
 TestSpoolCtlTooManySpoolLines 0.00
 TestSpoolCtlUnknownOption 0.01
