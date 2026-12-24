@@ -87,7 +87,7 @@ static int OtherGone(const char *name);
 static int OtherOverGone(const char *name);
 static int OtherOverEntryGone(const char *name);
 static void CleanOtherCheck(void);
-int getDataEntries(const char *path);
+int getDataEntries(const char *path, int *locked);
 
 #define	ACT_CONVERT	0x01
 #define	ACT_CLEAN	0x02
@@ -2685,6 +2685,14 @@ TopTempName(const char *name)
 
     if (name[0] != '.')
 	return(0);
+    /* ResizeGroup shortens .o.0.<group> when the live name fills NAME_MAX. */
+    if (strncmp(name, ".r0.", 4) == 0 && strlen(name) == HIER_FILE_NAME_MAX) {
+	char expanded[HIER_FILE_NAME_MAX + 2];
+
+	memcpy(expanded + 1, name, sizeof(expanded) - 1);
+	memcpy(expanded, ".o.", 3);
+	return(TopTempName(expanded));
+    }
     Hash[0] = HashZ[0] = 0;
     type = ExtractGroupHashInfoGz(name + 1, DOpts.ReaderGroupHashMethod.gh_type,
 					Hash, HashZ, &artBase, &iter);
@@ -2887,7 +2895,7 @@ DeleteFile(const char *dirPath, const char *name)
  * result does not depend on whether readdir() gave the old over file first.
  */
 static int
-DataFileStale(Group *group, artno_t artBase, int iter, const char *path, int ownDir)
+DataFileStale(Group *group, artno_t artBase, int iter, const char *path, int ownDir, int *locked)
 {
     int recLen;
     int dataEntries;
@@ -2919,7 +2927,7 @@ DataFileStale(Group *group, artno_t artBase, int iter, const char *path, int own
 	    return(0);		/* not judged: kept */
 	ovpath = ownPath;
     }
-    dataEntries = getDataEntries(ovpath);
+    dataEntries = getDataEntries(ovpath, locked);
     if (dataEntries < 0) {
 	printf("group %s, data file \"%s\" read failed - kept (%s: %s)\n",
 	    group->gr_GroupName, path, ovpath, strerror(errno));
@@ -3389,6 +3397,8 @@ ProcessFile(const char *dirPath, const char *name, int top)
 	}
     } else if (type & HASHGRPTYPE_DATA) {
 	char why[PATH_MAX];
+	int fd = -1, fdZ = -1;
+	int stale, rmErrno = 0;
 
 	/*
 	 * At the top (D-338) the data file is judged by the header of its
@@ -3406,17 +3416,30 @@ ProcessFile(const char *dirPath, const char *name, int top)
 	/*
 	 * data. file, modulo OD_HARTS.
 	 */
-	if (DataFileStale(group, artBase, iter, path, group == assumed) &&
-			(groupZ == NULL ||
-			 DataFileStale(groupZ, artBase, iter, path, groupZ == assumed))) {
+	/* Keep both possible groups' index locks through removal. A rewrite
+	 * publishes the data files before its new block size (D-353). */
+	stale = DataFileStale(group, artBase, iter, path, group == assumed, &fd) &&
+		(groupZ == NULL ||
+		 DataFileStale(groupZ, artBase, iter, path, groupZ == assumed, &fdZ));
+	if (stale) {
 	    if (assumed != NULL)
 		CleanOtherCheck();
-	    printf("Deleting stale overview data %s: %s\n",
-		group->gr_GroupName,
-		path
-	    );
-	    DeleteFile(dirPath, name);
-	} 
+	    if (ForReal && remove(path) != 0)
+		rmErrno = errno;
+	}
+	if (fdZ >= 0)
+	    close(fdZ);
+	if (fd >= 0)
+	    close(fd);
+	if (stale) {
+	    printf("Deleting stale overview data %s: %s\n", group->gr_GroupName, path);
+	    if (rmErrno) {
+		printf("Unable to remove %s: %s\n", path, strerror(rmErrno));
+		++Failures;
+	    } else {
+		++RemovedFiles;
+	    }
+	}
     } else {
 	printf("Bad Error: Unknown HASHGRPTYPE\n");
     }
@@ -3724,23 +3747,29 @@ ReaderNowMs(void)
  * getDataEntries() - clean keeps the historical OD_HARTS fallback for a
  * missing or unfinished index.  With an unsupported header (0) or failed
  * open or read (-1, errno set), guessing a block size could remove live
- * data, e.g. block 64 with 64 articles per file (D-352).
+ * data, e.g. block 64 with 64 articles per file (D-352). The caller
+ * closes *locked after its decision and any removal. A busy or replaced
+ * index gives no block size (0) either.
  */
 int
-getDataEntries(const char *path)
+getDataEntries(const char *path, int *locked)
 {
     OverHead oh;
-    int fd, status, readErrno;
+    struct stat st;
+    int fd, status;
 
     if ((fd = open(path, O_RDONLY)) < 0)
 	return(errno == ENOENT ? OD_HARTS : -1);
-    status = OverHeadBad(fd, NULL, &oh);
-    readErrno = errno;
-    close(fd);
-    if (status == OH_READ_ERROR) {
-	errno = readErrno;
+    *locked = fd;
+    if (hflock(fd, 4, XLOCK_SH | XLOCK_NB) < 0)
+	return(errno == EAGAIN || errno == EACCES ? 0 : -1);
+    if (fstat(fd, &st) < 0)
 	return(-1);
-    }
+    if (st.st_nlink == 0)
+	return(0);
+    status = OverHeadBad(fd, NULL, &oh);
+    if (status == OH_READ_ERROR)
+	return(-1);
     if (status == OH_UNSUPPORTED)
 	return(0);
     if (status == OH_BAD)

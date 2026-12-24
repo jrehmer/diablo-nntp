@@ -7,12 +7,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 )
 
 // TestDoverctlCleanKeepsOverviewTemporaries (D-353) stops the real publisher
-// at its first data rename. -R holds the index lock and has already removed
+// at a data rename. -R holds the index lock and has already removed
 // the old data. -z holds the original data lock, and has copied that old data
 // file's mtime to the temporary gzip. Clean must leave both publishers' files
 // alone, while still removing abandoned copies when no writer owns them.
@@ -24,11 +25,15 @@ func TestDoverctlCleanKeepsOverviewTemporaries(t *testing.T) {
 		{"top", "e2etop", ""},
 		{"subdirectory", "e2e.test", "e2e"},
 	} {
-		for _, mode := range []string{"rewrite", "compress"} {
+		for _, mode := range []string{"rewrite", "compress", "reblock"} {
 			t.Run(site.name+"/"+mode, func(t *testing.T) {
 				const articles = 12
+				policy := "*:x30:e4:F1:Z1\n"
+				if mode == "reblock" {
+					policy = "*:x30:e8:F1\n"
+				}
 				s, _, home := hierFullReader(t, []string{site.group},
-					map[string]string{"dexpire.ctl": "*:x30:e4:F1:Z1\n"})
+					map[string]string{"dexpire.ctl": policy})
 				expiryFeed(t, s, site.group, articles)
 				before := readOver(t, s, site.group, articles)
 				if len(before) != articles {
@@ -51,6 +56,12 @@ func TestDoverctlCleanKeepsOverviewTemporaries(t *testing.T) {
 					target += ".gz"
 					args = []string{"-y", "-z", "-v"}
 					destinations = []string{target}
+				} else if mode == "reblock" {
+					// When d.8 is ready, d.4 has its final name but the index
+					// still says eight articles per file.
+					s.WriteFile(t, "dexpire.ctl", "*:x30:e4:F1\n")
+					target = filepath.Join(dir, "d.8."+site.group)
+					destinations = []string{target, index}
 				}
 				resume := pauseOverviewRename(t, s, shim, filepath.Base(target), args...)
 				if _, err := os.Lstat(target); !os.IsNotExist(err) {
@@ -62,6 +73,12 @@ func TestDoverctlCleanKeepsOverviewTemporaries(t *testing.T) {
 					}
 				}
 
+				published := filepath.Join(dir, "d.4."+site.group)
+				if mode == "reblock" {
+					if _, err := os.Stat(published); err != nil {
+						t.Fatalf("missing published data at the checkpoint: %v", err)
+					}
+				}
 				type stagedFile struct {
 					path, destination string
 					info              os.FileInfo
@@ -88,6 +105,11 @@ func TestDoverctlCleanKeepsOverviewTemporaries(t *testing.T) {
 				cancel()
 				if err != nil {
 					t.Errorf("doverctl clean with a paused publisher: %v\n%s", err, cleanOut)
+				}
+				if mode == "reblock" {
+					if _, err := os.Stat(published); err != nil {
+						t.Errorf("clean removed published data %s: %v\n%s", published, err, cleanOut)
+					}
 				}
 				for _, file := range staged {
 					after, err := os.Lstat(file.path)
@@ -137,5 +159,43 @@ func TestDoverctlCleanKeepsOverviewTemporaries(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestDexpireoverMaintenanceWait holds the lock as clean would during unlink.
+// A worker must give up at its lock limit before it can change any data.
+func TestDexpireoverMaintenanceWait(t *testing.T) {
+	const group = "e2e.test"
+	s, _, home := hierFullReader(t, []string{group}, map[string]string{"dexpire.ctl": "*:x30:e4:F1\n"})
+	expiryFeed(t, s, group, 12)
+	before := readOver(t, s, group, 12)
+	if len(before) != 12 {
+		t.Fatalf("before expiry: got %d rows, want 12", len(before))
+	}
+	s.Proc.Stop()
+	lock, err := os.OpenFile(filepath.Join(home, "dexpireover.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	lk := syscall.Flock_t{Type: syscall.F_WRLCK}
+	if err := syscall.FcntlFlock(lock.Fd(), syscall.F_SETLK, &lk); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dexpireover"), "-R", "-l1")
+	cmd.Dir, cmd.Env = s.Dir, append(os.Environ(), s.Env...)
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil || err == nil || !bytes.Contains(out, []byte("dexpireover.lock")) {
+		t.Fatalf("expected a reported lock failure before the test deadline, got %v (%v)\n%s", err, ctx.Err(), out)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s.Run(t, "dexpireover", "-R", "-l1")
+	restartReader(t, s)
+	if after := readOver(t, s, group, 12); !slices.Equal(after, before) {
+		t.Errorf("OVER changed after lock contention and retry: %q != %q", after, before)
 	}
 }

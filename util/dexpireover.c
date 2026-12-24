@@ -882,8 +882,17 @@ lockTempFiles(void)
 			O_RDONLY | O_CREAT | O_NONBLOCK | O_NOFOLLOW, 0644);
     if (TempLockFd >= 0 && fstat(TempLockFd, &st) == 0) {
 	if (S_ISREG(st.st_mode)) {
-	    if (xflock(TempLockFd, XLOCK_SH) == 0)
+	    int r, error;
+
+	    nrsignal(SIGALRM, sigAlarm);
+	    alarm(LockWaitTime);
+	    r = xflock(TempLockFd, XLOCK_SH | XLOCK_INTR);
+	    error = errno;
+	    alarm(0);
+	    nrsignal(SIGALRM, SIG_IGN);
+	    if (r == 0)
 		return;
+	    errno = error;
 	} else {
 	    errno = EINVAL;
 	}
