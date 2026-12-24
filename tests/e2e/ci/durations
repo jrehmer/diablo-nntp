@@ -1011,6 +1011,9 @@ TestOverToolsTopLevelRemovedGroup 1.14
 TestOverToolsTopLevelSwitch 1.40
 TestOverToolsTopLevelSymlinks 0.60
 TestOverviewActiveBeforeSlot 0.28
+TestOverviewDataNotMapped 0.50
+TestOverviewRecordTakenBack 2.00
+TestOverviewZerosReadAgain 1.00
 TestOverviewExpiryAdvancesQuietCanceledGroup 0.11
 TestOverviewExpiryBoundsMissingNumber 7.07
 TestOverviewExpiryChecksEachDataRange 0.30
