@@ -504,6 +504,25 @@ func TestHistoryRebuildCutLastArticle(t *testing.T) {
 	}
 }
 
+// TestHistoryRebuildLongerRest8Bit (D-565): as "rest of a longer one", with an article whose last
+// line has the two octets that a spool header starts with, 1 to 23 octets before the NUL. They
+// are text here: the article is whole and must be listed.
+func TestHistoryRebuildLongerRest8Bit(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	ids := rebuildIDs(t, 2)
+	rel := fmt.Sprintf("D.%08x/B.0001", rebuildSlot())
+	first := rebuildArt(rebuildText(ids[0]), false)
+	for n := range 22 {
+		art := rebuildArt(rebuildText(ids[1])+"\xff\x99"+strings.Repeat("a", n)+"\n", false)
+		rebuildWrite(t, s, rel, first, art, []byte("the rest of a longer article\n\x00"))
+		out, err := s.TryRun("diloadfromspool", "-Q", "-a")
+		want := fmt.Sprintf("\tFailed from offset %d of %s (spool 00), the rest of the file is not loaded: ", len(first)+len(art), rel)
+		if err != nil || strings.Count(out, "SOUT\t") != 2 || !strings.Contains(out, ids[1]) || strings.Count(out, "\tFailed ") != 1 || !strings.Contains(out, want) {
+			t.Errorf("%d octets between the two and the end of the line: %v, want both articles and one line %q...\n%s", n, err, want, out)
+		}
+	}
+}
+
 // rebuildLongerRest is a file whose last article is followed by the end of a longer one that was in
 // its place before.
 func rebuildLongerRest(a [][]byte) []rebuildPiece {

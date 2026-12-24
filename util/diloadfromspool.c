@@ -714,6 +714,9 @@ spoolArtStart(const char *base, int bytes, int b)
 static const char *
 spoolArtBad(const char *base, int bytes, int b, SpoolArtHdr *ah, int *next)
 {
+    static const uint8 start[4] = {
+	STORE_MAGIC1, STORE_MAGIC2, STOREAPI_REVISION, sizeof(SpoolArtHdr)
+    };
     uint32 left = bytes - b;
     int gz;
     int i;
@@ -742,13 +745,15 @@ spoolArtBad(const char *base, int bytes, int b, SpoolArtHdr *ah, int *next)
      * back, and what is left of a longer one stays behind the new one until
      * the file is closed.  But when an article was cut off and others were
      * appended, its length leads into one of these, and the NUL can be a
-     * zero in that one's header, which then starts just before it.  The
+     * zero in that one's header.  The first zero there comes behind the
+     * magic, the version, the header length and the type, so these start
+     * just before the NUL then.  (The magic alone can also be text.)  The
      * data of a compressed article tell by themselves.
      */
     if (gz || spoolArtStart(base, bytes, *next))
 	return(NULL);
-    for (i = *next - (int)sizeof(*ah); i < *next - 1; ++i) {
-	if (spoolArtStart(base, bytes, i))
+    for (i = *next - (int)sizeof(*ah); i < *next - (int)sizeof(start); ++i) {
+	if (memcmp(base + i, start, sizeof(start)) == 0)
 	    return("the article is cut off");
     }
     return((base[*next - 2] == '\n') ? NULL : "the article is cut off");
