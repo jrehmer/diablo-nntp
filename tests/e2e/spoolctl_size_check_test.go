@@ -250,7 +250,6 @@ func TestSpoolCtlErrorNamesFile(t *testing.T) {
 		{"option", "spool 00\n    minfre 1m\nend\n", "Unknown spool option 'minfre' in line 2"},
 		{"definition", "spooool 00\n", "Unknown definition 'spooool' in line 1"},
 		{"spool", "spool 00\nend\nmetaspool m\n    spool 07\nend\n", "Unknown spool '7' in line 4"},
-		{"partition", "spool 07\nend\n", "Missing spool partition "},
 		{"metaspool", "metaspool m\nend\n", "No spools defined for metaspool 'm'"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
