@@ -121,8 +121,6 @@ NNSpoolCommand1(Connection *conn)
     if (DebugOpt)
 	printf("NNSpoolCommand1: article %s\n", sreq->sr_MsgId);
 
-    conn->co_RMBuf.mh_MaxLine = ArtMaxLine(0);
-
     smaxage[0] = 0;
     if (sreq->sr_MaxAge)
 	snprintf(smaxage, sizeof(smaxage), " a%d", sreq->sr_MaxAge);
@@ -526,6 +524,9 @@ NNSpoolResponse1(Connection *conn)
 	if ((code == 220 || code == 221) &&
 		spoolReplyNamesOther(buf, sreq->sr_MsgId))
 	    code = -1;
+	/* the article follows; NNServerIdle() sets the limit back */
+	if (code == 220 || code == 221)
+	    conn->co_RMBuf.mh_MaxLine = ArtMaxLine(0);
 	if (sreq->sr_HeadOnly && code == 221) {
 	    if (sreq->sr_CConn)
 		MBFree(&sreq->sr_CConn->co_ArtBuf);

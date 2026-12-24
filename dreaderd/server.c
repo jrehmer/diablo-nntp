@@ -25,10 +25,10 @@ Prototype int	NWriteServers;
 Prototype int	NWriteServAct;
 
 /*
- * Longest line taken from a server (newline included), until the first
- * article is asked for: then ArtMaxLine() (NNSpoolCommand1()).  A longer
- * one makes MBReadLine() report EOF and the connection is dropped, so a
- * broken or hostile server cannot make us buffer without end.
+ * Longest line taken from a server (newline included), except in the text
+ * of an article: ArtMaxLine().  A longer one makes MBReadLine() report EOF
+ * and the connection is dropped, so a broken or hostile server cannot make
+ * us buffer without end.
  */
 #define SERVER_MAXLINE	(1024 * 1024)
 
@@ -1365,6 +1365,7 @@ NNServerIdle(Connection *conn)
 	MBFree(&conn->co_RMBuf);
 	freePool(&conn->co_BufPool);
     }
+    conn->co_RMBuf.mh_MaxLine = SERVER_MAXLINE;	/* no article comes now */
 
     /*
      * A reply that was out of step (COF_BROKEN) may have left lines unread:
@@ -1426,8 +1427,8 @@ NNServerTerminate(Connection *conn)
     if (conn->co_RMBuf.mh_RError && conn->co_SReq != NULL &&
 	    (conn->co_Flags & COF_INPROGRESS) &&
 	    conn->co_Desc->d_Type == THREAD_SPOOL)
-	logit(LOG_ERR, "spool server %s: article %s has a line longer than %d bytes, closing it"
-	    " (limit set by feedermaxartsize in diablo.config)",
+	logit(LOG_ERR, "spool server %s: the reply for %s has a line longer than %d bytes, closing it"
+	    " (in an article the limit is set by feedermaxartsize in diablo.config)",
 	    conn->co_Desc->d_Id, conn->co_SReq->sr_MsgId, conn->co_RMBuf.mh_MaxLine);
     if ((sreq = conn->co_SReq) && sreq->sr_CConn && sreq->sr_SpoolOutput) {
 	/* Keep the closing spool unavailable while NNFinishSReq resumes
@@ -1439,7 +1440,7 @@ NNServerTerminate(Connection *conn)
 	    (conn->co_Flags & COF_INPROGRESS) &&
 	    conn->co_Desc->d_Type == THREAD_SPOOL) {
 	/*
-	 * The article has a line longer than ArtMaxLine().  Asked again
+	 * The reply has a line longer than we take.  Asked again
 	 * the server would send the same line: the client gets its answer
 	 * now, and nothing of what waits in co_ArtBuf.
 	 */

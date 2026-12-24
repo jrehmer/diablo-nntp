@@ -132,8 +132,8 @@ func TestReaderArticleLongLine(t *testing.T) {
 // readermaxartsize is refused: with one line longer than that, or with two that are too long
 // together.
 func TestReaderPostArticleLongLine(t *testing.T) {
-	const max = 10 << 20 // readermaxartsize
-	f := NewSite(t, SiteOptions{Newsfeeds: allNewsfeeds, Config: map[string]string{"feedermaxartsize": "20m"}}) // only dreaderd refuses
+	const max = 10 << 20 // readermaxartsize; the feeder takes more: only dreaderd refuses
+	f := NewSite(t, SiteOptions{Newsfeeds: allNewsfeeds, Config: map[string]string{"feedermaxartsize": "20m"}})
 	port := f.Addr[strings.LastIndex(f.Addr, ":")+1:]
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: f.Addr, Config: map[string]string{"readermaxartsize": fmt.Sprint(max)},
 		Files: map[string]string{"dserver.hosts": "127.0.0.1\ts1p" + port + "\n127.0.0.1\to1p" + port + "\n"}})
@@ -296,7 +296,7 @@ func TestReaderLineNeverEnds(t *testing.T) {
 			c.ReadDotLines()
 		}
 		memoryBack(t, s, "a line without an end from a spool server", r0, 2*max>>10)
-		if want := fmt.Sprintf("has a line longer than %d bytes, closing it (limit set by feedermaxartsize in diablo.config)", max); !strings.Contains(generalLog(s), want) {
+		if want := fmt.Sprintf("has a line longer than %d bytes, closing it (in an article the limit is set by feedermaxartsize in diablo.config)", max); !strings.Contains(generalLog(s), want) {
 			t.Errorf("no log line with %q:\n%s", want, generalLog(s))
 		}
 		c.ExpectCmd(111, "DATE")
