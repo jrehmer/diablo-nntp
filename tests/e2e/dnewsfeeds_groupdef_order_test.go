@@ -190,14 +190,14 @@ func TestDnewsfeedsGroupdefZero(t *testing.T) {
 // groupdef do nothing.
 func TestDspooloutGroupdefOptions(t *testing.T) {
 	const common = "    transmitbuf 5002\n    receivebuf 6002\n    stream off\n    delayfeed 12\n    headfeed on\n    preservebytes on\n" +
-		"    genlines on\n    check off\n    compress 2\n    maxstream 9\n"
-	args := []string{" -i ", " -HB ", " -I ", " -L ", " -Z2 ", " -T5002 ", " -R6002 ", " -W12 ", " -M9 "}
+		"    genlines on\n    check off\n    compress 2\n    maxstream 9\n    settos 2\n"
+	args := []string{" -i ", " -HB ", " -I ", " -L ", " -Z2 ", " -T5002 ", " -R6002 ", " -W12 ", " -M9 ", " -Q2 "}
 	for _, c := range []struct {
 		name, opts string
 		args       []string
 		queue      []int
 	}{
-		{"batch", common + "    settos 2\n    maxparallel 3\n    queueskip 1\n    maxqueue 4\n", append([]string{" -Q2 "}, args...), []int{3, 4, 5, 6}},
+		{"batch", common + "    maxparallel 3\n    queueskip 1\n    maxqueue 4\n", args, []int{3, 4, 5, 6}},
 		{"realtime", common + "    realtime on\n    notify on\n    connlife 3602\n    nobatch on\n", append([]string{" -r ", " -o" + OutLabel + " ", " -K3602 "}, args...), []int{0, 1, 2, 3, 4, 5, 6}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
