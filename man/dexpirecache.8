@@ -117,8 +117,12 @@ is not applied and a message says so, while
 still is.
 .TP
 .B \-t
-Truncate cache files to zero length instead of removing them
-(*.tmp files are still removed).
+Replace each selected article with an empty file so readers that already
+opened the article can finish reading it.
+Its disk space may stay in use until the last reader releases it.
+If the empty file cannot be installed, dexpirecache tries to remove the
+cache entry instead.
+It still removes *.tmp files only when it can lock them.
 .TP
 .B \-v
 Be verbose.
