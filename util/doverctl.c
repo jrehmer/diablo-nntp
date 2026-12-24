@@ -86,7 +86,7 @@ static void OtherGoneAdd(const char *name);
 static int OtherGone(const char *name);
 static int OtherOverGone(const char *name);
 static int OtherOverEntryGone(const char *name);
-static void CleanOtherCheck(void);
+static void CleanOtherCheck(int fd, int fdZ);
 int getDataEntries(const char *path, int *locked);
 
 #define	ACT_CONVERT	0x01
@@ -2882,8 +2882,17 @@ DeleteFile(const char *dirPath, const char *name)
 }
 
 
+/* A .gz name can belong to two groups. Resolve both paths before
+ * locking either index and report the results after closing both. */
+typedef struct {
+    char path[PATH_MAX];
+    int fd;
+    int entries;
+    int error;
+} DataCheck;
+
 /*
- * DataFileStale() - the data file path (artBase, iteration iter) is outside
+ * DataIndexPath() and DataFileStale() - the data file path (artBase, iteration iter) is outside
  * the range of group, or is not aligned to its over file's slots.  OD_HARTS
  * (the data entries of the over file) is a fudge to make 100% sure we do
  * not delete a brand new data file.  A group that left the active file
@@ -2895,12 +2904,10 @@ DeleteFile(const char *dirPath, const char *name)
  * result does not depend on whether readdir() gave the old over file first.
  */
 static int
-DataFileStale(Group *group, artno_t artBase, int iter, const char *path, int ownDir, int *locked)
+DataIndexPath(DataCheck *check, Group *group, int iter, const char *path, int ownDir)
 {
     int recLen;
-    int dataEntries;
-    const char *ovpath;
-    char ownPath[PATH_MAX];
+    int n;
     const char *rec = KPDBReadRecord(KDBActive, group->gr_GroupName,
                                                         KP_LOCK, &recLen);
 
@@ -2917,37 +2924,49 @@ DataFileStale(Group *group, artno_t artBase, int iter, const char *path, int own
 							NULL, "-1"), NULL, 10);
     KPDBUnlock(KDBActive, rec);
 
-    ovpath = GFName(group->gr_GroupName, GRPFTYPE_OVER, 0, 0, iter,
-						&DOpts.ReaderGroupHashMethod);
-    if (ownDir) {
-	int n = snprintf(ownPath, sizeof(ownPath), "%s/%s", PatExpand(GroupHomePat),
+    if (ownDir)
+	n = snprintf(check->path, sizeof(check->path), "%s/%s", PatExpand(GroupHomePat),
 			GFName(group->gr_GroupName, GRPFTYPE_OVER, 0, 1, iter,
 					&DOpts.ReaderGroupHashMethod));
-	if (n < 0 || (size_t)n >= sizeof(ownPath))
-	    return(0);		/* not judged: kept */
-	ovpath = ownPath;
-    }
-    dataEntries = getDataEntries(ovpath, locked);
-    if (dataEntries < 0) {
-	printf("group %s, data file \"%s\" read failed - kept (%s: %s)\n",
-	    group->gr_GroupName, path, ovpath, strerror(errno));
-	++Failures;
+    else
+	n = snprintf(check->path, sizeof(check->path), "%s",
+			GFName(group->gr_GroupName, GRPFTYPE_OVER, 0, 0, iter,
+					&DOpts.ReaderGroupHashMethod));
+    return(n >= 0 && (size_t)n < sizeof(check->path));
+}
+
+static int
+DataFileStale(DataCheck *check, Group *group, artno_t artBase)
+{
+    int dataEntries = getDataEntries(check->path, &check->fd);
+
+    if (dataEntries < 0)
+	check->error = errno;
+    if (dataEntries <= 0)
 	return(0);
-    }
-    if (dataEntries == 0)
-	return(0);	/* unknown version or byte order: no block size */
     /* same criteria as dexpireover: also misaligned or empty ranges */
     if (artBase + dataEntries <= group->gr_StartNo ||
 	artBase >= group->gr_EndNo + dataEntries ||
 	group->gr_StartNo > group->gr_EndNo ||
 	(artBase & (dataEntries - 1))
     ) {
-	if (DebugOpt)
-	    printf("artBase=%lld, dataEntries=%d group->gr_StartNo=%lld group->gr_EndNo=%lld\n",
-			artBase, dataEntries, group->gr_StartNo, group->gr_EndNo);
+	check->entries = dataEntries;
 	return(1);
     }
     return(0);
+}
+
+static void
+ReportDataCheck(const DataCheck *check, Group *group, artno_t artBase, const char *path)
+{
+    if (check->error) {
+	printf("group %s, data file \"%s\" read failed - kept (%s: %s)\n",
+	    group->gr_GroupName, path, check->path, strerror(check->error));
+	++Failures;
+    } else if (check->entries && DebugOpt) {
+	printf("artBase=%lld, dataEntries=%d group->gr_StartNo=%lld group->gr_EndNo=%lld\n",
+		artBase, check->entries, group->gr_StartNo, group->gr_EndNo);
+    }
 }
 
 /*
@@ -2992,7 +3011,7 @@ OverHeadBad(int fd, const Group *group, OverHead *oh)
  * the file is closed, dgrpctl, dcancel, dexpireover) and takes the slot
  * lock at offset 0 only under it, so it covers dreaderd's set-up of a new
  * file (the read-only openers, dreadover, dgrpctl's listing and doverctl's
- * own header reads, take no lock and write nothing): create empty,
+ * initial header check take no lock and write nothing): create empty,
  * ftruncate(), FileAllocSpace(), fsync(), then the header.  Gives 1
  * with the lock held and fd still the file at path; the caller removes the
  * file under it and close() drops it.  Removing under the lock closes the
@@ -3214,7 +3233,7 @@ ProcessFile(const char *dirPath, const char *name, int top)
 								held, path);
 		    return;
 		}
-		CleanOtherCheck();
+		CleanOtherCheck(-1, -1);
 		printf("Removing file of %s in the directory of the other hierarchy layout: %s\n",
 							og->gr_GroupName, path);
 		/*
@@ -3397,7 +3416,7 @@ ProcessFile(const char *dirPath, const char *name, int top)
 	}
     } else if (type & HASHGRPTYPE_DATA) {
 	char why[PATH_MAX];
-	int fd = -1, fdZ = -1;
+	DataCheck index, indexZ;
 	int stale, rmErrno = 0;
 
 	/*
@@ -3413,24 +3432,29 @@ ProcessFile(const char *dirPath, const char *name, int top)
 								why, path);
 	    return;
 	}
-	/*
-	 * data. file, modulo OD_HARTS.
-	 */
+	index.fd = indexZ.fd = -1;
+	index.entries = indexZ.entries = 0;
+	index.error = indexZ.error = 0;
+	if (!DataIndexPath(&index, group, iter, path, group == assumed) ||
+	    (groupZ && !DataIndexPath(&indexZ, groupZ, iter, path, groupZ == assumed)))
+	    return;
 	/* Keep both possible groups' index locks through removal. A rewrite
 	 * publishes the data files before its new block size (D-353). */
-	stale = DataFileStale(group, artBase, iter, path, group == assumed, &fd) &&
-		(groupZ == NULL ||
-		 DataFileStale(groupZ, artBase, iter, path, groupZ == assumed, &fdZ));
+	stale = DataFileStale(&index, group, artBase) &&
+		(groupZ == NULL || DataFileStale(&indexZ, groupZ, artBase));
 	if (stale) {
 	    if (assumed != NULL)
-		CleanOtherCheck();
+		CleanOtherCheck(index.fd, indexZ.fd);
 	    if (ForReal && remove(path) != 0)
 		rmErrno = errno;
 	}
-	if (fdZ >= 0)
-	    close(fdZ);
-	if (fd >= 0)
-	    close(fd);
+	if (indexZ.fd >= 0)
+	    close(indexZ.fd);
+	if (index.fd >= 0)
+	    close(index.fd);
+	ReportDataCheck(&index, group, artBase, path);
+	if (groupZ)
+	    ReportDataCheck(&indexZ, groupZ, artBase, path);
 	if (stale) {
 	    printf("Deleting stale overview data %s: %s\n", group->gr_GroupName, path);
 	    if (rmErrno) {
@@ -3589,11 +3613,16 @@ CleanOtherGroup(const char *name)
  * connect() per file.
  */
 static void
-CleanOtherCheck(void)
+CleanOtherCheck(int fd, int fdZ)
 {
     char why[PATH_MAX + 128];
 
     if (ReaderRunning(why, sizeof(why))) {
+	/* Release data-check locks before reporting why the run stopped. */
+	if (fdZ >= 0)
+	    close(fdZ);
+	if (fd >= 0)
+	    close(fd);
 	fprintf(stderr, "clean -o: dreaderd may be running (%s): stopped, %d files removed before; stop dreaderd and run it again\n",
 							why, RemovedFiles);
 	exit(1);
@@ -3761,7 +3790,8 @@ getDataEntries(const char *path, int *locked)
     if ((fd = open(path, O_RDONLY)) < 0)
 	return(errno == ENOENT ? OD_HARTS : -1);
     *locked = fd;
-    if (hflock(fd, 4, XLOCK_SH | XLOCK_NB) < 0)
+    /* The same range as hflock(fd, 4), without its -d5 printf. */
+    if (rflock(fd, 4, 4, XLOCK_SH | XLOCK_NB) < 0)
 	return(errno == EAGAIN || errno == EACCES ? 0 : -1);
     if (fstat(fd, &st) < 0)
 	return(-1);

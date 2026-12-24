@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -187,13 +188,24 @@ func TestDexpireoverMaintenanceWait(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dexpireover"), "-R", "-l1")
 	cmd.Dir, cmd.Env = s.Dir, append(os.Environ(), s.Env...)
+	start := time.Now()
 	out, err := cmd.CombinedOutput()
-	if ctx.Err() != nil || err == nil || !bytes.Contains(out, []byte("dexpireover.lock")) {
-		t.Fatalf("expected a reported lock failure before the test deadline, got %v (%v)\n%s", err, ctx.Err(), out)
+	elapsed := time.Since(start)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !bytes.Contains(out, []byte("dexpireover.lock")) {
+		t.Fatalf("expected lock failure and exit 1, got %v (%v)\n%s", err, ctx.Err(), out)
+	}
+	if elapsed < 800*time.Millisecond || elapsed > 4*time.Second {
+		t.Errorf("-l1 returned after %v, expected about one second", elapsed)
 	}
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)
 	}
+	restartReader(t, s)
+	if after := readOver(t, s, group, 12); !slices.Equal(after, before) {
+		t.Errorf("OVER changed during lock contention: %q != %q", after, before)
+	}
+	s.Proc.Stop()
 	s.Run(t, "dexpireover", "-R", "-l1")
 	restartReader(t, s)
 	if after := readOver(t, s, group, 12); !slices.Equal(after, before) {
@@ -227,5 +239,54 @@ func TestDoverctlCleanShortResizeName(t *testing.T) {
 		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, body) {
 			t.Errorf("clean changed %s (%v)\n%s", path, err, out)
 		}
+	}
+}
+
+// TestDoverctlCleanDataStdoutStalled pauses the debug line about a stale
+// data file. A rewrite must be able to take the index lock while it waits.
+func TestDoverctlCleanDataStdoutStalled(t *testing.T) {
+	so := preloadShim(t, "datastdouthold", strings.ReplaceAll(stdoutHoldSource, "bad file header", "artBase="))
+	s, home := overSite(t, map[string]string{"readergrouphash": "hierarchy"})
+	index := filepath.Join(home, "e2e", "o.0.e2e.test")
+	data := filepath.Join(home, "e2e", "d.4.e2e.test")
+	writeOver(t, index, overHead("e2e.test"))
+	writeOver(t, data, []byte("misaligned"))
+	f, err := os.OpenFile(index, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	hold := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "doverctl"), "-d", "clean")
+	cmd.Dir = s.Dir
+	cmd.Env = append(append(os.Environ(), s.Env...), lockFaultEnv(so), "STDOUTHOLD_DIR="+hold)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	held := expiryEventually(10, func() bool { _, err := os.Stat(filepath.Join(hold, "held")); return err == nil })
+	lk := syscall.Flock_t{Type: syscall.F_WRLCK, Start: 4, Len: 4}
+	lockErr := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lk)
+	if lockErr == nil {
+		lk.Type = syscall.F_UNLCK
+		if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lk); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(hold, "go"), nil, 0o600); err != nil {
+		cancel()
+		t.Error(err)
+	}
+	if err := cmd.Wait(); err != nil || !held {
+		t.Fatalf("clean at the debug line: held=%v, err=%v\n%s", held, err, out.String())
+	}
+	if lockErr != nil {
+		t.Errorf("index lock unavailable while clean printed the stale block: %v", lockErr)
+	}
+	if _, err := os.Stat(data); !os.IsNotExist(err) {
+		t.Errorf("stale data file remains: %v", err)
 	}
 }
