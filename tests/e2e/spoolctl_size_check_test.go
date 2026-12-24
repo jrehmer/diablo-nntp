@@ -52,51 +52,78 @@ func missingDirs(dirs []string) (gone []string) {
 }
 
 // refusedSpoolValue runs "dexpire -a -h0" with a value in dspool.ctl that it must refuse: it
-// names the option, the value and the line on stderr and in the log, its exit status is not 0,
-// and no directory is gone.
-func refusedSpoolValue(t *testing.T, s *Site, dirs []string, option, value string, line int) {
+// names the option, the value, the line and what is wrong (why) on stderr and in the log, its
+// exit status is not 0, and no directory is gone.
+func refusedSpoolValue(t *testing.T, s *Site, dirs []string, option, value string, line int, why string) {
 	t.Helper()
 	out, err := s.TryRun("dexpire", "-a", "-h0")
 	if gone := missingDirs(dirs); len(gone) > 0 {
 		t.Errorf("%s %s: dexpire removed %d of %d directories: %v", option, value, len(gone), len(dirs), gone)
 	}
-	want := fmt.Sprintf("dspool.ctl: Bad %s '%s' in line %d: ", option, value, line)
+	want := fmt.Sprintf("dspool.ctl: Bad %s '%s' in line %d: %s", option, value, line, why)
 	if log := generalLog(s); err == nil || !strings.Contains(out, want) || !strings.Contains(log, want) {
 		t.Errorf("%s %s: dexpire must fail and say %q: %v\n%s\ngeneral.log:\n%s", option, value, want, err, out, log)
 	}
 }
 
+// What the message says is wrong.
+const (
+	badSize    = "a size is a whole number, "
+	badTime    = "a time is a whole number, "
+	badOctal   = "a number with a 0 in front is octal"
+	badLarge   = "the number is too large"
+	badMinus   = "it is less than 0"
+	badBlank   = "a value has no blanks in it"
+	hugeNumber = "99999999999999999999"
+)
+
 // TestSpoolCtlSizeRefused (D-581): a size in dspool.ctl (minfree and maxsize of a spool,
-// maxsize of a metaspool) that is not a whole number with a suffix that Diablo knows is an
-// error. Before, the digits in front counted and the rest was dropped without a message:
-// "maxsize 2.5t" was 2 KB, and dexpire removed every directory but the newest.
+// maxsize of a metaspool) that is not a whole number, alone or with a unit that Diablo knows, is
+// an error. Before, the digits in front and one letter counted and the rest was dropped without
+// a message: "maxsize 2.5t" was 2 KB, and dexpire removed every directory but the newest.
 func TestSpoolCtlSizeRefused(t *testing.T) {
-	for _, tc := range []struct{ value, shown string }{
-		{"2.5t", "2.5t"},
-		{"2,5t", "2,5t"},
-		{".5t", ".5t"},
-		{"100x", "100x"},
-		{"100b", "100b"},
-		{"50%", "50%"},
-		{"1e3g", "1e3g"},
-		{"2g500m", "2g500m"},
-		{"08g", "08g"}, // a 0 in front means octal, as for strtol(): this was 0
-		{"-5g", "-5g"},
-		{"99999999999999999999", "99999999999999999999"},
-		{"abc", "abc"},
-		{"# 100g", "#"},
-		{"2.5t # comment", "2.5t"},
-		// this was 100 KB
-		{"100 g", "100 g"},
-		{"100 GiB # comment", "100 GiB"},
+	for _, tc := range []struct{ value, shown, why string }{
+		{"2.5t", "2.5t", badSize},
+		{"2,5t", "2,5t", badSize},
+		{".5t", ".5t", badSize},
+		{"2.0g", "2.0g", badSize},
+		{"100x", "100x", badSize},
+		{"100b", "100b", badSize},
+		{"100mg", "100mg", badSize},
+		{"100g;", "100g;", badSize},
+		{"100,", "100,", badSize},
+		{"50%", "50%", badSize},
+		{"1e3g", "1e3g", badSize},
+		{"2g500m", "2g500m", badSize},
+		{"abc", "abc", badSize},
+		{"-", "-", badSize},
+		{"=100g", "=100g", badSize},
+		{"#100g", "#100g", badSize},
+		{"2.5t # comment", "2.5t", badSize},
+		{"08g", "08g", badOctal}, // this was 0
+		{"-1", "-1", badMinus},
+		{"-5g", "-5g", badMinus},
+		{hugeNumber, hugeNumber, badLarge},
+		// these were 100 KB, 500 KB and so on
+		{"100 g", "100 g", badBlank},
+		{"100 GiB # comment", "100 GiB", badBlank},
+		{"100 gig", "100 gig", badBlank},
+		{"100 gigs", "100 gigs", badBlank},
+		{"500 GBytes", "500 GBytes", badBlank},
+		{"100 g#limit", "100 g#limit", badBlank},
+		{"100 g.", "100 g.", badBlank},
+		{"100 .5t", "100 .5t", badBlank},
+		{"100 000 000", "100 000", badBlank},
+		{"100 the limit", "100 the", badBlank},
+		{"1g 500m", "1g 500m", badBlank},
 	} {
 		t.Run(caseName(tc.value), func(t *testing.T) {
 			s, dirs := spoolValueSite(t, "maxsize "+tc.value, "maxcross 10", 60, 40, 20)
-			refusedSpoolValue(t, s, dirs, "maxsize", tc.shown, 2)
+			refusedSpoolValue(t, s, dirs, "maxsize", tc.shown, 2, tc.why)
 			s, dirs = spoolValueSite(t, "minfree "+tc.value, "maxcross 10", 60, 40, 20)
-			refusedSpoolValue(t, s, dirs, "minfree", tc.shown, 2)
+			refusedSpoolValue(t, s, dirs, "minfree", tc.shown, 2, tc.why)
 			s, dirs = spoolValueSite(t, "minfree 1k", "maxsize "+tc.value, 60, 40, 20)
-			refusedSpoolValue(t, s, dirs, "maxsize", tc.shown, 5)
+			refusedSpoolValue(t, s, dirs, "maxsize", tc.shown, 5, tc.why)
 		})
 	}
 }
@@ -106,20 +133,29 @@ func TestSpoolCtlSizeRefused(t *testing.T) {
 func TestSpoolCtlSizeForms(t *testing.T) {
 	for _, tc := range []struct{ value, want string }{
 		{"0", "0"}, // no limit
+		{"0 g", "0"},
+		{"0 no limit", "0"},
+		{"# no limit", "0"},
+		{"#no limit", "0"},
 		{"+4g", "4.000G"},
 		{"0x10g", "16.000G"},
 		{"010g", "8.000G"},
 		{"4GB", "4.000G"},
 		{"4GiB", "4.000G"},
 		{"4gig", "4.000G"},
+		{"4GBytes", "4.000G"},
+		{"4megabytes", "4.000M"},
 		{"4kb", "4.000K"},
 		{"4g   ", "4.000G"},
+		{"4g\r", "4.000G"}, // a file with CR LF
 		{"4g\t# not 2.5t", "4.000G"},
 		{"4g#comment", "4.000G"},
+		{"4g# 100", "4.000G"},
 		{"4 # g", "4.000K"},
+		{"4 /* g */", "4.000K"},
 		{"4 KB", "4.000K"},
-		{"4 the limit", "4.000K"},
-		{"4g m", "4.000G"},
+		{"4 k", "4.000K"},
+		{"4g for text", "4.000G"},
 	} {
 		t.Run(caseName(tc.value), func(t *testing.T) {
 			s, _ := spoolValueSite(t, "minfree "+tc.value+"\n    maxsize "+tc.value, "maxsize "+tc.value, 20)
@@ -204,36 +240,65 @@ func TestSpoolCtlSizeRefusedByAll(t *testing.T) {
 }
 
 // TestSpoolCtlKeeptimeRefused (D-581): the keeptime of a spool is a whole number too, in seconds
-// or with d, h or m. Before, "12.5d" was 5 days and 12 seconds, and "2w" and "30 d" were 2 and
-// 30 seconds, without a message; dexpire removed what was older.
+// or with d, h or m. Before, "12.5d" was 5 days and 12 seconds, "2w" and "30 d" were 2 and 30
+// seconds and "6months" 6 minutes, without a message; dexpire removed what was older.
 func TestSpoolCtlKeeptimeRefused(t *testing.T) {
 	const day = 24 * 60
-	for _, tc := range []struct{ value, shown string }{
-		{"12.5d", "12.5d"},
-		{"2w", "2w"},
-		{"1y", "1y"},
-		{"08d", "08d"}, // this was 0, no limit
-		{"abc", "abc"},
-		{"30 d", "30 d"},
-		{"2 weeks # comment", "2 weeks"},
+	for _, tc := range []struct{ value, shown, why string }{
+		{"12.5d", "12.5d", badTime},
+		{"1d12.5h", "1d12.5h", badTime},
+		{"1d12", "1d12", badTime},
+		{"2w", "2w", badTime},
+		{"1y", "1y", badTime},
+		{"6months", "6months", badTime},
+		{"6month", "6month", badTime},
+		{"6mo", "6mo", badTime},
+		{"1mon", "1mon", badTime},
+		{"30d;", "30d;", badTime},
+		{"abc", "abc", badTime},
+		{"#30d", "#30d", badTime},
+		{"08d", "08d", badOctal}, // this was 0, no limit
+		{"-1", "-1", badMinus},
+		{"-5d", "-5d", badMinus},
+		{hugeNumber, hugeNumber, badLarge},
+		{"200000000000000d", "200000000000000d", badLarge},
+		{"30 d", "30 d", badBlank},
+		{"30 days.", "30 days.", badBlank},
+		{"36 hrs", "36 hrs", badBlank},
+		{"90 mins", "90 mins", badBlank},
+		{"2 wks", "2 wks", badBlank},
+		{"2 weeks # comment", "2 weeks", badBlank},
+		{"14 days#c", "14 days#c", badBlank},
+		{"14 days, news", "14 days,", badBlank},
+		{"1d 12h", "1d 12h", badBlank},
 	} {
 		t.Run(caseName(tc.value), func(t *testing.T) {
 			s, dirs := spoolValueSite(t, "keeptime "+tc.value, "maxcross 10", 7*day, 6*day, 20)
-			refusedSpoolValue(t, s, dirs, "keeptime", tc.shown, 2)
+			refusedSpoolValue(t, s, dirs, "keeptime", tc.shown, 2, tc.why)
 		})
 	}
 	// what was right before, and still is
 	for _, tc := range []struct{ value, want string }{
 		{"0", "0"},
+		{"0 days", "0"},
+		{"# forever", "0"},
 		{"86400", "86400"},
 		{"86400 # 1 d", "86400"},
 		{"86400 s", "86400"},
+		{"86400 seconds", "86400"},
 		{"86400#comment", "86400"},
 		{"30d", "2592000"},
+		{"+30d", "2592000"},
+		{"30d\r", "2592000"},
+		{"30d# 5", "2592000"},
+		{"30d for text", "2592000"},
 		{"36H", "129600"},
+		{"36hrs", "129600"},
 		{"90m", "5400"},
+		{"90mins", "5400"},
 		{"90s", "90"},
 		{"1d12h", "129600"},
+		{"2h30m", "9000"},
 		{"30days", "2592000"},
 	} {
 		t.Run(caseName(tc.value), func(t *testing.T) {
