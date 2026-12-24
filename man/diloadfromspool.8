@@ -92,7 +92,8 @@ Turn on special-fast mode.  This locks the history file through the
 entire procedure.  This also causes the base hash table to
 be cached and written then written out when the load operation has
 completed.  DiLoadFromSpool will create the history file you supply as 
-an argument and will refuse to run if it is already pre-existing.   This
+an argument and will refuse to run if it is already pre-existing, unless
+\-u is used.   This
 option should only be used to increase speed when creating a new dhistory
 file from scratch.
 .PP
