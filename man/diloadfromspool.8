@@ -54,20 +54,19 @@ match the Lines: header (only in a spool file of the old format, which has no
 header in front of each article) and the NUL guard character is expected to exist
 after each article.
 .PP
-In a spool file of the present format each article has a header in front of
-it that holds its lengths, and these must fit the file too.  An article
-that is not whole, for example because the system crashed while it was
-written, is not loaded.  The program reports the place in one line on standard
-error and goes on at the next whole article:
+In a spool file of the present format each article has a header with its
+lengths in front of it.  When an article is not whole, for example because the
+system crashed while it was written, one line on standard error says so, and
+neither this article nor the rest of this spool file is loaded:
 .PP
 .nf
-Failed from offset 5082 to 46156 of D.01c93d84/B.036b (spool 00): the file ends before the article does
+Failed from offset 5082 of D.01c93d84/B.036b (spool 00), the rest of the file is not loaded: the file ends before the article does
 .fi
 .PP
-Nothing between these two offsets of the file was loaded.  "Failed at offset"
-names one article.  On an active system the article that
-is written at that moment can be reported as well.  Wrong bytes in the
-text of an article that is not compressed are not noticed.
+What is left out has no entry in the history, so the feeder takes it again
+when a peer offers it.  "Failed at offset" means that only the article at
+this offset was left out.  On an active system the article that is being
+written can be reported too.
 .PP
 .B -a
 Instruction DILoadFromSpool to scan the entire spool.  This could take
@@ -172,25 +171,22 @@ Set the debug level.
 Print the version and exit.
 
 .SH "EXIT STATUS"
-0 when every whole article that was found is in the history now.  This is
-also the status when damaged articles were left out: look for lines with
-"Failed" on standard error.
+0 when nothing went wrong.  Damaged articles that were left out do not change
+this: look for lines with "Failed" on standard error.
 .PP
-1 when the history is not complete for another reason, or nothing was done.
+1 when something else is missing in the history, or with \-Q in the list.
 The reason is on standard error.
 .PP
-When an entry cannot be written, for example because the disk is full, the
-program stops at once.  A new history made with \-f cannot be used then: remove it,
-and run the program again when the cause is gone.
+If an entry could not be written, for example because the disk is full, the
+program has stopped at once.  A new history made with \-f cannot be used then:
+remove it and start again when the cause is gone.
 .PP
-When a spool directory, a spool file or a name on the command line cannot be
-read, the rest is still loaded.  A spool directory that dexpire has removed
-since the start is reported, but does not count as an error.
+If a spool object, a spool directory, a spool file or a name on the command
+line could not be read, the rest was loaded.  A spool directory that dexpire
+removes meanwhile is no error.
 .PP
-With \-Q the same goes for the list.
-.PP
-Nothing is done after a wrong option, with a spool object that is not in
-dspool.ctl, and when the spool object of a name cannot be found.
+After a wrong option, with a spool object that is not in dspool.ctl, or when the
+spool object of a name cannot be found, nothing was loaded.
 
 .SH "SEE ALSO"
 dcancel(8),
