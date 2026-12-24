@@ -2954,20 +2954,30 @@ isReaderDef(const char *name)
  * for a line that is no access line or when the file cannot be read.  An
  * access line that cannot be used is logged and left out; in dreader.access
  * such a line is an error (InstallAccessCache()).
+ *
+ * A line with a list of patterns is returned once for each of them (D-276).
+ * The readerdef and the "|" stay in *adef for the next pattern, so the caller
+ * must not change it between two calls.  The caller can stop at any pattern:
+ * a file that is opened again begins with a new line.
  */
 int
 readAccessLine(FILE *af, char *fname, AccessDef *adef)
 {
-    static int needread = 1;
+    static int needread = 1;	/* 0: opt has more patterns of the line */
     static int linecount = 0;
     static char buf[8192] = "";
     static char *opt;
     static char *val;
     char *p;
 
-    /* the file is opened for each client: count its lines from the start */
-    if (ftell(af) == 0)
+    /*
+     * The file is opened for each client: count its lines from the start, and
+     * forget the patterns that the last client did not get to.
+     */
+    if (ftell(af) == 0) {
 	linecount = 0;
+	needread = 1;
+    }
 
 nextline:
     while (needread) {
@@ -3057,13 +3067,15 @@ nextline:
 	    goto nextline;
 	}
     }
+    /* take one pattern off the list; empty ones in "a,,b" or "a," do not count */
     p = strchr(opt, ',');
     if (p != NULL) {
 	*p++ = '\0';
-	needread = 1;
-    } else {
-	p = opt;
+	p += strspn(p, ",");
     }
+    needread = (p == NULL || *p == '\0');
+    /* the ident user belongs to one pattern of the list (D-516) */
+    adef->ad_IdentUser[0] = '\0';
     {
 	/*
 	 *  Check for identuser@
@@ -3078,7 +3090,7 @@ nextline:
 	    if (strlen(opt) >= sizeof(adef->ad_IdentUser)) {
 		logit(LOG_ERR, "%s: Bad length for ident user %s in line %d",
 					fname, opt, linecount);
-		needread = 1;
+		opt = p;
 		goto nextline;
 	    }
 	    snprintf(adef->ad_IdentUser, sizeof(adef->ad_IdentUser), "%s", opt);
@@ -3093,7 +3105,7 @@ nextline:
     }
     logit(LOG_ERR, "%s: Bad length for access %s in line %d",
 					fname, opt, linecount);
-    needread = 1;
+    opt = p;
     goto nextline;
 }
 
