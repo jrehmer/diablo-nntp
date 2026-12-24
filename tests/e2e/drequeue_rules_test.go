@@ -81,10 +81,14 @@ func drequeueRuleRun(t *testing.T, s *Site, rules []drequeueRule, id, lines stri
 // ignored.
 //
 // A running diablo takes a binary with "Distribution: world". Its list line, the same line cut
-// off after the newsgroups, and one with blanks to its end, as for spool files of the format without an
-// article header, go to "drequeue -a". Every label gets the article whose rules need one of these values,
-// also a negative one and several together; "arttypes none", which takes no article of any type,
-// and the rules by group, size, number of groups and Message-ID go on as they are.
+// off after the newsgroups, and one with a blank type and size, as diloadfromspool writes it for
+// spool files of the old format, go to "drequeue -a". Every label whose rules need one of the
+// missing values gets the article, also with a negative rule and with several together. "arttypes
+// none", which takes no article of any type, and the rules by group, number of groups, size and
+// Message-ID go on as they are.
+//
+// Fails on main: nothing for the labels above, and a segmentation fault for the line that is cut
+// off, at the first label with adddist or deldist.
 func TestDrequeueRulesNotInList(t *testing.T) {
 	ignored := []drequeueRule{
 		{"plain", nil},
@@ -178,9 +182,9 @@ func TestDrequeueRulesNotInList(t *testing.T) {
 	}
 }
 
-// TestDrequeueRulesKnownValues (D-574): a value that a SOUT line does have counts as before, for the
-// labels that ask for it and for those that refuse it, also when another value of the same line is
-// missing.
+// TestDrequeueRulesKnownValues (D-574): a value that a SOUT line does have counts as before, for
+// the labels that ask for it and for those that refuse it (the first three cases, which pass on
+// main too), also when another value of the same line is missing (the last three, which fail there).
 func TestDrequeueRulesKnownValues(t *testing.T) {
 	rules := []drequeueRule{
 		{"distyes", []string{"adddist world"}},
