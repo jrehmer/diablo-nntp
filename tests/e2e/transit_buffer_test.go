@@ -90,8 +90,8 @@ func TestTransitWireBuffer(t *testing.T) {
 
 // TestTransitWireLimit sends articles of a given wire size, the LF of the final "." line and the
 // next command after a pause. At 300 KiB the feeder then waits in a direct read with the "." CR
-// at the end of what it has. Near the 1 MiB limit it reads line by line again: a size up to the
-// limit is stored, one byte more is refused, and no part of the next command is taken.
+// at the end of what it has. Near the 1 MiB limit it reads through the input buffer again: a size
+// up to the limit is stored, one byte more is refused, and no part of the next command is taken.
 func TestTransitWireLimit(t *testing.T) {
 	const limit = 1 << 20
 	s := NewSite(t, SiteOptions{Config: transitConfig})
