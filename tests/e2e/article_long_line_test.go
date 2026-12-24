@@ -133,7 +133,7 @@ func TestReaderArticleLongLine(t *testing.T) {
 // together.
 func TestReaderPostArticleLongLine(t *testing.T) {
 	const max = 10 << 20 // readermaxartsize
-	f := NewSite(t, SiteOptions{Newsfeeds: allNewsfeeds, Config: map[string]string{"feedermaxartsize": "11m"}})
+	f := NewSite(t, SiteOptions{Newsfeeds: allNewsfeeds, Config: map[string]string{"feedermaxartsize": "20m"}}) // only dreaderd refuses
 	port := f.Addr[strings.LastIndex(f.Addr, ":")+1:]
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: f.Addr, Config: map[string]string{"readermaxartsize": fmt.Sprint(max)},
 		Files: map[string]string{"dserver.hosts": "127.0.0.1\ts1p" + port + "\n127.0.0.1\to1p" + port + "\n"}})
