@@ -46,6 +46,9 @@ example to feed a prepared IHAVE or POST session.
 .TP
 .BI \-f " file"
 Send the lines of \fIfile\fP instead of a command.
+If a read of the file fails, dclient reports the file name on standard
+error and exits with status 1.
+The server may already have received part of the file.
 .TP
 .BI \-p " port"
 Connect to this port (default 119).
