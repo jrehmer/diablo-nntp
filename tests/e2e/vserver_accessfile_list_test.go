@@ -35,6 +35,9 @@ func TestVserverAccessFileList(t *testing.T) {
 		{"stop, last", "access 192.0.2.1,127.0.0.1 |none\naccess * rp\n", refused},
 		{"stop, no match", "access 192.0.2.1,192.0.2.2 |none\naccess * ro\n", ro},
 		{"empty patterns", "access 192.0.2.1,,127.0.0.1, ro\n", ro},
+		{"comma first, allowing", "access * none\naccess ,127.0.0.1 ro\n", ro},
+		{"commas first, refusing", "access * rp\naccess ,,127.0.0.1,192.0.2.1 none\n", refused},
+		{"comma first, ident user", "access * rp\naccess ,joe@192.0.2.1,127.0.0.1 ro\n", ro},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s.WriteFile(t, "access.own", c.lines)
@@ -42,6 +45,9 @@ func TestVserverAccessFileList(t *testing.T) {
 			wantVserverGreeting(t, s, c.want, "accessfile, second client")
 			main := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: vserverAccessDefs("") + c.lines})
 			wantVserverGreeting(t, main, c.want, "the same lines in dreader.access")
+			if n := logLines(s, "Bad length for") + logLines(main, "Bad length for"); n != 0 {
+				t.Errorf("%d log lines about a bad pattern, want none", n)
+			}
 		})
 	}
 }
@@ -61,7 +67,8 @@ func TestVserverAccessFileListIPv6(t *testing.T) {
 
 // TestVserverAccessFileListBadPattern (D-276): a pattern of a list that cannot be used is logged
 // and left out alone; the others count. With the same line in dreader.access dreaderd does not start.
-// A blank ends the list: what comes after it is taken for the readerdef, as in dreader.access.
+// A blank ends the list: what comes after it is taken for the readerdef, as in dreader.access. A line
+// with nothing but commas has no pattern.
 func TestVserverAccessFileListBadPattern(t *testing.T) {
 	const line3 = " in line 3"
 	for _, c := range []struct{ name, line, log string }{
@@ -69,6 +76,7 @@ func TestVserverAccessFileListBadPattern(t *testing.T) {
 		{"long pattern first", "access " + strings.Repeat("a", 100) + ",127.0.0.1 ro\n", "Bad length for access aaa"},
 		{"long ident user", "access 192.0.2.1,abcdefghijklmnop@127.0.0.1,127.0.0.1 ro\n", "Bad length for ident user abcdefghijklmnop"},
 		{"ident user without a pattern", "access 192.0.2.1,joe@,127.0.0.1 ro\n", "Bad length for access "},
+		{"nothing but commas", "access ,, none\n", "Bad length for access "},
 		{"blank in the list", "access 192.0.2.1, 127.0.0.1 none\n", `readerdef "127.0.0.1" is not defined`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -83,6 +91,9 @@ func TestVserverAccessFileListBadPattern(t *testing.T) {
 				return // no use in waiting for the log
 			}
 			waitLogLines(t, s, 1, "access.own: ", c.log, line3)
+			if n := logLines(s, "access.own: ", line3); n != 1 {
+				t.Errorf("%d log lines for the accessfile, want 1:\n%s", n, generalLog(s))
+			}
 			main := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true, Access: vserverAccessDefs("") + before + c.line})
 			wantNoStart(t, main, nil, c.log)
 		})

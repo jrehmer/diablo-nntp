@@ -3072,7 +3072,8 @@ nextline:
 	    goto nextline;
 	}
     }
-    /* take one pattern off the list; empty ones in "a,,b" or "a," do not count */
+    /* take one pattern off the list; empty ones ("a,,b", ",a") do not count */
+    opt += strspn(opt, ",");
     p = strchr(opt, ',');
     if (p != NULL) {
 	*p++ = '\0';
@@ -5291,9 +5292,12 @@ InstallAccessCache(void) {
 		    r->ar_Line = linecount;
 		}
 	    }
-	    p = strtok(val, ",");
-	    p = strtok(NULL, ",");
-	    for (q = val; q != NULL; q = p, p = strtok(NULL, ",")) {
+	    /* empty patterns ("a,,b", ",a") do not count: strtok() skips them */
+	    if ((q = strtok(val, ",")) == NULL) {
+		logit(LOG_ERR, "dreader.access: Bad length for access %s in line %d", val, linecount);
+		parseError = 1;
+	    }
+	    for (p = strtok(NULL, ","); q != NULL; q = p, p = strtok(NULL, ",")) {
 		char *pp = q;
 
 		/* the ident user belongs to one pattern of the list (D-516) */
