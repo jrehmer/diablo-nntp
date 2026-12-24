@@ -1439,7 +1439,8 @@ again:
      * to 0, and every append bumps the A counter.  So the control line shows
      * a sort that ran during the search, also one that began and ended in
      * it: only a sort with nothing new to sort can leave the line as it
-     * was, and that one stores the offsets that were there.  After a remap
+     * was, and that one stores the offsets that were there (but see D-585:
+     * a writer killed before it bumped the A counter).  After a remap
      * (forceCheck < 0) an A counter that has moved on means that records,
      * and a sort of them, came after the map was made.
      *
