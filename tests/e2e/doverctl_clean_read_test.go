@@ -94,11 +94,12 @@ func TestDoverctlCleanKeepsUnreadableOverview(t *testing.T) {
 		name       string
 		fault      string
 		diagnostic string
+		failures   int
 	}{
-		{"index_eio", "index", "read failed - kept"},
-		{"data_eio", "data", "read failed - kept"},
-		{"newer_version", "", "newer version - kept"},
-		{"other_byte_order", "", "other byte order - kept"},
+		{"index_eio", "index", "read failed - kept", 1},
+		{"data_eio", "data", "read failed - kept", 2},
+		{"newer_version", "", "newer version - kept", 0},
+		{"other_byte_order", "", "other byte order - kept", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var preload string
@@ -121,21 +122,21 @@ func TestDoverctlCleanKeepsUnreadableOverview(t *testing.T) {
 
 			home := strings.TrimSpace(s.Run(t, "dpath", "group"))
 			dir, hash := groupFiles(t, s, group)
-			indexName := filepath.Join(dir, "over.0."+hash)
-			dataName := filepath.Join(dir, "data.4."+hash)
-			index := filepath.Join(home, indexName)
-			files := []string{index, filepath.Join(home, dir, "data.0."+hash), filepath.Join(home, dataName)}
+			index := filepath.Join(home, dir, "over.0."+hash)
+			data := filepath.Join(home, dir, "data.4."+hash)
+			files := []string{index, filepath.Join(home, dir, "data.0."+hash), data}
 			before := hfxSnapshot(t, files)
 			header := before[index]
-			if len(header) < 16+256+4 || binary.NativeEndian.Uint32(header[16+256:]) != 4 {
-				t.Fatalf("%s does not have a four-entry data block in its header", indexName)
+			const dataEntriesOffset = 16 + 256
+			if len(header) < dataEntriesOffset+4 || binary.NativeEndian.Uint32(header[dataEntriesOffset:]) != 4 {
+				t.Fatalf("%s does not have a four-entry data block in its header", index)
 			}
 			switch tc.name {
 			case "newer_version":
 				binary.NativeEndian.PutUint32(header[0:], 99)
 				writeOver(t, index, header)
 			case "other_byte_order":
-				for _, off := range []int{0, 4, 8, 12, 16 + 256} {
+				for _, off := range []int{0, 4, 8, 12, dataEntriesOffset} {
 					binary.NativeEndian.PutUint32(header[off:], bits.ReverseBytes32(binary.NativeEndian.Uint32(header[off:])))
 				}
 				writeOver(t, index, header)
@@ -157,18 +158,22 @@ func TestDoverctlCleanKeepsUnreadableOverview(t *testing.T) {
 				if tc.fault != "" {
 					marker, markErr := os.ReadFile(mark)
 					call := strings.TrimSpace(string(marker))
-					if markErr != nil || (call != "pread" && call != "pread64" && (tc.fault != "data" || call != "read")) {
+					injected := call == "pread" || call == "pread64" || (tc.fault == "data" && call == "read")
+					if markErr != nil || !injected {
 						t.Errorf("doverctl %v: expected injected EIO, marker = %q (%v)\n%s", args, marker, markErr, out)
 					}
 					if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 {
 						t.Errorf("doverctl %v: %v, want exit 1\n%s", args, err, out)
 					}
+					if want := fmt.Sprintf("\n%d file operations failed\n", tc.failures); !strings.Contains(out, want) {
+						t.Errorf("doverctl %v: want %d reported failures\n%s", args, tc.failures, out)
+					}
 				} else if err != nil {
 					t.Errorf("doverctl %v: %v, want exit 0\n%s", args, err, out)
 				}
-				name := indexName
+				name := index
 				if tc.fault == "data" {
-					name = dataName
+					name = data
 				}
 				if !strings.Contains(out, fmt.Sprintf("%q %s", name, tc.diagnostic)) ||
 					strings.Contains(out, "bad file header - removing") ||
