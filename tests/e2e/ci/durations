@@ -365,6 +365,7 @@ TestDexpireoverHierarchyGzWild 0.10
 TestDexpireoverHierarchyIter 0.05
 TestDexpireOverListUnwritable 12.04
 TestDexpireoverLockTimeoutKept 1.02
+TestDexpireoverMaintenanceWait 1.12
 TestDexpireoverMd564SignSymlink 0.11
 TestDexpireoverNewIterBeforeIterWrite 0.15
 TestDexpireoverRewriteGzipData 0.05
@@ -594,7 +595,7 @@ TestDoverctlCleanHierarchyGzCreatedDuringClean 0.30
 TestDoverctlCleanHierarchyGzGroupName 0.30
 TestDoverctlCleanHierarchyOneCharComponent 0.15
 TestDoverctlCleanIterChangeDuringClean 0.30
-TestDoverctlCleanKeepsOverviewTemporaries 0.66
+TestDoverctlCleanKeepsOverviewTemporaries 0.91
 TestDoverctlCleanKeepsUnreadableOverview 0.90
 TestDoverctlCleanLeavesForeignDirs 0.45
 TestDoverctlCleanMd5NumBuckets 0.30
@@ -621,6 +622,7 @@ TestDoverctlCleanOverFileSetUp 1.80
 TestDoverctlCleanOverFileStdoutStalled 0.20
 TestDoverctlCleanOverFileSymlink 0.10
 TestDoverctlCleanRemovesUnknownEntries 0.02
+TestDoverctlCleanShortResizeName 0.02
 TestDoverctlCleanSignalBeforeRescan 0.40
 TestDoverctlCleanSignalDuringActiveScan 1.30
 TestDoverctlCleanSkipsNewNameSymlink 0.30

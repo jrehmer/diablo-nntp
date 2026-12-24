@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -197,5 +198,34 @@ func TestDexpireoverMaintenanceWait(t *testing.T) {
 	restartReader(t, s)
 	if after := readOver(t, s, group, 12); !slices.Equal(after, before) {
 		t.Errorf("OVER changed after lock contention and retry: %q != %q", after, before)
+	}
+}
+
+// An existing group carried over from crc can use all 255 bytes for its
+// index name. ResizeGroup then uses .r0. instead of adding a leading dot.
+func TestDoverctlCleanShortResizeName(t *testing.T) {
+	group := strings.Repeat("y", 251)
+	s := NewReaderSite(t, ReaderOptions{
+		SpoolAddr: "127.0.0.1:1",
+		Groups:    []string{group},
+		NoStart:   true,
+	})
+	s.WriteFile(t, "diablo.config", s.ReadFile(t, "diablo.config")+"readergrouphash\thierarchy-full\n")
+	home := strings.TrimSpace(s.Run(t, "dpath", "group"))
+	index := filepath.Join(home, "o.0."+group)
+	temp := filepath.Join(home, ".r0."+group)
+	other := filepath.Join(home, ".r0."+strings.Repeat("x", 251))
+	body := overHead(group)
+	for _, path := range []string{index, temp, other} {
+		writeOver(t, path, body)
+	}
+	out := s.Run(t, "doverctl", "-v", "clean")
+	if _, err := os.Lstat(temp); !os.IsNotExist(err) {
+		t.Errorf("abandoned resize file remains (%v)\n%s", err, out)
+	}
+	for _, path := range []string{index, other} {
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, body) {
+			t.Errorf("clean changed %s (%v)\n%s", path, err, out)
+		}
 	}
 }
