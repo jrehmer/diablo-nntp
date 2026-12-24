@@ -794,8 +794,8 @@ ScanSpoolFileMap(const char *base, int bytes, int gmt, int iter, char *dpath, ui
 	/*
 	 * Behind a damaged article nothing tells for sure where the next one
 	 * starts: a header can also be text.  So the rest of the file is
-	 * left out.  Without an entry its articles are taken again when a
-	 * peer offers them.
+	 * left out.  It gets no entry here, and with a new history the
+	 * feeder takes its articles again when a peer offers them.
 	 */
 	if ((what = spoolArtBad(base, bytes, b, &ah, &next)) != NULL) {
 	    artFailed(dpath, spoolobj, b, 1, what, NULL);

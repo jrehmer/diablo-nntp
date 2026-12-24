@@ -808,6 +808,7 @@ TestHistoryRebuildCutByFewBytes 1.80
 TestHistoryRebuildCutLastArticle 13.80
 TestHistoryRebuildDamagedArticle 17.00
 TestHistoryRebuildHistoryNotWritten 1.20
+TestHistoryRebuildLongerRest8Bit 0.20
 TestHistoryRebuildNamedDirectory 3.00
 TestHistoryRebuildOldFormat 1.60
 TestHistoryRebuildReadsInsideFile 0.20
