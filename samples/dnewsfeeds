@@ -661,6 +661,10 @@
 #	processing old files, so this delay is not guaranteed.
 #	Default is 0.
 #
+# maxstream		N
+#	The most articles to offer at once when streaming.
+#	Default is 16, which is also the maximum.
+#
 # notify		on/off
 #	If this option and 'realtime' are enabled, dnewslink will contact
 #	the master diablo process and request it to notify dnewslink when
