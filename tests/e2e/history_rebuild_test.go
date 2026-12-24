@@ -894,15 +894,17 @@ func TestHistoryRebuildNamedDirectory(t *testing.T) {
 // TestHistoryRebuildHistoryNotWritten (D-563): the new history cannot be written. The run must say
 // which file and why, and exit 1; it must not say that all entries are loaded. "no room for the
 // entries" is a file size limit in place of a full disk. "hash table" is an error when the table
-// of a -f run is written at the end. "list" is -Q with its output on a full device.
+// of a -f run is written at the end. "list" is -Q with its output on a full device: the run stops
+// at the first write that fails.
 func TestHistoryRebuildHistoryNotWritten(t *testing.T) {
 	const n = 1500 // more than the limit below takes, also in a shell that counts it in 1024-byte blocks
+	slot := rebuildSlot()
 	s := NewSite(t, SiteOptions{NoStart: true, Setup: func(tb testing.TB, s *Site) {
 		var arts [][]byte
 		for range n {
 			arts = append(arts, rebuildArt(rebuildText(msgID(tb)), false))
 		}
-		rebuildWrite(tb, s, fmt.Sprintf("D.%08x/B.0001", rebuildSlot()), arts...)
+		rebuildWrite(tb, s, fmt.Sprintf("D.%08x/B.0001", slot), arts...)
 	}})
 	hist := filepath.Join(s.Dir, "new")
 	done := fmt.Sprintf("diload: %d/%d entries loaded (0 duplicate)", n, n)
@@ -959,10 +961,20 @@ func TestHistoryRebuildHistoryNotWritten(t *testing.T) {
 			t.Skip("no /dev/full")
 		}
 		defer full.Close()
+		// a damaged file in the next directory: its report shows that the run got there
+		later := fmt.Sprintf("D.%08x", slot+10)
+		rebuildWrite(t, s, later+"/B.0002", rebuildArt(rebuildText(msgID(t)), false)[:100])
+		if _, stderr, exit := rebuildRun(t, s, s.Dir, "-Q", "-a"); exit != 0 || !strings.Contains(stderr, later) {
+			t.Fatalf("setup: exit status %d, and no report of %s", exit, later)
+		}
 		cmd := exec.Command(prog, "-Q", "-a")
 		cmd.Stdout = full
-		if _, stderr, exit := rebuildRunCmd(t, s, s.Dir, cmd); exit != 1 || !strings.Contains(stderr, "No space left on device") {
+		_, stderr, exit := rebuildRunCmd(t, s, s.Dir, cmd)
+		if exit != 1 || !strings.Contains(stderr, "No space left on device") {
 			t.Errorf("exit status %d, want 1 and the error on standard error", exit)
+		}
+		if strings.Contains(stderr, later) {
+			t.Errorf("the run goes on after the first failed write")
 		}
 	})
 }

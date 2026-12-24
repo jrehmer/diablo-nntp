@@ -370,7 +370,7 @@ main(int ac, char **av)
 	    return(1);
 	}
     } else if (fflush(stdout) != 0 || ferror(stdout)) {
-	/* with -Q the output is what the run is for */
+	/* what was still in the buffer (see DoArticle()) */
 	fprintf(stderr, "Unable to write the list: %s\n", strerror(errno));
 	return(1);
     }
@@ -1040,10 +1040,13 @@ DoArticle(History *h, const char *id, char *nglist, char *dist,
     if (RequeueOpt) {
 	char path[PATH_MAX];
 	ArticleFileName(path, (int)sizeof(path), h, ARTFILE_FILE_REL);
-	printf("SOUT\t%s\t%lld,%ld\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
+	if (printf("SOUT\t%s\t%lld,%ld\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
 	    path, (long long)h->boffset, (long)h->bsize, id, nglist, dist,
 	    npath, headOnly, artType, cSize
-	);
+	) < 0) {
+	    fprintf(stderr, "Unable to write the list: %s. Stopped, it is not complete\n", strerror(errno));
+	    exit(1);
+	}
 	++LoadCount;
     } else {
 	History htmp;
