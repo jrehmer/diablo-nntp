@@ -194,7 +194,7 @@ type rebuildCase struct {
 	spool string // more lines for spool 00
 	sizes []int  // of the bodies
 	parts func(arts [][]byte) []rebuildPiece
-	at    bool // the report names one article ("at offset"), not a stretch
+	at    bool // only the damaged article is left out, not the rest of the file
 }
 
 func rebuildWhole(arts [][]byte, from, to int) (p []rebuildPiece) {
@@ -231,11 +231,11 @@ func rebuildZero(from, to int) func([]byte) []byte {
 }
 
 // check feeds the articles to a site, stops it, damages its spool file, puts the history aside
-// and makes a new one with diloadfromspool -a -f -F. Every whole article must be in it with the
-// entry the feeder had made (but for the offset, where something before it is shorter now), and
-// the feeder must serve it. A damaged one must not be there, so that the feeder takes it from a
-// peer again. Each damaged stretch is one line on standard error, with the file and the offsets.
-// The exit status is 0.
+// and makes a new one with diloadfromspool -a -f -F. The whole articles before the damage must be
+// in it with the entry the feeder had made, and be served; so must an article in another spool
+// file. The damaged article and all behind it (with at: only the damaged one) must have no entry:
+// the feeder answers 430 for them, and takes and serves them when they are offered again. The
+// damage is one line on standard error, with the file and the offset. The exit status is 0.
 func (c rebuildCase) check(t *testing.T) {
 	// one spool directory a day, so that a run seldom gets two
 	s := NewSite(t, SiteOptions{Config: c.conf, SpoolCtl: "spool 00\n    minfree 1m\n" + c.spool +
@@ -243,13 +243,15 @@ func (c rebuildCase) check(t *testing.T) {
 	rnd := rand.New(rand.NewSource(1)) // text that gzip cannot make small
 	p := s.Peer(t)
 	ids := rebuildIDs(t, len(c.sizes))
+	sent := make([][]string, len(ids))
 	for i, id := range ids {
 		var body []string
 		for n := 0; n < c.sizes[i]; n += 65 {
 			body = append(body, fmt.Sprintf("%016x%016x%016x%016x", rnd.Uint64(), rnd.Uint64(), rnd.Uint64(), rnd.Uint64()))
 		}
 		p.ExpectCmd(335, "IHAVE %s", id)
-		p.MustSend(client.Stuff(newArticle(id, "e2e.test", "rebuild", append(body, "body of "+id)...)))
+		sent[i] = newArticle(id, "e2e.test", "rebuild", append(body, "body of "+id)...)
+		p.MustSend(client.Stuff(sent[i]))
 		p.ExpectStatus(235, "IHAVE "+id)
 	}
 	p.ExpectCmd(205, "QUIT")
@@ -267,35 +269,32 @@ func (c rebuildCase) check(t *testing.T) {
 		t.Fatalf("setup: %d articles in the file, want %d", len(arts), len(ids))
 	}
 
-	// the new file: where the whole articles are, and the damaged stretches
+	// the new file: where the articles are that must be found, and the beginning of each report
 	pieces := rebuildWhole(arts, 0, len(arts))
 	if c.parts != nil {
 		pieces = c.parts(arts)
 	}
 	var file [][]byte
-	var want []string // the beginning of each report
+	var want []string
 	where := map[int]int{}
-	off, from := 0, -1
-	report := func() {
-		if from >= 0 && c.at {
-			want = append(want, fmt.Sprintf("\tFailed at offset %d of %s (spool 00): ", from, files[0]))
-		} else if from >= 0 {
-			want = append(want, fmt.Sprintf("\tFailed from offset %d to %d of %s (spool 00): ", from, off, files[0]))
-		}
-		from = -1
-	}
+	off, rest := 0, false
 	for _, p := range pieces {
-		if p.art >= 0 {
-			report()
+		switch {
+		case rest:
+		case p.art >= 0:
 			where[p.art] = off
-		} else if from < 0 {
-			from = off
+		case c.at:
+			want = append(want, fmt.Sprintf("\tFailed at offset %d of %s (spool 00): ", off, files[0]))
+		default:
+			want = append(want, fmt.Sprintf("\tFailed from offset %d of %s (spool 00), the rest of the file is not loaded: ", off, files[0]))
+			rest = true
 		}
 		file = append(file, p.b)
 		off += len(p.b)
 	}
-	report()
 	rebuildWrite(t, s, files[0], file...)
+	other := msgID(t)
+	rebuildWrite(t, s, filepath.Join(filepath.Dir(files[0]), "B.7ffe"), rebuildArt(rebuildText(other), false))
 
 	hist := filepath.Join(s.Dir, "dhistory")
 	if err := os.Rename(hist, hist+".old"); err != nil {
@@ -305,7 +304,7 @@ func (c rebuildCase) check(t *testing.T) {
 	if exit != 0 {
 		t.Errorf("exit status %d, want 0", exit)
 	}
-	if last := fmt.Sprintf("diload: %d/%d entries loaded (0 duplicate)\n", len(where), len(where)); !strings.HasSuffix(stdout, last) {
+	if last := fmt.Sprintf("diload: %d/%d entries loaded (0 duplicate)\n", len(where)+1, len(where)+1); !strings.HasSuffix(stdout, last) {
 		t.Errorf("the output does not end with %q", last)
 	}
 	got := rebuildFailed(stderr)
@@ -321,35 +320,43 @@ func (c rebuildCase) check(t *testing.T) {
 		return
 	}
 	rebuildStart(t, s)
-	oldOff := 0
+	if reply, whole := rebuildServed(t, s, other); !whole {
+		t.Errorf("the article in the other spool file is not served: %s", reply)
+	}
 	for i, id := range ids {
 		entry := rebuildLookup(s, hist, id)
-		at, ok := where[i]
-		if !ok {
-			if entry != "" {
-				t.Errorf("the damaged article %d is in the new history: %s", i+1, entry)
+		reply, whole := rebuildServed(t, s, id)
+		if _, ok := where[i]; ok {
+			if old := rebuildLookup(s, hist+".old", id); entry != old {
+				t.Errorf("article %d: the new history has %q, want %q", i+1, entry, old)
 			}
-			p := s.Peer(t)
-			if code, line := p.Cmd("IHAVE %s", id); code != 335 {
-				t.Errorf("IHAVE of the damaged article %d: %q, want 335", i+1, line)
+			if !whole {
+				t.Errorf("article %d is not served: %s", i+1, reply)
 			}
-			p.Close()
-		} else {
-			old := rebuildLookup(s, hist+".old", id)
-			if e := strings.Replace(old, fmt.Sprintf(" off=%d ", oldOff), fmt.Sprintf(" off=%d ", at), 1); entry != e {
-				t.Errorf("article %d: the new history has %q, want %q", i+1, entry, e)
-			}
-			if reply, whole := rebuildServed(t, s, id); !whole {
-				t.Errorf("article %d is whole in the spool file and not served: %s", i+1, reply)
-			}
+			continue
 		}
-		oldOff += len(arts[i])
+		if entry != "" || !strings.HasPrefix(reply, "430") {
+			t.Errorf("article %d must have no entry: ARTICLE %q, %s", i+1, reply, entry)
+		}
+		p := s.Peer(t)
+		if code, line := p.Cmd("IHAVE %s", id); code != 335 {
+			t.Errorf("IHAVE of article %d: %q, want 335", i+1, line)
+			p.Close()
+			continue
+		}
+		p.MustSend(client.Stuff(sent[i]))
+		p.ExpectStatus(235, "IHAVE "+id)
+		p.ExpectCmd(205, "QUIT")
+		if reply, whole := rebuildServed(t, s, id); !whole {
+			t.Errorf("article %d, taken again, is not served: %s", i+1, reply)
+		}
 	}
 }
 
 // TestHistoryRebuildDamagedArticle (D-565): an article in the middle of a spool file is damaged,
 // whole articles follow it. That is so after a crash or kill during a write, when the feeder is
-// started again in the same ten minutes and goes on in the same file.
+// started again in the same ten minutes and goes on in the same file. Nothing tells for sure where
+// the whole ones start (see TestHistoryRebuildArticleInText), so they are not loaded.
 func TestHistoryRebuildDamagedArticle(t *testing.T) {
 	wire := map[string]string{"wireformat": "on"}
 	small := []int{500, 40000, 9000, 9000, 9000}
@@ -361,16 +368,10 @@ func TestHistoryRebuildDamagedArticle(t *testing.T) {
 		{name: "cut", sizes: small, parts: rebuildDamage(1, rebuildCut(4000))},
 		{name: "cut wireformat", conf: wire, sizes: small, parts: rebuildDamage(1, rebuildCut(4000))},
 		{name: "cut compressed", spool: "    compresslvl 6\n", sizes: small, parts: rebuildDamage(1, rebuildCut(4000))},
-		// its length leads to a NUL in the spool header of the next article
-		{name: "cut by a few bytes", sizes: small, parts: rebuildDamage(1, rebuildCut(6))},
-		{name: "cut by a few bytes compressed", spool: "    compresslvl 6\n", sizes: small, parts: rebuildDamage(1, rebuildCut(6))},
 		// its length leads past the end of the file
 		{name: "cut early", sizes: []int{500, 200000, 6000, 6000, 6000}, parts: rebuildDamage(1, rebuildKeep(20000))},
 		{name: "two cut", sizes: small, parts: func(a [][]byte) []rebuildPiece {
 			return []rebuildPiece{{a[0], 0}, {a[1][:len(a[1])-4000], -1}, {a[2][:4096], -1}, {a[3], 3}, {a[4], 4}}
-		}},
-		{name: "two apart", sizes: small, parts: func(a [][]byte) []rebuildPiece {
-			return []rebuildPiece{{a[0][:300], -1}, {a[1], 1}, {a[2], 2}, {a[3][:4096], -1}, {a[4], 4}}
 		}},
 		{name: "zeros", sizes: small, parts: rebuildDamage(1, rebuildZero(0, 0))},
 		{name: "zeros at the start of the file", sizes: small, parts: rebuildDamage(0, rebuildZero(0, 0))},
@@ -385,14 +386,104 @@ func TestHistoryRebuildDamagedArticle(t *testing.T) {
 			b[len(b)-1] = 'x'
 			return b
 		})},
+		// header, length and NUL are right: only this article is left out
 		{name: "zeros in the header lines", at: true, sizes: small, parts: rebuildDamage(1, rebuildZero(24, 24+200))},
+		{name: "zeros at its end", at: true, sizes: small, parts: rebuildDamage(1, rebuildZero(9000, 0))},
 	} {
 		t.Run(c.name, c.check)
 	}
 }
 
+// TestHistoryRebuildCutByFewBytes (D-565): an article lacks 1 to 60 bytes at its end, and another
+// one follows, whole or cut off as well. The length of the first can then lead to one of the zeros
+// in the spool header of the second and look right. Neither is loaded.
+func TestHistoryRebuildCutByFewBytes(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	ids := rebuildIDs(t, 3)
+	rel := fmt.Sprintf("D.%08x/B.0001", rebuildSlot())
+	first := rebuildArt(rebuildText(ids[0]), false)
+	next := rebuildArt(rebuildText(ids[2]), false)
+	for _, gz := range []bool{false, true} {
+		for _, less := range []int{0, 30} { // of the second one
+			var wrong []int
+			var out string
+			for n := 1; n <= 60; n++ {
+				art := rebuildArt(rebuildText(ids[1]), gz)
+				rebuildWrite(t, s, rel, first, art[:len(art)-n], next[:len(next)-less])
+				o, err := s.TryRun("diloadfromspool", "-Q", "-a")
+				want := fmt.Sprintf("\tFailed from offset %d of %s (spool 00), the rest of the file is not loaded: ", len(first), rel)
+				if err != nil || strings.Count(o, "SOUT\t") != 1 || !strings.Contains(o, ids[0]) || strings.Count(o, "\tFailed ") != 1 || !strings.Contains(o, want) {
+					wrong = append(wrong, n)
+					out = o
+				}
+			}
+			if len(wrong) > 0 {
+				t.Errorf("compressed %v, the next article lacks %d bytes: wrong when the first lacks %v bytes; the last:\n%s", gz, less, wrong, out)
+			}
+		}
+	}
+}
+
+// TestHistoryRebuildArticleInText (D-565): the text of an article, which may hold any octet, has
+// lines that look like an article of a spool file with its header. They are text, also next to
+// damage: only the article around them is loaded when it is whole, and nothing when it is not.
+func TestHistoryRebuildArticleInText(t *testing.T) {
+	ids := rebuildIDs(t, 4) // before it, the article, the one in its text, behind it
+	before := rebuildArt(rebuildText(ids[0]), false)
+	behind := rebuildArt(rebuildText(ids[3]), false)
+	inner := rebuildArt(rebuildText(ids[2]), false)
+	// the article: its text up to the inner one, the inner one, a last line
+	outer := rebuildText(ids[1], "Subject: outer")
+	start := 24 + len(outer) // of the inner one
+	around := rebuildArt(outer+string(inner)+"the last line\n", false)
+	// the length of the inner one leads to a zero in the spool header of the next article
+	long := slices.Clone(inner[:len(inner)-1])
+	binary.NativeEndian.PutUint32(long[12:], uint32(len(long)-24+6))
+	binary.NativeEndian.PutUint32(long[16:], uint32(len(long)+7))
+	around2 := rebuildArt(outer+string(long), false)
+	for _, c := range []struct {
+		name  string
+		parts [][]byte
+		want  []int // of ids
+		from  int   // the piece that is reported, -1 for none
+	}{
+		{"all whole", [][]byte{before, around, behind}, []int{0, 1, 3}, -1},
+		{"whole, its length leads to the next", [][]byte{before, around2, behind}, []int{0, 1, 3}, -1},
+		{"whole, the next is cut", [][]byte{before, around2, behind[:100]}, []int{0, 1}, 2},
+		{"whole, only the header of the next", [][]byte{before, around2, behind[:24]}, []int{0, 1}, 2},
+		{"cut behind the inner one", [][]byte{before, around[:start+len(inner)+4], behind}, []int{0}, 1},
+		{"cut behind the inner one, the last", [][]byte{before, around[:start+len(inner)]}, []int{0}, 1},
+		{"spool header gone", [][]byte{before, append(make([]byte, 24), around[24:]...), behind}, []int{0}, 1},
+		{"all before the inner one gone", [][]byte{before, append(make([]byte, start), around[start:]...), behind}, []int{0}, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true})
+			rel := fmt.Sprintf("D.%08x/B.0001", rebuildSlot())
+			rebuildWrite(t, s, rel, c.parts...)
+			hist := filepath.Join(s.Dir, "new")
+			_, stderr, exit := rebuildRun(t, s, s.Dir, "-a", "-F", hist)
+			if exit != 0 {
+				t.Errorf("exit status %d, want 0", exit)
+			}
+			for i, id := range ids {
+				if in := rebuildLookup(s, hist, id) != ""; in != slices.Contains(c.want, i) {
+					t.Errorf("article %d in the history: %v, want %v", i, in, !in)
+				}
+			}
+			var want []string
+			if c.from >= 0 {
+				want = []string{fmt.Sprintf("\tFailed from offset %d of %s (spool 00), the rest of the file is not loaded: ", len(bytes.Join(c.parts[:c.from], nil)), rel)}
+			}
+			if got := rebuildFailed(stderr); len(got) != len(want) || len(got) == 1 && !strings.HasPrefix(got[0], want[0]) {
+				t.Errorf("reported %q, want %q...", got, want)
+			}
+		})
+	}
+}
+
 // TestHistoryRebuildCutLastArticle (D-566): the last article of a spool file has no end, as after
-// a crash or kill during the write.
+// a crash or kill during the write. "rest of a longer one" is a file on an active system: the
+// last article was written over one that diablo took back, and it is whole.
 func TestHistoryRebuildCutLastArticle(t *testing.T) {
 	sizes := []int{500, 6000, 20000}
 	for _, c := range []rebuildCase{
@@ -404,10 +495,19 @@ func TestHistoryRebuildCutLastArticle(t *testing.T) {
 		{name: "only the NUL", sizes: sizes, parts: rebuildDamage(2, rebuildCut(1))},
 		{name: "only the NUL compressed", spool: "    compresslvl 6\n", sizes: sizes, parts: rebuildDamage(2, rebuildCut(1))},
 		// the file has its length, but the last of the data never got to the disk
-		{name: "zeros at the end", sizes: sizes, parts: rebuildDamage(2, rebuildZero(9000, 0))},
+		{name: "zeros at the end", at: true, sizes: sizes, parts: rebuildDamage(2, rebuildZero(9000, 0))},
+		{name: "rest of a longer one", sizes: sizes, parts: rebuildLongerRest},
+		{name: "rest of a longer one wireformat", conf: map[string]string{"wireformat": "on"}, sizes: sizes, parts: rebuildLongerRest},
+		{name: "rest of a longer one compressed", spool: "    compresslvl 6\n", sizes: sizes, parts: rebuildLongerRest},
 	} {
 		t.Run(c.name, c.check)
 	}
+}
+
+// rebuildLongerRest is a file whose last article is followed by the end of a longer one that was in
+// its place before.
+func rebuildLongerRest(a [][]byte) []rebuildPiece {
+	return []rebuildPiece{{a[0], 0}, {a[1], 1}, {a[2][len(a[1]):], -1}}
 }
 
 // guardMapSource is an LD_PRELOAD library: a spool file (/B.xxxx) that is mapped gets a page
@@ -517,7 +617,10 @@ func TestHistoryRebuildReadsInsideFile(t *testing.T) {
 			if !strings.Contains(stdout, fmt.Sprintf("SOUT\t%s\t0,%d\t%s\t", rel, len(first)-1, ids[0])) || strings.Count(stdout, "SOUT\t") != 1 {
 				t.Errorf("the first article is not listed, or not alone")
 			}
-			want := fmt.Sprintf("\tFailed from offset %d to %d of %s (spool 00): ", len(first), len(first)+len(second), rel)
+			want := fmt.Sprintf("\tFailed from offset %d of %s (spool 00), the rest of the file is not loaded: ", len(first), rel)
+			if c.oldFmt {
+				want = fmt.Sprintf("\tFailed at offset %d of %s (spool 00): ", len(first), rel)
+			}
 			if f := rebuildFailed(stderr); len(f) != 1 || !strings.HasPrefix(f[0], want) {
 				t.Errorf("reported %q, want one line %q...", f, want)
 			}
@@ -526,9 +629,9 @@ func TestHistoryRebuildReadsInsideFile(t *testing.T) {
 }
 
 // TestHistoryRebuildOldFormat (D-565, D-566): a spool file of the old format has no headers, only
-// a NUL after each article. Its whole articles are found as before, also next to zeros, and the
-// zeros are one damaged place and not an article each. "only zeros" is a file of which nothing
-// got to the disk.
+// a NUL after each article. Its whole articles are found as before, also behind zeros or a damaged
+// one, and the zeros are one damaged place and not an article each. A file that begins with zeros
+// is not taken for one of the old format, and nothing of it is loaded.
 func TestHistoryRebuildOldFormat(t *testing.T) {
 	art := func(id string) []byte { return append([]byte(rebuildText(id, "Lines: 1")), 0) }
 	zeros := make([]byte, 5000)
@@ -543,6 +646,7 @@ func TestHistoryRebuildOldFormat(t *testing.T) {
 		{"no Message-ID", rebuildDamage(1, func(b []byte) []byte { return bytes.Replace(b, []byte("Message-ID"), []byte("Message-XX"), 1) })},
 		{"cut", rebuildDamage(2, rebuildCut(5))},
 		{"only zeros", func(a [][]byte) []rebuildPiece { return []rebuildPiece{{zeros, -1}} }},
+		{"zeros first", func(a [][]byte) []rebuildPiece { return []rebuildPiece{{zeros, -1}, {a[0], -1}, {a[1], -1}} }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true})
@@ -556,8 +660,10 @@ func TestHistoryRebuildOldFormat(t *testing.T) {
 			for _, p := range c.parts(arts) {
 				if p.art >= 0 {
 					where[p.art] = off
-				} else {
-					want = append(want, fmt.Sprintf("\tFailed from offset %d to %d of %s (spool 00): ", off, off+len(p.b), rel))
+				} else if p.b[0] == 0 && off == 0 {
+					want = append(want, fmt.Sprintf("\tFailed from offset 0 of %s (spool 00), the rest of the file is not loaded: ", rel))
+				} else if file == nil || file[0][0] != 0 {
+					want = append(want, fmt.Sprintf("\tFailed at offset %d of %s (spool 00): ", off, rel))
 				}
 				file = append(file, p.b)
 				off += len(p.b)
@@ -902,6 +1008,19 @@ func TestHistoryRebuildUnreadable(t *testing.T) {
 		os.Remove(hist)
 		_, stderr, exit := rebuildRun(t, s, s.Dir, "-a", "-F", hist)
 		check(t, stderr, exit, 1, "Unable to read "+strings.TrimPrefix(files["04"], "P.04/")+" (spool 04): ", "00", "03", "04b")
+	})
+	t.Run("spool object", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can enter every directory")
+		}
+		f := filepath.Join(spool, "P.03")
+		if err := os.Chmod(f, 0); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(f, 0o755)
+		os.Remove(hist)
+		_, stderr, exit := rebuildRun(t, s, s.Dir, "-a", "-f", "-F", hist)
+		check(t, stderr, exit, 1, "Unable to read P.03 (spool 03): ", "00", "04", "04b")
 	})
 	t.Run("empty spool file", func(t *testing.T) { // no error: a file is new until its first article is written
 		empty := filepath.Join(filepath.Dir(files["00"]), "B.0009")

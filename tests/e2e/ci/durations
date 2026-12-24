@@ -802,7 +802,9 @@ TestHistoryOpenBadHeaderSizes 0.05
 TestHistoryOpenDuringDhisexpireFailure 3.17
 TestHistoryOpenWaitsForFastWriter 0.05
 TestHistoryReadOnlyWaitsForCreator 0.04
-TestHistoryRebuildCutLastArticle 9.70
+TestHistoryRebuildArticleInText 5.00
+TestHistoryRebuildCutByFewBytes 1.80
+TestHistoryRebuildCutLastArticle 13.80
 TestHistoryRebuildDamagedArticle 17.00
 TestHistoryRebuildHistoryNotWritten 1.20
 TestHistoryRebuildNamedDirectory 3.00
