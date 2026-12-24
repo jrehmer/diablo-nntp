@@ -144,9 +144,11 @@ func startOnListener(tb testing.TB, l *net.TCPListener, o proc.Options, s *Site)
 	return p
 }
 
-// sendListener sends l's descriptor to the first handoff process that connects to u, then
-// closes l: the socket stays open in the message and then in the daemon, which alone
-// serves it from then on (when it exits, a connection is refused again).
+// sendListener sends l's descriptor to the first handoff process that connects to u, waits
+// until that process has it, then closes l: the daemon alone serves the socket from then on
+// (when it exits, a connection is refused again). Closed before, the socket would be open in
+// the message only, and NetBSD's collector of unreferenced AF_UNIX messages (unp_gc()) can
+// take it for garbage and flush it: every connection to it is then reset (D-304).
 func sendListener(u *net.UnixListener, l *net.TCPListener) error {
 	defer l.Close()
 	if err := u.SetDeadline(time.Now().Add(testkit.Deadline())); err != nil {
@@ -157,6 +159,9 @@ func sendListener(u *net.UnixListener, l *net.TCPListener) error {
 		return err
 	}
 	defer c.Close()
+	if err := c.SetDeadline(time.Now().Add(testkit.Deadline())); err != nil {
+		return err
+	}
 	rc, err := l.SyscallConn() // not File().Fd(): that would make the socket blocking
 	if err != nil {
 		return err
@@ -167,7 +172,13 @@ func sendListener(u *net.UnixListener, l *net.TCPListener) error {
 	}); err != nil {
 		return err
 	}
-	return werr
+	if werr != nil {
+		return werr
+	}
+	if _, err := c.Read(make([]byte, 1)); err != nil {
+		return fmt.Errorf("the handoff process did not confirm the socket: %w", err)
+	}
+	return nil
 }
 
 // runListenHandoff makes the test binary the handoff process (see startOnListener) when
@@ -207,6 +218,9 @@ func execOnListener(sock string, args []string) error {
 	fds, err := syscall.ParseUnixRights(&msgs[0])
 	if err != nil || len(fds) != 1 {
 		return fmt.Errorf("receive the listening socket: %d descriptors, %v", len(fds), err)
+	}
+	if _, err := uc.Write([]byte{0}); err != nil { // sendListener closes its copy now
+		return fmt.Errorf("confirm the listening socket: %w", err)
 	}
 	// The received descriptor may be close-on-exec; a dup of it is not.
 	fd, err := syscall.Dup(fds[0])
