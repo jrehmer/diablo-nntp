@@ -1122,21 +1122,14 @@ bsizetol(char *p)
 /*
  * Convert a size string to a number of bytes. A plain number is in
  * kilobytes; the suffixes k, m, g and t (either case) mean kilo-, mega-,
- * giga- and terabytes.  Letters after the suffix do not count (gb, GiB).
- *
- * Returns -1 for a string that is no such size: not a whole number (2.5t),
- * negative, too large for a long, or with something else after it (100x).
+ * giga- and terabytes.
  */
 double
 bsizektod(char *p)
 {
-    char *start = p;
     double n;
 
-    errno = 0;
     n = strtol(p, &p, 0) * 1024.0;
-    if (p == start || n < 0 || errno == ERANGE)
-	return(-1);
     switch(*p) {
     case 't':
     case 'T':
@@ -1149,15 +1142,9 @@ bsizektod(char *p)
     case 'm':
     case 'M':
 	n *= 1024.0;
-	/* fall through */
-    case 'k':
-    case 'K':
-	while (isalpha((unsigned char)*p))
-	    p++;
 	break;
     }
-    /* a # directly after the size starts a comment */
-    return((*p == '\0' || *p == '#') ? n : -1);
+    return(n);
 }
 
 /*

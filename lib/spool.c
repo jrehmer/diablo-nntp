@@ -61,22 +61,24 @@ void dumpSpoolConfig(void);
 static const char *spoolCtlPath(void);
 static size_t spoolHomeLen(const char *shome);
 static void stripSlash(char *path);
-static void checkValue(int ok, const char *cmd, const char *arg, const char *const *units, const char *form, int line);
+static void checkValue(const char *cmd, char *arg, const char *const *units, int line);
 
 /*
- * The forms of a size and of a time in dspool.ctl, for checkValue(): the
- * units that must not stand alone behind the number (k and s may: a plain
- * number is in KB or seconds), and what the error says.
+ * The units that a size and a time in dspool.ctl may have.  bsizektod() and
+ * btimetol() go by the first letter only.  The first unit of each list is
+ * that of a number alone.
  */
 static const char *const SizeUnits[] = {
-    "m", "mb", "mib", "g", "gb", "gib", "t", "tb", "tib", NULL
+    "k", "kb", "kib", "kbyte", "kbytes", "kilobyte", "kilobytes",
+    "m", "mb", "mib", "mbyte", "mbytes", "megabyte", "megabytes", "meg", "megs",
+    "g", "gb", "gib", "gbyte", "gbytes", "gigabyte", "gigabytes", "gig", "gigs",
+    "t", "tb", "tib", "tbyte", "tbytes", "terabyte", "terabytes", NULL
 };
 static const char *const TimeUnits[] = {
-    "m", "min", "minutes", "h", "hour", "hours", "d", "day", "days",
-    "w", "week", "weeks", "month", "months", "y", "year", "years", NULL
+    "s", "sec", "secs", "second", "seconds", "m", "min", "mins", "minute", "minutes",
+    "h", "hr", "hrs", "hour", "hours", "d", "day", "days", NULL
 };
-#define TIME_FORM "a time is a whole number, in seconds or with d, h or m directly after it, as in 36h"
-#define SIZE_FORM "a size is a whole number, in KB or with k, m, g or t directly after it, as in 2560g"
+static const char BlankInValue[] = "a value has no blanks in it, and a comment begins with #";
 
 /*
  * spoolCtlPath() - the path of dspool.ctl, in a buffer of its own: logit()
@@ -664,33 +666,103 @@ findLabel(LabelList *ll, char *label)
     return(0);
 }
 
+static int
+knownUnit(const char *word, size_t len, const char *const *units)
+{
+    for (; *units != NULL; ++units) {
+	if (strlen(*units) == len && strncasecmp(word, *units, len) == 0)
+	    return(1);
+    }
+    return(0);
+}
+
 /*
- * checkValue() - stop when the value arg of the option cmd in dspool.ctl
- *		  cannot be used: ok is 0, or arg is a number alone and the
- *		  next word is one of units, as in "100 g", which would count
- *		  as 100 KB.  With a value that is taken for less than it says,
- *		  dexpire deletes articles.  The reason goes to stderr too:
- *		  dexpire and the other tools log to syslog by default, where
- *		  who runs them does not see it.
+ * valueError() - what is wrong with arg, the value of a size or a time option
+ *		  in dspool.ctl, or NULL.  It is a whole number, alone or with
+ *		  one of units directly after it; a time may have several of
+ *		  these (1d12h).  next is the word behind arg, or NULL.
+ */
+static const char *
+valueError(const char *arg, const char *next, const char *const *units)
+{
+    int isTime = (units == TimeUnits);
+    const char *form = isTime ?
+	"a time is a whole number, in seconds or with d, h or m directly after it, as in 36h" :
+	"a size is a whole number, in KB or with k, m, g or t directly after it, as in 2560g";
+    const char *p = arg;
+    double secs = 0;
+    size_t len;
+    long n;
+
+    /* only a comment counts as 0, as it always did, but not "#30d" */
+    if (*arg == '#' && arg[strcspn(arg, "0123456789")] == '\0')
+	return(NULL);
+    for (;;) {
+	char *e;
+
+	if (*p == '-' && isdigit((unsigned char)p[1]))
+	    return("it is less than 0");
+	errno = 0;
+	n = strtol(p, &e, 0);
+	if (e == p)
+	    return(form);
+	if (errno == ERANGE)
+	    return("the number is too large");
+	if (isdigit((unsigned char)*e))
+	    return("a number with a 0 in front is octal, without 8 and 9: leave out the 0");
+	len = strcspn(e, "0123456789#");
+	if (len > 0 ? !knownUnit(e, len, units) : p != arg)
+	    return(form);
+	if (isTime) {
+	    int c = tolower((unsigned char)*e);
+
+	    secs += (double)n * (c == 'd' ? 86400 : c == 'h' ? 3600 : c == 'm' ? 60 : 1);
+	    if (secs >= (double)LONG_MAX)
+		return("the number is too large");
+	}
+	p = e + len;
+	if (*p == '\0' || *p == '#')
+	    break;
+	if (!isTime)
+	    return(form);
+    }
+    if (*p == '#' || next == NULL || *next == '#' || *next == '/')
+	return(NULL);
+    /*
+     * A further word that is no comment.  Only arg counts, so "100 g" is
+     * 100 KB, "1d 12h" a day and "100 000" 100 KB.  "100 KB" is right, and
+     * so is any word behind a 0.
+     */
+    if (isdigit((unsigned char)*next))
+	return(BlankInValue);
+    if (len == 0 && n != 0 && !(knownUnit(next, strlen(next), units) &&
+			tolower((unsigned char)*next) == units[0][0]))
+	return(BlankInValue);
+    return(NULL);
+}
+
+/*
+ * checkValue() - stop when arg, the value of the option cmd, is no size or
+ *		  time: read as less than it says, it makes dexpire delete
+ *		  articles.  The reason goes to stderr too: dexpire and the
+ *		  other tools log to syslog by default, where who runs them
+ *		  does not see it.  A comment directly after a good value is
+ *		  cut off.
  */
 static void
-checkValue(int ok, const char *cmd, const char *arg, const char *const *units, const char *form, int line)
+checkValue(const char *cmd, char *arg, const char *const *units, int line)
 {
     const char *next = strtok(NULL, " \t\n\r");
-    int apart = 0;		/* the unit is a word of its own */
+    const char *err = valueError(arg, next, units);
     char why[1024];
 
-    if (ok && next != NULL && isdigit((unsigned char)arg[strlen(arg) - 1])) {
-	for (; *units != NULL; ++units) {
-	    if (strcasecmp(next, *units) == 0)
-		apart = 1;
-	}
-    }
-    if (ok && !apart)
+    if (err == NULL) {
+	arg[strcspn(arg, "#")] = '\0';
 	return;
+    }
     snprintf(why, sizeof(why), "%s: Bad %s '%s%s%s' in line %d: %s",
-		spoolCtlPath(), cmd, arg, apart ? " " : "",
-		apart ? next : "", line, form);
+		spoolCtlPath(), cmd, arg, err == BlankInValue ? " " : "",
+		err == BlankInValue ? next : "", line, err);
     fprintf(stderr, "%s\n", why);
     logit(LOG_ERR, "%s", why);
     exit(1);
@@ -852,23 +924,18 @@ loadSpoolCtl(FILE *fi)
 
 	if (status == EXSTAT_SPOOL) {
 	    if (strcmp(cmd, "minfree") == 0) {
+		checkValue(cmd, arg, SizeUnits, line);
 		spoolObj->so_MinFree = bsizektod(arg);
-		checkValue(spoolObj->so_MinFree >= 0, cmd, arg, SizeUnits, SIZE_FORM, line);
 		continue;
 	    } else if (strcmp(cmd, "minfreefiles") == 0) {
 		spoolObj->so_MinFreeFiles = atol(arg);
 		continue;
 	    } else if (strcmp(cmd, "maxsize") == 0) {
+		checkValue(cmd, arg, SizeUnits, line);
 		spoolObj->so_MaxSize = bsizektod(arg);
-		checkValue(spoolObj->so_MaxSize >= 0, cmd, arg, SizeUnits, SIZE_FORM, line);
 		continue;
 	    } else if (strcmp(cmd, "keeptime") == 0) {
-		char *unit;
-
-		/* btimetol() takes "1.5d" for 5 days, and "2w" for 2 seconds */
-		(void)strtol(arg, &unit, 0);
-		checkValue(unit != arg && strchr("dDhHmMsS#", *unit) != NULL,
-				cmd, arg, TimeUnits, TIME_FORM, line);
+		checkValue(cmd, arg, TimeUnits, line);
 		spoolObj->so_KeepTime = btimetol(arg);
 		continue;
 	    } else if (strcmp(cmd, "expiremethod") == 0) {
@@ -921,8 +988,8 @@ loadSpoolCtl(FILE *fi)
 	}
 	if (status == EXSTAT_META) {
 	    if (strcmp(cmd, "maxsize") == 0) {
+		checkValue(cmd, arg, SizeUnits, line);
 		metaSpool->ms_MaxSize = bsizektod(arg);
-		checkValue(metaSpool->ms_MaxSize >= 0, cmd, arg, SizeUnits, SIZE_FORM, line);
 		continue;
 	    } else if (strcmp(cmd, "maxcross") == 0) {
 		/* a number of newsgroups, not a size in KB */
