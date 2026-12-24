@@ -73,10 +73,10 @@ long inodeLen=0, inodeCap=0;
 time_t fileEnd;
 
 /*
- * The blocks removing a file gives back.  A cache file -t truncates gives
+ * The blocks removing a file gives back.  A cache file -t replaces gives
  * back all it had less those an empty file keeps (ZFS: one, ext4: none;
- * probed in main()), as st_blocks shows the change only once ZFS has
- * written it out.  A *.tmp counts none: removeFiles() skips one dreaderd
+ * probed in main()).  Open readers can delay the release of the old
+ * blocks.  A *.tmp counts none: removeFiles() skips one dreaderd
  * still holds, so it must not stand in for a cache file when the
  * candidates are pruned.  Used alike when adding and pruning.
  */
@@ -147,6 +147,51 @@ unlinkTmp(char *name, const struct MarkerIdentity *marker)
 	return r;
 }
 
+/* Has another expiry or a writer changed the name since the scan? */
+static int
+sameArticle(const struct FileQueue *node, struct stat *st)
+{
+	return lstat(node->name, st) == 0 && S_ISREG(st->st_mode) &&
+	    st->st_size != 0 && st->st_dev == node->identity.dev &&
+	    st->st_ino == node->identity.ino && st->st_ctime == node->identity.ctime;
+}
+
+/*
+ * A reader may have the article mapped.  Publish an empty marker by
+ * rename so the reader keeps the old file intact (D-453).  Never use
+ * the writer's .tmp name.  If we cannot leave a marker, fall back to
+ * unlink as before.  Return the block credit, or -1 for a skipped file.
+ */
+static long long
+replaceArticle(const struct FileQueue *node)
+{
+	static char tmp[PATH_MAX];
+	const char *slash = strrchr(node->name, '/');
+	struct stat old, st;
+	int n, fd;
+
+	if (!sameArticle(node, &old))
+		return -1;
+	n = snprintf(tmp, sizeof(tmp), "%.*s.dex.XXXXXX",
+	    slash ? (int)(slash + 1 - node->name) : 0, node->name);
+	if (n > 0 && (size_t)n < sizeof(tmp) && (fd = mkstemp(tmp)) >= 0) {
+		int ok = fstat(fd, &st) == 0;
+
+		if (ok && (st.st_uid != old.st_uid || st.st_gid != old.st_gid))
+			ok = fchown(fd, old.st_uid, old.st_gid) == 0;
+		if (ok && (st.st_mode & 0777) != (old.st_mode & 0777))
+			ok = fchmod(fd, old.st_mode & 0777) == 0;
+		if (close(fd) < 0)
+			ok = 0;
+		if (ok && sameArticle(node, &st) && rename(tmp, node->name) == 0)
+			return freedBlocks(node->size, 1);
+		unlink(tmp);
+	}
+	if (sameArticle(node, &st) && unlink(node->name) == 0)
+		return node->size;
+	return -1;
+}
+
 long long
 removeFiles(struct FileQueue *node, long long val) {
 	if (!node) return val;
@@ -156,14 +201,15 @@ removeFiles(struct FileQueue *node, long long val) {
 	if (val<needblocks) {
 		long long freed = 0;
 
-		/* only what was truncated or unlinked counts */
+		/* only what was replaced or unlinked counts */
 		if (!node->content) {
 			if ((freed = unlinkTmp(node->name,
 			    node->marker ? &node->identity : NULL)) < 0)
 				return removeFiles(node->h, val);
-		} else if (trnct && truncate(node->name,0) == 0)
-			freed = freedBlocks(node->size, 1);
-		else if (unlink(node->name) == 0)
+		} else if (trnct) {
+			if ((freed = replaceArticle(node)) < 0)
+				return removeFiles(node->h, val);
+		} else if (unlink(node->name) == 0)
 			freed = node->size;
 		else
 			return removeFiles(node->h, val);
@@ -295,7 +341,7 @@ statTree(struct FileQueue *node, long long *size, int *el) {
 
 void
 addFile(char *name, long size, int content, time_t atime, time_t mtime,
-	const struct MarkerIdentity *marker) {
+	const struct MarkerIdentity *identity) {
 	struct FileQueue *ftmp;
 	int s;
 
@@ -341,9 +387,9 @@ addFile(char *name, long size, int content, time_t atime, time_t mtime,
 	ftmp->content = content;
 	ftmp->atime = atime;
 	ftmp->mtime = mtime;
-	ftmp->marker = marker != NULL;
-	if (marker)
-		ftmp->identity = *marker;
+	ftmp->marker = !content && identity != NULL;
+	if (identity)
+		ftmp->identity = *identity;
 	ftmp->h = NULL;
 	ftmp->l = NULL;
 
@@ -573,7 +619,7 @@ parseDir(char *path) {
 			 * a block.  The space is counted in 512-byte blocks,
 			 * as st_blocks gives it, not rounded to KiB per file.
 			 * A *.tmp file is one dreaderd may still be writing: it
-			 * is unlinked, never truncated (-t), and only when
+			 * is unlinked, never replaced (-t), and only when
 			 * no reader holds it (unlinkTmp()).
 			 */
 			if (strlen(name) >= 4 && !strcmp(name+strlen(name)-4, ".tmp")) {
@@ -582,8 +628,15 @@ parseDir(char *path) {
 				else
 					addFile(name, st.st_blocks, 0, st.st_ctime, st.st_ctime, NULL);
 			} else if (st.st_size) {
-				addFile(name, st.st_blocks, 1, st.st_atime, st.st_mtime, NULL);
+				struct MarkerIdentity id = { st.st_dev, st.st_ino, st.st_ctime };
+
+				addFile(name, st.st_blocks, 1, st.st_atime, st.st_mtime, &id);
 			} else {
+				/* Another -t may still be installing this marker.
+				 * Old leftovers get the usual two-day cleanup. */
+				if (!strncmp(entry->d_name, ".dex.", 5) &&
+				    strlen(entry->d_name) == 11 && st.st_ctime >= now - 2*24*3600)
+					continue;
 				addSLink(name, &st, 0);
 			}
 		}

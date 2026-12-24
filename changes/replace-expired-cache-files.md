@@ -1,0 +1,1 @@
+- `dexpirecache -t` replaces an expired article with an empty cache file so a reader that already opened the article can finish reading it. The old file's space can remain in use until the last reader releases it (D-453).

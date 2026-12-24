@@ -385,7 +385,7 @@ getMsgId(const char *buf, int size, int headLen, uint32 hdrLen)
 }
 
 /*
- * Map an uncompressed article into memory (size bytes at offset, its
+ * Read an uncompressed article into memory (size bytes at offset, its
  * spool header included).
  *
  * Returns:
@@ -395,29 +395,25 @@ getMsgId(const char *buf, int size, int headLen, uint32 hdrLen)
 char *
 MapArticle(int fd, char *fname, off_t offset, uint32 size, int *artSize, FILE *logFo)
 {
-    static char *mmapBase = NULL;
-    static off_t mmapLen = 0;
+    static char *base = NULL;
 
-    if (mmapBase != NULL)
-	xunmap(mmapBase, mmapLen);
-    mmapBase = NULL;
+    free(base);
 
     *artSize = 0;
-    mmapLen = size;
-    mmapBase = xmap(NULL, mmapLen, PROT_READ, MAP_SHARED, fd, offset);
-    if (mmapBase == NULL) {
-	fprintf(logFo, "Unable to map file %s: %s (%lld,%u)\n",
+    base = SpoolRead(fd, offset, size);
+    if (base == NULL) {
+	fprintf(logFo, "Unable to read file %s: %s (%lld,%u)\n",
 				fname, strerror(errno),
 				(long long)offset, size);
 	return(NULL);
     }
     *artSize = size;
-    return(mmapBase);
+    return(base);
 }
 
 /*
  * Uncompress the article whose spool header *ah is at offset into a
- * buffer laid out like a mapped one: the spool header, then the article.
+ * buffer laid out like an uncompressed one: the spool header, then the article.
  * SpoolGunzip() reads with pread(), so fd's offset is left alone.
  *
  * Returns:
@@ -595,8 +591,8 @@ rewriteFile(HistoryList *hl_file)
 	recLen = (off_t)artHdr.StoreLen + (compressed ? 1 : 0);
 
 	/*
-	 * Get the article into memory (including the artHdr): mapped, or
-	 * uncompressed into a buffer, which only serves to find its
+	 * Get the article into memory (including the artHdr): read as it
+	 * is, or uncompressed, which only serves to find its
 	 * Message-ID; a kept compressed article is copied as it is.
 	 */
 	if (compressed)
