@@ -137,7 +137,9 @@
 #		   RFC 8315 and kept for readers and servers that only check it.
 # interface	 : IP address for which we accept connections for this vserver
 #		   May be a cidr ip/mask. Max 4 per vserver.
-#		   Default: All interfaces
+#		   Default: none. The vserver is then used only by a readerdef
+#		   that names it (one called DEFAULT by each that names none),
+#		   and its accessfile is not read.
 #		   This option is more useful when used in addition to the
 #		   'accessfile' directive and can effectively allow true
 #		   virtual server capability.
