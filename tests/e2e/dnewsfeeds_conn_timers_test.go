@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -89,6 +90,39 @@ func checkTimers(t *testing.T, step string, batch, realtime map[string][]string,
 			if tArg, wArg := timerArgs(args); tArg != w[0] || wArg != w[1] {
 				t.Errorf("%s: label %s, %s dnewslink: -t %q -w %q, want %q %q (%s)",
 					step, l, kind, tArg, wArg, w[0], w[1], strings.Join(args, " "))
+			}
+		}
+	}
+}
+
+func tosArgs(args []string) []string {
+	var tos []string
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-Q") {
+			tos = append(tos, arg)
+		}
+	}
+	return tos
+}
+
+// TestDnewsfeedsSetTOS checks that dspoolout -n -v shows -Q16 for "settos 16"
+// in both batch and realtime commands, and omits -Q for an unset label.
+func TestDnewsfeedsSetTOS(t *testing.T) {
+	feeds := GlobalLabel + timerLabel("marked", "    settos 16\n") + timerLabel("plain", "")
+	s := NewSite(t, SiteOptions{Newsfeeds: feeds, NoStart: true})
+	for _, label := range []string{"marked", "plain"} {
+		s.WriteFile(t, "dqueue/"+label, timerQueue)
+	}
+	batch, realtime := dspooloutKinds(t, s)
+	for kind, links := range map[string]map[string][]string{"batch": batch, "realtime": realtime} {
+		for label, want := range map[string][]string{"marked": {"-Q16"}, "plain": nil} {
+			args, ok := links[label]
+			if !ok {
+				t.Errorf("no %s dnewslink line for label %s", kind, label)
+				continue
+			}
+			if got := tosArgs(args); !slices.Equal(got, want) {
+				t.Errorf("%s dnewslink line for label %s has TOS args %q, want %q: %q", kind, label, got, want, args)
 			}
 		}
 	}
@@ -311,17 +345,17 @@ func TestDnewsfeedsGreetTimeoutFallback(t *testing.T) {
 }
 
 // TestDnewsfeedsConnTimersExec: what dspoolout really starts, not only what it prints. Input:
-// label "out" with realtime on, greettimeout 7 and reconnectdelay 3, one queued entry, its
-// peer on 127.0.0.1 accepting connections but sending no greeting (so both dnewslinks wait
-// there), then dspoolout. Expected: the batch and the realtime dnewslink it started both run
-// with -t7 and -w3 (their /proc/<pid>/cmdline). Fails before: neither has -t or -w.
+// label "out" with realtime on, greettimeout 7, reconnectdelay 3 and settos 16, one queued
+// entry, its peer on 127.0.0.1 accepting connections but sending no greeting (so both
+// dnewslinks wait there), then dspoolout. Expect -t7, -w3 and -Q16 in both command lines
+// (/proc/<pid>/cmdline). Before D-349, realtime lacked -Q16.
 func TestDnewsfeedsConnTimersExec(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("reads the dnewslink command lines from /proc/<pid>/cmdline")
 	}
 	silent := fakeserver.New(t, fakeserver.Options{Addr: "127.0.0.1:0", NoGreeting: true})
 	feeds := GlobalLabel + "label out\n    hostname 127.0.0.1\n    port " + strconv.Itoa(silent.Port()) +
-		"\n    addgroup *\n    realtime on\n    greettimeout 7\n    reconnectdelay 3\nend\n"
+		"\n    addgroup *\n    realtime on\n    greettimeout 7\n    reconnectdelay 3\n    settos 16\nend\n"
 	s := NewSite(t, SiteOptions{Newsfeeds: feeds, NoStart: true})
 	linkBin(t, s)
 	dnlSpool(t, s)
@@ -368,6 +402,9 @@ func TestDnewsfeedsConnTimersExec(t *testing.T) {
 	for _, kind := range []string{"batch", "realtime"} {
 		if tArg, wArg := timerArgs(got[kind]); tArg != "-t7" || wArg != "-w3" {
 			t.Errorf("%s dnewslink runs with -t %q -w %q, want \"-t7\" \"-w3\": %q", kind, tArg, wArg, got[kind])
+		}
+		if tos := tosArgs(got[kind]); !slices.Equal(tos, []string{"-Q16"}) {
+			t.Errorf("%s dnewslink runs with TOS args %q, want [\"-Q16\"]: %q", kind, tos, got[kind])
 		}
 	}
 }

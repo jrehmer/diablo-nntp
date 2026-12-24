@@ -43,6 +43,12 @@ So is one that has another name (a hard link, or a symbolic link as
 its name).
 A lock or stat error on an over file with a bad header keeps it too;
 it is reported also without \-v and makes the exit status 1.
+For a group listed in the active file, clean keeps the index in the
+configured layout if the header read fails, the version is unknown
+or the byte order differs.
+When one of these prevents checking the number of articles per data
+file, clean keeps that data file too.
+A read error during these checks is reported even without \-v and gives exit status 1.
 A signal while the active file is being read stops doverctl with status 1
 before it removes any further files.
 .PP

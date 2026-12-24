@@ -197,6 +197,7 @@ TestDcanlockVerify 0.04
 TestDcanlockWithdraw 0.08
 TestDclientDumpFileLastLineSizes 0.04
 TestDclientDumpFileLines 0.01
+TestDclientDumpFileReadError 0.18
 TestDclientIPv6 0.00
 TestDclientListExtensions 0.00
 TestDclientOneLineReply 0.01
@@ -337,6 +338,8 @@ TestDexpireHistorySwappedMidScan 0.21
 TestDexpireKeepsHistoryOfUnremovedDir 2.04
 TestDexpireKeepsNewestDir 2.05
 TestDexpireKeeptimeTwoSpools 10.01
+TestDexpirecachePendingMarker 0.08
+TestDexpirecacheReplace 0.15
 TestDexpireoverBadMaxArts 0.04
 TestDexpireoverCompressionFailure 0.07
 TestDexpireoverCrcDataEntries 0.05
@@ -510,6 +513,7 @@ TestDnewsfeedsNortflushDomismatch 0.11
 TestDnewsfeedsPeerTableRequiregroup 0.05
 TestDnewsfeedsReloadWithoutArgument 61.25
 TestDnewsfeedsRulesReload 66.00
+TestDnewsfeedsSetTOS 0.02
 TestDnewslinkAddrFallbackSilentIPv6 6.67
 TestDnewslinkBadCompressLevel 3.02
 TestDnewslinkBadPlace 0.60
@@ -591,6 +595,7 @@ TestDoverctlCleanHierarchyGzCreatedDuringClean 0.30
 TestDoverctlCleanHierarchyGzGroupName 0.30
 TestDoverctlCleanHierarchyOneCharComponent 0.15
 TestDoverctlCleanIterChangeDuringClean 0.30
+TestDoverctlCleanKeepsUnreadableOverview 0.90
 TestDoverctlCleanLeavesForeignDirs 0.45
 TestDoverctlCleanMd5NumBuckets 0.30
 TestDoverctlCleanMd5OneCharDirs 0.15
@@ -668,6 +673,10 @@ TestDrequeueLongCSize 0.00
 TestDrequeueOpenFails 0.00
 TestDrequeueReopenFails 1.66
 TestDrequeueRotatedQueue 2.14
+TestDrequeueRulesCutLine 0.01
+TestDrequeueRulesKnownValues 0.03
+TestDrequeueRulesLineLength 0.03
+TestDrequeueRulesNotInList 0.49
 TestDrequeueTextBinaryField 0.00
 TestDserverHostsLongLineSkipped 0.21
 TestDserverHostsNumbers 0.05
