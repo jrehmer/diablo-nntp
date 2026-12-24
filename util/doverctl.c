@@ -2886,8 +2886,9 @@ DataFileStale(Group *group, artno_t artBase, int iter, const char *path, int own
 
 /*
  * OverHeadBad() - only OH_BAD can be removed: empty, short, zero-filled
- * (interrupted set-up), or another group's header.  A read error or a
- * format we cannot interpret says nothing about the file's use (D-352).
+ * (interrupted set-up), a bad byte-order marker or another group's header.
+ * A read error or an unsupported format says nothing about the file's
+ * use (D-352).
  * With group NULL only the block size is wanted, not the group name.
  */
 enum { OH_GOOD, OH_BAD, OH_READ_ERROR, OH_UNSUPPORTED };
@@ -2895,7 +2896,6 @@ enum { OH_GOOD, OH_BAD, OH_READ_ERROR, OH_UNSUPPORTED };
 static int
 OverHeadBad(int fd, const Group *group, OverHead *oh)
 {
-    static const OverHead zero;
     size_t got = 0;
 
     /* A short read alone is not EOF. */
@@ -2908,10 +2908,10 @@ OverHeadBad(int fd, const Group *group, OverHead *oh)
 	    return(OH_BAD);
 	got += n;
     }
-    if (memcmp(oh, &zero, sizeof(*oh)) == 0)
-	return(OH_BAD);
-    if (oh->oh_ByteOrder != OH_BYTEORDER || oh->oh_Version < 1 ||
-	oh->oh_Version > OH_VERSION)
+    /* Only the four bytes of OH_BYTEORDER reversed mean the other order. */
+    if (oh->oh_ByteOrder != OH_BYTEORDER)
+	return(oh->oh_ByteOrder == (int)0xC4D3E2F1 ? OH_UNSUPPORTED : OH_BAD);
+    if (oh->oh_Version < 1 || oh->oh_Version > OH_VERSION)
 	return(OH_UNSUPPORTED);
     if (group != NULL && OverHeadGroup(oh, group->gr_GroupName, NULL, 0) == 0)
 	return(OH_BAD);

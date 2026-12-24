@@ -100,6 +100,7 @@ func TestDoverctlCleanKeepsUnreadableOverview(t *testing.T) {
 		{"data_eio", "data", "read failed - kept", 2},
 		{"newer_version", "", "newer version - kept", 0},
 		{"other_byte_order", "", "other byte order - kept", 0},
+		{"damaged_byte_order", "", "bad file header - removing", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var preload string
@@ -119,6 +120,8 @@ func TestDoverctlCleanKeepsUnreadableOverview(t *testing.T) {
 			const dataEntriesOffset = 16 + 256
 			binary.NativeEndian.PutUint32(header[dataEntriesOffset:], 4)
 			switch tc.name {
+			case "damaged_byte_order":
+				binary.NativeEndian.PutUint32(header[4:], 0)
 			case "newer_version":
 				binary.NativeEndian.PutUint32(header[0:], 99)
 			case "other_byte_order":
@@ -164,10 +167,21 @@ func TestDoverctlCleanKeepsUnreadableOverview(t *testing.T) {
 				if tc.fault == "data" {
 					name = data
 				}
-				if !strings.Contains(out, fmt.Sprintf("%q %s", name, tc.diagnostic)) ||
-					strings.Contains(out, "bad file header - removing") ||
-					strings.Contains(out, "Deleting stale overview data") {
-					t.Errorf("doverctl %v: want %q for %s and no removal\n%s", args, tc.diagnostic, name, out)
+				if !strings.Contains(out, fmt.Sprintf("%q %s", name, tc.diagnostic)) {
+					t.Errorf("doverctl %v: want %q for %s\n%s", args, tc.diagnostic, name, out)
+				}
+				if tc.name == "damaged_byte_order" {
+					// Without a valid index, block 4 is stale under the default block size.
+					if !dry {
+						for _, path := range []string{index, data} {
+							if _, err := os.Stat(path); !os.IsNotExist(err) {
+								t.Errorf("doverctl %v: want %s removed, stat error = %v", args, path, err)
+							}
+							delete(before, path)
+						}
+					}
+				} else if strings.Contains(out, "bad file header - removing") || strings.Contains(out, "Deleting stale overview data") {
+					t.Errorf("doverctl %v: unexpected removal\n%s", args, out)
 				}
 				for name, want := range before {
 					got, err := os.ReadFile(name)
