@@ -35,9 +35,9 @@ type nocemKeys struct {
 }
 
 func nocemGpgPath() (string, error) {
-	gpg, err := exec.LookPath("gpg")
+	gpg, err := exec.LookPath("gpg2")
 	if err != nil {
-		gpg, err = exec.LookPath("gpg2")
+		gpg, err = exec.LookPath("gpg")
 	}
 	return gpg, err
 }
