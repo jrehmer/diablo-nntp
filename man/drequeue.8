@@ -40,7 +40,8 @@ ArticlePath offset,size MsgID newsgroups
 The output is written to newsfeed dqueue files if that feed requires
 the article. Note that the only article restricting that can currently
 be honoured is based on newsgroups, article size and MsgID (hashfeed). All other dnewsfeeds
-restrictions will be ignored.
+restrictions will be ignored, except ``arttypes none'' and those for a
+distribution, path or type that the line has after the newsgroups.
 .PP
 The list of diloadfromspool does not have the distribution, type and path of
 the articles, so a label with ``adddist'', ``arttypes binary'' or ``minpath'',
