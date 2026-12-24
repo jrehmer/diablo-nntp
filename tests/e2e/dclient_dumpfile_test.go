@@ -142,7 +142,9 @@ func TestDclientDumpFileLastLineSizes(t *testing.T) {
 // TestDclientDumpFileReadError (D-291): after a complete command and a full
 // piece of the next command, the third fgets gets a real read error. dclient
 // must report the input file and exit 1 without sending its held CR, a line
-// ending, or QUIT. Before the fix it treated the failure as EOF and sent all three.
+// ending, or QUIT. Before #670 it treated the failure as EOF and sent all three.
+// With #670 alone a read that also returned a byte still sent the held CR,
+// that byte and a line ending before reporting the error.
 func TestDclientDumpFileReadError(t *testing.T) {
 	so := preloadShim(t, "dumpreadfault", withMark(installFaultSource))
 	t.Run("no bytes", func(t *testing.T) { checkDumpReadError(t, so, false) })
