@@ -510,6 +510,7 @@ TestDnewsfeedsLimitsDfeedtest 0.05
 TestDnewsfeedsLimitsLive 0.21
 TestDnewsfeedsLogAfter 0.01
 TestDnewsfeedsMaxconnect 0.03
+TestDnewsfeedsNegativeNumbers 0.10
 TestDnewsfeedsNortflushDomismatch 0.11
 TestDnewsfeedsPeerTableRequiregroup 0.05
 TestDnewsfeedsReloadWithoutArgument 61.25

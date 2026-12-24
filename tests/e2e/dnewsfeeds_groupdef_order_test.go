@@ -184,6 +184,68 @@ func TestDnewsfeedsGroupdefZero(t *testing.T) {
 	}
 }
 
+// TestDnewsfeedsNegativeNumbers: a negative number in GLOBAL is a value: the labels that do not set
+// the option get it, as in 7.0-REL (maxparallel -1 starts a batch dnewslink for each of up to 32
+// queue files). In a label or a groupdef it is the same as no line, so GLOBAL's value or the
+// built-in one counts. Only startdelay -1 counts there too, and dspoolout passes -r-1 to a realtime
+// dnewslink for it. In the dump of a groupdef, -1 is an option that is not set.
+func TestDnewsfeedsNegativeNumbers(t *testing.T) {
+	var minus, x string
+	for _, o := range groupdefOptions[:22] {
+		if name, v, _ := strings.Cut(o.x, " "); strings.Trim(v, "0123456789") == "" {
+			minus += "    " + name + " -1\n"
+			x += "    " + o.x + "\n"
+		}
+	}
+	labels := outLabel("none", "") + outLabel("minus", minus) + outLabel("ref", "    groupref MINUS\n") + outLabel("plain", "    groupref PLAIN\n") +
+		"groupdef MINUS\n" + minus + "end\ngroupdef PLAIN\n    delgroup e2e.never\nend\n"
+	for _, c := range []struct {
+		name, global string
+		want         map[string]string // of each label: "-1", "x" or "builtin"
+	}{
+		{"in GLOBAL", "label GLOBAL\n" + minus + "end\n", map[string]string{"none": "-1", "minus": "-1", "ref": "-1", "plain": "-1"}},
+		{"GLOBAL has a value", "label GLOBAL\n" + x + "end\n", map[string]string{"none": "x", "minus": "x", "ref": "x", "plain": "x"}},
+		{"GLOBAL is empty", GlobalLabel, map[string]string{"none": "builtin", "minus": "builtin", "ref": "builtin", "plain": "builtin"}},
+		{"no GLOBAL", "", map[string]string{"none": "builtin", "minus": "builtin", "ref": "builtin", "plain": "builtin"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: c.global + labels})
+			got := dumpedLabels(t, s)
+			for _, o := range groupdefOptions[:22] {
+				name, v, _ := strings.Cut(o.x, " ")
+				if strings.Trim(v, "0123456789") != "" {
+					continue
+				}
+				for label, w := range c.want {
+					want := map[string]string{"-1": "-1", "x": v, "builtin": o.builtin}[w]
+					if name == "startdelay" && (label == "minus" || label == "ref") {
+						want = "-1"
+					}
+					if have, ok := got[label][o.field]; have != want && (ok || o.field != "TOS") {
+						t.Errorf("label %s: %s is %s, want %s", label, o.field, have, want)
+					}
+				}
+			}
+			if _, d, _ := strings.Cut(s.Run(t, "dfeedtest", "-F"), "\nlabel PLAIN\n"); !strings.Contains(strings.ReplaceAll(d, " ", ""), "\nPort:-1\n") {
+				t.Errorf("the groupdef PLAIN is not shown with Port -1:\n%.2000s", d)
+			}
+		})
+	}
+	for _, c := range []struct{ name, global, opts, extra string }{
+		{"startdelay in GLOBAL", "    startdelay -1\n", "    realtime on\n", ""},
+		{"startdelay in the label", "    startdelay 5\n", "    realtime on\n    startdelay -1\n", ""},
+		{"startdelay in the groupdef", "    startdelay 5\n", "    realtime on\n    groupref D\n", "groupdef D\n    startdelay -1\nend\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, Setup: linkBin, Newsfeeds: outqFeeds(9, c.global, c.opts, c.extra)})
+			s.WriteFile(t, "dqueue/"+OutLabel, string(d425Entry(0)))
+			if out := s.Run(t, "dspoolout", "-v", "-n"); !strings.Contains(out, " -r-1 ") {
+				t.Errorf("no -r-1 for the realtime dnewslink:\n%s", out)
+			}
+		})
+	}
+}
+
 // TestDspooloutGroupdefOptions: dspoolout -v -n with six old queue files does the same for a label
 // that refers to a groupdef with the options and for one that has them itself: the same dnewslink
 // command lines, the same queue files skipped and removed. Fails before the fix: the options in the
