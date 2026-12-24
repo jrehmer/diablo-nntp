@@ -191,8 +191,12 @@ func TestDnewsfeedsGroupdefZero(t *testing.T) {
 // dnewslink for it. In the dump of a groupdef, -1 is an option that is not set.
 func TestDnewsfeedsNegativeNumbers(t *testing.T) {
 	var minus, x string
+	number := func(o string) (name, v string, ok bool) { // connlife takes no negative number
+		name, v, _ = strings.Cut(o, " ")
+		return name, v, strings.Trim(v, "0123456789") == "" && name != "connlife"
+	}
 	for _, o := range groupdefOptions[:22] {
-		if name, v, _ := strings.Cut(o.x, " "); strings.Trim(v, "0123456789") == "" {
+		if name, _, ok := number(o.x); ok {
 			minus += "    " + name + " -1\n"
 			x += "    " + o.x + "\n"
 		}
@@ -212,8 +216,8 @@ func TestDnewsfeedsNegativeNumbers(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: c.global + labels})
 			got := dumpedLabels(t, s)
 			for _, o := range groupdefOptions[:22] {
-				name, v, _ := strings.Cut(o.x, " ")
-				if strings.Trim(v, "0123456789") != "" {
+				name, v, ok := number(o.x)
+				if !ok {
 					continue
 				}
 				for label, w := range c.want {

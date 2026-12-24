@@ -1835,7 +1835,9 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			}
 		    } else if (strcmp(s1, "startdelay") == 0) {
 			if (nf && s2) {
-			    nf->nf_LinkInfo.li_StartDelay = atoi(s2);
+			    int n = atoi(s2);
+
+			    nf->nf_LinkInfo.li_StartDelay = (n < 0) ? -1 : n;
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "delayfeed") == 0) {
@@ -2488,14 +2490,16 @@ setLinkGLOBAL(NewslinkInfo *nf)
 /*
  * linkNumber() - the value of an option of dspoolout with the number n in the
  *		  label, groupdef or GLOBAL nf.  A negative number counts in
- *		  GLOBAL, for the labels that do not set the option; in a label
- *		  or groupdef it is the same as no line.  Not for startdelay:
- *		  there a negative number has a meaning, see dspoolout.
+ *		  GLOBAL, as -1, for the labels that do not set the option; in
+ *		  a label or groupdef it is the same as no line.  Not for
+ *		  startdelay: there it counts everywhere, see dspoolout.
  */
 static int
 linkNumber(NewsFeed *nf, int n)
 {
-    return((n < 0 && nf != NFGlob) ? LINK_UNSET : n);
+    if (n < 0)
+	n = (nf == NFGlob) ? -1 : LINK_UNSET;
+    return(n);
 }
 
 /*
