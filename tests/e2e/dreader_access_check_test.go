@@ -64,6 +64,9 @@ func TestAccessCheckOption(t *testing.T) {
 			"dreaderd: dreader.access: Invalid access definition : acess in line 13\n" + refused},
 		{"long_host_name", DefaultReaderAccess, []string{"-h", strings.Repeat("a", 300)}, 1,
 			"dreaderd: diablo.config: value of readerhostname (or hostname, dreaderd -h) is too long (at most 255 characters)\n" + refused},
+		{"no_access_line", accessRulesHead, nil, 1, "dreaderd: dreader.access: no access line, and no vserverdef " +
+			"with an interface and an accessfile: no client could connect\n" + refused}, // D-567
+		{"accessfile_only", vserverAccessDefs("    accessfile %s/access.own\n"), nil, 0, "dreaderd: a start would accept " + access + "\n"},
 		{"missing", "", nil, 1, "dreaderd: Unable to open " + access + " (No such file or directory)\n"},
 	} {
 		os.Remove(access)
