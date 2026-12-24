@@ -147,8 +147,8 @@ func startOnListener(tb testing.TB, l *net.TCPListener, o proc.Options, s *Site)
 // sendListener sends l's descriptor to the first handoff process that connects to u, waits
 // until that process has it, then closes l: the daemon alone serves the socket from then on
 // (when it exits, a connection is refused again). Closed before, the socket would be open in
-// the message only, and NetBSD's collector of unreferenced AF_UNIX messages (unp_gc()) can
-// take it for garbage and flush it: every connection to it is then reset (D-304).
+// the message only, and on NetBSD connections to it were then reset now and then, it seems
+// because the kernel's collector (unp_gc()) takes it for garbage and flushes it (D-304).
 func sendListener(u *net.UnixListener, l *net.TCPListener) error {
 	defer l.Close()
 	if err := u.SetDeadline(time.Now().Add(testkit.Deadline())); err != nil {
