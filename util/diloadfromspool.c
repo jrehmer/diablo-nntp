@@ -794,14 +794,18 @@ spoolArtBad(const char *base, int bytes, int b, SpoolArtHdr *ah, int *next)
      * the file is closed.  But when an article was cut off and others were
      * appended, its length leads into one of these, and the NUL can be a
      * zero in that one's header.  The first zero there comes behind the
-     * magic, the version, the header length and the type, so these start
-     * just before the NUL then.  (The magic alone can also be text.)  The
-     * data of a compressed article tell by themselves.
+     * magic, the version, the header length and the type, so these stand
+     * just before the NUL then.  All of them are compared, as the first
+     * ones can also be text.  The data of a compressed article tell by
+     * themselves.
      */
     if (gz || spoolArtStart(base, bytes, *next))
 	return(NULL);
-    for (i = *next - (int)sizeof(*ah); i < *next - (int)sizeof(start); ++i) {
-	if (memcmp(base + i, start, sizeof(start)) == 0)
+    for (i = *next - (int)sizeof(*ah); i + (int)sizeof(start) < *next - 1; ++i) {
+	int type = (uint8)base[i + sizeof(start)] & ~STORETYPE_GZIP;
+
+	if (memcmp(base + i, start, sizeof(start)) == 0 &&
+		(type == STORETYPE_TEXT || type == STORETYPE_WIRE))
 	    return("the article is cut off");
     }
     return((base[*next - 2] == '\n') ? NULL : "the article is cut off");
