@@ -5,6 +5,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -15,17 +16,26 @@ import (
 	"time"
 )
 
-// dumpSent runs "dclient -f" on a dump file against a raw listener that sends the greeting,
-// collects the bytes up to the QUIT line and answers 205; it returns what the server got.
 func dumpSent(t *testing.T, file string) string {
+	t.Helper()
+	dump := filepath.Join(t.TempDir(), "dump.txt")
+	if err := os.WriteFile(dump, []byte(file), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sent, out, errOut, err := runDumpFile(t, dump)
+	if err != nil {
+		t.Fatalf("dclient -f: %v\n%s%s", err, out, errOut)
+	}
+	return sent
+}
+
+// runDumpFile records the bytes sent to a loopback server. The server replies
+// to QUIT or stops reading when dclient closes its connection early.
+func runDumpFile(t *testing.T, dump string, env ...string) (sent, stdout, stderr string, runErr error) {
 	t.Helper()
 	dclient := filepath.Join(bin(t), "dclient")
 	if _, err := os.Stat(dclient); err != nil {
 		t.Skipf("no dclient in %s", bin(t))
-	}
-	dump := filepath.Join(t.TempDir(), "dump.txt")
-	if err := os.WriteFile(dump, []byte(file), 0o644); err != nil {
-		t.Fatal(err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -56,11 +66,13 @@ func dumpSent(t *testing.T, file string) string {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, dclient, "-f", dump, "-p", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port), "127.0.0.1").CombinedOutput()
-	if err != nil {
-		t.Fatalf("dclient -f: %v\n%s", err, out)
-	}
-	return string(<-got)
+	cmd := exec.CommandContext(ctx, dclient, "-f", dump, "-p", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port), "127.0.0.1")
+	cmd.Env = append(cmd.Environ(), env...)
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	runErr = cmd.Run()
+	ln.Close() // unblock Accept if the child did not connect
+	return string(<-got), out.String(), errOut.String(), runErr
 }
 
 func diffAt(g, want string) (int, string, string) {
@@ -124,5 +136,42 @@ func TestDclientDumpFileLastLineSizes(t *testing.T) {
 				t.Errorf("dclient -f sent %d bytes, want %d; first difference at byte %d: got %s, want %s", len(g), len(want), i, a, b)
 			}
 		})
+	}
+}
+
+// TestDclientDumpFileReadError (D-291): after a complete command and a full
+// piece of the next command, the third fgets gets a real read error. dclient
+// must report the input file and exit 1 without sending its held CR, a line
+// ending, or QUIT. Before the fix it treated the failure as EOF and sent all three.
+func TestDclientDumpFileReadError(t *testing.T) {
+	so := preloadShim(t, "dumpreadfault", withMark(installFaultSource))
+	dir := t.TempDir()
+	dump := filepath.Join(dir, "dump.txt")
+	mark := filepath.Join(dir, "mark")
+	flag := filepath.Join(dir, "fail")
+	const first = "MODE READER"
+	partial := strings.Repeat("a", 16382)
+	if err := os.WriteFile(dump, []byte(first+"\n"+partial+"\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(flag, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, out, errOut, err := runDumpFile(t, dump, lockFaultEnv(so),
+		"SHIM_MARK="+mark, "ACFAULT_FLAG="+flag,
+		"ACFAULT_FGETS=/dump.txt", "ACFAULT_FGETS_AFTER=2")
+	if hits := shimMarked(mark, "refused fgets"); len(hits) != 1 {
+		t.Fatalf("read fault triggered %d times, want 1: %v\n%s%s", len(hits), err, out, errOut)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Errorf("dclient -f after a read error: %v, want exit status 1\n%s%s", err, out, errOut)
+	}
+	if prefix := "Error reading " + dump + ": "; !strings.HasPrefix(errOut, prefix) || strings.TrimSpace(strings.TrimPrefix(errOut, prefix)) == "" {
+		t.Errorf("dclient -f stderr = %q, want a read error naming %s", errOut, dump)
+	}
+	if want := first + "\r\n" + partial; got != want {
+		i, a, b := diffAt(got, want)
+		t.Errorf("dclient -f sent %d bytes, want %d; first difference at byte %d: got %s, want %s", len(got), len(want), i, a, b)
 	}
 }

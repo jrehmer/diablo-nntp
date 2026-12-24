@@ -981,6 +981,9 @@ typedef struct LogInfo {
 
 #define		ARTTYPE_ALL		0xFFFFFF
 
+/* not a type: the type of the article is not known, see FeedWrite() */
+#define		ARTTYPE_NOTKNOWN	(-1)
+
 /*
  * Data for maintaining an easily accessable list of IP numbers
  */

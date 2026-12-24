@@ -1,0 +1,1 @@
+- For a group in the active file, `doverctl clean` keeps the overview index in the configured layout on a header read error, an unsupported version or a different byte order. If one of these prevents checking the number of articles per data file, it keeps that data file too. A read error during these checks is reported even without `-v` and gives exit status 1 (D-352).

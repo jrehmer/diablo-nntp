@@ -280,7 +280,16 @@ dodumpfile(char *filename)
 	if (!full)
 	    fputs("\r\n", fp);
     }
-    /* the file ended in the middle of a long line, or after a held CR */
+    if (ferror(f)) {
+	int rerrno = errno;
+
+	fclose(f);
+	/* A peer close during exit's flush must not hide the file error. */
+	signal(SIGPIPE, SIG_IGN);
+	fprintf(stderr, "Error reading %s: %s\n", filename, strerror(rerrno));
+	exit(1);
+    }
+    /* A clean EOF can end a long line or follow a held CR. */
     if (heldcr)
 	fputc('\r', fp);
     if (partial)

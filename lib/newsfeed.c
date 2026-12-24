@@ -212,6 +212,14 @@ FeedAdd(const char *msgid, time_t t, History *h, const char *nglist, const char 
  * FeedWrite()
  * Used in the master and called after the receipt of a SOUT in the
  * control pipe.
+ *
+ * drequeue calls it too, for articles of which it may not know everything:
+ * npath, dist or artType NULL and spamArt -1 mean "not known", and the rules
+ * of a label that need this value (alias, spamalias, maxpath and minpath;
+ * adddist and deldist; arttypes, if they take any article; nospam and
+ * onlyspam) do not refuse the article then.  The master always has the path,
+ * the distribution and the type.  Its spamArt is -1 too when the external
+ * filter could not judge the article (DiabFilter()).
  */
 int
 FeedWrite(int logIt,
@@ -236,6 +244,8 @@ FeedWrite(int logIt,
     char linebuf[4096];
     int linesiz, siz;
     const char *ptr;
+    const char *logPath = (npath != NULL) ? npath : "";
+    const char *logType = (artType != NULL) ? artType : "";
     unsigned char md5hash[16];
 
     HM_MD5MessageID((mid_t)msgid, md5hash);
@@ -248,11 +258,11 @@ FeedWrite(int logIt,
      * passed to snprintf() used to be the element's length.
      */
     {
-	size_t l = (ptr = strchr(npath, '!')) ? (size_t)(ptr - npath) : strlen(npath);
+	size_t l = (ptr = strchr(logPath, '!')) ? (size_t)(ptr - logPath) : strlen(logPath);
 
 	if (l >= sizeof(linebuf))
 	    l = sizeof(linebuf) - 1;
-	memcpy(linebuf, npath, l);
+	memcpy(linebuf, logPath, l);
 	linebuf[l] = 0;
     }
 
@@ -267,7 +277,7 @@ FeedWrite(int logIt,
     /*
      * " + " + msgid + " " + ptr + [":" + cSize] + " " + artType
      */
-    siz = strlen(msgid) + strlen(ptr) + strlen(artType) + 5;
+    siz = strlen(msgid) + strlen(ptr) + strlen(logType) + 5;
     if (cSize != NULL && strlen(cSize) > 1)
 	siz += 1 + strlen(cSize);
     if (linesiz + siz < sizeof(linebuf)) {
@@ -280,7 +290,7 @@ FeedWrite(int logIt,
 	    strcat(linebuf, cSize);
 	}
 	strcat(linebuf, " ");
-	strcat(linebuf, artType);
+	strcat(linebuf, logType);
 	linesiz += siz;
     }
 
@@ -291,7 +301,7 @@ FeedWrite(int logIt,
     }
 
     for (nf = NFBase; nf; nf = nf->nf_Next) {
-	int at = strtol(artType, NULL, 16);
+	int at = (artType != NULL) ? strtol(artType, NULL, 16) : ARTTYPE_NOTKNOWN;
 
 	if (FeedDebug)
 	    printf(">>SCAN:%s\n", nf->nf_Label);
@@ -452,6 +462,10 @@ feedQueryPaths(NewsFeed *feed, const char *npath, int size, int artType)
     if (ArtTypeMatch(artType, feed->nf_ArtTypes) == 0)
 	return(-1);
 
+    /* the path is not known (FeedWrite()): no alias, maxpath or minpath */
+    if (npath == NULL)
+	return(0);
+
     while (*npath == ' ' || *npath == '\t')
 	++npath;
 
@@ -502,7 +516,7 @@ feedQuerySpamPaths(NewsFeed *feed, const char *npath, int size, const char *msgi
     char *pat;
     int ret = 0;
 
-    if (*npath == 0)
+    if (npath == NULL || *npath == 0)	/* NULL: not known */
 	 return(0);
 
     p = npath;
@@ -610,7 +624,7 @@ feedQueryGroups(NewsFeed *feed, const char *nglist)
 
 /*
  * Check whether a distribution is valid.  Return 0 if so, -1 if we should
- * drop the article.
+ * drop the article.  A NULL dist is not known (FeedWrite()): return 0.
  *
  * Original by larso@ifi.uio.no (=?iso-8859-1?Q?Lars_Henrik_B=F8ler_Olafsen?=),
  * this routine rewritten by Matt.
@@ -636,7 +650,7 @@ feedQueryDists(NewsFeed *feed, const char *dist)
 {
     int r = 0;
 
-    if (feed->nf_Dist != NULL || feed->nf_NoDist != NULL) {
+    if ((feed->nf_Dist != NULL || feed->nf_NoDist != NULL) && dist != NULL) {
 	/*
 	 * If match distributions exist, the default return value is -1
 	 * and we MUST match something.
