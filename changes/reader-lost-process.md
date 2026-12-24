@@ -1,0 +1,1 @@
+- `dreaderd`: when a reader process dies and no other one has a free place, for example with `readerforks 1`, new clients are served again soon after. Before, they could wait 10 seconds or more for the greeting, although the new reader process was already there or could have been started (D-568).

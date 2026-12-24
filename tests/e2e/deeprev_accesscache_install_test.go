@@ -366,7 +366,7 @@ func TestDeepRevAccessCacheCreateFails(t *testing.T) {
 			if err := os.Mkdir(blocker, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			s.WriteFile(t, "dreader.access", accessSetB)
+			writeAccessAtomic(t, s, accessSetB)
 			n := hammer(s.Addr, retryWindow)
 			wantTries(t, "Unable to create "+name+".new", logLines(s, "Unable to create", name+".new"), n)
 			wantListA(t, list, "during the fault")
@@ -390,7 +390,7 @@ func TestDeepRevAccessCacheCreateModeFails(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	n := hammer(s.Addr, retryWindow)
 	wantTries(t, "Unable to create cache.readeraccess.new", logLines(s, "Unable to create", "cache.readeraccess.new"), n)
 	if got := len(shimMarked(mark, "refused fchmod")); got < 2 {
@@ -426,7 +426,7 @@ func TestDeepRevAccessCacheSourceOpenFails(t *testing.T) {
 	}
 	noOpenSource(t, s)
 
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	lock := filepath.Join(s.Dir, ".accesslock")
 	fi0, err := os.Stat(lock)
 	if err != nil {
@@ -466,7 +466,7 @@ func TestDeepRevAccessCacheSourceMissingAtStart(t *testing.T) {
 		t.Errorf("the lock file has a stamp (%d bytes) without a dreader.access", fi.Size())
 	}
 
-	s.WriteFile(t, "dreader.access", accessSetA)
+	writeAccessAtomic(t, s, accessSetA)
 	lock := filepath.Join(s.Dir, ".accesslock")
 	testkit.WaitFor(t, 12*time.Second, "an idle dreaderd to install dreader.access and write the stamp", func() bool {
 		fi, err := os.Stat(lock)
@@ -486,6 +486,8 @@ func TestDeepRevAccessCacheSourceFstatFails(t *testing.T) {
 	if err := os.WriteFile(flag, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// in place: fstat() is refused before an install, and on illumos the injector may not find
+	// the name of a file just renamed (see FDPATH_TRACK in installFaultSource)
 	s.WriteFile(t, "dreader.access", accessSetB)
 	n := hammer(s.Addr, retryWindow)
 	wantTries(t, "Unable to stat dreader.access", logLines(s, "Unable to stat", "dreader.access"), n)
@@ -545,7 +547,7 @@ func TestDeepRevAccessCacheSourceIsDirectory(t *testing.T) {
 	if err := os.Remove(src); err != nil {
 		t.Fatal(err)
 	}
-	s.WriteFile(t, "dreader.access", accessSetB)
+	writeAccessAtomic(t, s, accessSetB)
 	waitListB(t, list, "B to be installed once dreader.access can be read")
 }
 
@@ -560,7 +562,9 @@ end
 // and dreaderd (its main loop runs on its own, not only with the clients) may open it in
 // between and read an empty or a short file: the fault injector then has no line to refuse
 // (the read ends before the nth line), and the file read is judged as a whole.
-// Hardening: seen once on a loaded 12-shard run, not reproduced since (80 of 80 passes).
+// An empty file is installed as a set without access lines, and while an injected fault keeps
+// the next try 5 s away, every client is refused: 8 of 400 runs of
+// TestDeepRevAccessCacheLockFstatFails failed that way on Alpine 3.22.
 func writeAccessAtomic(t *testing.T, s *Site, content string) {
 	t.Helper()
 	path := filepath.Join(s.Dir, "dreader.access")

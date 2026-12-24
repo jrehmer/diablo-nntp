@@ -231,7 +231,7 @@ TestDeepRevCacheTruncateBeforeRename 0.24
 TestDeepRevCheckgroupsLongLines 0.43
 TestDeepRevCidrBadMask 3.46
 TestDeepRevCommonPathBareCR 0.16
-TestDeepRevCrashHandlerForkLoop 11.09
+TestDeepRevCrashHandlerForkLoop 2.09
 TestDeepRevDamagedSpoolHeader 0.09
 TestDeepRevDataFileFailureReleasesGroup 0.69
 TestDeepRevDelayedCloseWalk 16.28
