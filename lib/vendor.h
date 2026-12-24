@@ -265,17 +265,17 @@
  * USE_OVER_MADVISE enables an mmap madvise() syscall to be made
  * to preread the overview before sending it to the client. This
  * is potentially useful on Linux systems, but has been known to
- * cause some issues with large overview data files
+ * cause some issues with large overview data files.  Not for ZFS on Linux:
+ * it maps the overview data, and there a mapping can leave zeros over the
+ * header that the feed appends next (openzfs/zfs #14548).
  */
 #undef USE_OVER_MADVISE
 
 /*
- * OVER_HMAPSIZE set a maximum mmap size when reading overviews. If you use
- * large DATAENTRIES (cf dexpire.ctl, average header size is around 1 KB),
- * dreaderd will mmap/unmap your data file several time to fully read it (and it
- * will be worse if your header are received out of order). If you have defined
- * USE_OVER_MADVISE (or if your headers are received out of order), it is 
- * advisable to keep data file size below OVER_HMAPSIZE
+ * OVER_HMAPSIZE set a maximum mmap size when reading overviews with
+ * USE_OVER_MADVISE, where it is advisable to keep the data file size below it.
+ * Without USE_OVER_MADVISE, a header larger than half of it is not shown in
+ * the overview; HEAD and the like do not find it either way.
  */
 #define OVER_HMAPSIZE (1024 * 1024)
 
