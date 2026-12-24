@@ -52,6 +52,7 @@ Prototype int diablo_minigzip(char *file);
 Prototype int RestoreOverviewData(const char *file);
 Prototype int dominigzip(int ifd, int ofd, const char *outbase, uint32_t mtime, off_t *osize);
 Prototype int SpoolGunzip(int fd, off_t off, char *buf, int len);
+Prototype char *SpoolRead(int fd, off_t off, size_t len);
 Prototype const char *GzErrorText(const char *msg);
 Prototype int GzReadError(gzFile f, const char **msg);
 Prototype int GzReadEnd(gzFile f, const char **msg);
@@ -598,6 +599,44 @@ syncDirOf(const char *path)
 	close(dfd);
 	errno = error;
 	return(r);
+}
+
+/*
+ * SpoolRead() - read len bytes at off in a spool file into a malloc()ed
+ * buffer.  NULL and errno on an error; EINVAL if the file ends before.
+ *
+ * Not mmap(): the page that holds the end of an article also takes the
+ * start of the next one.  On ZFS on Linux a page fault there while the
+ * feeder appends can leave zeros in the page cache over the bytes just
+ * written, for every later mmap() and read() (openzfs/zfs #14548).
+ */
+char *
+SpoolRead(int fd, off_t off, size_t len)
+{
+    char *buf;
+    size_t have = 0;
+
+    if (len == 0) {
+	errno = EINVAL;
+	return(NULL);
+    }
+    if ((buf = (char *)malloc(len)) == NULL)
+	return(NULL);
+    while (have < len) {
+	ssize_t n = pread(fd, buf + have, len - have, off + have);
+
+	if (n < 0 && errno == EINTR)
+	    continue;
+	if (n <= 0) {
+	    int error = (n < 0) ? errno : EINVAL;
+
+	    free(buf);
+	    errno = error;
+	    return(NULL);
+	}
+	have += n;
+    }
+    return(buf);
 }
 
 /*

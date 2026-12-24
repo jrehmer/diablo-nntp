@@ -44,8 +44,8 @@ func feederRSSKiB(t *testing.T, pid int) int {
 
 // TestFeederAgeRefusalReleasesArticle (deep review r2 H3, D-227): "HEAD|BODY|ARTICLE <id>
 // a<N>" for an article older than N seconds is answered "430 Article prohibited". The
-// feeder has already opened the article at that point: mapped it from a plain spool, or
-// inflated it into a malloc'd buffer from a compressed one (compresslvl). Before the fix the
+// feeder has already opened the article at that point: read it from a plain spool, or
+// inflated it from a compressed one (compresslvl), into a malloc'd buffer. Before the fix the
 // refusal dropped the pointer without releasing it, so each refused request left one
 // mapping, or one heap copy of the article, in the connection's diablo child (dreaderd
 // passes a reader's own "a<N>" through, so any reader could repeat it). The refused

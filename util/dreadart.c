@@ -315,25 +315,25 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 	*compressedFormat = 1;
 	gzclose(gzf);
     } else {
-	    *base = xmap(
-		NULL, 
-		h->bsize + *extra + 1, 
-		PROT_READ,
-		MAP_SHARED, 
-		fd, 
-		h->boffset - *extra
-	    );
+	    if (h->bsize < 0) {		/* from the command line */
+		*base = NULL;
+		errno = EINVAL;
+	    } else {
+		*base = SpoolRead(fd, h->boffset - *extra,
+					(size_t)h->bsize + *extra + 1);
+	    }
 	    *artSize = h->bsize;
     }
 
     if (*base == NULL) {
-	fprintf(LogFo, "Unable to map file %s: %s (%lld,%d,%d)\n",
+	fprintf(LogFo, "Unable to read file %s: %s (%lld,%d,%d)\n",
 				fname,
 				strerror(errno),
 				(long long)(h->boffset - *extra),
 				 (int)(h->bsize + *extra + 1),
 				*extra
 	);
+	close(fd);	/* an uncompressed article: gzclose() did not */
 	return(-1);
     }
     return(0);
@@ -391,7 +391,18 @@ DumpArticle(char *fname, History *h, const char *msgid)
 	    rv = 1;
 	}
 
-	bcopy(ptr, &ah, sizeof(ah));
+	if (artSize >= (int)sizeof(ah))
+	    bcopy(ptr, &ah, sizeof(ah));
+	else {
+	    bzero(&ah, sizeof(ah));
+	    if (artSize >= 2 && (uint8)ptr[0] == (uint8)STORE_MAGIC1 &&
+				(uint8)ptr[1] == (uint8)STORE_MAGIC2) {
+		/* not an old spool's article: its header is cut */
+		if (rv == 0)
+		    fprintf(LogFo, " shortArtHeader");
+		rv = 1;
+	    }
+	}
 
 	if (DebugOpt) {
 	    printf("magic1=%x  magic2=%x\n", (uint8)ah.Magic1,
@@ -399,6 +410,15 @@ DumpArticle(char *fname, History *h, const char *msgid)
 	}
 	if ((uint8)ah.Magic1 == (uint8)STORE_MAGIC1 &&
 				(uint8)ah.Magic2 == (uint8)STORE_MAGIC2) {
+	    /* data from disk: the lengths must fit the article */
+	    if ((uint8)ah.HeadLen > artSize ||
+			ah.ArtHdrLen > (uint32)artSize - (uint8)ah.HeadLen) {
+		if (rv == 0)
+		    fprintf(LogFo, " badArtHeader");
+		rv = 1;
+		ah.HeadLen = 0;
+		ah.ArtHdrLen = 0;
+	    }
 	    headLen = (uint32)ah.ArtHdrLen;
 	    artSize -= (uint8)ah.HeadLen;
 	    ptr += (uint8)ah.HeadLen;
@@ -511,12 +531,7 @@ DumpArticle(char *fname, History *h, const char *msgid)
 	    }
 	    fflush(stdout);
 	}
-	if (base != NULL) {
-	    if (compressedFormat)
-		free(base);
-	    else
-		xunmap((void *)base, h->bsize + extra + 1);
-	}
+	free(base);
 	if (fd != -1 && !compressedFormat)
 	    close(fd);
     } else {

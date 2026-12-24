@@ -2856,12 +2856,6 @@ DoSession(int fd, int count)
 			DoSpoolStats(STATS_S_HEAD);
 			break;
 		    }
-		    if (doBody && !compressed) {
-			if (DOpts.SpoolPreloadArt)
-			    xadvise(data, fsize, XADV_WILLNEED);
-			xadvise(data, fsize, XADV_SEQUENTIAL);
-		    }
-
 		    if (DebugOpt > 2)
 			ddprintf(">> (DATA)");
 
@@ -2919,10 +2913,7 @@ DoSession(int fd, int count)
 		}
 	    }
 	    if (data) {
-		if (compressed)
-		    free(data);
-		else
-		    xunmap(data, fsize + pmart);
+		free(data);
 	    }
 	} else if (strcasecmp(cmd, "stat") == 0) {
 	    const char *msgid = MsgId(strtok(NULL, "\r\n"), NULL);
@@ -3274,7 +3265,7 @@ SendWireArticle(const char *art, int size, uint32 artHdrLen, FILE *fo,
 }
 
 /*
- * Send a mmap'ed article to a FILE, doing conversion if necessary
+ * Send an article in memory to a FILE, doing conversion if necessary
  */
 int
 SendArticle(const char *data, int fsize, FILE *fo, int doHead, int doBody)
@@ -6477,12 +6468,14 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 	 */
 	if (tah.HeadLen != sizeof(SpoolArtHdr) ||
 	    tah.ArtLen == 0 || tah.ArtLen >= SPOOL_MAX_FILE_SIZE ||
+	    tah.ArtHdrLen > tah.ArtLen ||	/* SendArticle() uses it */
 	    (hashdr && (size_t)tah.ArtLen + sizeof(SpoolArtHdr) !=
 						(size_t)(uint32)h->bsize)
 	) {
-	    logit(LOG_ERR, "corrupt spool header in %s@%d: headlen %d artlen %u, history size %d\n",
+	    logit(LOG_ERR, "corrupt spool header in %s@%d: headlen %d arthdrlen %u artlen %u, history size %d\n",
 		fname, (int)h->boffset, (int)tah.HeadLen,
-		(unsigned int)tah.ArtLen, (int)h->bsize);
+		(unsigned int)tah.ArtHdrLen, (unsigned int)tah.ArtLen,
+		(int)h->bsize);
 	    return(-1);
 	}
     	*base = (char *)malloc((size_t)tah.ArtLen + sizeof(SpoolArtHdr) + 2);
@@ -6509,7 +6502,7 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
     } else {
 	    /*
 	     * The spool header is data from disk: SendArticle() steps
-	     * over HeadLen and ArtHdrLen bytes of the mapping.  (An
+	     * over HeadLen and ArtHdrLen bytes of the article.  (An
 	     * article stored without a header has no magic.)
 	     */
 	    if ((uint8)tah.Magic1 == STORE_MAGIC1 &&
@@ -6523,19 +6516,12 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 		    (unsigned int)tah.ArtHdrLen, (int)h->bsize);
 		return(-1);
 	    }
-	    *base = xmap(
-		NULL, 
-		h->bsize + 1, 
-		PROT_READ,
-		MAP_SHARED, 
-		fd, 
-		h->boffset
-	    );
+	    *base = SpoolRead(fd, h->boffset, (size_t)h->bsize + 1);
 	    *artSize = h->bsize;
     }
 
     if (*base == NULL) {
-	logit(LOG_ERR, "Unable to map file %s: %s (%d,%d,%d)\n",
+	logit(LOG_ERR, "Unable to read file %s: %s (%d,%d,%d)\n",
 					fname,
 					strerror(errno),
 					(int)(h->boffset - *extra),
@@ -6616,10 +6602,7 @@ ArticleOpen(History *h, const char *msgid, char **pfi, int32 *rsize, int *pmart,
 		    msgid
 		);
 		if (*pfi) {
-		    if (*compressed)
-			free(*pfi);
-		    else
-			xunmap(*pfi, *rsize);
+		    free(*pfi);
 		    *pfi = NULL;
 		}
 	    } 
