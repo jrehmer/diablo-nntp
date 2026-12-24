@@ -190,6 +190,10 @@ func TestSpoolCtlSizeRefusedByAll(t *testing.T) {
 		testkit.WaitFor(t, 75*time.Second, "diablo to refuse the changed dspool.ctl", func() bool {
 			return strings.Contains(generalLog(s), "keeping the old spool configuration")
 		})
+		// diablo looks at the log file before this line, too: see TestSpoolCtlErrorNamesFile
+		if log := generalLog(s); !strings.Contains(log, ctl+": not reloaded because of the error above") {
+			t.Errorf("the refusal must name %s\n%s", ctl, log)
+		}
 		store("after the change")
 		select {
 		case <-s.Proc.Done():
