@@ -102,3 +102,26 @@ func TestDexpirecacheReplace(t *testing.T) {
 		})
 	}
 }
+
+// An overlapping inode scan must not remove another run's temporary
+// replacement between creation and rename. A published marker is eligible.
+func TestDexpirecachePendingMarker(t *testing.T) {
+	so := preloadShim(t, "pendingmarker", statfsZeroSource)
+	s := NewSite(t, SiteOptions{NoStart: true})
+	cache := t.TempDir()
+	for _, name := range []string{".dex.abc123", "01234567.89abcdef"} {
+		if err := os.WriteFile(filepath.Join(cache, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark := filepath.Join(s.Dir, "statfs")
+	s.Env = append(s.Env, lockFaultEnv(so), "STATFSZERO_MARK="+mark, "STATFSZERO_FFREE=0")
+	out := s.Run(t, "dexpirecache", "-d", cache, "-i", "2")
+	if b, err := os.ReadFile(mark); err != nil || len(b) == 0 {
+		t.Fatalf("statfs shim not used (%v):\n%s", err, out)
+	}
+	entries, err := os.ReadDir(cache)
+	if err != nil || len(entries) != 1 || entries[0].Name() != ".dex.abc123" {
+		t.Fatalf("want only the pending marker, got %v (%v):\n%s", entries, err, out)
+	}
+}

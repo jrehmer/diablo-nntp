@@ -632,6 +632,11 @@ parseDir(char *path) {
 
 				addFile(name, st.st_blocks, 1, st.st_atime, st.st_mtime, &id);
 			} else {
+				/* Another -t may still be installing this marker.
+				 * Old leftovers get the usual two-day cleanup. */
+				if (!strncmp(entry->d_name, ".dex.", 5) &&
+				    strlen(entry->d_name) == 11 && st.st_ctime >= now - 2*24*3600)
+					continue;
 				addSLink(name, &st, 0);
 			}
 		}
