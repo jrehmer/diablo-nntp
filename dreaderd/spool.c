@@ -1055,7 +1055,9 @@ NNSpoolResponse3(Connection *conn)
 }
 
 /* Use NNSpoolResponse3's interrupted-body ending (formerly spool.c:865-871).
- * STAT has already sent its single status line. */
+ * STAT has already sent its single status line.  A dreaderd that fetches from
+ * this one knows the text (cacheEndsCut() in cache.c) and does not cache the
+ * article: keep it as it is. */
 void
 NNFinishInterruptedSpool(Connection *conn)
 {

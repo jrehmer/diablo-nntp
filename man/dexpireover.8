@@ -78,6 +78,18 @@ dexpireover will expire articles in the overview based on the 'x' option
 in the dexpire.ctl file.  If the -a or -NB options are given, it will update
 the active file.  dexpireover is usually run with just the -a option.
 .PP
+Before creating a temporary file for a resize, rewrite or compression,
+each worker takes a shared lock on
+.I dexpireover.lock
+in the group home and holds it until its scan ends.
+This keeps doverctl clean from deleting the file before it is renamed.
+The lock wait set by
+.B \-l
+also applies to this lock.  If the worker cannot take it, it reports
+the error and exits with status 1.
+Upgrade both tools together and run them as the same user.
+Leave the lock file in place between runs.
+.PP
 If the -e option is given, dexpireover will expire articles based on what
 articles are left in your local spool. This requires a local spool.
 .PP

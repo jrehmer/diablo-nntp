@@ -63,12 +63,11 @@ typedef struct OverStorePoint {
  * the reader event loop. The scalar fields can be kept for a spool request.
  *
  * The call returns with no reference held on the group, so the header
- * points into memory the store does not pin. The legacy store is safe
- * because PutOverInfo() never unmaps: a group is closed only in
- * OpenOverInfo(), OvCacheReclaim() and FlushOverCache(), and an overview
- * data file only while another record is read. A later store must keep
- * the returned header bytes alive itself until the next overview lookup
- * or the reader event loop.
+ * points into memory the store does not pin. The legacy store has it in
+ * the one read buffer of the process (OverDataRead()): PutOverInfo() does
+ * not free it, but the next record read, of any group, can. A later store
+ * must keep the returned header bytes alive itself until the next overview
+ * lookup or the reader event loop.
  * On a miss (return value zero) the fields of *point are undefined.
  */
 int OverStoreReadPoint(const char *group, artno_t number, OverStorePoint *point);
