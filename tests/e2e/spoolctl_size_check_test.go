@@ -241,3 +241,25 @@ func TestSpoolCtlKeeptimeRefused(t *testing.T) {
 		})
 	}
 }
+
+// TestSpoolCtlErrorNamesFile (D-581): the errors in dspool.ctl name dspool.ctl. A program looks
+// at the log file before its first line, and that wrote the name of the log file over the path in
+// the message: "<path_log>/general.log: Unknown spool option 'minfre' in line 2".
+func TestSpoolCtlErrorNamesFile(t *testing.T) {
+	for _, tc := range []struct{ name, ctl, want string }{
+		{"option", "spool 00\n    minfre 1m\nend\n", "Unknown spool option 'minfre' in line 2"},
+		{"definition", "spooool 00\n", "Unknown definition 'spooool' in line 1"},
+		{"spool", "spool 00\nend\nmetaspool m\n    spool 07\nend\n", "Unknown spool '7' in line 4"},
+		{"partition", "spool 07\nend\n", "Missing spool partition "},
+		{"metaspool", "metaspool m\nend\n", "No spools defined for metaspool 'm'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, SpoolCtl: tc.ctl})
+			out, err := s.TryRun("dexpire", "-n", "-h0")
+			want := filepath.Join(s.Dir, "dspool.ctl") + ": " + tc.want
+			if log := generalLog(s); err == nil || !strings.Contains(log, want) {
+				t.Errorf("dexpire must fail and log %q: %v\n%s\ngeneral.log:\n%s", want, err, out, log)
+			}
+		})
+	}
+}

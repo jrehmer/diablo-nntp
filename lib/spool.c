@@ -58,6 +58,7 @@ void loadSpoolCtl(FILE *fi);
 double spaceFreeOn(char *part);
 int spoolSizeGb(char *part);
 void dumpSpoolConfig(void);
+static const char *spoolCtlPath(void);
 static size_t spoolHomeLen(const char *shome);
 static void stripSlash(char *path);
 static void checkValue(int ok, const char *cmd, const char *arg, const char *const *units, const char *form, int line);
@@ -76,6 +77,19 @@ static const char *const TimeUnits[] = {
 };
 #define TIME_FORM "a time is a whole number, in seconds or with d, h or m directly after it, as in 36h"
 #define SIZE_FORM "a size is a whole number, in KB or with k, m, g or t directly after it, as in 2560g"
+
+/*
+ * spoolCtlPath() - the path of dspool.ctl, in a buffer of its own: logit()
+ *		    uses that of PatLibExpand() for the name of the log file,
+ *		    before it writes the message.
+ */
+static const char *
+spoolCtlPath(void)
+{
+    static char path[PATH_MAX];
+
+    return(PatSubst(path, sizeof(path), DSpoolCtlPat, PatExpand(LibHomePat)));
+}
 
 /*
  * A spool path may be spelled with a trailing slash (path_spool "/news/spool/"
@@ -309,7 +323,7 @@ createSpoolDir(SpoolObject *so, uint32 gmt)
 	    printf("Creating spool article dir: %s\n", path);
 	if (mkdir(path, 0755) == -1 && errno != EEXIST) {
 	    logit(LOG_CRIT, "%s: Unable to create article dir %s: %s",   
-					PatLibExpand(DSpoolCtlPat), path,
+					spoolCtlPath(), path,
 					strerror(errno));
 	    return(-1);
 	}
@@ -562,7 +576,7 @@ addSpool(SpoolObject *so)
 		logit(LOG_INFO, "Creating spooldir N.%02x for %s", i, path);
 		if (mkdir(path, 0755) == -1)  {
 		    logit(LOG_CRIT, "%s: Unable to create spooldir N.%02x on %s: %s",
-				PatLibExpand(DSpoolCtlPat), i, path, strerror(errno));
+				spoolCtlPath(), i, path, strerror(errno));
 		    exit(1);
 		}
 	    }
@@ -571,7 +585,7 @@ addSpool(SpoolObject *so)
 	path = GetSpoolPath(so->so_SpoolNum, 0, ARTFILE_DIR);
 	if (stat(path, &st) != 0) {
 	    logit(LOG_CRIT, "%s: Missing spool partition %s",
-				PatLibExpand(DSpoolCtlPat), path);
+				spoolCtlPath(), path);
 	    exit(1);
 	}
     }
@@ -595,7 +609,7 @@ addMeta(MetaSpool *ms)
     if (!ms->ms_DontStore && !ms->ms_RejectArts &&
 						ms->ms_NumSpoolObjects == 0) {
 	logit(LOG_ERR, "%s: No spools defined for metaspool '%s'",
-				PatLibExpand(DSpoolCtlPat), ms->ms_Name);
+				spoolCtlPath(), ms->ms_Name);
 	zfree(&SPMemPool, ms, sizeof(MetaSpool));
 	exit(1);
     }
@@ -614,7 +628,7 @@ addExpire(GroupExpire *ex)
 {
     if (ex->ex_MetaSpool == NULL) {
 	logit(LOG_ERR, "%s: No metaspool defined for expire '%s'",
-				PatLibExpand(DSpoolCtlPat), ex->ex_Wild);
+				spoolCtlPath(), ex->ex_Wild);
 	zfree(&SPMemPool, ex, sizeof(GroupExpire));
 	exit(1);
     }
@@ -675,7 +689,7 @@ checkValue(int ok, const char *cmd, const char *arg, const char *const *units, c
     if (ok && !apart)
 	return;
     snprintf(why, sizeof(why), "%s: Bad %s '%s%s%s' in line %d: %s",
-		PatLibExpand(DSpoolCtlPat), cmd, arg, apart ? " " : "",
+		spoolCtlPath(), cmd, arg, apart ? " " : "",
 		apart ? next : "", line, form);
     fprintf(stderr, "%s\n", why);
     logit(LOG_ERR, "%s", why);
@@ -742,7 +756,7 @@ loadSpoolCtl(FILE *fi)
 	/* too long is fine if the part that did not fit is a comment */
 	if (tooLong && strchr(cmd, '#') == NULL) {
 	    logit(LOG_ERR, "%s: line %d too long (at most %d characters)",
-			PatLibExpand(DSpoolCtlPat), line, (int)sizeof(buf) - 1);
+			spoolCtlPath(), line, (int)sizeof(buf) - 1);
 	    exit(1);
 	}
 	if (!*cmd)
@@ -766,7 +780,7 @@ loadSpoolCtl(FILE *fi)
 		     break;
 		default:
 		     logit(LOG_ERR, "%s: Extra 'end' in line %d",
-					PatLibExpand(DSpoolCtlPat), line);
+					spoolCtlPath(), line);
 		     exit(1);
 	    }
 	    status = EXSTAT_NONE;
@@ -786,7 +800,7 @@ loadSpoolCtl(FILE *fi)
 	    }
 	    if (spoolObj->so_SpoolNum > 99) {
 		logit(LOG_ERR, "%s: Invalid spool object number %d in line %d",
-					PatLibExpand(DSpoolCtlPat),
+					spoolCtlPath(),
 					spoolObj->so_SpoolNum, line);
 		exit(1);
 	    }
@@ -808,20 +822,20 @@ loadSpoolCtl(FILE *fi)
 	if (!status && strcmp(cmd, "expire") == 0) {
 	    if (arg == NULL) {
 		logit(LOG_ERR, "%s: Missing metaspool for expire in line %d",
-					PatLibExpand(DSpoolCtlPat), line);
+					spoolCtlPath(), line);
 		exit(1);
 	    }
 	    cmd = strtok(NULL, " \t\n\r");
 	    if (cmd == NULL) {
 		logit(LOG_ERR, "%s: Missing metaspool for expire in line %d",
-					PatLibExpand(DSpoolCtlPat), line);
+					spoolCtlPath(), line);
 		exit(1);
 	    }
 	    expire = zalloc(&SPMemPool, sizeof(GroupExpire));
 	    snprintf(expire->ex_Wild, sizeof(expire->ex_Wild), "%s", arg);
 	    if ((expire->ex_MetaSpool = findMeta(cmd)) == NULL) {
 		logit(LOG_ERR, "%s: Unknown metaspool '%s' in line %d",
-					PatLibExpand(DSpoolCtlPat), cmd, line);
+					spoolCtlPath(), cmd, line);
 		exit(1);
 	    }
 	    status = EXSTAT_NONE;
@@ -832,7 +846,7 @@ loadSpoolCtl(FILE *fi)
 
 	if (status == EXSTAT_NONE) {
 	    logit(LOG_ERR, "%s: Unknown definition '%s' in line %d",
-				PatLibExpand(DSpoolCtlPat), cmd, line);
+				spoolCtlPath(), cmd, line);
 	    exit(1);
 	}
 
@@ -864,7 +878,7 @@ loadSpoolCtl(FILE *fi)
 		    spoolObj->so_ExpireMethod = 1;
 		else  {
 		    logit(LOG_ERR, "%s: Unknown expiremethod '%s' in line %d",
-				PatLibExpand(DSpoolCtlPat), arg, line);
+				spoolCtlPath(), arg, line);
 		    exit(1);
 		}                   
 		continue;
@@ -901,7 +915,7 @@ loadSpoolCtl(FILE *fi)
 		continue;
 	    } else {
 		logit(LOG_ERR, "%s: Unknown spool option '%s' in line %d",
-					PatLibExpand(DSpoolCtlPat), cmd, line);
+					spoolCtlPath(), cmd, line);
 		exit(1);	/* a typo must not leave the default (D-120) */
 	    }
 	}
@@ -946,7 +960,7 @@ loadSpoolCtl(FILE *fi)
 	        metaSpool->ms_HashFeed = DiabHashFeedParse(&SPMemPool, arg);
 	        if (metaSpool->ms_HashFeed == NULL || DiabHashFeedBad(metaSpool->ms_HashFeed)) {
 			logit(LOG_CRIT, "%s: bad hashfeed %s in line %d: the metaspool takes no article\n",
-				PatLibExpand(DSpoolCtlPat), arg, line);
+				spoolCtlPath(), arg, line);
 		}
 		continue;
 	    } else if (strcmp(cmd, "rejectarts") == 0) {
@@ -977,14 +991,14 @@ loadSpoolCtl(FILE *fi)
 		    metaSpool->ms_AllocationStrategy = SPOOL_ALLOC_WEIGHTED;
 		else
 		    logit(LOG_ERR, "%s: Unknown alloc strategy in line %d\n",
-				PatLibExpand(DSpoolCtlPat), line);
+				spoolCtlPath(), line);
 		continue;
 	    } else if (strcmp(cmd, "spool") == 0) {
 		SpoolObject *ts;
 		uint16 sn = strtol(arg, NULL, 10);
 		if (metaSpool->ms_NumSpoolObjects >= MAX_SPOOL_OBJECTS) {
 		    logit(LOG_ERR, "%s: More than %d spool lines in metaspool '%s' in line %d",
-				PatLibExpand(DSpoolCtlPat), MAX_SPOOL_OBJECTS,
+				spoolCtlPath(), MAX_SPOOL_OBJECTS,
 				metaSpool->ms_Name, line);
 		    exit(1);
 		}
@@ -996,7 +1010,7 @@ loadSpoolCtl(FILE *fi)
 		}
 		if (ts == NULL) {
 		    logit(LOG_ERR, "%s: Unknown spool '%d' in line %d",
-                                PatLibExpand(DSpoolCtlPat), sn, line);
+                                spoolCtlPath(), sn, line);
 		    exit(1);
 
 		}
@@ -1005,7 +1019,7 @@ loadSpoolCtl(FILE *fi)
 		cmd = strtok(cmd, " \t\n\r");
 		if (cmd == NULL) {
 		    logit(LOG_ERR, "%s: Missing group for addgroup in line %d",
-					PatLibExpand(DSpoolCtlPat), line);
+					spoolCtlPath(), line);
 		    exit(1);
 		}
 		expire = zalloc(&SPMemPool, sizeof(GroupExpire));
@@ -1016,7 +1030,7 @@ loadSpoolCtl(FILE *fi)
 		continue;
 	    } else {
 		logit(LOG_ERR, "%s: Unknown metaspool option '%s' in line %d",
-					PatLibExpand(DSpoolCtlPat), cmd, line);
+					spoolCtlPath(), cmd, line);
 		exit(1);	/* a typo must not leave the default (D-120) */
 	    }
 	}
@@ -1094,17 +1108,17 @@ LoadSpoolCtl(time_t gmt, int force)
 	{
 	    FILE *fi;
 
-	    fi = fopen(PatLibExpand(DSpoolCtlPat), "r");
+	    fi = fopen(spoolCtlPath(), "r");
 
 	    if (fi == NULL && !force && SpoolObjects != NULL) {
 		/* a reload: keep running with what we have (D-175) */
 		logit(LOG_ERR, "%s: cannot open (%s), keeping the old spool configuration",
-					PatLibExpand(DSpoolCtlPat), strerror(errno));
+					spoolCtlPath(), strerror(errno));
 		return;
 	    }
 	    if (fi == NULL) {
 		logit(LOG_EMERG, "%s file not found",
-					PatLibExpand(DSpoolCtlPat));
+					spoolCtlPath());
 		exit(1);
 	    }
 
@@ -1132,7 +1146,7 @@ LoadSpoolCtl(time_t gmt, int force)
 		    }
 		    SpoolBadNext = gmt + SpoolBadWait;
 		    logit(LOG_ERR, "%s: not reloaded because of the error above, keeping the old spool configuration (next try in %d min)",
-				PatLibExpand(DSpoolCtlPat), SpoolBadWait);
+				spoolCtlPath(), SpoolBadWait);
 		} else {
 		    SpoolMTime = st.st_mtime; /* may be 0 if file failed to open */
 		    SpoolBadMTime = 0;
