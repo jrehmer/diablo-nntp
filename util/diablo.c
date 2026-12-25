@@ -1926,6 +1926,11 @@ DoPipe(int fd)
 	close(fd);
 	FD_CLR(fd, &RFds);
 	PipeMore[fd] = 0;
+	/*
+	 * The session is over and no longer counts for its peer's maxconnect
+	 * (D-623).  The pid stays for the signals until wait3() has it.
+	 */
+	PidAry[fd].addr[0] = 0;
 	--NumForks;
     }
 }
