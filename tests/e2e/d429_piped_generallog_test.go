@@ -377,3 +377,33 @@ func TestReaderPipedGeneralLogProgramEnds(t *testing.T) {
 		}
 	}
 }
+
+// TestReaderPipedGeneralLogProgramReadsNoMore (D-656): the first log program of each process of
+// dreaderd closes its input at once and ends after 12 seconds. The lines of that time are in syslog
+// (a preloaded syslog() writes to a file), those of the master and of the reader process, and each
+// has the name of its process, also after a look at the program that still runs. The master knows its
+// program when that ends, and starts the next one, which has the later lines. Before, the lines of
+// the reader process were lost, and those of the master until its program ended.
+func TestReaderPipedGeneralLogProgramReadsNoMore(t *testing.T) {
+	so := preloadShim(t, "syslogfile", syslogFileSource)
+	dir := t.TempDir()
+	log, sys := filepath.Join(dir, "piped.log"), filepath.Join(dir, "syslog")
+	s := d429Site(t, pgpvScript(t, dir, "logprog", "[ -e "+dir+"/pid.$PPID ] && exec cat >> "+log,
+		"echo $$ > "+dir+"/pid.$PPID", "exec <&-", "sleep 12"))
+	s.Env = append(s.Env, lockFaultEnv(so), "SYSLOG_FILE="+sys)
+	pgpvStartReader(t, s)
+	d429Logs(t, s, log, d429MasterLine, 40*time.Second)
+
+	pid := strings.TrimSpace(d429Read(filepath.Join(dir, fmt.Sprintf("pid.%d", s.Proc.Pid()))))
+	lines := "\n" + d429Read(sys)
+	for _, want := range []string{" (pid " + pid + ") still runs but reads no more lines", "\ndreaderd: connect to DEFAULT from ", "\nreader: 127.0.0.1 "} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("syslog does not have %q:\n%.4000s", want, lines)
+		}
+	}
+	for _, bad := range []string{d429Other, "\n: "} { // a program that the master does not know; a line without a name
+		if strings.Contains(lines, bad) {
+			t.Errorf("syslog has %q:\n%.4000s", bad, lines)
+		}
+	}
+}

@@ -209,6 +209,12 @@ openLog(LogInfo *LI)
 	} else if (**LI->Pat == '|') {
 	    Fname = PatLogExpand(*LI->Pat);
 	    if (LI->Fd == NULL || strcmp(Fname, LI->Fname) != 0) {
+		if (LI->Fd == NULL && LI->Pid > 0 &&
+				waitpid(LI->Pid, NULL, WNOHANG) == 0) {
+		    /* it reads no more (VLog()) but still runs */
+		    LI->UseSyslog = 1;
+		    return;
+		}
 		CloseLog(LI, 1);
 		strncpy(LI->Fname, Fname, sizeof(LI->Fname) - 1);
 		LI->Fname[sizeof(LI->Fname) - 1] = '\0';
@@ -313,8 +319,20 @@ VLog(LogInfo *LI, int priority, const char *ctl, va_list va)
 		    *q = ' ';
 	    }
 	}
-	fprintf(LI->Fd, "%s\n", logLine);
-	fflush(LI->Fd);
+	if ((fprintf(LI->Fd, "%s\n", logLine) < 0 || fflush(LI->Fd) != 0) &&
+						errno == EPIPE && LI->Pid > 0) {
+	    pid_t pid = LI->Pid;
+
+	    /*
+	     * The program has ended, or it reads no more.  Only the main
+	     * processes wait for their children all the time; that of a
+	     * connection learns it here.  One that still runs is not waited
+	     * for: openLog() looks at it again.
+	     */
+	    (void)LogProgEnded(pid, waitpid(pid, NULL, WNOHANG) == 0 ?
+						NULL : strerror(EPIPE));
+	    syslog(priority, "%s", p);
+	}
     }
 }
 
@@ -347,8 +365,6 @@ CloseLog(LogInfo *LI, int killit)
 {
     if (LI == NULL)
 	LI = &GeneralLog;
-    if (LI->UseSyslog)
-	closelog();
     LI->UseSyslog = 0;	/* the next line looks at LI->Pat again: openLog() */
     if (LI->Fd != NULL) {
 	pid_t pid = -1;
@@ -377,7 +393,9 @@ CloseLog(LogInfo *LI, int killit)
  *		    syslog(), and the log goes to syslog until openLog()
  *		    starts the program again at its next check, ten seconds
  *		    on, as when the program cannot be started.  Returns 1
- *		    for such a pid, else 0.
+ *		    for such a pid, else 0.  With how NULL the program still
+ *		    runs but reads no more: its pid is kept, and openLog()
+ *		    starts the next one when it has ended.
  */
 int
 LogProgEnded(pid_t pid, const char *how)
@@ -388,11 +406,18 @@ LogProgEnded(pid_t pid, const char *how)
     for (i = 0; pid > 0 && i < (int)arysize(logs); ++i) {
 	LogInfo *LI = logs[i];
 
-	if (LI->Pid != pid || LI->Fd == NULL)
-	    continue;		/* not the program this log writes to */
-	syslog(LOG_ERR, "log program %s (pid %d) ended (%s), logging to syslog until it is started again",
-	    LI->Fname + 1, (int)pid, how);
-	LI->Pid = -1;
+	if (LI->Pid != pid)
+	    continue;		/* not the program of this log */
+	if (how != NULL)
+	    LI->Pid = -1;
+	if (LI->Fd == NULL)
+	    return(1);		/* it read no more, which is reported */
+	if (how != NULL)
+	    syslog(LOG_ERR, "log program %s (pid %d) ended (%s), logging to syslog until it is started again",
+		LI->Fname + 1, (int)pid, how);
+	else
+	    syslog(LOG_ERR, "log program %s (pid %d) still runs but reads no more lines, logging to syslog until it has ended and is started again",
+		LI->Fname + 1, (int)pid);
 	fclose(LI->Fd);
 	LI->Fd = NULL;
 	LI->LastInode = 0;

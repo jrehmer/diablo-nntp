@@ -3,12 +3,15 @@ package e2e
 // The logs of diablo's main process and of its connections.
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -259,6 +262,106 @@ func TestFeederSyslogNotToPeer(t *testing.T) {
 		}
 		if line, err := r.ReadString('\n'); err != nil || !strings.HasPrefix(line, c.want) {
 			t.Fatalf("the peer reads %q, %v; want %s", line, err, c.want)
+		}
+	}
+}
+
+// TestFeederConnectionLogProgramEnds (D-656): the incoming log is a program. The one that a
+// connection has started for an article it refused reads no more, two times on one connection: first
+// it ends, then it closes its input and runs on until the test lets it end. Both times the next
+// lines must be in syslog under the name of diablo (a preloaded syslog() writes to a file). The
+// program must be started again, but not before ten seconds have passed and not beside the old one,
+// and the old one must be reaped. Before, the lines of that connection were lost until it ended.
+func TestFeederConnectionLogProgramEnds(t *testing.T) {
+	so := preloadShim(t, "syslogfile", syslogFileSource)
+	dir := t.TempDir()
+	log, sys, starts := filepath.Join(dir, "log"), filepath.Join(dir, "syslog"), filepath.Join(dir, "starts")
+	closed, end := filepath.Join(dir, "closed"), filepath.Join(dir, "end")
+	prog := pgpvScript(t, dir, "logprog", "echo $$ >> "+starts, "while read -r l; do", "echo \"$l\" >> "+log, "case $l in",
+		"*ends*) exec <&-; echo $$ >> "+closed+"; exit 0;;",
+		"*runs-on*) exec <&-; echo $$ >> "+closed+"; while [ ! -e "+end+" ]; do sleep 1; done; exit 0;;", "esac", "done")
+	s := NewSite(t, SiteOptions{Newsfeeds: DefaultNewsfeeds + "label IFILTER\n    addgroup e2e.bad\nend\n",
+		Env: []string{lockFaultEnv(so), "SYSLOG_FILE=" + sys}, Config: map[string]string{"path_incominglog": "|" + prog}})
+	read := func(file string) string { b, _ := os.ReadFile(file); return string(b) }
+	p := s.Peer(t)
+	n := 0
+	refused := func(name string) string { // an article that is refused, and so in the incoming log
+		n++
+		id := fmt.Sprintf("<%s.%d.%d@e2e.test>", name, n, time.Now().UnixNano())
+		p.ExpectCmd(335, "IHAVE %s", id)
+		p.MustSend(client.Stuff(newArticle(id, "e2e.bad", "refused", "body")))
+		p.ExpectStatus(437, "IHAVE "+id)
+		return id
+	}
+	for i, how := range []string{"ends", "runs-on"} {
+		says := []string{"ended (", "still runs but reads no more lines"}[i]
+		first := refused(how)
+		testkit.WaitFor(t, 10*time.Second, "the program to close its input", func() bool { return len(strings.Fields(read(closed))) == i+1 })
+		if !strings.Contains(read(log), first) {
+			t.Errorf("%s: the program has not written the line of %s", how, first)
+		}
+		pids := strings.Fields(read(starts))
+		if len(pids) != i+1 {
+			t.Fatalf("%s: the program was started %d times (%q), want %d", how, len(pids), pids, i+1)
+		}
+		time.Sleep(time.Second) // the first program ends
+		lost := time.Now()
+		for _, id := range []string{refused("lost"), refused("lost")} {
+			if !regexp.MustCompile("(?m)^diablo: .*" + regexp.QuoteMeta(id)).MatchString(read(sys)) {
+				t.Errorf("%s: syslog has no line of diablo with %s:\n%s", how, id, read(sys))
+			}
+		}
+		again := func(within time.Duration) bool { // with a line each half second, is one in the log again?
+			return outqWithin(within, func() bool {
+				id := refused("later")
+				return outqWithin(500*time.Millisecond, func() bool { return strings.Contains(read(log), id) })
+			})
+		}
+		if want := "log program " + prog + " (pid " + pids[i] + ") " + says; !strings.Contains(read(sys), want) {
+			t.Errorf("%s: syslog does not have %q:\n%s", how, want, read(sys))
+		}
+		if how == "runs-on" {
+			if again(13 * time.Second) {
+				t.Errorf("%s: a second program was started beside the one that still runs", how)
+			}
+			if err := os.WriteFile(end, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !again(30 * time.Second) {
+			t.Fatalf("%s: no later article is in the log", how)
+		}
+		if d := time.Since(lost); d < 10*time.Second {
+			t.Errorf("%s: the program was started again after %v, want 10 seconds", how, d)
+		}
+		pid, err := strconv.Atoi(pids[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("%s: the old program %d is still there (%v)", how, pid, err)
+		}
+	}
+}
+
+// TestFeederFlushKeepsSyslogName (D-656): the program of the incoming log closes its input after one
+// line and runs on, so the next lines of the main process are in syslog, with the name diablo, also
+// after "dicmd flush", which closes the log. Before, syslog had forgotten the name then.
+func TestFeederFlushKeepsSyslogName(t *testing.T) {
+	so, dir := preloadShim(t, "syslogfile", syslogFileSource), t.TempDir()
+	log, sys := filepath.Join(dir, "log"), filepath.Join(dir, "syslog")
+	prog := pgpvScript(t, dir, "logprog", "read -r l; exec <&-", "echo \"diablo: $l\" >> "+log, "sleep 15")
+	s := NewSite(t, SiteOptions{Env: []string{lockFaultEnv(so), "SYSLOG_FILE=" + sys},
+		Config: map[string]string{"path_incominglog": "|" + prog}})
+	p := s.Peer(t)
+	for i, file := range []string{log, sys, sys} {
+		if i == 2 {
+			s.Dicmd(t, "flush")
+		}
+		line := regexp.MustCompile("(?m)^diablo: .* \\+ " + regexp.QuoteMeta(feedQueueArticle(t, p)))
+		if !outqWithin(10*time.Second, func() bool { b, _ := os.ReadFile(file); return line.Match(b) }) {
+			b, _ := os.ReadFile(sys)
+			t.Errorf("article %d: no line like %q in %s; syslog:\n%s", i+1, line, file, b)
 		}
 	}
 }
