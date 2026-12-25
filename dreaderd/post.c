@@ -1571,16 +1571,29 @@ NNPostResponse1(Connection *conn)
     /*ServReq *sreq = conn->co_SReq;*/
     char *buf;
     int len;
+    int cut;		/* the connection closed inside the line */
 
     conn->co_Func = NNPostResponse1;
     conn->co_State = "pores1";
 
-    if ((len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
+    len = MBReadLine(&conn->co_RMBuf, &buf);
+    /*
+     * The first time the connection closes inside the line, it is lost as
+     * one that closes before the line: the post goes to the next one.  The
+     * second time the client gets the part of the line in a 441, also when
+     * it is one of a 335: nobody is there to take the article.
+     */
+    cut = (len > 0 && conn->co_RMBuf.mh_NoNL);
+    if (cut && conn->co_SReq->sr_Ended++ == 0) {
+	forgetServerAddr(conn);		/* begin with the first address */
+	len = -1;
+    }
+    if (len > 0) {
 	int code;
 
 	LogCmd(conn, '<', buf);
 	code = NntpCode(buf);
-	if (code == 335) {
+	if (code == 335 && !cut) {
 	    NNPostArticle1(conn);
 	} else {
 	    char errMsg[256];
@@ -1611,9 +1624,11 @@ NNPostResponse1(Connection *conn)
 	    errMsg[4+len] = '\r';
 	    errMsg[5+len] = '\n';
 	    errMsg[6+len] = 0;
-	    /* the server refused the IHAVE */
+	    /* the server refused the IHAVE, or its reply was cut again */
 	    if (conn->co_SReq != NULL)
 		PostLogRefused(conn->co_SReq->sr_CConn, conn->co_SReq->sr_MsgId, errMsg);
+	    if (cut && conn->co_SReq->sr_CConn != NULL)
+		conn->co_SReq->sr_CConn->co_Auth.dr_PostFailCount++;
 	    NNFinishSReq(conn, errMsg, 0);
 	}
     } else if (len < 0 || postServerTimedOut(conn)) {
@@ -1687,6 +1702,39 @@ postFreeIHaveMsgId(Connection *cc)
 	zfreeStr(&cc->co_MemPool, &cc->co_IHaveMsgId);
 }
 
+/*
+ * postNoAnswer() - the post server asked for the article, but the connection
+ *		    ended, or its time (flag T) was over, before the answer.
+ *		    The post is offered again, once: that has no end with a
+ *		    server that does it each time.  After the second time
+ *		    another post server that is connected gets it, or the
+ *		    client a 441.  A reply to IHAVE that was cut counts as
+ *		    one of the two.  A connection that ends before any reply
+ *		    does not count: the server may be restarted, and the post
+ *		    waits for it.  As spoolReplyEnded().
+ */
+static void
+postNoAnswer(Connection *conn)
+{
+    static const char reply[] = "441 No answer from the post server to this article\r\n";
+    ServReq *sreq = conn->co_SReq;
+    Connection *cc = sreq ? sreq->sr_CConn : NULL;
+
+    if (cc == NULL || sreq->sr_Ended++ == 0) {
+	forgetServerAddr(conn);		/* begin with the first address */
+	NNServerTerminate(conn);
+	return;
+    }
+    logit(LOG_ERR, "post server %s: no answer to the article of post %s (failed try %d)",
+	conn->co_Desc->d_Id, sreq->sr_MsgId, sreq->sr_Ended);
+    conn->co_Flags |= COF_BROKEN;
+    NNFinishSReq(conn, reply, 1);
+    if (cc->co_SReq == NULL) {	/* no other server has it now */
+	PostLogRefused(cc, cc->co_IHaveMsgId, reply);
+	cc->co_Auth.dr_PostFailCount++;
+    }
+}
+
 void
 NNPostResponse2(Connection *conn)
 {
@@ -1749,7 +1797,7 @@ NNPostResponse2(Connection *conn)
 	    NNFinishSReq(conn, errMsg, 0);
 	}
     } else if (len < 0 || postServerTimedOut(conn)) {
-	NNServerTerminate(conn);
+	postNoAnswer(conn);
     } /* else we haven't gotten the reponse yet */
 }
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	testkit "github.com/go-while/nntp-testkit"
+	"github.com/go-while/nntp-testkit/client"
 )
 
 // drequeueRule is a label of dnewsfeeds that takes every group, with further rules.
@@ -328,6 +329,46 @@ func TestDrequeueRulesLineLength(t *testing.T) {
 					t.Errorf("queued for %q, want %q", got, want)
 				}
 			})
+		}
+	}
+}
+
+// TestDrequeueHeaderOnly (D-657): the list of "diloadfromspool -Q" says which articles are header-only, and
+// drequeue marks them in the queue files (" H"), so dnewslink does not send them to a normal feed. With a
+// Newsgroups line that is folded with a tab, in front of a comma or in place of one, the tab stayed in the
+// list: the group behind it and the mark got lost. With a blank in place of the comma the group got lost.
+func TestDrequeueHeaderOnly(t *testing.T) {
+	rules := []drequeueRule{{"plain", nil}, {"other", []string{"delgroup *", "addgroup e2e.other"}}}
+	s := NewSite(t, SiteOptions{Newsfeeds: drequeueRuleFeeds(rules)})
+	const groups = "e2e.test,e2e.other"
+	lines := []string{groups, "e2e.test\r\n\t,e2e.other", "e2e.test\r\n\te2e.other", "e2e.test\r\n e2e.other"}
+	ids := rebuildIDs(t, len(lines))
+	p := s.Peer(t)
+	p.ExpectCmd(250, "MODE HEADFEED")
+	for i, line := range lines {
+		head, _ := splitArticle(newArticle(ids[i], "e2e.test", "header-only"))
+		head[slices.IndexFunc(head, func(h string) bool { return strings.HasPrefix(h, "Newsgroups:") })] = "Newsgroups: " + line
+		p.ExpectCmd(335, "IHAVE %s", ids[i])
+		p.MustSend(client.Stuff(append(head, "Bytes: 812", "")))
+		p.ExpectStatus(235, "IHAVE "+ids[i])
+	}
+	p.ExpectCmd(205, "QUIT")
+	s.shutdown(t)
+	list, _, exit := rebuildRun(t, s, s.Dir, "-Q", "-a")
+	if exit != 0 {
+		t.Errorf("diloadfromspool -Q: exit status %d, want 0", exit)
+	}
+	drequeueRuleRun(t, s, rules, ids[0], list)
+	for i, id := range ids {
+		if !strings.Contains(list, "\t"+id+"\t"+groups+"\t") {
+			t.Errorf("article %d: the list does not have the groups %q for it:\n%s", i+1, groups, list)
+		}
+		for _, r := range rules {
+			b, _ := os.ReadFile(filepath.Join(s.Dir, "dqueue", r.label))
+			_, l, _ := strings.Cut(string(b), id)
+			if l, _, _ = strings.Cut(l, "\n"); !strings.HasSuffix(l, " H") {
+				t.Errorf("article %d: the queue of %s has %q behind the Message-ID, want an H at the end", i+1, r.label, l)
+			}
 		}
 	}
 }
