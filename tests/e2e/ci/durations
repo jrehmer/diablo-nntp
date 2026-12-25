@@ -1455,3 +1455,8 @@ TestReaderWaitingPipedLog 2
 TestReaderWaitingPaused 1
 TestReaderFullSlotsRefusedLog 11
 TestReaderFullSlotsDelayedClose 1
+TestReaderFullSlotsTwoListeners 1
+TestReaderFullSlotsRefusedCostsNobody 9
+TestReaderFullSlotsLimitLowered 2
+TestReaderFullSlotsVserverLimit 1.2
+TestReaderWaitingOrderOfArrival 5

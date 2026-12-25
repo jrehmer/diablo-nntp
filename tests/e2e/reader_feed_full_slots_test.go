@@ -401,15 +401,7 @@ func TestReaderFullSlotsDelayedClose(t *testing.T) {
 	_, spool := spoolStore(t)
 	access := strings.Replace(limitsAccess, "access 127.0.0.6 rpall\n", "", 1)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access, NoStart: true, Config: oneSlot(nil)})
-	l := listenOn(t, s)
-	_, port, _ := net.SplitHostPort(s.Addr)
-	s.Proc = startOnListener(t, l, proc.Options{
-		Path: "/bin/sh",
-		Args: []string{"-c", `ulimit -n 100 && exec "$0" "$@"`, filepath.Join(s.Bin, "dreaderd"),
-			"-d", "-p", PathHost, "-h", PathHost, "-P", "[127.0.0.1]:" + port, "-c", "30", "-b", listenFDArg},
-		Env: s.Env,
-		Dir: s.Dir,
-	}, s)
+	startFewDescriptors(t, s, "-c", "30")
 
 	idle := openSessions(t, s, "127.0.0.1", 1)[0]
 	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.6")}, Timeout: testkit.Deadline()}
@@ -425,4 +417,201 @@ func TestReaderFullSlotsDelayedClose(t *testing.T) {
 	wantFeeds(t, s, 1)
 	idle.ExpectCmd(205, "QUIT")
 	w.greeted(t)
+}
+
+// startFewDescriptors starts the site's dreaderd with a descriptor limit of 100, so that new
+// connections may wait on descriptors below 75.
+func startFewDescriptors(t *testing.T, s *Site, args ...string) {
+	t.Helper()
+	l := listenOn(t, s)
+	_, port, _ := net.SplitHostPort(s.Addr)
+	s.Proc = startOnListener(t, l, proc.Options{
+		Path: "/bin/sh",
+		Args: append([]string{"-c", `ulimit -n 100 && exec "$0" "$@"`, filepath.Join(s.Bin, "dreaderd"),
+			"-d", "-p", PathHost, "-h", PathHost, "-P", "[127.0.0.1]:" + port, "-b", listenFDArg}, args...),
+		Env: s.Env,
+		Dir: s.Dir,
+	}, s)
+}
+
+// startTwoListeners starts the site's dreaderd on s.Addr and on a port of 127.0.0.2, whose
+// address it returns.
+func startTwoListeners(t *testing.T, s *Site) string {
+	t.Helper()
+	l := listenFreeOn(t, "127.0.0.2")
+	second := l.Addr().String()
+	l.Close()
+	_, p1, _ := net.SplitHostPort(s.Addr)
+	_, p2, _ := net.SplitHostPort(second)
+	o := readerProc(s, "[127.0.0.1]:"+p1)
+	o.Args = append(o.Args, "-P", "[127.0.0.2]:"+p2)
+	s.Proc = startSiteTCP(t, o, s.Addr)
+	return second
+}
+
+// sentAndClosed makes a reader that waits, has sent a command and shut down its sending side.
+func sentAndClosed(t *testing.T, s *Site, ip string) *waitingReader {
+	t.Helper()
+	w := noGreeting(t, s, ip, 200*time.Millisecond)
+	fmt.Fprint(w.nc, "DATE\r\n")
+	if err := w.nc.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	w.stillWaiting(t, 200*time.Millisecond)
+	return w
+}
+
+// TestReaderFullSlotsTwoListeners: the only reader slot is taken, readerdns is 2, and a client
+// waits at each of two listeners when dreaderd looks (it is stopped meanwhile). Their lookups
+// take four seconds. Only one of them starts, so a login of the reader finds a worker and is
+// answered within 1.5 s.
+func TestReaderFullSlotsTwoListeners(t *testing.T) {
+	sh := buildDNSShim(t)
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: floodAccess, NoStart: true, Config: oneSlot(map[string]string{"readerdns": "2"})})
+	s.Env = append(s.Env, "LD_PRELOAD="+sh.so, "DSHIM_DELAY_MS=2000")
+	second := startTwoListeners(t, s)
+
+	c := s.Reader(t)
+	c.ExpectCmd(381, "AUTHINFO USER fred")
+	if err := syscall.Kill(s.Proc.Pid(), syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	for i, addr := range []string{s.Addr, second} {
+		nc, err := fromAddr(fmt.Sprintf("127.1.1.%d", i+1)).Dial("tcp", addr)
+		if err != nil {
+			syscall.Kill(s.Proc.Pid(), syscall.SIGCONT)
+			t.Fatal(err)
+		}
+		defer nc.Close()
+	}
+	if err := syscall.Kill(s.Proc.Pid(), syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	start := time.Now()
+	c.ExpectCmd(281, "AUTHINFO PASS fredspass")
+	if d := time.Since(start); d > 1500*time.Millisecond {
+		t.Errorf("login answered after %v while new clients of two listeners are looked up, want 1.5 s at most", d)
+	}
+}
+
+// fromAddr is a dialer from ip.
+func fromAddr(ip string) *net.Dialer {
+	return &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(ip)}, Timeout: testkit.Deadline()}
+}
+
+// TestReaderFullSlotsRefusedCostsNobody: descriptors are used up by readers that wait. A reader
+// from an address whose three waiting ones have sent something and closed gets a 400, and none
+// of the three loses its place for it.
+func TestReaderFullSlotsRefusedCostsNobody(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: limitsAccess, NoStart: true, Config: oneSlot(nil)})
+	startFewDescriptors(t, s)
+	const full = "400 " + PathHost + ": Global connection limit reached"
+
+	openSessions(t, s, "127.0.0.1", 1)
+	var ws []*waitingReader
+	for range 3 {
+		ws = append(ws, sentAndClosed(t, s, "127.0.0.5"))
+	}
+	n := 0
+	for ; ; n++ {
+		if n == 90 {
+			t.Fatal("90 readers wait with a descriptor limit of 100")
+		}
+		if _, _, line, _ := rawDialFrom(t, s.Addr, "127.0.0.6", 100*time.Millisecond); line != "" {
+			if !strings.HasPrefix(line, full) {
+				t.Fatalf("reader %d: %q, want no answer or %q", n+1, line, full)
+			}
+			break
+		}
+	}
+	t.Logf("%d more readers wait", n)
+	expectRefusal(t, s, "127.0.0.5", full)
+	for i, w := range ws {
+		w.nc.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		if line, err := w.br.ReadString('\n'); line != "" || !isTimeout(err) {
+			t.Errorf("waiting reader %d after another one was refused: %q (%v), want no answer yet", i+1, line, err)
+		}
+	}
+}
+
+// TestReaderFullSlotsLimitLowered: two readers wait, have sent something and closed. With
+// readerdnsqueue 0, and with 1, which is less than what waits, a new reader gets a 400 and both
+// keep their places. With 2 it takes the place of the first.
+func TestReaderFullSlotsLimitLowered(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: limitsAccess, Config: oneSlot(nil)})
+
+	idle := openSessions(t, s, "127.0.0.1", 1)[0]
+	a := sentAndClosed(t, s, "127.0.0.3")
+	b := sentAndClosed(t, s, "127.0.0.3")
+	for _, n := range []string{"0", "1"} {
+		s.Run(t, "drcmd", "config", "readerdnsqueue", n)
+		expectRefusal(t, s, "127.0.0.4", "400 "+PathHost+": Global connection limit reached")
+		a.stillWaiting(t, 100*time.Millisecond)
+		b.stillWaiting(t, 100*time.Millisecond)
+	}
+	s.Run(t, "drcmd", "config", "readerdnsqueue", "2")
+	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
+		return // dreaderd takes them for closed after a minute only
+	}
+	w := noGreeting(t, s, "127.0.0.4", 300*time.Millisecond)
+	if lines, _ := readToClose(a.nc, a.br, 5*time.Second); len(lines) != 0 && !strings.HasPrefix(lines[0], "400 ") {
+		t.Errorf("the reader that lost its place: %q, want a 400 or the close", lines)
+	}
+	idle.ExpectCmd(205, "QUIT")
+	if lines, closed := readToClose(b.nc, b.br, 10*time.Second); len(lines) != 2 || !strings.HasPrefix(lines[1], "111 ") || !closed {
+		t.Errorf("the reader that kept its place: %q, closed %v; want a greeting, 111 and the close", lines, closed)
+	}
+	w.greeted(t)
+}
+
+// TestReaderFullSlotsVserverLimit: maxconnperhost counts for each virtual server. With
+// maxconnperhost 1 one reader of an address waits at each of two virtual servers, and the
+// second one at the same virtual server gets a 400.
+func TestReaderFullSlotsVserverLimit(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true, Config: oneSlot(nil),
+		Access: "vserverdef DEFAULT\n    hostname " + PathHost + "\nend\n" +
+			"vserverdef other\n    hostname other.example\n    interface 127.0.0.2\nend\n" +
+			"readerdef rp\n    read yes\nend\nreaderdef one\n    read yes\n    maxconnperhost 1\nend\n" +
+			"access 127.0.0.1 rp\naccess 127.0.0.3 one\n"})
+	second := startTwoListeners(t, s)
+
+	openSessions(t, s, "127.0.0.1", 1)
+	for _, addr := range []string{s.Addr, second} {
+		if _, _, line, err := rawDialFrom(t, addr, "127.0.0.3", 500*time.Millisecond); line != "" || !isTimeout(err) {
+			t.Fatalf("first reader of 127.0.0.3 at %s: %q (%v), want no answer yet", addr, line, err)
+		}
+	}
+	for _, addr := range []string{s.Addr, second} {
+		if _, _, line, err := rawDialFrom(t, addr, "127.0.0.3", 5*time.Second); !strings.HasPrefix(line, "400 ") {
+			t.Errorf("second reader of 127.0.0.3 at %s: %q (%v), want a 400", addr, line, err)
+		}
+	}
+}
+
+// TestReaderWaitingOrderOfArrival: the lookup of the first reader that waits takes two seconds,
+// that of the second none, as its result is known. The first one gets the slot.
+func TestReaderWaitingOrderOfArrival(t *testing.T) {
+	sh := buildDNSShim(t)
+	_, spool := spoolStore(t)
+	access := strings.Replace(limitsAccess, "access 127.0.0.4 rp\n", "access 127.0.0.4 rp\naccess 127.1.0.0/16 rp\n", 1)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access, Config: oneSlot(map[string]string{"readerdns": "5"}),
+		Env: []string{"LD_PRELOAD=" + sh.so, "DSHIM_DELAY_MS=1000"}})
+
+	openSessions(t, s, "127.0.0.4", 1)[0].ExpectCmd(205, "QUIT") // its lookup is kept
+	idle := openSessions(t, s, "127.0.0.1", 1)[0]
+	first := noGreeting(t, s, "127.1.1.1", 100*time.Millisecond)
+	next := noGreeting(t, s, "127.0.0.4", 500*time.Millisecond)
+	testkit.WaitFor(t, 20*time.Second, "the lookup of the first reader", func() bool {
+		return strings.Contains(s.Run(t, "drcmd", "status"), "Dns=0/")
+	})
+	idle.ExpectCmd(205, "QUIT")
+	first.greeted(t)
+	next.stillWaiting(t, 300*time.Millisecond)
+	first.nc.Close()
+	next.greeted(t)
 }
