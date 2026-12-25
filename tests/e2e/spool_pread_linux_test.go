@@ -9,7 +9,8 @@ import (
 	"github.com/go-while/nntp-testkit/fakeserver"
 )
 
-// Marks every mapping of a spool file, and returns at most 4093 bytes from each pread() of one.
+// Marks every mapping of a spool file, returns at most 4093 bytes from each pread() of one, and
+// marks how many it returned.
 const spoolPreadSource = `#define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -50,7 +51,10 @@ ssize_t readname(int fd, void *buf, size_t len, type off) \
 	shim_mark("short"); \
 	len = 4093; \
     } \
-    return real(fd, buf, len, off); \
+    ssize_t n = real(fd, buf, len, off); \
+    if (n > 0 && spool_file(fd)) \
+	shim_mark("read %ld", (long)n); \
+    return n; \
 }
 SPOOL_IO(mmap, pread, off_t)
 #ifdef __GLIBC__
