@@ -501,6 +501,8 @@ TestDnewsfeedsConnTimersExec 0.02
 TestDnewsfeedsDirectiveWithoutArgument 0.07
 TestDnewsfeedsGlobalNotReappliedInGroupref 0.04
 TestDnewsfeedsGreetTimeoutFallback 2.16
+TestDnewsfeedsGroupdefBeforeGlobal 0.04
+TestDnewsfeedsGroupdefZero 0.01
 TestDnewsfeedsGrouprefIncomingFilter 0.12
 TestDnewsfeedsGrouprefSelf 0.02
 TestDnewsfeedsGrouprefSpamLabels 2.74
@@ -512,6 +514,7 @@ TestDnewsfeedsLimitsDfeedtest 0.05
 TestDnewsfeedsLimitsLive 0.21
 TestDnewsfeedsLogAfter 0.01
 TestDnewsfeedsMaxconnect 0.03
+TestDnewsfeedsNegativeNumbers 0.10
 TestDnewsfeedsNortflushDomismatch 0.11
 TestDnewsfeedsPeerTableRequiregroup 0.05
 TestDnewsfeedsReloadWithoutArgument 61.25
@@ -689,6 +692,7 @@ TestDserverHostsLongLineSkipped 0.21
 TestDserverHostsNumbers 0.05
 TestDspaminfoClearNeedsCache 0.00
 TestDspoolHashfeedSelectsSpoolByMessageID 0.31
+TestDspooloutGroupdefOptions 0.03
 TestDspooloutGrouprefNoGlobal 0.03
 TestDspooloutGrouprefOptions 0.22
 TestDspooloutLabelLikeOption 4.60
@@ -731,6 +735,7 @@ TestFeederDeadHistoryNotReplaced 48.23
 TestFeederDroppedXrefDotLine 2.78
 TestFeederExitWithoutCleanupIsQuick 0.03
 TestFeederFullDiskBacksOff 10.18
+TestFeederGroupdefMaxsize 0.31
 TestFeederFullDiskCountsWriteFailuresInARow 19.58
 TestFeederFullDiskOpenFileBacksOff 11.26
 TestFeederFullDiskOpenFileBacksOffCompressed 11.23
