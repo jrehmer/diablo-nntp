@@ -1434,3 +1434,7 @@ TestReaderFullSlotsWaitLimit 2
 TestReaderLoginBesideWaitingReaders 4
 TestReaderFullSlotsNoFeedForks 1.4
 TestReaderWaitingSlotChanges 4
+TestReaderWaitingSentAndClosed 2
+TestReaderWaitingPaused 1
+TestReaderFullSlotsRefusedLog 11
+TestReaderFullSlotsDelayedClose 1

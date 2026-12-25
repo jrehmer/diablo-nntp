@@ -8,6 +8,9 @@ import (
 	"bufio"
 	"fmt"
 	"net"
+	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -15,6 +18,7 @@ import (
 	"time"
 
 	testkit "github.com/go-while/nntp-testkit"
+	"github.com/go-while/nntp-testkit/proc"
 )
 
 // oneSlot is a reader site with one reader slot and a feed-only process.
@@ -127,7 +131,7 @@ func TestReaderFeedBesideFullReaders(t *testing.T) {
 	wantFeeds(t, s, 1)
 
 	ws[2].nc.Close()
-	const taken, free = "all 1 reader slots are taken", "reader slots are free again, "
+	const taken, free = "all 1 reader slots are taken", "reader slots are free again: "
 	testkit.WaitFor(t, 40*time.Second, "log line "+free, func() bool { return logLines(s, free) > 0 })
 	// 4 when the first session had to wait too, for the end of the site's start-up check
 	three, four := logLines(s, free+"3 readers had to wait"), logLines(s, free+"4 readers had to wait")
@@ -260,4 +264,117 @@ func TestReaderWaitingSlotChanges(t *testing.T) {
 	if lines, closed := readToClose(w0.nc, w0.br, 10*time.Second); len(lines) != 1 || !strings.HasPrefix(lines[0], "400 ") || !closed {
 		t.Fatalf("waiting reader when dreaderd exits: %q, closed %v; want a 400 and the close", lines, closed)
 	}
+}
+
+// TestReaderWaitingSentAndClosed: three readers wait for the only slot (readerdnsqueue 3), send
+// a command too early and close their connections. Their places are free again although what
+// they sent is unread: at once on Linux and FreeBSD, after a minute at most elsewhere.
+func TestReaderWaitingSentAndClosed(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: limitsAccess, Config: oneSlot(map[string]string{"readerdnsqueue": "3"})})
+
+	idle := openSessions(t, s, "127.0.0.1", 1)[0]
+	for range 3 {
+		w := noGreeting(t, s, "127.0.0.3", 200*time.Millisecond)
+		fmt.Fprint(w.nc, "QUIT\r\n")
+		w.stillWaiting(t, 200*time.Millisecond)
+		defer w.nc.Close()
+		if w.nc.(*net.TCPConn).CloseWrite() != nil {
+			t.Fatal("cannot close the connection to dreaderd")
+		}
+	}
+	wait := 90 * time.Second
+	if runtime.GOOS == "linux" || runtime.GOOS == "freebsd" {
+		wait = 5 * time.Second
+	}
+	var w *waitingReader
+	testkit.WaitFor(t, wait, "a place for a reader after three that waited have closed", func() bool {
+		nc, br, line, err := rawDialFrom(t, s.Addr, "127.0.0.4", 500*time.Millisecond)
+		w = &waitingReader{"127.0.0.4", nc, br}
+		return err != nil && line == ""
+	})
+	idle.ExpectCmd(205, "QUIT")
+	w.greeted(t)
+}
+
+// TestReaderWaitingPaused: drcmd pause gives the readers that wait for a slot the 400 a new
+// client gets. After drcmd go a reader waits again, and gets the slot.
+func TestReaderWaitingPaused(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: limitsAccess, Config: oneSlot(nil)})
+	const paused = "400 " + PathHost + ": Server is temporarily unavailable"
+
+	idle := openSessions(t, s, "127.0.0.1", 1)[0]
+	w := noGreeting(t, s, "127.0.0.3", 300*time.Millisecond)
+	s.Run(t, "drcmd", "pause")
+	if lines, closed := readToClose(w.nc, w.br, 10*time.Second); len(lines) != 1 || !strings.HasPrefix(lines[0], paused) || !closed {
+		t.Fatalf("waiting reader after drcmd pause: %q, closed %v; want %q and the close", lines, closed, paused)
+	}
+	expectRefusal(t, s, "127.0.0.3", paused)
+	s.Run(t, "drcmd", "go")
+	w = noGreeting(t, s, "127.0.0.3", 300*time.Millisecond)
+	idle.ExpectCmd(205, "QUIT")
+	w.greeted(t)
+}
+
+// TestReaderFullSlotsRefusedLog: with readerdnsqueue 0 no reader waits. 50 readers that get a
+// 400 while the only slot is taken do not add a log line each: one line says that the slots are
+// taken, one, at most every ten seconds, that readers are refused, and the one that there are
+// free slots again has their number.
+func TestReaderFullSlotsRefusedLog(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: limitsAccess, Config: oneSlot(map[string]string{"readerdnsqueue": "0"})})
+
+	var idle net.Conn
+	testkit.WaitFor(t, 10*time.Second, "the only slot, after the site's start-up check", func() bool {
+		nc, _, line, _ := rawDialFrom(t, s.Addr, "127.0.0.1", 5*time.Second)
+		idle = nc
+		return strings.HasPrefix(line, "20")
+	})
+	fmt.Fprint(idle, "DATE\r\n")
+	for range 50 {
+		expectRefusal(t, s, "127.0.0.3", "400 "+PathHost+": Global connection limit reached")
+	}
+	wantFeeds(t, s, 1)
+	idle.Close()
+	free := regexp.MustCompile(`reader slots are free again: 0 readers had to wait for one, 5[0-9] got a 400`)
+	testkit.WaitFor(t, 40*time.Second, "log line "+free.String(), func() bool { return free.MatchString(generalLog(s)) })
+	if n := logLines(s, "all 1 reader slots are taken"); n != 1 {
+		t.Errorf("%d log lines that the slots are taken, want 1", n)
+	}
+	if n := logLines(s, "rejected: ServerMaxedOut") + logLines(s, "All reader slots are taken"); n < 1 || n > 5 {
+		t.Errorf("%d log lines about refused readers, want 1 to 5", n)
+	}
+}
+
+// TestReaderFullSlotsDelayedClose: dreaderd -c 30 closes a refused connection 30 seconds later.
+// With a descriptor limit of 100 and the only reader slot taken, 90 clients that have no access
+// leave descriptors for a reader: it waits for the slot and gets it.
+func TestReaderFullSlotsDelayedClose(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: limitsAccess, NoStart: true, Config: oneSlot(nil)})
+	l := listenOn(t, s)
+	_, port, _ := net.SplitHostPort(s.Addr)
+	s.Proc = startOnListener(t, l, proc.Options{
+		Path: "/bin/sh",
+		Args: []string{"-c", `ulimit -n 100 && exec "$0" "$@"`, filepath.Join(s.Bin, "dreaderd"),
+			"-d", "-p", PathHost, "-h", PathHost, "-P", "[127.0.0.1]:" + port, "-c", "30", "-b", listenFDArg},
+		Env: s.Env,
+		Dir: s.Dir,
+	}, s)
+
+	idle := openSessions(t, s, "127.0.0.1", 1)[0]
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.77")}, Timeout: testkit.Deadline()}
+	for range 90 {
+		nc, err := d.Dial("tcp", s.Addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer nc.Close()
+	}
+	testkit.WaitFor(t, 20*time.Second, "90 refused clients", func() bool { return logLines(s, "rejected: Unauthorized") >= 90 })
+	w := noGreeting(t, s, "127.0.0.3", 500*time.Millisecond)
+	wantFeeds(t, s, 1)
+	idle.ExpectCmd(205, "QUIT")
+	w.greeted(t)
 }
