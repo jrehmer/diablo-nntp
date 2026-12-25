@@ -524,6 +524,7 @@ TestDnewsfeedsSetTOS 0.02
 TestDnewslinkAddrFallbackSilentIPv6 6.67
 TestDnewslinkBadCompressLevel 3.02
 TestDnewslinkBadPlace 0.60
+TestDnewslinkBadPlaceCompressed 1.40
 TestDnewslinkBatchTemplatePercentLabel 0.04
 TestDnewslinkBindAddressPerFamily 0.31
 TestDnewslinkCheck431DuringReplay 0.02
@@ -824,6 +825,7 @@ TestGroupNameTooLongRefused 0.02
 TestHdrMessageIdSpool 0.08
 TestHdrMessageIdSpoolAsync 0.11
 TestHdrMessageIdSpoolBound 0.08
+TestHeaderFeedReadsHeaders 1
 TestHeaderFeedToReader 0.10
 TestHierarchyFullCleanOneCharDirs 0.09
 TestHierarchyFullConfig 0.09

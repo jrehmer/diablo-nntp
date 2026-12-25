@@ -238,6 +238,7 @@ rewriteBatchFile(const char *path, int pipeMode)
 #define MAXREASON       100     /* maximal length of a peer response logged */
 
 #define CMDBUFFSIZE	32768	/* Output buffer for NNTP traffic */
+#define HEADERREAD	4096	/* first read of an article for a header feed */
 
 typedef struct Stream {
     int	st_State;		/* state	*/
@@ -289,7 +290,7 @@ void logStats(const char *description);
 int ValidMsgId(char *msgid);
 void AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile);
 void cdinit(void);
-char *cdmap(const char *path, off_t off, int *psize, int cSize, int *multiArtFile);
+char *cdmap(const char *path, off_t off, int *psize, int cSize, int lines, int *multiArtFile);
 int cdcheck(const char *path);
 int extractFeedLine(const char *buf, char *relPath, char *msgId, off_t *poff, int *psize, int *pheadOnly, time_t *queuedTime, int *cSize, int *plines);
 void streamFlags(const Stream *s, char *buf, int size);
@@ -2982,7 +2983,7 @@ MapArticle(const char *relPath, off_t off, int size, int cSize, int lines, ArtMa
     am->am_Lines = lines;
     if (DebugOpt > 1)
 	printf("%s >> map %s %lld,%d\n", dtstamp(), relPath, (long long)off, size);
-    am->am_Base = cdmap(path, off, &am->am_Size, cSize, &am->am_MultiArtFile);
+    am->am_Base = cdmap(path, off, &am->am_Size, cSize, lines, &am->am_MultiArtFile);
     if (am->am_Base == NULL) {
 	if (SpoolFault == SPOOL_OK)
 	    SpoolFault = SPOOL_ERR;
@@ -4946,14 +4947,133 @@ cdcheck(const char *path)
 }
 
 /*
+ * headersSuffice() - does DumpArticle() need no more than the headers for a
+ * header-only feed?  buf[0..n) is the start of the article, wire: it is in
+ * wire format.  No (0) for a control message, which goes out whole, when
+ * the body lines have to be counted for a Lines: header, and when the empty
+ * line after the headers is not in buf.
+ */
+static int
+headersSuffice(const char *buf, int n, int wire, int lines)
+{
+    int haveLines = 0;
+    int b = 0;
+
+    while (b < n) {
+	const char *lf = memchr(buf + b, '\n', n - b);
+	int e;
+
+	if (lf == NULL)
+	    break;
+	e = lf - buf;
+	if (wire && e > b && buf[e - 1] == '\r')
+	    --e;
+	if (e == b)
+	    return(!GenLinesHeader || haveLines || lines >= 0);
+	if (e - b >= 8 && strncasecmp(buf + b, "Control:", 8) == 0)
+	    return(0);
+	if (e - b > 6 && strncasecmp(buf + b, "Lines:", 6) == 0)
+	    haveLines = 1;
+	b = lf - buf + 1;
+    }
+    return(0);
+}
+
+/*
+ * headerFeedRead() - SpoolRead() for a header-only feed: the buffer has room
+ * for the article of size bytes and, with multi, its \0 terminator, but the
+ * body is read only when it is needed (headersSuffice()); otherwise it is
+ * zeros in the buffer.  The terminator is always read.
+ */
+static char *
+headerFeedRead(int fd, off_t off, int size, int multi, int lines)
+{
+    SpoolArtHdr ah;
+    size_t len = (size_t)size + multi;
+    size_t have = (len < HEADERREAD) ? len : HEADERREAD;
+    char *buf;
+    int error;
+
+    if (size <= (int)sizeof(ah))
+	return(SpoolRead(fd, off, len));
+    if ((buf = (char *)calloc(1, len)) == NULL)
+	return(NULL);
+    if (SpoolReadBuf(fd, off, buf, have) < 0)
+	goto failed;
+    if (have == len)
+	return(buf);
+    bcopy(buf, &ah, sizeof(ah));
+    if ((uint8)ah.Magic1 == (uint8)STORE_MAGIC1 &&
+				(uint8)ah.Magic2 == (uint8)STORE_MAGIC2) {
+	/* and an empty line, should the length not include it */
+	size_t want = (size_t)ah.HeadLen + ah.ArtHdrLen + 2;
+
+	if (want > have && want < len) {
+	    if (SpoolReadBuf(fd, off + have, buf + have, want - have) < 0)
+		goto failed;
+	    have = want;
+	}
+	if (ah.HeadLen < have &&
+		headersSuffice(buf + ah.HeadLen, have - ah.HeadLen,
+			(ah.StoreType & STORETYPE_WIRE) != 0, lines)) {
+	    if (multi && SpoolReadBuf(fd, off + size, buf + size, 1) < 0)
+		goto failed;
+	    return(buf);
+	}
+    }
+    if (SpoolReadBuf(fd, off + have, buf + have, len - have) < 0)
+	goto failed;
+    return(buf);
+failed:
+    error = errno;
+    free(buf);
+    errno = error;
+    return(NULL);
+}
+
+/*
+ * isSpoolHeader() - do the 4 octets at p start a spool header as the feeder
+ * writes it?
+ */
+static int
+isSpoolHeader(const uint8 *p)
+{
+    return(p[0] == STORE_MAGIC1 && p[1] == STORE_MAGIC2 &&
+		p[2] == STOREAPI_REVISION && p[3] == sizeof(SpoolArtHdr));
+}
+
+/*
+ * isArticleText() - do the size octets at buf start with a header line and
+ * have an empty line after the headers?
+ */
+static int
+isArticleText(const char *buf, int size)
+{
+    int i = 0;
+
+    while (i < size && buf[i] > ' ' && buf[i] < 0x7f && buf[i] != ':')
+	++i;
+    if (i == 0 || i >= size || buf[i] != ':')
+	return(0);
+    for (; i < size - 1; ++i) {
+	if (buf[i] == '\n' && (buf[i + 1] == '\n' ||
+		(buf[i + 1] == '\r' && i < size - 2 && buf[i + 2] == '\n')))
+	    return(1);
+    }
+    return(0);
+}
+
+/*
  * cdmap() - read an article into a malloc()ed buffer; NULL if it cannot be
- * read (SpoolFault says why).
+ * read (SpoolFault says why).  For a header-only feed the body may be left
+ * out (headerFeedRead()).  lines: the body lines from the queue line, or -1.
  */
 char *
-cdmap(const char *path, off_t off, int *psize, int cSize, int *multiArtFile)
+cdmap(const char *path, off_t off, int *psize, int cSize, int lines, int *multiArtFile)
 {
     XCache *mc;
     char *ptr = NULL;
+    int oldText = 0;
 
     *multiArtFile = 0;
     if (*psize || off) {
@@ -4972,6 +5092,36 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int *multiArtFile)
 	*psize = mc->mc_Size;
 
     if (cSize > 0) {
+	uint8 buf[sizeof(SpoolArtHdr) + 4] = { 0 };
+	int before = (off < (off_t)sizeof(SpoolArtHdr)) ? (int)off : (int)sizeof(SpoolArtHdr);
+	uint8 *mg = buf + before;
+	struct stat st;
+
+	/*
+	 * The place is from the queue line.  The feeder starts every article
+	 * with a spool header; without one, and without gzip data, it can
+	 * only be the text of an old article: read as an uncompressed one,
+	 * with the checks for the size and the \0 behind it.  Either starts
+	 * after the \0 of the article before, and not behind a spool header.
+	 */
+	if (fstat(mc->mc_Fd, &st) < 0 || (off <= st.st_size - 4 &&
+		SpoolReadBuf(mc->mc_Fd, off - before, (char *)buf, before + 4) < 0)) {
+	    cdfault(SPOOL_ERR, errno);
+	    return(NULL);
+	}
+	if (!isSpoolHeader(mg)) {
+	    if (mg[0] > ' ' && mg[0] < 0x7f)
+		oldText = 1;
+	    if ((!oldText && (mg[0] != 0x1f || mg[1] != 0x8b)) ||
+		(before > 0 && mg[-1] != 0) ||
+		(before == (int)sizeof(SpoolArtHdr) && isSpoolHeader(buf))) {
+		logit(LOG_CRIT, "no article at %s @ %lld", path, (long long)off);
+		cdfault(SPOOL_BAD, 0);
+		return(NULL);
+	    }
+	}
+    }
+    if (cSize > 0 && !oldText) {
 	char *p;
 	gzFile gzf;
 	int dfd;
@@ -4981,8 +5131,8 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int *multiArtFile)
 	const char *zmsg;
 	SpoolArtHdr tah = { 0 };
 
-	lseek(mc->mc_Fd, off, 0);
-	n = read(mc->mc_Fd, &tah, sizeof(tah));
+	n = (lseek(mc->mc_Fd, off, 0) < 0) ? -1 :
+				read(mc->mc_Fd, &tah, sizeof(tah));
 	if (n != sizeof(tah)) {
 	    if (n < 0)
 		cdfault(SPOOL_ERR, errno);
@@ -5002,7 +5152,7 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int *multiArtFile)
 	    tah.StoreType = STORETYPE_TEXT;
 	    *multiArtFile = 1;
 	}
-	if (tah.HeadLen > sizeof(tah) || tah.ArtLen > (1U << 30)) {
+	if (tah.HeadLen > sizeof(tah) || tah.ArtLen == 0 || tah.ArtLen > (1U << 30)) {
 	    logit(LOG_CRIT, "Bad article header length (%d/%d)\n",
 			    (int)tah.HeadLen, (int)tah.ArtLen);
 	    cdfault(SPOOL_BAD, 0);
@@ -5081,7 +5231,7 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int *multiArtFile)
 	 * line) cannot be read, nor one with a negative size.  The
 	 * size of the file is from the open:
 	 * the current spool file may have grown since.  If it gets shorter
-	 * after this check, SpoolRead() fails and the entry is kept.
+	 * after this check, the read below fails and the entry is kept.
 	 */
 	if (*multiArtFile && *psize < 0) {
 	    logit(LOG_CRIT, "bad article size: %s @ %lld,%d", path, (long long)off, *psize);
@@ -5099,13 +5249,22 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int *multiArtFile)
 		return(NULL);
 	    }
 	}
-	ptr = SpoolRead(mc->mc_Fd, off, (size_t)*psize + *multiArtFile);
+	if (HeaderOnlyFeed)
+	    ptr = headerFeedRead(mc->mc_Fd, off, *psize, *multiArtFile, lines);
+	else
+	    ptr = SpoolRead(mc->mc_Fd, off, (size_t)*psize + *multiArtFile);
 	if (ptr == NULL) {
 	    cdfault(SPOOL_ERR, errno);
 	    return(ptr);
 	}
 	if (*multiArtFile && ptr[*psize] != 0) {
 	    logit(LOG_CRIT, "article batch corrupted: %s @ %lld,%d", path, (long long)off, *psize);
+	    free(ptr);
+	    cdfault(SPOOL_BAD, 0);
+	    ptr = NULL;
+	}
+	if (ptr != NULL && oldText && !isArticleText(ptr, *psize)) {
+	    logit(LOG_CRIT, "no article at %s @ %lld", path, (long long)off);
 	    free(ptr);
 	    cdfault(SPOOL_BAD, 0);
 	    ptr = NULL;
