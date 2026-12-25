@@ -532,6 +532,12 @@ func TestInstallOwnersRefused(t *testing.T) {
 			if _, err := exec.LookPath(mk); err != nil {
 				continue
 			}
+			// the make of NetBSD does not read BSDmakefile
+			help := exec.Command(mk, "help")
+			help.Dir = root
+			if help.Run() != nil {
+				continue
+			}
 			ran++
 			live, stage := filepath.Join(t.TempDir(), "news"), t.TempDir()
 			for _, d := range []string{live, filepath.Join(stage, live)} {
@@ -553,6 +559,24 @@ func TestInstallOwnersRefused(t *testing.T) {
 		}
 		if ran == 0 {
 			t.Skip("no make")
+		}
+	})
+	t.Run("not installed", func(t *testing.T) {
+		u, err := user.Current()
+		if err != nil {
+			t.Skip(err)
+		}
+		g, err := user.LookupGroupId(u.Gid)
+		if err != nil {
+			t.Skip(err)
+		}
+		home := t.TempDir()
+		before := owners(t, home)
+		for _, mode := range []string{"show-owners", "set-owners"} {
+			if out, code := installAs(t, mode, home, u.Username, g.Name); code != 1 || !strings.Contains(out, "Diablo is not installed in "+home) {
+				t.Errorf("%s in an empty directory: exit %d, want 1 and the reason\n%s", mode, code, out)
+			}
+			sameOwners(t, mode, before, owners(t, home))
 		}
 	})
 	t.Run("group", func(t *testing.T) {
@@ -579,17 +603,40 @@ func TestInstallOwnersRefused(t *testing.T) {
 		}
 		t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
 		gid, _ := strconv.Atoi(other.Gid)
-		for mode, dir := range map[string]string{"set-owners": "news/dbin", "install": "news"} {
+		newsGid, _ := strconv.Atoi(news.Gid)
+		for _, c := range []struct {
+			mode, dir string
+			rootOwns  bool
+			code      int
+			end       string
+		}{
+			{"set-owners", "news/dbin", false, 1, "Nothing was changed."},
+			{"install", "news", false, 1, "Nothing was changed."},
+			{"install", "news/dbin", true, 1, "Nothing was changed."},
+			{"bininstall", "news/dbin", true, 1, "Nothing was changed."},
+			{"bininstall", "news/dbin", false, 0, "The owners were not changed."}, // as with 7.0-REL
+		} {
 			base := t.TempDir()
 			home := filepath.Join(base, "news")
-			if err := errors.Join(os.MkdirAll(filepath.Join(base, dir), 0o755), os.Chown(home, uid, gid)); err != nil {
+			if err := errors.Join(os.MkdirAll(filepath.Join(base, c.dir), 0o755), os.Chown(home, uid, gid)); err != nil {
 				t.Fatal(err)
 			}
-			before := owners(t, home)
-			if out, code := installAs(t, mode, home, "news", "daemon"); code != 1 || !strings.Contains(out, "INSTALL_GROUP is daemon.  ") {
-				t.Errorf("%s: exit %d, want 1 and the reason\n%s", mode, code, out)
+			if c.rootOwns {
+				if err := errors.Join(os.Chown(home, 0, newsGid), os.Chmod(home, 0o775|os.ModeSticky)); err != nil {
+					t.Fatal(err)
+				}
 			}
-			sameOwners(t, mode, before, owners(t, home))
+			before := owners(t, home)
+			out, code := installAs(t, c.mode, home, "news", "daemon")
+			if code != c.code || !strings.Contains(out, "INSTALL_GROUP is daemon.  ") || !strings.Contains(out, c.end) {
+				t.Errorf("%s, home owned by root %v: exit %d, want %d, the reason and %q\n%s", c.mode, c.rootOwns, code, c.code, c.end, out)
+			}
+			after := owners(t, home)
+			if c.code == 0 {
+				before, after = map[string]string{".": before["."]}, map[string]string{".": after["."]}
+			}
+			sameOwners(t, c.mode, before, after)
+			sameOwners(t, c.mode+", a new file:", after, before)
 		}
 	})
 }

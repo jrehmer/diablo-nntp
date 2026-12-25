@@ -368,13 +368,15 @@ later() {
 
 # group_ok: news can write to the home directory as a member of its group.  Daemons that
 # root starts, and all that diablo-ctl runs as news, are only in the group news.
+# group_ok [end of the message]
 group_ok() {
+    end=${1:-Nothing was changed.}
     if [ "$owner" = news ] && [ "$group" != news ]; then
-	echo "INSTALL_GROUP is $group.  The daemons run in the group news, so they could not create files in $root.  Nothing was changed.  Use INSTALL_GROUP=news."
+	echo "INSTALL_GROUP is $group.  The daemons run in the group news, so they could not create files in $root.  $end  Use INSTALL_GROUP=news."
 	return 1
     fi
     case " $(id -Gn "$owner" 2>/dev/null) " in *" $group "*) return 0 ;; esac
-    echo "Not possible: the account $owner is not in the group $group.  Nothing was changed."
+    echo "Not possible: the account $owner is not in the group $group.  $end"
     return 1
 }
 
@@ -493,6 +495,8 @@ owners_for_install() {
     existing=no
     if [ -d "$root/dbin" ] || [ -d "$root/adm" ]; then existing=yes; fi
     if [ "$(id -u)" -eq 0 ]; then
+	# before anything is made or changed
+	[ "$(ownerof "$root/.")" != root ] || group_ok || exit 1
 	remove_left
     elif [ $existing = no ] && [ "$(ownerof "$root/.")" = root ]; then
 	echo "$root is owned by root.  Run the installation as root." >&2
@@ -513,7 +517,7 @@ owners_for_install() {
 	else
 	    if [ -t 0 ] && [ -t 1 ]; then asked=yes; fi
 	    print_list
-	    if ! group_ok; then
+	    if ! group_ok "The owners were not changed."; then
 		:
 	    elif [ -t 0 ] && [ -t 1 ]; then
 		printf 'Make these changes now? [y/N] '
@@ -535,6 +539,9 @@ owners_for_install() {
     fi
 }
 
+case "$mode" in show-owners|set-owners)
+    [ -d "$root/dbin" ] || { echo "Diablo is not installed in $root: there is no $root/dbin.  Nothing was changed." >&2; exit 1; } ;;
+esac
 case "$mode" in
     show-owners) show_owners; exit 0 ;;
     set-owners) set_owners; exit $? ;;

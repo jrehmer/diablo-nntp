@@ -139,7 +139,7 @@ look for their files at run time (use -C or DIABLO_CONFIG_PATH).
 maintenance scripts. A differing existing adm file is kept and the new
 version written alongside it as .new. Unlike install, bininstall does not
 create missing configuration files (except diablo-ctl.conf, if /news is owned
-by root) or dactive.kp; both modes migrate old
+by root and has mode 1775) or dactive.kp; both modes migrate old
 configuration symlinks to real copies where applicable.
 
 Directories that should be separately mounted partitions for a real
@@ -241,7 +241,7 @@ It must be owned by root, writable only by root and readable by the group news:
 	chmod 640 /news/diablo-ctl.conf
 
 "make install" creates this file, without settings, if it does not exist and
-/news is owned by root.  Keep it, even if it has no settings.
+/news is owned by root and has mode 1775.  Keep it, even if it has no settings.
 
 If the programs are owned by root and root runs "start", "restart" or "check",
 this file must be a regular file with only one hard link, not a symbolic link.

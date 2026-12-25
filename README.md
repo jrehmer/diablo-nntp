@@ -421,7 +421,7 @@ Earlier installs symlinked the configuration files to `samples/`, which every in
 gmake bininstall
 ```
 
-This installs the executables, samples, scripts and manual pages without creating configuration files, making it suitable for updating an existing installation. The exception is `/news/diablo-ctl.conf`: if `/news` is owned by `root` and this file does not exist, it is created without settings.
+This installs the executables, samples, scripts and manual pages without creating configuration files, making it suitable for updating an existing installation. The exception is `/news/diablo-ctl.conf`: if `/news` is owned by `root` and has mode 1775, and this file does not exist, it is created without settings.
 
 ### Custom Installation Prefix
 
