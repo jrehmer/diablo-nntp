@@ -153,6 +153,7 @@ TestControlAgeCheckRestart 0.31
 TestControlCancelAge 0.96
 TestControlCheckgroupsAge 0.11
 TestControlCheckgroupsAgeReport 0.21
+TestControlCheckgroupsAgeMail 0.10
 TestControlCommandFolded 6.86
 TestControlCommandLongList 0.72
 TestControlConnectionNotInherited 32.04

@@ -338,6 +338,28 @@ func TestControlCheckgroupsAge(t *testing.T) {
 	cgWant(t, s, "", []string{"e2e.a", "e2e.b"}, []string{"e2e.old"})
 }
 
+// TestControlCheckgroupsAgeMail: readercontrolagecheck on, and a mail line that matches the From: of
+// a checkgroups but not its Sender:, which counts there. Expected: the control log says "mail not
+// requested" for one dated 13 days ago and for a refused one dated 15 days ago.
+func TestControlCheckgroupsAgeMail(t *testing.T) {
+	st, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test"},
+		Config: map[string]string{"readercontrolagecheck": "on"},
+		Files:  map[string]string{"dcontrol.ctl": "checkgroups:from@e2e.test:e2e.*:mail,log=cg.log\n"}})
+	r := s.Reader(t)
+	defer r.ExpectCmd(205, "QUIT")
+	for i, days := range []time.Duration{13, 15} {
+		art := cgArticle(t, "from@e2e.test", []string{"Sender: sender@e2e.test"}, "e2e.b\tGroup b.")
+		feedAndSettle(t, s, st, r, ageDated(art, ageAgo(days*ageDay)))
+		if log := readLog(s, "cg.log"); strings.Count(log, ">> mail not requested") != i+1 || strings.Contains(log, ">> mail requested") {
+			t.Errorf("after the checkgroups of %d days ago, the control log:\n%s", days, log)
+		}
+		if l := ageRefused(s); len(l) != i {
+			t.Errorf("after the checkgroups of %d days ago, refused in the general log: %q", days, l)
+		}
+	}
+}
+
 // TestControlCheckgroupsAgeReport: a reader site with readercontrolagecheck on, where only log
 // lines, or a log line and a drop line, match a checkgroups, gets one dated 15 days ago, then one
 // dated 13 days ago. Expected: the first is logged as refused in the general log and the control

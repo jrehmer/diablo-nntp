@@ -456,7 +456,7 @@ With
 a message whose Date: cannot be read is ignored too.
 .B "feedermaxacceptage 0"
 turns this check off.
-Articles with a Supersedes: header are not checked.
+The replacement of an article through Supersedes: is not checked.
 .B "diablo \-r"
 does not change the limit of dreaderd.
 .PP
@@ -470,6 +470,8 @@ If dreaderd is running, stop it first with
 The queue then waits at the feeder.
 A message that was ignored is not carried out later.
 dreaderd reads this option only when it starts.
+After a change of feedermaxacceptage, strictdate or remember, restart
+dreaderd, so that all its processes use the new value for this check.
 
 .PP
 With

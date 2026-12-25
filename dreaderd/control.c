@@ -305,9 +305,12 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
 	) {
 	    char date[64];		/* the size of dateBuf in LoadArticle() */
 
-	    if ((badCmd = CtlDateBad(art, artLen, date, sizeof(date))) != NULL)
+	    if ((badCmd = CtlDateBad(art, artLen, date, sizeof(date))) != NULL) {
 		logit(LOG_NOTICE, "control %s %s refused: %s: %s", cmd[0],
 		    cmd[1] ? cmd[1] : "", badCmd, date);
+		if (strcasecmp(cmd[0], "checkgroups") == 0)
+		    ctl->ct_Flags &= ~CTF_MAIL;	/* CgRun() decides on mail */
+	    }
 	}
 
 	/*
@@ -530,7 +533,7 @@ CtlLogArticle(FILE *fo, const char *art, int artLen)
  * CtlDateBad() - why a control message with this Date is not acted on, or NULL:
  * feedermaxacceptage and strictdate, as the feeder applies them to every
  * article (LoadArticle(), util/diablo.c).  The Date is copied to date as there,
- * so that both decide the same: without the spaces before it, only the first
+ * so that both decide the same for an article with one Date: without the spaces before it, only the first
  * line of a folded one, and cut when it is too long.
  */
 static const char *
