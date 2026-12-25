@@ -130,6 +130,16 @@ func queueReadKept(t *testing.T, file, queue string) {
 	}
 }
 
+// queueReadInode returns the inode number of the file, as ls -i shows it.
+func queueReadInode(t *testing.T, file string) uint64 {
+	t.Helper()
+	st, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return uint64(st.Sys().(*syscall.Stat_t).Ino)
+}
+
 // queueReadLog returns the lines about the read error in the general log, and fails the test
 // unless there are want of them, each with the system error.
 func queueReadLog(t *testing.T, s *Site, want int) []string {
@@ -254,8 +264,8 @@ func TestDnewslinkQueueReadError(t *testing.T) {
 				}
 				queueReadKept(t, file, queue)
 				for _, l := range queueReadLog(t, s, 1) {
-					if !strings.Contains(l, file+" Cannot read the queue file: ") {
-						t.Errorf("the log line does not name %s: %s", file, l)
+					if want := fmt.Sprintf("%s Cannot read the queue file (inode %d): ", file, queueReadInode(t, file)); !strings.Contains(l, want) {
+						t.Errorf("the log line does not have %q: %s", want, l)
 					}
 				}
 			} else {
@@ -323,13 +333,13 @@ func TestDspooloutQueueReadError(t *testing.T) {
 //     stays for a batch run, and dnewslink goes on with the new active file. The log line gives
 //     the inode number of the renamed file.
 //   - "rotated during the wait": a read of the active file fails, and dspoolout renames it while
-//     dnewslink waits before it opens the file again. dnewslink reads the renamed file once
+//     dnewslink waits before it reads the file again. dnewslink reads the renamed file once
 //     more: with nobatch nobody else does. If the error lasts, it leaves the file and goes on
 //     with the new active one, also when -N has only one pass left.
 //   - "rotated after the wait": the same, but dspoolout renames the file just after dnewslink has
 //     looked at its name (a preloaded stat() does it).
 //   - "active": every read of the active file but the first one fails. dnewslink ends its pass
-//     and opens the same file again until its -N is used up, but waits for the time of -w before
+//     and reads the same file again until its -N is used up, but waits for the time of -w before
 //     that, one second at least; the file stays, and the log has one line, not one for each pass.
 //   - "active, connlife": the same with -K, which has no end: no more than a connection a
 //     second. The lock on the file is held between two passes, so that dspoolout does not
@@ -387,11 +397,7 @@ func TestDnewslinkRealtimeQueueReadError(t *testing.T) {
 				t.Errorf("the new active file has %q, want %q", dnlQueue(t, s, "rt"), want)
 			}
 			// the line begins with the name of the new active file, so it has to tell the file by its inode
-			st, err := os.Stat(filepath.Join(q.dir, "rt.S00000"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := fmt.Sprintf("Cannot read a queue file whose name has changed or cannot be checked (inode %d): ", st.Sys().(*syscall.Stat_t).Ino)
+			want := fmt.Sprintf("Cannot read a queue file whose name has changed or cannot be checked (inode %d): ", queueReadInode(t, filepath.Join(q.dir, "rt.S00000")))
 			for _, l := range queueReadLog(t, s, 1) {
 				if !strings.Contains(l, want) {
 					t.Errorf("the log line does not have %q: %s", want, l)
@@ -439,6 +445,10 @@ func TestDnewslinkRealtimeQueueReadError(t *testing.T) {
 			numbered := filepath.Join(q.dir, "rt.S00000")
 			if lasting {
 				queueReadKept(t, numbered, old)
+				// logged before the rename: the inode number still leads to the file
+				if want := fmt.Sprintf(" Cannot read the queue file (inode %d): ", queueReadInode(t, numbered)); !strings.Contains(generalLog(s), want) {
+					t.Errorf("the log does not have %q\n%s", want, generalLog(s))
+				}
 			} else {
 				queueReadCount(t, s, ids, got)
 				if exists(numbered) {
