@@ -38,15 +38,17 @@ func TestSpoolInterruptedFetch(t *testing.T) {
 	if i < 0 || j <= i {
 		t.Fatal("network fast-copy block not found")
 	}
-	// NNSpoolResponse3() calls the static spoolAfterCrlf() helper where
-	// spool.c has it (bare-LF framing): copy it in before the function.
+	// NNSpoolResponse3() calls static helpers where spool.c has them: copy
+	// them in before the function.
 	helpers := ""
-	if _, tail, ok := strings.Cut(spool, "\nstatic int\nspoolAfterCrlf("); ok {
-		body, _, end := strings.Cut(tail, "\n}\n")
-		if !end {
-			t.Fatal("end of spoolAfterCrlf not found")
+	for _, h := range []string{"int\nspoolAfterCrlf(", "int\nspoolReadLine(", "void\nspoolReplyEnded("} {
+		if _, tail, ok := strings.Cut(spool, "\nstatic "+h); ok {
+			body, _, end := strings.Cut(tail, "\n}\n")
+			if !end {
+				t.Fatalf("end of %q not found", h)
+			}
+			helpers += "static " + h + body + "\n}\n"
 		}
-		helpers = "static int\nspoolAfterCrlf(" + body + "\n}\n"
 	}
 	prog := interruptedFetchDriver + helpers + response + "\nstatic void publish(ServReq *sreq) {\n" + response[i:j] + "}\n"
 	if strings.Contains(spool, "\nNNFinishInterruptedSpool(") {
@@ -82,26 +84,26 @@ const interruptedFetchDriver = `
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-enum { COF_CLOSESERVER=1, COF_ININIT=2, COF_INPROGRESS=4,
+enum { COF_CLOSESERVER=1, COF_ININIT=2, COF_INPROGRESS=4, COF_BROKEN=8,
        THREAD_SPOOL=0, THREAD_POST=1, THREAD_LIMSIZE=1000,
        COM_ARTICLE=0, COM_STAT=1, COM_BODY=2, COM_BODYWVF=3,
        COM_BODYNOSTAT=4, COM_HEAD=5, COM_NOCEMFETCH=6, NCMS_FETCHED=0x40,
        LOG_ERR=3 };
 #define logit(...) ((void)0)
-typedef struct { int mh_Bytes, mh_RError; } Buf;
+typedef struct { int mh_Bytes, mh_RError, mh_NoNL; } Buf;
 typedef struct { int d_Count, d_Type, d_Timeout; const char *d_Id; } Desc;
 typedef struct Connection Connection;
 typedef struct ServReq {
     struct ServReq *sr_Next;
     Connection *sr_CConn, *sr_SConn;
     time_t sr_Time, sr_SentTime;
-    int sr_SpoolOutput, cacheOpen, sr_Denied, sr_MaxPri;
+    int sr_SpoolOutput, cacheOpen, sr_Denied, sr_MaxPri, sr_Ended;
     FILE *sr_Cache;
     const char *sr_MsgId;
 } ServReq;
 struct Connection {
     int co_Flags, co_ArtMode, co_NcmState, co_PrevCrlf;
-    int co_ServerByteCount, co_ServerArticleCount;
+    int co_ServerByteCount, co_ServerArticleCount, co_ServerArticleMiscErrorCount;
     const char *co_State;
     void (*co_Func)(Connection *);
     Desc *co_Desc;
@@ -125,6 +127,8 @@ static void AbortCache(int fd, const char *id, int x) { abort(); }
 static void CommitCache(Connection *c, int x) { abort(); }
 static const char *ArtDeniedReply(Connection *c) { abort(); }
 static void NocemFetchLine(Connection *c, char *buf, int len) { abort(); }
+static const char *notAvailableReply(ServReq *r);
+static void MBFree(Buf *b);
 static void NNFinishSReq(Connection *conn, const char *text, int retry) {
     if (retry || !(conn->co_Flags & COF_CLOSESERVER)) {
         puts("request was finished while its server was still open");
