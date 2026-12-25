@@ -1466,7 +1466,13 @@ main(int ac, char **av)
 #endif
 			switch(desc->d_Type) {
 			case THREAD_LISTEN:
-			    DoListen(desc, CurTime.tv_sec);
+			    /*
+			     * Another listener may have accepted a client in
+			     * this pass: is there still a slot or a worker?
+			     */
+			    if (DOpts.ReaderFeedForks == 0 ||
+				    ReaderSlotsFree() || FeedMayConnect())
+				DoListen(desc, CurTime.tv_sec);
 			    break;
 			case THREAD_DNS:
 			    /*
@@ -2732,10 +2738,24 @@ DnsQDispatch(DnsQList *ql)
 }
 
 /*
- * Make room in SlotQ for one more reader (from the address addr, if not
- * NULL): give up the oldest client that has sent something and then closed
- * its connection.  As long as there is room it keeps its place, because it
- * may only have shut down its sending side and still wait for the answers.
+ * Does the client that waits in dq count for the same maxconnperhost as the
+ * one that desc and dres are about?  As for the sessions: the same address
+ * at the same virtual server.
+ */
+static int
+SlotQSameHost(const DnsQ *dq, const ForkDesc *desc, const DnsRes *dres)
+{
+    return(DnsCacheSameAddr((const struct sockaddr *)&dq->dq_RSin,
+			    (const struct sockaddr *)&desc->d_SaveRSin) &&
+	    strcmp(dq->dq_Res.dr_VServer, dres->dr_VServer) == 0);
+}
+
+/*
+ * Make room in SlotQ for one more reader (one of the same host as desc and
+ * dres are about, if dres is not NULL): give up the oldest client that has
+ * sent something and then closed its connection.  As long as there is room it
+ * keeps its place, because it may only have shut down its sending side and
+ * still wait for the answers.
  *
  * What it sent is unread, so only poll() with POLLRDHUP tells the close, on
  * Linux and FreeBSD.  illumos has the flag, but reports it only once
@@ -2752,7 +2772,7 @@ DnsQDispatch(DnsQList *ql)
 #endif
 
 static int
-SlotQMakeRoom(const struct sockaddr *addr)
+SlotQMakeRoom(const ForkDesc *desc, const DnsRes *dres)
 {
     DnsQ **pdq;
     DnsQ *dq;
@@ -2760,8 +2780,7 @@ SlotQMakeRoom(const struct sockaddr *addr)
     for (pdq = &SlotQ.ql_Head; (dq = *pdq) != NULL; pdq = &dq->dq_Next) {
 	struct pollfd pfd;
 
-	if (!dq->dq_Sent || (addr != NULL &&
-		!DnsCacheSameAddr((struct sockaddr *)&dq->dq_RSin, addr)))
+	if (!dq->dq_Sent || (dres != NULL && !SlotQSameHost(dq, desc, dres)))
 	    continue;
 	pfd.fd = dq->dq_Fd;
 	pfd.events = SLOTQ_CLOSED;
@@ -2779,16 +2798,20 @@ SlotQMakeRoom(const struct sockaddr *addr)
 /*
  * Let a reader for whom there is no slot wait for one.  When there is one,
  * DnsQueueRun() gives the client to a DNS worker again, as dreader.access may
- * have changed by then; the names found now are kept.  Returns 0 if it may
- * not wait: readerdnsqueue readers wait already, descriptors run short, or as
- * many from its address wait as its maxconnperhost allows sessions (a proxy's
- * address stands for many clients and has no such limit), and
- * SlotQMakeRoom() finds none to give up.
+ * have changed by then; the names found now are kept.
+ *
+ * Returns 0 if it may not wait: descriptors run short, readerdnsqueue readers
+ * wait already, or as many of its host as its maxconnperhost allows sessions
+ * (a proxy's address stands for many clients and has no such limit).  At one
+ * of the last two limits it may take the place of another client, see
+ * SlotQMakeRoom().  Over a limit (it was lowered) that would not be enough.
  */
 static int
 SlotQAdd(ForkDesc *desc, const DnsRes *dres)
 {
-    const DnsQ *dq;
+    DnsQ **last;
+    DnsQ **pdq;
+    DnsQ *dq;
     DnsRes res;
     int hlimit = dres->dr_ReaderDef->rd_MaxConnPerHost;
     int n = 0;
@@ -2798,19 +2821,43 @@ SlotQAdd(ForkDesc *desc, const DnsRes *dres)
     else if (hlimit < 0)
 	hlimit = READER_MAXCONNPERHOST;
     for (dq = SlotQ.ql_Head; dq != NULL; dq = dq->dq_Next)
-	n += DnsCacheSameAddr((struct sockaddr *)&dq->dq_RSin,
-				(struct sockaddr *)&desc->d_SaveRSin);
-    if (hlimit && n >= hlimit &&
-	    !SlotQMakeRoom((struct sockaddr *)&desc->d_SaveRSin))
+	n += SlotQSameHost(dq, desc, dres);
+    if (desc->d_FdPend >= DnsQFdCap || DOpts.ReaderDnsQueue == 0 ||
+	    SlotQ.ql_Len > DOpts.ReaderDnsQueue || (hlimit && n > hlimit))
 	return(0);
-    if ((SlotQ.ql_Len >= DOpts.ReaderDnsQueue ||
-	    desc->d_FdPend >= DnsQFdCap) && !SlotQMakeRoom(NULL))
-	return(0);
+    if (hlimit && n == hlimit) {
+	if (!SlotQMakeRoom(desc, dres))
+	    return(0);
+    } else if (SlotQ.ql_Len == DOpts.ReaderDnsQueue) {
+	if (!SlotQMakeRoom(NULL, NULL))
+	    return(0);
+    }
     bzero(&res, sizeof(res));
     res.dr_Lookup = dres->dr_Lookup;
     memcpy(res.dr_RevHost, dres->dr_RevHost, sizeof(res.dr_RevHost));
     res.dr_LookupAddr = dres->dr_LookupAddr;
-    return(DnsQAdd(&SlotQ, desc->d_FdPend, (void *)&desc->d_SaveRSin, &res, 1));
+    memcpy(res.dr_VServer, dres->dr_VServer, sizeof(res.dr_VServer));
+    last = SlotQ.ql_Tail;
+    if (!DnsQAdd(&SlotQ, desc->d_FdPend, (void *)&desc->d_SaveRSin, &res, 1))
+	return(0);
+
+    /*
+     * Its place is that of its arrival, also when its lookup took longer than
+     * those of later clients: the lookups of new clients start in the order
+     * in which they were accepted.
+     */
+    dq = *last;
+    dq->dq_When = desc->d_SendMs;
+    pdq = &SlotQ.ql_Head;
+    while (*pdq != dq && (*pdq)->dq_When <= dq->dq_When)
+	pdq = &(*pdq)->dq_Next;
+    if (*pdq != dq) {
+	*last = NULL;
+	SlotQ.ql_Tail = last;
+	dq->dq_Next = *pdq;
+	*pdq = dq;
+    }
+    return(1);
 }
 
 /*
