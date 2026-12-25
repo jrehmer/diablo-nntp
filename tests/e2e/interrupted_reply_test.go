@@ -21,7 +21,8 @@ import (
 )
 
 // articleServer is a spool server that hands the answer to the nth ARTICLE or HEAD command (from
-// 1) to answer, which returns false to have the connection closed. It listens on ip.
+// 1) to answer, which returns false to have the connection closed. A "mode reader" (flag M of
+// dserver.hosts) goes to answer too, as MODE with n 0. It listens on ip.
 func articleServer(t *testing.T, ip string, answer func(c *fakeserver.Conn, n int32, cmd, id string) bool) (*fakeserver.Server, *atomic.Int32) {
 	t.Helper()
 	asked := &atomic.Int32{}
@@ -32,7 +33,11 @@ func articleServer(t *testing.T, ip string, answer func(c *fakeserver.Conn, n in
 				return
 			}
 			f := strings.Fields(line)
-			if len(f) < 2 || !(strings.EqualFold(f[0], "article") || strings.EqualFold(f[0], "head")) {
+			if strings.EqualFold(line, "mode reader") {
+				if !answer(c, 0, "MODE", "") {
+					return
+				}
+			} else if len(f) < 2 || !(strings.EqualFold(f[0], "article") || strings.EqualFold(f[0], "head")) {
 				_ = c.WriteLines("500 unknown command")
 			} else if !answer(c, asked.Add(1), strings.ToUpper(f[0]), f[1]) {
 				return
@@ -177,9 +182,10 @@ func TestReaderSpoolClosesInsideLine(t *testing.T) {
 }
 
 // TestReaderSpoolClosesEachTime (D-582): a spool server closes the connection inside the reply,
-// each time it is asked, and nothing has gone to the client. The request comes to an
-// end: a 430 after the second time, or the answer of another server. Nothing of the article is
-// in the cache then but the copy of the other server, and the client is in step.
+// each time it is asked, and nothing has gone to the client. The request comes to an end after
+// the second time: a 430, or the answer of the other server, which gets ready during the second
+// request. Nothing of the article is in the cache then but the copy of the other server, and the
+// client is in step.
 func TestReaderSpoolClosesEachTime(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -201,58 +207,116 @@ func TestReaderSpoolClosesEachTime(t *testing.T) {
 					reply := func(cmd, id string) []string {
 						return slices.Concat([]string{map[string]string{"ARTICLE": "220", "HEAD": "221"}[cmd] + " 0 " + id}, head)
 					}
-					bad, asked := articleServer(t, "127.0.0.1", func(c *fakeserver.Conn, _ int32, cmd, id string) bool {
+					wait := func(c <-chan struct{}) {
+						select {
+						case <-c:
+						case <-time.After(60 * time.Second):
+						}
+					}
+					start, ready := make(chan struct{}), make(chan struct{})
+					bad, asked := articleServer(t, "127.0.0.1", func(c *fakeserver.Conn, n int32, cmd, id string) bool {
+						if cmd == "MODE" {
+							return c.WriteLines("200 reader mode") == nil
+						}
 						_ = c.WriteLines(reply(cmd, id)[:tc.lines]...)
 						_, _ = c.Raw().Write([]byte(tc.last))
+						if n == 2 && servers == 2 {
+							wait(ready)
+						}
 						return false
 					})
-					hosts := fmt.Sprintf("127.0.0.1\ts1p%d\n", bad.Port())
+					hosts := fmt.Sprintf("127.0.0.1\ts1p%dM\n", bad.Port())
+					other := &atomic.Int32{}
 					if servers == 2 {
-						good, _ := articleServer(t, "127.0.0.2", func(c *fakeserver.Conn, _ int32, cmd, id string) bool {
+						var good *fakeserver.Server
+						good, other = articleServer(t, "127.0.0.2", func(c *fakeserver.Conn, _ int32, cmd, id string) bool {
+							if cmd == "MODE" {
+								wait(start) // not in service before
+								return c.WriteLines("200 reader mode") == nil
+							}
 							l := reply(cmd, id)
 							if cmd == "ARTICLE" {
 								l = append(append(l, ""), body...)
 							}
 							return c.WriteLines(append(l, ".")...) == nil
 						})
-						hosts += fmt.Sprintf("127.0.0.2\ts2p%d\n", good.Port())
+						hosts += fmt.Sprintf("127.0.0.2\ts2p%dM\n", good.Port())
 					}
 					s := NewReaderSite(t, ReaderOptions{Spool: bad, Config: map[string]string{"readercache": "on"},
 						Files: map[string]string{"dserver.hosts": hosts}})
 					defer keepBusy(t, s)()
+					waitSpoolConnects(t, s, "127.0.0.1")
 					c := s.Reader(t)
 					c.Deadline = 60 * time.Second
+					c.MustSend(cmd + " " + id + "\r\n")
 					want := 430
 					if servers == 2 {
-						testkit.WaitFor(t, 30*time.Second, "the second server", func() bool {
-							return strings.Contains(generalLog(s), "connect(127.0.0.2) 200")
-						})
+						testkit.WaitFor(t, 60*time.Second, "the second request", func() bool { return asked.Load() == 2 })
+						close(start)
+						waitSpoolConnects(t, s, "127.0.0.2")
+						close(ready)
 						want = map[string]int{"ARTICLE": 220, "BODY": 222, "HDR Subject": 225}[cmd]
 					}
-					c.ExpectCmd(want, "%s %s", cmd, id)
+					if code, line, err := c.ReadStatus(); err != nil || code != want {
+						t.Fatalf("%s: %q %v, want %d", cmd, line, err, want)
+					}
 					if servers == 2 {
 						l := c.ReadDotLines()
 						if cmd == "ARTICLE" {
 							_, l = splitArticle(l)
 						}
-						if w := body; cmd != "HDR Subject" && !slices.Equal(l, w) || cmd == "HDR Subject" && (len(l) != 1 || !strings.HasSuffix(l[0], " each time")) {
+						if cmd != "HDR Subject" && !slices.Equal(l, body) || cmd == "HDR Subject" && (len(l) != 1 || !strings.HasSuffix(l[0], " each time")) {
 							t.Errorf("%s: %q", cmd, l)
 						}
 					}
 					c.ExpectCmd(111, "DATE")
-					if n := asked.Load(); servers == 1 && n != 2 || n > 2 {
-						t.Errorf("%d commands at the server that closes, want 2", n)
+					if servers == 2 && cmd != "HDR Subject" { // the whole article is in the cache
+						c.ExpectCmd(220, "ARTICLE %s", id)
+						if h, b := splitArticle(c.ReadDotLines()); len(h) != len(head) || !slices.Equal(b, body) {
+							t.Errorf("ARTICLE after it: header %q, body %q, want %d header lines and %q", h, b, len(head), body)
+						}
+					} else if f := filesBelow(t, s.Dir+"/spool/cache"); len(f) != 0 {
+						t.Errorf("in the cache: %q, want nothing", f)
 					}
-					cached := 0
-					if servers == 2 && cmd != "HDR Subject" {
-						cached = 1
+					if n, m := asked.Load(), other.Load(); n != 2 || m != int32(servers-1) {
+						t.Errorf("%d commands at the server that closes and %d at the other one, want 2 and %d", n, m, servers-1)
 					}
-					testkit.WaitFor(t, 10*time.Second, fmt.Sprintf("%d files in the cache", cached), func() bool {
-						return len(filesBelow(t, s.Dir+"/spool/cache")) == cached
-					})
 				})
 			}
 		}
+	}
+}
+
+// TestReaderSpoolClosesNumberedArticle (D-582): the same for ARTICLE by number with one server.
+// The status line and the header from the overview have gone to the client when the reply is cut
+// in its header, so the end of the request is in the same reply: "(article not available)" in
+// place of the body.
+func TestReaderSpoolClosesNumberedArticle(t *testing.T) {
+	id := msgID(t)
+	spool, asked := articleServer(t, "127.0.0.1", func(c *fakeserver.Conn, _ int32, _, id string) bool {
+		_ = c.WriteLines("220 0 "+id, "Path: e2e.peer!not-for-mail")
+		_, _ = c.Raw().Write([]byte("Subj"))
+		return false
+	})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readercache": "on"}})
+	fed := fakeserver.NewStore()
+	fed.AddGroup("e2e.test", "x")
+	feedReader(t, s, fed, "e2e.test", newArticle(id, "e2e.test", "numbered", "body"))
+	defer keepBusy(t, s)()
+	c := s.Reader(t)
+	waitCount(t, c, "e2e.test", 1)
+	c.Deadline = 60 * time.Second
+	c.ExpectCmd(220, "ARTICLE 1")
+	h, b := splitArticle(c.ReadDotLines())
+	if headerValue(h, "Message-ID") != id || !slices.Equal(b, []string{"(article not available)"}) {
+		t.Errorf("ARTICLE 1: header %q, body %q", h, b)
+	}
+	c.ExpectCmd(111, "DATE")
+	if n := asked.Load(); n != 2 {
+		t.Errorf("%d commands at the spool server, want 2", n)
+	}
+	if f := filesBelow(t, s.Dir+"/spool/cache"); len(f) != 0 {
+		t.Errorf("in the cache: %q, want nothing", f)
 	}
 }
 
