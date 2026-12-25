@@ -227,8 +227,8 @@ main(int ac, char **av)
 	     * The new file keeps the group.  If this user cannot give it that
 	     * group, the old file stays as it is; only group 0 may be lost.
 	     */
-	    if (fo && fstat(tfd, &nst) == 0 && nst.st_gid != st.st_gid &&
-				fchown(tfd, (uid_t)-1, st.st_gid) < 0 && st.st_gid != 0) {
+	    if (fo && (fstat(tfd, &nst) < 0 || (nst.st_gid != st.st_gid &&
+			fchown(tfd, (uid_t)-1, st.st_gid) < 0 && st.st_gid != 0))) {
 		if (errno == EPERM)
 		    fprintf(stderr, "%s was not trimmed.  Its group ID is %lu, and this user is not in that group.  To trim it, run as root: dkp -t %s\n",
 			fileName, (unsigned long)st.st_gid, fileName);

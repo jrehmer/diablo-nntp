@@ -95,7 +95,46 @@ int fclose(FILE *stream) {
 `)
 }
 
-func testDKPTrimFailure(t *testing.T, source string) {
+// The look at the temporary file, for its group, fails with EIO: the file is not trimmed.
+func TestDKPTrimStatFailure(t *testing.T) {
+	if glibcBefore(2, 33) {
+		t.Skip("the shim interposes fstat(), which glibc before 2.33 does not export")
+	}
+	out := testDKPTrimFailure(t, `#define _GNU_SOURCE
+#if defined(__NetBSD__)
+#define REAL_FSTAT "__fstat50"	/* <sys/stat.h> renames fstat() to this */
+#else
+#define REAL_FSTAT "fstat"
+#endif
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+/*FDPATH*/
+#define SHIM(NAME, REAL, ST)							\
+int										\
+NAME(int fd, struct ST *st)							\
+{										\
+    char path[4096];								\
+    fdpath(fd, path, sizeof(path));						\
+    if (strstr(path, "active.kp.tmp") != NULL) { errno = EIO; return -1; }	\
+    return ((int (*)(int, struct ST *))dlsym(RTLD_NEXT, REAL))(fd, st);		\
+}
+SHIM(fstat, REAL_FSTAT, stat)
+#ifdef __GLIBC__	/* the name it has with _FILE_OFFSET_BITS=64 */
+SHIM(fstat64, "fstat64", stat64)
+#endif
+`)
+	if !strings.Contains(out, "Unable to set the group of ") || !strings.Contains(out, "/active.kp.tmp") {
+		t.Errorf("no message about the group: %q", out)
+	}
+}
+
+// testDKPTrimFailure trims with the fault injector and returns the output of dkp.
+func testDKPTrimFailure(t *testing.T, source string) string {
 	t.Helper()
 	if !preloadHost(false) {
 		t.Skip("the local fault injector uses LD_PRELOAD on Linux, FreeBSD and NetBSD")
@@ -137,4 +176,5 @@ func testDKPTrimFailure(t *testing.T, source string) {
 	if err != nil || len(leftovers) != 0 {
 		t.Errorf("temporary files left after failure: %q (%v)", leftovers, err)
 	}
+	return string(out)
 }
