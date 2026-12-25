@@ -55,7 +55,9 @@
 #	       objects.
 #
 #   minfree  : Specify how much space must be free before dexpire is happy
-#	       Size is specified in KB.
+#	       Give the size as a whole number with a unit: k (KB),
+#	       m (MB), g (GB) or t (TB), for example 500m or 1g.
+#	       A number without a unit is in KB.
 #   minfreefiles  : Specify how many files (inodes) need to be free on
 #	       this spool object. WARNING: If some other software is
 #	       using the spool, be careful it doesn't suddenly create
@@ -65,13 +67,14 @@
 #   maxsize  : Specify how much space may be used by this spool object.
 #	       NOTE: dexpire will free space until this target is reached,
 #	       more space than this will be used for a period of time
-#	       between dexpire runs. Specified in KB.
+#	       between dexpire runs. Give the size as for minfree.
 #	       With spooldirs, this is the limit for all N.xx directories
 #	       together. If they are separate partitions, use minfree: it
 #	       is checked for each of them.
 #   keeptime : The amount of time (in seconds) to keep articles on
 #	       this spool. You can use a suffix of 'd', 'h', 'm' to
 #	       specify days, hours or minutes.
+#	       Must be a whole number.
 #   compresslvl: Set a compression level for
 #		 this spool object. This option cannot be changed without
 #		 losing the contents of the spool object, although the
@@ -127,7 +130,8 @@
 #   addgroup	wildmat
 # end
 #
-# maxsize    : Maximum size article allowed in this metaspool
+# maxsize    : Maximum size article allowed in this metaspool.
+#	       Give the size as for minfree in a spool.
 #
 # maxcross   : Maximum number of newsgroups per article allowed in this
 #              metaspool

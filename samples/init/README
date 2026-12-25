@@ -7,7 +7,8 @@ only ever touches its own site.  Edit the options of the daemons there (-p
 pathhost and so on), never in a wrapper.
 
 The wrappers assume the install prefix /news.  With another PREFIX replace
-/news/adm/diablo-ctl (and /news/log/*.pid in the systemd units) by yours, and
+/news/adm/diablo-ctl (and /news/log/*.pid in the systemd units and
+working_directory in the SMF manifests) by yours, and
 give diablo-ctl "-C <prefix>/diablo.config" (put it into the ExecStart and
 ExecStop lines, the SMF exec attributes, diablo_flags in rc.conf, or
 DIABLO_CTL_OPTS): the programs read /news/diablo.config unless they are told
@@ -27,7 +28,8 @@ wrapper would start, stop and check the site in /news.
 		    service diablo start
 		"service diablo check" runs the checks without starting.
 		Settings in rc.conf: diablo_ctl (path of diablo-ctl) and
-		diablo_flags (its options, for example "-f /news/diablo-ctl.conf").
+		diablo_flags (its options, for example "-f /news/diablo-ctl.conf"),
+		and diablo_user (see WHO RUNS THE DAEMONS).
 
   smf/diablo.xml, dreaderd.xml
 		illumos and SmartOS: edit the paths if needed, then
@@ -41,6 +43,82 @@ wrapper would start, stop and check the site in /news.
 		/etc/init.d, chmod 755, then update-rc.d diablo defaults (or
 		your system's tool).  Settings in /etc/default/diablo:
 		DIABLO_CTL and DIABLO_CTL_OPTS.
+
+WHO RUNS THE DAEMONS
+
+The systemd units and the SMF manifests start diablo-ctl and the daemons as the
+user news.  They have one additional right: to open a port below 1024, such as
+119.  Up to 7.0-REL these files started them as root, and the daemon changed to
+the user news as soon as it had opened its port.  The rc.d and SysV scripts
+still do that, and so does root with "diablo-ctl start".
+
+To change a site that was started as root until now:
+
+  1. Stop the daemons with the old unit, manifest or script.
+  2. List the files that are not owned by news:
+		find /news/ ! -user news -print
+     This also searches a spool or log on a separate file system, which can take
+     a while.  Everything in log, run, dqueue and spool must be owned by news,
+     and so must dhistory, dactive.kp and the cache files in /news.  For each of
+     these that is listed, run: chown news:news FILE
+     Check log/general.log in particular: if root started dreaderd 7.0-REL, this
+     file can be owned by root.  If path_log or path_generallog in diablo.config
+     names a place outside /news, check the files there too.
+     diablo-ctl.conf, dbin, adm, samples and man may be owned by root.
+  3. diablo.config and diablo-ctl.conf must be readable by news, or "start" is
+     refused.  Leave /news/diablo-ctl.conf out of both commands if you do not
+     use it.
+		chown root:news /news/diablo.config /news/diablo-ctl.conf
+		chmod 640 /news/diablo.config /news/diablo-ctl.conf
+     If you name another settings file with -f, do the same for that file.
+  4. Put the new file in place of the old one as described above ("systemctl
+     daemon-reload" after the copy, or "svccfg import") and start the daemons.
+     If path_log names another directory, set PIDFile in both systemd units to
+     the corresponding file in that directory.
+     On FreeBSD first do what is said below about mac_portacl.
+
+systemd older than version 229 knows neither AmbientCapabilities nor two numbers
+in LimitNOFILE: leave User, Group and AmbientCapabilities out there, and write
+one number.  The second number of LimitNOFILE is the most that DIABLO_NOFILE in
+diablo-ctl.conf can set.
+
+If DIABLO_NOFILE is higher than the user news can set, "start" is refused.  With
+systemd, raise the second number of LimitNOFILE in the unit.
+
+illumos: the user news can set the limit of open files (DIABLO_NOFILE in
+diablo-ctl.conf) to at most 65536.  For more, run this once as root, with your
+value in place of 131072:
+
+		projadd -K 'process.max-file-descriptor=(priv,131072,deny)' user.news
+
+FreeBSD: if you set diablo_user and dreaderd_user, the scripts start diablo-ctl
+as that user:
+
+		sysrc diablo_user=news dreaderd_user=news
+
+For a port below 1024 the user news then needs mac_portacl(4), which is a
+setting for the whole machine.  In /boot/loader.conf:
+
+		mac_portacl_load="YES"
+
+and in /etc/sysctl.conf, where 8 is the user ID of news ("id -u news"),
+with one entry for each port, separated by commas:
+
+		net.inet.ip.portrange.reservedhigh=0
+		security.mac.portacl.rules=uid:8:tcp:119
+
+If you already use mac_portacl, keep the existing rules and add one entry for
+each Diablo port, both in /etc/sysctl.conf and when setting the rules with
+sysctl.
+
+These files are read at boot.  To apply the settings now, without a reboot:
+
+		kldload mac_portacl
+		sysctl net.inet.ip.portrange.reservedhigh=0
+		sysctl security.mac.portacl.rules=uid:8:tcp:119
+
+With these two settings mac_portacl controls the ports below 1024.  Root can
+open all of them.  Another user can open only the ports that a rule allows.
 
 Order: on a machine with both, diablo starts first and dreaderd stops first (the
 reader may fetch articles from the feeder).

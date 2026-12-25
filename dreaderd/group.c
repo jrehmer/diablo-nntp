@@ -276,6 +276,30 @@ OvCacheEvictOne(void)
 }
 
 /*
+ * OvCacheHasFile() - path is the index of a cached group and names another
+ * group than group (with crc and short md5 names two groups can have the
+ * same file name).  It must not be opened to find that out: a close() of it
+ * drops the fcntl() lock this process holds for the cached group.  -1 with
+ * errno when stat() failed, so that it can be such an index.
+ */
+static int
+OvCacheHasFile(const char *path, const char *group)
+{
+    struct stat st;
+    OverInfo *ov;
+
+    if (stat(path, &st) < 0)
+	return(errno == ENOENT ? 0 : -1);
+    for (ov = OvLruHead; ov; ov = ov->ov_LruNext) {
+	if (ov->ov_Ino == st.st_ino && ov->ov_Dev == st.st_dev &&
+	    ov->ov_Head->oh_Version > 1 &&
+	    strcmp(ov->ov_Head->oh_Gname, group) != 0)
+	    return(1);
+    }
+    return(0);
+}
+
+/*
  * An open() failed with err.  If the process is out of descriptors, close
  * a quarter of the cached groups (at least one) so the caller can retry.
  * Returns the number closed, with errno still err.
@@ -1638,10 +1662,17 @@ again:
 	{
 	    const char *gfname = GFName(group, GRPFTYPE_OVER, 0, 1, iter,
 						&DOpts.ReaderGroupHashMethod);
+	    int cached;
 
 	    snprintf(path, pathSize, "%s/%s", MyGroupHome, gfname);
 	    ov->ov_OFd = -1;
-	    if (create && MakeGroupDirectory(path) == -1) {
+	    if ((cached = OvCacheHasFile(path, group)) > 0) {
+		iter++;
+		goto again;
+	    }
+	    if (cached < 0) {
+		;	/* left closed, and reported below as a failed open */
+	    } else if (create && MakeGroupDirectory(path) == -1) {
 		int e = errno;
 
 		/* a directory above was removed meanwhile: see below */
@@ -1811,6 +1842,8 @@ again:
 		sprintf(tsBuf,"%06d", iter);
 		KPDBWrite(KDBActive, group, "ITER", tsBuf, 0);   
 	    }
+	    ov->ov_Dev = st.st_dev;
+	    ov->ov_Ino = st.st_ino;
 	    ov->ov_Iter = iter;
 	    ov->ov_endNo = endNo;
 	    ov->ov_Size = st.st_size;
@@ -1876,7 +1909,7 @@ static artno_t OverBufArt;
 static int OverBufCount;
 
 /* the record asked for last */
-static OverData *OverLastData;
+static OverInfo *OverLastInfo;
 static artno_t OverLastArt;
 
 /*
@@ -1889,7 +1922,8 @@ static artno_t OverLastArt;
  *	record (openzfs/zfs #14548).
  *
  *	When the articles are asked for in rising order, the records of the
- *	next ones are read with it, up to OVER_READSIZE.  The feed can take a
+ *	next ones are read with it, up to OVER_READSIZE, also when the range
+ *	goes on into the next data file.  The feed can take a
  *	record back when its index record cannot be written whole, and write
  *	another article there (WriteOverview()).  So what is in the buffer is
  *	used only for an index record that is still the same, byte for byte.
@@ -1897,10 +1931,10 @@ static artno_t OverLastArt;
 static const char *
 OverDataRead(OverInfo *ov, OverData *od, const OverArt *rec, artno_t artno, int xpos, int xsize)
 {
-    int ahead = OverLastData == od && artno > OverLastArt &&
+    int ahead = OverLastInfo == ov && artno > OverLastArt &&
 				artno - OverLastArt < OVER_READSLOTS;
 
-    OverLastData = od;
+    OverLastInfo = ov;
     OverLastArt = artno;
 
     if (OverBufData != od || artno < OverBufArt ||
@@ -2928,7 +2962,7 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 			       ((unsigned)zpos[2] & 0xff) << 16 |
 			       ((unsigned)zpos[3] & 0xff) << 24);
 
-		        if (zlen < 256 || zlen > (64 * 1048576)) {
+		        if (zlen == 0 || zlen > (64 * 1048576)) {
 			    logit(LOG_ERR, "Bad zlen %d for gzcat %s/%s",
 			        zlen,
 			        MyGroupHome,
@@ -3095,6 +3129,8 @@ FreeOverInfo(OverInfo *ov)
 	ov->ov_HData = od->od_Next;
 	FreeOverData(od);
     }
+    if (OverLastInfo == ov)
+	OverLastInfo = NULL;
     if (ov->ov_Head)
 	xunmap((void *)ov->ov_Head, ov->ov_Size);
     if (ov->ov_OFd >= 0) {
@@ -3115,8 +3151,6 @@ FreeOverData(OverData *od)
 {
     if (OverBufData == od)
 	OverBufData = NULL;
-    if (OverLastData == od)
-	OverLastData = NULL;
     if (od->od_HMapBase) {
 	xunmap((void *)od->od_HMapBase, od->od_HMapBytes);
 	od->od_HMapBase = NULL;

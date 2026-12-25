@@ -1282,9 +1282,9 @@ func TestReaderLargeArtnumsSlaveOrder(t *testing.T) {
 }
 
 // newGzBlockSite: Xref slave mode, dreader.access access ("" = the default). C = 2^31+1 is fed
-// (its header padded: a .gz of under 256 bytes is refused), dreaderd is stopped, C's data file is
-// gzipped in place of the plain one, and dreaderd started again. It returns the site, whose ids
-// are C's and D's (D = C+1, not fed), and D's article.
+// (its header padded: before D-625 a .gz of under 256 bytes was refused), dreaderd is stopped,
+// C's data file is gzipped in place of the plain one, and dreaderd started again. It returns the
+// site, whose ids are C's and D's (D = C+1, not fed), and D's article.
 func newGzBlockSite(t *testing.T, access string) (*largeSite, []string) {
 	t.Helper()
 	const c int64 = 1<<31 + 1
@@ -1372,7 +1372,8 @@ func TestReaderLargeArtnumsGzReadLate(t *testing.T) {
 }
 
 // xrefOverviewArticle makes an article numbered by the site's Xref master. Its padding
-// makes the uncompressed overview block long enough for the reader's gzip loader.
+// makes the uncompressed overview block at least 256 bytes long: before D-625 the reader
+// refused a shorter one in a .gz.
 func xrefOverviewArticle(id string, no int64) []string {
 	return append([]string{fmt.Sprintf("Xref: %s e2e.test:%d", PathHost, no),
 		"X-Pad: " + strings.Repeat("x", 400)},

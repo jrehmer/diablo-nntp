@@ -43,7 +43,7 @@ Prototype int HistoryLookup(const char *msgid, History *h);
 Prototype int HistoryLookupByHash(hash_t hv, History *h);
 Prototype HistIndex HistoryPosLookupByHash(hash_t hv, History *h);
 Prototype int HistoryAdd(const char *msgid, History *h);
-Prototype int HistoryStore(History *h);
+Prototype int HistoryStore(History *h, const History *old);
 Prototype int HistoryStoreExp(History *h, HistIndex index);
 Prototype int HistoryExpire(const char *msgid, History *h, int unexp);
 Prototype void PrintHistory(History *h);
@@ -1160,14 +1160,24 @@ HistoryAdd(const char *msgid, History *h)
     return(r);
 }
 
+/* Are two records of one Message-ID the same, but for the link? */
+static int
+sameRecord(const History *a, const History *b)
+{
+    return(a->gmt == b->gmt && a->iter == b->iter && a->exp == b->exp &&
+	a->boffset == b->boffset && a->bsize == b->bsize);
+}
+
 /*
  * Replace the record of h->hv with *h, under its chain lock.  The link
  * and an expired flag on disk are kept: *h can be an old copy, read
- * before the history was replaced or the record was expired.  Returns
- * 1 when stored, 0 when not found, -1 when the lock failed (errno).
+ * before the history was replaced or the record was expired.  With old,
+ * only a record that is still *old is replaced (or that is *h already:
+ * dhisexpire can have copied it after the first try).  Returns 1 when
+ * stored, 0 when there is no such record, -1 when the lock failed (errno).
  */
 int
-HistoryStore(History *h)
+HistoryStore(History *h, const History *old)
 {
     HistIndex index;
     History th;
@@ -1178,6 +1188,9 @@ HistoryStore(History *h)
 	if ((chainlock = lockChain(h->hv)) < 0)
 	    return(-1);
 	index = HistoryPosLookupByHash(h->hv, &th);
+	if (index != (HistIndex)-1 && old != NULL &&
+			!sameRecord(&th, old) && !sameRecord(&th, h))
+	    index = (HistIndex)-1;
 	if (index != (HistIndex)-1) {
 	    History nh = *h;
 

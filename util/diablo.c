@@ -6498,7 +6498,7 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 	p = *base;
 	bcopy(&tah, p, tah.HeadLen);
 	p += tah.HeadLen;
-	if (SpoolGunzip(fd, zoff, p, tah.ArtLen) < 0) {
+	if (SpoolGunzip(fd, zoff, &tah, p, NULL) < 0) {
 	    logit(LOG_ERR, "Error uncompressing article in %s@%d (artlen %u)\n",
 		fname, (int)h->boffset, (unsigned int)tah.ArtLen);
 	    free(*base);

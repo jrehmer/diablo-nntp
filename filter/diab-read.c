@@ -120,8 +120,8 @@ diab_read(char *namepos, char *buf, int szbuf)
 			    (size_t)ah.ArtLen + sizeof(ah) != (size_t)size ||
 			    size >= szbuf)
 				return(-1);
-			if (SpoolGunzip(fd, (off_t)offset + sizeof(ah),
-					buf + sizeof(ah), (int)ah.ArtLen) < 0)
+			if (SpoolGunzip(fd, (off_t)offset + sizeof(ah), &ah,
+					buf + sizeof(ah), NULL) < 0)
 				return(-1);
 			buf[size] = '\0';
 			return((int)ah.ArtLen);

@@ -51,7 +51,7 @@ The native walk covers every active group, including empty groups. When the
 active range exceeds the number of index slots, it visits existing data
 blocks and skips the gaps between them. Missing,
 cancelled, expired, track-only and age-hidden rows remain holes. The exporter
-uses the default legacy point-read rules, including a 256 byte to 64 MiB
+uses the default legacy point-read rules, including a 1 byte to 64 MiB
 uncompressed size range for gzip extents. It warns and skips rows from
 extents outside that range. It reports unsupported index headers.
 Conversion and verification fail if a nonempty active range lacks
