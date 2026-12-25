@@ -461,14 +461,14 @@ The replacement of an article through Supersedes: is not checked.
 does not change the limit of dreaderd.
 .PP
 The age counts when the message reaches dreaderd.
-If dreaderd was down for longer than
-.BR feedermaxacceptage ,
-it ignores the cancels that waited at the feeder.
+After an outage, dreaderd ignores queued cancels whose Date: is outside the
+limit when they arrive.
 To carry them out, set this option to off before dreaderd starts.
 If dreaderd is running, stop it first with
 .BR "drcmd exit" .
 The queue then waits at the feeder.
-A message that was ignored is not carried out later.
+If dreaderd accepted the message (235 or 239), changing this option later does
+not make it carry out the skipped action.
 dreaderd reads this option only when it starts.
 After a change of feedermaxacceptage, strictdate or remember, restart
 dreaderd, so that all its processes use the new value for this check.
