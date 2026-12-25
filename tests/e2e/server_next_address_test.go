@@ -558,6 +558,63 @@ func TestServerNextAddressBadAnswer(t *testing.T) {
 	}
 }
 
+// TestServerNextAddressBadNumber: ARTICLE by number, after a quiet minute as in
+// TestServerNextAddressBadAnswer. The client gets the 220 and the headers from the overview as
+// soon as the bad server has sent its 220; that server closes before the first line of the body.
+// Expected: the request is asked again at the first address, where a server is up by then, so the
+// client gets one 220 and the whole body. Fails on main: the second address is never tried.
+func TestServerNextAddressBadNumber(t *testing.T) {
+	seen := make(chan struct{}) // the client has the headers
+	bad := fakeserver.New(t, fakeserver.Options{Handler: func(f *fakeserver.Conn) {
+		for {
+			line, err := f.ReadLine()
+			if err != nil {
+				return
+			}
+			if w := strings.Fields(line); len(w) > 1 && strings.EqualFold(w[0], "article") {
+				_, _ = fmt.Fprintf(f.Raw(), "220 0 %[1]s article\r\nPath: x\r\nNewsgroups: e2e.test\r\nMessage-ID: %[1]s\r\nSubject: next address\r\n\r\n", w[1])
+				f.Wait(seen)
+				return
+			}
+			_ = f.WriteLines("500 what?")
+		}
+	}})
+	port := bad.Port()
+	free6(t, port)
+	st := fakeserver.NewStore()
+	st.AddGroup("e2e.test", "e2e test group")
+	s, id := nextAddrReader(t, st, port, "", "::1", "127.0.0.1")
+	testkit.WaitFor(t, 60*time.Second, "a connection to the second address", func() bool { return bad.Accepted() > 0 })
+	time.Sleep(60 * time.Second)
+	serveAt(t, fakeserver.Options{Addr: net.JoinHostPort("::1", strconv.Itoa(port)), Store: st})
+
+	c, err := net.Dial("tcp", s.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(100 * time.Second))
+	_, _ = c.Write([]byte("GROUP e2e.test\r\nARTICLE 1\r\n"))
+	got, buf, told := "", make([]byte, 65536), false
+	for !strings.HasSuffix(got, "\r\n.\r\n") {
+		n, err := c.Read(buf)
+		got += string(buf[:n])
+		if !told && strings.Contains(got, "\r\nSubject: next address\r\n") && strings.Contains(got, "\r\n\r\n") {
+			told = true
+			close(seen)
+		}
+		if err != nil {
+			break
+		}
+	}
+	if !told || strings.Count(got, "\r\n220 ") != 1 || !strings.Contains(got, "\r\n\r\nbody of "+id+"\r\n.\r\n") {
+		t.Errorf("the client got %q, want one 220 and the body", got)
+	}
+	if n := bad.Accepted(); n != 1 {
+		t.Errorf("%d connections to the bad server, want 1:\n%s", n, strings.Join(serverLog(s), "\n"))
+	}
+}
+
 // TestServerNextAddressBadPost: as TestServerNextAddressBadAnswer after a quiet minute, for the
 // outgoing ('o') server: the one at the second address answers IHAVE, or the article, with 400
 // and closes. The client gets a 441, the post is not sent again, and the next post goes to the

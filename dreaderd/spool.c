@@ -114,6 +114,8 @@ spoolReplyEnded(Connection *conn, int begun)
 {
     ServReq *sreq = conn->co_SReq;
 
+    if (begun)
+	forgetServerAddr(conn);		/* asked again: at another address first */
     if (!begun || sreq->sr_CConn == NULL || sreq->sr_SpoolOutput ||
 	    conn->co_RMBuf.mh_RError || sreq->sr_Ended++ == 0) {
 	NNServerTerminate(conn);
