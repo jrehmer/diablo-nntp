@@ -212,7 +212,12 @@ header; an older dreaderd reads the size alone.
 The line count comes from the queue entry
 .RB ( L\fIlines\fP ,
 written by diablo when the article came in), so the body lines are not
-counted again, but the whole article is read from the spool;
+counted again, and dnewslink normally reads only the first 4096 bytes of the
+article from the spool, or all its headers if they are longer (the whole
+article if it is a control message, is stored compressed or without a spool
+header, or needs its lines counted for
+.BR \-L ,
+with neither a count in the queue entry nor a Lines: header);
 for an entry without one (an older diablo, or a file made by hand)
 dnewslink sends the size alone.
 With
