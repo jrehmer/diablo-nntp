@@ -951,6 +951,7 @@ TestLocalspoolHeaderEndPastFile 0.13
 TestLocalspoolHeaderEndReadError 0.20
 TestLocalspoolHeaderEndSameBytes 4.88
 TestLocalspoolHeaderedRecordFallsBack 0.05
+TestLocalspoolPathXrefWhole 3.00
 TestLocalspoolReadError 4.30
 TestLogNoBlankLines 0.33
 TestLongPgpKeyAndSignature 0.09
@@ -1071,6 +1072,7 @@ TestOverviewResizeReleasesExclusiveLock 0.43
 TestOverviewRewriteContinuesAfterNumberAssigned 0.51
 TestOverviewRewriteKeepsDataDuringExpiry 1.25
 TestOverWideRangeDoesNotBlock 0.82
+TestOverviewReadAheadNextDataFile 0.09
 TestPaddedBase64GatewayFooter 0.08
 TestParsedateNoReadPastBuffer 0.27
 TestParseDateRFC 0.09
@@ -1300,6 +1302,8 @@ TestReaderOverviewLockFailure 0.49
 TestReaderOverviewPointAndMessageIDBound 0.11
 TestReaderOverviewRangeContinuation 0.10
 TestReaderOverviewRecordGone 14.00
+TestReaderPathXrefBareLF 1.00
+TestReaderPathXrefWhole 4.00
 TestReaderPerlAuth 0.13
 TestReaderPerlAuthFullCode 0.08
 TestReaderPidsFromLog 0.00
