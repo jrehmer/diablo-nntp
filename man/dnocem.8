@@ -234,13 +234,18 @@ in diablo's home (with dnocem's
 .B \-C
 when one is given) with the Message-IDs whose history entry has a spool
 location on its standard input; its output goes to dnocem's.  Off unless
-given: rewriting spool files while diablo writes to them is not
-recommended (see
+given.
+An article stays in the spool when diablo still writes to its spool file,
+or when removing it would move an article that is kept (see
 .BR dcancel (8)).
-Articles stay in the spool until they expire there when removing them
-would move an article that is kept; with
+With
 .B \-h
-that is no error.
+this is no error.  dnocem does not try again, and the article stays until it
+expires.  Without
+.B \-h
+it is an error.  With
+.B \-Q
+the notice is then kept and tried again at the next run.
 .PP
 The feeder actions need the history; dnocem refuses them when there is no
 history file.

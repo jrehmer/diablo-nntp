@@ -744,11 +744,17 @@ typedef struct Connection {
 #endif /*BIG_MBUF*/
 
 /*
- * longest line (newline included) accepted from a client.  Commands are
- * short and article lines are bounded in practice, so this only stops a
- * client that sends data without ever ending the line.
+ * longest line (newline included) accepted from a client as a command.
+ * Commands are short, so this only stops a client that sends data without
+ * ever ending the line.  A line of an article can be longer: ArtMaxLine().
  */
 #define CLIENT_MAXLINE	(1024 * 1024)
+
+/*
+ * ArtMaxLine() where the option that limits the article is 0 (any size), as
+ * NocemMaxArt() has it: a line that never ends must stop somewhere.
+ */
+#define ARTLINE_ANYSIZE	(256 * 1024 * 1024)
 
 #define COM_ARTICLE	0
 #define COM_BODY	1

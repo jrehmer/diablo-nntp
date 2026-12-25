@@ -27,9 +27,10 @@ Prototype int	NWriteServAct;
 Prototype time_t ServerConnectDue;
 
 /*
- * Longest line taken from a spool server (newline included).  A longer
- * one makes MBReadLine() report EOF and the connection is dropped, so a
- * broken or hostile server cannot make us buffer without end.
+ * Longest line taken from a server (newline included), except in the text
+ * of an article: ArtMaxLine().  A longer one makes MBReadLine() report EOF
+ * and the connection is dropped, so a broken or hostile server cannot make
+ * us buffer without end.
  */
 #define SERVER_MAXLINE	(1024 * 1024)
 
@@ -81,7 +82,8 @@ static int PostServersAway;
  * the connection is lost.  An address has worked when its connection is still
  * in order CONNECT_WAIT seconds after its set-up (NNServerIdle()): neither
  * the greeting nor an answer is enough, as a server can close after them.  A
- * request that fails on it makes it forgotten again (forgetServerAddr()).
+ * request that fails on it makes it forgotten again (forgetServerAddr()),
+ * but not an article with a line longer than we take (NNServerTerminate()).
  * Without such an address the next connection begins with the resolver's
  * order.
  *
@@ -1661,6 +1663,9 @@ NNServerIdle(Connection *conn)
     conn->co_Func  = NNServerIdle;
     conn->co_State = "sidle";
 
+    MBRelease(conn);
+    conn->co_RMBuf.mh_MaxLine = SERVER_MAXLINE;	/* no article comes now */
+
     /*
      * A reply that was out of step (COF_BROKEN) may have left lines unread:
      * the next request would take them for its reply.  Close instead.
@@ -1716,18 +1721,30 @@ void
 NNServerTerminate(Connection *conn)
 {
     ServReq *sreq;
+    int longLine;		/* in the article itself, not before it */
 
     if ((conn->co_Flags & COF_CLOSESERVER) == COF_CLOSESERVER)
 	return;
 
     conn->co_Flags |= COF_CLOSESERVER;
+    if (conn->co_RMBuf.mh_RError && conn->co_SReq != NULL &&
+	    (conn->co_Flags & COF_INPROGRESS) &&
+	    conn->co_Desc->d_Type == THREAD_SPOOL)
+	logit(LOG_ERR, "spool server %s: the reply for %s has a line longer than %d bytes, closing it (%s)",
+	    conn->co_Desc->d_Id, conn->co_SReq->sr_MsgId, conn->co_RMBuf.mh_MaxLine,
+	    (conn->co_Func == NNSpoolResponse1 || conn->co_Func == NNGetLocal1) ? "limit for a line before the article" :
+	    ArtMaxLineName(0));
     /*
      * The request ends here, with a part of the article or without its client.
      * One without any reply is asked again and needs no such care: the next
      * connection gets it at once, before its address can be remembered.  For a
-     * cut reply see spoolReplyEnded().
+     * cut reply see spoolReplyEnded().  An article with a line longer than we
+     * take is the same at every address: the address has worked and is kept.
      */
-    if ((sreq = conn->co_SReq) != NULL &&
+    longLine = conn->co_RMBuf.mh_RError && (conn->co_Flags & COF_INPROGRESS) &&
+	conn->co_Desc->d_Type == THREAD_SPOOL &&
+	conn->co_Func != NNSpoolResponse1 && conn->co_Func != NNGetLocal1;
+    if ((sreq = conn->co_SReq) != NULL && !longLine &&
 	    (sreq->sr_CConn == NULL || sreq->sr_SpoolOutput || conn->co_RMBuf.mh_RError))
 	forgetServerAddr(conn);
     if ((sreq = conn->co_SReq) && sreq->sr_CConn && sreq->sr_SpoolOutput) {
@@ -1740,7 +1757,7 @@ NNServerTerminate(Connection *conn)
 	    (conn->co_Flags & COF_INPROGRESS) &&
 	    conn->co_Desc->d_Type == THREAD_SPOOL) {
 	/*
-	 * The article has a line longer than SERVER_MAXLINE.  Asked again
+	 * The reply has a line longer than we take.  Asked again
 	 * the server would send the same line: the client gets its answer
 	 * now, and nothing of what waits in co_ArtBuf.
 	 */

@@ -32,12 +32,15 @@ HistoryList *CancelList = NULL;
 int CancelCount = 0;
 int HistoryFailed = 0;	/* a history update failed: exit 1 */
 int SpoolFailed = 0;	/* a spool operation failed: exit 1 */
-int SpoolRefused = 0;	/* a retained article would move: exit 2 unless an error wins */
+int InputFailed = 0;	/* the input was not read to its end: exit 1 */
+int SpoolRefused = 0;	/* a spool file is in use or a retained article would move:
+			   exit 2 unless an error wins */
 int RewriteCount = 0;
 int RemoveCount = 0;
 int ReaderCount = 0;
 int UnExpire = 0;
 KPDB *KDBActive;
+artno_t GroupBegNo;	/* lowest number of the group, from CancelOverArt() */
 
 void
 Usage(void)
@@ -64,7 +67,9 @@ int
 main(int ac, char **av)
 {
     int n;
-    char buf[32768];
+    char *buf = NULL;
+    size_t bufSize = 0;
+    ssize_t len;
     char *msgid;
     FILE *inputFile = NULL;
     History h;
@@ -149,7 +154,18 @@ main(int ac, char **av)
 
     if (inputFile == NULL)
 	inputFile = stdin;
-    while (fgets(buf, sizeof(buf), inputFile) != NULL) {
+    /* a whole line, whatever its length: a part of it could name another article */
+    while ((len = getline(&buf, &bufSize, inputFile)) > 0) {
+	if (buf[len - 1] == '\n')
+	    buf[--len] = 0;
+	else if (!feof(inputFile))
+	    break;			/* cut off by a read error */
+	if (len > 0 && buf[len - 1] == '\r')
+	    buf[--len] = 0;
+	if (ReaderCancel && strlen(buf) < (size_t)len) {
+	    printf("Invalid line, a NUL byte follows %s\n", buf);
+	    continue;
+	}
 	msgid = buf;
 	while (isspace((unsigned char)*msgid))
 	    msgid++;
@@ -197,13 +213,17 @@ main(int ac, char **av)
 	if (ReaderCancel)
 	    CancelReader(msgid);
     }
+    if (!feof(inputFile)) {
+	fprintf(stderr, "Cannot read the input: %s\n", strerror(errno));
+	InputFailed = 1;
+    }
     PrintCancelList();
     if (SpoolCancel && ForReal)
 	RewriteFiles();
     if (VerboseOpt)
 	printf("Rewrote %d spool files with %d articles removed\n",
 						RewriteCount, RemoveCount);
-    if (HistoryFailed || SpoolFailed)
+    if (HistoryFailed || SpoolFailed || InputFailed)
 	exit(1);
     exit(SpoolRefused ? 2 : 0);
 }
@@ -305,7 +325,9 @@ CancelReader(char *grpinfo)
 {
 	OverInfo *ov;
 	char *group;
+	char *end;
 	artno_t artno;
+	int r;
 
 	group = strchr(grpinfo, ':');
 	if (group == NULL) {
@@ -313,14 +335,24 @@ CancelReader(char *grpinfo)
 		return;
 	}
 	*group++ = '\0';
-	artno = atoll(group);
+	errno = 0;
+	artno = strtoll(group, &end, 10);
+	if (!isdigit((unsigned char)*group) || *end != '\0' || errno != 0) {
+		printf("Invalid article number in %s:%s\n", grpinfo, group);
+		return;
+	}
 	group = grpinfo;
 	if (!ForReal) {
 	    printf("Would cancel %lld in %s\n", (long long)artno, group);
 	    return;
 	}
 	ov = GetOverInfo(group);
-	if (CancelOverArt(ov, artno)) {
+	r = CancelOverArt(ov, artno);
+	if (r < 0) {
+		printf("Unable to cancel %lld in %s: not in the group's range %lld-%lld\n",
+		    (long long)artno, group, (long long)GroupBegNo,
+		    (long long)ov->ov_endNo);
+	} else if (r > 0) {
 		printf("%lld in %s cancelled\n", artno, group);
 	} else {
 		printf("Unable to cancel %lld in %s\n", artno, group);
@@ -504,6 +536,7 @@ rewriteFile(HistoryList *hl_file)
     hash_t hv;
     HistoryList *pend = NULL;	/* history entries to store after the rename */
     HistoryList *pl;
+    struct stat sb;
     
     /*
      * Get the article filename and open it
@@ -512,7 +545,8 @@ rewriteFile(HistoryList *hl_file)
 
     printf("Rewriting: %s\n", opath);
 
-    if ((oldf = open(opath, O_RDONLY)) == -1) {
+again:
+    if ((oldf = open(opath, O_RDWR)) == -1) {	/* a write lock needs it */
 	if (errno == ENOENT) {
 	    /*
 	     * No such file (dexpire removes whole spool directories and
@@ -525,6 +559,36 @@ rewriteFile(HistoryList *hl_file)
 	fprintf(stderr, "Cannot open %s : %s\n", opath, strerror(errno));
 	SpoolFailed = 1;
 	return;
+    }
+
+    /*
+     * Take the lock that diablo holds on a spool file while it may append
+     * to it (see ArticleFile()), and keep it until the new file is in
+     * place.  Without it, an article that diablo adds between our copy and
+     * the rename is lost.  A diablo that opened the old file meanwhile
+     * finds it removed once it has the lock, and takes another one.
+     */
+    if (xflock(oldf, XLOCK_EX|XLOCK_NB) < 0) {
+	if (errno == EAGAIN || errno == EACCES) {
+	    fprintf(stderr, "Refusing to rewrite %s: diablo still writes to it; spool file unchanged\n",
+								opath);
+	    SpoolRefused = 1;
+	} else {
+	    fprintf(stderr, "Cannot lock %s : %s\n", opath, strerror(errno));
+	    SpoolFailed = 1;
+	}
+	close(oldf);
+	return;
+    }
+    if (fstat(oldf, &sb) < 0) {
+	fprintf(stderr, "Cannot check %s : %s\n", opath, strerror(errno));
+	close(oldf);
+	SpoolFailed = 1;
+	return;
+    }
+    if (sb.st_nlink == 0) {
+	close(oldf);		/* replaced or removed before we had the lock */
+	goto again;
     }
 
     /*
@@ -684,8 +748,7 @@ rewriteFile(HistoryList *hl_file)
 	    h.iter = (uint16)-1;
 	    h.boffset = 0;
 	    h.bsize = 0;
-	    h.gmt = 0;
-	    h.exp |= EXPF_EXPIRED;
+	    h.exp |= EXPF_EXPIRED;	/* gmt stays, dhisexpire needs it */
 	    removed++;
 
 	    /* Store the cancellation only after installation, also for -s. */
@@ -700,7 +763,6 @@ rewriteFile(HistoryList *hl_file)
 	    pend = pl;
 	}
     }
-    close(oldf);
     if (close(newf) < 0) {
 	/*
 	 * A failed close can mean that the copy is incomplete (EIO, a
@@ -712,7 +774,6 @@ rewriteFile(HistoryList *hl_file)
     }
     if (eof == 1) {
 	if (ForReal) {
-	    struct stat sb;
 	    if (stat(npath, &sb) == 0 && sb.st_size == 0) {
 		/* every article was cancelled: the old file goes */
 		if (remove(npath) < 0) {
@@ -754,6 +815,7 @@ rewriteFile(HistoryList *hl_file)
 	else
 	    SpoolFailed = 1;
     }
+    close(oldf);		/* and the lock with it */
 }
 
 void
@@ -1012,7 +1074,58 @@ GetOverArt(OverInfo *ov, artno_t artno, off_t *ppos)
 }
 
 /*
- * CancelOverMsgId() - cancel overview by message-id given article number.
+ * RecordIsArticle() - whether the record oa, on the slot of artNo, is the
+ *		       article artNo.  Above 2^31 it may be one of a number
+ *		       k * 2^31 below (OverHeaderIsArticle(), D-344).  A
+ *		       trackonly one holds the number (WriteOverview()).
+ */
+static int
+RecordIsArticle(OverInfo *ov, const OverArt *oa, artno_t artNo)
+{
+    const char *gfname;
+    char *buf;
+    gzFile gz;
+    int fd;
+    int r = 0;
+
+    if (!OA_ARTNOEQ(artNo, oa->oa_ArtNo) || !OA_ARTVALID(oa))
+	return(0);
+    if (oa->oa_SeekPos == -1 && oa->oa_Bytes == 0)
+	return(oa->oa_Lines == OA_ARTNOSET(artNo) &&
+	       oa->oa_ArtSize == (artNo >> 31) + INT_MIN);
+    if (artNo <= OA_ARTNOMASK + 1)
+	return(1);
+    if (oa->oa_SeekPos < 0 || oa->oa_Bytes <= 0 ||
+	(buf = malloc(oa->oa_Bytes)) == NULL)
+	return(0);
+    gfname = GFName(ov->ov_Group, GRPFTYPE_DATA,
+		    artNo & ~(artno_t)ov->ov_DataEntryMask, 1, ov->ov_Iter,
+		    &DOpts.ReaderGroupHashMethod);
+    if ((fd = xopen(O_RDONLY, 0, "%s/%s", PatExpand(GroupHomePat), gfname)) < 0)
+	fd = xopen(O_RDONLY, 0, "%s/%s.gz", PatExpand(GroupHomePat), gfname);
+    if (fd >= 0 && (gz = gzdopen(fd, "rb")) == NULL)
+	close(fd);
+    else if (fd >= 0) {
+	r = gzseek(gz, oa->oa_SeekPos, SEEK_SET) == oa->oa_SeekPos &&
+	    gzread(gz, buf, oa->oa_Bytes) == oa->oa_Bytes &&
+	    OverHeaderIsArticle(buf, oa->oa_Bytes, ov->ov_Group, artNo,
+							oa->oa_MsgHash);
+	gzclose(gz);
+    }
+    free(buf);
+    return(r);
+}
+
+/*
+ * CancelOverArt() - cancel overview by article number.  Returns 1 if it did,
+ *		     0 if there is no such article, -1 if artNo is not in the
+ *		     group's range, GroupBegNo to ov->ov_endNo.
+ *
+ * The index keeps 31 bits of a number, so one outside the range that
+ * dreaderd reads can match the record of another article.  The active
+ * record stays locked until the slot is written (its lock first, as in
+ * dreaderd): NE is raised before an article takes a slot, so none can
+ * take this one after the range was checked.
  */
 
 int 
@@ -1023,14 +1136,31 @@ CancelOverArt(OverInfo *ov, artno_t artNo)
     if (ov != NULL) { 
 	off_t ovpos = 0;
 	const OverArt *oa;
+	const char *rec;
+	int recLen;
 
+	if ((rec = KPDBReadRecord(KDBActive, ov->ov_Group, KP_LOCK, &recLen)) == NULL)
+	    return(0);
+	GroupBegNo = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
+	ov->ov_endNo = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
+	/* as ArtNoWindow() in dreaderd: no two numbers 2^31 apart */
+	if (ov->ov_endNo > LLONG_MIN + 0x7FFFFFFFLL &&
+				GroupBegNo < ov->ov_endNo - 0x7FFFFFFFLL)
+	    GroupBegNo = ov->ov_endNo - 0x7FFFFFFFLL;
+	if (artNo < GroupBegNo || artNo > ov->ov_endNo) {
+	    KPDBUnlock(KDBActive, rec);
+	    return(-1);
+	}
 	if (hflock(ov->ov_OFd, 0, XLOCK_EX) < 0) {
+	    int error = errno;
+
+	    KPDBUnlock(KDBActive, rec);
 	    fprintf(stderr, "%s: overview lock failed: %s\n",
-					ov->ov_Group, strerror(errno));
+					ov->ov_Group, strerror(error));
 	    return(0);
 	}
 	oa = GetOverArt(ov, artNo, &ovpos);
-	if (OA_ARTNOEQ(artNo, oa->oa_ArtNo)) {
+	if (RecordIsArticle(ov, oa, artNo)) {
 	    OverArt copy = *oa;
 
 	    copy.oa_ArtNo = -1;		/* CANCELED! */
@@ -1039,6 +1169,7 @@ CancelOverArt(OverInfo *ov, artno_t artNo)
 		r = 1;
 	}
 	hflock(ov->ov_OFd, 0, XLOCK_UN);
+	KPDBUnlock(KDBActive, rec);
     }
     return(r);
 }

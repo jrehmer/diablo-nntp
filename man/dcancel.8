@@ -62,8 +62,18 @@ history is copied at its original offset without adding a history entry.
 Removing only final articles or emptying
 a file is allowed when no retained article moves.  An emptied file is
 removed, and history entries are updated after a successful rewrite or
-removal.  Rewriting spool
-files while diablo is writing to them is not recommended.
+removal.
+.PP
+A spool file that diablo still has open for writing is refused too.
+dcancel says "diablo still writes to it" and goes on with the other
+files.  It says the same when another dcancel is rewriting the file.  On a
+busy connection diablo normally closes the file after 10 to 20 minutes.
+On a quiet connection it closes it after 10 seconds.  Give the Message-ID to
+.B dcancel \-s
+again later.  By then diablo may have added articles after it in the
+file.  Then dcancel refuses the file, because those articles would move.
+While dcancel rewrites a file, diablo writes new articles to another one.
+.PP
 If the feeder reuses a removed article's offset in the same spool file,
 an outgoing queue entry for the removed article can point to the new one.
 .B \-a
@@ -75,7 +85,11 @@ queued for an outgoing feed may still be sent.
 .B \-r
 cancels the article in the reader's overview (header index) for the
 group, so dreaderd no longer lists or serves it there.  It does not touch
-the feeder.
+the feeder.  The number must be a whole decimal number within the group's
+range (NB to NE in the reader's active file).  When NE is more than
+2147483647 above NB, the range begins at NE \- 2147483647, as for
+.BR dreaderd .
+dcancel reports any other number and cancels nothing for that line.
 .SH OPTIONS
 .TP
 .B \-a
@@ -99,7 +113,9 @@ history, spool files or reader overview.
 .B \-n
 Report the cancellations requested without changing the history,
 spool or reader overview.  With \fB\-a\fP or \fB\-s\fP, list candidate
-spool files without checking whether a retained article would move.
+spool files without checking whether diablo still writes to one or a
+retained article would move.  With \fB\-r\fP, the group's range is not
+checked.
 .TP
 .BR \-v [\fIn\fP]
 Be more verbose, optionally with a level.
@@ -115,9 +131,10 @@ Print the version and exit.
 .SH "EXIT STATUS"
 0 if there was no error or refusal.  1 for an illegal option, argument
 or option combination,
+when the input could not be read to its end,
 when a history entry could not be updated, when the spool directory could
 not be entered, and when a spool file could not be rewritten: it could
-not be opened, the new file could not be created, an article in it could
+not be opened, locked or checked, the new file could not be created, an article in it could
 not be read, uncompressed or written, or had no Message-ID, or the
 rewritten file could not be renamed into place
 (or the emptied one removed).  If a selected article cannot be
@@ -126,14 +143,15 @@ The old file then stays as it was, and
 its articles are not removed.  These spool failures do not undo history
 cancellation already done by \fB\-a\fP.
 .PP
-2 when at least one spool file was left unchanged because a retained
-article would move and no other error occurred.  This applies with
+2 when at least one spool file was left unchanged because diablo
+still writes to it or a retained article would move, and no other error
+occurred.  This applies with
 or without \fB\-h\fP, including \fB\-a\fP.  An error that gives
 status 1 takes precedence over a refusal in any file.
 .PP
 An input Message-ID not found in the initial history lookup, and a
 .B \-r
-line that cannot be cancelled, do not change it.
+line that cancels nothing, also one with an invalid number, do not change it.
 Nor does a spool file that no longer exists (as when
 .I dexpire
 has removed its directory): dcancel prints "Already removed:" and the

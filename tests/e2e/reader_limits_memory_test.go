@@ -114,6 +114,20 @@ func TestReaderEqualPostsMemory(t *testing.T) {
 	})
 }
 
+// TestReaderGrowingPostsMemory: the same for articles that are each a little larger than the last.
+func TestReaderGrowingPostsMemory(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads /proc")
+	}
+	_, spool := spoolStore(t)
+	_, post := newPostSink(t, nil)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Post: post})
+	line := strings.Repeat("y", 126) + "\r\n"
+	postMemory(t, s, 60, 240, func(i int) string {
+		return requeuePostHead(msgID(t), fmt.Sprintf("post %04d", i)) + strings.Repeat(line, 1500+32*i) + ".\r\n"
+	})
+}
+
 // TestReaderRefusedGroupPostsMemory: a post refused because its first group is not in the
 // reader's groups does not keep the rest of its Newsgroups list.
 func TestReaderRefusedGroupPostsMemory(t *testing.T) {

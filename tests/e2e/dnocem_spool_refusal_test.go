@@ -73,6 +73,8 @@ func expectSpool(t *testing.T, s *Site, file string, want []byte, expired, serve
 //     header, so dcancel exits 1: dnocem exits 1 and the notice stays queued.
 //   - middle without -h: the article is still served, so status 2 is an error: exit 1, the notice
 //     stays queued.
+//   - in use, with and without -h: the listed article is the last one of a spool file that a feeder
+//     connection still has open (D-284): the same as middle.
 func TestDnocemSpoolRefusal(t *testing.T) {
 	k := newNocemKeys(t)
 
@@ -156,6 +158,34 @@ func TestDnocemSpoolRefusal(t *testing.T) {
 		}
 		expectSpool(t, s, file, old, nil, ids)
 	})
+
+	for _, opt := range []string{"-h", ""} {
+		t.Run("in use "+opt, func(t *testing.T) {
+			s := nocemFeeder(t, k, nil)
+			ids := []string{msgID(t), msgID(t)}
+			dir, path := queueFeederNotice(t, s, k, "feeder", "e2e-1", ids[1]) // before the articles: the file is open for 10 quiet seconds
+			p := s.Peer(t)
+			for _, id := range ids {
+				spoolIhave(t, p, id, "body of "+id)
+			}
+			file := onlySpoolFile(t, s)
+			old := readSpoolFile(t, file)
+			out, err := runWith(t, s, "", nil, "dnocem", append([]string{"-G", k.gpgv, "-Q", dir, "-s"}, strings.Fields(opt)...)...)
+			t.Logf("dnocem -s %s: %v\n%s", opt, err, out)
+			if !strings.Contains(out, "diablo still writes to it") {
+				t.Fatalf("dcancel -s did not refuse the spool file in use")
+			}
+			if done := opt != ""; (err == nil) != done || exists(path) == done || strings.Contains(out, leftInSpool) != done {
+				t.Errorf("exit %v, notice queued: %v, want success and an empty queue: %v", err, exists(path), done)
+			}
+			if opt == "" {
+				expectSpool(t, s, file, old, nil, ids)
+			} else {
+				expectSpool(t, s, file, old, ids[1:], ids[:1])
+			}
+			p.Close()
+		})
+	}
 }
 
 // TestNocemTriggerFeederSpoolRefusal: the case "middle" of TestDnocemSpoolRefusal through the

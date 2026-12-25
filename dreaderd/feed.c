@@ -36,6 +36,8 @@ static void nocemBodyLine(Connection *conn, const char *buf, int len);
 
 void NNAcceptArticleStart(Connection *conn, const char *msgid);
 Prototype void NNAcceptArticle(Connection *conn);
+Prototype int ArtMaxLine(int posted);
+Prototype const char *ArtMaxLineName(int posted);
 
 void DebugData(const char *h, const void *buf, int n);
 
@@ -238,6 +240,63 @@ NNAcceptArticleStart(Connection *conn, const char *msgid)
     NNAcceptArticle(conn);
 }
 
+/*
+ * ArtMaxLine() - the longest line (newline included) taken in an article.
+ *
+ *	An article is passed on as it is, so a line can be as long as the
+ *	largest article: readermaxartsize for a post (posted), and for an
+ *	article from a feed or a spool server feedermaxartsize if that is
+ *	larger, the limit of the feeder that has stored it.  Never below
+ *	CLIENT_MAXLINE.  Without a limit, a connection that never ends its
+ *	line would make the process grow without end.
+ */
+int
+ArtMaxLine(int posted)
+{
+    int max = (DOpts.ReaderMaxArtSize > 0) ? DOpts.ReaderMaxArtSize : ARTLINE_ANYSIZE;
+
+    if (!posted) {
+	int f = (DOpts.FeederMaxArtSize > 0) ? DOpts.FeederMaxArtSize : ARTLINE_ANYSIZE;
+
+	if (max < f)
+	    max = f;
+    }
+    if (max < CLIENT_MAXLINE)
+	max = CLIENT_MAXLINE;
+    if (max > INT_MAX / 2)	/* the buffer sizes are ints */
+	max = INT_MAX / 2;
+    return(max);
+}
+
+/*
+ * ArtMaxLineName() - what sets ArtMaxLine(), for a log line.
+ */
+const char *
+ArtMaxLineName(int posted)
+{
+    int r = (DOpts.ReaderMaxArtSize > 0) ? DOpts.ReaderMaxArtSize : ARTLINE_ANYSIZE;
+    int f = (DOpts.FeederMaxArtSize > 0) ? DOpts.FeederMaxArtSize : ARTLINE_ANYSIZE;
+
+    if (ArtMaxLine(posted) == INT_MAX / 2)
+	return("no longer line can be taken");
+    if (r < CLIENT_MAXLINE && (posted || f < CLIENT_MAXLINE))
+	return(posted ? "the minimum, a larger readermaxartsize in diablo.config raises it" :
+	    "the minimum, a larger feedermaxartsize in diablo.config raises it");
+    return((posted || r > f) ? "limit set by readermaxartsize in diablo.config" :
+	"limit set by feedermaxartsize in diablo.config");
+}
+
+/*
+ * artTooBig() - the article coming in will be refused.  Nothing of the rest
+ *		 is kept, so its longer lines are dropped as they come.
+ */
+static void
+artTooBig(Connection *conn)
+{
+    conn->co_Flags |= COF_POSTTOOBIG;
+    conn->co_RMBuf.mh_MaxLine = CLIENT_MAXLINE;
+}
+
 void
 NNAcceptArticle(Connection *conn)
 {
@@ -256,11 +315,24 @@ NNAcceptArticle(Connection *conn)
      * once it is complete, the connection stays open.
      */
     conn->co_RMBuf.mh_SkipLong = 1;
+    if ((conn->co_Flags & COF_POSTTOOBIG) == 0)
+	conn->co_RMBuf.mh_MaxLine = ArtMaxLine(conn->co_Flags & COF_POST);
 
     while (--maxl > 0 && (len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
 	if (conn->co_RMBuf.mh_LongLine) {
 	    conn->co_RMBuf.mh_LongLine = 0;
-	    conn->co_Flags |= COF_POSTTOOBIG;
+	    /* the Message-ID of a post may still come: see the post log */
+	    if (conn->co_Flags & COF_POSTTOOBIG)
+		;
+	    else if (conn->co_Flags & COF_POST)
+		logit(LOG_NOTICE, "%s: post refused: a line longer than %d bytes (%s)",
+		    conn->co_Auth.dr_Host, conn->co_RMBuf.mh_MaxLine, ArtMaxLineName(1));
+	    else
+		logit(LOG_NOTICE, "%s: article %s refused: a line longer than %d bytes (%s)",
+		    conn->co_Auth.dr_Host,
+		    conn->co_IHaveMsgId ? conn->co_IHaveMsgId : "-",
+		    conn->co_RMBuf.mh_MaxLine, ArtMaxLineName(0));
+	    artTooBig(conn);
 	    /* its ending is known once the line is dropped: mh_LongCR */
 	    conn->co_PrevCrlf = -1;
 	    NocemFeedEnd(conn, 0, NULL);	/* a line is missing from the copy */
@@ -285,13 +357,19 @@ NNAcceptArticle(Connection *conn)
 	    if (conn->co_Flags & COF_HEADFEED)	/* can't use bytecounter */
 		conn->co_ByteCounter = 0.0;
 
+	    /*
+	     * the next line is a command.  Set before the calls below: they
+	     * can read it already, and the start of another article with it.
+	     */
+	    conn->co_Flags &= ~COF_MAYNOTCLOSE;
+	    conn->co_RMBuf.mh_SkipLong = 0;
+	    conn->co_RMBuf.mh_MaxLine = CLIENT_MAXLINE;
+
 	    if (conn->co_Flags & COF_POST) {
 		NNPostBuffer(conn);
 	    } else {
 		NNFeedOverview(conn);
 	    }
-	    conn->co_Flags &= ~COF_MAYNOTCLOSE;
-	    conn->co_RMBuf.mh_SkipLong = 0;
 	    return;
 	}
 
@@ -388,14 +466,16 @@ NNAcceptArticle(Connection *conn)
 	conn->co_Auth.dr_PostBytes += len;
 	conn->co_ByteCounter += len;
 
-	if (DOpts.ReaderMaxArtSize > 0 && conn->co_ArtBuf.mh_Bytes > DOpts.ReaderMaxArtSize)
-	    conn->co_Flags |= COF_POSTTOOBIG;
-
-	else if (conn->co_Flags & COF_POSTTOOBIG)
+	if (conn->co_Flags & COF_POSTTOOBIG)
 	    ;
 
 	else if ((conn->co_Flags & COF_INHEADER) || (conn->co_Flags & (COF_POST|COF_WASCONTROL))) {
-	    if (len > 0 && bareLF) {
+	    /* with this line: a line alone can be as long as an article */
+	    if (DOpts.ReaderMaxArtSize > 0 && len > 0 &&
+		len + bareLF > DOpts.ReaderMaxArtSize - conn->co_ArtBuf.mh_Bytes) {
+		artTooBig(conn);
+		len = 0;
+	    } else if (len > 0 && bareLF) {
 		/*
 		 * a posted line ended by LF alone is stored with CR LF: the
 		 * checks on the posted article see each header line on its

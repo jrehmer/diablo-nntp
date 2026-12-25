@@ -9,6 +9,7 @@ import (
 )
 
 func dcancelRun(t *testing.T, s *Site, in string, args ...string) string {
+	waitSpoolClosedFor(t, s, args)
 	cmd := exec.Command(filepath.Join(s.Bin, "dcancel"), args...)
 	cmd.Dir = s.Dir
 	cmd.Env = append(os.Environ(), s.Env...)
@@ -24,6 +25,7 @@ func dcancelRun(t *testing.T, s *Site, in string, args ...string) string {
 // status.
 func dcancelStatus(t *testing.T, s *Site, in string, args ...string) (string, int) {
 	t.Helper()
+	waitSpoolClosedFor(t, s, args)
 	cmd := exec.Command(filepath.Join(s.Bin, "dcancel"), args...)
 	cmd.Dir = s.Dir
 	cmd.Env = append(os.Environ(), s.Env...)

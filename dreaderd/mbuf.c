@@ -17,6 +17,7 @@
 
 Prototype void MBFlush(Connection *conn, MBufHead *mh);
 Prototype void MBFree(MBufHead *mh);
+Prototype void MBRelease(Connection *conn);
 Prototype void MBPoll(MBufHead *mh);
 Prototype void MBInit(MBufHead *mh, int fd, MemPool **mpool, MemPool **bpool);
 Prototype void MBWrite(MBufHead *mh, const void *data, int len);
@@ -207,6 +208,38 @@ MBFree(MBufHead *mh)
 }
 
 /*
+ * MBRelease() - give the buffer memory of a connection back if nothing is
+ *		 buffered.  The pool of its buffers never gets smaller, so
+ *		 after a line or an article of many megabytes a connection
+ *		 that stays open for days would keep that much.  Up to
+ *		 MBUF_KEEP bytes stay: mapping them again for each article of a
+ *		 usual size costs time.  The last line of MBReadLine() is not
+ *		 valid any more.  The copies of large header lines go back also
+ *		 while something is buffered: they have a pool of their own.
+ */
+
+#define MBUF_KEEP	(1024 * 1024)
+
+void
+MBRelease(Connection *conn)
+{
+    MemPool *mp;
+    int kept = 0;
+
+    trimPool(&conn->co_MemPool);
+    if (conn->co_RMBuf.mh_Bytes != 0 || conn->co_TMBuf.mh_MBuf != NULL ||
+	conn->co_ArtBuf.mh_MBuf != NULL ||
+	conn->co_RMBuf.mh_REof)		/* MBFree() clears it: the session ends */
+	return;
+    for (mp = conn->co_BufPool; mp != NULL && kept <= MBUF_KEEP; mp = mp->mp_Next)
+	kept += mp->mp_Size;
+    if (kept > MBUF_KEEP) {
+	MBFree(&conn->co_RMBuf);
+	freePool(&conn->co_BufPool);
+    }
+}
+
+/*
  * MBInit() initialize an MBuf header.  MBuf's are allocated on the
  * fly as needed.
  */
@@ -224,6 +257,13 @@ void
 MBWrite(MBufHead *mh, const void *data, int len)
 {
     /*
+     * Goes on from mbuf to mbuf: a line of an article can take thousands
+     * of them, and looking for the last one from the head each time would
+     * take a time that grows with the square of its length.
+     */
+    MBuf **pmbuf = &mh->mh_MBuf;
+
+    /*
      * If nothing is queued, attempt to write the data buffer
      * directly to the descriptor
      */
@@ -237,7 +277,6 @@ MBWrite(MBufHead *mh, const void *data, int len)
      */
 
     while (len) {
-	MBuf **pmbuf = &mh->mh_MBuf;
 	MBuf *mbuf;
 	int n;
 
@@ -879,9 +918,22 @@ MBReadLine(MBufHead *mh, char **pptr)
 	    MBuf *nmbuf = zalloc(mh->mh_MemPool, sizeof(MBuf));
 	    MBuf *scan;
 	    int n = 0;
+	    int max = r + nonl;		/* 'fake' \0 terminator if no newline */
 
-	    nmbuf->mb_Buf = nzalloc(mh->mh_BufPool, r + nonl);
-	    nmbuf->mb_Max = r + nonl;	/* 'fake' \0 terminator if no newline */
+	    /*
+	     * A large buffer has a pool of its own, kept for the next line.
+	     * Sizes that are a power of two let a line that is a little
+	     * longer than those before it use one of them again, too.
+	     */
+	    if (max > 64 * 1024 && max <= 1 << 30) {
+		int size;
+
+		for (size = 64 * 1024; size < max; size <<= 1)
+		    ;
+		max = size;
+	    }
+	    nmbuf->mb_Buf = nzalloc(mh->mh_BufPool, max);
+	    nmbuf->mb_Max = max;
 	    nmbuf->mb_Size = r;		/* actual size	*/
 	    nmbuf->mb_NLScan = r;	/* mark as scanned */
 

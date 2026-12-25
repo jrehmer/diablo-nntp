@@ -424,8 +424,8 @@ NNFeedOverview(Connection *conn)
 
     char *newsgroups = NULL;
     char *msgid = NULL;
-    char *subject = NULL;
-    char *date = NULL;
+    const char *subject = NULL;	/* in art: only that they are there counts */
+    const char *date = NULL;
     char *xref = NULL;
     char *control = NULL;
     char *supers = NULL;	/* Supersedes */
@@ -509,11 +509,9 @@ NNFeedOverview(Connection *conn)
 	    zfreeStr(&conn->co_MemPool, &msgid);
 	    msgid = zallocStrTrim2(&conn->co_MemPool, 0, line + 11, l - 11);
 	} else if (ch == 's' && strncasecmp(line, "Subject:", 8) == 0) {
-	    zfreeStr(&conn->co_MemPool, &subject);
-	    subject = zallocStrTrim2(&conn->co_MemPool, 0, line + 8, l - 8);
+	    subject = line;
 	} else if (ch == 'd' && strncasecmp(line, "Date:", 5) == 0) {
-	    zfreeStr(&conn->co_MemPool, &date);
-	    date = zallocStrTrim2(&conn->co_MemPool, 0, line + 5, l - 5);
+	    date = line;
 	} else if (ch == 'x' && strncasecmp(line, "Xref:", 5) == 0) {
 	    zfreeStr(&conn->co_MemPool, &xref);
 	    xref = zallocStrTrim2(&conn->co_MemPool, ',', line + 5, l - 5);
@@ -565,7 +563,7 @@ NNFeedOverview(Connection *conn)
 	 * (RFC 3977 3.6).  Else the overview would list the article under
 	 * another Message-ID than the one the peer offered, which is the
 	 * one a feeder keeps it under in its history.  The feeder's
-	 * LoadArticle() refuses such an article too (MissingHeader,
+	 * LoadArticle() refuses such an article too (DuplicateHeader,
 	 * MsgIdMismatch).  A control byte inside the header's <...> is
 	 * refused too (msgidCtl): the copy in msgid has its CR and LF
 	 * dropped, so the compare cannot see them.
@@ -619,6 +617,7 @@ NNFeedOverview(Connection *conn)
 	int skipped = 0;	/* groups skipped for a long name (D-334) */
 	int numbered = 0;	/* groups that gave the article a number,
 				   or would but for a long name */
+	int large = 0;		/* the record would be too long to be read */
 
 
 	/*
@@ -726,8 +725,33 @@ NNFeedOverview(Connection *conn)
 		++ngroup;
 	}
 
+	/*
+	 * The record is the same in each group that gave a number: the
+	 * article, and the Xref: line of these groups if it has none.  When
+	 * it is longer than GetOverRecord() takes, nothing is written and the
+	 * article is refused: no reader would find it.  Of a control message
+	 * only the headers count: it is executed also when its body makes the
+	 * record too long.  (The other modes of readerxover store no headers.)
+	 */
+	if (ANABase != NULL && DOpts.ReaderXOverMode == 1) {
+	    ArtNumAss *an;
+	    long long recLen = (conn->co_Flags & COF_WASCONTROL) ? line - art : artLen;
+
+	    if (xref == NULL) {
+		recLen += strlen("Xref: \r\n") +
+		    (DOpts.ReaderXRefHost ? strlen(DOpts.ReaderXRefHost) : 0);
+		for (an = ANABase; an; an = an->an_Next)
+		    recLen += snprintf(NULL, 0, " :%lld", an->an_ArtNo) + an->an_GroupLen;
+	    }
+	    large = (recLen > OVER_HMAPSIZE / 2);
+	}
+
+	/*
+	 * pass 2 - write the records
+	 */
+
 	err = 0;
-	for (group = newsgroups; *group; group = ngroup) {
+	for (group = newsgroups; *group && !large; group = ngroup) {
 	    char c;
 	    char whspc = 0;
 	    char *whspptr;
@@ -796,7 +820,7 @@ NNFeedOverview(Connection *conn)
 	 * cancel itself.
 	 */
 
-	if (supers && !err && numbered > skipped) {
+	if (supers && !err && !large && numbered > skipped) {
 	    size_t ml = msgid ? strlen(msgid) : 0;
 
 	    if (ml > 0 && strncmp(supers, msgid, ml) == 0 &&
@@ -813,7 +837,7 @@ NNFeedOverview(Connection *conn)
 		ExecuteSupersedes(conn, supers, msgid, art, artLen);
 	    }
 	}
-	if (conn->co_Flags & COF_WASCONTROL) {
+	if ((conn->co_Flags & COF_WASCONTROL) && !large) {
 	    if (DebugOpt)
 		printf("Control message: %s %s\n", msgid, newsgroups);
 	    LogCmd(conn, 'c', control);
@@ -823,7 +847,7 @@ NNFeedOverview(Connection *conn)
 	    ExecuteControl(conn, control, art, artLen);
 	}
 
-	if (!err && skipped > 0 && skipped == numbered) {
+	if (large || (!err && skipped > 0 && skipped == numbered)) {
 	    /*
 	     * D-334: every group that numbered the article has a name too
 	     * long for its overview files, so no record of it was written:
@@ -831,22 +855,29 @@ NNFeedOverview(Connection *conn)
 	     * RFC 4644 section 2.5, 439).  A crosspost with a group written
 	     * is taken (235/239).  A group whose over file name is too long
 	     * got no number in pass 1; the numbers given to groups whose data
-	     * file name was too long in pass 2 stay used.
+	     * file name was too long in pass 2 stay used, and so do those of
+	     * an article whose record would be too long (large).
 	     */
+	    const char *why = large ? "headers too large for overview" :
+		"group name too long for overview";
 	    char logbuf[1024];
 
 	    conn->co_Auth.dr_PostFailCount++;
 	    /* as the other 437/439 refusals: in the detail log (readerdetaillog) */
-	    snprintf(logbuf, sizeof(logbuf), "%s rejected: no overview record "
-		"written, every group's file name would be longer than %d "
-		"characters", msgid, HIER_FILE_NAME_MAX);
+	    if (large)
+		snprintf(logbuf, sizeof(logbuf), "%s rejected: its headers are too large "
+		    "for the overview", msgid);
+	    else
+		snprintf(logbuf, sizeof(logbuf), "%s rejected: no overview record "
+		    "written, every group's file name would be longer than %d "
+		    "characters", msgid, HIER_FILE_NAME_MAX);
 	    LogCmd(conn, '-', logbuf);
 	    if (DRIncomingLogPat != NULL)
 		LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
 	    if (conn->co_Flags & COF_IHAVE) {
-		MBLogPrintf(conn, &conn->co_TMBuf, "437 Rejected, group name too long for overview\r\n");
+		MBLogPrintf(conn, &conn->co_TMBuf, "437 Rejected, %s\r\n", why);
 	    } else {
-		MBLogPrintf(conn, &conn->co_TMBuf, "439 %s group name too long for overview\r\n",  conn->co_IHaveMsgId);
+		MBLogPrintf(conn, &conn->co_TMBuf, "439 %s %s\r\n",  conn->co_IHaveMsgId, why);
 	    }
 	} else if (!err) {
 	    ncmAccepted = 1;
@@ -860,8 +891,6 @@ NNFeedOverview(Connection *conn)
     }
 
     zfreeStr(&conn->co_MemPool, &newsgroups);
-    zfreeStr(&conn->co_MemPool, &subject);
-    zfreeStr(&conn->co_MemPool, &date);
     zfreeStr(&conn->co_MemPool, &xref);
     zfreeStr(&conn->co_MemPool, &control);
     zfreeStr(&conn->co_MemPool, &supers);

@@ -2,12 +2,15 @@ package e2e
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/go-while/nntp-testkit/client"
@@ -64,8 +67,14 @@ func fullSpoolEnded(t *testing.T, c *client.Conn) {
 	if err != nil || !strings.HasPrefix(line, "400 ") {
 		t.Fatalf("after %d articles in a row that could not be written: %q (%v), want 400 and the end of the session", spoolBackOffAfter, line, err)
 	}
-	if l, err := c.ReadLine(); err == nil {
-		t.Errorf("the session went on after the 400: %q", l)
+	connEnded(t, c)
+}
+
+// connEnded expects the end of the connection after a 400: EOF or a reset, not a timeout.
+func connEnded(t *testing.T, c *client.Conn) {
+	t.Helper()
+	if line, err := c.ReadLine(); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+		t.Errorf("after the 400: %q (%v), want the end of the connection", line, err)
 	}
 }
 

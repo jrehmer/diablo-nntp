@@ -40,6 +40,7 @@ Prototype void zfree(MemPool **mpool, void *ptr, int bytes);
 Prototype void zfreeStr(MemPool **pmp, char **ps);
 Prototype void allocPool(MemPool **mpool, int bytes);
 Prototype void freePool(MemPool **mpool);
+Prototype void trimPool(MemPool **mpool);
 
 #ifdef DEBUG_ZALLOC
 Prototype void dbg_install_sighandler(void);
@@ -55,6 +56,20 @@ int __dbg_line;
 
 MemPool *initPool(int bytes);
 
+/*
+ * largeArea() - an area that is larger than the usual one, which nzalloc()
+ *		 makes for small allocations.  pagealloc() rounds the size up
+ *		 to whole pages, so with pages of more than POOLSIZE the usual
+ *		 area is one page, and larger than POOLSIZE itself.  One made
+ *		 for an allocation of more than POOLSIZE that fits in that page
+ *		 has the same size and counts as usual.
+ */
+static int
+largeArea(MemPool *mp)
+{
+    return(mp->mp_Size > POOLSIZE && mp->mp_Size - getpagesize() >= POOLSIZE);
+}
+
 void *
 nzalloc(MemPool **pmp, int bytes)
 {
@@ -64,6 +79,15 @@ nzalloc(MemPool **pmp, int bytes)
     bytes = (bytes + MEMNODE_SIZE_MASK) & ~MEMNODE_SIZE_MASK;
 
     for(mp = *pmp; mp != NULL; mp = mp->mp_Next) {
+	/*
+	 * An area that was made for one large allocation stays free for
+	 * the next one, or for trimPool(): a small one that lives long
+	 * would hold all of it.  The area that allocPool() makes below for
+	 * a small one must never count as large: it would be skipped, and
+	 * the next one made, without end.
+	 */
+	if (bytes < POOLSIZE && largeArea(mp))
+	    continue;
 	if (bytes <= mp->mp_Size - mp->mp_Used) {
             MemNode **pmn;
             MemNode *mn;
@@ -366,6 +390,29 @@ freePool(MemPool **pmp)
 	pagefree(mp->mp_Base, mp->mp_Size);
 	free(mp);
     }
+}
+
+/*
+ * trimPool() - give back the areas that have nothing allocated any more,
+ *		except one of the usual size.
+ */
+void
+trimPool(MemPool **pmp)
+{
+#ifndef DEBUG_ZALLOC
+    MemPool *mp;
+    int kept = 0;
+
+    while ((mp = *pmp) != NULL) {
+	if (mp->mp_Used == 0 && (largeArea(mp) || kept++ > 0)) {
+	    *pmp = mp->mp_Next;
+	    pagefree(mp->mp_Base, mp->mp_Size);
+	    free(mp);
+	} else {
+	    pmp = &mp->mp_Next;
+	}
+    }
+#endif
 }
 
 #ifdef DEBUG_ZALLOC

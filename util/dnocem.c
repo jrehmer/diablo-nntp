@@ -1785,10 +1785,11 @@ SpoolRemove(char **ids, int nids, int *handed, int *status)
 	*status = WEXITSTATUS(wstatus);
     if (*status == 2 && HistoryOpt) {
 	/*
-	 * No error, but dcancel left at least one spool file as it was: a
-	 * kept article would have moved in it, and queued feeds hold its
-	 * offset.  Trying again helps only once the articles after it are
-	 * gone.  FeederActions() has expired the history entries of all these
+	 * No error, but dcancel left at least one spool file as it was:
+	 * diablo still writes to it, or a kept article would have moved in
+	 * it, and queued feeds hold its offset.  For the second, trying again
+	 * helps only once the articles after it are gone.
+	 * FeederActions() has expired the history entries of all these
 	 * Message-IDs, so diablo serves none of the articles (a copy queued
 	 * for another server may still be sent), and dexpire removes them
 	 * with their spool directory: done.  Without -h (by hand only, diablo

@@ -892,8 +892,8 @@ func startFeedLogin(t *testing.T, sh *dnsShim, conf map[string]string, pass stri
 // TestReaderFeedLoginKeepsPlace: a feed logs in, which takes two seconds. Meanwhile other feeds
 // come, whose lookups are known, at each of two listeners in one pass. They do not get the place
 // of the first one: its login is answered 281. With one place they both wait. With two (two
-// feed-only processes) one of them is greeted, and the other gets a 400. The same while reader
-// slots are free and with readerforks 0. When the first feed has left, all places are free.
+// feed-only processes) one of them is greeted, and the other waits or gets a 400. The same while
+// reader slots are free and with readerforks 0. When the first feed has left, all places are free.
 func TestReaderFeedLoginKeepsPlace(t *testing.T) {
 	sh := buildDNSShim(t)
 	for _, c := range []struct {
@@ -971,10 +971,18 @@ func TestReaderFeedLoginPlaceComesBack(t *testing.T) {
 			case "client gone":
 				a.Close()
 			default:
-				for _, m := range regexp.MustCompile(`forked reader-dns child process ([0-9]+)\r?\n`).FindAllStringSubmatch(s.Proc.Stderr(), -1) {
-					if pid, err := strconv.Atoi(m[1]); err == nil && slices.Contains(procChildren(t, s.Proc.Pid()), pid) {
-						syscall.Kill(pid, syscall.SIGKILL)
+				workers := regexp.MustCompile(`forked reader-dns child process ([0-9]+)\r?\n`).FindAllStringSubmatch(s.Proc.Stderr(), -1)
+				children, killed := procChildren(t, s.Proc.Pid()), 0
+				for _, m := range workers {
+					if pid, err := strconv.Atoi(m[1]); err == nil && slices.Contains(children, pid) {
+						if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+							t.Fatalf("SIGKILL to the DNS worker %d: %v", pid, err)
+						}
+						killed++
 					}
+				}
+				if killed == 0 {
+					t.Fatalf("no DNS worker to kill: dreaderd names %d, its children are %v", len(workers), children)
 				}
 			}
 			b.nc.SetReadDeadline(time.Now().Add(20 * time.Second))

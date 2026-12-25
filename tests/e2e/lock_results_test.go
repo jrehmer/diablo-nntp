@@ -290,9 +290,11 @@ func TestDexpireoverLockTimeoutKept(t *testing.T) {
 //
 //	LOCKFAULT=eintr        fail the first blocking lock (F_SETLKW) with EINTR
 //	LOCKFAULT=enolck       fail every blocking lock with ENOLCK
+//	LOCKFAULT=enolcknb     fail every lock that does not wait with ENOLCK (with LOCKFAULT_FILE)
 //	LOCKFAULT=unlocksleep  sleep 300 ms before and after unlocking bytes 0-3
 //	LOCKFAULT=holdlog      no fault; with LOCKFAULT_PIDLOG=f log "pid start" before each
 //	                       blocking lock, so a test can signal the process that waits
+//	LOCKFAULT=hold         no fault; wait before each blocking lock while LOCKFAULT_ON exists
 //	LOCKFAULT_FILE=s       eintr and enolck only for files whose path holds s
 //	LOCKFAULT_ON=f         eintr and enolck only while the file f exists
 //	LOCKFAULT_SKIP=n       eintr and enolck spare the first n locks they would fail
@@ -585,6 +587,9 @@ fault(int fd, int cmd, struct flock *fl)
 	(long long)fl->l_start, (long long)fl->l_len, path);
     logline("LOCKFAULT_SETLOG", line);
 
+    if (cmd == F_SETLK && mode != NULL && strcmp(mode, "enolcknb") == 0 && fl->l_type != F_UNLCK &&
+	only != NULL && strstr(path, only) != NULL)
+	return ENOLCK;
     if (cmd != F_SETLKW || mode == NULL || fl->l_type == F_UNLCK)
 	return 0;
     if (only && strstr(path, only) == NULL)
@@ -594,6 +599,11 @@ fault(int fd, int cmd, struct flock *fl)
     snprintf(line, sizeof(line), "%c %lld %lld\n", fl->l_type == F_WRLCK ? 'W' : 'R',
 	(long long)fl->l_start, (long long)fl->l_len);
     logline("LOCKFAULT_LOG", line);
+    if (strcmp(mode, "hold") == 0) {
+	while (on && access(on, F_OK) == 0)
+	    usleep(10000);
+	return 0;
+    }
     if (strcmp(mode, "holdlog") == 0) {
 	snprintf(line, sizeof(line), "%d %lld\n", (int)getpid(), (long long)fl->l_start);
 	logline("LOCKFAULT_PIDLOG", line);

@@ -201,17 +201,17 @@ func TestReaderRequestNoServerMayTake(t *testing.T) {
 }
 
 // TestReaderSpoolLineTooLong: an article whose first body line is longer than dreaderd takes
-// from a spool server (1 MiB) is fetched once, and the reply ends.
+// from a spool server (the largest article, 2 MiB here) is fetched once, and the reply ends.
 func TestReaderSpoolLineTooLong(t *testing.T) {
 	st, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"feedermaxartsize": "2m"}})
 	id, good := msgID(t), msgID(t)
 	art := newArticle(id, "e2e.test", "long line", "short")
 	fed := fakeserver.NewStore() // the reader is fed the headers; the spool has the long line
 	fed.AddGroup("e2e.test", "x")
 	feedReader(t, s, fed, "e2e.test", art)
 	head, _ := splitArticle(art)
-	st.AddArticle("e2e.test", fakeserver.Article{MessageID: id, Headers: head, Body: []string{strings.Repeat("L", 1<<20+4096), "last"}})
+	st.AddArticle("e2e.test", fakeserver.Article{MessageID: id, Headers: head, Body: []string{strings.Repeat("L", 2<<20+4096), "last"}})
 	feedReader(t, s, st, "e2e.test", newArticle(good, "e2e.test", "good", "body"))
 
 	defer keepBusy(t, s)()

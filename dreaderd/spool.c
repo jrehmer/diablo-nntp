@@ -12,12 +12,12 @@
 Prototype void NNSpoolCommand1(Connection *conn);
 Prototype void NNFinishInterruptedSpool(Connection *conn);
 
-void NNSpoolResponse1(Connection *conn);
+Prototype void NNSpoolResponse1(Connection *conn);
 void NNSpoolResponse2(Connection *conn);
 void NNSpoolResponse3(Connection *conn);
 void NNSpoolResponseScrap(Connection *conn);
 void NNSpoolHdrResponse(Connection *conn);
-void NNGetLocal1(Connection *conn);
+Prototype void NNGetLocal1(Connection *conn);
 
 /* Bound a fallback HEAD as a whole, not just each backend response line. */
 #define HDR_MSGID_MAX_BYTES (1024 * 1024)
@@ -114,7 +114,7 @@ spoolReplyEnded(Connection *conn, int begun)
 {
     ServReq *sreq = conn->co_SReq;
 
-    if (begun)
+    if (begun && !conn->co_RMBuf.mh_RError)	/* a long line: NNServerTerminate() */
 	forgetServerAddr(conn);		/* asked again: at another address first */
     if (!begun || sreq->sr_CConn == NULL || sreq->sr_SpoolOutput ||
 	    conn->co_RMBuf.mh_RError || sreq->sr_Ended++ == 0) {
@@ -570,6 +570,9 @@ NNSpoolResponse1(Connection *conn)
 	if ((code == 220 || code == 221) &&
 		spoolReplyNamesOther(buf, sreq->sr_MsgId))
 	    code = -1;
+	/* the article follows; NNServerIdle() sets the limit back */
+	if (code == 220 || code == 221)
+	    conn->co_RMBuf.mh_MaxLine = ArtMaxLine(0);
 	if (sreq->sr_HeadOnly && code == 221) {
 	    if (sreq->sr_CConn)
 		MBFree(&sreq->sr_CConn->co_ArtBuf);
