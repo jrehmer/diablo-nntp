@@ -267,6 +267,17 @@ ArtMaxLine(int posted)
     return(max);
 }
 
+/*
+ * artTooBig() - the article coming in will be refused.  Nothing of the rest
+ *		 is kept, so its longer lines are dropped as they come.
+ */
+static void
+artTooBig(Connection *conn)
+{
+    conn->co_Flags |= COF_POSTTOOBIG;
+    conn->co_RMBuf.mh_MaxLine = CLIENT_MAXLINE;
+}
+
 void
 NNAcceptArticle(Connection *conn)
 {
@@ -285,18 +296,24 @@ NNAcceptArticle(Connection *conn)
      * once it is complete, the connection stays open.
      */
     conn->co_RMBuf.mh_SkipLong = 1;
-    conn->co_RMBuf.mh_MaxLine = ArtMaxLine(conn->co_Flags & COF_POST);
+    if ((conn->co_Flags & COF_POSTTOOBIG) == 0)
+	conn->co_RMBuf.mh_MaxLine = ArtMaxLine(conn->co_Flags & COF_POST);
 
     while (--maxl > 0 && (len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
 	if (conn->co_RMBuf.mh_LongLine) {
 	    conn->co_RMBuf.mh_LongLine = 0;
-	    if ((conn->co_Flags & COF_POSTTOOBIG) == 0)
-		logit(LOG_NOTICE, "%s: article %s refused: a line longer than %d bytes (limit set by %s in diablo.config)",
+	    /* the Message-ID of a post is not known yet: the post log has it */
+	    if (conn->co_Flags & COF_POSTTOOBIG)
+		;
+	    else if (conn->co_Flags & COF_POST)
+		logit(LOG_NOTICE, "%s: post refused: a line longer than %d bytes (limit set by readermaxartsize in diablo.config)",
+		    conn->co_Auth.dr_Host, conn->co_RMBuf.mh_MaxLine);
+	    else
+		logit(LOG_NOTICE, "%s: article %s refused: a line longer than %d bytes (limit set by feedermaxartsize in diablo.config)",
 		    conn->co_Auth.dr_Host,
 		    conn->co_IHaveMsgId ? conn->co_IHaveMsgId : "-",
-		    conn->co_RMBuf.mh_MaxLine,
-		    (conn->co_Flags & COF_POST) ? "readermaxartsize" : "feedermaxartsize");
-	    conn->co_Flags |= COF_POSTTOOBIG;
+		    conn->co_RMBuf.mh_MaxLine);
+	    artTooBig(conn);
 	    /* its ending is known once the line is dropped: mh_LongCR */
 	    conn->co_PrevCrlf = -1;
 	    NocemFeedEnd(conn, 0, NULL);	/* a line is missing from the copy */
@@ -437,7 +454,7 @@ NNAcceptArticle(Connection *conn)
 	    /* with this line: a line alone can be as long as an article */
 	    if (DOpts.ReaderMaxArtSize > 0 && len > 0 &&
 		len + bareLF > DOpts.ReaderMaxArtSize - conn->co_ArtBuf.mh_Bytes) {
-		conn->co_Flags |= COF_POSTTOOBIG;
+		artTooBig(conn);
 		len = 0;
 	    } else if (len > 0 && bareLF) {
 		/*

@@ -771,6 +771,7 @@ NNPostBuffer(Connection *conn)
     char canKeyIn[CANLOCK_HDRMAX];	/* and Cancel-Key */
     int haveCanLock = 0;
     int haveCanKey = 0;
+    int tooBig = 0;
     int canLockMerge = 0;		/* the header was taken out: written again with ours */
     int canKeyMerge = 0;
     char *errMsg = NULL;
@@ -792,6 +793,7 @@ NNPostBuffer(Connection *conn)
     conn->co_Flags &= ~COF_POSTINJDATE;
     if (!errMsg && conn->co_Flags & COF_POSTTOOBIG) {
 	conn->co_Flags &= ~COF_POSTTOOBIG;
+	tooBig = 1;
 	errMsg = "441 Article too big for this server\r\n";
     }
     /* RFC 5537 3.5 step 2; the Xref line was taken out while reading */
@@ -1203,7 +1205,7 @@ NNPostBuffer(Connection *conn)
 	errMsg = "441 Required \"From\" header is missing\r\n";
     if (haveSubject == 0)
 	errMsg = "441 Required \"Subject\" header is missing\r\n";
-    if (artLen <= 2)
+    if (artLen <= 2 && !tooBig)	/* the body can be the line that was too long */
 	errMsg = "441 Article has no body -- just headers\r\n";
 
     /*

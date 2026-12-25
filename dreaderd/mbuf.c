@@ -221,7 +221,8 @@ MBRelease(Connection *conn)
 {
     if (conn->co_BufPool != NULL && conn->co_BufPool->mp_Next != NULL &&
 	conn->co_RMBuf.mh_Bytes == 0 && conn->co_TMBuf.mh_MBuf == NULL &&
-	conn->co_ArtBuf.mh_MBuf == NULL) {
+	conn->co_ArtBuf.mh_MBuf == NULL &&
+	!conn->co_RMBuf.mh_REof) {	/* MBFree() clears it: the session ends */
 	MBFree(&conn->co_RMBuf);
 	freePool(&conn->co_BufPool);
     }
@@ -906,9 +907,22 @@ MBReadLine(MBufHead *mh, char **pptr)
 	    MBuf *nmbuf = zalloc(mh->mh_MemPool, sizeof(MBuf));
 	    MBuf *scan;
 	    int n = 0;
+	    int max = r + nonl;		/* 'fake' \0 terminator if no newline */
 
-	    nmbuf->mb_Buf = nzalloc(mh->mh_BufPool, r + nonl);
-	    nmbuf->mb_Max = r + nonl;	/* 'fake' \0 terminator if no newline */
+	    /*
+	     * A large buffer has a pool of its own, kept for the next line.
+	     * Sizes that are a power of two let a line that is a little
+	     * longer than those before it use one of them again, too.
+	     */
+	    if (max > 64 * 1024 && max <= 1 << 30) {
+		int size;
+
+		for (size = 64 * 1024; size < max; size <<= 1)
+		    ;
+		max = size;
+	    }
+	    nmbuf->mb_Buf = nzalloc(mh->mh_BufPool, max);
+	    nmbuf->mb_Max = max;
 	    nmbuf->mb_Size = r;		/* actual size	*/
 	    nmbuf->mb_NLScan = r;	/* mark as scanned */
 
