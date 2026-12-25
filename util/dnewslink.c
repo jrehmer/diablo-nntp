@@ -565,7 +565,8 @@ main(int ac, char **av)
     int i;
     int eNoBat = 0;
     int retainedCfd = -1;
-    int keptFd = -1;		/* a renamed queue file to read once more */
+    int keptFd = -1;		/* a queue file to read again after an error */
+    int renamed = 0;		/* dspoolout had renamed it by then */
     int retire = 0;
     const char *configOverride = NULL;
     time_t cdflushTime;		/* runs on from one queue file to the next */
@@ -772,7 +773,6 @@ main(int ac, char **av)
 	time_t ddTime;
 	time_t ddCount = 0;
 	int fd;
-	int kept = 0;		/* fd is keptFd */
 	int cfd = -1;
 	/* a realtime feed without -K at the last of its -N queue files */
 	int lastBatch = (RealTimeOpt && ConnLife == 0 && NumBatches == 0);
@@ -851,8 +851,8 @@ main(int ac, char **av)
 	} else if (keptFd >= 0) {
 	    fd = keptFd;	/* CurSt and the lock are those of this file */
 	    keptFd = -1;
-	    kept = 1;
 	} else {
+	    renamed = 0;
 	    fd = open(CurrentBatchFile, O_RDWR | (RealTimeOpt ? O_CREAT : 0), 0600);
 	    if (fd < 0) {
 		if (eNoBat == 0) {
@@ -1736,28 +1736,31 @@ main(int ac, char **av)
 	if (fd > 0) {
 	    /*
 	     * After a read error on the active file a realtime dnewslink
-	     * opens the same file again.  Wait first (-w, a second at
+	     * reads the same file again.  Wait first (-w, a second at
 	     * least), or it connects to the peer hundreds of times a second
 	     * as long as the error lasts.  The lock is held meanwhile, so
 	     * dspoolout does not start another one.
 	     */
 	    if (QueueReadError && RealTimeOpt && !RotatedBatch &&
 		!TermFlag && NumBatches != 0) {
-		struct stat st, nst;
+		struct stat st;
 
 		sleep(WaitTime > 0 ? WaitTime : 1);
 
 		/*
-		 * If dspoolout has renamed the file meanwhile, read it once
-		 * more from its start: with nobatch nobody else does.  Only
-		 * once, or a lasting error would keep us from the new
-		 * active file.
+		 * Read it through this descriptor: dspoolout can rename the
+		 * file at any time, and with nobatch nobody else reads it
+		 * then.  After a rename do so only once, or a lasting error
+		 * would keep us from the new active file, and do not count
+		 * that pass for -N, so that one is left for the new file.
 		 */
-		if (!kept && fstat(fd, &st) == 0 && st.st_nlink != 0 &&
-		    (stat(CurrentBatchFile, &nst) != 0 ||
-		    nst.st_dev != st.st_dev || nst.st_ino != st.st_ino) &&
-		    lseek(fd, 0, SEEK_SET) == 0)
+		if (!renamed && fstat(fd, &st) == 0 && st.st_nlink != 0 &&
+		    lseek(fd, 0, SEEK_SET) == 0) {
 		    keptFd = fd;
+		    renamed = (stat(CurrentBatchFile, &st) != 0 ||
+			st.st_dev != CurSt.st_dev || st.st_ino != CurSt.st_ino);
+		    NumBatches += renamed;
+		}
 	    }
 	    readreset(fd);
 	    if (keptFd < 0)
