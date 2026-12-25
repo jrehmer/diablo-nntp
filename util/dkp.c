@@ -53,9 +53,11 @@ readLine(FILE *fi, char **pbuf, size_t *psize)
 }
 
 /*
- * If root runs dkp, change to the user that owns the database, so that the
- * trimmed file is owned by that user too.  For a symbolic link this is the
- * owner of the link, not of the file it leads to.  A database that is owned
+ * If root runs dkp, change to the user that owns the database and to the group
+ * of the database (not to group 0), so that the trimmed file keeps both.  The
+ * primary group of the user is kept too: only that one may be able to write to
+ * the directory.  For a symbolic link this is the owner of the link, not of the
+ * file it leads to.  A database that is owned
  * by root is opened as root, but not if it has more than one hard link.  A
  * database that does not exist (-w creates it) is created as root.  Returns
  * -1 when dkp must not go on.
@@ -65,7 +67,7 @@ BecomeOwner(const char *fileName)
 {
     struct stat st;
     struct passwd *pw;
-    gid_t gid;
+    gid_t gids[2];
 
     if (geteuid() != 0 || lstat(fileName, &st) < 0)
 	return(0);
@@ -77,8 +79,9 @@ BecomeOwner(const char *fileName)
 	}
 	return(0);
     }
-    gid = ((pw = getpwuid(st.st_uid)) != NULL) ? pw->pw_gid : st.st_gid;
-    if (setgroups(1, &gid) < 0 || setgid(gid) < 0 || setuid(st.st_uid) < 0) {
+    gids[1] = ((pw = getpwuid(st.st_uid)) != NULL) ? pw->pw_gid : st.st_gid;
+    gids[0] = (st.st_gid != 0) ? st.st_gid : gids[1];
+    if (setgroups(2, gids) < 0 || setgid(gids[0]) < 0 || setuid(st.st_uid) < 0) {
 	fprintf(stderr, "Unable to become uid %lu, the owner of %s: %s\n",
 		(unsigned long)st.st_uid, fileName, strerror(errno));
 	return(-1);
@@ -220,6 +223,9 @@ main(int ac, char **av)
 		unlink(buf);
 		errno = error;
 	    }
+	    /* the group too; a user who is not in it cannot set it, and trims all the same */
+	    if (fo && fchown(tfd, (uid_t)-1, st.st_gid) < 0)
+		errno = 0;
 	    if (fo) {
 		int c;
 		int bol = 1;	/* at the start of a record */
