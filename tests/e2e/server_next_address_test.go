@@ -494,10 +494,14 @@ func TestServerNextAddressBadAnswer(t *testing.T) {
 			{"400", "400 going down\r\n", 1, 0},
 			{"502", "502 no access\r\n", 1, 0},
 			{"nothing", "", 2, 0},
-			{"nothing, slow set-up", "", 2, 12 * time.Second},
+			{"slow", "", 2, 12 * time.Second},
 			{"a part", "220 0 %[1]s article\r\nPath: x\r\nNewsgroups: e2e.test\r\nMessage-ID: %[1]s\r\nSubject: a part\r\n\r\nthe first line\r\n", 1, 0},
 		} {
-			t.Run(fmt.Sprintf("%s after %v", c.name, quiet), func(t *testing.T) {
+			name := c.name // short: it is part of the path of a socket
+			if quiet > 0 {
+				name += ", quiet"
+			}
+			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				part := strings.Contains(c.answer, "%")
 				seen := make(chan struct{}) // the client has a line of the part
