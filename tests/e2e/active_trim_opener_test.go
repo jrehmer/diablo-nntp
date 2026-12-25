@@ -394,6 +394,7 @@ static int
 call(const char *name, int fd, int cmd, void *arg)
 {
     static int shared, opened;
+    static char first[4096];
     fcntl_fn real = (fcntl_fn)dlsym(RTLD_NEXT, name);
     const char *step = getenv("TRIMHOLD");
     struct flock *fl = arg;
@@ -405,6 +406,13 @@ call(const char *name, int fd, int cmd, void *arg)
     if (step == NULL || held || (cmd != F_SETLK && cmd != F_SETLKW) || fl->l_len != 4)
 	return real(fd, cmd, arg);
     fdpath(fd, path, sizeof(path));
+    if (strcmp(step, "swap") == 0) {
+	/* after a rename illumos can have no name for the new file */
+	if (shared == 0)
+	    strcpy(first, path);
+	else
+	    strcpy(path, first);
+    }
     if (strstr(path, "dactive.kp") == NULL)
 	return real(fd, cmd, arg);
 
