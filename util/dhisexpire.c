@@ -130,9 +130,11 @@ checkBackupName(void)
 	}
     }
     /* no file can be renamed over a directory */
-    if (lstat(OldFileName, &st) == 0 && S_ISDIR(st.st_mode)) {
+    if (lstat(OldFileName, &st) == 0)
+	errno = S_ISDIR(st.st_mode) ? EISDIR : ENOENT;
+    if (errno != ENOENT) {
 	snprintf(emsg, sizeof(emsg), "Unable to make the history backup %s: %s",
-	    OldFileName, strerror(EISDIR));
+	    OldFileName, strerror(errno));
 	Fail(NULL, emsg);
     }
 }
@@ -188,22 +190,6 @@ sigDead(int sigNo)
 }
 #endif
 
-/*
- * The run that writes the file at BackupTmp holds a lock on it until the file
- * has its final name.  Another run can begin on the new history meanwhile: it
- * may remove, and make again, only a file that it could lock.  Returns 0, or
- * -1 when another run holds the lock.  On a filesystem without locks (ENOLCK)
- * only backupIsOurs() is left.
- */
-static int
-lockBackup(int fd)
-{
-    if (hflock(fd, HDEADLOCK, XLOCK_EX|XLOCK_NB) < 0 &&
-					(errno == EAGAIN || errno == EACCES))
-	return(-1);
-    return(0);
-}
-
 /* Is the file open as BackupFd still the one at BackupTmp? */
 static int
 backupIsOurs(void)
@@ -213,6 +199,24 @@ backupIsOurs(void)
 
     return(fstat(BackupFd, &a) == 0 && stat(BackupTmp, &b) == 0 &&
 	a.st_dev == b.st_dev && a.st_ino == b.st_ino);
+}
+
+/*
+ * The run that writes the file at BackupTmp holds a lock on it until the file
+ * has its final name.  Another run can begin on the new history meanwhile.
+ * Without the lock no run removes or renames the file.  Returns NULL when
+ * the file open as BackupFd is locked and still at BackupTmp, else the reason.
+ */
+static const char *
+lockBackup(void)
+{
+    if (hflock(BackupFd, HDEADLOCK, XLOCK_EX|XLOCK_NB) == 0) {
+	if (backupIsOurs())
+	    return(NULL);
+    } else if (errno != EAGAIN && errno != EACCES) {
+	return(strerror(errno));
+    }
+    return("another dhisexpire is writing it");
 }
 
 /*
@@ -524,7 +528,11 @@ DoExpire(int fd, int hsize, int rsize)
     }
 
     HistoryOpen(NewFileName, HGF_FAST|HGF_NOSEARCH|HGF_EXCHECK);
-    (void)stat(NewFileName, &newSt);
+    if (stat(NewFileName, &newSt) < 0) {
+	fprintf(stderr, "Unable to look at the new history %s: %s\n",
+	    NewFileName, strerror(errno));
+	Fail(NewFileName, "The old history was not changed");
+    }
 
     gettimeofday(&tstart, NULL);
 
@@ -570,8 +578,12 @@ DoExpire(int fd, int hsize, int rsize)
 		if (OldFileName[0])
 		    OpenBackup();
 		/* the new history is put in place by its name: is it still there? */
-		if (stat(NewFileName, &st) < 0 || st.st_dev != newSt.st_dev ||
-						st.st_ino != newSt.st_ino)
+		if (stat(NewFileName, &st) < 0) {
+		    fprintf(stderr, "Unable to look at the new history %s: %s\n",
+			NewFileName, strerror(errno));
+		    Fail(NULL, "The old history was not changed");
+		}
+		if (st.st_dev != newSt.st_dev || st.st_ino != newSt.st_ino)
 		    Fail(NULL, "The new history was removed or replaced during the run");
 	    }
 #ifdef USE_DEADMAGIC
@@ -869,9 +881,7 @@ OpenBackup(void)
 			(a.st_dev == b.st_dev && a.st_ino == b.st_ino)) {
 	remove(BackupTmp);
     } else if ((BackupFd = open(BackupTmp, O_WRONLY)) >= 0) {
-	if (lockBackup(BackupFd) < 0 || !backupIsOurs())
-	    why = "another dhisexpire is writing it";
-	else
+	if ((why = lockBackup()) == NULL)
 	    remove(BackupTmp);
 	close(BackupFd);
 	BackupFd = -1;
@@ -887,9 +897,7 @@ OpenBackup(void)
 	    BackupFd = open(BackupTmp, O_CREAT|O_EXCL|O_WRONLY, 0644);
 	if (BackupFd < 0) {
 	    why = strerror(errno);
-	} else if (lockBackup(BackupFd) < 0 || !backupIsOurs()) {
-	    /* it was faster and took our new file for one that was left */
-	    why = "another dhisexpire is writing it";
+	} else if ((why = lockBackup()) != NULL) {
 	    close(BackupFd);
 	    BackupFd = -1;	/* not ours to remove in Fail() */
 	}
@@ -936,8 +944,8 @@ BackupOld(void)
 void
 CopyBackup(int fd)
 {
-    int error = 0;
-    int ours;
+    const char *why = NULL;	/* the reason of a failure */
+    const char *lost = NULL;	/* the reason why the file is not ours */
     int hold;
 
     if (!QuietOpt) {
@@ -950,9 +958,10 @@ CopyBackup(int fd)
     rsignal(SIGTERM, sigBackup);
 
     if (copyToFd(fd, BackupFd) < 0)
-	error = errno;
-    ours = backupIsOurs();
-    if (error == 0 && ours) {
+	why = strerror(errno);
+    if (!backupIsOurs()) {
+	lost = "the unfinished copy was removed or replaced";
+    } else if (why == NULL) {
 	/* complete: a signal must not say from here on that it is not */
 	rsignal(SIGINT, SIG_IGN);
 	rsignal(SIGHUP, SIG_IGN);
@@ -960,25 +969,24 @@ CopyBackup(int fd)
 	/*
 	 * A write error can also come with the close, so close the file before
 	 * it gets its name.  That drops our lock: take it again through a
-	 * second descriptor, and look whether another run was faster and has
-	 * removed the file as one that was left.
+	 * second descriptor.  Another run can have been faster.
 	 */
 	if ((hold = open(BackupTmp, O_WRONLY)) < 0)
-	    error = errno;
-	if (close(BackupFd) < 0 && error == 0)
-	    error = errno;
+	    why = strerror(errno);
+	if (close(BackupFd) < 0 && why == NULL)
+	    why = strerror(errno);
 	BackupFd = hold;
-	ours = hold >= 0 && lockBackup(hold) == 0 && backupIsOurs();
-	if (error == 0 && ours) {
+	lost = lockBackup();
+	if (why == NULL && lost == NULL) {
 	    if (rename(BackupTmp, OldFileName) == 0)
 		return;
-	    error = errno;
+	    why = strerror(errno);
 	}
     }
-    if (ours)
+    if (lost == NULL)
 	unlink(BackupTmp);
     fprintf(stderr, "Unable to copy the old history to %s: %s\n", OldFileName,
-	error ? strerror(error) : "the unfinished copy was removed or replaced");
+	why ? why : lost);
     fprintf(stderr, "The new history is in use, there is no backup of the old one\n");
     exit(1);
 }
