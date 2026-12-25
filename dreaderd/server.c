@@ -658,7 +658,7 @@ connectServerAddr(ServerHost *sh)
 	}
 
 	if (sh->sh_BindInfo != NULL) {
-	    err = EAFNOSUPPORT;		/* no address of this family */
+	    err = EAFNOSUPPORT;
 	    for (src = sh->sh_Src; src != NULL; src = src->ai_next) {
 		if (src->ai_family != dst->ai_family)
 		    continue;
@@ -805,10 +805,13 @@ AddServer(char *bindinfo, int txbufsize, int rxbufsize, const char *host, int ty
     if (sh->sh_First != NULL && !serverAddrFits(sh, sh->sh_First))
 	sh->sh_First = NULL;
 
-    /* when bind= fits none of them, the first one fails and says so */
     sh->sh_Left = nextServerAddr(sh, sh->sh_Dst);
-    if (sh->sh_Left == NULL && sh->sh_First == NULL)
-	sh->sh_Left = sh->sh_Dst;
+    if (sh->sh_Left == NULL && sh->sh_First == NULL) {
+	/* bind= fits none of them */
+	logit(LOG_ERR, "failed to bind source address %s (%s)",
+					bindinfo, strerror(EAFNOSUPPORT));
+	return(-1);
+    }
 
     if ((fd = connectServerAddr(sh)) < 0)
 	return(-1);

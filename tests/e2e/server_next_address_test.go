@@ -442,6 +442,18 @@ func TestServerNextAddressBind(t *testing.T) {
 			}
 		})
 	}
+	// No address fits: each one is logged once as left out, and then that bind() fails.
+	t.Run("none of two", func(t *testing.T) {
+		t.Parallel()
+		st, spool := spoolStore(t)
+		s, _ := nextAddrReader(t, st, spool.Port(), "bind=127.0.0.1", "::1", "::1")
+		testkit.WaitFor(t, 45*time.Second, "the failed bind", func() bool { return countLog(s, "failed to bind") > 0 })
+		l := serverLog(s)
+		if len(l) < 3 || !strings.Contains(l[0], "leaves out [::1]:") || !strings.Contains(l[1], "leaves out [::1]:") ||
+			!strings.Contains(l[2], "failed to bind source address 127.0.0.1 (") {
+			t.Errorf("the log says:\n%s", strings.Join(l, "\n"))
+		}
+	})
 	// The address that worked is remembered; then bind= changes to the other family. The only
 	// address that fits now does not answer, and has its 60 seconds.
 	t.Run("changed", func(t *testing.T) {
