@@ -55,21 +55,22 @@ outputOnly(int fd)
 /*
  * Runs a program as the user and group news: "dstart run <path> [args]".
  * diablo-ctl uses it when root runs diablo-ctl.  Only root can use it, and not
- * if dstart is installed set-uid or set-gid.
+ * if dstart is installed set-gid.
  * The program keeps no rights of root: no other group, no open file but its
  * output (standard input is /dev/null; a terminal is opened again for writing
  * only, see outputOnly()), and an environment of its own with a
- * fixed PATH, HOME, and of the caller's the DIABLO_* variables and those for
- * the language, the time zone and the terminal type.  It runs in a session of
- * its own, so it has no controlling terminal; HUP, INT, QUIT and TERM are
- * passed on to it.  The exit status is the program's, 128 and the signal that
+ * fixed PATH, HOME, and of the caller's the DIABLO_* variables, DREADERD_OPTS
+ * and those for the language, the time zone and the terminal type.  It runs in
+ * a session of its own, so it has no controlling terminal; HUP, INT, QUIT and
+ * TERM are passed on to it.  If HUP is ignored (nohup), the program ignores it
+ * too.  The exit status is the program's, 128 and the signal that
  * ended it, 127 when it cannot be started, or 126 when nothing was run.
  */
 static int
 runAsNews(char **av)
 {
     static const int sigs[] = { SIGHUP, SIGINT, SIGQUIT, SIGTERM };
-    static const char *keep[] = { "DIABLO_", "LANG=", "LC_", "TZ=", "TERM=" };
+    static const char *keep[] = { "DIABLO_", "DREADERD_OPTS=", "LANG=", "LC_", "TZ=", "TERM=" };
     extern char **environ;
     char *env[256];
     char home[PATH_MAX + 8];
@@ -79,13 +80,15 @@ runAsNews(char **av)
     long maxfd = sysconf(_SC_OPEN_MAX);
     int i, n = 0, fd, status;
     pid_t pid;
+    sigset_t block, old;
+    struct sigaction sa;
 
     if (av[0] == NULL || av[0][0] != '/') {
 	fprintf(stderr, "dstart: \"run\" needs the full path of the program\n");
 	return(126);
     }
     if (getuid() != 0 || geteuid() != 0 || getgid() != getegid()) {
-	fprintf(stderr, "dstart: \"run\" can only be used by root, and not when dstart is installed set-uid or set-gid\n");
+	fprintf(stderr, "dstart: \"run\" can only be used by root, and not when dstart is installed set-gid\n");
 	return(126);
     }
     if ((pw = getpwnam("news")) == NULL || (gr = getgrnam("news")) == NULL) {
@@ -130,21 +133,33 @@ runAsNews(char **av)
     if (fd > 2)
 	close(fd);
 
+    /* a signal that comes before RunPid is set waits until then */
+    sigemptyset(&block);
     for (i = 0; i < (int)arysize(sigs); ++i)
+	sigaddset(&block, sigs[i]);
+    sigprocmask(SIG_BLOCK, &block, &old);
+    for (i = 0; i < (int)arysize(sigs); ++i) {
+	if (sigs[i] == SIGHUP && sigaction(SIGHUP, NULL, &sa) == 0 && sa.sa_handler == SIG_IGN)
+	    continue;
 	rsignal(sigs[i], runSignal);
+    }
     if ((pid = fork()) < 0) {
 	fprintf(stderr, "dstart: fork: %s\n", strerror(errno));
 	return(126);
     }
     if (pid == 0) {
-	for (i = 0; i < (int)arysize(sigs); ++i)
-	    signal(sigs[i], SIG_DFL);
 	setsid();
+	for (i = 0; i < (int)arysize(sigs); ++i) {
+	    if (sigaction(sigs[i], NULL, &sa) == 0 && sa.sa_handler != SIG_IGN)
+		signal(sigs[i], SIG_DFL);
+	}
+	sigprocmask(SIG_SETMASK, &old, NULL);
 	execve(av[0], av, env);
 	fprintf(stderr, "dstart: cannot run %s: %s\n", av[0], strerror(errno));
 	_exit(127);
     }
     RunPid = pid;
+    sigprocmask(SIG_SETMASK, &old, NULL);
     while (waitpid(pid, &status, 0) < 0) {
 	if (errno != EINTR) {
 	    fprintf(stderr, "dstart: waitpid: %s\n", strerror(errno));
