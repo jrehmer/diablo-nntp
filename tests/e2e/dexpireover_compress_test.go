@@ -64,7 +64,8 @@ func ageFile(t *testing.T, path string) {
 	}
 }
 
-// checkCompressed: data exists only as .gz, with the contents raw, and OVER gives rows.
+// checkCompressed: data exists only as .gz, with the contents raw, OVER gives rows, and STAT
+// finds article 1, which is in that file, by its number.
 func checkCompressed(t *testing.T, s *Site, data string, raw []byte, rows []string) {
 	t.Helper()
 	if _, err := os.Lstat(data); !os.IsNotExist(err) {
@@ -81,6 +82,12 @@ func checkCompressed(t *testing.T, s *Site, data string, raw []byte, rows []stri
 	if got := readOver(t, s, "e2e.test", len(rows)); !slices.Equal(got, rows) {
 		t.Errorf("OVER changed:\nbefore %q\nafter  %q", rows, got)
 	}
+	c := s.Reader(t)
+	c.ExpectCmd(211, "GROUP e2e.test")
+	if code, line := c.Cmd("STAT 1"); code != 223 {
+		t.Errorf("STAT 1: %q, want 223", line)
+	}
+	c.ExpectCmd(205, "QUIT")
 	s.Proc.Stop()
 }
 
@@ -240,8 +247,9 @@ func compressAfterInterrupt(t *testing.T, shim, layout string, more int) {
 // again. Setup: a reader with two articles per data file (e2) and five articles with few and short
 // headers in e2e.test. The first data file holds only article 1, as there is no article 0; it is a
 // day old, dreaderd is stopped, and the test checks that the file is under 256 bytes.
-// `dexpireover -y -z -v` compresses it. Expected: OVER gives the same five rows as before; then
-// `dexpireover -a -R -v` exits 0, the file is plain again, and OVER still gives the same rows.
+// `dexpireover -y -z -v` compresses it. Expected: OVER gives the same five rows as before, and
+// STAT 1 gets 223; then `dexpireover -a -R -v` exits 0, the file is plain again, and OVER still
+// gives the same rows.
 func TestDexpireoverCompressShortFile(t *testing.T) {
 	const articles = 5
 	_, spool := spoolStore(t)
