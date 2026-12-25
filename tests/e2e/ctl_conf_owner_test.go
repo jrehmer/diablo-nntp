@@ -199,10 +199,10 @@ func (r *rootSite) conf(t *testing.T, path, extra string, uid int, mode os.FileM
 }
 
 // TestDiabloCtlConfOwner (D-580): root runs diablo-ctl, and the programs and the home directory are
-// owned by root. start, restart and check read the settings only from a regular file with one hard
-// link that is owned by root and writable only by root; otherwise they are refused, before a daemon
-// is started. stop and status read it as the user news. If the programs are owned by news, root
-// reads the file as in 7.0-REL.
+// owned by root. Root reads the settings only from a regular file with one hard link that is owned by
+// root and writable only by root. Otherwise start, restart and check are refused, before a daemon is
+// started, and for stop and status the user news reads the file. If the programs are owned by news,
+// root reads the file as in 7.0-REL.
 func TestDiabloCtlConfOwner(t *testing.T) {
 	const (
 		wrongOwner = "was not read.  It must be owned by root and writable only by root.  Check its contents first, then run: chown root:news "
@@ -614,6 +614,46 @@ func TestDiabloCtlRootReadsFirst(t *testing.T) {
 					t.Errorf("%v %s: exit %d, want %d\n%s", env, action, code, want, out)
 				}
 			}
+		}
+	})
+	t.Run("a script that news cannot read", func(t *testing.T) {
+		r.conf(t, filepath.Join(r.Dir, "diablo-ctl.conf"), "", 0, 0o640)
+		b, err := os.ReadFile(ctl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		closed := filepath.Join(dir, "diablo-ctl")
+		if err := errors.Join(os.WriteFile(closed, b, 0o755), os.Chmod(dir, 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		env := []string{"DIABLO_BIN=" + filepath.Join(r.Dir, "dbin")}
+		for path, want := range map[string]int{closed: 1, ctl: 3} {
+			if out, code := r.runIn(t, "/", env, path, "-C", filepath.Join(r.Dir, "diablo.config"), "status"); code != want {
+				t.Errorf("%s status: exit %d, want %d\n%s", path, code, want, out)
+			}
+		}
+	})
+	t.Run("the group of the active file", func(t *testing.T) {
+		const group = 54321 // news is not in it
+		r.conf(t, filepath.Join(r.Dir, "diablo-ctl.conf"), "DIABLO_DKP_TRIM=yes\n", 0, 0o640)
+		file, text := filepath.Join(r.Dir, "dactive.kp"), "- a line that dkp -t would drop\n+ another\n"
+		if err := errors.Join(os.RemoveAll(file), os.WriteFile(file, []byte(text), 0o660), os.Chown(file, r.uid, group)); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := r.run(t, "", "-F", "start", "diablo")
+		st, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(file); st.Sys().(*syscall.Stat_t).Gid != group || string(b) != text || !strings.Contains(out, "dactive.kp was not trimmed.  Its group has the number 54321, ") {
+			t.Errorf("the group is %d, want %d; the file is %q, want it as it was, and the reason\n%s", st.Sys().(*syscall.Stat_t).Gid, group, b, out)
+		}
+		if m, _ := filepath.Glob(file + ".tmp*"); len(m) > 0 {
+			t.Errorf("left behind: %v", m)
+		}
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
 		}
 	})
 	t.Run("options of dreaderd", func(t *testing.T) {
