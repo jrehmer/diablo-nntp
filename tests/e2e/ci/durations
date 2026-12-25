@@ -1348,6 +1348,7 @@ TestReaderSessionTimeoutQueuedReply 7.50
 TestReaderSessionTimeoutSpoolArticleWhole 4.97
 TestReaderSpoolClosesEachTime 40.00
 TestReaderSpoolClosesInsideLine 8.00
+TestReaderSpoolClosesNumberedArticle 6.00
 TestReaderSpoolClosesWithoutReply 17.00
 TestReaderSpoolLineTooLong 12.00
 TestReaderStatusActFeedApart 0.07
