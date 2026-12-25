@@ -92,6 +92,14 @@ func articleWithin(t *testing.T, s *Site, id string, d time.Duration) time.Durat
 	return time.Since(start)
 }
 
+// provenAddress waits until the connection to the server has been open for more than 10 seconds
+// and then asks for an article, so dreaderd remembers the address.
+func provenAddress(t *testing.T, s *Site, id string) {
+	t.Helper()
+	time.Sleep(13 * time.Second)
+	articleWithin(t, s, id, 45*time.Second)
+}
+
 // serverLog is every line of the log about the connection to dualName.
 func serverLog(s *Site) []string {
 	var l []string
@@ -170,9 +178,10 @@ func TestServerNextAddress(t *testing.T) {
 			}
 
 			for range 2 {
+				provenAddress(t, s, id)
 				spool = spoolAgain(t, st, spool)
-				articleWithin(t, s, id, 45*time.Second)
 			}
+			articleWithin(t, s, id, 45*time.Second)
 			if n := countLog(s, want); n != 1 {
 				t.Errorf("after a lost connection the first address was tried again: %q is %d times in the log:\n%s",
 					want, n, strings.Join(serverLog(s), "\n"))
@@ -211,6 +220,7 @@ func TestServerNextAddressSilent(t *testing.T) {
 		if n := countLog(s, want); n != 1 {
 			t.Errorf("%q is %d times in the log, want once:\n%s", want, n, strings.Join(serverLog(s), "\n"))
 		}
+		provenAddress(t, s, id)
 		spoolAgain(t, st, spool)
 		t.Logf("after the lost connection: article after %v", articleWithin(t, s, id, 45*time.Second))
 		if n := countLog(s, "[::1]"); n != 1 {
@@ -279,6 +289,7 @@ func TestServerNextAddressSilent(t *testing.T) {
 		silentListener6(t, port)
 		s, id := nextAddrReader(t, st, port, "", "::1", "127.0.0.1")
 		articleWithin(t, s, id, 40*time.Second)
+		provenAddress(t, s, id)
 		spool.Close()
 		time.Sleep(30 * time.Second)
 		serveAt(t, fakeserver.Options{Addr: addr, Store: st})
@@ -423,20 +434,106 @@ func TestServerNextAddressGreetsAndCloses(t *testing.T) {
 	}
 }
 
-// TestServerNextAddressQuiet: the connection over the second address is lost before anybody has
-// asked for an article. It was open for a while, so dreaderd begins with that address again and
-// the one that refuses is not tried a second time. Fails on main: the second one is never tried.
+// TestServerNextAddressBadAnswer: the first address refuses; the server at the second one
+// greets, answers the first command and then has no good answer to ARTICLE: 400 and a close, a
+// close without an answer, or a part of an article and a close. It gets its first request at
+// once, or after a minute without one, when dreaderd has remembered its address. Expected: once
+// a server is up at the first address, dreaderd comes to it and a client gets the article. Fails
+// on main: the second address is never tried.
+func TestServerNextAddressBadAnswer(t *testing.T) {
+	for _, quiet := range []time.Duration{0, 60 * time.Second} {
+		for _, c := range []struct{ name, answer string }{
+			{"400", "400 going down\r\n"},
+			{"nothing", ""},
+			{"a part", "220 0 <x@example.com> article\r\nSubject: a part\r\n\r\nthe first line\r\n"},
+		} {
+			t.Run(fmt.Sprintf("%s after %v", c.name, quiet), func(t *testing.T) {
+				t.Parallel()
+				bad := fakeserver.New(t, fakeserver.Options{Handler: func(f *fakeserver.Conn) {
+					for {
+						line, err := f.ReadLine()
+						if err != nil {
+							return
+						}
+						if strings.HasPrefix(strings.ToLower(line), "article") {
+							_, _ = f.Raw().Write([]byte(c.answer))
+							return
+						}
+						_ = f.WriteLines("500 what?")
+					}
+				}})
+				port := bad.Port()
+				free6(t, port)
+				st := fakeserver.NewStore()
+				st.AddGroup("e2e.test", "e2e test group")
+				s, id := nextAddrReader(t, st, port, "", "::1", "127.0.0.1")
+				testkit.WaitFor(t, 60*time.Second, "a connection to the second address", func() bool { return bad.Accepted() > 0 })
+				time.Sleep(quiet)
+				serveAt(t, fakeserver.Options{Addr: net.JoinHostPort("::1", strconv.Itoa(port)), Store: st})
+				start := time.Now()
+				for n := 1; !strings.Contains(askArticle(t, s, id, 100*time.Second), "body of "+id); n++ {
+					if time.Since(start) > 100*time.Second {
+						t.Fatalf("no article after %d requests in %v, and %d connections to the bad server:\n%s", n,
+							time.Since(start).Round(time.Second), bad.Accepted(), strings.Join(serverLog(s), "\n"))
+					}
+					time.Sleep(time.Second)
+				}
+				t.Logf("article after %v and %d connections to the bad server", time.Since(start).Round(time.Second), bad.Accepted())
+			})
+		}
+	}
+}
+
+// askArticle asks the reader for the article <id> and returns what comes, up to the end of the
+// answer: the "." line, or a status line that is not 220. It ends after d.
+func askArticle(t *testing.T, s *Site, id string, d time.Duration) string {
+	t.Helper()
+	c, err := net.Dial("tcp", s.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(d))
+	_, _ = c.Write([]byte("ARTICLE " + id + "\r\n"))
+	got, buf := "", make([]byte, 65536)
+	for {
+		n, err := c.Read(buf)
+		got += string(buf[:n])
+		_, answer, _ := strings.Cut(got, "\r\n") // after the greeting
+		if err != nil || strings.HasSuffix(answer, "\r\n.\r\n") ||
+			(strings.HasSuffix(answer, "\r\n") && !strings.HasPrefix(answer, "220")) {
+			return answer
+		}
+	}
+}
+
+// TestServerNextAddressQuiet: the connection over the second address was open for a while when
+// it is lost, and nobody had asked for an article, or only for one that the server does not have
+// (430). So the address has worked: dreaderd begins with it again, and the one that refuses is
+// not tried a second time. Fails on main: the second one is never tried.
 func TestServerNextAddressQuiet(t *testing.T) {
-	st, spool := spoolStore(t)
-	port := spool.Port()
-	free6(t, port)
-	s, id := nextAddrReader(t, st, port, "", "::1", "127.0.0.1")
-	testkit.WaitFor(t, 45*time.Second, "the connection", func() bool { return spool.Accepted() > 0 })
-	time.Sleep(60 * time.Second) // 10 s, and dreaderd looks at a quiet connection every 30 s or so
-	spoolAgain(t, st, spool)
-	articleWithin(t, s, id, 45*time.Second)
-	if n := countLog(s, fmt.Sprintf(" for [::1]:%d: ", port)); n != 1 {
-		t.Errorf("the first address was tried %d times, want once:\n%s", n, strings.Join(serverLog(s), "\n"))
+	for _, name := range []string{"no request", "430"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st, spool := spoolStore(t)
+			port := spool.Port()
+			free6(t, port)
+			s, id := nextAddrReader(t, st, port, "", "::1", "127.0.0.1")
+			testkit.WaitFor(t, 45*time.Second, "the connection", func() bool { return spool.Accepted() > 0 })
+			if name == "430" {
+				time.Sleep(13 * time.Second)
+				if a := askArticle(t, s, "<not.there@example.com>", 45*time.Second); !strings.HasPrefix(a, "430") {
+					t.Errorf("ARTICLE of an unknown id: %q, want 430", a)
+				}
+			} else {
+				time.Sleep(60 * time.Second) // 10 s, and dreaderd looks at a quiet connection every 30 s or so
+			}
+			spoolAgain(t, st, spool)
+			articleWithin(t, s, id, 45*time.Second)
+			if n := countLog(s, fmt.Sprintf(" for [::1]:%d: ", port)); n != 1 {
+				t.Errorf("the first address was tried %d times, want once:\n%s", n, strings.Join(serverLog(s), "\n"))
+			}
+		})
 	}
 }
 
@@ -493,6 +590,7 @@ func TestServerNextAddressBind(t *testing.T) {
 		free6(t, port)
 		s, id := nextAddrReader(t, st, port, "", "::1", "127.0.0.1")
 		articleWithin(t, s, id, 45*time.Second)
+		provenAddress(t, s, id)
 		silentListener6(t, port)
 		s.WriteFile(t, "dserver.hosts", fmt.Sprintf("%s\ts1p%d bind=::1\n", dualName, port))
 		n := spool.Accepted()

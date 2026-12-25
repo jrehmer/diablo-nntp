@@ -1362,12 +1362,13 @@ TestReaderXPatUnterminatedClass 0.06
 TestRejectArtsWithBareCR 0.10
 TestRejectArtsWithNul 0.11
 TestRejectDbNotBuilt 0.06
-TestServerNextAddress 40.00
+TestServerNextAddress 66.00
 TestServerNextAddressAllDown 48.72
 TestServerNextAddressBind 52.30
 TestServerNextAddressGreetsAndCloses 28.46
 TestServerNextAddressPost 0.54
 TestServerNextAddressQuiet 80
+TestServerNextAddressBadAnswer 100
 TestServerNextAddressSilent 98.08
 TestSignedArticleNotRejectedAsBinary 0.31
 TestSiteMovesFromTakenPort 0.10

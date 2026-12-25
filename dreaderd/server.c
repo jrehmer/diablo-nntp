@@ -77,10 +77,11 @@ static int PostServersAway;
  * When a server came up only after an address had failed, the address that
  * worked is tried first the next time (sh_Good), while the name still leads
  * to it: a client would otherwise wait for the dead address again whenever
- * the connection is lost.  A connection works when it has answered a request
- * or has stayed open for CONNECT_WAIT seconds; the greeting and the answer to
- * the first command are not enough, as a server can close after them.  After
- * one that did not, the next one begins with the resolver's order again.
+ * the connection is lost.  An address has worked when its connection is still
+ * in order CONNECT_WAIT seconds after the greeting (NNServerIdle()): neither
+ * the greeting nor an answer is enough, as a server can close after them.  A
+ * reply that is out of step (COF_BROKEN) makes it forgotten again.  Without
+ * such an address the next connection begins with the resolver's order.
  *
  * There is one ServerHost for each name and type (a process has one
  * connection for these), kept for the life of the process.
@@ -1317,7 +1318,6 @@ NNFinishSReq(Connection *conn, const char *ctl, int requeue)
 	}
 
 	conn->co_Flags &= ~COF_INPROGRESS;
-	rememberServerAddr(conn);
 
 	/*
 	 * if requeue requested, attempt to requeue.  requeueServerRequest
@@ -1639,9 +1639,11 @@ NNServerIdle(Connection *conn)
 
     /*
      * A reply that was out of step (COF_BROKEN) may have left lines unread:
-     * the next request would take them for its reply.  Close instead.
+     * the next request would take them for its reply.  Close instead, and
+     * do not begin with this address again: another one can be better.
      */
     if (conn->co_Flags & COF_BROKEN) {
+	findServerHost(conn->co_Desc->d_Type, conn->co_Desc->d_Id)->sh_GoodLen = 0;
 	NNServerTerminate(conn);
 	return;
     }
