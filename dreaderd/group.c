@@ -2804,13 +2804,16 @@ OpenOverDataForWrite(OverInfo *ov, const char *gfname)
     if (hflock(ov->ov_OFd, 0, XLOCK_EX) < 0)
 	return(-1);
 
-    errno = EAGAIN;
-    for (attempt = 0; attempt < 3; ++attempt) {
+    for (attempt = 0; ; ++attempt) {
 	int restored;
 
 	fd = xopen(O_RDWR, 0, "%s", path);
 	if (fd >= 0 || errno != ENOENT)
 	    break;
+	if (attempt == 3) {	/* opened once more after the third try */
+	    errno = EAGAIN;
+	    break;
+	}
 	restored = RestoreOverviewData(path);
 	if (restored == 0)
 	    continue;	/* resolve the newly published plain name */
@@ -2823,7 +2826,7 @@ OpenOverDataForWrite(OverInfo *ov, const char *gfname)
 	if (fd >= 0 || errno != EEXIST)
 	    break;
     }
-    error = attempt == 3 ? EAGAIN : errno;
+    error = errno;
     hflock(ov->ov_OFd, 0, XLOCK_UN);
     errno = error;
     return(fd);
