@@ -286,10 +286,10 @@ func TestPostClientTimeoutWholeArticle(t *testing.T) {
 
 // waitLetGo waits until dreaderd logs that it let the client with local address tag go
 // ("closed from 127.0.0.1 (<tag>) ...", letGo).
-func waitLetGo(t *testing.T, s *Site, tag string, d time.Duration) {
+func waitLetGo(t *testing.T, s *Site, from int, tag string, d time.Duration) {
 	t.Helper()
 	testkit.WaitFor(t, d, "dreaderd to let the posting client "+tag+" go", func() bool {
-		return letGo(s, tag)
+		return letGo(s, from, tag)
 	})
 }
 
@@ -335,14 +335,14 @@ func TestPostClientGoneAfterIhave(t *testing.T) {
 	})
 	defer keepBusy(t, s)()
 
-	gone := msgID(t)
+	gone, from := msgID(t), len(generalLog(s))
 	c := s.Reader(t)
 	c.ExpectCmd(340, "POST")
 	c.MustSend(requeuePostHead(gone, "gone after ihave") + "body\r\n.\r\n")
 	tag := "(" + c.Conn.LocalAddr().String() + ")"
 	time.Sleep(time.Second)
 	resetClose(t, c)
-	waitLetGo(t, s, tag, 44*time.Second)
+	waitLetGo(t, s, from, tag, 44*time.Second)
 	if n := len(got()); n != 0 {
 		t.Fatalf("the post server answered (%d articles) before the client was let go: the test did not hold it", n)
 	}
@@ -385,14 +385,14 @@ func TestPostQueuedClientGoneNotOffered(t *testing.T) {
 	a.MustSend(requeuePostHead(first, "first") + "body\r\n.\r\n")
 	time.Sleep(time.Second)
 
-	gone := msgID(t)
+	gone, from := msgID(t), len(generalLog(s))
 	b := s.Reader(t)
 	b.ExpectCmd(340, "POST")
 	b.MustSend(requeuePostHead(gone, "queued and gone") + "body\r\n.\r\n")
 	tag := "(" + b.Conn.LocalAddr().String() + ")"
 	time.Sleep(time.Second)
 	resetClose(t, b)
-	waitLetGo(t, s, tag, 44*time.Second)
+	waitLetGo(t, s, from, tag, 44*time.Second)
 	if n := len(got()); n != 0 {
 		t.Fatalf("the post server answered (%d articles) before the client was let go: the test did not hold it", n)
 	}
@@ -423,17 +423,17 @@ func resetClose(t *testing.T, c *client.Conn) {
 	c.Close()
 }
 
-// letGo reports whether dreaderd logged that it let the client with local address tag go. An
-// earlier client can have had the same port, so a "closed from" before the last "connect to" with
-// this address does not count.
-func letGo(s *Site, tag string) bool {
-	closed := false
-	for _, l := range strings.Split(generalLog(s), "\n") {
+// letGo reports whether dreaderd logged that it let the client with local address tag go. from is
+// the length of the log before that client connected: an earlier client can have had the same port,
+// and "connect to" can come into the log after the greeting. So both lines have to come after it.
+func letGo(s *Site, from int, tag string) bool {
+	connected, closed := false, false
+	for _, l := range strings.Split(generalLog(s)[from:], "\n") {
 		if strings.Contains(l, tag) {
-			if strings.Contains(l, "closed from") {
+			if strings.Contains(l, ": connect to ") {
+				connected, closed = true, false
+			} else if connected && strings.Contains(l, "closed from") {
 				closed = true
-			} else if strings.Contains(l, ": connect to ") {
-				closed = false
 			}
 		}
 	}
@@ -470,7 +470,7 @@ func TestPostClientCloseKeepsPost(t *testing.T) {
 			defer keepBusy(t, s)()
 
 			id := msgID(t)
-			body := postBody(40)
+			body, from := postBody(40), len(generalLog(s))
 			c := s.Reader(t)
 			defer c.Close()
 			c.ExpectCmd(340, "POST")
@@ -494,7 +494,7 @@ func TestPostClientCloseKeepsPost(t *testing.T) {
 
 			// one pass over all descriptors (every 30 s) falls in this time
 			time.Sleep(time.Until(closed.Add(44 * time.Second)))
-			if letGo(s, tag) {
+			if letGo(s, from, tag) {
 				t.Errorf("the client %s was let go before its post was answered", tag)
 			}
 			if n := len(got()); n != 0 {
@@ -512,7 +512,7 @@ func TestPostClientCloseKeepsPost(t *testing.T) {
 			time.Sleep(time.Second)
 			checkWhole(t, got(), id, body)
 			testkit.WaitFor(t, 15*time.Second, "dreaderd to close the client "+tag+" after the answer", func() bool {
-				return letGo(s, tag)
+				return letGo(s, from, tag)
 			})
 		})
 	}
@@ -557,14 +557,14 @@ func TestPostClientGoneUnqueued(t *testing.T) {
 			})
 			defer keepBusy(t, s)()
 
-			gone := msgID(t)
+			gone, from := msgID(t), len(generalLog(s))
 			c := s.Reader(t)
 			c.ExpectCmd(340, "POST")
 			c.MustSend(requeuePostHead(gone, "queued, no server") + "body\r\n.\r\n")
 			tag := "(" + c.Conn.LocalAddr().String() + ")"
 			time.Sleep(time.Second)
 			resetClose(t, c)
-			waitLetGo(t, s, tag, 44*time.Second)
+			waitLetGo(t, s, from, tag, 44*time.Second)
 
 			sink, post := newPostSink(t, nil)
 			rp.up(t, post.Addr())

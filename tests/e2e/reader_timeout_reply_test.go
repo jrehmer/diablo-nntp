@@ -273,6 +273,7 @@ func TestReaderTimeoutClientNotReadingClosed(t *testing.T) {
 		br *bufio.Reader
 	}
 	cs := []*client{{ip: "127.0.0.3"}, {ip: "127.0.0.4"}}
+	from := len(generalLog(s))
 	for _, c := range cs {
 		c.nc, c.br, _ = dialSmall(t, s.Addr, c.ip)
 		if _, err := io.WriteString(c.nc, "ARTICLE "+id+"\r\n"); err != nil {
@@ -281,7 +282,7 @@ func TestReaderTimeoutClientNotReadingClosed(t *testing.T) {
 	}
 	sent := time.Now()
 	testkit.WaitFor(t, 120*time.Second, "dreaderd to close both clients that read nothing", func() bool {
-		return letGo(s, "127.0.0.3") && letGo(s, "127.0.0.4")
+		return letGo(s, from, "127.0.0.3") && letGo(s, from, "127.0.0.4")
 	})
 	t.Logf("both closed %v after the ARTICLE", time.Since(sent).Round(100*time.Millisecond))
 	log := generalLog(s)
@@ -482,7 +483,7 @@ func TestReaderSessionTimeoutFeedNotReadingClosed(t *testing.T) {
 		}
 	})
 
-	start := time.Now()
+	start, from := time.Now(), len(generalLog(s))
 	nc, _, g := dialSmall(t, s.Addr, peer)
 	if !strings.Contains(g, "FEED") {
 		t.Fatalf("greeting from %s %q: not the feed-only service, the test has lost its trigger", peer, g)
@@ -505,7 +506,7 @@ func TestReaderSessionTimeoutFeedNotReadingClosed(t *testing.T) {
 	})
 	found := time.Now()
 	time.Sleep(time.Second)
-	if letGo(s, peer) {
+	if letGo(s, from, peer) {
 		t.Fatalf("the feed connection was closed at once after its session timeout: its output was not held back, the test has lost its trigger")
 	}
 	if runtime.GOOS == "linux" {
@@ -515,7 +516,7 @@ func TestReaderSessionTimeoutFeedNotReadingClosed(t *testing.T) {
 		})
 	}
 	testkit.WaitFor(t, 150*time.Second, "dreaderd to close the feed connection that reads nothing", func() bool {
-		return letGo(s, peer)
+		return letGo(s, from, peer)
 	})
 	t.Logf("closed %v after the session timeout", time.Since(found).Round(100*time.Millisecond))
 	if !strings.Contains(generalLog(s), "timeout output "+peer) {

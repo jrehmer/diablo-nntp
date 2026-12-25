@@ -978,14 +978,14 @@ func TestReaderHalfCloseWholeReply(t *testing.T) {
 // from" with the client's address when it takes the connection off its count. Then a new
 // client from the same address must get the 200 greeting, which maxconnperhost 1 gives only
 // once the closed client is off the count, and 111 for DATE. It returns the time from the
-// close to the log line (polled every 50 ms).
-func closedLetGo(t *testing.T, s *Site, c *client.Conn) time.Duration {
+// close to the log line (polled every 50 ms). from is the length of the log before c connected.
+func closedLetGo(t *testing.T, s *Site, from int, c *client.Conn) time.Duration {
 	t.Helper()
 	tag := "(" + c.Conn.LocalAddr().String() + ")"
 	start := time.Now()
 	c.Close()
 	testkit.WaitFor(t, 60*time.Second, "dreaderd to let the closed client "+tag+" go", func() bool {
-		return letGo(s, tag)
+		return letGo(s, from, tag)
 	})
 	took := time.Since(start)
 	n := s.Reader(t)
@@ -1028,13 +1028,16 @@ func TestReaderClosedClientLetGo(t *testing.T) {
 	access := strings.Replace(DefaultReaderAccess, "readerdef rp\n", "readerdef rp\n    maxconnperhost 1\n", 1)
 	t.Run("list", func(t *testing.T) {
 		s := newListScanSite(t, ReaderOptions{Access: access})
+		from := len(generalLog(s))
 		c := client.DialUntil(t, s.Addr, "200", 20*time.Second)
 		c.ExpectCmd(215, "LIST ACTIVE")
-		t.Logf("closed during LIST ACTIVE: let go within %v", closedLetGo(t, s, c))
+		t.Logf("closed during LIST ACTIVE: let go within %v", closedLetGo(t, s, from, c))
 	})
 	t.Run("over", func(t *testing.T) {
 		s := wideOverSite(t, access, 100000000)
+		from := 0
 		dial := func() *client.Conn {
+			from = len(generalLog(s))
 			// the client before must be off the count first (maxconnperhost 1)
 			c := client.DialUntil(t, s.Addr, "200", 20*time.Second)
 			c.ExpectCmd(211, "GROUP e2e.test")
@@ -1061,11 +1064,11 @@ func TestReaderClosedClientLetGo(t *testing.T) {
 		c.MustSend("OVER 2-\r\n")
 		c.Close()
 		signalReader(t, s, reader, syscall.SIGCONT)
-		unread := closedLetGo(t, s, c)
+		unread := closedLetGo(t, s, from, c)
 
 		c = dial()
 		c.ExpectCmd(224, "OVER 2-")
-		read := closedLetGo(t, s, c)
+		read := closedLetGo(t, s, from, c)
 
 		t.Logf("OVER 2- took %v for a client that waits; a client that closed was let go within %v (before the 224), %v (224 read)",
 			walk, unread, read)
