@@ -132,6 +132,7 @@ int QueueRange(const char *label, int *pqnum, int *pqarts, int *pqrun);
 int countFds(fd_set *rfds);
 int ArticleOpen(History *h, const char *msgid, char **pfi, int32 *rsize, int *pmart, int *pheadOnly, int *compressed);
 int ArticleWhere(History *h, long long *off, long long *len, const char **why);
+static int SpoolKnown(History *h, const char *msgid);
 
 void DoArtStats(int statgroup, int which, int bytes);
 void DoSpoolStats(int which);
@@ -2705,13 +2706,14 @@ DoSession(int fd, int count)
 		char path[PATH_MAX];
 		long long woff = 0;
 		long long wlen = 0;
-		const char *why = NULL;
+		const char *why = "its spool object is not in dspool.ctl";
+		int known = SpoolKnown(&h, msgid);	/* before its path */
 
 		if (how != NULL && strncmp(how, "REL", 3) == 0)
 		    ArticleFileName(path, sizeof(path), &h, ARTFILE_FILE_REL);
 		else
 		    ArticleFileName(path, sizeof(path), &h, ARTFILE_FILE);
-		if (ArticleWhere(&h, &woff, &wlen, &why) == 0)
+		if (known && ArticleWhere(&h, &woff, &wlen, &why) == 0)
 		    xfprintf(fo, "223 0 whereis %s in %s offset %lld length %lld\r\n", msgid, path, woff, wlen);
 		else
 		    xfprintf(fo, "503 whereis %s: %s, use ARTICLE\r\n", msgid, why);
@@ -2798,7 +2800,8 @@ DoSession(int fd, int count)
 		    break;
 		}
 	    } else if (HistoryLookup(msgid, &h) == 0 && !H_EXPIRED(h.exp)) {
-		if (ArticleOpen(&h, msgid, &data, &fsize, &pmart, &headOnly, &compressed) != 0)
+		if (!SpoolKnown(&h, msgid) ||
+		    ArticleOpen(&h, msgid, &data, &fsize, &pmart, &headOnly, &compressed) != 0)
 		    data = NULL;
 		if (maxage && maxage < ((int)(time(NULL)) - h.gmt * 60)) {
 		    xfprintf(fo, "430 Article prohibited\r\n");
@@ -2926,12 +2929,13 @@ DoSession(int fd, int count)
 	    } else if (HistoryLookup(msgid, &h) == 0 && !H_EXPIRED(h.exp)) {
 		char path[PATH_MAX];
 		struct stat st;
+		int known = SpoolKnown(&h, msgid);	/* before its path */
 
 		/*
 		 * Make sure article file hasn't been removed
 		 */
 		ArticleFileName(path, sizeof(path), &h, ARTFILE_FILE);
-		if (h.bsize == 0)  {
+		if (h.bsize == 0 || !known)  {
 		    xfprintf(fo, "430 Article not found\r\n");
 		    DoSpoolStats(STATS_S_STATEXP);
 		} else if (stat(path, &st) == 0) {
@@ -4487,8 +4491,14 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	    uint32 dirTime = 0;
 
 	    h.exp = 0;
-	    spool = GetSpool(msgid, nglist, size, arttype, HLabel, &interval, &CompressLvl, &dirTime);
-	    if (interval && t - SpoolAllocTime >= interval) {
+	    /*
+	     * SpoolAllocTime 0: SpoolKnown() has loaded dspool.ctl again, and
+	     * its metaspools have no spool object allocated yet.  GetSpool()
+	     * needs one, so allocate first.
+	     */
+	    if (SpoolAllocTime != 0)
+		spool = GetSpool(msgid, nglist, size, arttype, HLabel, &interval, &CompressLvl, &dirTime);
+	    if (SpoolAllocTime == 0 || (interval && t - SpoolAllocTime >= interval)) {
 		if (DebugOpt)
 		    printf("Allocating new spools\n");
 		ArticleFileCloseAll();
@@ -6614,6 +6624,65 @@ ArticleOpen(History *h, const char *msgid, char **pfi, int32 *rsize, int *pmart,
    if (pfi && *pfi)
 	r = 0;
     return(r);
+}
+
+/*
+ * SPOOLKNOWN() - whether the spool object of an article is in the dspool.ctl
+ *		  this session has loaded.  Call it before ArticleFileName(),
+ *		  which gives /dev/null for one that is not.
+ *
+ *		  Only the master looks every minute whether dspool.ctl has
+ *		  changed.  A session starts with what the master had loaded
+ *		  then, and dreaderd keeps its connections open, so articles
+ *		  can be in a spool object that was added later (D-578).  For
+ *		  such an article the session loads the file again, at most
+ *		  once a minute and only if it has changed.  A file with an
+ *		  error that stops diablo at its start is logged, and the old
+ *		  configuration kept, as in the master (LoadSpoolCtl()).
+ *
+ *		  Nothing outside lib/spool.c points into the tables that are
+ *		  replaced; the open spool files are kept by spool number.
+ *		  It uses strtok(): call it when the command line is split,
+ *		  and never while an article is received.
+ *
+ *		  Returns 1 or 0; 0 is logged once an hour for each spool
+ *		  object.
+ */
+static int
+SpoolKnown(History *h, const char *msgid)
+{
+    static time_t logNext[MAX_SPOOL_OBJECTS];
+    uint16 spool = H_SPOOL(h->exp);
+    time_t loaded = SpoolMTime;
+    time_t t;
+    int i;
+
+    if (GetSpoolPath(spool, h->gmt, ARTFILE_FILE) != NULL)
+	return(1);
+
+    /*
+     * cdcache() may have changed into a spool directory: go back to where
+     * main() started, for a relative path_dspoolctl.
+     */
+    if (chdir(PatExpand(SpoolHomePat)) == 0)
+	cdreset();
+
+    t = time(NULL);
+    LoadSpoolCtl(t, 0);
+    if (SpoolMTime != loaded) {
+	SpoolAllocTime = 0;	/* LoadArticle() has to allocate again */
+	if (GetSpoolPath(spool, h->gmt, ARTFILE_FILE) != NULL)
+	    return(1);
+    }
+
+    /* spool 00 is always there: its place serves for impossible numbers */
+    i = (spool < MAX_SPOOL_OBJECTS) ? spool : 0;
+    if (t >= logNext[i]) {
+	logNext[i] = t + 3600;
+	logit(LOG_ERR, "%s: its spool object %02u is not in the dspool.ctl this connection has loaded, no article there can be read",
+	    msgid, (unsigned)spool);
+    }
+    return(0);
 }
 
 /*
