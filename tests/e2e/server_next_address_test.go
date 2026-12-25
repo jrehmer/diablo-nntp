@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -30,6 +32,40 @@ func free6(t *testing.T, port int) {
 		t.Skipf("[::1]:%d is taken, or there is no IPv6 here: %v", port, err)
 	}
 	l.Close()
+}
+
+// holdPort makes 127.0.0.1:port refuse connections, and keeps another test's server from getting
+// that port: a socket has the address and does not listen. With port 0 it takes a free one. It
+// returns the port and what gives it back.
+func holdPort(t *testing.T, port int) (int, func()) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		syscall.ForkLock.RLock()
+		fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+		if err == nil {
+			syscall.CloseOnExec(fd)
+		}
+		syscall.ForkLock.RUnlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// for a port with old connections in TIME_WAIT; the system does not give it out as a free one
+		_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
+		if err = syscall.Bind(fd, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}}); err == nil {
+			var release sync.Once
+			free := func() { release.Do(func() { _ = syscall.Close(fd) }) }
+			t.Cleanup(free)
+			sa, err := syscall.Getsockname(fd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return sa.(*syscall.SockaddrInet4).Port, free
+		}
+		_ = syscall.Close(fd)
+		if time.Now().After(end) {
+			t.Fatalf("127.0.0.1:%d: %v", port, err)
+		}
+	}
 }
 
 // serveAt is fakeserver.New for a port that was in use a moment ago. A program that another
@@ -261,7 +297,8 @@ func TestServerNextAddressSilent(t *testing.T) {
 			t.Parallel()
 			st, spool := spoolStore(t)
 			port := spool.Port()
-			spool.Close() // 127.0.0.1 refuses
+			spool.Close()
+			holdPort(t, port) // 127.0.0.1 refuses
 			silentListener6(t, port)
 			s, _ := nextAddrReader(t, st, port, c.opts, c.addrs...)
 			time.Sleep(30 * time.Second)
@@ -275,7 +312,8 @@ func TestServerNextAddressSilent(t *testing.T) {
 		t.Parallel()
 		st, spool := spoolStore(t)
 		port := spool.Port()
-		spool.Close() // 127.0.0.1 refuses
+		spool.Close()
+		holdPort(t, port) // 127.0.0.1 refuses
 		silentListener6(t, port)
 		s, _ := nextAddrReader(t, st, port, "", "127.0.0.1", "::1")
 		testkit.WaitFor(t, 30*time.Second, "the end of the 10 s of the last address", func() bool {
@@ -291,7 +329,9 @@ func TestServerNextAddressSilent(t *testing.T) {
 		articleWithin(t, s, id, 40*time.Second)
 		provenAddress(t, s, id)
 		spool.Close()
+		_, free := holdPort(t, port)
 		time.Sleep(30 * time.Second)
+		free()
 		serveAt(t, fakeserver.Options{Addr: addr, Store: st})
 		// the rest of a round (10 s and a little), the pause (up to 20 s) and the next 10 s
 		t.Logf("article %v after the server is back", articleWithin(t, s, id, 45*time.Second))
@@ -380,6 +420,7 @@ func TestServerNextAddressAllDown(t *testing.T) {
 			free6(t, port)
 			addr := spool.Addr()
 			spool.Close()
+			_, free := holdPort(t, port)
 			s, id := nextAddrReader(t, st, port, "", c.addrs...)
 			two := slices.Concat(c.addrs, c.addrs) // the addresses of two rounds
 			testkit.WaitFor(t, 90*time.Second, "two rounds over the addresses", func() bool {
@@ -399,6 +440,7 @@ func TestServerNextAddressAllDown(t *testing.T) {
 					t.Errorf("line %d about the server, at %s: %q", i+1, a, line)
 				}
 			}
+			free()
 			serveAt(t, fakeserver.Options{Addr: addr, Store: st})
 			articleWithin(t, s, id, 60*time.Second)
 			if n := countLog(s, "failed address"); (n == 1) != (len(c.addrs) == 2) {
@@ -671,12 +713,7 @@ func TestDsyncgroupsNextAddress(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true})
 			port := dsyncPeer{Active: []string{"e2e.real 10 1 y"}, Newsgroups: []string{"e2e.real\tReal."}}.listen(t)
 			if c.down {
-				l, err := net.Listen("tcp", "127.0.0.1:0")
-				if err != nil {
-					t.Fatal(err)
-				}
-				port = l.Addr().(*net.TCPAddr).Port
-				l.Close()
+				port, _ = holdPort(t, 0)
 			}
 			if c.silent {
 				silentListener6(t, port)
