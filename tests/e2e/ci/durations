@@ -430,6 +430,7 @@ TestDhisexpireSeekFailureKeepsHistory 0.15
 TestDhisexpireWriterTimeout 1.02
 TestDhisexpireBackupNameShared 0.71
 TestDhisexpireBackupStatFails 0.57
+TestDhisexpireHistoryStatFails 0.30
 TestDhisexpirePartialLastRecord 0.34
 TestDhisexpireTwoRuns 0.45
 TestDhistorySaveBiweeklyAtrim 0.09
@@ -501,6 +502,7 @@ TestDlockhistoryDoesNotCreateHistory 4.05
 TestDlockhistorySleepOption 1.51
 TestDlockhistoryUsesStoredMethod 6.12
 TestDlockhistoryWaitsForMovedHistory 4.06
+TestDlockhistoryStatFails 1.10
 TestDnewsfeedsConnTimers 0.02
 TestDnewsfeedsConnTimersBadValues 0.05
 TestDnewsfeedsConnTimersEdited 0.02

@@ -638,8 +638,15 @@ DoExpire(int fd, int hsize, int rsize)
 		 * new history in place: ours has none of the entries added
 		 * since.  No run can do that from here on, we hold the lock.
 		 */
-		if (fstat(fd, &a) < 0 || stat(FileName, &b) < 0 ||
-			a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
+		r = (fstat(fd, &a) < 0 || stat(FileName, &b) < 0) ? errno : 0;
+		if (r != 0 && r != ENOENT) {
+		    char emsg[PATH_MAX + 256];
+
+		    snprintf(emsg, sizeof(emsg), "Unable to look at the history %s: %s",
+			FileName, strerror(r));
+		    Fail(NewFileName, emsg);
+		}
+		if (r != 0 || a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
 		    char emsg[PATH_MAX + 256];
 
 		    snprintf(emsg, sizeof(emsg), "%s was replaced or moved away during the run: "
