@@ -13,7 +13,8 @@ import (
 
 // TestDiabloCtlConfUnreadable (D-580): a diablo-ctl.conf in path_home that is there but cannot be
 // read stops start, restart and check, before any daemon is started: without its settings they
-// would use the default daemon without options. stop and status warn and look at both daemons.
+// would use the default daemon without options. stop and status warn and look at both daemons, or
+// only at the one that is named. When the file is named with -f, every action ends with an error.
 func TestDiabloCtlConfUnreadable(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can read every file")
@@ -28,8 +29,8 @@ func TestDiabloCtlConfUnreadable(t *testing.T) {
 	if err := os.Chmod(conf, 0); err != nil {
 		t.Fatal(err)
 	}
-	run := func(action string) (string, int) {
-		cmd := exec.Command("/bin/sh", ctlp, "-C", filepath.Join(s.Dir, "diablo.config"), action)
+	run := func(args ...string) (string, int) {
+		cmd := exec.Command("/bin/sh", append([]string{ctlp, "-C", filepath.Join(s.Dir, "diablo.config")}, args...)...)
 		cmd.Dir = t.TempDir()
 		cmd.Env = append(os.Environ(), "DIABLO_BIN="+bin)
 		return runInit(t, cmd)
@@ -54,6 +55,20 @@ func TestDiabloCtlConfUnreadable(t *testing.T) {
 			if !strings.Contains(out, "diablo-ctl: "+d+" is not running") {
 				t.Errorf("%s did not look at %s\n%s", action, d, out)
 			}
+		}
+		out, code = run(action, "diablo")
+		if code != wantCode || !strings.Contains(out, "warning: "+want) || !strings.Contains(out, "diablo-ctl: diablo is not running") || strings.Contains(out, "dreaderd is") {
+			t.Errorf("%s diablo: exit %d, want %d, a warning and only diablo\n%s", action, code, wantCode, out)
+		}
+	}
+	for _, action := range []string{"start", "restart", "check", "status", "stop"} {
+		out, code := run("-f", conf, action)
+		if code != 1 || !strings.Contains(out, conf) || strings.Contains(out, "is not running") {
+			t.Errorf("-f %s: exit %d, want 1 and only an error\n%s", action, code, out)
+		}
+		if _, err := os.Stat(started); err == nil {
+			t.Errorf("-f %s started a daemon", action)
+			_ = os.Remove(started)
 		}
 	}
 }
