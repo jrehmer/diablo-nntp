@@ -257,6 +257,43 @@ func memoryBack(t *testing.T, s *Site, what string, r0, limit int64) {
 	t.Errorf("%s: the memory of dreaderd and its forks grew by %d kB, want at most %d", what, d, limit)
 }
 
+// TestReaderFeedLargeHeaders: the overview takes a record of up to 512 KiB. An article with larger
+// headers is refused, not accepted and then listed nowhere; one just below is listed.
+func TestReaderFeedLargeHeaders(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readermaxartsize": "10m"}})
+	p := s.dialFrom(t, PeerIP)
+	p.ExpectCmd(203, "MODE STREAM")
+	listed := 0
+	for _, tc := range []struct {
+		size  int // of the long header line
+		taken bool
+	}{{500000, true}, {523000, true}, {524288, false}, {700000, false}, {3 << 20, false}} {
+		id := msgID(t)
+		a := append([]string{"X-Long: " + numberedLine(tc.size)}, newArticle(id, "e2e.test", "large headers", "body")...)
+		ihave, takethis := 437, 439
+		if tc.taken {
+			ihave, takethis = 235, 239
+			listed += 2
+		}
+		p.ExpectCmd(335, "IHAVE %s", id)
+		p.MustSend(client.Stuff(a))
+		p.ExpectStatus(ihave, fmt.Sprintf("IHAVE with a header line of %d bytes", tc.size))
+		id2 := msgID(t)
+		p.MustSend("TAKETHIS " + id2 + "\r\n" + strings.Replace(client.Stuff(a), id, id2, 1))
+		p.ExpectStatus(takethis, fmt.Sprintf("TAKETHIS with a header line of %d bytes", tc.size))
+	}
+	c := s.Reader(t)
+	c.ExpectCmd(211, "GROUP e2e.test")
+	c.ExpectCmd(224, "OVER 1-")
+	if n := len(c.ReadDotLines()); n != listed {
+		t.Errorf("OVER lists %d articles, want the %d accepted ones", n, listed)
+	}
+	if !strings.Contains(generalLog(s), "its headers are too large for the overview") {
+		t.Error("no log line says why the articles were refused")
+	}
+}
+
 // TestReaderLineNeverEnds: a client or a spool server that sends a line without an end gets as far
 // as the largest article, not further, and a spool connection does not keep the memory of the long
 // lines it has read.
@@ -315,5 +352,19 @@ func TestReaderLineNeverEnds(t *testing.T) {
 			c.ExpectCmd(205, "QUIT")
 		}
 		memoryBack(t, s, "three articles with a line of 9 MiB", r0, 4<<10)
+	})
+	t.Run("memory of a feed", func(t *testing.T) {
+		_, spool := spoolStore(t)
+		s := NewReaderSite(t, ReaderOptions{Spool: spool})
+		p := s.dialFrom(t, PeerIP)
+		r0 := feedTreeAnonKB(t, s.Proc.Pid())
+		for range 3 {
+			id := msgID(t)
+			p.ExpectCmd(335, "IHAVE %s", id)
+			p.MustSend(client.Stuff(newArticle(id, "e2e.test", "long line", numberedLine(9<<20))))
+			p.ExpectStatus(235, "IHAVE")
+		}
+		memoryBack(t, s, "three articles with a line of 9 MiB from a feed that stays connected", r0, 4<<10)
+		p.ExpectCmd(205, "QUIT")
 	})
 }
