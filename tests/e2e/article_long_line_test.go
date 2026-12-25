@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -886,5 +887,64 @@ func TestLocalspoolLongLine(t *testing.T) {
 	}
 	if want := "a line longer than 2097152 bytes, closing it"; !strings.Contains(generalLog(wire), want) {
 		t.Errorf("no log line with %q", want)
+	}
+}
+
+// TestReaderLongLineServerAddress: the name of the spool server leads to an address that refuses
+// and then to the one of the server, which dreaderd has remembered. An article with a line over the
+// limit closes the connection; it is the same at every address, so the next connection begins with
+// the remembered one. After a status line without an end it begins with the first address again: that
+// server is out of order. Either way the client gets one answer, the article is asked for once, and
+// the next client gets its article. Fails when the address is forgotten for the long line: the
+// first address is tried again, which takes 10 seconds more when it does not answer at all.
+func TestReaderLongLineServerAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		tries int // of the first address, after the long line
+	}{{"article", 0}, {"status", 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			longID := "<" + tc.name + ".long@example.com>"
+			var asked atomic.Int32
+			spool := fakeserver.New(t, fakeserver.Options{Handler: fakeserver.LineHandler(func(_ *fakeserver.Conn, line string) ([]string, bool) {
+				f := strings.Fields(line)
+				if len(f) < 2 || !strings.EqualFold(f[0], "article") {
+					return []string{"500 unknown command"}, false
+				}
+				status, body := "220 0 article "+f[1], "body of "+f[1]
+				if f[1] == longID {
+					asked.Add(1)
+					if tc.name == "status" {
+						status += strings.Repeat("s", 2<<20)
+					} else {
+						body = strings.Repeat("b", 12<<20) // the limit is feedermaxartsize, 10000000
+					}
+				}
+				return []string{status, "Path: a!b", "Newsgroups: e2e.test", "Message-ID: " + f[1], "Subject: x", "", body, "."}, false
+			})})
+			free6(t, spool.Port())
+			s, id := nextAddrReader(t, fakeserver.NewStore(), spool.Port(), "", "::1", "127.0.0.1")
+			articleWithin(t, s, id, 40*time.Second)
+			provenAddress(t, s, id)
+			tries := countLog(s, "[::1]")
+			c := s.Reader(t)
+			c.Deadline = 30 * time.Second
+			if code, line := c.Cmd("ARTICLE %s", longID); code == 220 && tc.name == "article" {
+				for _, l := range c.ReadDotLines() {
+					if len(l) >= 12<<20 {
+						t.Error("the line over the limit came whole")
+					}
+				}
+			} else if code != 430 {
+				t.Errorf("ARTICLE with a long line: %.80q", line)
+			}
+			t.Logf("the next article after %v", articleWithin(t, s, id, 40*time.Second))
+			if n := asked.Load(); n != 1 {
+				t.Errorf("the server was asked %d times for the article with the long line, want once", n)
+			}
+			if n := countLog(s, "[::1]") - tries; n != tc.tries {
+				t.Errorf("the first address was tried %d times after the long line, want %d:\n%s", n, tc.tries, strings.Join(serverLog(s), "\n"))
+			}
+		})
 	}
 }

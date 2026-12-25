@@ -82,7 +82,8 @@ static int PostServersAway;
  * the connection is lost.  An address has worked when its connection is still
  * in order CONNECT_WAIT seconds after its set-up (NNServerIdle()): neither
  * the greeting nor an answer is enough, as a server can close after them.  A
- * request that fails on it makes it forgotten again (forgetServerAddr()).
+ * request that fails on it makes it forgotten again (forgetServerAddr()),
+ * but not an article with a line longer than we take (NNServerTerminate()).
  * Without such an address the next connection begins with the resolver's
  * order.
  *
@@ -1720,6 +1721,7 @@ void
 NNServerTerminate(Connection *conn)
 {
     ServReq *sreq;
+    int longLine;		/* in the article itself, not before it */
 
     if ((conn->co_Flags & COF_CLOSESERVER) == COF_CLOSESERVER)
 	return;
@@ -1736,9 +1738,13 @@ NNServerTerminate(Connection *conn)
      * The request ends here, with a part of the article or without its client.
      * One without any reply is asked again and needs no such care: the next
      * connection gets it at once, before its address can be remembered.  For a
-     * cut reply see spoolReplyEnded().
+     * cut reply see spoolReplyEnded().  An article with a line longer than we
+     * take is the same at every address: the address has worked and is kept.
      */
-    if ((sreq = conn->co_SReq) != NULL &&
+    longLine = conn->co_RMBuf.mh_RError && (conn->co_Flags & COF_INPROGRESS) &&
+	conn->co_Desc->d_Type == THREAD_SPOOL &&
+	conn->co_Func != NNSpoolResponse1 && conn->co_Func != NNGetLocal1;
+    if ((sreq = conn->co_SReq) != NULL && !longLine &&
 	    (sreq->sr_CConn == NULL || sreq->sr_SpoolOutput || conn->co_RMBuf.mh_RError))
 	forgetServerAddr(conn);
     if ((sreq = conn->co_SReq) && sreq->sr_CConn && sreq->sr_SpoolOutput) {
