@@ -40,6 +40,7 @@ Prototype char *GetSpoolPath(uint16 spool, int gmt, int opt);
 Prototype uint16 GetSpool(const char *msgid, const char *nglist, int size, int arttype, char *label, int *t, int *complvl, uint32 *dirtime);
 Prototype int AllocateSpools(time_t t);
 Prototype void LoadSpoolCtl(time_t gmt, int force);
+Prototype time_t SpoolMTime;	/* mtime of the dspool.ctl that is loaded */
 Prototype int GetFirstSpool(uint16 *spoolnum, char **path, double *maxsize, double *minfree, long *minfreefiles, long *keeptime, int *expmethod);
 Prototype int GetNextSpool(uint16 *spoolnum, char **path, double *maxsize, double *minfree, long *minfreefiles, long *keeptime, int *expmethod);
 
@@ -544,7 +545,9 @@ addSpool(SpoolObject *so)
 	    path = GetSpoolPath(so->so_SpoolNum, 10 * i, ARTFILE_DIR);
 	    if (stat(path, &st) != 0) {
 		logit(LOG_INFO, "Creating spooldir N.%02x for %s", i, path);
-		if (mkdir(path, 0755) == -1)  {
+		/* no error if another process has just made it (D-578) */
+		if (mkdir(path, 0755) == -1 &&
+				(errno != EEXIST || stat(path, &st) != 0)) {
 		    logit(LOG_CRIT, "%s: Unable to create spooldir N.%02x on %s: %s",
 				PatLibExpand(DSpoolCtlPat), i, path, strerror(errno));
 		    exit(1);

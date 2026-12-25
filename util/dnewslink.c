@@ -426,6 +426,7 @@ int OurMsTotal;
 int TheirMsTotal;
 int MsCountTotal;
 int WouldHaveRefiled;	/* realtime: entries not sent, which keep the queue file */
+static int QueueReadError;	/* read() of this queue file failed: it stays as it is */
 int HasStatusLine;
 
 void sigTerm(int sigNo);
@@ -564,6 +565,8 @@ main(int ac, char **av)
     int i;
     int eNoBat = 0;
     int retainedCfd = -1;
+    int keptFd = -1;		/* a queue file to read again after an error */
+    int renamed = 0;		/* dspoolout had renamed it by then */
     int retire = 0;
     const char *configOverride = NULL;
     time_t cdflushTime;		/* runs on from one queue file to the next */
@@ -777,6 +780,7 @@ main(int ac, char **av)
 	HeaderSize = 0;
 	RotatedBatch = 0;
 	IdleRetire = 0;
+	QueueReadError = 0;
 
 	Stats->SentStats.ConnectTotal = 0;
 	Stats->SentStats.OfferedTotal = 0;
@@ -843,7 +847,12 @@ main(int ac, char **av)
 
 	if (PipeOpt) {
 	    fd = 0;
+	    fstat(fd, &CurSt);
+	} else if (keptFd >= 0) {
+	    fd = keptFd;	/* CurSt and the lock are those of this file */
+	    keptFd = -1;
 	} else {
+	    renamed = 0;
 	    fd = open(CurrentBatchFile, O_RDWR | (RealTimeOpt ? O_CREAT : 0), 0600);
 	    if (fd < 0) {
 		if (eNoBat == 0) {
@@ -894,12 +903,12 @@ main(int ac, char **av)
 			break;
 		    continue;
 		}
+		CurSt = st;
 		eNoBat = 0;
 	    }
 	    fprintf(stderr, "%s\n", CurrentBatchFile);
 	} /* pipeopt */
 
-	fstat(fd, &CurSt);
 	WouldHaveRefiled = 0;
 
 	Stats->SentStats.TimeStart = Stats->SentStats.DeltaStart =
@@ -1520,12 +1529,15 @@ main(int ac, char **av)
 		 * were read.
 		 */
 		more = (readline(fd, buf, sizeof(buf), TimeNow) == 0);
-		if (keepOld) {
+		if (keepOld || QueueReadError) {
 		    /*
 		     * The rewrite file could not be opened while there was
-		     * something to put into it: leave the old queue alone.
+		     * something to put into it, or the queue could not be
+		     * read to its end (readline() has logged that): leave
+		     * the old queue alone.
 		     */
-		    dl_logit("Cannot write %s: %s, keeping the old queue",
+		    if (keepOld)
+			dl_logit("Cannot write %s: %s, keeping the old queue",
 						path, strerror(errno));
 		    if (fo != NULL) {
 			fclose(fo);
@@ -1578,6 +1590,12 @@ main(int ac, char **av)
 			/* in pipe mode path is the queue itself */
 			if (PipeOpt == 0)
 			    remove(path);
+		    } else if (QueueReadError) {
+			/*
+			 * The rewrite lacks the entries that could not be
+			 * read, it must not replace the queue either.
+			 */
+			remove(path);
 		    } else if (DeleteDetectOpt && 
 			!PipeOpt && 
 			!RealTimeOpt &&
@@ -1621,7 +1639,9 @@ main(int ac, char **av)
 		    ++WouldHaveRefiled;
 		    zfreeStr(&SysMemPool, &deferbuf[deferbegin++]);
 		}
-		unread = (readline(fd, buf, sizeof(buf), TimeNow) == 0);
+		/* after a read error there may be more: do not remove the file */
+		unread = (readline(fd, buf, sizeof(buf), TimeNow) == 0 ||
+			QueueReadError);
 		if (RotatedBatch) {
 		    if (WouldHaveRefiled == 0 && !unread)
 			AttemptRemoveRenamedFile(&CurSt, BatchFileCtl);
@@ -1714,8 +1734,37 @@ main(int ac, char **av)
 	} /* cfd=connectTo */
 
 	if (fd > 0) {
+	    /*
+	     * After a read error on the active file a realtime dnewslink
+	     * reads the same file again.  Wait first (-w, a second at
+	     * least), or it connects to the peer hundreds of times a second
+	     * as long as the error lasts.  The lock is held meanwhile, so
+	     * dspoolout does not start another one.
+	     */
+	    if (QueueReadError && RealTimeOpt && !RotatedBatch &&
+		!TermFlag && NumBatches != 0) {
+		struct stat st;
+
+		sleep(WaitTime > 0 ? WaitTime : 1);
+
+		/*
+		 * Read it through this descriptor: dspoolout can rename the
+		 * file at any time, and with nobatch nobody else reads it
+		 * then.  After a rename do so only once, or a lasting error
+		 * would keep us from the new active file, and do not count
+		 * that pass for -N, so that one is left for the new file.
+		 */
+		if (!renamed && fstat(fd, &st) == 0 && st.st_nlink != 0 &&
+		    lseek(fd, 0, SEEK_SET) == 0) {
+		    keptFd = fd;
+		    renamed = (stat(CurrentBatchFile, &st) != 0 ||
+			st.st_dev != CurSt.st_dev || st.st_ino != CurSt.st_ino);
+		    NumBatches += renamed;
+		}
+	    }
 	    readreset(fd);
-	    close(fd);
+	    if (keptFd < 0)
+		close(fd);
 	}
 	if (cfd < 0 || TermFlag || retire || NumBatches == 0)
 	    break;
@@ -4402,6 +4451,11 @@ readretry(char *buf, int size, int *again)
 /*
  * readline() - read next line from input.  This routine may block if we 
  *		are in realtime mode (-r), but only if StreamPend == 0
+ *
+ *		Returns 0 with a line, -1 without one: at the end of the
+ *		queue file, or after a read error, which sets QueueReadError.
+ *		Nothing more is read from the file then, and main() leaves
+ *		it as it is: the next dspoolout run tries it again.
  */
 
 int
@@ -4414,7 +4468,7 @@ readline(int fd, char *buf, int size, time_t t)
     /* A scheduled empty-queue retirement must not consume a new entry
      * that races with shutdown; the next worker must read it instead.
      */
-    if (IdleRetire)
+    if (IdleRetire || QueueReadError)
 	return(-1);
 
     if (fd < 0) {
@@ -4509,6 +4563,32 @@ readline(int fd, char *buf, int size, time_t t)
 	    rbs->rb_Base = rbs->rb_Index = rbs->rb_Len = 0;
 	}
 	n = read(fd, rbs->rb_Buf + rbs->rb_Len, sizeof(rbs->rb_Buf) - rbs->rb_Len);
+	if (n < 0 && !PipeOpt) {
+	    /*
+	     * One line for a file is enough: a realtime dnewslink reads the
+	     * same file again.  The input of -p is not a queue file of ours.
+	     */
+	    static ino_t logged;
+	    int error = errno;
+	    struct stat st;
+
+	    /*
+	     * dl_logit() puts CurrentBatchFile before the text.  After a
+	     * rotation, now or later, that is the new active file, not
+	     * the one we read: the inode number tells which one it is.
+	     */
+	    if (CurSt.st_ino == logged)
+		;
+	    else if (stat(CurrentBatchFile, &st) == 0 &&
+		st.st_dev == CurSt.st_dev && st.st_ino == CurSt.st_ino)
+		dl_logit("Cannot read the queue file (inode %llu): %s, keeping it",
+		    (unsigned long long)CurSt.st_ino, strerror(error));
+	    else
+		dl_logit("Cannot read a queue file whose name has changed or cannot be checked (inode %llu): %s, keeping it",
+		    (unsigned long long)CurSt.st_ino, strerror(error));
+	    logged = CurSt.st_ino;
+	    QueueReadError = 1;
+	}
 	if (n <= 0) {
 	    struct stat st;
 
