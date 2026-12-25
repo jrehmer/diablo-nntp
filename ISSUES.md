@@ -584,6 +584,10 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-582](#d-582-a-spool-server-that-closes-inside-a-line-the-last-octet-that-came-is-lost) | Low | A spool server that closes inside a line: the last octet that came is lost | open |
 | [D-583](#d-583-article-by-number-whose-overview-record-goes-meanwhile-a-wrong-reply-and-a-part-in-the-cache) | Low | ARTICLE by number whose overview record goes meanwhile: a wrong reply, and a part in the cache | open |
 | [D-585](#d-585-a-kill-while-a-record-of-dactivekp-is-written-can-leave-it-twice) | Low | A kill while a record of dactive.kp is written can leave it twice | open |
+| [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | open |
+| [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | open |
+| [D-593](#d-593-a-second-dexpireover-can-remove-a-compression-temporary-file) | Low | A second dexpireover can remove a compression temporary file | open |
+| [D-594](#d-594-interrupted-overview-compression-can-block-later-compression-runs) | Low | Interrupted overview compression can block later compression runs | open |
 
 Feature requests are at the end: [F-01 Cancel-Lock](#f-01-cancel-lock-rfc-8315), [F-02 configure script](#f-02-configure-script-for-the-build-options), [F-03 refeed a whole spool](#f-03-refeed-a-whole-spool-to-another-server), [F-04 NoCeM notices](#f-04-nocem-notices), [F-05 init scripts](#f-05-init-scripts-and-adm-script-replacements), [F-06 Perl authentication](#f-06-perl-authentication-for-dreaderd), [F-07 POST as an injecting agent](#f-07-dreaderd-post-as-an-rfc-55365537-injecting-agent), [F-08 smaller overview](#f-08-smaller-overview-overview-fields-only-one-copy-per-article).
 
@@ -3327,6 +3331,26 @@ Plan: answer 423 at once, take the client off the request, and read the article 
 ### D-585 A kill while a record of dactive.kp is written can leave it twice
 `KPDBWriteMode()` in `lib/kpdb.c` (lines at main dc31185e), older than D-572 and not from the sort. (a) A record that gets another length is written again at the end of the file, and then the old one is marked as deleted (`:1214`). A process that is killed between the two leaves both copies, with all their fields. Lookups can then use either, and a later write changes only the one it finds. (b) The counter of appends (A) is raised after the new record is written (`:1204`). When the process is killed between the two and somebody runs `dkp -s` while other programs have the file open, the sort counts the new record in, but a program that had the file open does not see that the file has grown: it misses the last group in the order until the next append, and `KPDBCreate()` of it makes a second record. Triggering input: a kill at one of these places, for (b) with a `dkp -s` after it. Who: every site; both places are a few system calls long. Crash: none. (a) was seen in a test that kills a writer again and again (1 to 6 of 3000 records in each run of 600 to 1000 kills, before and after D-572), (b) with a file made by hand. The last release, 7.0-REL, does the same. Effort: S.
 Plan: (b) `KPDBSort()` raises the A counter too, so every program maps the file again after a sort. (a) The sort has the two copies side by side and could mark one as deleted. That needs a rule which one: here the later copy is the right one, but in a file that D-572 has damaged the later one is the short one.
+
+### D-591 doverctl clean can remove the overview of a late article
+When checking whether a data block is stale, `util/doverctl.c` rereads the high article number (`NE`) from the active file but uses the low article number (`NB`) from the initial scan. At a site that takes article numbers from its upstream feed in Xref slave mode, a late article can lower `NB` and create an older overview data block while the admin runs `doverctl clean`. In a test the feed got `235` and `OVER` listed the article before clean removed its block as stale. The article was still missing from `OVER` after a restart.
+
+Plan to check both current article bounds and keep that check valid through removal. A regression test should deliver a late article after the initial active file scan and verify that clean keeps the block and `OVER` still lists the article after a restart.
+
+### D-592 doverctl clean can interrupt the restore of a compressed overview block
+When a late article belongs to a compressed overview block, `RestoreOverviewData()` in `lib/dgzip.c` unpacks the block to `.over-restore.XXXXXX` before linking it under its plain name. `ProcessFile()` in `util/doverctl.c` can delete that temporary file as unknown while the restore is running. In a test the admin's clean succeeded, the feed got `400 Error writing data`, and the late article stayed out of `OVER`. The compressed block remained and the article could be sent again.
+
+Plan to coordinate cleanup with restoration so it removes only abandoned restore files. A regression test should run clean while a restore is about to publish its plain file and verify that the feed gets `235` and `OVER` retains the original rows and includes the late article.
+
+### D-593 A second dexpireover can remove a compression temporary file
+`scanFiles()` in `util/dexpireover.c` can remove the temporary gzip file of a running `dexpireover -z`. The cleanup pass takes a shared lock on the group's index, while `diablo_minigzip()` in `lib/dgzip.c` locks the plain data file. This affects an admin whose expiry runs overlap. In a test a second `dexpireover -y` removed the temporary file before the first run could rename it. The first run reported `Unable to compress` and exited 1. The plain data and its overview rows remained.
+
+Plan to coordinate temporary file cleanup between expiry processes. A regression test should run a second expiry while the first is about to publish a compressed file and verify that compression finishes successfully and all overview rows remain readable.
+
+### D-594 Interrupted overview compression can block later compression runs
+`compressOverviewData()` in `lib/dgzip.c` publishes the compressed file before removing the plain one. An interrupted `dexpireover -z` can leave both copies. When the admin runs compression again, `gzipNameFree()` refuses the occupied destination. In a test three later compression attempts reported `Unable to compress` and exited 1 for that file. No overview rows were lost, and compression succeeded after a `dexpireover -a -R` rewrite.
+
+Plan to recover from an interrupted compression only after verifying that the two names belong to the same block and their contents agree. A regression test should interrupt compression between publication and removal, then verify that a retry succeeds and all overview rows remain readable. Include a different file at the destination and verify that it is preserved.
 
 ## Feature requests
 
