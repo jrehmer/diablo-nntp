@@ -368,6 +368,155 @@ func TestReaderFeedLargeHeaders(t *testing.T) {
 	}
 }
 
+// TestReaderFeedLargeHeadersTrackonly: with readerxover trackonly no headers are stored, so an
+// article with headers of 600 KiB is numbered as any other, and keeps its record in dexpireover -R.
+func TestReaderFeedLargeHeadersTrackonly(t *testing.T) {
+	st, spool := spoolStore(t)
+	cfg := trackonlyConfig(t)
+	cfg["readermaxartsize"] = "2m"
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: cfg})
+	feedReader(t, s, st, "e2e.test", newArticle(msgID(t), "e2e.test", "small", "body"))
+	feedReader(t, s, st, "e2e.test", append([]string{"X-Long: " + numberedLine(600<<10)}, newArticle(msgID(t), "e2e.test", "large headers", "body")...))
+	waitGroup(t, s, "211 2 1 2")
+	checkSlots(t, s, "before dexpireover", 2, allTrackonly)
+	s.Proc.Stop()
+	expireOver(t, s, "-a", "-R", "-v")
+	checkSlots(t, s, "after dexpireover -a -R", 2, allTrackonly)
+	restartReader(t, s)
+	waitGroup(t, s, "211 2 1 2")
+}
+
+// TestReaderFeedLargeHeadersCrosspost: only the groups that get a number go into the Xref line of
+// the overview record: the many groups of a crosspost that the reader does not have do not
+// make headers too large that fit without them. Groups that it has do count.
+func TestReaderFeedLargeHeadersCrosspost(t *testing.T) {
+	groups := func(n int) string {
+		var b strings.Builder
+		b.WriteString("e2e.test")
+		for i := range n {
+			fmt.Fprintf(&b, ",e2e.crosspost.%03d", i)
+		}
+		return b.String()
+	}
+	const limit = 512 << 10
+	for _, tc := range []struct {
+		name string
+		has  []string
+		code int
+	}{
+		{"the reader has one", []string{"e2e.test"}, 235},
+		{"the reader has all", strings.Split(groups(300), ","), 437},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, spool := spoolStore(t)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: tc.has, Config: map[string]string{"readermaxartsize": "2m"}})
+			id := msgID(t)
+			a := newArticle(id, groups(300), "crosspost", "body")
+			head, _ := splitArticle(a)
+			fill := limit - 4096 - len(strings.Join(head, "\r\n")) // the headers end 4 KiB below the limit
+			p := s.dialFrom(t, PeerIP)
+			p.ExpectCmd(335, "IHAVE %s", id)
+			p.MustSend(client.Stuff(append([]string{"X-Long: " + numberedLine(fill)}, a...)))
+			p.ExpectStatus(tc.code, "IHAVE")
+			if tc.code == 235 {
+				c := s.Reader(t)
+				waitCount(t, c, "e2e.test", 1)
+				c.ExpectCmd(224, "OVER 1")
+				if l := c.ReadDotLines(); len(l) != 1 || !strings.Contains(l[0], id) {
+					t.Errorf("OVER 1: %d lines, want the article", len(l))
+				}
+			}
+		})
+	}
+}
+
+// TestReaderFeedControlLongLine: a control message with a body line of over 1 MiB is taken and
+// executed. Its overview record holds its body too, and one of that size is not read: OVER does
+// not list the message in its control group, as with a body of that size in short lines.
+func TestReaderFeedControlLongLine(t *testing.T) {
+	short := strings.Split(strings.Repeat(strings.Repeat("s", 126)+"\n", 1<<20/126), "\n")
+	for _, tc := range []struct {
+		name string
+		body []string
+		n    int // articles that OVER lists
+	}{
+		{"small", []string{"body"}, 1},
+		{"long line", []string{numberedLine(1<<20 + 4096)}, 0},
+		{"short lines", short, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, spool := spoolStore(t)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", "control.newgroup"},
+				Config: map[string]string{"readermaxartsize": "2m"}, Files: map[string]string{"dcontrol.ctl": "newgroup:*:*:doit\n"}})
+			a := controlArticle(t, "newgroup e2e.fresh", tc.body...)
+			id := headerValue(a, "Message-ID")
+			p := s.dialFrom(t, PeerIP)
+			p.ExpectCmd(335, "IHAVE %s", id)
+			p.MustSend(client.Stuff(a))
+			p.ExpectStatus(235, "IHAVE of the control message")
+			testkit.WaitFor(t, 10*time.Second, "the new group e2e.fresh", func() bool { return kpFields(t, s, "e2e.fresh") != nil })
+			c := s.Reader(t)
+			waitCount(t, c, "control.newgroup", 1)
+			n := 0
+			if code, _ := c.Cmd("OVER 1"); code == 224 {
+				n = len(c.ReadDotLines())
+			}
+			if n != tc.n {
+				t.Errorf("OVER 1 in control.newgroup lists %d articles, want %d", n, tc.n)
+			}
+		})
+	}
+}
+
+// TestReaderLongLineLimitNamed: the log names the limit in force and the option that sets it: the
+// larger one for a feed and for a spool server. The post log has the Message-ID of a refused post
+// only when that header came before the line that was too long.
+func TestReaderLongLineLimitNamed(t *testing.T) {
+	for _, tc := range []struct{ reader, feeder, name string }{
+		{"4m", "2m", "readermaxartsize"},
+		{"2m", "4m", "feedermaxartsize"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewReaderSite(t, ReaderOptions{Spool: longLineServer(t, 5<<20, true),
+				Config: map[string]string{"readermaxartsize": tc.reader, "feedermaxartsize": tc.feeder}})
+			p, id := s.dialFrom(t, PeerIP), msgID(t)
+			p.ExpectCmd(335, "IHAVE %s", id)
+			p.MustSend(client.Stuff(newArticle(id, "e2e.test", "long line", numberedLine(5<<20))))
+			p.ExpectStatus(437, "IHAVE with a line of 5 MiB")
+			c := s.Reader(t)
+			if code, _ := c.Cmd("ARTICLE %s", msgID(t)); code == 220 {
+				c.ReadDotLines()
+			}
+			log := generalLog(s)
+			for _, want := range []string{"a line longer than 4194304 bytes (limit set by " + tc.name + " in diablo.config)",
+				"a line longer than 4194304 bytes, closing it (limit set by " + tc.name + " in diablo.config)"} {
+				if !strings.Contains(log, want) {
+					t.Errorf("no log line with %q", want)
+				}
+			}
+		})
+	}
+	t.Run("post log", func(t *testing.T) {
+		_, spool := spoolStore(t)
+		s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readermaxartsize": "2m"}})
+		c := s.Reader(t)
+		long := "X-Long: " + numberedLine(2<<20) + "\r\n"
+		for _, first := range []bool{true, false} {
+			id := msgID(t)
+			c.ExpectCmd(340, "POST")
+			if first { // the Message-ID, then the long line
+				c.MustSend("Message-ID: " + id + "\r\n" + long + "\r\nbody\r\n.\r\n")
+			} else {
+				c.MustSend(long + "Message-ID: " + id + "\r\n\r\nbody\r\n.\r\n")
+			}
+			c.ExpectStatus(441, "POST with a long header line")
+			if got := strings.Contains(generalLog(s), "post refused "+id); got != first {
+				t.Errorf("Message-ID before the long line: %v; in the post log: %v", first, got)
+			}
+		}
+	})
+}
+
 // TestReaderLineNeverEnds: a client or a spool server that sends a line without an end gets as far
 // as the largest article, not further, and a spool connection does not keep the memory of the long
 // lines it has read.
@@ -407,7 +556,7 @@ func TestReaderLineNeverEnds(t *testing.T) {
 			c.ReadDotLines()
 		}
 		memoryBack(t, s, "a line without an end from a spool server", r0, 2*limit>>10)
-		if want := fmt.Sprintf("has a line longer than %d bytes, closing it (in an article the limit is set by feedermaxartsize in diablo.config)", limit); !strings.Contains(generalLog(s), want) {
+		if want := fmt.Sprintf("has a line longer than %d bytes, closing it (limit set by feedermaxartsize in diablo.config)", limit); !strings.Contains(generalLog(s), want) {
 			t.Errorf("no log line with %q:\n%s", want, generalLog(s))
 		}
 		c.ExpectCmd(111, "DATE")
@@ -508,6 +657,33 @@ func TestReaderLineNeverEnds(t *testing.T) {
 			p.ExpectStatus(235, "IHAVE")
 		}
 		memoryBack(t, s, "three articles with a line of 9 MiB from a feed that stays connected", r0, 4<<10)
+		// the start of the next command in the same write: the memory goes back once it is whole
+		id := msgID(t)
+		p.ExpectCmd(335, "IHAVE %s", id)
+		p.MustSend(client.Stuff(newArticle(id, "e2e.test", "long line", numberedLine(9<<20))) + "DA")
+		p.ExpectStatus(235, "IHAVE with the start of a command behind it")
+		p.MustSend("TE\r\n")
+		p.ExpectStatus(111, "DATE that came in two parts")
+		memoryBack(t, s, "an article with the start of the next command behind it", r0, 4<<10)
+		p.ExpectCmd(205, "QUIT")
+	})
+	t.Run("memory of large header fields", func(t *testing.T) {
+		_, spool := spoolStore(t)
+		s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readermaxartsize": "10m"}})
+		p := s.dialFrom(t, PeerIP)
+		p.ExpectCmd(203, "MODE STREAM")
+		r0 := feedTreeAnonKB(t, s.Proc.Pid())
+		for i := range 4 { // each larger than the last
+			subject := strings.Repeat("s", 2<<20+i<<19)
+			id, id2 := msgID(t), msgID(t)
+			p.ExpectCmd(335, "IHAVE %s", id)
+			p.MustSend(client.Stuff(newArticle(id, "e2e.test", subject, "body")))
+			p.ExpectStatus(437, "IHAVE with a long Subject")
+			p.MustSend("TAKETHIS " + id2 + "\r\n" + client.Stuff(newArticle(id2, "e2e.test", subject, "body")))
+			p.ExpectStatus(439, "TAKETHIS with a long Subject")
+		}
+		memoryBack(t, s, "articles with a Subject of 2 MiB and more", r0, 1<<10)
+		p.ExpectCmd(111, "DATE")
 		p.ExpectCmd(205, "QUIT")
 	})
 }
