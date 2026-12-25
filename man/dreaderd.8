@@ -446,8 +446,9 @@ time) in the past or the future.
 The message is stored as any other article.
 The general log has a line "control ... refused: Date: ..." for a newgroup,
 rmgroup or cancel that a line of dcontrol.ctl would carry out.
-It has one for every checkgroups that a line matches, also when that is only
-a log, mail or drop line; the groups of that checkgroups are not reported.
+It has one for every such checkgroups that a line matches, also when that is
+only a log, mail or drop line; the groups of that checkgroups are not
+reported.
 With
 .B "strictdate yes"
 a Date: that cannot be read is refused too.
