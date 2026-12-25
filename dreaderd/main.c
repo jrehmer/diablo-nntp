@@ -192,6 +192,7 @@ static int SlotRefused;		/* ... that got a 400 instead */
 static int DnsQFdCap;		/* queue new connections only below this fd */
 static int DnsQAuthFdCap;	/* queue AUTHINFO logins only below this fd */
 static double ListenPauseUntil;	/* MonoMs(): listeners off until then */
+static int ListenNext;		/* the pass over the descriptors starts here */
 #define DQR_FULL	1	/* readerdnsqueue reached		*/
 #define DQR_WAIT	2	/* estimated wait too long		*/
 #define DQR_FDS		3	/* no descriptor headroom		*/
@@ -1353,7 +1354,7 @@ main(int ac, char **av)
 	{
 	    struct timeval tv;
 	    fd_set rfds, wfds = ReaderOutFds;
-	    int enabled, i, nfds;
+	    int enabled, first, i, n, nfds;
 
 	    /* Check capacity after forks and reaps, before copying SFds.
 	     * Busy DNS workers leave the listeners on: SendDns() queues
@@ -1446,7 +1447,10 @@ main(int ac, char **av)
 	    gettimeofday(&CurTime, NULL);
 	    SlotQGone(&rfds);
 
-	    for (i = 0; i < MaxFds; ++i) {
+	    /* first the listener behind the one that accepted last */
+	    first = ListenNext;
+	    for (n = 0; n < MaxFds; ++n) {
+		i = (first + n) % MaxFds;
 		if (FD_ISSET(i, &wfds)) {
 		    ForkDesc *desc;
 
@@ -1470,9 +1474,10 @@ main(int ac, char **av)
 			     * Another listener may have accepted a client in
 			     * this pass: is there still a slot or a worker?
 			     */
-			    if (DOpts.ReaderFeedForks == 0 ||
-				    ReaderSlotsFree() || FeedMayConnect())
+			    if (ReaderSlotsFree() || FeedMayConnect()) {
 				DoListen(desc, CurTime.tv_sec);
+				ListenNext = i + 1;
+			    }
 			    break;
 			case THREAD_DNS:
 			    /*
@@ -3145,6 +3150,11 @@ ReaderBroken(ForkDesc *reader)
  * feed) too, but they take no reader's slot: subtract them, counted only
  * when NumActive alone fills the slots.
  *
+ * A login or a proxied client that waits for a DNS worker is not in NumActive
+ * for that time, but needs its slot again: that one is not free.  Without
+ * feed-only processes there is no SlotQ, so accept no more clients than there
+ * are slots: then all that wait for a worker count.
+ *
  * With readerforks 0 there is no reader slot, only feed-only processes:
  * then it is their slots that count.
  */
@@ -3152,12 +3162,16 @@ static int
 ReaderSlotsFree(void)
 {
     int slots = NumReaderForks * DOpts.ReaderThreads;
+    int queued = DnsQAuth.ql_Len;
+    const DnsQ *dq;
 
     if (DOpts.ReaderForks == 0)
 	return(FindLeastUsedThread(THREAD_FEEDER, DOpts.ReaderThreads, 0, NULL, -1, NULL, NULL) != NULL);
-    if (NumActive < slots)
+    for (dq = DnsQNew.ql_Head; dq != NULL; dq = dq->dq_Next)
+	queued += (dq->dq_HasRes || DOpts.ReaderFeedForks == 0);
+    if (NumActive + queued < slots)
 	return(1);
-    return(ReaderSlotsUsed() < slots);
+    return(ReaderSlotsUsed() + queued < slots);
 }
 
 /*
@@ -3196,25 +3210,15 @@ FeedMayConnect(void)
 }
 
 /*
- * Is there a reader slot for a client that has none?  A login or a proxied
- * client that waits for a DNS worker is not in NumActive for that time, but
- * needs its slot again: that one is not free.
- *
- * Without feed-only processes nobody is accepted while the slots are taken,
- * and without reader processes a reader gets a 400: no client waits then.
+ * Is there a reader slot for a client that has none?  Without feed-only
+ * processes nobody is accepted while the slots are taken, and without reader
+ * processes a reader gets a 400: no client waits in SlotQ then.
  */
 static int
 SlotForNew(void)
 {
-    const DnsQ *dq;
-    int used;
-
-    if (DOpts.ReaderFeedForks == 0 || DOpts.ReaderForks == 0)
-	return(1);
-    used = ReaderSlotsUsed() + DnsQAuth.ql_Len;
-    for (dq = DnsQNew.ql_Head; dq != NULL; dq = dq->dq_Next)
-	used += dq->dq_HasRes;
-    return(used < NumReaderForks * DOpts.ReaderThreads);
+    return(DOpts.ReaderFeedForks == 0 || DOpts.ReaderForks == 0 ||
+	    ReaderSlotsFree());
 }
 
 /*
