@@ -539,11 +539,14 @@ RestoreOverviewData(const char *file)
 	goto close_source;
     /* doverctl clean removes a restore file that nobody has locked (D-592).
      * If it was quicker than our lock, the caller tries again. */
+    error = 0;
     if (hflock(out, 0, XLOCK_EX) < 0 || fstat(out, &st) < 0)
-	goto close_temp;
-    if (st.st_nlink == 0) {
+	error = errno;
+    else if (st.st_nlink == 0)
+	error = EAGAIN;
+    if (error) {
 	close(out);		/* the name can be another restore's by now */
-	errno = EAGAIN;
+	errno = error;
 	goto close_source;
     }
     if (inflateOverviewData(fd, out) < 0 ||

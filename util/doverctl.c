@@ -2523,9 +2523,17 @@ DeleteTemp(const char *dirPath, const char *name, int top)
 		    printf("Temporary files in use, keeping %s/%s\n", dirPath, name);
 		return;
 	    }
-	} else if (restore && (lstat(name, &named) < 0 ||
-		    named.st_dev != st.st_dev || named.st_ino != st.st_ino)) {
-	    close(fd);		/* gone, or another restore has the name now */
+	} else if (restore && lstat(name, &named) < 0) {
+	    error = errno;
+	    close(fd);
+	    if (error != ENOENT) {	/* else it is gone */
+		printf("Unable to check %s/%s, keeping it: %s\n", dirPath, name, strerror(error));
+		++Failures;
+	    }
+	    return;
+	} else if (restore &&
+		    (named.st_dev != st.st_dev || named.st_ino != st.st_ino)) {
+	    close(fd);		/* another restore has the name now */
 	    return;
 	} else if (ForReal && unlink(name) < 0) {
 	    error = errno;
