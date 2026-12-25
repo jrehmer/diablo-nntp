@@ -41,7 +41,7 @@ The distribution, path, header-only flag (0 or 1) and type of the article can
 follow, in this order. One of these that is not known is a single blank, or 0
 for the type, as diloadfromspool \-Q writes it; it must not be empty.
 .PP
-A line of this list can have at most 8190 bytes. Of a longer one only the
+A line of this list can have at most 32766 bytes. Of a longer one only the
 first part is used to choose the labels. The article itself is not touched.
 .PP
 The output is written to newsfeed dqueue files if that feed requires

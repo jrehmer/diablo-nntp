@@ -12,6 +12,7 @@ import (
 	"time"
 
 	testkit "github.com/go-while/nntp-testkit"
+	"github.com/go-while/nntp-testkit/client"
 )
 
 // drequeueRule is a label of dnewsfeeds that takes every group, with further rules.
@@ -240,10 +241,10 @@ func TestDrequeueRulesKnownValues(t *testing.T) {
 	}
 }
 
-// TestDrequeueRulesCutLine (D-574): drequeue reads lines of up to 8190 bytes whole; a longer one
+// TestDrequeueRulesCutLine (D-574): drequeue reads lines of up to 32766 bytes whole; a longer one
 // loses its last groups and all fields after them. What is missing there does not count as not
 // known, so a label with adddist, a positive arttypes, minpath 2 or onlyspam still gets nothing
-// from it. Here the line has 65 groups with names of 130 octets, one more than "maxcross 64"
+// from it. Here the line has 65 groups with names of 510 octets, one more than "maxcross 64"
 // allows, and drequeue sees fewer. The line after it, which ends with the file and not with a
 // newline, is whole: its missing values are not known, and all labels get it.
 //
@@ -253,7 +254,7 @@ func TestDrequeueRulesCutLine(t *testing.T) {
 	groups := make([]string, 65)
 	for i := range groups {
 		g := fmt.Sprintf("e2e.group%02d.", i)
-		groups[i] = g + strings.Repeat("x", 130-len(g))
+		groups[i] = g + strings.Repeat("x", 510-len(g))
 	}
 	for _, c := range []struct {
 		name  string
@@ -294,11 +295,11 @@ func TestDrequeueRulesCutLine(t *testing.T) {
 	}
 }
 
-// TestDrequeueRulesLineLength (D-574): a line of 8190 octets, the longest that drequeue reads whole,
-// has values that are not known, and every label gets it. One of 8191 or 8192 octets counts as cut
+// TestDrequeueRulesLineLength (D-574): a line of 32766 octets, the longest that drequeue reads whole,
+// has values that are not known, and every label gets it. One of 32767 or 32768 octets counts as cut
 // (TestDrequeueRulesCutLine), although of the first nothing is lost, and only the label without a
 // rule for a missing value gets it. The same with a newline and at the end of the file without one.
-// On main only the label without such a rule gets any of these lines.
+// Before D-657 only the label without such a rule got any of these lines: drequeue read 8190 octets.
 func TestDrequeueRulesLineLength(t *testing.T) {
 	rules := []drequeueRule{
 		{"plain", nil},
@@ -309,7 +310,7 @@ func TestDrequeueRulesLineLength(t *testing.T) {
 	}
 	s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: drequeueRuleFeeds(rules)})
 	for _, end := range []string{"", "\n"} {
-		for _, n := range []int{8190, 8191, 8192} {
+		for _, n := range []int{32766, 32767, 32768} {
 			t.Run(fmt.Sprintf("%d octets and %q", n, end), func(t *testing.T) {
 				id := msgID(t)
 				head := strings.Join([]string{"SOUT", "D.00000000/B.0000", "0,1000", id, "e2e.test"}, "\t")
@@ -321,13 +322,50 @@ func TestDrequeueRulesLineLength(t *testing.T) {
 					t.Fatalf("the line has %d octets, want %d", len(line), n)
 				}
 				want := []string{"plain"}
-				if n <= 8190 {
+				if n <= 32766 {
 					want = []string{"plain", "distyes", "typeyes", "pathmin", "spamonly"}
 				}
 				if got := drequeueRuleRun(t, s, rules, id, line+end); !slices.Equal(got, want) {
 					t.Errorf("queued for %q, want %q", got, want)
 				}
 			})
+		}
+	}
+}
+
+// TestDrequeueHeaderOnly (D-657): the list of "diloadfromspool -Q" says which articles are header-only, and
+// drequeue marks them in the queue files (" H"), so dnewslink does not send them to a normal feed. The mark
+// got lost for an article whose Newsgroups line is folded in front of a comma (the tab stayed in the list and
+// moved the fields behind it, and the groups behind it got lost), and for one with 65 long group names.
+func TestDrequeueHeaderOnly(t *testing.T) {
+	rules := []drequeueRule{{"plain", nil}, {"other", []string{"delgroup *", "addgroup e2e.other"}}}
+	s := NewSite(t, SiteOptions{Newsfeeds: drequeueRuleFeeds(rules)})
+	long := make([]string, 65)
+	for i := range long {
+		long[i] = fmt.Sprintf("e2e.group%02d.%s", i, strings.Repeat("x", 118))
+	}
+	lines := []string{"e2e.test,e2e.other", "e2e.test\r\n\t,e2e.other", strings.Join(append(long, "e2e.other"), ",")}
+	ids := rebuildIDs(t, len(lines))
+	p := s.Peer(t)
+	p.ExpectCmd(250, "MODE HEADFEED")
+	for i, groups := range lines {
+		head, _ := splitArticle(newArticle(ids[i], "e2e.test", "header-only"))
+		head[slices.IndexFunc(head, func(h string) bool { return strings.HasPrefix(h, "Newsgroups:") })] = "Newsgroups: " + groups
+		p.ExpectCmd(335, "IHAVE %s", ids[i])
+		p.MustSend(client.Stuff(append(head, "Bytes: 812", "")))
+		p.ExpectStatus(235, "IHAVE "+ids[i])
+	}
+	p.ExpectCmd(205, "QUIT")
+	s.shutdown(t)
+	list, _, _ := rebuildRun(t, s, s.Dir, "-Q", "-a")
+	drequeueRuleRun(t, s, rules, ids[0], list)
+	for _, r := range rules {
+		b, _ := os.ReadFile(filepath.Join(s.Dir, "dqueue", r.label))
+		for i, id := range ids {
+			_, l, _ := strings.Cut(string(b), id)
+			if l, _, _ = strings.Cut(l, "\n"); !strings.HasSuffix(l, " H") {
+				t.Errorf("article %d: the queue of %s has %q behind the Message-ID, want an H at the end", i+1, r.label, l)
+			}
 		}
 	}
 }

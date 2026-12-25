@@ -47,7 +47,7 @@ Usage(void)
 int
 main(int ac, char **av)
 {
-    char buf[8192];
+    char buf[2 * MAXLINE];	/* the groups alone can have MAXLINE bytes */
     char *s1;
     char *hlabel = NULL;
     int i;
@@ -110,9 +110,9 @@ main(int ac, char **av)
 
     while (fgets(buf, sizeof(buf), stdin) != NULL) {
 	/*
-	 * A line of up to 8190 bytes fits in buf with its newline.  From
-	 * 8191 bytes on it counts as cut: this is its first part, or it is
-	 * all there (just 8191 bytes) and fgets() stopped before its end.
+	 * A line of up to 32766 bytes fits in buf with its newline.  From
+	 * 32767 bytes on it counts as cut: this is its first part, or it is
+	 * all there (just 32767 bytes) and fgets() stopped before its end.
 	 */
 	int cut = (strchr(buf, '\n') == NULL && !feof(stdin));
 
