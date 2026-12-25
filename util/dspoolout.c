@@ -511,6 +511,34 @@ RealTimeFailed(const char *spoolFile, const char *what)
 }
 
 /*
+ * QueueFiles() - count the queue files of the label with the numbers from
+ *		  seq up to, but not including, endSeq, until there are max.
+ *		  *next, if wanted, is the number after the last one looked
+ *		  at.
+ *
+ *		  A queue file can stay while those after it are sent and
+ *		  removed: the peer defers its articles, or an article or
+ *		  the file itself cannot be read.  The numbers in use then
+ *		  say nothing about how many files are waiting.
+ */
+static int
+QueueFiles(const char *spoolFile, int seq, int endSeq, int max, int *next)
+{
+    char path[PATH_MAX];
+    struct stat st;
+    int count = 0;
+
+    for (; seq < endSeq && count < max; ++seq) {
+	snprintf(path, sizeof(path), "%s.S%05d", spoolFile, seq);
+	if (stat(path, &st) == 0 || errno != ENOENT)
+	    ++count;		/* after another error it may be there */
+    }
+    if (next != NULL)
+	*next = seq;
+    return(count);
+}
+
+/*
  * SPOOL_FILE() - pass 1 - rename spool files
  *
  *		  pass 2 - start dnewslink processes
@@ -659,14 +687,19 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 
     /*
      * Discard beginning sequence numbers that are now deleted, or
-     * delete queue files that are too old.
+     * delete queue files that are too old.  After another error than
+     * "no such file" the file may be there: stay with its number, no
+     * later run looks below the first one, but only as long as maxqueue
+     * allows that number.
      */
 
     while (begSeq < endSeq) {
 	snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, begSeq);
 	if (li->li_MaxQueueFile > 0 && begSeq < endSeq - li->li_MaxQueueFile)
 	    remove(newFile);
-	if (stat(newFile, &st) == 0)
+	if (stat(newFile, &st) == 0 || (errno != ENOENT &&
+			(li->li_MaxQueueFile <= 0 ||
+			begSeq >= endSeq - li->li_MaxQueueFile)))
 	    break;
 	++begSeq;
     }
@@ -803,6 +836,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
     if (pass == 2 && FindNode(spoolFile) == NULL) {
 	int tries = li->li_MaxParallel;
 	int look;
+	int files = 0;		/* queue files found by the loop below */
 	/*
 	 * The realtime dnewslink is started only while the feed keeps up
 	 * (two or fewer queue files), or with -r.  A realtime-only feed
@@ -810,7 +844,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	 * number of queue files, or the feed stops for good (D-425).
 	 */
 	int rtRun = ForceRealTime || (flags & SF_RTONLY) ||
-			(endSeq - begSeq <= 2);
+			QueueFiles(spoolFile, begSeq, endSeq, 3, NULL) <= 2;
 
 	/*
 	 * Start up to MaxParallel dnewslinks.  If the nobatch
@@ -845,16 +879,28 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 		--tries;
 	}
 
-	for (look = 0; look < 32 && tries &&
+	/*
+	 * Look at up to 32 queue files, and give each dnewslink up to 32,
+	 * however many sequence numbers that takes: see QueueFiles().
+	 */
+	for (look = 0; files < 32 && tries &&
 			begSeq + look < endSeq - li->li_QueueSkip; ++look) {
 	    int use = begSeq + look;
 	    int fd;
 	    char numBuf[32];
 
+	    snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, use);
+	    /* after another error open() and the lock below decide */
+	    if (stat(newFile, &st) < 0 && errno == ENOENT)
+		continue;
+	    ++files;
+
 	    {
 		int left = endSeq - use - li->li_QueueSkip;
-		if (left > 32)
-		    left = 32;
+		if (left > 32) {
+		    QueueFiles(spoolFile, use, use + left, 32, &left);
+		    left -= use;
+		}
 		if (left < 3 && li->li_QueueSkip == 0)
 		    left = 3;
 		else if (left < 1)
@@ -864,9 +910,6 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 		printf("PASS %d: look=%d tries=%d begSeq=%d endSeq=%d use=%d left=%d\n",
 			pass, look, tries, begSeq, endSeq, use, left);
 	    }
-
-
-	    snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, use);
 
 	    if ((fd = open(newFile, O_RDWR)) >= 0) {
 		if (xflock(fd, XLOCK_EX|XLOCK_NB) == 0) {
