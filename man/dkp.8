@@ -46,6 +46,10 @@ if no other processes have the specified KP database open.  It should
 be done on dactive.kp once a month.  If you are generating a fresh dactive.kp
 from some other source, always run dkp -t on it to clear out all the temporary
 junk.
+The file keeps its group.
+If the user who runs DKP cannot give the new file that group, DKP does not trim
+the file and says so.
+This does not apply to group 0: the trimmed file can then get another group.
 .PP
 .B -B
 \- With

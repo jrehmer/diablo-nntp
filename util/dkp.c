@@ -171,7 +171,7 @@ main(int ac, char **av)
 	forceSort = 1;
 
 	if (fd >= 0) {
-	    struct stat st;
+	    struct stat st, nst;
 	    char *buf = malloc(strlen(fileName) + 32);
 	    FILE *fi;
 	    FILE *fo;
@@ -223,9 +223,20 @@ main(int ac, char **av)
 		unlink(buf);
 		errno = error;
 	    }
-	    /* the group too; a user who is not in it cannot set it, and trims all the same */
-	    if (fo && fchown(tfd, (uid_t)-1, st.st_gid) < 0)
-		errno = 0;
+	    /*
+	     * The new file keeps the group.  If this user cannot give it that
+	     * group, the old file stays as it is; only group 0 may be lost.
+	     */
+	    if (fo && fstat(tfd, &nst) == 0 && nst.st_gid != st.st_gid &&
+				fchown(tfd, (uid_t)-1, st.st_gid) < 0 && st.st_gid != 0) {
+		fprintf(stderr, "%s was not trimmed.  Its group has the number %lu, and this user cannot give the new file that group.  To trim it, run as root: dkp -t %s\n",
+		    fileName, (unsigned long)st.st_gid, fileName);
+		fclose(fo);
+		unlink(buf);
+		fclose(fi);
+		free(buf);
+		return(1);
+	    }
 	    if (fo) {
 		int c;
 		int bol = 1;	/* at the start of a record */
