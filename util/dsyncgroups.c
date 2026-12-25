@@ -10,6 +10,7 @@
  */
 
 #include "defs.h"
+#include <poll.h>	/* lib/defs.h includes it only when USE_POLL is set */
 
 typedef struct Group {
     struct Group *gr_Next;
@@ -1354,19 +1355,17 @@ ConnectWithin(int fd, const struct sockaddr *sa, socklen_t len, int secs)
     int err = 0;
     int r;
     socklen_t elen = sizeof(err);
-    struct timeval tv;
-    fd_set wfds;
+    struct pollfd pfd;
 
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
 	return(-1);
     if (connect(fd, sa, len) < 0) {
 	if (errno != EINPROGRESS)
 	    return(-1);
-	FD_ZERO(&wfds);
-	FD_SET(fd, &wfds);
-	tv.tv_sec = secs;
-	tv.tv_usec = 0;
-	if ((r = select(fd + 1, NULL, &wfds, NULL, &tv)) == 0)
+	pfd.fd = fd;		/* can be above FD_SETSIZE */
+	pfd.events = POLLOUT;
+	pfd.revents = 0;
+	if ((r = poll(&pfd, 1, secs * 1000)) == 0)
 	    errno = ETIMEDOUT;
 	if (r <= 0 || getsockopt(fd, SOL_SOCKET, SO_ERROR, (void *)&err, &elen) < 0)
 	    return(-1);

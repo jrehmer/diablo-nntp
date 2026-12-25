@@ -602,3 +602,39 @@ func TestDsyncgroupsNextAddress(t *testing.T) {
 		})
 	}
 }
+
+// TestDsyncgroupsNextAddressHighDescriptor: as "refused" of TestDsyncgroupsNextAddress, with so
+// many open files inherited that the socket of dsyncgroups has a number above 1024 (FD_SETSIZE of
+// select() on most systems). The group list comes from the second address.
+func TestDsyncgroupsNextAddressHighDescriptor(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	port := dsyncPeer{Active: []string{"e2e.real 10 1 y"}, Newsgroups: []string{"e2e.real\tReal."}}.listen(t)
+	free6(t, port)
+	env, _ := gaiShimEnv(t, "::1", "127.0.0.1")
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	db := filepath.Join(s.Dir, "new.kp")
+	cmd := exec.Command("/bin/sh", "-c", `ulimit -n 2048 || exit 77; exec "$@"`, "sh", filepath.Join(s.Bin, "dsyncgroups"),
+		"-h", dualName, "-p", strconv.Itoa(port), "-F", db, "-a")
+	cmd.Dir = s.Dir
+	cmd.Env = append(append(os.Environ(), s.Env...), env...)
+	for range 1100 {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, null)
+	}
+	out, err := cmd.CombinedOutput()
+	if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 77 {
+		t.Skipf("no 2048 open files here: %s", out)
+	}
+	if err != nil {
+		t.Fatalf("dsyncgroups: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), ", trying the next address\n") {
+		t.Errorf("the first address did not fail:\n%s", out)
+	}
+	if live, _, _ := kpRecords(t, db, "e2e.real"); len(live) != 1 {
+		t.Errorf("e2e.real is not in the new active file:\n%s", out)
+	}
+}
