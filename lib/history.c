@@ -770,10 +770,10 @@ HistoryLookup(const char *msgid, History *nh)
 	if (pread(HFd, &h, sizeof(h), off) != sizeof(h)) {
 	    if ((LoggedDHistCorrupt & 1) == 0 || DebugOpt) {
 		LoggedDHistCorrupt |= 1;
-		logit(LOG_ERR, "dhistory file corrupted on lookup @ %d->%d chain %d  offset %ld  msgid %s  counter=%d",
+		logit(LOG_ERR, "dhistory file corrupted on lookup @ %d->%d chain %d  offset %lld  msgid %s  counter=%d",
 					pindex, index,
 					(int)((hv.h1 ^ hv.h2) & HMask),
-					off, msgid, counter);
+					(long long)off, msgid, counter);
 		sleep(1);
 	    }
 	    index = 0;	/* unreadable record: a miss, not a hit */
