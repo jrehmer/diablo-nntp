@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"errors"
 	"io"
+	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,17 +127,35 @@ func TestDexpireoverCompressBesideExpiry(t *testing.T) {
 // TestDexpireoverCompressAfterInterrupt (D-594): `dexpireover -z` is stopped after it gave the
 // compressed file its name and before it removed the plain one. Setup: compressSite(); a
 // preloaded rename() ends `dexpireover -y -z -v` right after it renamed the compressed file, so
-// both files are there. First the compressed file is replaced by others in turn: a gzip file of
-// other data, one with less data, one with more, one cut in its trailer, one with a wrong
-// checksum, and the plain data not compressed. Expected with each: `dexpireover -y -z -v` says
-// "Unable to compress", exits 1 and changes neither file. With a whole gzip file of the data whose
-// size is a multiple of 8192 (zlib's read buffer; a comment in the gzip header fills it up), and with
-// the file of the stopped run: it compresses the block and exits 0, the plain file is gone and OVER
-// is as before.
+// both files are there. In three layouts; with crc and hierarchy the data file has 70000 more
+// bytes that no row uses, so that the two files are compared in more than one part of 32768 bytes.
+// First the compressed file is replaced by others in turn: a gzip file of other data, one that
+// differs in the last byte only, one with less data, one with more, one cut in the middle, one cut
+// in its trailer, one with a wrong checksum, and the plain data not compressed. Expected with each:
+// `dexpireover -y -z -v` says "Unable to compress", exits 1 and changes neither file. With a whole
+// gzip file of the data whose size is a multiple of 8192 (zlib's read buffer; a comment in the gzip
+// header fills it up), and with the file of the stopped run: it compresses the block and exits 0,
+// the plain file is gone and OVER is as before. Last, both files with different data and
+// `dexpireover -a -y -R`: the .gz is gone and OVER is as before.
 func TestDexpireoverCompressAfterInterrupt(t *testing.T) {
 	shim := preloadShim(t, "stop-after-gzip-rename",
 		strings.Replace(interruptOverviewRename, "_exit(77)", "_exit(real_rename(from, to) == 0 ? 77 : 78)", 1))
-	s, data, raw, rows := compressSite(t, "crc")
+	for layout, more := range map[string]int{"crc": 70000, "md5-32/32": 0, "hierarchy": 70000} {
+		t.Run(layout, func(t *testing.T) {
+			compressAfterInterrupt(t, shim, layout, more)
+		})
+	}
+}
+
+func compressAfterInterrupt(t *testing.T, shim, layout string, more int) {
+	s, data, raw, rows := compressSite(t, layout)
+	if more > 0 {
+		tail := make([]byte, more)
+		rand.New(rand.NewSource(1)).Read(tail) // stays large in the .gz too
+		raw = append(raw, tail...)
+		writeOver(t, data, raw)
+		ageFile(t, data)
+	}
 	out, err := runWith(t, s, "", []string{lockFaultEnv(shim), "OVERVIEW_RENAME_TARGET=" + filepath.Base(data) + ".gz"},
 		"dexpireover", "-y", "-z", "-v")
 	var exit *exec.ExitError
@@ -153,6 +172,8 @@ func TestDexpireoverCompressAfterInterrupt(t *testing.T) {
 
 	other := bytes.Clone(raw)
 	other[len(other)/2] ^= 1
+	last := bytes.Clone(raw)
+	last[len(last)-1] ^= 1
 	badSum := bytes.Clone(left)
 	badSum[len(badSum)-8] ^= 1
 	for _, c := range []struct {
@@ -160,9 +181,11 @@ func TestDexpireoverCompressAfterInterrupt(t *testing.T) {
 		gz   []byte
 	}{
 		{"other data", gzipBytes(other)},
+		{"another last byte", gzipBytes(last)},
 		{"less data", gzipBytes(raw[:len(raw)-1])},
 		{"more data", gzipBytes(append(bytes.Clone(raw), 0))},
-		{"cut", left[:len(left)-4]},
+		{"cut in the middle", left[:len(left)*3/4]},
+		{"cut in the trailer", left[:len(left)-4]},
 		{"wrong checksum", badSum},
 		{"not compressed", raw},
 	} {
@@ -196,5 +219,18 @@ func TestDexpireoverCompressAfterInterrupt(t *testing.T) {
 			t.Errorf("dexpireover -z after a stopped run, .gz of %d bytes: %v\n%s", len(gz), err, out)
 		}
 		checkCompressed(t, s, data, raw, rows)
+	}
+
+	writeOver(t, data, raw)
+	writeOver(t, data+".gz", gzipBytes(last))
+	if out, err := s.TryRun("dexpireover", "-a", "-y", "-R"); err != nil {
+		t.Errorf("dexpireover -a -R with both files: %v\n%s", err, out)
+	}
+	if _, err := os.Lstat(data + ".gz"); !os.IsNotExist(err) {
+		t.Errorf("dexpireover -a -R left the compressed file: %v", err)
+	}
+	restartReader(t, s)
+	if got := readOver(t, s, "e2e.test", len(rows)); !slices.Equal(got, rows) {
+		t.Errorf("OVER changed by dexpireover -a -R:\nbefore %q\nafter  %q", rows, got)
 	}
 }

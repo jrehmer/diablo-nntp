@@ -284,11 +284,16 @@ of a group X.gz, whether or not that group exists, by name or through a
 directory symlink, or when that
 cannot be checked ("not compressed: ...", with \-v or \-n).
 .PP
-When a run is stopped after it made the compressed file and before it
-removed the plain one, the next run with \-z compares the two.
-If they hold the same data, it finishes the work.
-Otherwise it leaves both as they are, prints "Unable to compress" and
+A run can be stopped after it has written the compressed file and before
+it has removed the plain file.
+Both files then exist.
+A later run with \-z compares them when the plain file is old enough to
+be compressed.
+If they hold the same data, it compresses the plain file again and
+removes it.
+If they differ, it keeps both files, prints "Unable to compress" and
 exits with status 1.
+Run dexpireover \-a \-R to rewrite the group and remove both files.
 
 .SH INTERRUPTING
 Generally speaking, you should not interrupt a running dexpireover.  Doing
