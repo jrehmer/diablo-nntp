@@ -36,6 +36,67 @@ func queueReadShim(t *testing.T, lasting bool) string {
 	return preloadShim(t, "readfail", src)
 }
 
+// queueReadRotateSource is a preloaded stat() that rotates a queue file as dspoolout does. After
+// the read error (READFAIL_MARK is there) dnewslink looks at the name of the file twice: for its
+// log line, and after its wait. The second call gets its answer, and then the file is renamed to
+// <name>.S00000 and a new empty one is made.
+const queueReadRotateSource = `#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static void
+rotate(const char *path)
+{
+    static int calls;
+    const char *suffix = getenv("READFAIL_PATH");
+    const char *mark = getenv("READFAIL_MARK");
+    size_t n = strlen(path);
+    char to[4096];
+    int fd;
+
+    if (suffix == NULL || mark == NULL || n < strlen(suffix) ||
+	strcmp(path + n - strlen(suffix), suffix) != 0 ||
+	access(mark, F_OK) != 0 || ++calls != 2)
+	return;
+    snprintf(to, sizeof(to), "%s.S00000", path);
+    if (rename(path, to) == 0 && (fd = open(path, O_WRONLY|O_CREAT, 0644)) >= 0)
+	close(fd);
+}
+
+int
+stat(const char *path, struct stat *st)
+{
+    static int (*real)(const char *, struct stat *);
+    int r;
+
+    if (real == NULL)
+	real = (int (*)(const char *, struct stat *))dlsym(RTLD_NEXT, "stat");
+    r = real(path, st);
+    rotate(path);
+    return r;
+}
+
+#ifdef __GLIBC__	/* the name stat() has with _FILE_OFFSET_BITS=64 */
+int
+stat64(const char *path, struct stat64 *st)
+{
+    static int (*real)(const char *, struct stat64 *);
+    int r;
+
+    if (real == NULL)
+	real = (int (*)(const char *, struct stat64 *))dlsym(RTLD_NEXT, "stat64");
+    r = real(path, st);
+    rotate(path);
+    return r;
+}
+#endif
+`
+
 // queueReadEnv is the environment for the shim so: the call-th read() of the file whose path
 // ends in path fails, and mark gets a line for it.
 func queueReadEnv(so, path string, call int, mark string) []string {
@@ -264,7 +325,9 @@ func TestDspooloutQueueReadError(t *testing.T) {
 //   - "rotated during the wait": a read of the active file fails, and dspoolout renames it while
 //     dnewslink waits before it opens the file again. dnewslink reads the renamed file once
 //     more: with nobatch nobody else does. If the error lasts, it leaves the file and goes on
-//     with the new active one.
+//     with the new active one, also when -N has only one pass left.
+//   - "rotated after the wait": the same, but dspoolout renames the file just after dnewslink has
+//     looked at its name (a preloaded stat() does it).
 //   - "active": every read of the active file but the first one fails. dnewslink ends its pass
 //     and opens the same file again until its -N is used up, but waits for the time of -w before
 //     that, one second at least; the file stays, and the log has one line, not one for each pass.
@@ -359,7 +422,7 @@ func TestDnewslinkRealtimeQueueReadError(t *testing.T) {
 				so = preloadShim(t, "readfail", src)
 			}
 			mark := filepath.Join(s.Dir, "readfail.mark")
-			cmd := start(t, s, peer.Port(), queueReadEnv(so, "/rt", 2, mark), "-r", "-w", "3", "-N", "100")
+			cmd := start(t, s, peer.Port(), queueReadEnv(so, "/rt", 2, mark), "-r", "-w", "3", "-N", "2")
 			t.Cleanup(func() {
 				_ = cmd.Process.Kill()
 				_ = cmd.Wait()
@@ -385,6 +448,45 @@ func TestDnewslinkRealtimeQueueReadError(t *testing.T) {
 			queueReadLog(t, s, 1)
 		})
 	}
+
+	t.Run("rotated after the wait", func(t *testing.T) {
+		if glibcBefore(2, 33) {
+			t.Skip("the shim interposes stat(), which glibc before 2.33 does not export (programs call __xstat)")
+		}
+		peer, got := newPeer(t, &fakeserver.PeerOptions{})
+		s := NewSite(t, SiteOptions{NoStart: true})
+		q := newRtQueue(t, s)
+		ids := queueReadLines(t, filepath.Join(q.dir, "rt"), 1, 300)
+		active := filepath.Join(q.dir, "rt")
+		old, err := os.Stat(active)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mark := filepath.Join(s.Dir, "readfail.mark")
+		env := queueReadEnv(queueReadShim(t, false), "/rt", 2, mark)
+		env[0] += ":" + preloadShim(t, "rotate", queueReadRotateSource)
+		cmd := start(t, s, peer.Port(), env, "-r", "-w", "1", "-N", "100")
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+		renamed := func() bool {
+			st, err := os.Stat(active)
+			return err == nil && !os.SameFile(st, old)
+		}
+		if !outqWithin(30*time.Second, renamed) {
+			t.Fatalf("the queue file was not renamed\n%s", generalLog(s))
+		}
+		q.n = 1000
+		later := q.add("B.0001")
+		if !outqWithin(30*time.Second, func() bool { return outqTaken(got, later) }) {
+			t.Fatalf("the article of the new active file did not reach the peer\n%s", generalLog(s))
+		}
+		queueReadCount(t, s, append(ids, later), got)
+		if exists(active + ".S00000") {
+			t.Error("rt.S00000 was read to its end and is still there")
+		}
+	})
 
 	for _, c := range []struct {
 		delay  string
