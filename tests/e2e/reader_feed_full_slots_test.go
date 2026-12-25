@@ -615,3 +615,115 @@ func TestReaderWaitingOrderOfArrival(t *testing.T) {
 	first.nc.Close()
 	next.greeted(t)
 }
+
+// stopped runs f while the site's main process is stopped, so that it finds all that f has done
+// in one pass.
+func stopped(t *testing.T, s *Site, f func()) {
+	t.Helper()
+	if err := syscall.Kill(s.Proc.Pid(), syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Kill(s.Proc.Pid(), syscall.SIGCONT)
+	f()
+}
+
+// dialWaiting connects from ip to addr and reads nothing.
+func dialWaiting(t *testing.T, addr, ip string) *waitingReader {
+	t.Helper()
+	nc, err := fromAddr(ip).Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { nc.Close() })
+	return &waitingReader{ip, nc, bufio.NewReader(nc)}
+}
+
+// TestReaderFullSlotsListenersTakeTurns: the only slot is taken, readerdns is 1, and 20 clients
+// whose lookup takes 0.6 s each wait at the first listener. A feed at the second one is greeted
+// within 5 s: it does not wait until the first listener has nobody left.
+func TestReaderFullSlotsListenersTakeTurns(t *testing.T) {
+	sh := buildDNSShim(t)
+	_, spool := spoolStore(t)
+	access := strings.Replace(limitsAccess, "access 127.0.0.4 rp\n", "access 127.0.0.4 rp\naccess 127.1.0.0/16 rp\n", 1)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access, NoStart: true, Config: oneSlot(nil)})
+	s.Env = append(s.Env, "LD_PRELOAD="+sh.so, "DSHIM_DELAY_MS=300")
+	second := startTwoListeners(t, s)
+
+	openSessions(t, s, "127.0.0.1", 1)
+	stopped(t, s, func() {
+		for i := range 20 {
+			dialWaiting(t, s.Addr, fmt.Sprintf("127.1.1.%d", i+1))
+		}
+	})
+	start := time.Now()
+	if _, _, line, err := rawDialFrom(t, second, PeerIP, 5*time.Second); !strings.HasPrefix(line, "20") {
+		t.Errorf("feed at the second listener: %q (%v) after %v, want a greeting", line, err, time.Since(start).Round(time.Millisecond))
+	}
+}
+
+// TestReaderNoFeedForksNoRefusal: with readerfeedforks 0, readerdns 1 and two slots, three
+// readers wait at each of two listeners. Two are greeted; the others get no answer, and no 400,
+// until a slot is free.
+func TestReaderNoFeedForksNoRefusal(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: limitsAccess, NoStart: true,
+		Config: oneSlot(map[string]string{"readerthreads": "2", "readerfeedforks": "0"})})
+	second := startTwoListeners(t, s)
+	testkit.WaitFor(t, 10*time.Second, "the end of the start-up check", func() bool {
+		return strings.Contains(s.Run(t, "drcmd", "status"), "Act=0/")
+	})
+
+	var ws []*waitingReader
+	stopped(t, s, func() {
+		for range 3 {
+			ws = append(ws, dialWaiting(t, s.Addr, "127.0.0.3"), dialWaiting(t, second, "127.0.0.4"))
+		}
+	})
+	for left := len(ws); left > 0; {
+		var greeted *waitingReader
+		n := 0
+		for i, w := range ws {
+			if w == nil {
+				continue
+			}
+			w.nc.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+			line, err := w.br.ReadString('\n')
+			switch {
+			case strings.HasPrefix(line, "20"):
+				n++
+				left--
+				ws[i] = nil
+				greeted = w
+				defer w.nc.Close()
+			case line != "" || !isTimeout(err):
+				t.Fatalf("reader %d while the slots are taken: %q (%v), want no answer yet", i+1, line, err)
+			}
+		}
+		if n == 0 || n > 2 {
+			t.Fatalf("%d readers greeted in a round, %d left; want 1 or 2", n, left)
+		}
+		greeted.nc.Close()
+	}
+}
+
+// TestReaderFullSlotsLoginWaitsForWorker: the only slot is taken and the only DNS worker is busy
+// with the lookup of a new client (4 s) when the reader of the slot logs in. While the login
+// waits for the worker its slot is not free: another new client gets no "400 Server too busy",
+// it waits. The login is answered 281.
+func TestReaderFullSlotsLoginWaitsForWorker(t *testing.T) {
+	sh := buildDNSShim(t)
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: floodAccess, Config: oneSlot(nil),
+		Env: []string{"LD_PRELOAD=" + sh.so, "DSHIM_DELAY_MS=2000"}})
+
+	c := s.Reader(t)
+	c.ExpectCmd(381, "AUTHINFO USER fred")
+	dialWaiting(t, s.Addr, "127.1.1.1")
+	time.Sleep(500 * time.Millisecond)
+	c.MustSend("AUTHINFO PASS fredspass\r\n")
+	time.Sleep(2500 * time.Millisecond) // a lookup that lasts so long counts for the expected wait
+	w := dialWaiting(t, s.Addr, "127.1.1.2")
+	w.stillWaiting(t, 700*time.Millisecond)
+	c.ExpectStatus(281, "AUTHINFO PASS")
+	w.stillWaiting(t, 300*time.Millisecond)
+}

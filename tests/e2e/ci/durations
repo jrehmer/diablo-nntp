@@ -1460,3 +1460,6 @@ TestReaderFullSlotsRefusedCostsNobody 9
 TestReaderFullSlotsLimitLowered 2
 TestReaderFullSlotsVserverLimit 1.2
 TestReaderWaitingOrderOfArrival 5
+TestReaderFullSlotsListenersTakeTurns 2
+TestReaderNoFeedForksNoRefusal 3
+TestReaderFullSlotsLoginWaitsForWorker 5
