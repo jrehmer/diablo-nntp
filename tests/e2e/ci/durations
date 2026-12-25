@@ -149,6 +149,10 @@ TestCompressedOverviewFullTempKeepsReader 10.06
 TestConfigLongLine 0.00
 TestConfigPathPercent 0.01
 TestConfigWhitespaceBeforeComment 0.02
+TestControlAgeCheckRestart 0.31
+TestControlCancelAge 0.96
+TestControlCheckgroupsAge 0.11
+TestControlCheckgroupsAgeReport 0.21
 TestControlCommandFolded 6.86
 TestControlCommandLongList 0.72
 TestControlConnectionNotInherited 32.04
@@ -158,6 +162,7 @@ TestControlGroupNameNoLetters 0.70
 TestControlHeaderOwnership 0.13
 TestControlLogRuleReopenFailure 0.08
 TestControlMailRuleTempFile 0.59
+TestControlMessageAge 0.47
 TestControlWithoutFromNoFdLeak 1.59
 TestCtypeHighByteInCacheHeader 0.06
 TestCtypeHighByteInGroupDesc 0.01
