@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -232,5 +233,54 @@ func compressAfterInterrupt(t *testing.T, shim, layout string, more int) {
 	restartReader(t, s)
 	if got := readOver(t, s, "e2e.test", len(rows)); !slices.Equal(got, rows) {
 		t.Errorf("OVER changed by dexpireover -a -R:\nbefore %q\nafter  %q", rows, got)
+	}
+}
+
+// TestDexpireoverCompressShortFile (D-625): a data file under 256 bytes is compressed and read
+// again. Setup: a reader with two articles per data file (e2) and five articles with few and short
+// headers in e2e.test. The first data file holds only article 1, as there is no article 0; it is a
+// day old, dreaderd is stopped, and the test checks that the file is under 256 bytes.
+// `dexpireover -y -z -v` compresses it. Expected: OVER gives the same five rows as before; then
+// `dexpireover -a -R -v` exits 0, the file is plain again, and OVER still gives the same rows.
+func TestDexpireoverCompressShortFile(t *testing.T) {
+	const articles = 5
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{
+		Spool:  spool,
+		Groups: []string{"e2e.test"},
+		Files:  map[string]string{"dexpire.ctl": "*:x30:e2:F1:Z1\n"},
+	})
+	p := s.dialFrom(t, PeerIP)
+	for i := range articles {
+		id := "<" + strconv.Itoa(i+1) + "@short.test>"
+		expiryIhave(t, p, id, newArticle(id, "e2e.test", "short", "body"))
+	}
+	p.ExpectCmd(205, "QUIT")
+	rows := readOver(t, s, "e2e.test", articles)
+	if len(rows) != articles {
+		t.Fatalf("before compression: OVER returned %d rows, want %d", len(rows), articles)
+	}
+	s.Proc.Stop()
+	found, err := filepath.Glob(filepath.Join(strings.TrimSpace(s.Run(t, "dpath", "group")), "*", "data.0.*"))
+	if err != nil || len(found) != 1 {
+		t.Fatalf("first data file: found %q, want one (%v)", found, err)
+	}
+	data := found[0]
+	raw, err := os.ReadFile(data)
+	if err != nil || len(raw) == 0 || len(raw) >= 256 {
+		t.Fatalf("first data file: %d bytes, want 1 to 255 (%v)", len(raw), err)
+	}
+	ageFile(t, data)
+
+	expireOver(t, s, "-y", "-z", "-v")
+	checkCompressed(t, s, data, raw, rows)
+
+	expireOver(t, s, "-a", "-R", "-v")
+	if got, err := os.ReadFile(data); err != nil || !bytes.Equal(got, raw) {
+		t.Errorf("the data file after -R does not hold the data of before (%v)", err)
+	}
+	restartReader(t, s)
+	if got := readOver(t, s, "e2e.test", articles); !slices.Equal(got, rows) {
+		t.Errorf("OVER changed after -R:\nbefore %q\nafter  %q", rows, got)
 	}
 }

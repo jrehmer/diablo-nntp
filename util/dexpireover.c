@@ -4066,7 +4066,7 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 				     */
 				    xunmap((void *)zmap, st.st_size);
 				    close(tmpfd);
-				} else if (zlen < 256 || zlen > (64 * 1048576)) {
+				} else if (zlen == 0 || zlen > (64 * 1048576)) {
 				    printf("Bad zlen %d for gzcat %s\n",
 						(int)zlen, path);
 				    xunmap((void *)zmap, st.st_size);

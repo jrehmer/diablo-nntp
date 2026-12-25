@@ -2928,7 +2928,7 @@ MakeOverHFile(OverInfo *ov, artno_t artNo, int create)
 			       ((unsigned)zpos[2] & 0xff) << 16 |
 			       ((unsigned)zpos[3] & 0xff) << 24);
 
-		        if (zlen < 256 || zlen > (64 * 1048576)) {
+		        if (zlen == 0 || zlen > (64 * 1048576)) {
 			    logit(LOG_ERR, "Bad zlen %d for gzcat %s/%s",
 			        zlen,
 			        MyGroupHome,
