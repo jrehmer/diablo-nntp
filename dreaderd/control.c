@@ -297,8 +297,8 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
 	/*
 	 * With readercontrolagecheck a message that a line of dcontrol.ctl
 	 * would act on is not acted on when its Date is outside
-	 * feedermaxacceptage (D-396).  An article with a Supersedes: header
-	 * is not a control message: not checked.
+	 * feedermaxacceptage (D-396).  The replacement of an article through
+	 * Supersedes: is not checked; a Control: header beside it is.
 	 */
 	if (DOpts.ReaderControlAgeCheck && SupersedeBy == NULL &&
 	    ((ctl->ct_Flags & CTF_EXECUTE) || strcasecmp(cmd[0], "checkgroups") == 0)
@@ -535,9 +535,10 @@ CtlLogArticle(FILE *fo, const char *art, int artLen)
 /*
  * CtlDateBad() - why a control message with this Date is not acted on, or NULL:
  * feedermaxacceptage and strictdate, as the feeder applies them to every
- * article (LoadArticle(), util/diablo.c).  The Date is copied to date as there,
- * so that both decide the same for an article with one Date: without the spaces before it, only the first
- * line of a folded one, and cut when it is too long.
+ * article (LoadArticle(), util/diablo.c).  The Date is copied to date as there:
+ * without the spaces before it, only the first line of a folded one, and cut
+ * when it is too long.  So both decide the same for an article with one Date
+ * line that fits in one input buffer of the feeder.
  */
 static const char *
 CtlDateBad(const char *art, int artLen, char *date, int dateSize)
