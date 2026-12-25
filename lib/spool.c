@@ -700,15 +700,20 @@ valueError(const char *arg, const char *next, const char *const *units)
     /* only a comment counts as 0, as it always did, but not "#30d" */
     if (*arg == '#' && arg[strcspn(arg, "0123456789")] == '\0')
 	return(NULL);
+    if (*arg == '-' && isdigit((unsigned char)arg[1]))
+	return("it is less than 0");
+    /*
+     * strtol() would skip white space that strtok() leaves in arg (form
+     * feed, vertical tab) and take a sign behind it.  Later in the value,
+     * p is always at a digit.
+     */
+    if (!isdigit((unsigned char)*arg))
+	return(form);
     for (;;) {
 	char *e;
 
-	if (*p == '-' && isdigit((unsigned char)p[1]))
-	    return("it is less than 0");
 	errno = 0;
 	n = strtol(p, &e, 0);
-	if (e == p)
-	    return(form);
 	if (errno == ERANGE)
 	    return("the number is too large");
 	if (isdigit((unsigned char)*e))
