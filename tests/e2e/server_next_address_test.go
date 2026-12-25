@@ -749,6 +749,54 @@ func TestServerNextAddressQuiet(t *testing.T) {
 	}
 }
 
+// TestServerNextAddressLogProgram: the first address refuses, so the connection of the reader
+// process is one to the second address, whose socket has taken over the descriptor of the first
+// one. After that the reader process starts the program of the post log (path_postlog "|..."),
+// with the first post, here one without a Subject that is refused (441). The program has no
+// socket open. Fails without the flag that is set after the dup2(), and on main, where the second
+// address is never tried.
+func TestServerNextAddressLogProgram(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("looks at the descriptors of a process in /proc")
+	}
+	_, spool := spoolStore(t)
+	port := spool.Port()
+	free6(t, port)
+	env, _ := gaiShimEnv(t, "::1", "127.0.0.1")
+	dir := t.TempDir()
+	pidfile := filepath.Join(dir, "pid")
+	prog := pgpvScript(t, dir, "logprog", "echo $$ > "+pidfile, "trap '' INT", "cat > /dev/null")
+	s := NewReaderSite(t, ReaderOptions{SpoolAddr: dualName + ":" + strconv.Itoa(port), Env: env,
+		Config: map[string]string{"path_postlog": "|" + prog}})
+	used := fmt.Sprintf("connected to 127.0.0.1:%d after 1 failed address", port)
+	testkit.WaitFor(t, 60*time.Second, "the connection to the second address", func() bool { return countLog(s, used) > 0 })
+	if _, err := os.Stat(pidfile); err == nil {
+		t.Fatal("the program of the post log runs before the first post")
+	}
+	c := s.Reader(t)
+	c.ExpectCmd(340, "POST")
+	c.MustSend(client.Stuff([]string{"From: E2E Poster <poster@example.invalid>", "Newsgroups: e2e.test", "", "no subject"}))
+	c.ExpectStatus(441, "POST without a Subject")
+	pid := 0
+	testkit.WaitFor(t, 15*time.Second, "the program of the post log", func() bool {
+		b, _ := os.ReadFile(pidfile)
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+		return pid > 0
+	})
+	if spool.Accepted() != 1 || spool.Open() != 1 {
+		t.Fatalf("%d connections to the server, %d open; want the first one, still open", spool.Accepted(), spool.Open())
+	}
+	fds, _ := filepath.Glob(fmt.Sprintf("/proc/%d/fd/*", pid))
+	if len(fds) == 0 {
+		t.Errorf("log program %d has no descriptors to look at", pid)
+	}
+	for _, fd := range fds {
+		if to, _ := os.Readlink(fd); strings.HasPrefix(to, "socket:") {
+			t.Errorf("log program %d has a socket open: %s is %s", pid, fd, to)
+		}
+	}
+}
+
 // TestServerNextAddressBind: with bind= a connection is made from a local address of the family
 // of the server's address. bind=127.0.0.1: [::1] is left out, although a server listens there,
 // and 127.0.0.1 is used. bind= with a name of both families: [::1] refuses, then 127.0.0.1 is

@@ -1423,6 +1423,7 @@ TestServerNextAddressBadNumber 75
 TestServerNextAddressBadPost 80
 TestServerNextAddressBind 52.30
 TestServerNextAddressGreetsAndCloses 28.46
+TestServerNextAddressLogProgram 1.50
 TestServerNextAddressPost 0.54
 TestServerNextAddressQuiet 80
 TestServerNextAddressSilent 98.08
