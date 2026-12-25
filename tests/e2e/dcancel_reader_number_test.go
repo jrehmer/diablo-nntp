@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -147,38 +148,37 @@ func TestDcancelReaderStaleRecord(t *testing.T) {
 }
 
 // TestDcancelInputReadError (D-345): the input is a connection that is reset after one whole line and
-// "e2e.test:1", which could be a part of a longer number. Expected: the first line is done, the part
-// cancels nothing, dcancel says why and exits 1. Fails when a read error counts as the end of the input.
+// a part, "e2e.test:1". Expected: only the whole line is done, dcancel says why and exits 1.
 func TestDcancelInputReadError(t *testing.T) {
 	s, _, over := overReaderSite(t)
 	other := filepath.Join(filepath.Dir(over), "o.0.e2e.other")
 	before, beforeOther := mustRead(t, over), mustRead(t, other)
 	must := func(err error) {
-		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	must(err)
-	defer ln.Close()
 	peer, err := net.Dial("tcp", ln.Addr().String())
 	must(err)
-	defer peer.Close()
 	c, err := ln.Accept()
 	must(err)
-	defer c.Close()
 	in, err := c.(*net.TCPConn).File()
 	must(err)
-	defer in.Close()
+	defer func() { ln.Close(); in.Close() }()
+	// All is there before dcancel starts, so its first read gets the whole line and the part.
+	const text = "e2e.other:1\ne2e.test:1"
+	_, err = peer.Write([]byte(text))
+	must(err)
+	for n := 0; n < len(text); must(err) {
+		n, _, err = syscall.Recvfrom(int(in.Fd()), make([]byte, 64), syscall.MSG_PEEK)
+	}
 	var out bytes.Buffer
 	cmd := exec.Command(filepath.Join(s.Bin, "dcancel"), "-r")
 	cmd.Dir, cmd.Env = s.Dir, append(os.Environ(), s.Env...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, &out, &out
 	must(cmd.Start())
-	// One write, which comes as one piece: when the first line is done, dcancel has read the part too.
-	_, err = peer.Write([]byte("e2e.other:1\ne2e.test:1"))
-	must(err)
 	testkit.WaitFor(t, 30*time.Second, "the first line to be done", func() bool { return mustRead(t, other) != beforeOther })
 	must(errors.Join(peer.(*net.TCPConn).SetLinger(0), peer.Close()))
 	var ee *exec.ExitError
