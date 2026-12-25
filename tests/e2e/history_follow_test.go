@@ -180,7 +180,7 @@ func TestFeederLogProgramNoHistory(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("reads /proc/<pid>/fd (Linux)")
 	}
-	prog, out := d429LogProgram(t, t.TempDir(), false)
+	prog, out := d429LogProgram(t, t.TempDir())
 	s := NewSite(t, SiteOptions{Config: map[string]string{"path_incominglog": "|" + prog}})
 	p := s.Peer(t)
 	id := fedArticle(t, p, "history log program")

@@ -691,6 +691,7 @@ connectServerAddr(ServerHost *sh)
 	    ++sh->sh_Failed;
 	    continue;
 	}
+	(void)fcntl(fd, F_SETFD, FD_CLOEXEC);	/* not for a log program */
 
 	if (sh->sh_BindInfo != NULL) {
 	    err = EAFNOSUPPORT;
@@ -765,6 +766,8 @@ serverConnectFailed(Connection *conn, const char *what, const char *why)
 	    logit(LOG_ERR, "connect(%s) dup2: %s", conn->co_Desc->d_Id, strerror(errno));
 	close(fd);
 	if (r >= 0) {
+	    /* dup2() does not keep this: not for a log program */
+	    (void)fcntl(conn->co_Desc->d_Fd, F_SETFD, FD_CLOEXEC);
 	    MBFree(&conn->co_RMBuf);
 	    MBInit(&conn->co_RMBuf, conn->co_Desc->d_Fd, &conn->co_MemPool, &conn->co_BufPool);
 	    conn->co_RMBuf.mh_MaxLine = SERVER_MAXLINE;
