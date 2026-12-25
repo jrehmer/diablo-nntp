@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,42 @@ func TestReaderArticleLongLine(t *testing.T) {
 					}
 				})
 			}
+		})
+	}
+}
+
+// TestReaderPathXrefSeveralMegabytes: a Path line of 3 MiB and an Xref line of 4 MiB, with other
+// header lines before and between them that are each a little longer than the last, come whole by
+// Message-ID with the cluster name in them, from the spool server and from the cache.
+func TestReaderPathXrefSeveralMegabytes(t *testing.T) {
+	const pathEnd, xrefEnd = "!path.end!not-for-mail", " e2e.last:12345"
+	path := countedLine("Path: ", "p%07d.example!", 3<<20, pathEnd)
+	xref := countedLine("Xref: spool.example.test e2e.test:1", " e2e.x%07d:77", 4<<20, xrefEnd)
+	long := func(i int) string { return fmt.Sprintf("X-Long-%d: ", i) + numberedLine(1<<20+4096*i) }
+	for _, cache := range []string{"off", "on"} {
+		t.Run("readercache "+cache, func(t *testing.T) {
+			st, spool := spoolStore(t)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readercache": cache}})
+			id := msgID(t)
+			rest, _ := splitArticle(newArticle(id, "e2e.test", "long Path and Xref"))
+			article := func(path, xref string) []string {
+				return slices.Concat([]string{long(1), long(2), path, long(3)}, rest[1:], []string{xref, "X-After: 1"})
+			}
+			st.AddArticle("e2e.test", fakeserver.Article{MessageID: id, Headers: article(path, xref), Body: []string{"body", ".dot"}})
+			want := article("Path: "+PathHost+"!"+path[len("Path: "):], "Xref: "+PathHost+xref[len("Xref: spool.example.test"):])
+			c := s.Reader(t)
+			c.MaxLine = -1
+			for range 2 {
+				c.ExpectCmd(220, "ARTICLE %s", id)
+				sameLines(t, "ARTICLE", c.ReadDotLines(), slices.Concat(want, []string{"", "body", ".dot"}))
+				c.ExpectCmd(221, "HEAD %s", id)
+				sameLines(t, "HEAD", c.ReadDotLines(), want)
+			}
+			n := map[string]int{"off": 4, "on": 1}[cache]
+			if got := spool.Count("ARTICLE"); got != n {
+				t.Errorf("the reader asked the spool server %d times, want %d", got, n)
+			}
+			c.ExpectCmd(205, "QUIT")
 		})
 	}
 }

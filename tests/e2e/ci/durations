@@ -1303,6 +1303,7 @@ TestReaderOverviewPointAndMessageIDBound 0.11
 TestReaderOverviewRangeContinuation 0.10
 TestReaderOverviewRecordGone 14.00
 TestReaderPathXrefBareLF 1.00
+TestReaderPathXrefSeveralMegabytes 3.00
 TestReaderPathXrefWhole 4.00
 TestReaderPerlAuth 0.13
 TestReaderPerlAuthFullCode 0.08
