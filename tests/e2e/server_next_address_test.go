@@ -222,16 +222,17 @@ func TestServerNextAddressSilent(t *testing.T) {
 		st, spool := spoolStore(t)
 		other, spool2 := spoolStore(t)
 		silentListener6(t, spool.Port())
-		s, id := nextAddrReader(t, st, spool.Port(), fmt.Sprintf("\n127.0.0.1\ts1p%d", spool2.Port()), "::1", "127.0.0.1")
+		// ::1 four times: the silent address is tried for 40 s, so the request below comes in between
+		s, id := nextAddrReader(t, st, spool.Port(), fmt.Sprintf("\n127.0.0.1\ts1p%d", spool2.Port()),
+			"::1", "::1", "::1", "::1", "127.0.0.1")
 		id2 := msgID(t)
 		feedReader(t, s, other, "e2e.test", newArticle(id2, "e2e.test", "at the other server", "body of "+id2))
-		took := articleWithin(t, s, id2, 45*time.Second)
-		if spool.Accepted() != 0 {
-			t.Logf("the article of the other server took %v, but the silent address was given up already", took)
-		} else if took > 5*time.Second {
-			t.Errorf("the article of the other server took %v", took)
+		took := articleWithin(t, s, id2, 30*time.Second)
+		if took > 5*time.Second || spool.Accepted() != 0 {
+			t.Errorf("the article of the other server took %v, and the server with the silent address had %d connections then; want 0",
+				took, spool.Accepted())
 		}
-		testkit.WaitFor(t, 40*time.Second, "the article of the server with the silent address", func() bool {
+		testkit.WaitFor(t, 80*time.Second, "the article of the server with the silent address", func() bool {
 			c := s.Reader(t)
 			defer c.Close()
 			code, _ := c.Cmd("BODY %s", id)
