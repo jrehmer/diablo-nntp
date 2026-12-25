@@ -166,3 +166,24 @@ func TestDoverctlCleanLateArticleAtRemove(t *testing.T) {
 		t.Errorf("OVER 107-111 after clean: %q %v, want five rows with the late article\n%s", line, over, out)
 	}
 }
+
+// TestDoverctlCleanLateArticleTwoGroups (D-591): in the plain hierarchy layout d.104.e2e.x.gz is
+// the plain data file of e2e.x.gz or the compressed one of e2e.x, and it is stale for both: they
+// hold 1000 to 1003 and 108 to 111. A preloaded remove() holds clean at that file, and the late
+// article 107 is fed to e2e.x. Expected: clean holds the active records of both groups locked and
+// removes the file, the feed gets 235, and OVER lists 107 in e2e.x and all of e2e.x.gz.
+func TestDoverctlCleanLateArticleTwoGroups(t *testing.T) {
+	s, dir := cleanLateReader(t, "hierarchy", "*:x30:e4:F1\n", "e2e.x", "e2e.x.gz")
+	cleanLateFeed(t, s, "e2e.x", 108, 109, 110, 111)
+	cleanLateFeed(t, s, "e2e.x.gz", 1000, 1001, 1002, 1003)
+	data := filepath.Join(dir, "d.104.e2e.x.gz")
+	writeOver(t, data, hierGzBytes(t))
+	// Without the lock dreaderd unpacks the file for the article and removes it itself.
+	id, out := lateArticleAtRemove(t, s, data, 107, func() bool { return !hfxExists(data) }, "e2e.x", "e2e.x.gz")
+	if line, over := overviewLateOver(t, s, "e2e.x", 107, 111); over[107] != id || len(over) != 5 {
+		t.Errorf("OVER 107-111 of e2e.x after clean: %q %v, want five rows with the late article\n%s", line, over, out)
+	}
+	if line, over := overviewLateOver(t, s, "e2e.x.gz", 1000, 1003); len(over) != 4 {
+		t.Errorf("OVER 1000-1003 of e2e.x.gz after clean: %q %v, want four rows\n%s", line, over, out)
+	}
+}
