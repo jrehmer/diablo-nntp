@@ -1354,17 +1354,7 @@ NNServerIdle(Connection *conn)
     conn->co_Func  = NNServerIdle;
     conn->co_State = "sidle";
 
-    /*
-     * The memory of a line of many megabytes would stay with this connection
-     * for as long as it is open.  Nothing is buffered between two requests:
-     * give it back.  A pool that is not alone means more than the usual few
-     * buffers (they fit in one).
-     */
-    if (conn->co_BufPool != NULL && conn->co_BufPool->mp_Next != NULL &&
-	conn->co_RMBuf.mh_Bytes == 0 && conn->co_TMBuf.mh_MBuf == NULL) {
-	MBFree(&conn->co_RMBuf);
-	freePool(&conn->co_BufPool);
-    }
+    MBRelease(conn);
     conn->co_RMBuf.mh_MaxLine = SERVER_MAXLINE;	/* no article comes now */
 
     /*

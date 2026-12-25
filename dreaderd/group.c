@@ -405,6 +405,7 @@ NNFeedOverview(Connection *conn)
     char *xref = NULL;
     char *control = NULL;
     char *supers = NULL;	/* Supersedes */
+    int recLen;			/* the most its overview record can have */
     int msgidCount = 0;		/* Message-ID: headers seen (D-402) */
     int msgidCtl = 0;		/* a control byte inside its <...> */
 
@@ -505,6 +506,22 @@ NNFeedOverview(Connection *conn)
     }
 
     /*
+     * The headers and, if there is none, the Xref: line that WriteOverview()
+     * adds: ' ', the group, ':' and up to 20 digits for each group.  (The
+     * record of a control message has its body too, which is not counted:
+     * the message is executed also when the record is too long to be read.)
+     */
+    recLen = line - art;
+    if (newsgroups != NULL && xref == NULL) {
+	const char *p;
+
+	recLen += strlen("Xref: \r\n") + strlen(newsgroups) + 22 +
+	    (DOpts.ReaderXRefHost ? strlen(DOpts.ReaderXRefHost) : 0);
+	for (p = newsgroups; (p = strchr(p, ',')) != NULL; ++p)
+	    recLen += 21;
+    }
+
+    /*
      * no Control: header in the headers we scanned: not a control message,
      * whatever the lines before said
      */
@@ -531,6 +548,25 @@ NNFeedOverview(Connection *conn)
 	    MBLogPrintf(conn, &conn->co_TMBuf, "437 Rejected, headers missing\r\n");
 	} else {
 	    MBLogPrintf(conn, &conn->co_TMBuf, "439 %s\r\n",  conn->co_IHaveMsgId);
+	}
+    } else if (recLen > OVER_HMAPSIZE / 2 && DOpts.ReaderXOverMode != 0) {
+	/*
+	 * GetOverRecord() takes no longer record: the article would be
+	 * accepted, and no reader would find it.
+	 */
+	char logbuf[1024];
+
+	conn->co_Auth.dr_PostFailCount++;
+	snprintf(logbuf, sizeof(logbuf), "%s rejected: its headers are too large "
+	    "for the overview (%d bytes, the limit is %d)",
+	    conn->co_IHaveMsgId ? conn->co_IHaveMsgId : "<>", recLen, OVER_HMAPSIZE / 2);
+	LogCmd(conn, '-', logbuf);
+	if (DRIncomingLogPat != NULL)
+	    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
+	if (conn->co_Flags & COF_IHAVE) {
+	    MBLogPrintf(conn, &conn->co_TMBuf, "437 Rejected, headers too large for overview\r\n");
+	} else {
+	    MBLogPrintf(conn, &conn->co_TMBuf, "439 %s headers too large for overview\r\n",  conn->co_IHaveMsgId);
 	}
     } else if (msgidCount != 1 || msgidCtl || conn->co_IHaveMsgId == NULL ||
 	strcmp(msgid, conn->co_IHaveMsgId) != 0

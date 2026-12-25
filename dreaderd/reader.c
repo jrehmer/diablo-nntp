@@ -1630,9 +1630,12 @@ NNCommand2(Connection *conn)
 	return;
 
     /*
-     * get command
+     * get command.  A feed stays open for days: it does not keep the memory
+     * of a long line of the article before.
      */
 
+    if (conn->co_Flags & COF_SERVER)
+	MBRelease(conn);
     if ((len = MBReadLine(&conn->co_RMBuf, &buf)) == 0) {
 	StatusUpdate(conn, "(idle)");
 	return;

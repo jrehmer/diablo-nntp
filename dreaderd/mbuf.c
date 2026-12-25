@@ -17,6 +17,7 @@
 
 Prototype void MBFlush(Connection *conn, MBufHead *mh);
 Prototype void MBFree(MBufHead *mh);
+Prototype void MBRelease(Connection *conn);
 Prototype void MBPoll(MBufHead *mh);
 Prototype void MBInit(MBufHead *mh, int fd, MemPool **mpool, MemPool **bpool);
 Prototype void MBWrite(MBufHead *mh, const void *data, int len);
@@ -204,6 +205,26 @@ MBFree(MBufHead *mh)
     mh->mh_WEof = 0;
     mh->mh_RError = 0;
     mh->mh_WError = 0;
+}
+
+/*
+ * MBRelease() - give the buffer memory of a connection back if nothing is
+ *		 buffered.  The pool of its buffers never gets smaller, so
+ *		 after a line or an article of many megabytes a connection
+ *		 that stays open for days would keep that much.  A pool that is
+ *		 not alone means more than the usual few buffers (they fit in
+ *		 one).  The last line of MBReadLine() is not valid any more.
+ */
+
+void
+MBRelease(Connection *conn)
+{
+    if (conn->co_BufPool != NULL && conn->co_BufPool->mp_Next != NULL &&
+	conn->co_RMBuf.mh_Bytes == 0 && conn->co_TMBuf.mh_MBuf == NULL &&
+	conn->co_ArtBuf.mh_MBuf == NULL) {
+	MBFree(&conn->co_RMBuf);
+	freePool(&conn->co_BufPool);
+    }
 }
 
 /*
