@@ -29,15 +29,21 @@ char OldFileName[PATH_MAX];
 int HistoryVersion = 0;
 int HeadSize = 0;
 int DeadWait = 60;	/* -w: seconds to wait for writers once dead */
+int HupIgnored = 0;	/* SIGHUP was ignored at the start (nohup) */
 
 void DoUnDead(int fd);
 void DoExpire(int fd, int hsize, int rsize);
 int ServerCmd(char *cmd);
 void Fail(char *fname, char *errmsg);
-void BackupOld(int fd);
+void OpenBackup(void);
+void BackupOld(void);
+void CopyBackup(int fd);
 void InstallNew(void);
 void CopyNew(void);
 char InstallTmp[PATH_MAX + 8];	/* -m: the copy of the new history */
+char BackupTmp[PATH_MAX + 8];	/* the backup until it is complete: not
+				 * .new, which the new history can be */
+int BackupFd = -1;	/* -m: BackupTmp, open for the copy after the switch */
 
 /*
  * Copy a history file name (plus suffix) into one of the PATH_MAX buffers;
@@ -53,6 +59,83 @@ setFileName(char *buf, size_t size, const char *name, const char *suffix)
 	fprintf(stderr, "dhisexpire: file name too long (%s): %.64s...\n",
 		strerror(ENAMETOOLONG), name);
 	exit(1);
+    }
+}
+
+/*
+ * Are a and b the same name in the same directory?  Only links to directories
+ * are followed: rename() replaces a link at the name itself, and what it leads
+ * to stays.  A directory that cannot be looked at ends the run: taken for
+ * another one, a history could be removed as a backup.
+ */
+static int
+sameName(const char *a, const char *b)
+{
+    const char *path[2];
+    const char *base[2];
+    struct stat st[2];
+    int i;
+
+    path[0] = a;
+    path[1] = b;
+    for (i = 0; i < 2; ++i) {
+	char dir[PATH_MAX + 8];
+	char *p;
+
+	snprintf(dir, sizeof(dir), "%s", path[i]);
+	if ((p = strrchr(dir, '/')) == NULL) {
+	    base[i] = path[i];
+	    snprintf(dir, sizeof(dir), ".");
+	} else {
+	    base[i] = path[i] + (p - dir) + 1;
+	    p[(p == dir) ? 1 : 0] = 0;
+	}
+	if (stat(dir, &st[i]) < 0) {
+	    char emsg[PATH_MAX + 256];
+
+	    snprintf(emsg, sizeof(emsg), "Unable to look at the directory of %s: %s",
+		path[i], strerror(errno));
+	    Fail(NULL, emsg);
+	}
+    }
+    return(st[0].st_dev == st[1].st_dev && st[0].st_ino == st[1].st_ino &&
+	strcmp(base[0], base[1]) == 0);
+}
+
+/*
+ * The backup (and BackupTmp, its name until it is complete) replaces what is
+ * at its name.  That must not be a history of this run: the old one or the
+ * new one would be lost, or the old one, marked dead, put in place again.
+ */
+static void
+checkBackupName(void)
+{
+    char tmpName[PATH_MAX + 8];
+    char emsg[PATH_MAX + 256];
+    const char *used[3];
+    struct stat st;
+    int i;
+
+    snprintf(BackupTmp, sizeof(BackupTmp), "%s.tmp", OldFileName);
+    snprintf(tmpName, sizeof(tmpName), "%s.tmp", FileName);	/* InstallTmp */
+    used[0] = FileName;
+    used[1] = NewFileName;
+    used[2] = FileCopy ? tmpName : FileName;
+    for (i = 0; i < 3; ++i) {
+	if (sameName(OldFileName, used[i]) || sameName(BackupTmp, used[i])) {
+	    fprintf(stderr, "dhisexpire: the backup %s or its temporary file %s would replace %s. "
+		"The history was not changed. Give the backup another name with -o.\n",
+		OldFileName, BackupTmp, used[i]);
+	    exit(1);
+	}
+    }
+    /* no file can be renamed over a directory */
+    if (lstat(OldFileName, &st) == 0)
+	errno = S_ISDIR(st.st_mode) ? EISDIR : ENOENT;
+    if (errno != ENOENT) {
+	snprintf(emsg, sizeof(emsg), "Unable to make the history backup %s: %s",
+	    OldFileName, strerror(errno));
+	Fail(NULL, emsg);
     }
 }
 
@@ -107,6 +190,52 @@ sigDead(int sigNo)
 }
 #endif
 
+/* Is the file open as BackupFd still the one at BackupTmp? */
+static int
+backupIsOurs(void)
+{
+    struct stat a;
+    struct stat b;
+
+    return(fstat(BackupFd, &a) == 0 && stat(BackupTmp, &b) == 0 &&
+	a.st_dev == b.st_dev && a.st_ino == b.st_ino);
+}
+
+/*
+ * The run that writes the file at BackupTmp holds a lock on it until the file
+ * has its final name.  Another run can begin on the new history meanwhile.
+ * Without the lock no run removes or renames the file.  Returns NULL when
+ * the file open as BackupFd is locked and still at BackupTmp, else the reason.
+ */
+static const char *
+lockBackup(void)
+{
+    if (hflock(BackupFd, HDEADLOCK, XLOCK_EX|XLOCK_NB) == 0) {
+	if (backupIsOurs())
+	    return(NULL);
+    } else if (errno != EAGAIN && errno != EACCES) {
+	return(strerror(errno));
+    }
+    return("another dhisexpire is writing it");
+}
+
+/*
+ * A signal while CopyBackup() copies: the new history is in use, so only the
+ * unfinished backup is removed, and no history is touched.  Only calls that
+ * are safe in a signal handler.
+ */
+void
+sigBackup(int sigNo)
+{
+    static const char msg[] = "dhisexpire: ended by a signal while copying the old history: "
+			"the new history is in use, there is no backup of the old one\n";
+
+    if (backupIsOurs())
+	unlink(BackupTmp);
+    WriteBestEffort(2, msg, sizeof(msg) - 1);
+    _exit(1);
+}
+
 /* SIGALRM ends the wait for running writers (-w) */
 void
 sigWait(int sigNo)
@@ -130,6 +259,15 @@ main(int ac, char **av)
     int hsize = 1024 * 1024;
     int rsize = sizeof(History);
     struct stat st;
+    struct sigaction sa;
+
+    if (sigaction(SIGHUP, NULL, &sa) == 0 && sa.sa_handler == SIG_IGN)
+	HupIgnored = 1;
+    /*
+     * Output that nobody reads any more must not end the run: that could leave
+     * the history marked dead, or the new one in use without a backup.
+     */
+    rsignal(SIGPIPE, SIG_IGN);
 
     NewFileName[0] = 0;
     OldFileName[0] = 0;
@@ -293,7 +431,11 @@ main(int ac, char **av)
 	    rsize
 	);
 
+	if (UseNewHistory && OldFileName[0])
+	    checkBackupName();
 	DoExpire(fd, hsize, rsize);
+	if (BackupFd >= 0)
+	    CopyBackup(fd);
 
 	close(fd);
     } else {
@@ -354,6 +496,7 @@ DoExpire(int fd, int hsize, int rsize)
     uint32 MaxAgeCount = 0;
     int r;
     History *h;
+    struct stat newSt = { 0 };
     int finished = 0;
     struct timeval tstart;
     struct timeval tend;
@@ -385,6 +528,11 @@ DoExpire(int fd, int hsize, int rsize)
     }
 
     HistoryOpen(NewFileName, HGF_FAST|HGF_NOSEARCH|HGF_EXCHECK);
+    if (stat(NewFileName, &newSt) < 0) {
+	fprintf(stderr, "Unable to look at the new history %s: %s\n",
+	    NewFileName, strerror(errno));
+	Fail(NewFileName, "The old history was not changed");
+    }
 
     gettimeofday(&tstart, NULL);
 
@@ -422,6 +570,22 @@ DoExpire(int fd, int hsize, int rsize)
 	}
 
 	if (n == 0) {
+	    /* what can still be found out while the old history is in use */
+	    if (DonePause == 0 && UseNewHistory) {
+		struct stat st;
+
+		/* can a backup be made? */
+		if (OldFileName[0])
+		    OpenBackup();
+		/* the new history is put in place by its name: is it still there? */
+		if (stat(NewFileName, &st) < 0) {
+		    fprintf(stderr, "Unable to look at the new history %s: %s\n",
+			NewFileName, strerror(errno));
+		    Fail(NULL, "The old history was not changed");
+		}
+		if (st.st_dev != newSt.st_dev || st.st_ino != newSt.st_ino)
+		    Fail(NULL, "The new history was removed or replaced during the run");
+	    }
 #ifdef USE_DEADMAGIC
 	    if (DonePause > 0) {
 		if (DonePause == 2) {
@@ -435,8 +599,8 @@ DoExpire(int fd, int hsize, int rsize)
 		    if (UseNewHistory) {
 			if (FileCopy)
 			    CopyNew();
-			if (OldFileName[0])
-			    BackupOld(fd);
+			if (OldFileName[0] && BackupFd < 0)
+			    BackupOld();
 			InstallNew();
 		    }
 		    if (!UseNewHistory)
@@ -471,7 +635,8 @@ DoExpire(int fd, int hsize, int rsize)
 		 */
 		DeadFd = fd;
 		rsignal(SIGINT, sigDead);
-		rsignal(SIGHUP, sigDead);
+		if (!HupIgnored)
+		    rsignal(SIGHUP, sigDead);
 		rsignal(SIGTERM, sigDead);
 		if (write(fd, &hh, sizeof(hh)) == -1) {
 		    perror("historyheadwrite");
@@ -511,7 +676,8 @@ DoExpire(int fd, int hsize, int rsize)
 	    if (DonePause > 0) {
 		if (DonePause == 2) {
 		    rsignal(SIGINT, sigInt);
-		    rsignal(SIGHUP, sigInt);
+		    if (!HupIgnored)
+			rsignal(SIGHUP, sigInt);
 		    rsignal(SIGTERM, sigInt);
 		    rsignal(SIGALRM, SIG_IGN);
 		    DonePause = 3;
@@ -527,8 +693,8 @@ DoExpire(int fd, int hsize, int rsize)
 		    if (UseNewHistory) {
 			if (FileCopy)
 			    CopyNew();
-			if (OldFileName[0])
-			    BackupOld(fd);
+			if (OldFileName[0] && BackupFd < 0)
+			    BackupOld();
 			InstallNew();
 		    }
 		    DeadFd = -1;	/* the old history is replaced, or a backup */
@@ -621,26 +787,37 @@ DoExpire(int fd, int hsize, int rsize)
 }
 
 /*
+ * Copy the open file fd to the open file to and sync that one.
+ * Returns 0, or -1 with errno.
+ */
+static int
+copyToFd(int fd, int to)
+{
+    static char buf[65536];
+    off_t off = 0;
+    ssize_t n;
+
+    while ((n = pread(fd, buf, sizeof(buf), off)) > 0) {
+	if (WriteAll(to, buf, n) < 0)
+	    return(-1);
+	off += n;
+    }
+    return((n == 0) ? fsync(to) : -1);
+}
+
+/*
  * Copy the open file fd to path (created or replaced) and sync it.
  * Returns 0, or -1 with errno after removing path.
  */
 static int
 copyToFile(int fd, const char *path)
 {
-    static char buf[65536];
-    off_t off = 0;
-    ssize_t n;
     int error;
     int to;
 
     if ((to = open(path, O_CREAT|O_TRUNC|O_WRONLY, 0644)) < 0)
 	return(-1);
-    while ((n = pread(fd, buf, sizeof(buf), off)) > 0) {
-	if (WriteAll(to, buf, n) < 0)
-	    break;
-	off += n;
-    }
-    if (n == 0 && fsync(to) == 0) {
+    if (copyToFd(fd, to) == 0) {
 	if (close(to) == 0)
 	    return(0);
 	to = -1;
@@ -675,26 +852,143 @@ syncDir(const char *path)
 }
 
 /*
- * Keep the old history (open as fd) as OldFileName: linked under a
- * temporary name and renamed over the previous backup, so that a failure
- * keeps that one.  The old file is never opened by name: closing such a
- * descriptor would drop all our locks on it, the dead marker too.  With
- * -m a backup on another filesystem is copied from fd.
+ * Called before the old history is marked dead: can the backup be made?  On
+ * the filesystem of the history BackupOld() links it.  On another one (-m) it
+ * is a copy, which takes minutes for a big history or a slow disk: only its
+ * file is opened here, and CopyBackup() fills it when the new history is
+ * in use.  A link is tried because the device numbers do not always tell
+ * (a bind mount has the same one, and no link into it works).
  */
 void
-BackupOld(int fd)
+OpenBackup(void)
 {
-    char tmpName[PATH_MAX + 8];
+    char emsg[PATH_MAX + 256];
+    const char *why = NULL;
+    struct stat a;
+    struct stat b;
 
-    snprintf(tmpName, sizeof(tmpName), "%s.new", OldFileName);
-    remove(tmpName);
-    if (link(FileName, tmpName) == -1 &&
-	(!FileCopy || errno != EXDEV || copyToFile(fd, tmpName) < 0))
+    /*
+     * A file at BackupTmp was left by a run that was killed, unless it is
+     * locked.  When it is a link to our history no copy is made there, and it
+     * must not be opened: the close would drop our locks on the history.
+     */
+    if (lstat(BackupTmp, &a) < 0) {
+	if (errno != ENOENT)
+	    why = strerror(errno);
+    } else if (stat(FileName, &b) < 0) {
+	why = strerror(errno);
+    } else if (!S_ISREG(a.st_mode) ||
+			(a.st_dev == b.st_dev && a.st_ino == b.st_ino)) {
+	remove(BackupTmp);
+    } else if ((BackupFd = open(BackupTmp, O_WRONLY)) >= 0) {
+	if ((why = lockBackup()) == NULL)
+	    remove(BackupTmp);
+	close(BackupFd);
+	BackupFd = -1;
+    } else if (errno != ENOENT) {
+	why = strerror(errno);
+    }
+    if (why == NULL) {
+	if (link(FileName, BackupTmp) == 0) {
+	    remove(BackupTmp);
+	    return;
+	}
+	if (errno == EXDEV && FileCopy)
+	    BackupFd = open(BackupTmp, O_CREAT|O_EXCL|O_WRONLY, 0644);
+	if (BackupFd < 0) {
+	    why = strerror(errno);
+	} else if ((why = lockBackup()) != NULL) {
+	    close(BackupFd);
+	    BackupFd = -1;	/* not ours to remove in Fail() */
+	}
+    }
+    if (why != NULL) {
+	snprintf(emsg, sizeof(emsg), "Unable to make the history backup %s: %s",
+	    OldFileName, why);
+	Fail(NewFileName, emsg);
+    }
+}
+
+/*
+ * Keep the old history as OldFileName: linked under a temporary name and
+ * renamed over the previous backup, so that a failure keeps that one.  The
+ * old file is never opened by name: closing such a descriptor would drop
+ * all our locks on it, the dead marker too.  OpenBackup() has removed a file
+ * that was left at BackupTmp; one that is there now is another run's.
+ */
+void
+BackupOld(void)
+{
+    if (link(FileName, BackupTmp) == -1)
 	Fail(NewFileName, "Unable to make the history backup");
-    if (rename(tmpName, OldFileName) == -1) {
-	remove(tmpName);
+    if (rename(BackupTmp, OldFileName) == -1) {
+	remove(BackupTmp);
 	Fail(NewFileName, "Unable to rename history backup");
     }
+    /*
+     * When OldFileName was a link to this history already (a run that ended
+     * after its backup was made), rename() has done nothing and left both.
+     */
+    remove(BackupTmp);
+}
+
+/*
+ * Copy the old history (open as fd) to the backup that OpenBackup() opened,
+ * and give it its name when it is complete.  The new history is in use and
+ * no process waits.  The old one has no name any more, stays marked dead and
+ * gets no more records: an add or update that finds it dead goes to the new
+ * one (only a dexpire can still set the expired flag of records it has just
+ * read, before it notices; the records stay whole).  A failure costs only
+ * this backup: an earlier one keeps its name.
+ */
+void
+CopyBackup(int fd)
+{
+    const char *why = NULL;	/* the reason of a failure */
+    const char *lost = NULL;	/* the reason why the file is not ours */
+    int hold;
+
+    if (!QuietOpt) {
+	printf("New history in use, copying the old one to %s\n", OldFileName);
+	fflush(stdout);
+    }
+    rsignal(SIGINT, sigBackup);
+    if (!HupIgnored)
+	rsignal(SIGHUP, sigBackup);
+    rsignal(SIGTERM, sigBackup);
+
+    if (copyToFd(fd, BackupFd) < 0)
+	why = strerror(errno);
+    if (!backupIsOurs()) {
+	lost = "the unfinished copy was removed or replaced";
+    } else if (why == NULL) {
+	/* complete: a signal must not say from here on that it is not */
+	rsignal(SIGINT, SIG_IGN);
+	rsignal(SIGHUP, SIG_IGN);
+	rsignal(SIGTERM, SIG_IGN);
+	/*
+	 * A write error can also come with the close, so close the file before
+	 * it gets its name.  That drops our lock: take it again through a
+	 * second descriptor.  Another run can have been faster.
+	 */
+	if ((hold = open(BackupTmp, O_WRONLY)) < 0)
+	    why = strerror(errno);
+	if (close(BackupFd) < 0 && why == NULL)
+	    why = strerror(errno);
+	BackupFd = hold;
+	lost = lockBackup();
+	if (why == NULL && lost == NULL) {
+	    if (rename(BackupTmp, OldFileName) == 0)
+		return;
+	    why = strerror(errno);
+	}
+    }
+    if (lost == NULL)
+	unlink(BackupTmp);
+    fprintf(stderr, "Unable to copy the old history to %s: %s\n", OldFileName,
+	why ? why : lost);
+    fprintf(stderr, "The new history is in use, there is no backup of the old one\n");
+    exit(1);
 }
 
 /*
@@ -742,7 +1036,8 @@ CopyNew(void)
  * signals that mark it alive (sigDead()) are ignored from before the
  * rename on.  One that came earlier has ended the run with the old history
  * in place; after the rename the new one is installed, and the run goes on
- * to its normal end.  A rename that fails still marks the old history
+ * to its normal end (only the copy of a backup can still be ended by them,
+ * see CopyBackup()).  A rename that fails still marks the old history
  * alive, in Fail().
  */
 void
@@ -830,6 +1125,8 @@ Fail(char *fname, char *errmsg)
 	remove(fname);
     if (InstallTmp[0])
 	remove(InstallTmp);
+    if (BackupFd >= 0)
+	remove(BackupTmp);
     exit(1);
 }
 
