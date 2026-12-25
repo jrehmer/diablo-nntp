@@ -3,6 +3,7 @@ package e2e
 import (
 	"github.com/go-while/nntp-testkit/fakeserver"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,5 +54,38 @@ func TestDnewslinkOverlongQueueLine(t *testing.T) {
 	}
 	if left := dnlQueue(t, s, "out.S00000"); strings.HasPrefix(left, "<missing") == false {
 		t.Errorf("queue file should be gone after both entries were sent; it holds: %.200q", left)
+	}
+}
+
+// TestDnewslinkQueueCommentLine (D-598): dnewslink reads a queue file in pieces of up to 8176 bytes, and
+// skips lines that begin with #. Each of the 400 articles must be sent once, also when such a line
+// ends where the first piece ends, or when an empty line follows it. The control: the line ends one
+// byte before.
+func TestDnewslinkQueueCommentLine(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		end    int // the # line ends at this byte
+		behind string
+	}{
+		{"ends at byte 8175", 8175, ""},
+		{"ends at byte 8176", 8176, ""},
+		{"empty line behind it", 100, "\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true})
+			dnlSpool(t, s)
+			peer, got := newPeer(t, &fakeserver.PeerOptions{})
+			file := filepath.Join(s.Dir, "dqueue", OutLabel+".S00000")
+			ids := queueReadLines(t, file, 1, 400)
+			q := dnlQueue(t, s, OutLabel+".S00000")
+			i := strings.LastIndexByte(q[:c.end-2], '\n') + 1 // the first entry behind the # line
+			q = q[:i] + "#" + strings.Repeat("x", c.end-i-2) + "\n" + c.behind + q[i:]
+			if err := os.WriteFile(file, []byte(q), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			s.Run(t, "dnewslink", "-h", "127.0.0.1", "-b", OutLabel+".S%05d", "-S", "0", "-N", "1",
+				"-P", strconv.Itoa(peer.Port()), "-D")
+			queueReadCount(t, s, ids, got)
+		})
 	}
 }

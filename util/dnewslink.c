@@ -4548,6 +4548,7 @@ readline(int fd, char *buf, int size, time_t t)
 		}
 		if (*buf != '#')
 		    return(0);
+		n = rbs->rb_Index - 1;	/* the next line begins after it */
 	    }
 	}
 	rbs->rb_Index = n;
