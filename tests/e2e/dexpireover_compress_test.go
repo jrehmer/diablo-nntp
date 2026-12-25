@@ -14,9 +14,9 @@ import (
 	"time"
 )
 
-// compressSite is a reader with 12 articles in e2e.test, four in each data file. dreaderd is
-// stopped. The first data file is a day old, so it is the only one that -z may compress. It
-// returns the path of that file, its contents and the OVER rows.
+// compressSite is a reader with 12 articles in e2e.test, in four data files of up to four.
+// dreaderd is stopped. The first data file is a day old, so it is the only one that -z may
+// compress. It returns the path of that file, its contents and the OVER rows.
 func compressSite(t *testing.T, layout string) (s *Site, data string, raw []byte, rows []string) {
 	t.Helper()
 	const articles = 12
