@@ -82,9 +82,10 @@ Its standard input is /dev/null.
 Apart from its output, no file is open.
 If the output is a terminal, the program can write to it but not read from it.
 Its environment has a fixed PATH, HOME, and from the caller the variables
-DIABLO_*, LANG, LC_*, TZ and TERM.
+DIABLO_*, DREADERD_OPTS, LANG, LC_*, TZ and TERM.
 It runs without a controlling terminal, and the signals HUP, INT, QUIT and TERM
 are passed on to it.
+If HUP is ignored when dstart starts (nohup), the program ignores it too.
 The exit status is that of the program, 128 plus the number of the signal that
 ended it, 127 when it cannot be started, and 126 when dstart refuses.
 .SH SECURITY

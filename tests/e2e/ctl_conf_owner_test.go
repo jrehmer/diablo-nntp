@@ -46,13 +46,21 @@ func (r *rootSite) run(t *testing.T, path string, args ...string) (string, int) 
 	if path == "" {
 		path = filepath.Join(r.Dir, "adm", "diablo-ctl")
 	}
-	cmd := exec.Command("/bin/sh", append([]string{path, "-C", filepath.Join(r.Dir, "diablo.config")}, args...)...)
-	cmd.Dir = t.TempDir() // owned by root: news must not need it
+	// the directory is owned by root: news must not need it
+	return r.runIn(t, t.TempDir(), nil, append([]string{path, "-C", filepath.Join(r.Dir, "diablo.config")}, args...)...)
+}
+
+// runIn runs a shell script in a directory, with more environment variables.
+func (r *rootSite) runIn(t *testing.T, dir string, env []string, args ...string) (string, int) {
+	t.Helper()
+	cmd := exec.Command("/bin/sh", args...)
+	cmd.Dir = dir
 	for _, e := range os.Environ() {
 		if !strings.HasPrefix(e, "DIABLO_BIN=") {
 			cmd.Env = append(cmd.Env, e)
 		}
 	}
+	cmd.Env = append(cmd.Env, env...)
 	return runInit(t, cmd)
 }
 
@@ -246,8 +254,8 @@ func TestDiabloCtlConfOwner(t *testing.T) {
 					out, code := r.run(t, "", append(confArg, action, "diablo")...)
 					byRoot := action != "status" && action != "stop"
 					read := " " + r.uids("conf") + " "
-					if got, want := strings.Contains(read, " 0 "), ok && (byRoot || !f.rootOwns); got != want {
-						t.Errorf("%v %s: root read the settings: %v, want %v\n%s", confArg, action, got, want, out)
+					if got := strings.Contains(read, " 0 "); got != ok {
+						t.Errorf("%v %s: root read the settings: %v, want %v\n%s", confArg, action, got, ok, out)
 					}
 					if refused := byRoot && !ok; strings.Contains(out, "was not read.") != refused || refused && (code != 1 || !strings.Contains(out, f.msg)) {
 						t.Errorf("%v %s: exit %d, refused: want %v\n%s", confArg, action, code, refused, out)
@@ -459,8 +467,7 @@ func TestDiabloCtlRootSignal(t *testing.T) {
 }
 
 // TestDiabloCtlRootSameSite (D-580): the settings in path_home are found when diablo-ctl is
-// called through another path to the same site. If they are not readable by news, this is reported
-// once.
+// called through another path to the same site. Root reads them also when news cannot.
 func TestDiabloCtlRootSameSite(t *testing.T) {
 	r := newRootSite(t, true, false, nil)
 	conf := filepath.Join(r.Dir, "diablo-ctl.conf")
@@ -479,18 +486,16 @@ func TestDiabloCtlRootSameSite(t *testing.T) {
 	if out, _ := r.run(t, "", "start", "diablo"); r.uids("diablo") != "0" || strings.Contains(out, "path_home") {
 		t.Errorf("path_home is a symbolic link to the site\n%s", out)
 	}
-	r.conf(t, conf, "DIABLO_DAEMONS='diablo dreaderd'\n", 0, 0o600)
-	for _, action := range []string{"check", "start"} {
-		out, code := r.run(t, "", action)
-		if want := "diablo-ctl.conf is not readable by news.  Run: chown root:news "; code != 1 || strings.Count(out, want) != 1 {
-			t.Errorf("%s: exit %d, want 1 and once %q\n%s", action, code, want, out)
-		}
-	}
-	// root can stop the daemons all the same, also when it names this file
-	for _, args := range [][]string{{"stop"}, {"-f", conf, "stop"}} {
-		out, code := r.run(t, "", args...)
-		if code != 0 || !strings.Contains(out, "warning: ") || !strings.Contains(out, "/diablo-ctl.conf is not readable by user news") || !strings.Contains(out, "dreaderd is not running") {
-			t.Errorf("%v: exit %d, want 0, a warning and both daemons\n%s", args, code, out)
+	r.conf(t, conf, "DIABLO_DAEMONS=dreaderd\n", 0, 0o600)
+	for _, c := range []struct {
+		action, want string
+		code         int
+	}{{"check", "dreaderd: active file ", 1}, {"status", "dreaderd is not running", 3}, {"stop", "dreaderd is not running", 0}} {
+		for _, confArg := range [][]string{nil, {"-f", conf}} {
+			out, code := r.run(t, "", append(confArg, c.action)...)
+			if code != c.code || !strings.Contains(out, c.want) || strings.Contains(out, "diablo is ") || strings.Contains(out, "warning: ") {
+				t.Errorf("%v %s: exit %d, want %d and only %q\n%s", confArg, c.action, code, c.code, c.want, out)
+			}
 		}
 	}
 }
@@ -564,6 +569,136 @@ func TestDiabloCtlRootOtherPaths(t *testing.T) {
 	})
 }
 
+// TestDiabloCtlRootReadsFirst (D-580): root reads the settings file, and the parts that run as news
+// get the values. So a file that news cannot read leads to the right site too.
+func TestDiabloCtlRootReadsFirst(t *testing.T) {
+	r := newRootSite(t, true, false, nil)
+	ctl := filepath.Join(r.Dir, "adm", "diablo-ctl")
+	t.Run("another site", func(t *testing.T) {
+		second := newRootSite(t, false, false, nil)
+		conf := filepath.Join(second.Dir, "diablo-ctl.conf")
+		second.conf(t, conf, "DIABLO_BIN='"+second.Dir+"/dbin'\n", 0, 0o600)
+		for action, want := range map[string]int{"status": 3, "stop": 0} {
+			r.uids("*")
+			second.uids("*")
+			out, code := second.run(t, ctl, "-f", conf, action, "diablo")
+			if a, b := r.uids("dicmd"), second.uids("dicmd"); code != want || a != "" || b != "0" {
+				t.Errorf("%s: exit %d, want %d; dicmd of the first site run by %q, of the second by %q, want only the second by 0\n%s", action, code, want, a, b, out)
+			}
+		}
+	})
+	t.Run("a directory for root only", func(t *testing.T) {
+		conf := filepath.Join(t.TempDir(), "ctl.conf")
+		if err := os.Chmod(filepath.Dir(conf), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		r.conf(t, conf, "DIABLO_BIN='"+r.Dir+"/dbin'\n", 0, 0o600)
+		for action, want := range map[string]int{"status": 3, "stop": 0} {
+			r.uids("*")
+			out, code := r.run(t, "", "-f", conf, action, "diablo")
+			if u := r.uids("dicmd"); code != want || u != strconv.Itoa(r.uid) || !strings.Contains(out, "diablo is not running") {
+				t.Errorf("%s: exit %d, want %d; dicmd run by %q, want news\n%s", action, code, want, u, out)
+			}
+		}
+		// root must not read this one, and news cannot
+		r.conf(t, conf, "", r.uid, 0o600)
+		if out, code := r.run(t, "", "-f", conf, "stop", "diablo"); code != 1 || !strings.Contains(out, conf+" was not read.") {
+			t.Errorf("stop with a file owned by news that news cannot reach: exit %d, want 1 and the reason\n%s", code, out)
+		}
+	})
+	t.Run("relative paths", func(t *testing.T) {
+		r.conf(t, filepath.Join(r.Dir, "diablo-ctl.conf"), "", 0, 0o640)
+		for _, env := range [][]string{{"DIABLO_CONFIG_PATH=diablo.config"}, {"DIABLO_CONFIG_PATH=diablo.config", "DIABLO_BIN=./dbin"}} {
+			for action, want := range map[string]int{"check": 0, "status": 3} {
+				if out, code := r.runIn(t, r.Dir, env, "adm/diablo-ctl", action, "diablo"); code != want {
+					t.Errorf("%v %s: exit %d, want %d\n%s", env, action, code, want, out)
+				}
+			}
+		}
+	})
+	t.Run("options of dreaderd", func(t *testing.T) {
+		r.conf(t, filepath.Join(r.Dir, "diablo-ctl.conf"), "", 0, 0o640)
+		r.WriteFile(t, "dactive.kp", "")
+		body := "#!/bin/sh\n" + r.note("dreaderd") + "case \"$*\" in *alt.config*) echo alt.config is wrong >&2; exit 1 ;; esac\n"
+		if err := os.WriteFile(filepath.Join(r.Dir, "dbin", "dreaderd"), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{ctl, "-C", filepath.Join(r.Dir, "diablo.config"), "check", "dreaderd"}
+		if out, code := r.runIn(t, "/", nil, args...); code != 0 {
+			t.Errorf("check without options: exit %d, want 0\n%s", code, out)
+		}
+		r.uids("*")
+		args[3] = "restart"
+		out, code := r.runIn(t, "/", []string{"DREADERD_OPTS=-C alt.config"}, args...)
+		if u := r.uids("dreaderd"); code != 1 || !strings.Contains(out, "restart refused: a check failed; no daemon stopped") || u != strconv.Itoa(r.uid) {
+			t.Errorf("restart with options that fail: exit %d, dreaderd run by %q; want 1, refused, and only news\n%s", code, u, out)
+		}
+	})
+}
+
+// TestDiabloCtlRootOtherUser (D-580): the programs are owned by root and DIABLO_USER is not news.
+// This is an error for every action, and stop does not say that nothing is running.
+func TestDiabloCtlRootOtherUser(t *testing.T) {
+	r := newRootSite(t, true, false, nil)
+	for _, uid := range []int{0, r.uid} {
+		r.conf(t, filepath.Join(r.Dir, "diablo-ctl.conf"), "DIABLO_USER=feeder\n", uid, 0o640)
+		for _, action := range []string{"start", "stop", "restart", "status", "check"} {
+			if uid != 0 && action != "stop" && action != "status" {
+				continue // refused for another reason
+			}
+			out, code := r.run(t, "", action, "diablo")
+			if code != 1 || !strings.Contains(out, "Run diablo-ctl as the user feeder.") || strings.Contains(out, "not running") || r.uids("diablo") != "" {
+				t.Errorf("settings owned by uid %d, %s: exit %d, want 1 and the user to use\n%s", uid, action, code, out)
+			}
+		}
+	}
+}
+
+// TestDiabloCtlRootNohup (D-580): "nohup diablo-ctl restart" by root. The hangup comes while the old
+// daemon is being stopped. The new one is started all the same.
+func TestDiabloCtlRootNohup(t *testing.T) {
+	r := newRootSite(t, true, true, nil)
+	r.conf(t, filepath.Join(r.Dir, "diablo-ctl.conf"), "DIABLO_OPTS='-p "+PathHost+" -h "+PathHost+" -P "+r.Addr+"'\nDIABLO_STOP_WAIT=15\n", 0, 0o640)
+	t.Cleanup(func() { r.run(t, "", "stop") })
+	if out, code := r.run(t, "", "start"); code != 0 {
+		t.Fatalf("start: exit %d\n%s", code, out)
+	}
+	mark := filepath.Join(r.Dir, "log", "stopping")
+	body := "#!/bin/sh\nif [ \"$1\" = exit ]; then : > '" + mark + "'; sleep 2; fi\nexec '" + filepath.Join(r.Bin, "dicmd") + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(r.Dir, "dbin", "dicmd"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "-c", `trap '' HUP; exec /bin/sh "$@"`, "sh", filepath.Join(r.Dir, "adm", "diablo-ctl"), "-C", filepath.Join(r.Dir, "diablo.config"), "restart")
+	cmd.Dir = "/"
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "DIABLO_BIN=") {
+			cmd.Env = append(cmd.Env, e)
+		}
+	}
+	out, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WaitFor(t, 20*time.Second, "the stop", func() bool { _, err := os.Stat(mark); return err == nil })
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	err = cmd.Wait()
+	b, _ := os.ReadFile(out.Name())
+	if err != nil || !strings.Contains(string(b), "diablo stopped") || !strings.Contains(string(b), "diablo started") {
+		t.Errorf("restart after a hangup: %v, want diablo stopped and started\n%s", err, b)
+	}
+	if o, code := r.run(t, "", "status"); code != 0 {
+		t.Errorf("status after it: exit %d, want 0\n%s", code, o)
+	}
+}
+
 // TestDkpRootWorksAsOwner (D-580): after root runs "dkp -t" and "dkp -s", the file is owned by the
 // same user as before. For a symbolic link dkp works as the user that owns the link. It does not
 // open a file that is owned by root and has two hard links.
@@ -585,12 +720,16 @@ func TestDkpRootWorksAsOwner(t *testing.T) {
 	if out, err := dkp("-w", db, "e2e.test", "S=y"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if err := os.Chown(db, uid, -1); err != nil {
+	const group = 54321 // not the primary group of news
+	if err := os.Chown(db, uid, group); err != nil {
 		t.Fatal(err)
 	}
 	for _, opt := range []string{"-t", "-s"} {
 		if out, err := dkp(opt, db); err != nil {
 			t.Fatalf("dkp %s: %v\n%s", opt, err, out)
+		}
+		if st, err := os.Lstat(db); err != nil || st.Sys().(*syscall.Stat_t).Gid != group {
+			t.Errorf("after dkp %s the group of the file is not %d: %v %v", opt, group, st, err)
 		}
 		if o := owner(db); o != uid {
 			t.Errorf("after dkp %s the file is owned by uid %d, want news (%d)", opt, o, uid)
@@ -674,6 +813,37 @@ echo to-stderr >&2; exit 5`
 	}
 	if err := cmd.Wait(); !errors.As(err, &ee) || ee.ExitCode() != 7 {
 		t.Errorf("after SIGTERM: %v, want status 7", err)
+	}
+
+	// with HUP ignored at the start (nohup) the program does not end at a hangup
+	_ = os.Remove(mark)
+	cmd = exec.Command("/bin/sh", "-c", `trap '' HUP; exec "$@"`, "sh", dstart, "run", "/bin/sh", "-c", "trap 'exit 7' HUP; : > '"+mark+"'; sleep 1; sleep 1; exit 5")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WaitFor(t, 10*time.Second, "the program", func() bool { _, err := os.Stat(mark); return err == nil })
+	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); !errors.As(err, &ee) || ee.ExitCode() != 5 {
+		t.Errorf("after an ignored SIGHUP: %v, want status 5", err)
+	}
+
+	// a signal that comes right after the fork
+	cmd = exec.Command(dstart, "run", "/bin/sh", "-c", "sleep 3; exit 5")
+	cmd.Env = append(os.Environ(), lockFaultEnv(preloadShim(t, "forksignal", `#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <signal.h>
+#include <unistd.h>
+pid_t fork(void) {
+    pid_t (*real)(void) = (pid_t (*)(void))dlsym(RTLD_NEXT, "fork");
+    pid_t pid = real();
+    if (pid > 0) kill(getpid(), SIGTERM);
+    return pid;
+}
+`)))
+	if err := cmd.Run(); !errors.As(err, &ee) || ee.ExitCode() != 128+int(syscall.SIGTERM) {
+		t.Errorf("SIGTERM right after the fork: %v, want status %d", err, 128+int(syscall.SIGTERM))
 	}
 }
 
