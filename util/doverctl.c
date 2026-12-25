@@ -86,8 +86,8 @@ static void OtherGoneAdd(const char *name);
 static int OtherGone(const char *name);
 static int OtherOverGone(const char *name);
 static int OtherOverEntryGone(const char *name);
-static void CleanOtherCheck(void);
-int getDataEntries(const char *path);
+static void CleanOtherCheck(int fd, int fdZ);
+int getDataEntries(const char *path, int *locked);
 
 #define	ACT_CONVERT	0x01
 #define	ACT_CLEAN	0x02
@@ -105,6 +105,7 @@ int getDataEntries(const char *path);
 #define GHSIZE		1024
 #define GHMASK		(GHSIZE-1)
 
+static int GroupHomeFd = AT_FDCWD;
 int Action = 0;
 GroupHashType SrcHash;
 GroupHashType DstHash;
@@ -2394,6 +2395,7 @@ CleanSpool(char *cleanDir)
 	int isLink;
 	DirFrame top;
 
+	GroupHomeFd = dirfd(dir);
 	while ((den = readdir(dir)) != NULL) {
 	    /*
 	     * Only a directory the layout can have made (D-326).  Not by
@@ -2456,6 +2458,7 @@ CleanSpool(char *cleanDir)
 	    }
 	}
 	closedir(dir);
+	GroupHomeFd = AT_FDCWD;
     }
     /*
      * The files at the top of the group home (D-338): hierarchy and
@@ -2468,6 +2471,62 @@ CleanSpool(char *cleanDir)
      */
     if (DOpts.ReaderGroupHashMethod.gh_type == HASHGRP_HIER)
 	CleanTop();
+}
+
+/*
+ * D-353: dexpireover holds dexpireover.lock shared from before it creates
+ * a temporary file through its last rename. A temporary file itself can
+ * already be closed, and its original data file can already be gone.
+ * Take the lock exclusively without waiting, through the unlink. Leave
+ * the lock file in place so every worker opens the same inode. Never
+ * wait on output while holding up a worker. Both callers are in dirPath.
+ */
+static void
+DeleteTemp(const char *dirPath, const char *name, int top)
+{
+    struct stat st;
+    int fd, error = 0;
+    int flags = O_RDWR | O_NONBLOCK | O_NOFOLLOW;
+
+    if (ForReal)
+	flags |= O_CREAT;
+    fd = openat(GroupHomeFd, "dexpireover.lock", flags, 0644);
+    if (fd < 0) {
+	if (ForReal || errno != ENOENT)
+	    error = errno;
+    } else {
+	if (fstat(fd, &st) < 0)
+	    error = errno;
+	else if (!S_ISREG(st.st_mode))
+	    error = EINVAL;
+	else if (xflock(fd, XLOCK_EX | XLOCK_NB) < 0) {
+	    error = errno;
+	    if (error == EAGAIN || error == EACCES) {
+		close(fd);
+		if (VerboseOpt)
+		    printf("Temporary files in use, keeping %s/%s\n", dirPath, name);
+		return;
+	    }
+	} else if (ForReal && unlink(name) < 0) {
+	    error = errno;
+	    close(fd);
+	    if (error != ENOENT) {
+		printf("Unable to remove %s/%s: %s\n", dirPath, name, strerror(error));
+		++Failures;
+	    }
+	    return;
+	}
+	close(fd);
+    }
+    if (error) {
+	printf("Unable to lock dexpireover.lock, keeping %s/%s: %s\n",
+				dirPath, name, strerror(error));
+	++Failures;
+	return;
+    }
+    printf("Deleting %s file: %s/%s\n", top ? "old temp" : "unknown/stale",
+				dirPath, name);
+    ++RemovedFiles;
 }
 
 /*
@@ -2518,10 +2577,9 @@ CleanTop(void)
 	    }
 	    if (!S_ISREG(st.st_mode))
 		continue;
-	    if (temp) {
-		printf("Deleting old temp file: %s/%s\n", home, den->d_name);
-		DeleteFile(home, den->d_name);
-	    } else
+	    if (temp)
+		DeleteTemp(home, den->d_name, 1);
+	    else
 		ProcessFile(home, den->d_name, 1);
 	    if (MustExit)
 		exit(1);
@@ -2627,6 +2685,14 @@ TopTempName(const char *name)
 
     if (name[0] != '.')
 	return(0);
+    /* ResizeGroup shortens .o.0.<group> when the live name fills NAME_MAX. */
+    if (strncmp(name, ".r0.", 4) == 0 && strlen(name) == HIER_FILE_NAME_MAX) {
+	char expanded[HIER_FILE_NAME_MAX + 2];
+
+	memcpy(expanded + 1, name, sizeof(expanded) - 1);
+	memcpy(expanded, ".o.", 3);
+	return(TopTempName(expanded));
+    }
     Hash[0] = HashZ[0] = 0;
     type = ExtractGroupHashInfoGz(name + 1, DOpts.ReaderGroupHashMethod.gh_type,
 					Hash, HashZ, &artBase, &iter);
@@ -2816,8 +2882,17 @@ DeleteFile(const char *dirPath, const char *name)
 }
 
 
+/* A .gz name can belong to two groups. Resolve both paths before
+ * locking either index and report the results after closing both. */
+typedef struct {
+    char path[PATH_MAX];
+    int fd;
+    int entries;
+    int error;
+} DataCheck;
+
 /*
- * DataFileStale() - the data file path (artBase, iteration iter) is outside
+ * DataIndexPath() and DataFileStale() - the data file path (artBase, iteration iter) is outside
  * the range of group, or is not aligned to its over file's slots.  OD_HARTS
  * (the data entries of the over file) is a fudge to make 100% sure we do
  * not delete a brand new data file.  A group that left the active file
@@ -2829,12 +2904,10 @@ DeleteFile(const char *dirPath, const char *name)
  * result does not depend on whether readdir() gave the old over file first.
  */
 static int
-DataFileStale(Group *group, artno_t artBase, int iter, const char *path, int ownDir)
+DataIndexPath(DataCheck *check, Group *group, int iter, const char *path, int ownDir)
 {
     int recLen;
-    int dataEntries;
-    const char *ovpath;
-    char ownPath[PATH_MAX];
+    int n;
     const char *rec = KPDBReadRecord(KDBActive, group->gr_GroupName,
                                                         KP_LOCK, &recLen);
 
@@ -2851,37 +2924,49 @@ DataFileStale(Group *group, artno_t artBase, int iter, const char *path, int own
 							NULL, "-1"), NULL, 10);
     KPDBUnlock(KDBActive, rec);
 
-    ovpath = GFName(group->gr_GroupName, GRPFTYPE_OVER, 0, 0, iter,
-						&DOpts.ReaderGroupHashMethod);
-    if (ownDir) {
-	int n = snprintf(ownPath, sizeof(ownPath), "%s/%s", PatExpand(GroupHomePat),
+    if (ownDir)
+	n = snprintf(check->path, sizeof(check->path), "%s/%s", PatExpand(GroupHomePat),
 			GFName(group->gr_GroupName, GRPFTYPE_OVER, 0, 1, iter,
 					&DOpts.ReaderGroupHashMethod));
-	if (n < 0 || (size_t)n >= sizeof(ownPath))
-	    return(0);		/* not judged: kept */
-	ovpath = ownPath;
-    }
-    dataEntries = getDataEntries(ovpath);
-    if (dataEntries < 0) {
-	printf("group %s, data file \"%s\" read failed - kept (%s: %s)\n",
-	    group->gr_GroupName, path, ovpath, strerror(errno));
-	++Failures;
+    else
+	n = snprintf(check->path, sizeof(check->path), "%s",
+			GFName(group->gr_GroupName, GRPFTYPE_OVER, 0, 0, iter,
+					&DOpts.ReaderGroupHashMethod));
+    return(n >= 0 && (size_t)n < sizeof(check->path));
+}
+
+static int
+DataFileStale(DataCheck *check, Group *group, artno_t artBase)
+{
+    int dataEntries = getDataEntries(check->path, &check->fd);
+
+    if (dataEntries < 0)
+	check->error = errno;
+    if (dataEntries <= 0)
 	return(0);
-    }
-    if (dataEntries == 0)
-	return(0);	/* unknown version or byte order: no block size */
     /* same criteria as dexpireover: also misaligned or empty ranges */
     if (artBase + dataEntries <= group->gr_StartNo ||
 	artBase >= group->gr_EndNo + dataEntries ||
 	group->gr_StartNo > group->gr_EndNo ||
 	(artBase & (dataEntries - 1))
     ) {
-	if (DebugOpt)
-	    printf("artBase=%lld, dataEntries=%d group->gr_StartNo=%lld group->gr_EndNo=%lld\n",
-			artBase, dataEntries, group->gr_StartNo, group->gr_EndNo);
+	check->entries = dataEntries;
 	return(1);
     }
     return(0);
+}
+
+static void
+ReportDataCheck(const DataCheck *check, Group *group, artno_t artBase, const char *path)
+{
+    if (check->error) {
+	printf("group %s, data file \"%s\" read failed - kept (%s: %s)\n",
+	    group->gr_GroupName, path, check->path, strerror(check->error));
+	++Failures;
+    } else if (check->entries && DebugOpt) {
+	printf("artBase=%lld, dataEntries=%d group->gr_StartNo=%lld group->gr_EndNo=%lld\n",
+		artBase, check->entries, group->gr_StartNo, group->gr_EndNo);
+    }
 }
 
 /*
@@ -2926,7 +3011,7 @@ OverHeadBad(int fd, const Group *group, OverHead *oh)
  * the file is closed, dgrpctl, dcancel, dexpireover) and takes the slot
  * lock at offset 0 only under it, so it covers dreaderd's set-up of a new
  * file (the read-only openers, dreadover, dgrpctl's listing and doverctl's
- * own header reads, take no lock and write nothing): create empty,
+ * initial header check take no lock and write nothing): create empty,
  * ftruncate(), FileAllocSpace(), fsync(), then the header.  Gives 1
  * with the lock held and fd still the file at path; the caller removes the
  * file under it and close() drops it.  Removing under the lock closes the
@@ -3025,8 +3110,15 @@ ProcessFile(const char *dirPath, const char *name, int top)
      * the files after the conversion.
      */
     if ((type = ExtractGroupHashInfoGz(name, DOpts.ReaderGroupHashMethod.gh_type, Hash, HashZ, &artBase, &iter)) == HASHGRP_NONE) {
-	printf("Deleting unknown/stale file: %s/%s\n", dirPath, name);
-	DeleteFile(dirPath, name);
+	/* Includes the shortened .r0. index name of ResizeGroup(). */
+	if (name[0] == '.' && (strncmp(name, ".r0.", 4) == 0 ||
+	    ExtractGroupHashInfo(name + 1, DOpts.ReaderGroupHashMethod.gh_type,
+				    Hash, &artBase, &iter) != HASHGRP_NONE)) {
+	    DeleteTemp(dirPath, name, 0);
+	} else {
+	    printf("Deleting unknown/stale file: %s/%s\n", dirPath, name);
+	    DeleteFile(dirPath, name);
+	}
 	return;
     }
 
@@ -3141,7 +3233,7 @@ ProcessFile(const char *dirPath, const char *name, int top)
 								held, path);
 		    return;
 		}
-		CleanOtherCheck();
+		CleanOtherCheck(-1, -1);
 		printf("Removing file of %s in the directory of the other hierarchy layout: %s\n",
 							og->gr_GroupName, path);
 		/*
@@ -3324,6 +3416,8 @@ ProcessFile(const char *dirPath, const char *name, int top)
 	}
     } else if (type & HASHGRPTYPE_DATA) {
 	char why[PATH_MAX];
+	DataCheck index, indexZ;
+	int stale, rmErrno = 0;
 
 	/*
 	 * At the top (D-338) the data file is judged by the header of its
@@ -3338,20 +3432,39 @@ ProcessFile(const char *dirPath, const char *name, int top)
 								why, path);
 	    return;
 	}
-	/*
-	 * data. file, modulo OD_HARTS.
-	 */
-	if (DataFileStale(group, artBase, iter, path, group == assumed) &&
-			(groupZ == NULL ||
-			 DataFileStale(groupZ, artBase, iter, path, groupZ == assumed))) {
+	index.fd = indexZ.fd = -1;
+	index.entries = indexZ.entries = 0;
+	index.error = indexZ.error = 0;
+	if (!DataIndexPath(&index, group, iter, path, group == assumed) ||
+	    (groupZ && !DataIndexPath(&indexZ, groupZ, iter, path, groupZ == assumed)))
+	    return;
+	/* Keep both possible groups' index locks through removal. A rewrite
+	 * publishes the data files before its new block size (D-353). */
+	stale = DataFileStale(&index, group, artBase) &&
+		(groupZ == NULL || DataFileStale(&indexZ, groupZ, artBase));
+	if (stale) {
 	    if (assumed != NULL)
-		CleanOtherCheck();
-	    printf("Deleting stale overview data %s: %s\n",
-		group->gr_GroupName,
-		path
-	    );
-	    DeleteFile(dirPath, name);
-	} 
+		CleanOtherCheck(index.fd, indexZ.fd);
+	    if (ForReal && remove(path) != 0)
+		rmErrno = errno;
+	}
+	if (indexZ.fd >= 0)
+	    close(indexZ.fd);
+	if (index.fd >= 0)
+	    close(index.fd);
+	ReportDataCheck(&index, group, artBase, path);
+	if (groupZ)
+	    ReportDataCheck(&indexZ, groupZ, artBase, path);
+	/* A rewrite may have removed the data file since the directory scan. */
+	if (stale && rmErrno != ENOENT) {
+	    printf("Deleting stale overview data %s: %s\n", group->gr_GroupName, path);
+	    if (rmErrno) {
+		printf("Unable to remove %s: %s\n", path, strerror(rmErrno));
+		++Failures;
+	    } else {
+		++RemovedFiles;
+	    }
+	}
     } else {
 	printf("Bad Error: Unknown HASHGRPTYPE\n");
     }
@@ -3501,11 +3614,16 @@ CleanOtherGroup(const char *name)
  * connect() per file.
  */
 static void
-CleanOtherCheck(void)
+CleanOtherCheck(int fd, int fdZ)
 {
     char why[PATH_MAX + 128];
 
     if (ReaderRunning(why, sizeof(why))) {
+	/* Release data-check locks before reporting why the run stopped. */
+	if (fdZ >= 0)
+	    close(fdZ);
+	if (fd >= 0)
+	    close(fd);
 	fprintf(stderr, "clean -o: dreaderd may be running (%s): stopped, %d files removed before; stop dreaderd and run it again\n",
 							why, RemovedFiles);
 	exit(1);
@@ -3659,23 +3777,30 @@ ReaderNowMs(void)
  * getDataEntries() - clean keeps the historical OD_HARTS fallback for a
  * missing or unfinished index.  With an unsupported header (0) or failed
  * open or read (-1, errno set), guessing a block size could remove live
- * data, e.g. block 64 with 64 articles per file (D-352).
+ * data, e.g. block 64 with 64 articles per file (D-352). The caller
+ * closes *locked after its decision and any removal. A busy or replaced
+ * index gives no block size (0) either.
  */
 int
-getDataEntries(const char *path)
+getDataEntries(const char *path, int *locked)
 {
     OverHead oh;
-    int fd, status, readErrno;
+    struct stat st;
+    int fd, status;
 
     if ((fd = open(path, O_RDONLY)) < 0)
 	return(errno == ENOENT ? OD_HARTS : -1);
-    status = OverHeadBad(fd, NULL, &oh);
-    readErrno = errno;
-    close(fd);
-    if (status == OH_READ_ERROR) {
-	errno = readErrno;
+    *locked = fd;
+    /* The same range as hflock(fd, 4), without its -d5 printf. */
+    if (rflock(fd, 4, 4, XLOCK_SH | XLOCK_NB) < 0)
+	return(errno == EAGAIN || errno == EACCES ? 0 : -1);
+    if (fstat(fd, &st) < 0)
 	return(-1);
-    }
+    if (st.st_nlink == 0)
+	return(0);
+    status = OverHeadBad(fd, NULL, &oh);
+    if (status == OH_READ_ERROR)
+	return(-1);
     if (status == OH_UNSUPPORTED)
 	return(0);
     if (status == OH_BAD)

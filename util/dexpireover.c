@@ -279,6 +279,8 @@ int CompressEligible = 0;
 int RewriteFailed = 0;		/* groups whose -R rewrite failed */
 char *Wild;
 bucket_t *dexpover_msgid_hash;
+static int GroupHomeFd = AT_FDCWD;
+static int TempLockFd = -1;
 int ParallelIdx = 0;
 int ActiveCTS0 = 0;		/* time of the dactive.kp scan */
 int ActiveScanOff = 0;		/* last dactive.kp record scanned ... */
@@ -862,6 +864,45 @@ expireOverArt(int fd, off_t pos, OverArt *snapshot, artno_t receipt)
 }
 
 /*
+ * D-353: doverctl clean takes this lock exclusively before removing an
+ * old temporary name. Each worker takes it shared at its first output
+ * and keeps it through the scan, including the interval between close
+ * and rename. No lock file for a dry run or a scan with no such output.
+ * The lock file stays at the top of the group home, outside the group
+ * directories and distinct from the temporary names, even with -f.
+ */
+static void
+lockTempFiles(void)
+{
+    struct stat st;
+
+    if (TempLockFd >= 0)
+	return;
+    TempLockFd = openat(GroupHomeFd, "dexpireover.lock",
+			O_RDONLY | O_CREAT | O_NONBLOCK | O_NOFOLLOW, 0644);
+    if (TempLockFd >= 0 && fstat(TempLockFd, &st) == 0) {
+	if (S_ISREG(st.st_mode)) {
+	    int r, error;
+
+	    nrsignal(SIGALRM, sigAlarm);
+	    alarm(LockWaitTime);
+	    r = xflock(TempLockFd, XLOCK_SH | XLOCK_INTR);
+	    error = errno;
+	    alarm(0);
+	    nrsignal(SIGALRM, SIG_IGN);
+	    if (r == 0)
+		return;
+	    errno = error;
+	} else {
+	    errno = EINVAL;
+	}
+    }
+    fprintf(stderr, "Unable to lock %s/dexpireover.lock: %s\n",
+		PatExpand(GroupHomePat), strerror(errno));
+    exit(1);
+}
+
+/*
  * createTempFile() - temporary file of ResizeGroup() or RewriteData() (the new
  * over. file or a new data. file under its ".<name>", or ".r0.<group>"
  * for a full-length hierarchy index), opened read-write.
@@ -875,6 +916,7 @@ expireOverArt(int fd, off_t pos, OverArt *snapshot, artno_t receipt)
 static int
 createTempFile(const char *path)
 {
+    lockTempFiles();
     if (unlink(path) < 0) {
 	if (errno != ENOENT)
 	    return(-1);
@@ -1164,6 +1206,7 @@ ScanDirectories(void)
 	struct stat st;
 	DirFrame top;
 
+	GroupHomeFd = dirfd(dir);
 	while ((den = readdir(dir)) != NULL) {
 	    /*
 	     * The first character of a layout directory is alphanumeric,
@@ -1263,8 +1306,13 @@ ScanDirectories(void)
      * so no other worker meets a file of these groups, and every worker but
      * one would open, resize and expire them again.
      */
+    GroupHomeFd = AT_FDCWD;
     if (DOpts.ReaderGroupHashMethod.gh_type == HASHGRP_HIER && ParallelIdx == 0)
 	scanFiles(PatExpand(GroupHomePat), &level, 0, &home, 1);
+    if (TempLockFd >= 0) {
+	close(TempLockFd);
+	TempLockFd = -1;
+    }
 
     printf("Scanned %d files, %d were bad, %d/%d indexes resized successfully\n",
 	GoodGroups + BadGroups, 
@@ -2536,11 +2584,14 @@ again:
 		        }
 			if (!ForReal) {
 			    CompressEligible++;
-			} else if (diablo_minigzip(path) == 0) {
-			    CompressedFiles++;
 			} else {
-			    printf("Unable to compress %s\n", path);
-			    CompressFailed++;
+			    lockTempFiles();
+			    if (diablo_minigzip(path) == 0) {
+				CompressedFiles++;
+			    } else {
+				printf("Unable to compress %s\n", path);
+				CompressFailed++;
+			    }
 			}
 		    }
 		}

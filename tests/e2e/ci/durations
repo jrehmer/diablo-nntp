@@ -340,6 +340,8 @@ TestDexpireKeepsNewestDir 2.05
 TestDexpireKeeptimeTwoSpools 10.01
 TestDexpirecachePendingMarker 0.08
 TestDexpirecacheReplace 0.15
+TestDexpireMaxsizeSpooldirs 10.40
+TestDexpireMaxsizeSpooldirsOwnSize 0.02
 TestDexpireoverBadMaxArts 0.04
 TestDexpireoverCompressionFailure 0.07
 TestDexpireoverCrcDataEntries 0.05
@@ -366,6 +368,7 @@ TestDexpireoverHierarchyGzWild 0.10
 TestDexpireoverHierarchyIter 0.05
 TestDexpireOverListUnwritable 12.04
 TestDexpireoverLockTimeoutKept 1.02
+TestDexpireoverMaintenanceWait 1.12
 TestDexpireoverMd564SignSymlink 0.11
 TestDexpireoverNewIterBeforeIterWrite 0.15
 TestDexpireoverRewriteGzipData 0.05
@@ -588,6 +591,8 @@ TestDnocemSpoolRefusal 1.77
 TestDnocemTempFileCloseFails 0.60
 TestDoutqRunning 0.15
 TestDoverctlCleanCrcHashCollision 0.15
+TestDoverctlCleanDataGone 0.10
+TestDoverctlCleanDataStdoutStalled 0.10
 TestDoverctlCleanFollowsOldNameSymlink 0.15
 TestDoverctlCleanGroupCreatedDuringClean 0.25
 TestDoverctlCleanHierarchyGz 0.15
@@ -595,6 +600,7 @@ TestDoverctlCleanHierarchyGzCreatedDuringClean 0.30
 TestDoverctlCleanHierarchyGzGroupName 0.30
 TestDoverctlCleanHierarchyOneCharComponent 0.15
 TestDoverctlCleanIterChangeDuringClean 0.30
+TestDoverctlCleanKeepsOverviewTemporaries 0.91
 TestDoverctlCleanKeepsUnreadableOverview 0.90
 TestDoverctlCleanLeavesForeignDirs 0.45
 TestDoverctlCleanMd5NumBuckets 0.30
@@ -621,6 +627,7 @@ TestDoverctlCleanOverFileSetUp 1.80
 TestDoverctlCleanOverFileStdoutStalled 0.20
 TestDoverctlCleanOverFileSymlink 0.10
 TestDoverctlCleanRemovesUnknownEntries 0.02
+TestDoverctlCleanShortResizeName 0.01
 TestDoverctlCleanSignalBeforeRescan 0.40
 TestDoverctlCleanSignalDuringActiveScan 1.30
 TestDoverctlCleanSkipsNewNameSymlink 0.30
