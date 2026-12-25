@@ -693,7 +693,7 @@ valueError(const char *arg, const char *next, const char *const *units)
 	"a time is a whole number, in seconds or with d, h or m directly after it, as in 36h" :
 	"a size is a whole number, in KB or with k, m, g or t directly after it, as in 2560g";
     const char *p = arg;
-    double secs = 0;
+    long secs = 0;
     size_t len;
     long n;
 
@@ -725,10 +725,12 @@ valueError(const char *arg, const char *next, const char *const *units)
 	    return(form);
 	if (isTime) {
 	    int c = tolower((unsigned char)*e);
+	    long scale = c == 'd' ? 86400 : c == 'h' ? 3600 : c == 'm' ? 60 : 1;
 
-	    secs += (double)n * (c == 'd' ? 86400 : c == 'h' ? 3600 : c == 'm' ? 60 : 1);
-	    if (secs >= (double)LONG_MAX)
+	    /* btimetol() adds the parts up in a long, without a check */
+	    if (n > (LONG_MAX - secs) / scale)
 		return("the number is too large");
+	    secs += n * scale;
 	}
 	p = e + len;
 	if (*p == '\0' || *p == '#')
