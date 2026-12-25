@@ -6456,12 +6456,14 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
     /*
      * An article stored without a spool header (before November 2001)
      * begins with the name of its first header line, and a letter of it
-     * can look like the flag, as in "Path:".
+     * can look like the flag, as in "Path:".  It has no NUL.  A spool
+     * header always has some, also a damaged one that begins with "P:".
      */
     while (i < (int)sizeof(tah) && text[i] > ' ' && text[i] < 0x7f && text[i] != ':')
 	++i;
     *compressedFormat = (tah.StoreType & STORETYPE_GZIP) != 0 &&
-			i < (int)sizeof(tah) && (i == 0 || text[i] != ':');
+			(memchr(text, 0, sizeof(tah)) != NULL ||
+			 (i < (int)sizeof(tah) && (i == 0 || text[i] != ':')));
 
     if (*compressedFormat) {
 	char *p;

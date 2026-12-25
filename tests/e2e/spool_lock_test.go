@@ -181,8 +181,8 @@ expire * trad
 
 // TestFeederCorruptSpoolHeader: a compressed article whose spool header has a bad length
 // (ArtLen far too large, so large that the buffer size wraps, or not matching the history
-// entry; HeadLen not the header's size; ArtHdrLen above ArtLen) or a wrong magic octet is refused with 430 and logged,
-// without sizing a buffer from it, and the connection keeps serving. **Fails** on main and before this fix:
+// entry; HeadLen not the header's size; ArtHdrLen above ArtLen) or a wrong magic octet, or has text over all of it, is
+// refused with 430 and logged, without sizing a buffer from it, and the connection keeps serving. **Fails** on main and before this fix:
 // no check, so the buffer size wrapped (ArtLen 0xfffffff0 allocated 10 bytes and the
 // article was inflated into it) or HeadLen copied past the header. With only ArtHdrLen unchecked (until
 // 8675e980) BODY read behind the buffer and the child crashed.
@@ -232,6 +232,10 @@ func TestFeederCorruptSpoolHeader(t *testing.T) {
 		{"first magic octet", 0, []byte(":"), "headlen 24"},
 		{"second magic octet", 1, []byte("a"), "headlen 24"},
 		{"both magic octets", 0, []byte("Pa"), "headlen 24"},
+		{"both magic octets, a letter and a colon", 0, []byte("P:"), "headlen 24"},
+		{"a letter and a colon, and HeadLen", 0, []byte{'P', ':', hdr[2], 'h'}, "headlen 104"},
+		{"text over all of it", 0, []byte("hello world, hello world"), "headlen 108"},
+		{"text over all of it, a colon first", 0, []byte(":a word of the other one"), "headlen 119"},
 		{"first magic octet and HeadLen", 0, []byte{'P', hdr[1], hdr[2], 'h'}, "headlen 104"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
