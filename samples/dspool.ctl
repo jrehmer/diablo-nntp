@@ -106,6 +106,10 @@
 # highest-named directory of a spool object, so the slow metaspool's current
 # directory is not protected)
 #
+# A connection that is already open goes on with the old settings, until it
+# is asked for an article in a spool object it does not know: then it loads
+# this file again, at most once a minute and only if it has changed.
+#
 # IMPORTANT: Each spool object in a metaspool should be the same
 #	     size, otherwise dexpire may not work as expected with
 #	     articles on the smaller partitions(s) being expired

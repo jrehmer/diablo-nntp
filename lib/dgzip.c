@@ -53,6 +53,7 @@ Prototype int RestoreOverviewData(const char *file);
 Prototype int dominigzip(int ifd, int ofd, const char *outbase, uint32_t mtime, off_t *osize);
 Prototype int SpoolGunzip(int fd, off_t off, char *buf, int len);
 Prototype char *SpoolRead(int fd, off_t off, size_t len);
+Prototype int SpoolReadBuf(int fd, off_t off, char *buf, size_t len);
 Prototype const char *GzErrorText(const char *msg);
 Prototype int GzReadError(gzFile f, const char **msg);
 Prototype int GzReadEnd(gzFile f, const char **msg);
@@ -602,6 +603,31 @@ syncDirOf(const char *path)
 }
 
 /*
+ * SpoolReadBuf() - read len bytes at off in a spool file into buf.  Returns
+ * 0, or -1 with errno set: also when the file ends before len bytes
+ * (EINVAL).
+ */
+int
+SpoolReadBuf(int fd, off_t off, char *buf, size_t len)
+{
+    size_t have = 0;
+
+    while (have < len) {
+	ssize_t n = pread(fd, buf + have, len - have, off + have);
+
+	if (n < 0 && errno == EINTR)
+	    continue;
+	if (n <= 0) {
+	    if (n == 0)
+		errno = EINVAL;
+	    return(-1);
+	}
+	have += n;
+    }
+    return(0);
+}
+
+/*
  * SpoolRead() - read len bytes at off in a spool file into a malloc()ed
  * buffer.  NULL and errno on an error; EINVAL if the file ends before.
  *
@@ -614,7 +640,6 @@ char *
 SpoolRead(int fd, off_t off, size_t len)
 {
     char *buf;
-    size_t have = 0;
 
     if (len == 0) {
 	errno = EINVAL;
@@ -622,19 +647,12 @@ SpoolRead(int fd, off_t off, size_t len)
     }
     if ((buf = (char *)malloc(len)) == NULL)
 	return(NULL);
-    while (have < len) {
-	ssize_t n = pread(fd, buf + have, len - have, off + have);
+    if (SpoolReadBuf(fd, off, buf, len) < 0) {
+	int error = errno;
 
-	if (n < 0 && errno == EINTR)
-	    continue;
-	if (n <= 0) {
-	    int error = (n < 0) ? errno : EINVAL;
-
-	    free(buf);
-	    errno = error;
-	    return(NULL);
-	}
-	have += n;
+	free(buf);
+	errno = error;
+	return(NULL);
     }
     return(buf);
 }
