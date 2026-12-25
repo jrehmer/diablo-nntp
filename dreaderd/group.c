@@ -279,7 +279,8 @@ OvCacheEvictOne(void)
  * OvCacheHasFile() - path is the index of a cached group and names another
  * group than group (with crc and short md5 names two groups can have the
  * same file name).  It must not be opened to find that out: a close() of it
- * drops the fcntl() lock this process holds for the cached group.
+ * drops the fcntl() lock this process holds for the cached group.  -1 with
+ * errno when stat() failed, so that it can be such an index.
  */
 static int
 OvCacheHasFile(const char *path, const char *group)
@@ -288,7 +289,7 @@ OvCacheHasFile(const char *path, const char *group)
     OverInfo *ov;
 
     if (stat(path, &st) < 0)
-	return(0);
+	return(errno == ENOENT ? 0 : -1);
     for (ov = OvLruHead; ov; ov = ov->ov_LruNext) {
 	if (ov->ov_Ino == st.st_ino && ov->ov_Dev == st.st_dev &&
 	    ov->ov_Head->oh_Version > 1 &&
@@ -1661,14 +1662,17 @@ again:
 	{
 	    const char *gfname = GFName(group, GRPFTYPE_OVER, 0, 1, iter,
 						&DOpts.ReaderGroupHashMethod);
+	    int cached;
 
 	    snprintf(path, pathSize, "%s/%s", MyGroupHome, gfname);
 	    ov->ov_OFd = -1;
-	    if (OvCacheHasFile(path, group)) {
+	    if ((cached = OvCacheHasFile(path, group)) > 0) {
 		iter++;
 		goto again;
 	    }
-	    if (create && MakeGroupDirectory(path) == -1) {
+	    if (cached < 0) {
+		;	/* left closed, and reported below as a failed open */
+	    } else if (create && MakeGroupDirectory(path) == -1) {
 		int e = errno;
 
 		/* a directory above was removed meanwhile: see below */
