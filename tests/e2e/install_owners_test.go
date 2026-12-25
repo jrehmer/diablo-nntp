@@ -273,7 +273,7 @@ func TestInstallOwners(t *testing.T) {
 		}
 		sameOwners(t, mode, before, owners(t, home))
 	}
-	if out, code := installAs(t, "set-owners", home, "news", "daemon"); code != 1 || !strings.Contains(out, "Not possible with the group daemon: ") {
+	if out, code := installAs(t, "set-owners", home, "news", "daemon"); code != 1 || !strings.Contains(out, "INSTALL_GROUP is daemon.  ") {
 		t.Errorf("set-owners with a group news is not in: exit %d\n%s", code, out)
 	}
 	sameOwners(t, "set-owners with another group", before, owners(t, home))
@@ -588,7 +588,7 @@ func TestInstallOwnersRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := owners(t, home)
-			if out, code := installAs(t, mode, home, "news", "daemon"); code != 1 || !strings.Contains(out, "Not possible with the group daemon") {
+			if out, code := installAs(t, mode, home, "news", "daemon"); code != 1 || !strings.Contains(out, "INSTALL_GROUP is daemon.  ") {
 				t.Errorf("%s: exit %d, want 1 and the reason\n%s", mode, code, out)
 			}
 			sameOwners(t, mode, before, owners(t, home))

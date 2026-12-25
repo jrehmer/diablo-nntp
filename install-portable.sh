@@ -321,7 +321,7 @@ END
     done
     # Linux: with 2, only its owner can open a file there with O_CREAT, not even root
     if [ "$(cat /proc/sys/fs/protected_regular 2>/dev/null)" = 2 ]; then
-	hint "On this system root can then no longer open some files that are owned by $owner in $root:$nl    Linux refuses that (fs.protected_regular is 2).  Diablo's programs and scripts then fail$nl    when root runs them.  Run them as $owner, also from cron.  Root can also no longer save$nl    the settings files with some editors, nor add to them with >>.  Edit them as $owner."
+	hint "On this system root can then no longer open some files that are owned by $owner in $root:$nl    Linux refuses that (fs.protected_regular is 2).  Some of Diablo's programs and scripts then$nl    fail when root runs them.  Run them as $owner, also from cron.  Root can also no longer save$nl    the settings files with some editors, nor add to them with >>.  Edit them as $owner."
     fi
     oldifs=$IFS; IFS=$nl
     for f in $links; do
@@ -370,7 +370,7 @@ later() {
 # root starts, and all that diablo-ctl runs as news, are only in the group news.
 group_ok() {
     if [ "$owner" = news ] && [ "$group" != news ]; then
-	echo "Not possible with the group $group: the daemons run in the group news only, so they could not create files in $root.  Nothing was changed.  Use INSTALL_GROUP=news."
+	echo "INSTALL_GROUP is $group.  The daemons run in the group news, so they could not create files in $root.  Nothing was changed.  Use INSTALL_GROUP=news."
 	return 1
     fi
     case " $(id -Gn "$owner" 2>/dev/null) " in *" $group "*) return 0 ;; esac
