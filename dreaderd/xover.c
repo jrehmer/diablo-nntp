@@ -559,11 +559,19 @@ NNListOverviewRange(Connection *conn)
 /* Bound each pass even when a range of holes produces no output. */
 #define OVERVIEW_PASS_RECORDS	10000
 
+/*
+ * And end a pass of XPAT when the header bytes it looked at, times the
+ * length of the pattern (the most a match can cost), are more than this:
+ * 50 articles with headers of 60 KB kept the other clients waiting (D-645).
+ */
+#define XPAT_PASS_WORK		(32 * 1024 * 1024)
+
 typedef struct OverviewRangePass {
     Connection *conn;
     int writeError;
     int steps;
     int xpatSteps;
+    long long xpatWork;
 } OverviewRangePass;
 
 static int
@@ -575,7 +583,8 @@ OverviewRangeCanContinue(void *context)
     if (pass->writeError || conn->co_TMBuf.mh_Bytes >= MBUF_HIWAT)
 	return(0);
     if (++pass->steps > OVERVIEW_PASS_RECORDS ||
-	(conn->co_ArtMode == COM_XPAT && ++pass->xpatSteps > 50)) {
+	(conn->co_ArtMode == COM_XPAT &&
+	 (++pass->xpatSteps > 50 || pass->xpatWork > XPAT_PASS_WORK))) {
 	FD_SET(conn->co_Desc->d_Fd, &WFds);
 	return(0);
     }
@@ -589,6 +598,8 @@ OverviewRangeEmit(void *context, artno_t number, const char *header,
     OverviewRangePass *pass = context;
     Connection *conn = pass->conn;
 
+    if (conn->co_ArtMode == COM_XPAT)
+	pass->xpatWork += (long long)headerLen * strlen(conn->co_ListPat);
     conn->co_ListBegNo = number;
     OutputOverview(conn, header, headerLen, articleSize, lines);
 }

@@ -42,7 +42,8 @@ typedef struct OverStoreRange {
  * - The return value does not tell done from paused: done is set once
  *   last was visited, or at once when next is above last. No number
  *   past last is computed, as last may be LL_MAX (D-344). The reader
- *   allows 10000 steps per pass, 50 for XPAT.
+ *   allows 10000 steps per pass, 50 for XPAT, fewer when the headers
+ *   and the pattern are long.
  */
 int OverStoreReadRange(OverStoreRange *range);
 

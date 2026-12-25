@@ -1,0 +1,1 @@
+- `dreaderd`: an XPAT with a long pattern over articles with very large headers no longer keeps the other clients of its reader process waiting for seconds. It gives them a turn after a bounded amount of matching, not only after 50 articles. The reply is the same (D-645).
