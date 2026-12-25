@@ -260,8 +260,8 @@ This option specifies the connection fail / reconnection delay in seconds.
 The default is 10 seconds.
 In realtime mode (-r) dnewslink goes over the addresses up to five
 times, this many seconds apart, before it gives up (see -t for fewer).
-It also waits this long, one second at least, before it opens the active
-queue file again after an error reading it.
+It also waits this long, one second at least, before it reads the active
+queue file again after a read error.
 After a connection that failed it waits a third of this before it exits.
 Set per label with reconnectdelay in dnewsfeeds; dspoolout passes it.
 
