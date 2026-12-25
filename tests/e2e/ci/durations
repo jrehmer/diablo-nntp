@@ -721,6 +721,7 @@ TestDsyncgroupsLongListLine 0.22
 TestDsyncgroupsMalformedActivePreservesGroups 1.48
 TestDsyncgroupsModeReaderReply 0.02
 TestDsyncgroupsNextAddress 16.50
+TestDsyncgroupsNextAddressHighDescriptor 1.00
 TestDsyncgroupsOversizedActiveKeepsNumberGuard 0.03
 TestDsyncgroupsPeerClosesAtQuit 0.01
 TestDsyncgroupsShortActiveLine 0.01
