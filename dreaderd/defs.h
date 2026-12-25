@@ -93,7 +93,7 @@ typedef struct ForkDesc {
     double	d_SendMs;	/* when the last DNS request went out (ms) */
     int		d_SendKnown;	/* ... and needed no lookups */
     int		d_NoSlot;	/* ... for a client without a reader slot: not in NumActive */
-    int		d_FeedLogin;	/* ... for a feed that logs in and keeps its place, FeedMayConnect() */
+    int		d_FeedLogin;	/* ... for a feed that logs in and keeps its place, see FeedRoom() */
     struct sockaddr_storage d_SaveRSin;
     char	*d_LocalSpool;	/* direct spool access	*/
     int		d_Cache;	/* is spooler to be locally cached */
