@@ -1372,8 +1372,13 @@ TestSpoolArticleReplyCode 30.18
 TestSpoolCtlBadReloadKeepsRunning 103.30
 TestSpoolCtlBadReloadRetried 83.65
 TestSpoolCtlDontstoreWithoutSpools 0.04
+TestSpoolCtlFaultyOpenConnection 92
 TestSpoolCtlIncomplete 45.00
+TestSpoolCtlNewObjectOpenConnection 40
+TestSpoolCtlObjectNotThere 32
+TestSpoolCtlRelativePathOpenConnection 32
 TestSpoolCtlSizeSuffix 0.05
+TestSpoolCtlSpooldirsMadeAtOnce 1.50
 TestSpoolCtlTooManySpoolLines 0.00
 TestSpoolCtlUnknownOption 0.01
 TestSpoolDefaultWeightPath 0.00
