@@ -6439,6 +6439,8 @@ int
 MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSize, int *compressedFormat)
 {
     SpoolArtHdr tah = { 0 };
+    const char *text = (const char *)&tah;
+    int i = 0;
 
     /* 
      * Fetch the spool header for the article, this tells us how it was
@@ -6452,12 +6454,14 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
     }
 
     /*
-     * An article stored without a spool header (before November 2001) has
-     * its text here, and a letter can look like the flag, as in "Path:".
-     * Then the length of the header is a printable character too.
+     * An article stored without a spool header (before November 2001)
+     * begins with the name of its first header line, and a letter of it
+     * can look like the flag, as in "Path:".
      */
+    while (i < (int)sizeof(tah) && text[i] > ' ' && text[i] < 0x7f && text[i] != ':')
+	++i;
     *compressedFormat = (tah.StoreType & STORETYPE_GZIP) != 0 &&
-			(tah.HeadLen < ' ' || tah.HeadLen >= 0x7f);
+			i < (int)sizeof(tah) && (i == 0 || text[i] != ':');
 
     if (*compressedFormat) {
 	char *p;

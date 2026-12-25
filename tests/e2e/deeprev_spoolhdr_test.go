@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -63,10 +64,15 @@ func TestDeepRevDamagedSpoolHeader(t *testing.T) {
 // TestArticleWithoutSpoolHeader (D-653): an article stored before November 2001 has no header in
 // front of it in the spool file, so its fifth letter stands where the flag of a compressed article is
 // now. With "Path:", "From:" or "Newsgroups:" first that looked like the flag, and diablo answered
-// 430; with "Subject:" it does not. diablo must give the article, its header and its body.
+// 430; with "Subject:" it does not. The same with a name of one letter and a tab behind it, and with
+// one that is longer than the spool header. diablo must give the article, its header and its body.
 func TestArticleWithoutSpoolHeader(t *testing.T) {
-	for _, first := range []string{"Path: e2e.peer!not-for-mail", "From: E2E Test <e2e@example.invalid>", "Newsgroups: e2e.test", "Subject: old"} {
-		t.Run(first[:4], func(t *testing.T) {
+	for _, first := range []string{
+		"Path: e2e.peer!not-for-mail", "From: E2E Test <e2e@example.invalid>", "Newsgroups: e2e.test",
+		"X: \tBlue", "X-Received-By-A-Gateway-Of: e2e.test", "Subject: old",
+	} {
+		name, _, _ := strings.Cut(first, ":")
+		t.Run(name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true, Setup: PrimeHostCache})
 			id, hist := msgID(t), filepath.Join(s.Dir, "dhistory")
 			head, body := []string{first, "Message-ID: " + id}, []string{"body of " + id}

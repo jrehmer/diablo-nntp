@@ -229,8 +229,10 @@ func TestFeederCorruptSpoolHeader(t *testing.T) {
 		{"ArtHdrLen above ArtLen", 8, binary.NativeEndian.AppendUint32(nil, artLen+1), "arthdrlen " + strconv.Itoa(int(artLen+1))},
 		{"ArtHdrLen 1 GB", 8, binary.NativeEndian.AppendUint32(nil, 1<<30), "arthdrlen 1073741824"},
 		{"HeadLen a letter", 3, []byte("h"), "headlen 104"},
-		{"first magic octet", 0, []byte("P"), "headlen 24"},
+		{"first magic octet", 0, []byte(":"), "headlen 24"},
+		{"second magic octet", 1, []byte("a"), "headlen 24"},
 		{"both magic octets", 0, []byte("Pa"), "headlen 24"},
+		{"first magic octet and HeadLen", 0, []byte{'P', hdr[1], hdr[2], 'h'}, "headlen 104"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := f.WriteAt(tc.val, tc.off); err != nil {
