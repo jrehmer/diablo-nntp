@@ -252,7 +252,11 @@ seconds (default 5, 1 to 300).
 queues no new connection.
 .B readerdnsqueue
 also limits how many readers wait while all reader slots are taken; the
-next one gets a 400.  With 0, no reader waits.  A client the main process cannot pass to its
+next one gets a 400.  With 0, no reader waits.
+With
+.B readerfeedforks 0
+this limit does not apply: all readers wait.
+A client the main process cannot pass to its
 reader at once (the reader does not read and its socket is full) waits
 for it at most
 .B readerdnswait
