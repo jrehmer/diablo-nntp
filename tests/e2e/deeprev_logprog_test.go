@@ -66,18 +66,25 @@ const syslogFileSource = `#define _GNU_SOURCE
 #include <syslog.h>
 #include <unistd.h>
 
+static const char *name = "";	/* closelog() forgets it, as in glibc */
+
+void openlog(const char *ident, int opt, int fac) { (void)opt; (void)fac; name = ident; }
+void closelog(void) { name = ""; }
+
 static void
 put(const char *fmt, va_list va)
 {
     const char *f = getenv("SYSLOG_FILE");
     char buf[2048];
-    int fd, n;
+    int fd, k, n;
 
     if (f == NULL)
 	return;
-    n = vsnprintf(buf, sizeof(buf) - 1, fmt, va);
+    k = snprintf(buf, 64, "%.60s: ", name);
+    n = vsnprintf(buf + k, sizeof(buf) - 1 - k, fmt, va);
     if (n < 0)
 	return;
+    n += k;
     if (n > (int)sizeof(buf) - 2)
 	n = sizeof(buf) - 2;
     buf[n++] = '\n';
