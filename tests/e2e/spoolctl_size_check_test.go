@@ -103,6 +103,11 @@ func TestSpoolCtlSizeRefused(t *testing.T) {
 		{"08g", "08g", badOctal}, // this was 0
 		{"-1", "-1", badMinus},
 		{"-5g", "-5g", badMinus},
+		{"+4g", "+4g", badSize},
+		// white space that does not end a word: this was -5 GB
+		{"\f-5g", "\f-5g", badSize},
+		{"\v-5g", "\v-5g", badSize},
+		{"\f5g", "\f5g", badSize},
 		{hugeNumber, hugeNumber, badLarge},
 		// these were 100 KB, 500 KB and so on
 		{"100 g", "100 g", badBlank},
@@ -137,7 +142,6 @@ func TestSpoolCtlSizeForms(t *testing.T) {
 		{"0 no limit", "0"},
 		{"# no limit", "0"},
 		{"#no limit", "0"},
-		{"+4g", "4.000G"},
 		{"0x10g", "16.000G"},
 		{"010g", "8.000G"},
 		{"4GB", "4.000G"},
@@ -260,6 +264,10 @@ func TestSpoolCtlKeeptimeRefused(t *testing.T) {
 		{"08d", "08d", badOctal}, // this was 0, no limit
 		{"-1", "-1", badMinus},
 		{"-5d", "-5d", badMinus},
+		{"+30d", "+30d", badTime},
+		{"\f-5d", "\f-5d", badTime},
+		{"1d\f-5h", "1d\f-5h", badTime},
+		{"1d+5h", "1d+5h", badTime},
 		{hugeNumber, hugeNumber, badLarge},
 		{"200000000000000d", "200000000000000d", badLarge},
 		{"30 d", "30 d", badBlank},
@@ -288,7 +296,6 @@ func TestSpoolCtlKeeptimeRefused(t *testing.T) {
 		{"86400 seconds", "86400"},
 		{"86400#comment", "86400"},
 		{"30d", "2592000"},
-		{"+30d", "2592000"},
 		{"30d\r", "2592000"},
 		{"30d# 5", "2592000"},
 		{"30d for text", "2592000"},
@@ -308,6 +315,24 @@ func TestSpoolCtlKeeptimeRefused(t *testing.T) {
 				t.Errorf("keeptime %s: want %s seconds: %v\n%s", tc.value, tc.want, err, out)
 			}
 		})
+	}
+}
+
+// TestSpoolCtlMinusAfterAnyByte (D-581): whatever byte is in front of the minus of a size or
+// keeptime, the value is refused. Before, strtol() skipped white space there and took the minus.
+func TestSpoolCtlMinusAfterAnyByte(t *testing.T) {
+	s, _ := spoolValueSite(t, "minfree 1k", "maxcross 10", 20)
+	for _, line := range []string{"maxsize %s-5g", "keeptime %s-5d"} {
+		for c := 1; c < 256; c++ {
+			if c == '\n' {
+				continue // the end of the line
+			}
+			opt := fmt.Sprintf(line, string([]byte{byte(c)}))
+			s.WriteFile(t, "dspool.ctl", "spool 01\n    "+opt+"\nend\nmetaspool m\n    spool 01\nend\nexpire * m\n")
+			if out, err := s.TryRun("dexpire", "-n", "-h0"); err == nil || !strings.Contains(out, "dspool.ctl: Bad ") {
+				t.Errorf("%q is not refused: %v\n%s", opt, err, out)
+			}
+		}
 	}
 }
 

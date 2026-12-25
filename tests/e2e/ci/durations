@@ -1379,6 +1379,7 @@ TestSpoolCtlKeeptimeRefused 0.12
 TestSpoolCtlNewObjectOpenConnection 40
 TestSpoolCtlObjectNotThere 32
 TestSpoolCtlRelativePathOpenConnection 32
+TestSpoolCtlMinusAfterAnyByte 5.00
 TestSpoolCtlSizeForms 0.09
 TestSpoolCtlSizeRefused 0.34
 TestSpoolCtlSizeRefusedByAll 61.23
