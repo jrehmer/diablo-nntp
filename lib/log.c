@@ -30,8 +30,6 @@ static LogInfo PathLog = { &FPathLogPat, NULL, NULL, 0, 0, 0, 0, 0, {0} };
 static LogInfo ArtLog = { &FArtLogPat, NULL, NULL, 0, 0, 0, 0, 0, {0} };
 static LogInfo PostLog = { &PostLogPat, NULL, NULL, 0, 0, 0, 0, 0, {0} };
 
-static void reapProg(pid_t pid);
-
 /*
  * Set by a program whose logs must all go to syslog, whatever diablo.config
  * names: openLog() then opens no log file and starts no "|prog".  pgpverify
@@ -211,7 +209,14 @@ openLog(LogInfo *LI)
 	} else if (**LI->Pat == '|') {
 	    Fname = PatLogExpand(*LI->Pat);
 	    if (LI->Fd == NULL || strcmp(Fname, LI->Fname) != 0) {
-		CloseLog(LI, 1);
+		if (LI->Fd != NULL) {
+		    CloseLog(LI, 1);
+		} else if (LI->Pid > 0 &&
+				waitpid(LI->Pid, NULL, WNOHANG) == 0) {
+		    /* it reads no more (VLog()) but still runs */
+		    LI->UseSyslog = 1;
+		    return;
+		}
 		strncpy(LI->Fname, Fname, sizeof(LI->Fname) - 1);
 		LI->Fname[sizeof(LI->Fname) - 1] = '\0';
 		openProg(LI, Fname + 1);
@@ -320,11 +325,13 @@ VLog(LogInfo *LI, int priority, const char *ctl, va_list va)
 	    pid_t pid = LI->Pid;
 
 	    /*
-	     * The program has ended.  Only the main processes wait for their
-	     * children all the time; that of a connection learns it here.
+	     * The program has ended, or it reads no more.  Only the main
+	     * processes wait for their children all the time; that of a
+	     * connection learns it here.  One that still runs is not waited
+	     * for: openLog() looks at it again.
 	     */
-	    (void)LogProgEnded(pid, strerror(EPIPE));
-	    reapProg(pid);
+	    (void)LogProgEnded(pid, waitpid(pid, NULL, WNOHANG) == 0 ?
+						NULL : strerror(EPIPE));
 	    syslog(priority, "%s", p);
 	}
     }
@@ -389,7 +396,9 @@ CloseLog(LogInfo *LI, int killit)
  *		    syslog(), and the log goes to syslog until openLog()
  *		    starts the program again at its next check, ten seconds
  *		    on, as when the program cannot be started.  Returns 1
- *		    for such a pid, else 0.
+ *		    for such a pid, else 0.  With how NULL the program still
+ *		    runs but reads no more: its pid is kept, and openLog()
+ *		    starts the next one when it has ended.
  */
 int
 LogProgEnded(pid_t pid, const char *how)
@@ -400,11 +409,18 @@ LogProgEnded(pid_t pid, const char *how)
     for (i = 0; pid > 0 && i < (int)arysize(logs); ++i) {
 	LogInfo *LI = logs[i];
 
-	if (LI->Pid != pid || LI->Fd == NULL)
-	    continue;		/* not the program this log writes to */
-	syslog(LOG_ERR, "log program %s (pid %d) ended (%s), logging to syslog until it is started again",
-	    LI->Fname + 1, (int)pid, how);
-	LI->Pid = -1;
+	if (LI->Pid != pid)
+	    continue;		/* not the program of this log */
+	if (how != NULL)
+	    LI->Pid = -1;
+	if (LI->Fd == NULL)
+	    return(1);		/* it read no more, which is reported */
+	if (how != NULL)
+	    syslog(LOG_ERR, "log program %s (pid %d) ended (%s), logging to syslog until it is started again",
+		LI->Fname + 1, (int)pid, how);
+	else
+	    syslog(LOG_ERR, "log program %s (pid %d) still runs but reads no more lines, logging to syslog until it has ended and is started again",
+		LI->Fname + 1, (int)pid);
 	fclose(LI->Fd);
 	LI->Fd = NULL;
 	LI->LastInode = 0;
