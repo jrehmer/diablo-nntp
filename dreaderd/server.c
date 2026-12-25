@@ -1782,6 +1782,11 @@ NNServerConnect(Connection *conn)
 
     ptr = buf;
     code = NntpCode(ptr);
+    if ((code == 200 || code == 201) && conn->co_RMBuf.mh_NoNL) {
+	/* the server closed inside of the line: no greeting */
+	serverConnectFailed(conn, "incomplete banner", buf);
+	return;
+    }
     if (code == 200) {
 	logit(LOG_INFO, "connect(%s) %s", conn->co_Desc->d_Id, buf);
     } else if (code == 201) {

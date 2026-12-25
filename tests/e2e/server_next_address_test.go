@@ -122,7 +122,7 @@ func spoolAgain(t *testing.T, st *fakeserver.Store, spool *fakeserver.Server) *f
 
 // TestServerNextAddress: the name of the spool server leads to an address that does not work
 // and then to 127.0.0.1, where the server listens. What the first address does: it refuses,
-// closes the connection, greets with 502, or fails connect() at once (a multicast address).
+// closes the connection, closes it inside the greeting line, greets with 502, or fails connect() at once (a multicast address).
 // Expected: the client gets its article over the second address, the log names the address that
 // failed and the one that is used, and each time the connection is lost dreaderd begins with the
 // address that worked: the bad one is not tried again. Fails on main: only the first address is
@@ -137,6 +137,8 @@ func TestServerNextAddress(t *testing.T) {
 		{"refused", "::1", nil, " for [::1]:%d: "}, // connect() can fail at once or later, by the system
 		{"closed", "::1", &fakeserver.Options{NoGreeting: true, Handler: func(*fakeserver.Conn) {}},
 			"connect(" + dualName + ") failed for [::1]:%d"},
+		{"cut banner", "::1", &fakeserver.Options{NoGreeting: true, Handler: func(c *fakeserver.Conn) { _, _ = c.Raw().Write([]byte("200 ready")) }},
+			"connect(" + dualName + ") incomplete banner for [::1]:%d: 200 ready"},
 		{"banner", "::1", &fakeserver.Options{Greeting: "502 Access denied", Handler: func(*fakeserver.Conn) {}},
 			"connect(" + dualName + ") unrecognized banner for [::1]:%d: 502 Access denied"},
 		{"at once", "224.0.0.1", nil, "connect() call failed on host " + dualName + ":%[1]d for 224.0.0.1:%[1]d: "},
