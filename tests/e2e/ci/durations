@@ -1171,7 +1171,8 @@ TestReaderExitRefusesNothing 1.00
 TestReaderForksZeroTakesFeeds 0.36
 TestReaderGeneralLogOwner 0.00
 TestReaderPipedLogKept 1.20
-TestStartWithoutUserChange 5.00
+TestStartWithoutUserChange 7.00
+TestLogProgramStderr 1.00
 TestReaderGroupsHeaderDotLine 2.25
 TestReaderLargeArtnums 0.30
 TestReaderLargeArtnumsAlias 0.14

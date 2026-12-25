@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
@@ -119,6 +120,55 @@ func TestFeederLogProgramNoPort(t *testing.T) {
 				t.Fatalf("diablo has ended, its port is still taken: %v", err)
 			}
 			l.Close()
+		})
+	}
+}
+
+// TestLogProgramStderr (D-584): the value of -A looks like the option -b with descriptor 2. The
+// daemons take it for the newsadmin only: their log program still has the error output (2).
+func TestLogProgramStderr(t *testing.T) {
+	for _, daemon := range []string{"diablo", "dreaderd"} {
+		t.Run(daemon, func(t *testing.T) {
+			dir := t.TempDir()
+			prog := pgpvScript(t, dir, "logprog", "echo the log program can write here >&2", "exec cat > /dev/null")
+			config := map[string]string{"path_generallog": "|" + prog}
+			var s *Site
+			if daemon == "diablo" {
+				s = NewSite(t, SiteOptions{NoStart: true, Config: config})
+			} else {
+				_, spool := spoolStore(t)
+				s = NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true, Config: config})
+			}
+			args := []string{"-d", "-A", "-b2x", "-p", PathHost, "-h", PathHost, "-P", s.Addr}
+			if daemon == "diablo" {
+				args = append(args, "server")
+			}
+			file := filepath.Join(dir, "stderr")
+			f, err := os.Create(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			cmd := exec.Command(filepath.Join(s.Bin, daemon), args...)
+			cmd.Dir, cmd.Env, cmd.Stderr = s.Dir, append(os.Environ(), s.Env...), f
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = cmd.Process.Signal(syscall.SIGTERM)
+				done := make(chan struct{})
+				go func() { _ = cmd.Wait(); close(done) }()
+				select {
+				case <-done:
+				case <-time.After(15 * time.Second):
+					_ = cmd.Process.Kill()
+					<-done
+				}
+			})
+			testkit.WaitFor(t, 10*time.Second, "the line of the log program on stderr", func() bool {
+				b, _ := os.ReadFile(file)
+				return strings.Contains(string(b), "the log program can write here")
+			})
 		})
 	}
 }

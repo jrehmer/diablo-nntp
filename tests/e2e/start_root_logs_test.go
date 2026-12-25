@@ -146,7 +146,7 @@ func TestOnlyNews(t *testing.T) {
 }
 
 // noNewsSource makes a daemon believe that root runs it, unless $NOTROOT is set, and refuses the
-// change to the group news. The lines for syslog go to the file $SYSLOGFILE, and with LOG_PERROR to
+// change to the group news; with $FAILONCE only the first time, and then the change succeeds. The lines for syslog go to the file $SYSLOGFILE, and with LOG_PERROR to
 // the terminal as well.
 const noNewsSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
@@ -161,10 +161,25 @@ const noNewsSource = `#define _GNU_SOURCE
 #include <grp.h>
 
 static int perr;
+static int calls;
+static int changed;
 
 uid_t geteuid(void)
 {
-	return getenv("NOTROOT") ? getuid() : 0;
+	return getenv("NOTROOT") || changed ? getuid() : 0;
+}
+
+int setgid(gid_t g)
+{
+	(void)g;
+	return 0;
+}
+
+int setuid(uid_t u)
+{
+	(void)u;
+	changed = 1;
+	return 0;
 }
 
 #if defined(__linux__)
@@ -175,6 +190,8 @@ int setgroups(int n, const gid_t *g)
 {
 	(void)n;
 	(void)g;
+	if (calls++ > 0 && getenv("FAILONCE"))
+		return 0;
 	errno = EPERM;
 	return -1;
 }
@@ -236,11 +253,11 @@ void __syslog_chk(int pri, int flag, const char *fmt, ...)
 // TestStartWithoutUserChange (D-580): root starts a daemon, and the change to the user news fails.
 // The daemon does not start, and the reason is once in syslog, whatever path_generallog is, and at
 // most once on the terminal: with -d once, without it only from dreaderd, whose start waits for the
-// result. When something else fails, path_generallog NONE stays quiet: a port that is taken is told
+// result. The same when a second try would succeed, and for "dreaderd -t". When something else fails, path_generallog NONE stays quiet: a port that is taken is told
 // on the terminal only.
 func TestStartWithoutUserChange(t *testing.T) {
 	so := preloadShim(t, "nonews", noNewsSource)
-	run := func(t *testing.T, daemon, generallog, addr string, debug, root bool) (terminal, syslog string) {
+	run := func(t *testing.T, daemon, generallog, addr string, debug, root bool, more ...string) (terminal, syslog string) {
 		t.Helper()
 		s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"path_generallog": generallog}})
 		if daemon == "dreaderd" {
@@ -257,10 +274,18 @@ func TestStartWithoutUserChange(t *testing.T) {
 		if daemon == "diablo" {
 			args = append(args, "server")
 		}
+		var env []string
+		for _, m := range more {
+			if strings.HasPrefix(m, "-") {
+				args = append(args, m)
+			} else {
+				env = append(env, m)
+			}
+		}
 		file := filepath.Join(s.Dir, "syslog")
 		cmd := exec.Command(filepath.Join(s.Bin, daemon), args...)
 		cmd.Dir = s.Dir
-		cmd.Env = append(append(os.Environ(), s.Env...), lockFaultEnv(so), "SYSLOGFILE="+file)
+		cmd.Env = append(append(append(os.Environ(), s.Env...), env...), lockFaultEnv(so), "SYSLOGFILE="+file)
 		if !root {
 			cmd.Env = append(cmd.Env, "NOTROOT=1")
 		}
@@ -276,14 +301,23 @@ func TestStartWithoutUserChange(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond) // for a second line
 		b, _ := os.ReadFile(file)
+		if _, err := os.Stat(filepath.Join(s.Dir, "log", "general.log")); err == nil && root {
+			t.Error("there is a general.log")
+		}
+		if l, err := net.Listen("tcp", addr); err != nil && root {
+			t.Errorf("the port is not free: %v", err)
+		} else if err == nil {
+			l.Close()
+		}
 		return out, string(b)
 	}
 	const reason = "news" // "supplementary groups to news", or no such user or group
-	for _, daemon := range []string{"diablo", "dreaderd"} {
+	for _, c := range [][]string{{"diablo"}, {"diablo", "FAILONCE=1"}, {"dreaderd"}, {"dreaderd", "FAILONCE=1"}, {"dreaderd", "-t"}} {
+		daemon := c[0]
 		for _, generallog := range []string{"NONE", "%s/general.log"} {
 			for _, debug := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s %s debug %v", daemon, strings.TrimPrefix(generallog, "%s/"), debug), func(t *testing.T) {
-					terminal, syslog := run(t, daemon, generallog, "", debug, true)
+				t.Run(fmt.Sprintf("%s %s debug %v", strings.Join(c, " "), strings.TrimPrefix(generallog, "%s/"), debug), func(t *testing.T) {
+					terminal, syslog := run(t, daemon, generallog, "", debug, true, c[1:]...)
 					lines := func(s string) (n int) {
 						for _, l := range strings.Split(s, "\n") {
 							if strings.Contains(l, reason) && !strings.Contains(l, "news@") {
