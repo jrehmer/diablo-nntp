@@ -311,6 +311,7 @@ func TestFeederGroupdefMaxsize(t *testing.T) {
 	short, long := msgID(t), msgID(t)
 	injectLines(t, s, long, newArticle(long, "e2e.test", "10 kB", slices.Repeat([]string{strings.Repeat("words ", 10)}, 170)...))
 	injectLines(t, s, short, newArticle(short, "e2e.test", "short", "body"))
+	s.waitQueue(t, "plain", 2) // the main process queues an article for all labels in one step
 	for label, want := range map[string][]string{"ref": {short}, "plain": {long, short}} {
 		q := strings.Join(s.queue(t, label), "\n")
 		for _, id := range []string{long, short} {
