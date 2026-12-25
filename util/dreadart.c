@@ -386,6 +386,10 @@ DumpArticle(char *fname, History *h, const char *msgid)
 	    printf("magic1=%x  magic2=%x\n", (uint8)ah.Magic1,
 							(uint8)ah.Magic2);
 	}
+	if (rv == 0 && !SpoolFormatOk(ptr, artSize, 0)) {
+	    fprintf(LogFo, " badArtHeader");
+	    rv = 1;
+	}
 	if ((uint8)ah.Magic1 == (uint8)STORE_MAGIC1 &&
 				(uint8)ah.Magic2 == (uint8)STORE_MAGIC2) {
 	    /* data from disk: the lengths must fit the article */

@@ -80,7 +80,7 @@ On any other error (permission, I/O, too many open files) the error is
 logged, the entry stays in the queue and is counted as
 .IR spoolerr .
 An article is read only when it is to be sent.  If it cannot be read then
-(a corrupt queue entry or a damaged compressed article, counted as
+(a corrupt queue entry or a damaged article, counted as
 .IR bad ,
 or a read error or zlib running out of memory, kept as above),
 a streaming feed sends no TAKETHIS after the 238; in IHAVE mode the peer,

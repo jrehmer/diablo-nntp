@@ -6668,7 +6668,8 @@ ArticleOpen(History *h, const char *msgid, char **pfi, int32 *rsize, int *pmart,
 			h->bsize == 0 ||
 			(*pfi)[0] == 0 ||
 			(*pfi)[*rsize-1] == 0 ||
-			(*pfi)[*rsize] != 0
+			(*pfi)[*rsize] != 0 ||
+			!SpoolFormatOk(*pfi, *rsize, 0)
 	    ) {
 		logit(LOG_ERR, "corrupt spool entry for %s@%d,%d %s",
 		    path,
@@ -6803,6 +6804,11 @@ ArticleWhere(History *h, long long *off, long long *len, const char **why)
 	return(-1);
     }
 
+    /* this looks only at the header in tah */
+    if (!SpoolFormatOk((const char *)&tah, h->bsize, 1)) {
+	*why = "the record header is corrupt";
+	return(-1);
+    }
     if ((uint8)tah.Magic1 == STORE_MAGIC1 && (uint8)tah.Magic2 == STORE_MAGIC2) {
 	if (tah.StoreType & STORETYPE_GZIP) {
 	    *why = "the record is compressed";

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -100,6 +101,79 @@ func TestArticleWithoutSpoolHeader(t *testing.T) {
 				}
 			}
 			p.ExpectCmd(205, "QUIT")
+		})
+	}
+}
+
+// TestDamagedArticleFormat (D-654): one octet of the spool header says whether an article is stored as
+// text or in wire format, which ends with its "." line. A text article with the bit for wire format, and
+// a wire format article without that line, went out without an end: the peer took the next article as a
+// part of it, and the reply to ARTICLE did not end. A wire format article without its bit got a CR too
+// many in each line. With a damaged octet in the name of the spool header or in its length, the header or
+// a part of it went out as the first line of the article, or the article began too late. With the middle
+// one of three control messages damaged (dnewslink -H sends those whole), dnewslink must send the other
+// two and count one bad. diablo must answer 430, and WHEREIS must not name a place. dreadart must fail.
+func TestDamagedArticleFormat(t *testing.T) {
+	for _, c := range []struct {
+		name, ctl, wire, opt string
+		at, octet            int // the new octet at a place in the spool header; -1: the "." line is overwritten
+	}{
+		{"text with the wire bit", "", "off", "", 4, 5},
+		{"text named wire", "", "off", "", 4, 4},
+		{"compressed with the wire bit", compressedSpoolCtl, "off", "", 4, 7},
+		{"wire without its bit", "", "on", "", 4, 0},
+		{"wire without its end", "", "on", "", 0, -1},
+		{"wire without its end, header feed", "", "on", "-H", 0, -1},
+		{"first magic octet", "", "off", "", 0, 0xfe},
+		{"second magic octet", "", "on", "", 1, 0},
+		{"a shorter header", "", "off", "", 3, 16},
+		{"a longer header", "", "off", "", 3, 200},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{SpoolCtl: c.ctl, Config: map[string]string{"wireformat": c.wire},
+				Newsfeeds: strings.Replace(OutNewsfeeds, "addgroup *\n", "addgroup *\n    whereis yes\n", 1)})
+			ids := []string{msgID(t), msgID(t), msgID(t)}
+			p := s.Peer(t)
+			for _, id := range ids {
+				ihave(t, p, append([]string{"Control: checkgroups"}, newArticle(id, "e2e.test", "injected", "body")...))
+			}
+			p.ExpectCmd(205, "QUIT")
+			rel, place := damagedPlace(t, s.waitQueue(t, OutLabel, 3), ids[1])
+			off, _ := strconv.Atoi(place)
+			file := filepath.Join(s.Dir, "spool", "news", rel)
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.octet >= 0 {
+				b[off+c.at] = byte(c.octet)
+			} else {
+				copy(b[off+bytes.Index(b[off:], []byte("\n.\r\n"))+1:], "xxx")
+			}
+			if err := os.WriteFile(file, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			fp := newFramingPeer(t)
+			out, err := s.TryRun("dnewslink", strings.Fields(fmt.Sprintf("-b %s -h 127.0.0.1 -P %d -d -t 5 %s", OutLabel, fp.Port(), c.opt))...)
+			var got []string
+			_, arts, _ := fp.result()
+			for _, a := range arts {
+				got = append(got, strings.Fields(a.cmd)[1]) // takethis <id>
+			}
+			if want := []string{ids[0], ids[2]}; err != nil || !slices.Equal(got, want) {
+				t.Errorf("dnewslink: %v, the peer has %q, want %q\n%s", err, got, want, out)
+			}
+			wantGoneLog(t, out, 0, 1, 0)
+			for cmd, want := range map[string]int{"ARTICLE": 430, "HEAD": 430, "BODY": 430, "WHEREIS": 503} {
+				p := s.Peer(t)
+				if code, line, err := p.TryCmd("%s %s", cmd, ids[1]); err != nil || code != want {
+					t.Errorf("%s: %q, %v, want %d", cmd, line, err, want)
+				}
+				p.Close()
+			}
+			if out, err := s.TryRun("dreadart", ids[1]); err == nil || !strings.Contains(out, "badArtHeader") {
+				t.Errorf("dreadart: %v, want badArtHeader and an error:\n%s", err, out)
+			}
 		})
 	}
 }
