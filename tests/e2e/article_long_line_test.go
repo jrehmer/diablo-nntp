@@ -9,6 +9,9 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -261,6 +264,29 @@ func memoryBack(t *testing.T, s *Site, what string, r0, limit int64) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Errorf("%s: the memory of dreaderd and its forks grew by %d kB, want at most %d", what, d, limit)
+}
+
+// TestReaderFeedLongLineWriteError: when the overview cannot be written, the feed gets a 400 and the
+// connection ends, also after an article with a long line.
+func TestReaderFeedLongLineWriteError(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool})
+	groups := filepath.Join(s.Dir, "spool/group") // a file in its place: no overview can be opened
+	if err := os.RemoveAll(groups); err != nil {
+		t.Fatal(err)
+	}
+	s.WriteFile(t, "spool/group", "")
+	p := s.dialFrom(t, PeerIP)
+	id := msgID(t)
+	p.ExpectCmd(335, "IHAVE %s", id)
+	p.MustSend(client.Stuff(newArticle(id, "e2e.test", "long line", numberedLine(1<<20))))
+	p.ExpectStatus(400, "IHAVE without an overview")
+	p.Deadline = 10 * time.Second
+	if code, line, err := p.TryCmd("DATE"); err == nil {
+		t.Errorf("DATE after the 400: %d %q, want the connection closed", code, line)
+	} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		t.Error("the connection is still open after the 400")
+	}
 }
 
 // TestReaderFeedLargeHeaders: the overview takes a record of up to 512 KiB. An article with larger
