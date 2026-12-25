@@ -365,11 +365,23 @@ main(int ac, char **av)
 
     /*
      * The socket of -b must not be held by a log program, which the first
-     * log line starts: LoadDiabloConfig() can log one already.
+     * log line starts: LoadDiabloConfig() can log one already.  Options that
+     * take a value are named here, as the value of another option can begin
+     * with -b.
      */
     for (i = 1; i < ac; ++i) {
-	if (strncmp(av[i], "-b", 2) == 0 && (av[i][2] || i + 1 < ac))
-	    (void)fcntl(strtol(av[i][2] ? av[i] + 2 : av[i + 1], NULL, 0), F_SETFD, FD_CLOEXEC);
+	int opt = (av[i][0] == '-') ? av[i][1] : 0;
+	char *val;
+
+	if (opt == 0 || strchr("AbBCcDFhMNPprSsXx", opt) == NULL)
+	    continue;
+	val = av[i] + 2;
+	if (opt == 'S' && (*val == 'T' || *val == 'R'))
+	    ++val;		/* -ST#, -SR# */
+	if (*val == 0 && (val = av[++i]) == NULL)
+	    break;
+	if (opt == 'b')
+	    (void)fcntl(strtol(val, NULL, 0), F_SETFD, FD_CLOEXEC);
     }
 
     LoadDiabloConfig(ac, av);

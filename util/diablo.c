@@ -256,14 +256,23 @@ main(int ac, char **av)
 
     /*
      * The socket of -b must not be held by a log program, which the first
-     * log line starts: LoadDiabloConfig() can log one already.
+     * log line starts: LoadDiabloConfig() can log one already.  Options that
+     * take a value are named here, as the value of another option can begin
+     * with -b.
      */
     {
 	int i;
 
 	for (i = 1; i < ac; ++i) {
-	    if (strncmp(av[i], "-b", 2) == 0 && (av[i][2] || i + 1 < ac))
-		(void)fcntl(strtol(av[i][2] ? av[i] + 2 : av[i + 1], NULL, 0), F_SETFD, FD_CLOEXEC);
+	    int opt = (av[i][0] == '-') ? av[i][1] : 0;
+	    char *val;
+
+	    if (opt == 0 || strchr("AbBCceFhMNPpRrSTXx", opt) == NULL)
+		continue;
+	    if (*(val = av[i] + 2) == 0 && (val = av[++i]) == NULL)
+		break;
+	    if (opt == 'b')
+		(void)fcntl(strtol(val, NULL, 0), F_SETFD, FD_CLOEXEC);
 	}
     }
 
@@ -674,10 +683,28 @@ BecomeNews(void)
 }
 
 /*
+ * The master does not start: say why, once, and exit.  While it is still root
+ * the change to the user news has failed (LogUserFailed()).
+ */
+static void
+NotStarted(const char *why)
+{
+    if (geteuid() == 0) {
+	if (!DebugOpt || LOG_PERROR == 0)
+	    fprintf(stderr, "%s\n", why);	/* else syslog() writes it */
+	LogUserFailed("not started: %s", why);
+    } else {
+	fprintf(stderr, "%s\n", why);
+	logit(LOG_ERR, "not started: %s", why);
+    }
+    exit(1);
+}
+
+/*
  * The master cannot start: say why, and exit.  It has detached by then and
  * its stderr is /dev/null (unless -d), so the reason goes to the log too: as
  * news into the log that diablo.config names, or, when even that change of
- * user fails, as root into syslog (LogUserFailed()).
+ * user fails, as root into syslog.
  */
 static void
 StartFailed(const char *ctl, ...)
@@ -689,15 +716,7 @@ StartFailed(const char *ctl, ...)
     vsnprintf(why, sizeof(why), ctl, va);
     va_end(va);
     (void)BecomeNews();
-    if (geteuid() == 0) {
-	if (!DebugOpt || LOG_PERROR == 0)
-	    fprintf(stderr, "%s\n", why);	/* else syslog() writes it there */
-	LogUserFailed("not started: %s", why);
-    } else {
-	fprintf(stderr, "%s\n", why);
-	logit(LOG_ERR, "not started: %s", why);
-    }
-    exit(1);
+    NotStarted(why);
 }
 
 void
@@ -932,7 +951,7 @@ DiabloServer(int lfd)
 	const char *err = BecomeNews();
 
 	if (err != NULL)
-	    StartFailed("%s", err);
+	    NotStarted(err);	/* no second try: it would hide this reason */
     }
 
     if (DOpts.FeederBindHost != NULL &&
