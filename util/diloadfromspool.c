@@ -917,6 +917,7 @@ ScanSpoolFileNew(int fd, int bytes, int gmt, int iter, char *dpath, uint16 spool
 	const char *what;	/* what is wrong with the article */
 	const char *why = NULL;
 	int gz;
+	int haveBytes = 0;
 	int len;
 	int next;		/* where the next article starts */
 	char tail[TAILSIZE] = { 0 };
@@ -983,7 +984,7 @@ ScanSpoolFileNew(int fd, int bytes, int gmt, int iter, char *dpath, uint16 spool
 	artpos = artbase;
 	msgId[0] = 0;
 	newsgroups[0] = 0;
-	while (arthdrlen > 11) {
+	while (arthdrlen > 6) {
 	    int l;
 
 	    /*
@@ -1008,10 +1009,12 @@ ScanSpoolFileNew(int fd, int bytes, int gmt, int iter, char *dpath, uint16 spool
 		}
 	    }
 
-	    if (strncasecmp(artpos, "Message-ID:", 11) == 0) {
+	    if (l > 11 && strncasecmp(artpos, "Message-ID:", 11) == 0) {
 		diablo_strlcpynl(msgId, artpos + 11, l - 11, sizeof(msgId));
-	    } else if (strncasecmp(artpos, "Newsgroups:", 11) == 0) {
+	    } else if (l > 11 && strncasecmp(artpos, "Newsgroups:", 11) == 0) {
 		diablo_strlcpynl2(newsgroups, ',', artpos + 11, l - 11, sizeof(newsgroups));
+	    } else if (l > 6 && strncasecmp(artpos, "Bytes:", 6) == 0) {
+		haveBytes = 1;
 	    }
 	    arthdrlen -= l;
 	    artpos += l;
@@ -1021,6 +1024,9 @@ ScanSpoolFileNew(int fd, int bytes, int gmt, int iter, char *dpath, uint16 spool
 	    what = "no valid Message-ID in the article";
 	if (what == NULL) {
 	    History h = { 0 };
+	    /* the bytes behind the header lines, and without the "." line */
+	    int behind = ah.ArtLen - ah.ArtHdrLen;
+	    int end = behind - ((ah.StoreType & STORETYPE_WIRE) ? 3 : 0);
 
 	    h.hv = msgidhash(id);
 	    h.iter = iter;
@@ -1028,11 +1034,18 @@ ScanSpoolFileNew(int fd, int bytes, int gmt, int iter, char *dpath, uint16 spool
 	    h.exp = 100 + spoolobj;
 	    h.boffset = b;
 	    h.bsize = ah.StoreLen - 1;
-	    headOnly = 0;
-	    if (ah.ArtHdrLen == ah.ArtLen) {
+	    /*
+	     * An article from a header-only feed always has a Bytes: line,
+	     * as diablo refuses it without one, and seldom a body (a control
+	     * message can have one).  Without a body only the empty line is
+	     * there: LF, or CR LF in wire format.  Versions before 7.0 took
+	     * the other one too.  LF LF is a body of one empty line.  (Of
+	     * a plain article these bytes are in tail, not in artbase.)
+	     */
+	    headOnly = haveBytes && (end < 2 || (end == 2 &&
+		(gz ? artbase[ah.ArtHdrLen] : tail[TAILNEXT - 1 - behind]) == '\r'));
+	    if (headOnly)
 		h.exp |= EXPF_HEADONLY;
-		headOnly = 1;
-	    }
 	    cSize[0] = 0;
 	    if (ah.StoreType & STORETYPE_GZIP) {
 		h.bsize = ah.ArtLen + ah.HeadLen;

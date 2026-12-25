@@ -1896,7 +1896,7 @@ DoCommand(int ufd)
 			int cmdErr = 0;
 			if ((cmd = strtok(s2, " \t\n")) != NULL &&
 			    (opt = strtok(NULL, " \t\n")) != NULL) {
-			    if (SetCommand(fo, cmd, opt, &cmdErr) == 0) {
+			    if (SetCommand(fo, cmd, opt, &cmdErr) == 0 && cmdErr == 0) {
 				CheckConfigOptions(1);
 				fprintf(fo, "Set '%s' to '%s'\n", cmd, opt);
 			    } else if (cmdErr == 1) {

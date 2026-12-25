@@ -289,6 +289,7 @@ struct DiabloOpts {
     int ReaderCanLock;		/* readercanlock: CANLOCK_* */
     int ReaderSupersedeLock;	/* readersupersedelock: CANLOCK_*, or CANLOCK_INHERIT */
     int ReaderAutoAddToActive;
+    int ReaderControlAgeCheck;	/* readercontrolagecheck: feedermaxacceptage for control messages */
     int ReaderDetailLog;
     int RememberSecs;
     int FeederMaxAcceptAge;
