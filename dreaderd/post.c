@@ -1595,6 +1595,8 @@ NNPostResponse1(Connection *conn)
 		logit(LOG_ERR, "ihave(%s) unexpected reply: %s", conn->co_Desc->d_Id, buf);
 		conn->co_Flags |= COF_BROKEN;
 	    }
+	    if (code != 435 && code != 436)	/* not about this article */
+		forgetServerAddr(conn);
 
 	    MBFree(&conn->co_ArtBuf);
 
@@ -1712,6 +1714,8 @@ NNPostResponse2(Connection *conn)
 	    logit(LOG_ERR, "post(%s) unexpected reply: %s", conn->co_Desc->d_Id, buf);
 	    conn->co_Flags |= COF_BROKEN;
 	}
+	if (code != 235 && code != 435 && code != 436 && code != 437)
+	    forgetServerAddr(conn);		/* not about this article */
 	if (conn->co_SReq == NULL || conn->co_SReq->sr_CConn == NULL) {
 	    /* Client has gone away. we don't care any more */
 	    NNFinishSReq(conn, NULL, 0);

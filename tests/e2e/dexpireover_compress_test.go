@@ -316,9 +316,10 @@ func TestDexpireoverCompressGrownFile(t *testing.T) {
 // `dexpireover -y -z -v` says "Unable to compress", exits 1 and changes neither file. With a whole
 // gzip file of the data whose size is a multiple of 8192 (zlib's read buffer; a comment in the gzip
 // header fills it up), with one that has more bytes behind its end, and with the file of the
-// stopped run: it compresses the block again (so nothing of the old file stays) and exits 0,
-// the plain file is gone and OVER is as before. Last, both files with different data and
-// `dexpireover -a -y -R`: the .gz is gone and OVER is as before.
+// stopped run: `-y -z -n` says "1 files would be compressed" and exits 0, `-y -z -v` compresses the
+// block again (so nothing of the old file stays) and exits 0, the plain file is gone and OVER is as
+// before. Last, both files with different data and `dexpireover -a -y -R`: the .gz is gone and OVER
+// is as before.
 func TestDexpireoverCompressAfterInterrupt(t *testing.T) {
 	shim := preloadShim(t, "stop-after-gzip-rename",
 		strings.Replace(interruptOverviewRename, "_exit(77)", "_exit(real_rename(from, to) == 0 ? 77 : 78)", 1))
@@ -397,6 +398,10 @@ func compressAfterInterrupt(t *testing.T, shim, layout string, more int) {
 		writeOver(t, data, raw)
 		ageFile(t, data)
 		writeOver(t, data+".gz", gz)
+		out, err = s.TryRun("dexpireover", "-y", "-z", "-n")
+		if err != nil || strings.Contains(out, "Unable to compress") || !strings.Contains(out, "1 files would be compressed") {
+			t.Errorf("dexpireover -z -n after a stopped run, .gz of %d bytes: %v\n%s", len(gz), err, out)
+		}
 		out, err = s.TryRun("dexpireover", "-y", "-z", "-v")
 		if err != nil || !strings.Contains(out, "Compressed 1 files") {
 			t.Errorf("dexpireover -z after a stopped run, .gz of %d bytes: %v\n%s", len(gz), err, out)

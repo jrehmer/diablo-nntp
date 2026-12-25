@@ -54,6 +54,9 @@ dexpireover \- Diablo program to expire overview files for diablo reader side
 .B \-y
 ]
 [
+.B \-z
+]
+[
 .B \-C diablo.config
 ]
 [
@@ -276,8 +279,15 @@ Part of \-a.
 .PP
 .B \-z
 .PP
-Compress overview data files with gzip, as the Z option in dexpire.ctl
-allows.
+Compress overview data files with gzip, as the Z and F options in
+dexpire.ctl allow.
+This option can be given alone.
+Then no headers are expired.
+The group fields in the active file are not updated.
+Like every run, it removes data files that hold only articles outside the
+article range of the group.
+Without \-w it also removes the files of groups that are not in the active
+file.
 With readergrouphash hierarchy or hierarchy-full, a data file of
 a group X stays plain when its compressed name is also the data file name
 of a group X.gz, whether or not that group exists, by name or through a
@@ -298,9 +308,23 @@ It prints "Unable to compress" and exits with status 1.
 To remove both files, run dexpireover \-a \-R.
 It rewrites the group.
 Like every run with \-a, it also expires and resizes.
-Do not run it while a run with \-z is active.
 A group that dreaderd has open is not rewritten.
 Run the command again later.
+.PP
+While a file is compressed, the index of its group is locked.
+A rewrite with \-R must wait for this lock.
+So must a resize with \-s or \-a.
+Header expiry does not need to wait for it.
+Each wait lasts at most as long as \-l says.
+With \-l0 there is no time limit.
+\-R can wait twice: for the resize and for the data files.
+What cannot be locked in that time is left for a later run.
+Headers are still expired in such a run if \-a or \-y is given.
+For a resize that is left, dexpireover prints "file in use".
+With \-v0 it does not print this.
+For data files that are left, it prints "file in use" only with \-v3 or
+higher.
+The exit status stays 0 in these cases.
 
 .SH INTERRUPTING
 Generally speaking, you should not interrupt a running dexpireover.  Doing

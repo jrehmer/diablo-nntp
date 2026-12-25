@@ -308,7 +308,7 @@ sigAlarm(int sigNo)
 void Usage(char *progname)
 {
     fprintf(stderr, "Expire the reader header database\n");
-    fprintf(stderr, "dexpireover [-a] [-e] [-f active] [-l#] [-NB] [-n] [-O#] [-o] [-p#] [-R[R]] [-s] [-U] [-v#] [-w wildmat] [-x] [-y] [-C diablo.config] [-d[n]] [-V]\n");
+    fprintf(stderr, "dexpireover [-a] [-e] [-f active] [-l#] [-NB] [-n] [-O#] [-o] [-p#] [-R[R]] [-s] [-U] [-v#] [-w wildmat] [-x] [-y] [-z] [-C diablo.config] [-d[n]] [-V]\n");
     fprintf(stderr, "\t-a\t\tDo a standard header expire run (-NB -U -s -y)\n");
     fprintf(stderr, "\t-e\t\tExpire by checking a local spool\n");
     fprintf(stderr, "\t-f file\t\tSpecify the name of the active file\n");
@@ -448,7 +448,8 @@ main(int ac, char **av)
     }
 
     if (!UseExpireByDays && ResizeOpt <= 0 && !RewriteDataOpt &&
-			!UseExpireFromFile && !UseExpireBySpool && !OldGroups)
+			!UseExpireFromFile && !UseExpireBySpool && !OldGroups &&
+			!CompressDataOpt)
 	Usage(av[0]);
     /*
      * Read in the list of expired msgid hashes, if we are using it
@@ -945,6 +946,15 @@ groupGone(Group *group, const char *what)
 					group->gr_GroupName, what);
     group->gr_State |= GRF_GONE;
     group->gr_State &= ~GRF_MODIFIED;
+}
+
+/* How many article numbers one data file of the index holds. */
+static int
+overDataEntries(const OverHead *oh)
+{
+    int de = oh->oh_Version < 3 ? OD_HARTS : oh->oh_DataEntries;
+
+    return((de <= 0 || (de & (de - 1)) != 0) ? OD_HARTS : de);
 }
 
 /* Open the current index under the structural lock. The caller closes it. */
@@ -1487,7 +1497,7 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 		if ((fd = lockTempIndex(live)) < 0)
 		    continue;
 		/*
-		 * A running -z does not lock the index.  diablo_minigzip()
+		 * A running -z has the index locked shared.  diablo_minigzip()
 		 * keeps the plain data file locked until its copy has the
 		 * final name (D-593).  Without a plain file no -z runs.
 		 * The -z of before can have ended meanwhile and a new one
@@ -2584,6 +2594,25 @@ again:
 	 */
 	if (CompressDataOpt && strcmp(path + strlen(path) - 3, ".gz")) {
 	    OverExpire save;
+	    /*
+	     * -R replaces the data files under the exclusive lock of the index
+	     * and does not lock them: hold it shared until the compressed file
+	     * is in place and the plain one is gone (D-608).
+	     */
+	    int ovFd = openGroupOverview(group, &oh);
+
+	    if (ovFd < 0) {
+		if (VerboseOpt > 0)
+		    printf("Overview %s not compressed: over file replaced or not usable\n", path);
+		return;
+	    }
+	    if (overDataEntries(&oh) != dataEntries) {
+		/* -R changed the size of the data files since dataFileStale() */
+		if (VerboseOpt > 0)
+		    printf("Overview %s not compressed: the group was rewritten\n", path);
+		close(ovFd);
+		return;
+	    }
 	    (void)GetOverExpire(group->gr_GroupName, &save);
 	    if (DebugOpt)
 		printf("No .gz on %s artBase %lld\n", path, artBase);
@@ -2619,12 +2648,24 @@ again:
 			    printf("Overview %s compressing\n", path);
 		        }
 			if (!ForReal) {
-			    CompressEligible++;
+			    /* the check of the name that diablo_minigzip() makes */
+			    int rfd = open(path, O_RDONLY | O_NONBLOCK);
+
+			    snprintf(why, sizeof(why), "%s.gz", path);
+			    if (rfd < 0 || gzipNameFree(why, rfd, st.st_size) < 0)
+				printf("Unable to compress %s\n", path);
+			    else
+				CompressEligible++;
+			    if (rfd >= 0)
+				close(rfd);
 			} else {
 			    int r;
 			    lockTempFiles();
 			    if ((r = diablo_minigzip(path)) == 0) {
 				CompressedFiles++;
+			    } else if (r == 2) {
+				if (VerboseOpt > 0)
+				    printf("Overview %s not compressed: another run was here first\n", path);
 			    } else if (r > 0) {		/* grown meanwhile */
 				if (VerboseOpt > 0)
 				    printf("Overview %s not eligible for compression: over 64 MiB\n", path);
@@ -2636,6 +2677,7 @@ again:
 		    }
 		}
 	    }
+	    close(ovFd);
 	}
     }
 }
@@ -2737,9 +2779,7 @@ dataFileStale(Group *group, artno_t artBase, const char *path, int *dataEntries,
     fd = openGroupOverview(group, &oh);
     if (fd < 0)
 	return(-1);
-    de = oh.oh_Version < 3 ? OD_HARTS : oh.oh_DataEntries;
-    if (de <= 0 || (de & (de - 1)) != 0)
-	de = OD_HARTS;
+    de = overDataEntries(&oh);
     if (dataEntries)
 	*dataEntries = de;
     if (removeFile && ForReal) {

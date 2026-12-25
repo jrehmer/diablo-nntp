@@ -112,6 +112,7 @@ struct Connection {
 };
 void NNServerTerminate(Connection *conn);
 void NNFinishInterruptedSpool(Connection *conn);
+static void forgetServerAddr(Connection *conn) { (void)conn; }
 static int NReadServAct=2, NReadServers=1, NWriteServers, NWriteServAct;
 static int FastCopyOpt, ServersTerminated, finished;
 static ServReq *reads, *writes, **PSRead=&reads, **PSWrite=&writes;

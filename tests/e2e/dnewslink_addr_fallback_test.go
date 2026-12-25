@@ -122,6 +122,9 @@ lookup(gai_fn real, const char *node, const char *service, const struct addrinfo
     else
 	memset(&h, 0, sizeof(h));
     h.ai_flags |= AI_NUMERICHOST;
+#ifdef AI_ADDRCONFIG	/* glibc refuses a numeric ::1 with it on a machine without another IPv6 address */
+    h.ai_flags &= ~AI_ADDRCONFIG;
+#endif
     snprintf(buf, sizeof(buf), "%s", addrs);
     for (p = strtok_r(buf, ",", &save); p != NULL; p = strtok_r(NULL, ",", &save)) {
 	struct addrinfo *r = NULL, *a;
