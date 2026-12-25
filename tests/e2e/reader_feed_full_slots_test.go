@@ -266,35 +266,82 @@ func TestReaderWaitingSlotChanges(t *testing.T) {
 	}
 }
 
-// TestReaderWaitingSentAndClosed: three readers wait for the only slot (readerdnsqueue 3), send
-// a command too early and close their connections. Their places are free again although what
-// they sent is unread: at once on Linux and FreeBSD, after a minute at most elsewhere.
+// TestReaderWaitingSentAndClosed: readers that wait for the only slot send commands too early
+// and shut down their side of the connection. They keep their places, also when they only have
+// done sending (nc -N), and get their answers, until another reader needs a place: then the
+// oldest of them gives its own up. That holds for the limit of the queue (readerdnsqueue 3) and
+// for that of an address (maxconnperhost 3). Where dreaderd cannot see the close behind unread
+// data (neither Linux nor FreeBSD), it takes a minute.
 func TestReaderWaitingSentAndClosed(t *testing.T) {
-	_, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: limitsAccess, Config: oneSlot(map[string]string{"readerdnsqueue": "3"})})
+	for _, c := range []struct{ name, queue, closed, next string }{
+		{"queue", "3", "127.0.0.3", "127.0.0.4"},
+		{"address", "10", "127.0.0.5", "127.0.0.5"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, spool := spoolStore(t)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: limitsAccess, Config: oneSlot(map[string]string{"readerdnsqueue": c.queue})})
 
-	idle := openSessions(t, s, "127.0.0.1", 1)[0]
+			idle := openSessions(t, s, "127.0.0.1", 1)[0]
+			var ws []*waitingReader
+			for range 3 {
+				w := noGreeting(t, s, c.closed, 200*time.Millisecond)
+				fmt.Fprint(w.nc, "DATE\r\nQUIT\r\n")
+				if err := w.nc.(*net.TCPConn).CloseWrite(); err != nil {
+					t.Fatal(err)
+				}
+				w.stillWaiting(t, 400*time.Millisecond)
+				ws = append(ws, w)
+			}
+			wait := 90 * time.Second
+			if runtime.GOOS == "linux" || runtime.GOOS == "freebsd" {
+				wait = 3 * time.Second
+			}
+			var w *waitingReader
+			testkit.WaitFor(t, wait, "a place for a reader after three that waited have closed", func() bool {
+				nc, br, line, err := rawDialFrom(t, s.Addr, c.next, 500*time.Millisecond)
+				w = &waitingReader{c.next, nc, br}
+				return err != nil && line == ""
+			})
+			if lines, closed := readToClose(ws[0].nc, ws[0].br, 5*time.Second); !closed && len(lines) == 0 {
+				t.Errorf("the oldest reader that has closed: still connected without an answer")
+			}
+			ws[2].stillWaiting(t, 100*time.Millisecond)
+			idle.ExpectCmd(205, "QUIT")
+			for i, o := range ws[1:] {
+				lines, closed := readToClose(o.nc, o.br, 10*time.Second)
+				if len(lines) != 3 || !strings.HasPrefix(lines[0], "20") || !strings.HasPrefix(lines[1], "111 ") ||
+					!strings.HasPrefix(lines[2], "205 ") || !closed {
+					t.Errorf("reader %d, which has done sending: %q, closed %v; want a greeting, 111, 205 and the close", i+2, lines, closed)
+				}
+			}
+			w.greeted(t)
+		})
+	}
+}
+
+// TestReaderWaitingPipedLog: the general log is a program (path_generallog |prog), which the
+// main process starts anew after each fork. When a reader process dies while readers wait for a
+// slot, the log program started then does not get their connections: each of them is closed
+// after its QUIT.
+func TestReaderWaitingPipedLog(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: limitsAccess, Config: oneSlot(map[string]string{"path_generallog": "|/bin/cat"})})
+
+	openSessions(t, s, "127.0.0.1", 1)
+	var ws []*waitingReader
 	for range 3 {
-		w := noGreeting(t, s, "127.0.0.3", 200*time.Millisecond)
+		ws = append(ws, noGreeting(t, s, "127.0.0.3", 200*time.Millisecond))
+	}
+	signalReader(t, s, readerPids(t, s, 1)[0], syscall.SIGKILL)
+	ws[0].nc.SetReadDeadline(time.Now().Add(30 * time.Second)) // as in TestReaderWaitingSlotChanges
+	ws[0].br.Peek(1)
+	for i, w := range ws {
+		w.greeted(t)
 		fmt.Fprint(w.nc, "QUIT\r\n")
-		w.stillWaiting(t, 200*time.Millisecond)
-		defer w.nc.Close()
-		if w.nc.(*net.TCPConn).CloseWrite() != nil {
-			t.Fatal("cannot close the connection to dreaderd")
+		if lines, closed := readToClose(w.nc, w.br, 5*time.Second); len(lines) != 1 || !strings.HasPrefix(lines[0], "205 ") || !closed {
+			t.Errorf("reader %d after QUIT: %q, closed %v; want 205 and the close", i+1, lines, closed)
 		}
 	}
-	wait := 90 * time.Second
-	if runtime.GOOS == "linux" || runtime.GOOS == "freebsd" {
-		wait = 5 * time.Second
-	}
-	var w *waitingReader
-	testkit.WaitFor(t, wait, "a place for a reader after three that waited have closed", func() bool {
-		nc, br, line, err := rawDialFrom(t, s.Addr, "127.0.0.4", 500*time.Millisecond)
-		w = &waitingReader{"127.0.0.4", nc, br}
-		return err != nil && line == ""
-	})
-	idle.ExpectCmd(205, "QUIT")
-	w.greeted(t)
 }
 
 // TestReaderWaitingPaused: drcmd pause gives the readers that wait for a slot the 400 a new
