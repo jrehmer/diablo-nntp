@@ -3,7 +3,10 @@ package e2e
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -53,6 +56,44 @@ func TestDeepRevDamagedSpoolHeader(t *testing.T) {
 				}
 				p.Close()
 			}
+		})
+	}
+}
+
+// TestArticleWithoutSpoolHeader (D-653): an article stored before November 2001 has no header in
+// front of it in the spool file, so its fifth letter stands where the flag of a compressed article is
+// now. With "Path:", "From:" or "Newsgroups:" first that looked like the flag, and diablo answered
+// 430; with "Subject:" it does not. diablo must give the article, its header and its body.
+func TestArticleWithoutSpoolHeader(t *testing.T) {
+	for _, first := range []string{"Path: e2e.peer!not-for-mail", "From: E2E Test <e2e@example.invalid>", "Newsgroups: e2e.test", "Subject: old"} {
+		t.Run(first[:4], func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, Setup: PrimeHostCache})
+			id, hist := msgID(t), filepath.Join(s.Dir, "dhistory")
+			head, body := []string{first, "Message-ID: " + id}, []string{"body of " + id}
+			var text []byte
+			for _, l := range slices.Concat(head, []string{""}, body) {
+				text = append(text, l+"\n"...)
+			}
+			rebuildWrite(t, s, fmt.Sprintf("D.%08x/B.0001", rebuildSlot()), append(text, 0))
+			if _, stderr, exit := rebuildRun(t, s, s.Dir, "-a", "-f", "-q", "-F", hist); exit != 0 || stderr != "" {
+				t.Fatalf("setup: diloadfromspool: exit status %d, %q", exit, stderr)
+			}
+			rebuildStart(t, s)
+			p := s.Peer(t)
+			p.Strict = false
+			for _, c := range []struct {
+				cmd  string
+				code int
+				want []string
+			}{{"ARTICLE", 220, slices.Concat(head, []string{""}, body)}, {"HEAD", 221, head}, {"BODY", 222, body}} {
+				code, line := p.Cmd("%s %s", c.cmd, id)
+				if code != c.code {
+					t.Errorf("%s: %q, want %d", c.cmd, line, c.code)
+				} else if got := p.ReadDotLines(); !slices.Equal(got, c.want) {
+					t.Errorf("%s gives %q, want %q", c.cmd, got, c.want)
+				}
+			}
+			p.ExpectCmd(205, "QUIT")
 		})
 	}
 }

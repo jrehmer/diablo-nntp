@@ -63,6 +63,7 @@ TestArticleTypes 1.79
 TestArticleTypesCRLF 0.03
 TestArticleTypesRoutedByArttypes 0.04
 TestArticleTypeStateNotCarriedOver 0.04
+TestArticleWithoutSpoolHeader 0.11
 TestAuthFailedNoStatusLine 0.07
 TestAuthRefusalFullCode 0.08
 TestAuthTimeoutNetRemoteNoAccept 0.00
