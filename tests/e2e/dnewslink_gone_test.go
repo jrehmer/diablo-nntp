@@ -240,7 +240,7 @@ func TestDnewslinkBadPlaceCompressed(t *testing.T) {
 	const id = "<place@e2e.test>"
 	art := "Message-ID: " + id + "\nFrom: a@e2e.test\nSubject: old\n\nbody of " + id + "\n"
 	// its last 24 octets, with the NUL, start as a spool header does
-	first := "Message-ID: <first@e2e.test>\nFrom: a@e2e.test\nSubject: first\n\nfirst " + "\xff\x99" + strings.Repeat("x", 20) + "\n"
+	first := "Message-ID: <first@e2e.test>\nFrom: a@e2e.test\nSubject: first\n\nfirst " + "\xff\x99\x01\x18" + strings.Repeat("x", 18) + "\n"
 	var gz bytes.Buffer
 	z := gzip.NewWriter(&gz)
 	if _, err := z.Write([]byte(art)); err != nil {
