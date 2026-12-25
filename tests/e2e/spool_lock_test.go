@@ -181,8 +181,9 @@ expire * trad
 
 // TestFeederCorruptSpoolHeader: a compressed article whose spool header has a bad length
 // (ArtLen far too large, so large that the buffer size wraps, or not matching the history
-// entry; HeadLen not the header's size; ArtHdrLen above ArtLen) is refused with 430 and logged, without sizing a
-// buffer from it, and the connection keeps serving. **Fails** on main and before this fix:
+// entry; HeadLen not the header's size; ArtHdrLen above ArtLen) or a wrong magic octet, or is overwritten
+// with one of two texts that do not begin with a header line, is refused with 430 and logged, without
+// sizing a buffer from it, and the connection keeps serving. **Fails** on main and before this fix:
 // no check, so the buffer size wrapped (ArtLen 0xfffffff0 allocated 10 bytes and the
 // article was inflated into it) or HeadLen copied past the header. With only ArtHdrLen unchecked (until
 // 8675e980) BODY read behind the buffer and the child crashed.
@@ -228,12 +229,22 @@ func TestFeederCorruptSpoolHeader(t *testing.T) {
 		{"HeadLen 200", 3, []byte{200}, "headlen 200"},
 		{"ArtHdrLen above ArtLen", 8, binary.NativeEndian.AppendUint32(nil, artLen+1), "arthdrlen " + strconv.Itoa(int(artLen+1))},
 		{"ArtHdrLen 1 GB", 8, binary.NativeEndian.AppendUint32(nil, 1<<30), "arthdrlen 1073741824"},
+		{"HeadLen a letter", 3, []byte("h"), "headlen 104"},
+		{"first magic octet", 0, []byte(":"), "headlen 24"},
+		{"second magic octet", 1, []byte("a"), "headlen 24"},
+		{"both magic octets", 0, []byte("Pa"), "headlen 24"},
+		{"both magic octets, a letter and a colon", 0, []byte("P:"), "headlen 24"},
+		{"a letter and a colon, and HeadLen", 0, []byte{'P', ':', hdr[2], 'h'}, "headlen 104"},
+		{"text over all of it", 0, []byte("hello world, hello world"), "headlen 108"},
+		{"text over all of it, a colon first", 0, []byte(":a word of the other one"), "headlen 119"},
+		{"first magic octet and HeadLen", 0, []byte{'P', hdr[1], hdr[2], 'h'}, "headlen 104"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := f.WriteAt(tc.val, tc.off); err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _, _ = f.WriteAt(hdr, 0) }()
+			before := len(s.ReadFile(t, "log/general.log"))
 			c := s.Peer(t)
 			c.ExpectCmd(430, "ARTICLE %s", a)
 			c.ExpectCmd(430, "BODY %s", a)
@@ -241,7 +252,7 @@ func TestFeederCorruptSpoolHeader(t *testing.T) {
 				t.Errorf("ARTICLE %s after the refused one: body %q", b, got)
 			}
 			c.ExpectCmd(205, "QUIT")
-			if log := s.ReadFile(t, "log/general.log"); !strings.Contains(log, "corrupt spool header") || !strings.Contains(log, tc.logline) {
+			if log := s.ReadFile(t, "log/general.log")[before:]; !strings.Contains(log, "corrupt spool header") || !strings.Contains(log, tc.logline) {
 				t.Errorf("general.log has no \"corrupt spool header ... %s\" line:\n%s", tc.logline, log)
 			}
 		})

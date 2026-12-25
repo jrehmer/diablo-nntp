@@ -1,0 +1,2 @@
+- `dreaderd`: an XPAT with a long pattern over articles with very large headers no longer keeps the other clients of its reader process waiting for seconds. It gives them a turn after a bounded amount of matching, not only after 50 articles. The reply is the same (D-645).
+- `dreaderd`: XPAT matches a header that goes over several lines as XHDR and HDR show it, on one line. Before, `XPAT Subject 1- one two` did not list an article whose Subject is folded between the two words (D-647).

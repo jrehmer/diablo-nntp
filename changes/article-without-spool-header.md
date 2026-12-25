@@ -1,0 +1,1 @@
+- `diablo` no longer answers 430 for articles that are stored without a spool header (before November 2001) and begin with a line such as `Path:`, `From:` or `Newsgroups:`. Release 7.0 took them for compressed ones.

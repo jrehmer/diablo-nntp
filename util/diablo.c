@@ -6505,6 +6505,8 @@ int
 MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSize, int *compressedFormat)
 {
     SpoolArtHdr tah = { 0 };
+    const char *text = (const char *)&tah;
+    int i = 0;
 
     /* 
      * Fetch the spool header for the article, this tells us how it was
@@ -6517,36 +6519,33 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
         return(-1);
     }
 
-    *compressedFormat = (tah.StoreType & STORETYPE_GZIP) ? 1 : 0;
+    /*
+     * An article stored without a spool header (before November 2001)
+     * begins with the name of its first header line, and a letter of it
+     * can look like the flag, as in "Path:".  It has no NUL.  A spool
+     * header always has some, also a damaged one that begins with "P:".
+     */
+    while (i < (int)sizeof(tah) && text[i] > ' ' && text[i] < 0x7f && text[i] != ':')
+	++i;
+    *compressedFormat = (tah.StoreType & STORETYPE_GZIP) != 0 &&
+			(memchr(text, 0, sizeof(tah)) != NULL ||
+			 (i < (int)sizeof(tah) && (i == 0 || text[i] != ':')));
 
     if (*compressedFormat) {
 	char *p;
 	off_t zoff = h->boffset + sizeof(SpoolArtHdr);
-	int hashdr = 1;
-
-	if ((uint8)tah.Magic1 != STORE_MAGIC1 &&
-					(uint8)tah.Magic2 != STORE_MAGIC2) {
-	    hashdr = 0;
-	    zoff = h->boffset;
-	    tah.Magic1 = STORE_MAGIC1;
-	    tah.Magic2 = STORE_MAGIC2;
-	    tah.HeadLen = sizeof(tah);
-	    tah.ArtLen = h->bsize;
-	    tah.ArtHdrLen = h->bsize;
-	    tah.StoreLen = h->bsize;
-	    tah.StoreType = STORETYPE_GZIP;
-	}
 
 	/*
 	 * The spool header is data from disk: check it before it sizes
 	 * the buffer the article is inflated into.  A stored article's
 	 * history size is its uncompressed length plus this header.
 	 */
-	if (tah.HeadLen != sizeof(SpoolArtHdr) ||
+	if (tah.Magic1 != STORE_MAGIC1 || tah.Magic2 != STORE_MAGIC2 ||
+	    tah.HeadLen != sizeof(SpoolArtHdr) ||
 	    tah.ArtLen == 0 || tah.ArtLen >= SPOOL_MAX_FILE_SIZE ||
 	    tah.ArtHdrLen > tah.ArtLen ||	/* SendArticle() uses it */
-	    (hashdr && (size_t)tah.ArtLen + sizeof(SpoolArtHdr) !=
-						(size_t)(uint32)h->bsize)
+	    (size_t)tah.ArtLen + sizeof(SpoolArtHdr) !=
+						(size_t)(uint32)h->bsize
 	) {
 	    logit(LOG_ERR, "corrupt spool header in %s@%d: headlen %d arthdrlen %u artlen %u, history size %d\n",
 		fname, (int)h->boffset, (int)tah.HeadLen,
