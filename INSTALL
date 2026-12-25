@@ -178,9 +178,9 @@ Up to 7.0-REL all of these files were owned by news.  At such a site "make
 install" shows a list of the owners and modes that would change, and asks whether
 to change them.  If you only press Enter, it does not change them.  Without a
 terminal it does not ask and does not change them.  The installation still sets
-the mode of dbin, adm, samples and man to 755, as before.  Files in dbin and adm that do
-not come from Diablo are listed separately and are never changed.  Two more
-commands (use gmake on illumos):
+the mode of dbin, adm, samples and man to 755, as before.  Files in dbin and adm
+that do not come from Diablo are listed separately and are never changed.  Two
+more commands (use gmake on illumos):
 
 	make show-owners	(only shows the list; can be run before an upgrade)
 	make set-owners		(shows the list and makes the changes)
