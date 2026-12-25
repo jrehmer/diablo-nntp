@@ -602,6 +602,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-602](#d-602-a-423-for-an-article-number-changes-the-current-article-number) | Low | A 423 for an article number changes the current article number | open |
 | [D-603](#d-603-diloadfromspool--tb-leaves-out-the-spool-directory-that-holds-the-time) | Low | diloadfromspool -tb leaves out the spool directory that holds the time | open |
 | [D-611](#d-611-a-spool-server-that-always-closes-without-a-reply-is-asked-without-an-end) | Low | A spool server that always closes without a reply is asked without an end | open |
+| [D-619](#d-619-path-and-xref-differ-between-the-spool-server-and-the-reader-cache-in-two-rare-cases) | Low | `Path:` and `Xref:` differ between the spool server and the reader cache in two rare cases | open |
 
 Feature requests are at the end: [F-01 Cancel-Lock](#f-01-cancel-lock-rfc-8315), [F-02 configure script](#f-02-configure-script-for-the-build-options), [F-03 refeed a whole spool](#f-03-refeed-a-whole-spool-to-another-server), [F-04 NoCeM notices](#f-04-nocem-notices), [F-05 init scripts](#f-05-init-scripts-and-adm-script-replacements), [F-06 Perl authentication](#f-06-perl-authentication-for-dreaderd), [F-07 POST as an injecting agent](#f-07-dreaderd-post-as-an-rfc-55365537-injecting-agent), [F-08 smaller overview](#f-08-smaller-overview-overview-fields-only-one-copy-per-article).
 
@@ -3434,6 +3435,10 @@ Plan: round the time of `-tb` down to the ten minutes of its spool directory.
 ### D-611 A spool server that always closes without a reply is asked without an end
 When a spool server closes the connection after ARTICLE, HEAD or WHEREIS without any reply, `NNServerTerminate()` (`dreaderd/server.c`) puts the request back, and it is sent again over the next connection. That is meant for a server that is being restarted: the request waits for it. Triggering input: a server that closes there each time, for example one that ends at a damaged article. Who: the client that asked, and the other clients of the same reader process, whose requests wait until the next connection is made. Crash: none. Effect: shown in a run: no answer to the client, and the server was asked 9 times in 45 seconds. The same in 7.0-REL. Effort: S.
 Plan: a limit by time or by number that is well above what a restart needs; then the next spool server, or the 430 or 423.
+
+### D-619 `Path:` and `Xref:` differ between the spool server and the reader cache in two rare cases
+dreaderd puts the cluster name into `Path:` and `Xref:` at two places: in `NNSpoolResponse2()` (`dreaderd/spool.c`) when the article comes from the spool server, and in `DumpArticleFromCache()` (`dreaderd/cache.c`) when it comes from the reader cache. The two decide differently in two cases. (1) `Path:` holds only the cluster name and the line ends in a bare LF: the first one leaves the line as it is, the second one makes `name!name` of it. (2) There is a NUL in the host name of `Xref:`: the first one stops there and leaves the line, the second one replaces the host name. Triggering input: such an article, asked for twice with `readercache on`. Who: nobody with articles of usual software. Crash: none. Effect: the first and the second reply differ in this line. The same in 7.0-REL. By reading, not run. Effort: S.
+Plan: the same condition at both places, and a test that compares the two replies byte for byte.
 
 ## Feature requests
 
