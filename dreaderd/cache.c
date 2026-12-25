@@ -613,7 +613,6 @@ DumpArticleFromCache(Connection *conn, const char *map, int size, int grpIter, a
     int b = 0;
     int inHeader = 1;
     int nonl = 0;
-    char line[8192];
     char *vserver;
     char *buf;
     char *eol;
@@ -680,7 +679,6 @@ DumpArticleFromCache(Connection *conn, const char *map, int size, int grpIter, a
 	 * Do some header rewriting for virtual servers
 	 */
 
-	*line = '\0';
 	buf = (char *)&map[b];
 	ch = tolower((unsigned char)*buf);
 
@@ -693,7 +691,7 @@ DumpArticleFromCache(Connection *conn, const char *map, int size, int grpIter, a
 	while (eol > buf && (eol[-1] == '\r' || eol[-1] == '\n'))
 	    eol--;
 
-	if (inHeader && *vserver && eol - buf >= 5 &&
+	if (yes && inHeader && *vserver && eol - buf >= 5 &&
 		!conn->co_Auth.dr_VServerDef->vs_NoXrefHostUpdate &&
 		ch == 'x' && strncasecmp(buf, "Xref:", 5) == 0) {
 	    char *ptr;
@@ -707,21 +705,14 @@ DumpArticleFromCache(Connection *conn, const char *map, int size, int grpIter, a
 		ptr++;
 	    /* ptr should point to first group name */
 	    if (ptr < eol) {
-		int len;
-		int e;
-
-		/* the value is cut to what fits after the cluster name, with CRLF and NUL */
-		e = snprintf(line, sizeof(line), "Xref: %s ", vserver);
-		len = eol - ptr;
-		if (len > (int)sizeof(line) - e - 3)
-		    len = (int)sizeof(line) - e - 3;
-		memcpy(&line[e], ptr, len);
-		line[e + len] = '\0';
-		strcat(line, "\r\n");
+		/* the rest of the line goes out as it came, its line end too */
+		MBPrintf(&conn->co_TMBuf, "Xref: %s ", vserver);
+		MBWrite(&conn->co_TMBuf, ptr, map + i - ptr);
+		yes = 0;	/* the line is written */
             }
 
 	}
-	if (inHeader && *vserver && ch == 'p' && eol - buf >= 5 &&
+	if (yes && inHeader && *vserver && ch == 'p' && eol - buf >= 5 &&
 		!conn->co_Auth.dr_VServerDef->vs_NoReadPath &&
 				strncasecmp(buf, "Path:", 5) == 0) {
 	    char *ptr;
@@ -733,26 +724,15 @@ DumpArticleFromCache(Connection *conn, const char *map, int size, int grpIter, a
 	    if (ptr < eol && (eol - ptr <= vsl ||
 				strncmp(vserver, ptr, vsl) ||
 				ptr[vsl] != '!')) {
-		int len;
-		int e;
-
-		/* the value is cut to what fits after the cluster name, with CRLF and NUL */
-		e = snprintf(line, sizeof(line), "Path: %s!", vserver);
-		len = eol - ptr;
-		if (len > (int)sizeof(line) - e - 3)
-		    len = (int)sizeof(line) - e - 3;
-		memcpy(&line[e], ptr, len);
-		line[e + len] = '\0';
-		strcat(line, "\r\n");
+		/* the rest of the line goes out as it came, its line end too */
+		MBPrintf(&conn->co_TMBuf, "Path: %s!", vserver);
+		MBWrite(&conn->co_TMBuf, ptr, map + i - ptr);
+		yes = 0;	/* the line is written */
             }
 	}
 
-	if (yes) {
-	    if (*line)
-		MBWrite(&conn->co_TMBuf, line, strlen(line));
-	    else
-		MBWrite(&conn->co_TMBuf, map + b, i - b);
-	}
+	if (yes)
+	    MBWrite(&conn->co_TMBuf, map + b, i - b);
 
 	if (inHeader && blank)
 	    inHeader = 0;
