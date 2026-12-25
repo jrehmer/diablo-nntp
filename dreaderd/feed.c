@@ -279,6 +279,9 @@ ArtMaxLineName(int posted)
 
     if (ArtMaxLine(posted) == INT_MAX / 2)
 	return("no longer line can be taken");
+    if (r < CLIENT_MAXLINE && (posted || f < CLIENT_MAXLINE))
+	return(posted ? "the minimum, a larger readermaxartsize in diablo.config raises it" :
+	    "the minimum, a larger feedermaxartsize in diablo.config raises it");
     return((posted || r > f) ? "limit set by readermaxartsize in diablo.config" :
 	"limit set by feedermaxartsize in diablo.config");
 }

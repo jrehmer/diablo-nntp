@@ -1419,7 +1419,7 @@ NNServerTerminate(Connection *conn)
 	    conn->co_Desc->d_Type == THREAD_SPOOL)
 	logit(LOG_ERR, "spool server %s: the reply for %s has a line longer than %d bytes, closing it (%s)",
 	    conn->co_Desc->d_Id, conn->co_SReq->sr_MsgId, conn->co_RMBuf.mh_MaxLine,
-	    (conn->co_RMBuf.mh_MaxLine < ArtMaxLine(0)) ? "limit for a line before the article" :
+	    (conn->co_Func == NNSpoolResponse1 || conn->co_Func == NNGetLocal1) ? "limit for a line before the article" :
 	    ArtMaxLineName(0));
     if ((sreq = conn->co_SReq) && sreq->sr_CConn && sreq->sr_SpoolOutput) {
 	/* Keep the closing spool unavailable while NNFinishSReq resumes

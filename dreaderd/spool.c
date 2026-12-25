@@ -12,12 +12,12 @@
 Prototype void NNSpoolCommand1(Connection *conn);
 Prototype void NNFinishInterruptedSpool(Connection *conn);
 
-void NNSpoolResponse1(Connection *conn);
+Prototype void NNSpoolResponse1(Connection *conn);
 void NNSpoolResponse2(Connection *conn);
 void NNSpoolResponse3(Connection *conn);
 void NNSpoolResponseScrap(Connection *conn);
 void NNSpoolHdrResponse(Connection *conn);
-void NNGetLocal1(Connection *conn);
+Prototype void NNGetLocal1(Connection *conn);
 
 /* Bound a fallback HEAD as a whole, not just each backend response line. */
 #define HDR_MSGID_MAX_BYTES (1024 * 1024)
