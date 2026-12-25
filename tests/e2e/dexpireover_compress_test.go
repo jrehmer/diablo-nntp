@@ -190,8 +190,8 @@ HOLD(open64)
 
 // TestDexpireoverCleanupNextCompression (D-593): the clean-up of a run without -z must not take the
 // temporary file of a new compression for the one that it has found. Setup: compressSite(). A
-// first `-z` has written its temporary file and has removed the plain file (here both are put in
-// place by hand); a preloaded open() holds `dexpireover -y -v` right after it found no plain
+// temporary file is there and no plain file (put in place by hand; a single -z does not leave
+// this, it renames the temporary file first); a preloaded open() holds `dexpireover -y -v` right after it found no plain
 // file. Then the first temporary file goes away, the plain file is back (a late article makes
 // dreaderd write it again), and a second `dexpireover -y -z -v` is held just before it gives its
 // compressed file the final name. Expected: the clean-up exits 0 and leaves the temporary file of
