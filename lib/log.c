@@ -209,14 +209,13 @@ openLog(LogInfo *LI)
 	} else if (**LI->Pat == '|') {
 	    Fname = PatLogExpand(*LI->Pat);
 	    if (LI->Fd == NULL || strcmp(Fname, LI->Fname) != 0) {
-		if (LI->Fd != NULL) {
-		    CloseLog(LI, 1);
-		} else if (LI->Pid > 0 &&
+		if (LI->Fd == NULL && LI->Pid > 0 &&
 				waitpid(LI->Pid, NULL, WNOHANG) == 0) {
 		    /* it reads no more (VLog()) but still runs */
 		    LI->UseSyslog = 1;
 		    return;
 		}
+		CloseLog(LI, 1);
 		strncpy(LI->Fname, Fname, sizeof(LI->Fname) - 1);
 		LI->Fname[sizeof(LI->Fname) - 1] = '\0';
 		openProg(LI, Fname + 1);
@@ -366,8 +365,6 @@ CloseLog(LogInfo *LI, int killit)
 {
     if (LI == NULL)
 	LI = &GeneralLog;
-    if (LI->UseSyslog)
-	closelog();
     LI->UseSyslog = 0;	/* the next line looks at LI->Pat again: openLog() */
     if (LI->Fd != NULL) {
 	pid_t pid = -1;

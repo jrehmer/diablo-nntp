@@ -344,6 +344,28 @@ func TestFeederConnectionLogProgramEnds(t *testing.T) {
 	}
 }
 
+// TestFeederFlushKeepsSyslogName (D-656): the program of the incoming log closes its input after one
+// line and runs on, so the next lines of the main process are in syslog, with the name diablo, also
+// after "dicmd flush", which closes the log. Before, syslog had forgotten the name then.
+func TestFeederFlushKeepsSyslogName(t *testing.T) {
+	so, dir := preloadShim(t, "syslogfile", syslogFileSource), t.TempDir()
+	log, sys := filepath.Join(dir, "log"), filepath.Join(dir, "syslog")
+	prog := pgpvScript(t, dir, "logprog", "read -r l; exec <&-", "echo \"diablo: $l\" >> "+log, "sleep 15")
+	s := NewSite(t, SiteOptions{Env: []string{lockFaultEnv(so), "SYSLOG_FILE=" + sys},
+		Config: map[string]string{"path_incominglog": "|" + prog}})
+	p := s.Peer(t)
+	for i, file := range []string{log, sys, sys} {
+		if i == 2 {
+			s.Dicmd(t, "flush")
+		}
+		line := regexp.MustCompile("(?m)^diablo: .* \\+ " + regexp.QuoteMeta(feedQueueArticle(t, p)))
+		if !outqWithin(10*time.Second, func() bool { b, _ := os.ReadFile(file); return line.Match(b) }) {
+			b, _ := os.ReadFile(sys)
+			t.Errorf("article %d: no line like %q in %s; syslog:\n%s", i+1, line, file, b)
+		}
+	}
+}
+
 // TestReaderGeneralLogOwner (D-541): dreaderd started as root, without a general log, creates
 // one that is owned by news, so that it can open it again as the user news. Needs root and a user news.
 func TestReaderGeneralLogOwner(t *testing.T) {

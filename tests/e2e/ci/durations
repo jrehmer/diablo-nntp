@@ -773,6 +773,7 @@ TestFeederCorruptSpoolHeader 0.06
 TestFeederDeadHistoryNotReplaced 48.23
 TestFeederDroppedXrefDotLine 2.78
 TestFeederExitWithoutCleanupIsQuick 0.03
+TestFeederFlushKeepsSyslogName 5.31
 TestFeederFullDiskBacksOff 10.18
 TestFeederGroupdefMaxsize 0.31
 TestFeederFullDiskCountsWriteFailuresInARow 19.58
