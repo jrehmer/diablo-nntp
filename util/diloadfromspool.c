@@ -816,7 +816,7 @@ spoolArtStart(const char *p, int left)
  *		   writes it, whose lengths fit each other and the file, and a
  *		   NUL at its end.  Returns NULL if there is one, with its
  *		   header in *ah, the offset after its NUL in *next and its
- *		   end in tail[TAILSIZE], else what is wrong (and *why).
+ *		   end in tail[TAILSIZE], else what is wrong (*why: read error).
  */
 static const char *
 spoolArtBad(int fd, int bytes, int b, SpoolArtHdr *ah, int *next, char *tail, const char **why)
@@ -824,6 +824,7 @@ spoolArtBad(int fd, int bytes, int b, SpoolArtHdr *ah, int *next, char *tail, co
     static const uint8 start[4] = {
 	STORE_MAGIC1, STORE_MAGIC2, STOREAPI_REVISION, sizeof(SpoolArtHdr)
     };
+    const char *err = NULL;	/* why what follows cannot be read */
     uint32 left = bytes - b;
     int gz;
     int i;
@@ -831,7 +832,6 @@ spoolArtBad(int fd, int bytes, int b, SpoolArtHdr *ah, int *next, char *tail, co
 
     bzero(ah, sizeof(*ah));
     if (spoolPeek(fd, ah, n, b) != n) {
-	LoadFailed = 1;
 	*why = readError();
 	return("cannot read the article header");
     }
@@ -854,19 +854,19 @@ spoolArtBad(int fd, int bytes, int b, SpoolArtHdr *ah, int *next, char *tail, co
     n = TAILNEXT + ((left < 2) ? left : 2);
     if (spoolPeek(fd, tail, n, *next - TAILNEXT) != n) {
 	if (spoolPeek(fd, tail, TAILNEXT, *next - TAILNEXT) != TAILNEXT) {
-	    LoadFailed = 1;
 	    *why = readError();
 	    return("cannot read the end of the article");
 	}
 	/*
-	 * The next article can be gone (taken back) or unreadable, which is
-	 * found out in its own turn.  This one is whole then if text stands
-	 * before its NUL: a newline, and no zero as in an article header.
+	 * What follows was taken back, so the file ends here, or it cannot be
+	 * read: then only the end of this article tells whether it is whole.
+	 * What follows is reported in its own turn.
 	 */
-	if (spoolPeek(fd, tail + TAILNEXT, n - TAILNEXT, *next) != n - TAILNEXT &&
-		tail[TAILNEXT - 2] == '\n' &&
-		memchr(tail, 0, TAILNEXT) == tail + TAILNEXT - 1)
+	if ((i = spoolPeek(fd, tail + TAILNEXT, n - TAILNEXT, *next)) != n - TAILNEXT) {
+	    if (i < 0)
+		err = readError();
 	    memcpy(tail + TAILNEXT, start, 2);	/* as if it were there */
+	}
     }
     if (tail[TAILNEXT - 1] != 0)
 	return("no NUL after the article");
@@ -882,16 +882,19 @@ spoolArtBad(int fd, int bytes, int b, SpoolArtHdr *ah, int *next, char *tail, co
      * ones can also be text.  The data of a compressed article tell by
      * themselves.
      */
-    if (gz || spoolArtStart(tail + TAILNEXT, left))
+    if (gz || (err == NULL && spoolArtStart(tail + TAILNEXT, left)))
 	return(NULL);
     for (i = 0; i + (int)sizeof(start) < TAILNEXT - 1; ++i) {
 	int type = (uint8)tail[i + sizeof(start)] & ~STORETYPE_GZIP;
 
 	if (memcmp(tail + i, start, sizeof(start)) == 0 &&
 		(type == STORETYPE_TEXT || type == STORETYPE_WIRE))
-	    return("the article is cut off");
+	    break;
     }
-    return((tail[TAILNEXT - 2] == '\n') ? NULL : "the article is cut off");
+    if (i + (int)sizeof(start) == TAILNEXT - 1 && tail[TAILNEXT - 2] == '\n')
+	return(NULL);
+    *why = err;
+    return(err ? "cannot tell whether the article is whole" : "the article is cut off");
 }
 
 void
@@ -922,6 +925,7 @@ ScanSpoolFileNew(int fd, int bytes, int gmt, int iter, char *dpath, uint16 spool
 	 * feeder takes its articles again when a peer offers them.
 	 */
 	if ((what = spoolArtBad(fd, bytes, b, &ah, &next, tail, &why)) != NULL) {
+	    LoadFailed |= (why != NULL);
 	    artFailed(dpath, spoolobj, b, 1, what, why);
 	    break;
 	}
