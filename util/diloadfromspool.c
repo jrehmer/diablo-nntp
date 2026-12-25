@@ -865,7 +865,9 @@ spoolArtBad(int fd, int bytes, int b, SpoolArtHdr *ah, int *next, char *tail, co
 	if ((i = spoolPeek(fd, tail + TAILNEXT, n - TAILNEXT, *next)) != n - TAILNEXT) {
 	    if (i < 0)
 		err = readError();
-	    memcpy(tail + TAILNEXT, start, 2);	/* as if it were there */
+	    if (i < 1)		/* what is missing, as if it were there */
+		tail[TAILNEXT] = start[0];
+	    tail[TAILNEXT + 1] = start[1];
 	}
     }
     if (tail[TAILNEXT - 1] != 0)

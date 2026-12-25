@@ -896,14 +896,14 @@ func TestHistoryRebuildFileCut(t *testing.T) {
 					text := rebuildText(id, c.head...) + c.end
 					arts, size = append(arts, rebuildArt(text, c.gz)), append(size, 24+len(text))
 				}
-				at, from := len(arts[0]), len(arts[0])
+				at, from, what := len(arts[0]), len(arts[0]), "cannot read the article header: "
 				found := map[int]string{0: "B.0001", 2: "B.0002"}
 				if how == "read error" && c.end != "" {
-					from, found = 0, map[int]string{2: "B.0002"}
+					from, what, found = 0, "cannot tell whether the article is whole: ", map[int]string{2: "B.0002"}
 				}
-				failed := fmt.Sprintf("\tFailed from offset %d of %sB.0001 (spool 00), the rest of the file is not loaded: ", from, dir)
+				failed := fmt.Sprintf("\tFailed from offset %d of %sB.0001 (spool 00), the rest of the file is not loaded: %s", from, dir, what)
 				if c.data {
-					failed = fmt.Sprintf("\tFailed at offset %d of %sB.0001 (spool 00): ", at, dir)
+					failed = fmt.Sprintf("\tFailed at offset %d of %sB.0001 (spool 00): cannot read the article: ", at, dir)
 					at += 24
 				}
 				s.Env = append(s.Env, lockFaultEnv(so), "SHIM_MARK="+mark, fmt.Sprintf("SHIM_AT=%d", at))
@@ -959,12 +959,13 @@ func TestHistoryRebuildFileCut(t *testing.T) {
 }
 
 // TestHistoryRebuildCutAndReadError (D-565, D-570): the length of an article that lacks 1 to 24 bytes leads
-// into the spool header of the next one, and a read there fails, once or each time (spoolReadSource). As
-// without the error (TestHistoryRebuildCutByFewBytes) neither is loaded, which one line says. The exit
-// status is 1 if the read fails each time and a NUL stands where the first one should end, else 0.
+// into the spool header of the next one, and a read there fails, once or each time, or the file is cut one
+// byte behind that place (spoolReadSource). As without it (TestHistoryRebuildCutByFewBytes) neither is
+// loaded, which one line says. When the read fails each time and a NUL stands where the first one should
+// end, the line has the error, and the exit status is 1, else 0.
 func TestHistoryRebuildCutAndReadError(t *testing.T) {
 	so := preloadShim(t, "spoolread", withMark(spoolReadSource))
-	for _, how := range []string{"SHIM_ONCE", "SHIM_ALWAYS"} {
+	for _, how := range []string{"SHIM_ONCE", "SHIM_ALWAYS", "SHIM_CUT"} {
 		t.Run(how, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true})
 			mark := filepath.Join(t.TempDir(), "mark")
@@ -973,17 +974,22 @@ func TestHistoryRebuildCutAndReadError(t *testing.T) {
 			first := rebuildArt(rebuildText(ids[0]), false)
 			next := rebuildArt(rebuildText(ids[1], "X-Fill: "+strings.Repeat("x", 2500)), false) // a newline before a zero in each of its lengths
 			rebuildWrite(t, s, dir+"B.0002", rebuildArt(rebuildText(ids[2]), false))
-			s.Env = append(s.Env, lockFaultEnv(so), "SHIM_MARK="+mark, fmt.Sprintf("SHIM_AT=%d", len(first)), how+"=1")
+			s.Env = append(s.Env, lockFaultEnv(so), "SHIM_MARK="+mark, fmt.Sprintf("SHIM_AT=%d", len(first)), fmt.Sprintf("%s=%d", how, len(first)+1))
 			failed := fmt.Sprintf("\tFailed from offset 0 of %sB.0001 (spool 00), the rest of the file is not loaded: ", dir)
 			for n := 1; n <= 24; n++ {
 				copy(next[5:], map[bool]string{true: "x\n"}[n > 6]) // 6-CUR did not clear these bytes
-				want := map[bool]int{true: 1}[how == "SHIM_ALWAYS" && next[n-1] == 0]
-				rebuildWrite(t, s, dir+"B.0001", first[:len(first)-n], next)
+				want, what, end := 0, "the article is cut off", "the article is cut off"
+				if next[n-1] != 0 {
+					what, end = "no NUL after the article", "no NUL after the article"
+				} else if how == "SHIM_ALWAYS" {
+					want, what, end = 1, "cannot tell whether the article is whole: ", " error"
+				}
 				hist := filepath.Join(s.Dir, fmt.Sprint("new", n))
 				for i, args := range [][]string{{"-Q", "-a"}, {"-a", "-F", hist}} {
+					rebuildWrite(t, s, dir+"B.0001", first[:len(first)-n], next)
 					stdout, stderr, exit := rebuildRun(t, s, s.Dir, args...)
-					if f := rebuildFailed(stderr); exit != want || len(f) != 1 || !strings.HasPrefix(f[0], failed) {
-						t.Errorf("%d bytes less, %s: exit status %d, reported %q, want %d and one line %q...", n, args[0], exit, f, want, failed)
+					if f := rebuildFailed(stderr); exit != want || len(f) != 1 || !strings.HasPrefix(f[0], failed+what) || !strings.HasSuffix(f[0], end) {
+						t.Errorf("%d bytes less, %s: exit status %d, reported %q, want %d and one line %q...%q", n, args[0], exit, f, want, failed+what, end)
 					}
 					if m := len(shimMarked(mark, "bad place: 0")); m != 2*n-1+i {
 						t.Fatalf("setup: the place was read in %d runs, want %d", m, 2*n-1+i)
