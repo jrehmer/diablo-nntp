@@ -83,9 +83,10 @@ spoolAfterCrlf(Connection *conn, const char *buf, int len)
 }
 
 /*
- * spoolReadLine() - MBReadLine() for the lines of a text block.  A line that
- *		     the connection closed inside of (no LF, mh_NoNL) is not
- *		     whole: it is left out, and this is the EOF already.
+ * spoolReadLine() - MBReadLine() for a status line or a line of a text block.
+ *		     A line that the connection closed inside of (no LF,
+ *		     mh_NoNL) is not whole: it is left out, and this is the
+ *		     EOF already.
  */
 static int
 spoolReadLine(Connection *conn, char **pptr)
@@ -96,22 +97,29 @@ spoolReadLine(Connection *conn, char **pptr)
 }
 
 /*
- * spoolReadStatus() - the same for a status line.  The EOF has the request
- *		       asked again, which has no end when the server cuts each
- *		       reply: the second time for a request this is a line that
- *		       has no code, and it is handled as an unexpected reply.
+ * spoolReplyEnded() - the connection ended before the end of the reply.  When
+ *		       nothing of it has gone to the client, NNServerTerminate()
+ *		       has the request asked again.  That has no end with a
+ *		       server that always closes there, so the second time for
+ *		       a request it goes to the next server or is answered as
+ *		       not found, and NNServerIdle() closes the connection.
  */
-static int
-spoolReadStatus(Connection *conn, char **pptr)
+static void
+spoolReplyEnded(Connection *conn)
 {
-    int len = MBReadLine(&conn->co_RMBuf, pptr);
+    ServReq *sreq = conn->co_SReq;
 
-    if (len > 0 && conn->co_RMBuf.mh_NoNL) {
-	if (conn->co_SReq->sr_StatusCut++ == 0)
-	    return(-1);
-	*pptr = "(a part of a line)";
+    if (sreq->sr_CConn == NULL || sreq->sr_SpoolOutput ||
+	    conn->co_RMBuf.mh_RError || sreq->sr_Ended++ == 0) {
+	NNServerTerminate(conn);
+	return;
     }
-    return(len);
+    logit(LOG_ERR, "spool server %s: connection closed before the end of the reply to %s, not asked again",
+	conn->co_Desc->d_Id, sreq->sr_MsgId);
+    conn->co_Flags |= COF_BROKEN;
+    conn->co_ServerArticleMiscErrorCount++;
+    MBFree(&sreq->sr_CConn->co_ArtBuf);
+    NNFinishSReq(conn, notAvailableReply(sreq), 1);
 }
 
 /*
@@ -206,7 +214,7 @@ NNGetLocal1(Connection *conn)
 
     *smaxage = '\0';
 
-    if ((len = spoolReadStatus(conn, &buf)) > 0) {
+    if ((len = spoolReadLine(conn, &buf)) > 0) {
 	conn->co_ServerByteCount += len;
 
 	if (sreq->sr_MaxAge) {
@@ -513,7 +521,7 @@ NNGetLocal1(Connection *conn)
 		NNFinishSReq(conn, "430 No such article\r\n", 1);
 	}
     } else if (len < 0) {
-	NNServerTerminate(conn);
+	spoolReplyEnded(conn);
     } else {
 	/* else we haven't got the response yet */
 	/* note that we get here at least every 30s or so via forceallcheck */
@@ -540,7 +548,7 @@ NNSpoolResponse1(Connection *conn)
     conn->co_Func = NNSpoolResponse1;
     conn->co_State = "spres1";
 
-    if ((len = spoolReadStatus(conn, &buf)) > 0) {
+    if ((len = spoolReadLine(conn, &buf)) > 0) {
 	conn->co_ServerByteCount += len;
 	code = NntpCode(buf);
 	/* a text block that follows starts after a CRLF (spoolAfterCrlf()) */
@@ -664,7 +672,7 @@ NNSpoolResponse1(Connection *conn)
 	else
             NNFinishSReq(conn, "430 No such article\r\n", 1);
     } else if (len < 0) {
-	NNServerTerminate(conn);
+	spoolReplyEnded(conn);
     } else {
 	/* else we haven't got the response yet */
 	/* note that we get here at least every 30s or so via forceallcheck */
@@ -741,7 +749,7 @@ NNSpoolHdrResponse(Connection *conn)
 	}
     }
     if (len < 0) {
-	NNServerTerminate(conn);
+	spoolReplyEnded(conn);
     } else if (conn->co_Desc->d_Timeout &&
 	       time(NULL) > sreq->sr_SentTime + conn->co_Desc->d_Timeout) {
 	logit(LOG_ERR, "Timeout waiting for %s HEAD %s, closing spool server",
@@ -955,7 +963,7 @@ NNSpoolResponse2(Connection *conn)
 
     }
     if (len < 0) {
-	NNServerTerminate(conn);
+	spoolReplyEnded(conn);
     } else {
 	/* else we haven't got the response yet */
 	/* note that we get here at least every 30s or so via forceallcheck */
@@ -990,7 +998,7 @@ NNSpoolResponse3(Connection *conn)
 	 */
 
 	if (len < 0) {
-	    NNServerTerminate(conn);
+	    spoolReplyEnded(conn);
 	    return;
 	}
 
