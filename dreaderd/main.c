@@ -258,7 +258,7 @@ static int FeedMayConnect(void);
 static int SlotForNew(void);
 static int DnsQDispatch(DnsQList *ql);
 static void DnsQExpire(DnsQList *ql, double now);
-static int FeedRoom(int lookups);
+static int FeedRoom(void);
 static int SlotQWatch(fd_set *rfds);
 static void SlotQGone(fd_set *rfds);
 static void CloseQueuedFds(void);
@@ -3219,7 +3219,7 @@ ReaderSlotsFree(void)
     const DnsQ *dq;
 
     if (DOpts.ReaderForks == 0)
-	return(FeedRoom(0) > 0);
+	return(FeedRoom() > 0);
     for (dq = DnsQNew.ql_Head; dq != NULL; dq = dq->dq_Next)
 	queued += (dq->dq_HasRes || DOpts.ReaderFeedForks == 0);
     if (NumActive + queued < slots)
@@ -3250,11 +3250,10 @@ ReaderSlotsUsed(void)
 /*
  * How many more feeds the feed-only processes can take.  A feed that logs in
  * has handed its connection back and is not in d_Count until a DNS worker has
- * answered, but it keeps its place.  With lookups, the new clients without a
- * reader slot that are being looked up count too: each may be a feed.
+ * answered, but it keeps its place.
  */
 static int
-FeedRoom(int lookups)
+FeedRoom(void)
 {
     const DnsQ *dq;
     int room = 0;
@@ -3267,7 +3266,7 @@ FeedRoom(int lookups)
 		d->d_Count < DOpts.ReaderThreads)
 	    room += DOpts.ReaderThreads - d->d_Count;
 	else if (d != NULL && d->d_Type == THREAD_DNS && d->d_Count > 0)
-	    room -= (d->d_FeedLogin || (lookups && d->d_NoSlot));
+	    room -= d->d_FeedLogin;
     }
     for (dq = DnsQAuth.ql_Head; dq != NULL; dq = dq->dq_Next)
 	room -= (dq->dq_Res.dr_Flags & DF_FEEDONLY) != 0;
@@ -3287,7 +3286,7 @@ static int
 FeedMayConnect(void)
 {
     return(NumPending * 2 < NumDnsForks && DnsQAuth.ql_Head == NULL &&
-	    DnsQNew.ql_Head == NULL && FeedRoom(1) > 0);
+	    DnsQNew.ql_Head == NULL && FeedRoom() > 0);
 }
 
 /*
@@ -3740,7 +3739,7 @@ HandleDnsThread(ForkDesc *desc)
 	    reader = FindLeastUsedThread(THREAD_FEEDER, DOpts.ReaderThreads, 0, &RandCounter, -1, NULL, NULL);
 	    if (reader != NULL && reader->d_OutQ != NULL)
 		reader = PickReader(THREAD_FEEDER);
-	    if (!desc->d_FeedLogin && FeedRoom(0) <= 0)
+	    if (!desc->d_FeedLogin && FeedRoom() <= 0)
 		reader = NULL;		/* a feed that logs in keeps it */
 	    dres.dr_Flags |= DF_FEEDONLY;
 	} else if (noslot) {
