@@ -188,7 +188,8 @@ a template rather then a filename.
 This option specifies the number of sequential sequence numbers to attempt
 to feed out.  DSpoolout usually specifies 32 here.  If there are more then
 32 batch files or if dnewslink gets interrupted before completion, dspoolout
-will simply start another one.  For realtime batches dspoolout specifies a
+will simply start another one.  When some of the numbers have no batch file,
+dspoolout specifies more, for up to 32 batch files.  For realtime batches dspoolout specifies a
 higher number which reflects the number of new queue files it is allowed to
 rotate through before exiting.  A realtime dnewslink that exits for this
 reason has dspoolout start its replacement at once.  For queue-delayed batches (queueskip option in
@@ -212,7 +213,12 @@ header; an older dreaderd reads the size alone.
 The line count comes from the queue entry
 .RB ( L\fIlines\fP ,
 written by diablo when the article came in), so the body lines are not
-counted again, but the whole article is read from the spool;
+counted again, and dnewslink normally reads only the first 4096 bytes of the
+article from the spool, or all its headers if they are longer (the whole
+article if it is a control message, is stored compressed or without a spool
+header, or needs its lines counted for
+.BR \-L ,
+with neither a count in the queue entry nor a Lines: header);
 for an entry without one (an older diablo, or a file made by hand)
 dnewslink sends the size alone.
 With
@@ -254,6 +260,8 @@ This option specifies the connection fail / reconnection delay in seconds.
 The default is 10 seconds.
 In realtime mode (-r) dnewslink goes over the addresses up to five
 times, this many seconds apart, before it gives up (see -t for fewer).
+It also waits this long, one second at least, before it reads the active
+queue file again after a read error.
 After a connection that failed it waits a third of this before it exits.
 Set per label with reconnectdelay in dnewsfeeds; dspoolout passes it.
 

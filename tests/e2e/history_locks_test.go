@@ -991,8 +991,8 @@ func otherFSDir(t *testing.T, dir string) string {
 
 // TestDhisexpireCopyModeBackupElsewhere: dhisexpire -m -a with the backup on
 // another filesystem copies the backup, but the live name keeps the old
-// history until the new one is renamed over it. A writer that starts while
-// dhisexpire copies (the shim stops dhisexpire at its first rename) finds
+// history until the new one is renamed over it. A writer that starts just
+// before that rename (the shim stops dhisexpire at its first rename) finds
 // the history dead, waits and adds to the new history. Fails on 6c6d9ec:
 // the old history was moved away first, so the writer created a fresh
 // history at the empty name and its add was lost with it. (main has the
