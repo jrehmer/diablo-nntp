@@ -269,10 +269,12 @@ diablo_minigzip(char *file)
      * input descriptor open until the compressed name has replaced it. */
     if (hflock(fd, 0, XLOCK_EX) == 0 && fstat(fd, &input) == 0 &&
 	stat(file, &named) == 0) {
-	if (input.st_dev == named.st_dev && input.st_ino == named.st_ino)
-	    result = compressOverviewData(file, fd, &input);
-	else
+	if (input.st_dev != named.st_dev || input.st_ino != named.st_ino)
 	    errno = ESTALE;
+	else if (input.st_size > 64 * 1048576)
+	    result = 1;		/* a late article: too large for a reader now */
+	else
+	    result = compressOverviewData(file, fd, &input);
     }
     error = errno;
     close(fd);
@@ -281,19 +283,45 @@ diablo_minigzip(char *file)
 }
 
 /*
- * gzipNameFree() - 0 if nothing is at the compressed name outname yet;
- * else -1, with errno EEXIST or the errno of stat().
+ * gzipNameFree() - 0 if the compressed name outname can be used: nothing is
+ * there, or the gzip copy of the whole plain file ifd (size bytes) that a
+ * run left which was stopped before it removed the plain file (D-594).
+ * Else -1, with errno EEXIST or the errno of stat().
  */
 static int
-gzipNameFree(const char *outname)
+gzipNameFree(const char *outname, int ifd, off_t size)
 {
+	char data[32768], plain[32768];
 	struct stat sb;
+	gzFile gz;
+	off_t off = 0;
+	int n, same, zerr = Z_OK;
 
-	if (stat(outname, &sb) == 0) {
-		errno = EEXIST;
-		return(-1);
+	if (stat(outname, &sb) < 0)
+		return(errno == ENOENT ? 0 : -1);
+	if (S_ISREG(sb.st_mode) && (gz = gzopen(outname, "rb")) != NULL) {
+		/*
+		 * zlib 1.3.2 takes a whole file for a cut one when it ends
+		 * just where zlib's buffer is full, and forgets that a file
+		 * is cut at the next gzread().
+		 */
+		gzbuffer(gz, sb.st_size % 8192 ? 8192 : 8193);
+		while ((n = gzread(gz, data, sizeof(data))) > 0) {
+			gzerror(gz, &zerr);
+			if (zerr != Z_OK ||
+			    SpoolReadBuf(ifd, off, plain, n) < 0 ||
+			    memcmp(data, plain, n) != 0)
+				break;
+			off += n;
+		}
+		/* gzdirect(): no gzip file; gzclose(): it ends too early */
+		same = n == 0 && off == size && !gzdirect(gz) &&
+			GzReadError(gz, NULL) == Z_OK;
+		if (gzclose(gz) == Z_OK && same)
+			return(0);
 	}
-	return(errno == ENOENT ? 0 : -1);
+	errno = EEXIST;
+	return(-1);
 }
 
 static int
@@ -331,8 +359,11 @@ compressOverviewData(const char *file, int ifd, const struct stat *input)
 	if (n < 0 || (size_t)n >= sizeof(outbase))
 		return(-1);
 
-	/* The destination may have appeared while we waited for the input. */
-	if (gzipNameFree(outname) < 0)
+	/*
+	 * The destination may have appeared while we waited for the input.
+	 * A copy of the same data is replaced by the rename() below.
+	 */
+	if (gzipNameFree(outname, ifd, input->st_size) < 0)
 		return(-1);
 
 	/* Output tmp file exists (O_EXCL) - do not proceed */

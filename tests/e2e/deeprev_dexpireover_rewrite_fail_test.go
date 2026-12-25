@@ -85,7 +85,7 @@ func rewriteFixtureGz(t *testing.T, gz bool) (s *Site, home string, rec []byte, 
 	over := filepath.Join(home, "e2e", "o.0.e2e.test")
 	data := filepath.Join(home, "e2e", "d.0.e2e.test")
 
-	// more than 256 bytes: a smaller .gz is refused as damaged ("Bad zlen")
+	// more than 256 bytes: before D-625 a smaller .gz was refused as damaged ("Bad zlen")
 	rec = []byte("Subject: deeprev rewrite\r\nMessage-ID: <deeprev-rewrite@e2e.invalid>\r\nX-Pad: " +
 		strings.Repeat("padding ", 40) + "\r\n")
 	junk := []byte("junkjunk.\x00")

@@ -497,6 +497,8 @@ TestDKPTrimMissingFile 0.00
 TestDKPTrimNULByte 0.04
 TestDKPTrimReadFailure 0.13
 TestDKPTrimRenameFailure 0.11
+TestDexpireoverCompressAfterInterrupt 0.08
+TestDexpireoverCompressBesideExpiry 0.19
 TestDlockhistoryAllGrows 4.02
 TestDlockhistoryDoesNotCreateHistory 4.05
 TestDlockhistorySleepOption 1.51
@@ -1478,3 +1480,7 @@ TestReaderXPatMaxLenOption 0.06
 TestReaderListDeletedRowsYield 10
 TestReaderListDeletedRowsMixed 4
 TestSpoolReadNotMapped 1
+TestDexpireoverCleanupNextCompression 0.15
+TestDexpireoverCompressShortFile 0.08
+TestDexpireoverCompressLargeFile 1.50
+TestDexpireoverCompressGrownFile 0.50
