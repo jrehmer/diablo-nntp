@@ -1154,6 +1154,7 @@ TestReaderControlLogLockFailure 0.47
 TestReaderEqualPostsMemory 1.55
 TestReaderExitRefusesNothing 1.00
 TestReaderFeedBesideFullReaders 13
+TestReaderFeedLoginKeepsPlace 17
 TestReaderForksZeroTakesFeeds 0.36
 TestReaderFullSlotsDelayedClose 1
 TestReaderFullSlotsLimitLowered 2
@@ -1385,6 +1386,7 @@ TestReaderTimeoutClientNotReadingClosed 60.31
 TestReaderTooManyRefsHostLimit 0.39
 TestReaderUnavailableCommand502 0.28
 TestReaderWaitingBeforeNewer 5
+TestReaderWaitingLoginExpires 5
 TestReaderWaitingOrderOfArrival 14
 TestReaderWaitingPaused 11
 TestReaderWaitingPipedLog 2

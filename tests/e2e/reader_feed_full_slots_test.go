@@ -827,3 +827,68 @@ func TestReaderWaitingBeforeNewer(t *testing.T) {
 		t.Errorf("the reader that waited was greeted after %v, want 1 s at most", d)
 	}
 }
+
+// TestReaderWaitingLoginExpires: readerdnswait is 1, and a login waits for the only DNS worker,
+// which is busy for two seconds. dreaderd is stopped until that lookup has ended and a new client
+// is there, so it finds the worker's answer and the new client in one pass. The login has waited
+// longer than a second: it gets the 400, not the worker. The new client is greeted.
+func TestReaderWaitingLoginExpires(t *testing.T) {
+	sh := buildDNSShim(t)
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: floodAccess,
+		Config: oneSlot(map[string]string{"readerthreads": "4", "readerdnswait": "1"}),
+		Env:    []string{"LD_PRELOAD=" + sh.so, "DSHIM_DELAY_MS=1000"}})
+
+	c := s.Reader(t)
+	c.ExpectCmd(381, "AUTHINFO USER fred")
+	dialWaiting(t, s.Addr, "127.1.1.1")
+	time.Sleep(300 * time.Millisecond)
+	c.MustSend("AUTHINFO PASS fredspass\r\n")
+	time.Sleep(200 * time.Millisecond)
+	var w *waitingReader
+	stopped(t, s, func() {
+		time.Sleep(2 * time.Second)
+		w = dialWaiting(t, s.Addr, "127.1.1.2")
+	})
+	c.ExpectStatus(400, "AUTHINFO PASS that has waited longer than readerdnswait")
+	w.greeted(t)
+}
+
+// TestReaderFeedLoginKeepsPlace: the only place of the feed-only process is taken by a feed that
+// logs in, which takes two seconds (its lookup fails for the moment and is made again). A second
+// feed that comes meanwhile does not get the place, and the login is answered 281. While the
+// reader slot is taken the second feed waits and gets the place later; while it is free, the
+// second feed is accepted and gets a 400.
+func TestReaderFeedLoginKeepsPlace(t *testing.T) {
+	sh := buildDNSShim(t)
+	access := limitsAccess + "authdef fd\n    user fd\n    pass fdpass\nend\nreaderdef feedlogin\n    feed yes\n    auth fd\nend\naccess 127.8.1.1 feedlogin\n"
+	for _, slot := range []string{"taken", "free"} {
+		t.Run("reader slot "+slot, func(t *testing.T) {
+			_, spool := spoolStore(t)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access, Config: oneSlot(map[string]string{"readerdns": "3"}),
+				Env: []string{"LD_PRELOAD=" + sh.so, "DSHIM_DELAY_MS=2000"}})
+
+			s.dialFrom(t, PeerIP).ExpectCmd(205, "QUIT") // its lookup is kept
+			a := s.dialFrom(t, "127.8.1.1")
+			if slot == "taken" {
+				openSessions(t, s, "127.0.0.1", 1)
+			}
+			a.ExpectCmd(381, "AUTHINFO USER fd")
+			a.MustSend("AUTHINFO PASS fdpass\r\n")
+			time.Sleep(300 * time.Millisecond)
+			if slot == "free" {
+				expectRefusal(t, s, PeerIP, "400 "+PathHost+": Global connection limit reached")
+				a.ExpectStatus(281, "AUTHINFO PASS")
+				return
+			}
+			b := noGreeting(t, s, PeerIP, 500*time.Millisecond)
+			a.ExpectStatus(281, "AUTHINFO PASS")
+			b.stillWaiting(t, 300*time.Millisecond)
+			a.ExpectCmd(205, "QUIT")
+			b.nc.SetReadDeadline(time.Now().Add(10 * time.Second))
+			if line, err := b.br.ReadString('\n'); !strings.HasPrefix(line, "20") {
+				t.Errorf("second feed after the first one has left: %q (%v), want its greeting", line, err)
+			}
+		})
+	}
+}
