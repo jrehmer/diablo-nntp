@@ -129,21 +129,24 @@ func TestFeederLogProgramNoPort(t *testing.T) {
 func TestLogProgramStderr(t *testing.T) {
 	for _, daemon := range []string{"diablo", "dreaderd"} {
 		t.Run(daemon, func(t *testing.T) {
-			dir := t.TempDir()
-			prog := pgpvScript(t, dir, "logprog", "echo the log program can write here >&2", "exec cat > /dev/null")
-			config := map[string]string{"path_generallog": "|" + prog}
 			var s *Site
 			if daemon == "diablo" {
-				s = NewSite(t, SiteOptions{NoStart: true, Config: config})
+				s = NewSite(t, SiteOptions{NoStart: true})
 			} else {
 				_, spool := spoolStore(t)
-				s = NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true, Config: config})
+				s = NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true})
+			}
+			// in the site, where news can run it when root starts the daemon
+			prog := pgpvScript(t, s.Dir, "logprog", "echo the log program can write here >&2", "exec cat > /dev/null")
+			addConfig(t, s, "path_generallog |"+prog)
+			if os.Geteuid() == 0 {
+				giveToNews(t, s)
 			}
 			args := []string{"-d", "-A", "-b2x", "-p", PathHost, "-h", PathHost, "-P", s.Addr}
 			if daemon == "diablo" {
 				args = append(args, "server")
 			}
-			file := filepath.Join(dir, "stderr")
+			file := filepath.Join(t.TempDir(), "stderr")
 			f, err := os.Create(file)
 			if err != nil {
 				t.Fatal(err)

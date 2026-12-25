@@ -145,10 +145,9 @@ func TestOnlyNews(t *testing.T) {
 	}
 }
 
-// noNewsSource makes a daemon believe that root runs it, unless $NOTROOT is set, and refuses the
-// change to the group news; with $FAILONCE only the first time, and then the change succeeds. The lines for syslog go to the file $SYSLOGFILE, and with LOG_PERROR to
-// the terminal as well.
-const noNewsSource = `#define _GNU_SOURCE
+// syslogCatchSource writes the lines for syslog to the file $SYSLOGFILE, and with LOG_PERROR to the
+// terminal as well.
+const syslogCatchSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #include <errno.h>
 #include <fcntl.h>
@@ -161,40 +160,6 @@ const noNewsSource = `#define _GNU_SOURCE
 #include <grp.h>
 
 static int perr;
-static int calls;
-static int changed;
-
-uid_t geteuid(void)
-{
-	return getenv("NOTROOT") || changed ? getuid() : 0;
-}
-
-int setgid(gid_t g)
-{
-	(void)g;
-	return 0;
-}
-
-int setuid(uid_t u)
-{
-	(void)u;
-	changed = 1;
-	return 0;
-}
-
-#if defined(__linux__)
-int setgroups(size_t n, const gid_t *g)
-#else
-int setgroups(int n, const gid_t *g)
-#endif
-{
-	(void)n;
-	(void)g;
-	if (calls++ > 0 && getenv("FAILONCE"))
-		return 0;
-	errno = EPERM;
-	return -1;
-}
 
 void openlog(const char *ident, int opt, int facility)
 {
@@ -250,6 +215,46 @@ void __syslog_chk(int pri, int flag, const char *fmt, ...)
 #endif
 `
 
+// noNewsSource does the same, and makes a daemon believe that root runs it, unless $NOTROOT is set.
+// It refuses the change to the group news; with $FAILONCE only the first time, and then the change
+// succeeds.
+const noNewsSource = syslogCatchSource + `
+static int calls;
+static int changed;
+
+uid_t geteuid(void)
+{
+	return getenv("NOTROOT") || changed ? 12345 : 0;
+}
+
+int setgid(gid_t g)
+{
+	(void)g;
+	return 0;
+}
+
+int setuid(uid_t u)
+{
+	(void)u;
+	changed = 1;
+	return 0;
+}
+
+#if defined(__linux__)
+int setgroups(size_t n, const gid_t *g)
+#else
+int setgroups(int n, const gid_t *g)
+#endif
+{
+	(void)n;
+	(void)g;
+	if (calls++ > 0 && getenv("FAILONCE"))
+		return 0;
+	errno = EPERM;
+	return -1;
+}
+`
+
 // TestStartWithoutUserChange (D-580): root starts a daemon, and the change to the user news fails.
 // The daemon does not start, and the reason is once in syslog, whatever path_generallog is, and at
 // most once on the terminal: with -d once, without it only from dreaderd, whose start waits for the
@@ -290,8 +295,12 @@ func TestStartWithoutUserChange(t *testing.T) {
 			cmd.Env = append(cmd.Env, "NOTROOT=1")
 		}
 		out, code := runInit(t, cmd)
-		if detached := daemon == "diablo" && !debug; (code == 0) != detached {
-			t.Errorf("exit %d\n%s", code, out)
+		wantCode := 1
+		if daemon == "diablo" && !debug {
+			wantCode = 0 // of the process that has started the one that fails
+		}
+		if code != wantCode {
+			t.Errorf("exit %d, want %d\n%s", code, wantCode, out)
 		}
 		for i := 0; i < 50 && root; i++ { // diablo has detached and may still be at work
 			if b, _ := os.ReadFile(file); len(b) > 0 {
@@ -387,8 +396,13 @@ func TestReaderRootStartLogsAsNews(t *testing.T) {
 
 // TestRootToolMakesNoLog (D-580): programs that root runs by hand, here dpath and "dreaderd -t"
 // with a diablo.config line that is logged, start no log program and make no general.log: the
-// line goes to syslog. Before, general.log was owned by root, and the daemons could not write to it.
+// line goes to syslog, once, and with path_generallog NONE nowhere. Before, general.log was owned by
+// root, and the daemons could not write to it.
 func TestRootToolMakesNoLog(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root: starts a program as root")
+	}
+	so := preloadShim(t, "syslogfile", syslogCatchSource)
 	for _, c := range []struct {
 		name string
 		args []string
@@ -396,20 +410,27 @@ func TestRootToolMakesNoLog(t *testing.T) {
 		{"dpath", []string{"home"}},
 		{"dreaderd", []string{"-t", "-p", PathHost, "-h", PathHost}},
 	} {
-		for _, kind := range []string{"file", "program"} {
+		for _, kind := range []string{"file", "program", "NONE"} {
 			t.Run(c.name+" "+kind, func(t *testing.T) {
 				_, spool := spoolStore(t)
 				s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true})
 				prog, read := logProgram(t, s)
-				if kind == "program" {
+				switch kind {
+				case "program":
 					addConfig(t, s, "path_generallog |"+prog)
+				case "NONE":
+					addConfig(t, s, "path_generallog NONE")
 				}
 				addConfig(t, s, "path_dnntpspool %s/dnntpspool.ctl") // logged as ignored
 				giveToNews(t, s)
 				log := filepath.Join(s.Dir, "log", "general.log")
 				_ = os.Remove(log)
+				syslog := filepath.Join(s.Dir, "syslog")
+				if err := errors.Join(os.WriteFile(syslog, nil, 0o600), os.Chmod(syslog, 0o666)); err != nil { // news writes too
+					t.Fatal(err)
+				}
 				cmd := exec.Command(filepath.Join(s.Bin, c.name), c.args...)
-				cmd.Env = append(os.Environ(), s.Env...)
+				cmd.Env = append(append(os.Environ(), s.Env...), lockFaultEnv(so), "SYSLOGFILE="+syslog)
 				cmd.Dir = s.Dir
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("%s: %v\n%s", c.name, err, out)
@@ -419,6 +440,14 @@ func TestRootToolMakesNoLog(t *testing.T) {
 				}
 				if uids, _ := read(); len(uids) > 0 {
 					t.Errorf("the log program ran, as uid %v", uids)
+				}
+				want := 1
+				if kind == "NONE" {
+					want = 0
+				}
+				b, err := os.ReadFile(syslog)
+				if n := strings.Count(string(b), "path_dnntpspool is no longer used"); err != nil || n != want {
+					t.Errorf("the line is %d times in syslog, want %d (%v):\n%s", n, want, err, b)
 				}
 			})
 		}
