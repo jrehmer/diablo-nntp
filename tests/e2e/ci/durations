@@ -961,6 +961,7 @@ TestLocalspoolHeaderEndPastFile 0.13
 TestLocalspoolHeaderEndReadError 0.20
 TestLocalspoolHeaderEndSameBytes 4.88
 TestLocalspoolHeaderedRecordFallsBack 0.05
+TestLocalspoolLongLine 0.50
 TestLocalspoolPathXrefWhole 3.00
 TestLocalspoolReadError 4.30
 TestLogNoBlankLines 0.33
@@ -1218,7 +1219,7 @@ TestReaderFeedAndRead 0.06
 TestReaderFeedArticleLongLine 2.50
 TestReaderFeedBareLFControlInBody 0.06
 TestReaderFeedBareLFDotIsData 0.06
-TestReaderFeedControlLargeHeaders 1.00
+TestReaderFeedControlLargeHeaders 2.00
 TestReaderFeedControlLongLine 0.40
 TestReaderFeedDroppedFoldedHeaderFromFeeder 6.21
 TestReaderFeedDroppedFoldedHeaderGroups 2.76
@@ -1228,6 +1229,7 @@ TestReaderFeedDroppedHeaderFreesSlot 1.66
 TestReaderFeedDroppedHeaderFromFeeder 3.36
 TestReaderFeedLargeHeaders 1.00
 TestReaderFeedLargeHeadersCrosspost 1.30
+TestReaderFeedLargeHeadersGroupAdded 0.60
 TestReaderFeedLargeHeadersTrackonly 0.20
 TestReaderFeedLongLineWriteError 0.50
 TestReaderFeedNulHeaderMemory 1.24

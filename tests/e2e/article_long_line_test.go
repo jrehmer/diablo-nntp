@@ -430,6 +430,62 @@ func TestReaderFeedLargeHeadersCrosspost(t *testing.T) {
 	}
 }
 
+// TestReaderFeedLargeHeadersGroupAdded: a group of a crosspost is added to the active file after
+// dreaderd has measured the headers and before it numbers the article: the record, which names
+// that group too now, would be too long. The article is refused and listed nowhere.
+func TestReaderFeedLargeHeadersGroupAdded(t *testing.T) {
+	// the shim of newCreateRace, but it stops at the second lock on a record instead of the append
+	// lock: dreaderd looks for e2e.test when it measures, and then to number the article
+	const armed = "    if (access(name, F_OK) != 0)\n	return;\n"
+	src := strings.Replace(groupCreatePauseSource, "fl->l_start != 4", "fl->l_start == 4", 1)
+	src = strings.Replace(src, armed, armed+"    {\n	static int seen;\n\n	if (seen++ == 0)\n	    return;\n    }\n", 1)
+	r := newCreateRaceFrom(t, "groupnumber", src)
+	added := "e2e." + strings.Repeat("a", 76)
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test"}, Env: r.env,
+		Config: map[string]string{"readermaxartsize": "2m"}})
+	id := msgID(t)
+	a := newArticle(id, "e2e.test,"+added, "crosspost", "body")
+	head, _ := splitArticle(a)
+	fill := 512<<10 - 64 - len(strings.Join(head, "\r\n")) - 2 - len("X-Long: \r\n") // 64 octets below the limit
+	p := s.dialFrom(t, PeerIP)
+	r.arm(t)
+	errc := r.between(func() error { out, err := s.TryRun("dgrpctl", "newgroup", added, "y"); return errorWith(err, out) })
+	p.ExpectCmd(335, "IHAVE %s", id)
+	p.MustSend(client.Stuff(append([]string{"X-Long: " + numberedLine(fill)}, a...)))
+	code, line, err := p.ReadStatus()
+	if werr := <-errc; werr != nil {
+		t.Fatalf("the second creator: %v", werr)
+	}
+	if err != nil || code != 437 {
+		t.Errorf("IHAVE: %q (%v), want 437", line, err)
+	}
+	c := s.Reader(t)
+	for _, g := range []string{"e2e.test", added} {
+		c.ExpectCmd(211, "GROUP %s", g)
+		if code, line := c.Cmd("OVER 1-"); code == 224 {
+			if l := c.ReadDotLines(); len(l) != 0 {
+				t.Errorf("OVER 1- in %.20s: %d lines, want none", g, len(l))
+			}
+		} else if code != 420 && code != 423 {
+			t.Errorf("OVER 1- in %.20s: %s", g, line)
+		}
+	}
+	// the next article is numbered as usual
+	id = msgID(t)
+	p.ExpectCmd(335, "IHAVE %s", id)
+	p.MustSend(client.Stuff(newArticle(id, "e2e.test,"+added, "small", "body")))
+	p.ExpectStatus(235, "IHAVE of a small article")
+}
+
+// errorWith is err with the output of the program that gave it.
+func errorWith(err error, out string) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", err, out)
+}
+
 // TestReaderFeedControlLongLine: a control message with a body line of over 1 MiB is taken and
 // executed. Its overview record holds its body too, and one of that size is not read: OVER does
 // not list the message in its control group, as with a body of that size in short lines.
@@ -472,7 +528,8 @@ func TestReaderFeedControlLongLine(t *testing.T) {
 // counts for the size of its overview record, and not those of its Newsgroups line: however many
 // the reader has of them, a newgroup whose headers end 1 KiB below the limit is taken, executed
 // and listed; and when it has none, one whose record would be too long with the control group in
-// its Xref line is refused.
+// its Xref line is refused. When the reader does not have the control group no record is made, and
+// the size of the headers does not count.
 func TestReaderFeedControlLargeHeaders(t *testing.T) {
 	var carried []string
 	for i := range 100 {
@@ -480,16 +537,19 @@ func TestReaderFeedControlLargeHeaders(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name       string
+		control    string // the group of the reader for the message
 		newsgroups []string
 		below      int // octets from the end of the headers to the limit
 		code       int
 	}{
-		{"many groups of the reader", carried, 1024, 235},
-		{"no group of the reader", []string{"e2e.absent"}, 36, 437},
+		{"many groups of the reader", "control.newgroup", carried, 1024, 235},
+		{"no group of the reader", "control.newgroup", []string{"e2e.absent"}, 36, 437},
+		{"no control group", "control.cancel", carried, 36, 235},
+		{"no control group, over the limit", "control.cancel", carried, -100000, 235},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, spool := spoolStore(t)
-			s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: append([]string{"control.newgroup"}, carried...),
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: append([]string{tc.control}, carried...),
 				Config: map[string]string{"readermaxartsize": "2m"}, Files: map[string]string{"dcontrol.ctl": "newgroup:*:*:doit\n"}})
 			a := controlArticle(t, "newgroup e2e.fresh", "body")
 			for i := range a {
@@ -510,6 +570,10 @@ func TestReaderFeedControlLargeHeaders(t *testing.T) {
 			}
 			testkit.WaitFor(t, 10*time.Second, "the new group e2e.fresh", func() bool { return kpFields(t, s, "e2e.fresh") != nil })
 			c := s.Reader(t)
+			if tc.control != "control.newgroup" {
+				c.ExpectCmd(411, "GROUP control.newgroup")
+				return
+			}
 			waitCount(t, c, "control.newgroup", 1)
 			c.ExpectCmd(224, "OVER 1")
 			if l := c.ReadDotLines(); len(l) != 1 || !strings.Contains(l[0], id) {
@@ -760,7 +824,8 @@ func TestReaderLineNeverEnds(t *testing.T) {
 	})
 	t.Run("memory of large header fields", func(t *testing.T) {
 		_, spool := spoolStore(t)
-		s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readermaxartsize": "10m"}})
+		s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readermaxartsize": "10m"},
+			Groups: []string{"e2e.test", "control." + strings.Repeat("v", 63)}}) // the group of the Control below
 		p := s.dialFrom(t, PeerIP)
 		p.ExpectCmd(203, "MODE STREAM")
 		r0 := feedTreeAnonKB(t, s.Proc.Pid())
@@ -784,7 +849,42 @@ func TestReaderLineNeverEnds(t *testing.T) {
 			}
 		}
 		memoryBack(t, s, "articles with a Subject, Supersedes or Control of 2 MiB and more", r0, 1<<10)
+		// a refused post with a long folded list of groups, and no command after it
+		c := s.Reader(t)
+		r0 = feedTreeAnonKB(t, s.Proc.Pid())
+		list := strings.Repeat("e2e.absent.with.a.name.of.some.length.0123456789,\r\n ", 5<<20/53) + "e2e.absent"
+		c.ExpectCmd(340, "POST")
+		c.MustSend("From: a <a@example.invalid>\r\nSubject: x\r\nNewsgroups: " + list + "\r\n\r\nbody\r\n.\r\n")
+		c.ExpectStatus(441, "POST to groups that the reader does not have")
+		memoryBack(t, s, "a refused post with a Newsgroups line of 5 MiB", r0, 2<<10)
 		p.ExpectCmd(111, "DATE")
 		p.ExpectCmd(205, "QUIT")
 	})
+}
+
+// TestLocalspoolLongLine: the limit is for what comes from a spool server over NNTP. An article with
+// a line over it that dreaderd reads from the spool file itself (localspool=) is served whole.
+func TestLocalspoolLongLine(t *testing.T) {
+	f, dir := lsFeeder(t, SiteOptions{Config: map[string]string{"feedermaxartsize": "10m"}})
+	body := longLineBody(3 << 20)
+	id := lsStore(t, f, newArticle(msgID(t), "e2e.test", "long line", body...))[0]
+	cfg := map[string]string{"readermaxartsize": "2m", "feedermaxartsize": "2m"}
+	wire, _ := lsReader(t, f, "", cfg, "")
+	local, px := lsReader(t, f, dir, cfg, "")
+	c := local.Reader(t)
+	c.MaxLine = -1
+	c.ExpectCmd(222, "BODY %s", id)
+	sameBody(t, "BODY with localspool", c.RawUntilDot(), body)
+	if n := px.count("article"); n != 0 {
+		t.Errorf("dreaderd fetched the article %d times over NNTP, want 0", n)
+	}
+	c = wire.Reader(t)
+	if code, _ := c.Cmd("BODY %s", id); code == 222 {
+		if l := c.ReadDotLines(); len(l) == len(body) {
+			t.Error("BODY over NNTP is whole, want it cut off at the limit")
+		}
+	}
+	if want := "a line longer than 2097152 bytes, closing it"; !strings.Contains(generalLog(wire), want) {
+		t.Errorf("no log line with %q", want)
+	}
 }
