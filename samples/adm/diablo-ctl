@@ -126,20 +126,36 @@ onlyroot() {
     return 0
 }
 
-# judge <dbin>: sets rootowned to yes if root runs this script and the programs and the
-# directory above dbin are owned by root ("Who owns the files" in INSTALL).  Root then
-# only reads the settings file, sets the limit of open files and starts the daemon,
-# which has to open its port.  Everything else runs as the user news (asnews).  If the
-# programs are owned by news, root does everything, as in 7.0-REL.
+# judge <dbin>: sets rootowned to yes if root runs this script and the programs it starts
+# as root (dstart, diablo and dreaderd), their directory and all directories above it are
+# owned by root ("Who owns the files" in INSTALL).  Root then only reads the settings file,
+# sets the limit of open files and starts the daemon, which has to open its port.
+# Everything else runs as the user news (asnews).  If one of them is owned by news, root
+# does everything, as in 7.0-REL.  xbin is the directory root starts the programs from; if
+# rootowned is yes, without symbolic links.
 judge() {
     rootowned=no
-    if [ "$(id -u)" -eq 0 ] && [ -n "$1" ] && onlyroot "$1/." && onlyroot "$1/.."; then rootowned=yes; fi
+    xbin=$1
+    [ "$(id -u)" -eq 0 ] || return 0
+    case $1 in /*) ;; *) return 0 ;; esac
+    real=$(cd "$1" 2>/dev/null && pwd -P) || return 0
+    for prog in dstart diablo dreaderd; do
+	if [ -e "$real/$prog" ] || [ -L "$real/$prog" ]; then onlyroot "$real/$prog" || return 0; fi
+    done
+    up=$real
+    while [ -n "$up" ]; do
+	onlyroot "$up" || return 0
+	up=${up%/*}
+    done
+    onlyroot / || return 0
+    rootowned=yes
+    xbin=$real
 }
 
 # asnews <program> [argument ...]: run it as the user news if
 # rootowned is yes, else as the current user.
 asnews() {
-    if [ "$rootowned" = yes ]; then "${DIABLO_BIN:-$bin}/dstart" run "$@"; else "$@"; fi
+    if [ "$rootowned" = yes ]; then "$xbin/dstart" run "$@"; else "$@"; fi
 }
 
 # allbynews: stop and status do not need root.  Runs this script again as the user
@@ -148,7 +164,7 @@ allbynews() {
     case $rootowned:$action in yes:stop|yes:status) ;; *) return 0 ;; esac
     set -- -S root "$action" "$which"
     [ -z "$conf" ] || set -- -f "$conf" "$@"
-    exec "${DIABLO_BIN:-$bin}/dstart" run /bin/sh "$me" "$@"
+    exec "$xbin/dstart" run /bin/sh "$me" "$@"
 }
 
 # rootconf: read the settings file $conf.  It must be a regular file with only one hard
@@ -183,6 +199,9 @@ rootconf() {
     cd /
 }
 
+# judged <dbin>: true if judge() says yes for it.  Changes nothing.
+judged() (judge "$1"; [ "$rootowned" = yes ])
+
 # strictconf: true if the file named with -f must follow the rules of rootconf().
 # - Its directory is owned by root: yes, unless the programs are owned by news, as far as
 #   they are known before the file is read.
@@ -193,12 +212,13 @@ strictconf() {
     [ "$(id -u)" -eq 0 ] && [ "$conf" != /dev/null ] || return 1
     dir=$(dirname "$conf")
     if onlyroot "$dir/."; then
-	[ -n "$bin" ] && [ "$rootowned" = no ] && [ ! -d "$dir/dbin" ] || return 0
+	[ -n "$bin" ] && [ "$rootowned" = no ] || return 0
+	! judged "$dir/dbin" || return 0
 	# the file can set DIABLO_BIN: to a dbin that is owned by root, or to a value that
 	# only the shell can expand
 	binline=$(sed -n 's/^[[:space:]]*\(export[[:space:]][[:space:]]*\)\{0,1\}DIABLO_BIN=//p' "$conf" 2>/dev/null | tail -1 | tr -d "\"'")
 	case $binline in '') return 1 ;; *[!A-Za-z0-9/._+-]*) return 0 ;; esac
-	onlyroot "$binline/."
+	judged "$binline"
 	return $?
     fi
     [ "$rootowned" = yes ] || return 1
@@ -673,7 +693,7 @@ part() {
 	set -- -S "$1" "$action" "$2"
 	[ "$force" != yes ] || set -- -F "$@"
 	[ -z "$conf" ] || set -- -f "$conf" "$@"
-	"$DIABLO_BIN/dstart" run /bin/sh "$me" "$@" &
+	"$xbin/dstart" run /bin/sh "$me" "$@" &
 	newspart=$!
 	wait "$newspart"
 	set -- $?
@@ -726,15 +746,15 @@ start_one() {
 	# Both detach themselves (they fork and the parent exits).
 	diablo)
 	    if [ -n "$pspad" ]; then
-		"$DIABLO_BIN/diablo" $DIABLO_OPTS server "$pspad"
+		"$xbin/diablo" $DIABLO_OPTS server "$pspad"
 	    else
-		"$DIABLO_BIN/diablo" $DIABLO_OPTS server
+		"$xbin/diablo" $DIABLO_OPTS server
 	    fi ;;
 	dreaderd)
 	    if [ -n "$pspad" ]; then
-		"$DIABLO_BIN/dreaderd" $DREADERD_OPTS "$pspad"
+		"$xbin/dreaderd" $DREADERD_OPTS "$pspad"
 	    else
-		"$DIABLO_BIN/dreaderd" $DREADERD_OPTS
+		"$xbin/dreaderd" $DREADERD_OPTS
 	    fi ;;
     esac || { say "$d did not start (exit status $?)"; return 1; }
     part after "$d"
