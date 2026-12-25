@@ -602,7 +602,7 @@ func TestInstallOwnersRefused(t *testing.T) {
 			}
 			out, code := installAs(t, "bininstall", home, "news", "news")
 			_, err := os.Stat(filepath.Join(home, "diablo-ctl.conf"))
-			if code != 0 || (err == nil) != made {
+			if code != 0 || made && err != nil || !made && !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("home with mode %v: exit %d; diablo-ctl.conf: %v, want it made: %v\n%s", mode, code, err, made, out)
 			}
 		}
