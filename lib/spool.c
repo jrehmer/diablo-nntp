@@ -59,8 +59,40 @@ void loadSpoolCtl(FILE *fi);
 double spaceFreeOn(char *part);
 int spoolSizeGb(char *part);
 void dumpSpoolConfig(void);
+static const char *spoolCtlPath(void);
 static size_t spoolHomeLen(const char *shome);
 static void stripSlash(char *path);
+static void checkValue(const char *cmd, char *arg, const char *const *units, int line);
+
+/*
+ * The units that a size and a time in dspool.ctl may have.  bsizektod() and
+ * btimetol() go by the first letter only.  The first unit of each list is
+ * that of a number alone.
+ */
+static const char *const SizeUnits[] = {
+    "k", "kb", "kib", "kbyte", "kbytes", "kilobyte", "kilobytes",
+    "m", "mb", "mib", "mbyte", "mbytes", "megabyte", "megabytes", "meg", "megs",
+    "g", "gb", "gib", "gbyte", "gbytes", "gigabyte", "gigabytes", "gig", "gigs",
+    "t", "tb", "tib", "tbyte", "tbytes", "terabyte", "terabytes", NULL
+};
+static const char *const TimeUnits[] = {
+    "s", "sec", "secs", "second", "seconds", "m", "min", "mins", "minute", "minutes",
+    "h", "hr", "hrs", "hour", "hours", "d", "day", "days", NULL
+};
+static const char BlankInValue[] = "a value has no blanks in it, and a comment begins with #";
+
+/*
+ * spoolCtlPath() - the path of dspool.ctl, in a buffer of its own: logit()
+ *		    uses that of PatLibExpand() for the name of the log file,
+ *		    before it writes the message.
+ */
+static const char *
+spoolCtlPath(void)
+{
+    static char path[PATH_MAX];
+
+    return(PatSubst(path, sizeof(path), DSpoolCtlPat, PatExpand(LibHomePat)));
+}
 
 /*
  * A spool path may be spelled with a trailing slash (path_spool "/news/spool/"
@@ -294,7 +326,7 @@ createSpoolDir(SpoolObject *so, uint32 gmt)
 	    printf("Creating spool article dir: %s\n", path);
 	if (mkdir(path, 0755) == -1 && errno != EEXIST) {
 	    logit(LOG_CRIT, "%s: Unable to create article dir %s: %s",   
-					PatLibExpand(DSpoolCtlPat), path,
+					spoolCtlPath(), path,
 					strerror(errno));
 	    return(-1);
 	}
@@ -549,7 +581,7 @@ addSpool(SpoolObject *so)
 		if (mkdir(path, 0755) == -1 &&
 				(errno != EEXIST || stat(path, &st) != 0)) {
 		    logit(LOG_CRIT, "%s: Unable to create spooldir N.%02x on %s: %s",
-				PatLibExpand(DSpoolCtlPat), i, path, strerror(errno));
+				spoolCtlPath(), i, path, strerror(errno));
 		    exit(1);
 		}
 	    }
@@ -558,7 +590,7 @@ addSpool(SpoolObject *so)
 	path = GetSpoolPath(so->so_SpoolNum, 0, ARTFILE_DIR);
 	if (stat(path, &st) != 0) {
 	    logit(LOG_CRIT, "%s: Missing spool partition %s",
-				PatLibExpand(DSpoolCtlPat), path);
+				spoolCtlPath(), path);
 	    exit(1);
 	}
     }
@@ -582,7 +614,7 @@ addMeta(MetaSpool *ms)
     if (!ms->ms_DontStore && !ms->ms_RejectArts &&
 						ms->ms_NumSpoolObjects == 0) {
 	logit(LOG_ERR, "%s: No spools defined for metaspool '%s'",
-				PatLibExpand(DSpoolCtlPat), ms->ms_Name);
+				spoolCtlPath(), ms->ms_Name);
 	zfree(&SPMemPool, ms, sizeof(MetaSpool));
 	exit(1);
     }
@@ -601,7 +633,7 @@ addExpire(GroupExpire *ex)
 {
     if (ex->ex_MetaSpool == NULL) {
 	logit(LOG_ERR, "%s: No metaspool defined for expire '%s'",
-				PatLibExpand(DSpoolCtlPat), ex->ex_Wild);
+				spoolCtlPath(), ex->ex_Wild);
 	zfree(&SPMemPool, ex, sizeof(GroupExpire));
 	exit(1);
     }
@@ -635,6 +667,117 @@ findLabel(LabelList *ll, char *label)
 	ll = ll->next;
     }
     return(0);
+}
+
+static int
+knownUnit(const char *word, size_t len, const char *const *units)
+{
+    for (; *units != NULL; ++units) {
+	if (strlen(*units) == len && strncasecmp(word, *units, len) == 0)
+	    return(1);
+    }
+    return(0);
+}
+
+/*
+ * valueError() - what is wrong with arg, the value of a size or a time option
+ *		  in dspool.ctl, or NULL.  It is a whole number, alone or with
+ *		  one of units directly after it; a time may have several of
+ *		  these (1d12h).  next is the word behind arg, or NULL.
+ */
+static const char *
+valueError(const char *arg, const char *next, const char *const *units)
+{
+    int isTime = (units == TimeUnits);
+    const char *form = isTime ?
+	"a time is a whole number, in seconds or with d, h or m directly after it, as in 36h" :
+	"a size is a whole number, in KB or with k, m, g or t directly after it, as in 2560g";
+    const char *p = arg;
+    long secs = 0;
+    size_t len;
+    long n;
+
+    /* only a comment counts as 0, as it always did, but not "#30d" */
+    if (*arg == '#' && arg[strcspn(arg, "0123456789")] == '\0')
+	return(NULL);
+    if (*arg == '-' && isdigit((unsigned char)arg[1]))
+	return("it is less than 0; for no limit, write 0");
+    if (arg[strcspn(arg, "0123456789")] == '\0')	/* none, unlimited */
+	return("there is no number in it; for no limit, write 0");
+    /*
+     * strtol() would skip white space that strtok() leaves in arg (form
+     * feed, vertical tab) and take a sign behind it.  Later in the value,
+     * p is always at a digit.
+     */
+    if (!isdigit((unsigned char)*arg))
+	return(form);
+    for (;;) {
+	char *e;
+
+	errno = 0;
+	n = strtol(p, &e, 0);
+	if (errno == ERANGE)
+	    return("the number is too large");
+	if (isdigit((unsigned char)*e))
+	    return("a number with a 0 in front is octal, without 8 and 9: leave out the 0");
+	len = strcspn(e, "0123456789#");
+	if (len > 0 ? !knownUnit(e, len, units) : p != arg)
+	    return(form);
+	if (isTime) {
+	    int c = tolower((unsigned char)*e);
+	    long scale = c == 'd' ? 86400 : c == 'h' ? 3600 : c == 'm' ? 60 : 1;
+
+	    /* btimetol() adds the parts up in a long, without a check */
+	    if (n > (LONG_MAX - secs) / scale)
+		return("the number is too large");
+	    secs += n * scale;
+	}
+	p = e + len;
+	if (*p == '\0' || *p == '#')
+	    break;
+	if (!isTime)
+	    return(form);
+    }
+    if (*p == '#' || next == NULL || *next == '#' || *next == '/')
+	return(NULL);
+    /*
+     * A further word that is no comment.  Only arg counts, so "100 g" is
+     * 100 KB, "1d 12h" a day and "100 000" 100 KB.  "100 KB" is right, and
+     * so is any word behind a 0.
+     */
+    if (isdigit((unsigned char)*next))
+	return(BlankInValue);
+    if (len == 0 && n != 0 && !(knownUnit(next, strlen(next), units) &&
+			tolower((unsigned char)*next) == units[0][0]))
+	return(BlankInValue);
+    return(NULL);
+}
+
+/*
+ * checkValue() - stop when arg, the value of the option cmd, is no size or
+ *		  time: read as less than it says, it makes dexpire delete
+ *		  articles.  The reason goes to stderr too: dexpire and the
+ *		  other tools log to syslog by default, where who runs them
+ *		  does not see it.  A comment directly after a good value is
+ *		  cut off.
+ */
+static void
+checkValue(const char *cmd, char *arg, const char *const *units, int line)
+{
+    const char *next = strtok(NULL, " \t\n\r");
+    const char *err = valueError(arg, next, units);
+    char why[1024];
+
+    if (err == NULL) {
+	arg[strcspn(arg, "#")] = '\0';
+	return;
+    }
+    snprintf(why, sizeof(why), "%s: Bad %s '%s%s%s' in line %d: %s",
+		spoolCtlPath(), cmd, arg, err == BlankInValue ? " " : "",
+		err == BlankInValue ? next : "", line, err);
+    fprintf(stderr, "%s\n", why);
+    logit(LOG_ERR, "%s", why);
+    exit(1);
 }
 
 uint32 SpoolGmtMin = (uint32)-1;
@@ -697,7 +840,7 @@ loadSpoolCtl(FILE *fi)
 	/* too long is fine if the part that did not fit is a comment */
 	if (tooLong && strchr(cmd, '#') == NULL) {
 	    logit(LOG_ERR, "%s: line %d too long (at most %d characters)",
-			PatLibExpand(DSpoolCtlPat), line, (int)sizeof(buf) - 1);
+			spoolCtlPath(), line, (int)sizeof(buf) - 1);
 	    exit(1);
 	}
 	if (!*cmd)
@@ -721,7 +864,7 @@ loadSpoolCtl(FILE *fi)
 		     break;
 		default:
 		     logit(LOG_ERR, "%s: Extra 'end' in line %d",
-					PatLibExpand(DSpoolCtlPat), line);
+					spoolCtlPath(), line);
 		     exit(1);
 	    }
 	    status = EXSTAT_NONE;
@@ -741,7 +884,7 @@ loadSpoolCtl(FILE *fi)
 	    }
 	    if (spoolObj->so_SpoolNum > 99) {
 		logit(LOG_ERR, "%s: Invalid spool object number %d in line %d",
-					PatLibExpand(DSpoolCtlPat),
+					spoolCtlPath(),
 					spoolObj->so_SpoolNum, line);
 		exit(1);
 	    }
@@ -763,20 +906,20 @@ loadSpoolCtl(FILE *fi)
 	if (!status && strcmp(cmd, "expire") == 0) {
 	    if (arg == NULL) {
 		logit(LOG_ERR, "%s: Missing metaspool for expire in line %d",
-					PatLibExpand(DSpoolCtlPat), line);
+					spoolCtlPath(), line);
 		exit(1);
 	    }
 	    cmd = strtok(NULL, " \t\n\r");
 	    if (cmd == NULL) {
 		logit(LOG_ERR, "%s: Missing metaspool for expire in line %d",
-					PatLibExpand(DSpoolCtlPat), line);
+					spoolCtlPath(), line);
 		exit(1);
 	    }
 	    expire = zalloc(&SPMemPool, sizeof(GroupExpire));
 	    snprintf(expire->ex_Wild, sizeof(expire->ex_Wild), "%s", arg);
 	    if ((expire->ex_MetaSpool = findMeta(cmd)) == NULL) {
 		logit(LOG_ERR, "%s: Unknown metaspool '%s' in line %d",
-					PatLibExpand(DSpoolCtlPat), cmd, line);
+					spoolCtlPath(), cmd, line);
 		exit(1);
 	    }
 	    status = EXSTAT_NONE;
@@ -787,21 +930,24 @@ loadSpoolCtl(FILE *fi)
 
 	if (status == EXSTAT_NONE) {
 	    logit(LOG_ERR, "%s: Unknown definition '%s' in line %d",
-				PatLibExpand(DSpoolCtlPat), cmd, line);
+				spoolCtlPath(), cmd, line);
 	    exit(1);
 	}
 
 	if (status == EXSTAT_SPOOL) {
 	    if (strcmp(cmd, "minfree") == 0) {
+		checkValue(cmd, arg, SizeUnits, line);
 		spoolObj->so_MinFree = bsizektod(arg);
 		continue;
 	    } else if (strcmp(cmd, "minfreefiles") == 0) {
 		spoolObj->so_MinFreeFiles = atol(arg);
 		continue;
 	    } else if (strcmp(cmd, "maxsize") == 0) {
+		checkValue(cmd, arg, SizeUnits, line);
 		spoolObj->so_MaxSize = bsizektod(arg);
 		continue;
 	    } else if (strcmp(cmd, "keeptime") == 0) {
+		checkValue(cmd, arg, TimeUnits, line);
 		spoolObj->so_KeepTime = btimetol(arg);
 		continue;
 	    } else if (strcmp(cmd, "expiremethod") == 0) {
@@ -811,7 +957,7 @@ loadSpoolCtl(FILE *fi)
 		    spoolObj->so_ExpireMethod = 1;
 		else  {
 		    logit(LOG_ERR, "%s: Unknown expiremethod '%s' in line %d",
-				PatLibExpand(DSpoolCtlPat), arg, line);
+				spoolCtlPath(), arg, line);
 		    exit(1);
 		}                   
 		continue;
@@ -848,12 +994,13 @@ loadSpoolCtl(FILE *fi)
 		continue;
 	    } else {
 		logit(LOG_ERR, "%s: Unknown spool option '%s' in line %d",
-					PatLibExpand(DSpoolCtlPat), cmd, line);
+					spoolCtlPath(), cmd, line);
 		exit(1);	/* a typo must not leave the default (D-120) */
 	    }
 	}
 	if (status == EXSTAT_META) {
 	    if (strcmp(cmd, "maxsize") == 0) {
+		checkValue(cmd, arg, SizeUnits, line);
 		metaSpool->ms_MaxSize = bsizektod(arg);
 		continue;
 	    } else if (strcmp(cmd, "maxcross") == 0) {
@@ -892,7 +1039,7 @@ loadSpoolCtl(FILE *fi)
 	        metaSpool->ms_HashFeed = DiabHashFeedParse(&SPMemPool, arg);
 	        if (metaSpool->ms_HashFeed == NULL || DiabHashFeedBad(metaSpool->ms_HashFeed)) {
 			logit(LOG_CRIT, "%s: bad hashfeed %s in line %d: the metaspool takes no article\n",
-				PatLibExpand(DSpoolCtlPat), arg, line);
+				spoolCtlPath(), arg, line);
 		}
 		continue;
 	    } else if (strcmp(cmd, "rejectarts") == 0) {
@@ -923,14 +1070,14 @@ loadSpoolCtl(FILE *fi)
 		    metaSpool->ms_AllocationStrategy = SPOOL_ALLOC_WEIGHTED;
 		else
 		    logit(LOG_ERR, "%s: Unknown alloc strategy in line %d\n",
-				PatLibExpand(DSpoolCtlPat), line);
+				spoolCtlPath(), line);
 		continue;
 	    } else if (strcmp(cmd, "spool") == 0) {
 		SpoolObject *ts;
 		uint16 sn = strtol(arg, NULL, 10);
 		if (metaSpool->ms_NumSpoolObjects >= MAX_SPOOL_OBJECTS) {
 		    logit(LOG_ERR, "%s: More than %d spool lines in metaspool '%s' in line %d",
-				PatLibExpand(DSpoolCtlPat), MAX_SPOOL_OBJECTS,
+				spoolCtlPath(), MAX_SPOOL_OBJECTS,
 				metaSpool->ms_Name, line);
 		    exit(1);
 		}
@@ -942,7 +1089,7 @@ loadSpoolCtl(FILE *fi)
 		}
 		if (ts == NULL) {
 		    logit(LOG_ERR, "%s: Unknown spool '%d' in line %d",
-                                PatLibExpand(DSpoolCtlPat), sn, line);
+                                spoolCtlPath(), sn, line);
 		    exit(1);
 
 		}
@@ -951,7 +1098,7 @@ loadSpoolCtl(FILE *fi)
 		cmd = strtok(cmd, " \t\n\r");
 		if (cmd == NULL) {
 		    logit(LOG_ERR, "%s: Missing group for addgroup in line %d",
-					PatLibExpand(DSpoolCtlPat), line);
+					spoolCtlPath(), line);
 		    exit(1);
 		}
 		expire = zalloc(&SPMemPool, sizeof(GroupExpire));
@@ -962,7 +1109,7 @@ loadSpoolCtl(FILE *fi)
 		continue;
 	    } else {
 		logit(LOG_ERR, "%s: Unknown metaspool option '%s' in line %d",
-					PatLibExpand(DSpoolCtlPat), cmd, line);
+					spoolCtlPath(), cmd, line);
 		exit(1);	/* a typo must not leave the default (D-120) */
 	    }
 	}
@@ -1040,17 +1187,17 @@ LoadSpoolCtl(time_t gmt, int force)
 	{
 	    FILE *fi;
 
-	    fi = fopen(PatLibExpand(DSpoolCtlPat), "r");
+	    fi = fopen(spoolCtlPath(), "r");
 
 	    if (fi == NULL && !force && SpoolObjects != NULL) {
 		/* a reload: keep running with what we have (D-175) */
 		logit(LOG_ERR, "%s: cannot open (%s), keeping the old spool configuration",
-					PatLibExpand(DSpoolCtlPat), strerror(errno));
+					spoolCtlPath(), strerror(errno));
 		return;
 	    }
 	    if (fi == NULL) {
 		logit(LOG_EMERG, "%s file not found",
-					PatLibExpand(DSpoolCtlPat));
+					spoolCtlPath());
 		exit(1);
 	    }
 
@@ -1078,7 +1225,7 @@ LoadSpoolCtl(time_t gmt, int force)
 		    }
 		    SpoolBadNext = gmt + SpoolBadWait;
 		    logit(LOG_ERR, "%s: not reloaded because of the error above, keeping the old spool configuration (next try in %d min)",
-				PatLibExpand(DSpoolCtlPat), SpoolBadWait);
+				spoolCtlPath(), SpoolBadWait);
 		} else {
 		    SpoolMTime = st.st_mtime; /* may be 0 if file failed to open */
 		    SpoolBadMTime = 0;

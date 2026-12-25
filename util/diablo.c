@@ -5428,8 +5428,8 @@ void
 DoStats(FILE *fo, int dt, int raw)
 {
     if (raw)
-	xfprintf(fo, "211 DIABLO timenow=%ld uptime=%d:%02d arts=%.0f tested=%.0f bytes=%.0f fed=%.0f\r\n",
-		time(NULL),
+	xfprintf(fo, "211 DIABLO timenow=%lld uptime=%d:%02d arts=%.0f tested=%.0f bytes=%.0f fed=%.0f\r\n",
+		(long long)time(NULL),
 		dt / 3600, dt / 60 % 60,
 		TtlStats.ArtsReceived,
 		TtlStats.ArtsTested,
@@ -5437,8 +5437,8 @@ DoStats(FILE *fo, int dt, int raw)
 		TtlStats.ArtsFed
     );
     else
-	xfprintf(fo, "211 DIABLO timenow=%ld uptime=%d:%02d arts=%s tested=%s bytes=%s fed=%s\r\n",
-		time(NULL),
+	xfprintf(fo, "211 DIABLO timenow=%lld uptime=%d:%02d arts=%s tested=%s bytes=%s fed=%s\r\n",
+		(long long)time(NULL),
 		dt / 3600, dt / 60 % 60,
 		ftos(TtlStats.ArtsReceived),
 		ftos(TtlStats.ArtsTested),
@@ -6498,7 +6498,7 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 	p = *base;
 	bcopy(&tah, p, tah.HeadLen);
 	p += tah.HeadLen;
-	if (SpoolGunzip(fd, zoff, p, tah.ArtLen) < 0) {
+	if (SpoolGunzip(fd, zoff, &tah, p, NULL) < 0) {
 	    logit(LOG_ERR, "Error uncompressing article in %s@%d (artlen %u)\n",
 		fname, (int)h->boffset, (unsigned int)tah.ArtLen);
 	    free(*base);

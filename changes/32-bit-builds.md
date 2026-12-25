@@ -1,0 +1,1 @@
+- diablo, 32-bit builds only: where `time_t` has 64 bits (musl, NetBSD, Debian 13 on armhf), `dicmd stats` ended the main process of the feeder, or printed wrong numbers. And a lookup that met a damaged record of the history could end the process that asked, in place of "not found" (D-636). 7.0-REL has both faults; 64-bit builds do not.

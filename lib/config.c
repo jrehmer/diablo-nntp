@@ -149,6 +149,7 @@ initDOpts(void)
     DOpts.ReaderCanLock = CANLOCK_REQUIRE_AUTH;	/* as INN's docancels */
     DOpts.ReaderSupersedeLock = CANLOCK_INHERIT;	/* as readercanlock */
     DOpts.ReaderAutoAddToActive = 0;
+    DOpts.ReaderControlAgeCheck = 0;
     DOpts.FeederAutoAddToActive = 0;
     DOpts.ReaderDetailLog = 1;
     DOpts.ReaderIdentTimeout = 10;
@@ -407,6 +408,10 @@ LoadDiabloConfig(int ac, char **av)
 			logit(LOG_CRIT, "readerfeedforks must be 0..%d: %s",
 					    READERFORKS_MAX, opt);
 		    }
+		} else if (strcasecmp(cmd, "readercontrolagecheck") == 0) {
+		    /* not in SetCommand(): the running feed processes keep it */
+		    DOpts.ReaderControlAgeCheck = enabled(opt);
+		    optErr = 0;
 		} else if (strcasecmp(cmd, "readerovcache") == 0) {
 		    if (confRange(opt, 1, 65536, &DOpts.ReaderOvCache)) {
 			optErr = 0;
@@ -1211,6 +1216,8 @@ dumpConfigReader(FILE *fo, char *cmd)
     }
     if (cmd == NULL || strcasecmp(cmd, "readerautoaddtoactive") == 0)
 	fprintf(fo, "readerautoaddtoactive: %d\n", DOpts.ReaderAutoAddToActive);
+    if (cmd == NULL || strcasecmp(cmd, "readercontrolagecheck") == 0)
+	fprintf(fo, "*readercontrolagecheck: %d\n", DOpts.ReaderControlAgeCheck);
     if (cmd == NULL || strcasecmp(cmd, "readernocem") == 0)
 	fprintf(fo, "readernocem: %d\n", DOpts.ReaderNocem);
     if (cmd == NULL || strcasecmp(cmd, "readernocemfetch") == 0)

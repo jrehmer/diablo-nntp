@@ -626,6 +626,149 @@ func TestHistoryRebuildFeederPlaces(t *testing.T) {
 	}
 }
 
+// TestHistoryRebuildHeaderOnly (D-569): in a new history an article with a Bytes: line and without a body
+// is header-only, as the feeder marks the articles of a header-only feed (MODE HEADFEED): it answers 430
+// to ARTICLE and BODY and gives the header, and the list of -Q says so. All others are whole. That is what
+// the feeder had entered, except for two kinds: a whole article with a Bytes: line and an empty body, and
+// an article of a header-only feed with a body (a control message, or one empty line).
+func TestHistoryRebuildHeaderOnly(t *testing.T) {
+	// check asks the feeder for an article of the new history, and looks at its flag in the list of -Q.
+	check := func(t *testing.T, p *client.Conn, list, id, flag string, body []string) {
+		t.Helper()
+		for cmd, ok := range map[string]int{"ARTICLE": 220, "BODY": 222} {
+			code, line := p.Cmd("%s %s", cmd, id)
+			var got []string
+			if code == ok {
+				got = p.ReadDotLines()
+			}
+			if cmd == "ARTICLE" {
+				_, got = splitArticle(got)
+			}
+			if flag == "1" {
+				ok = 430
+			}
+			if code != ok || !slices.Equal(got, body) {
+				t.Errorf("%s: %q with the body %q, want %d with %q", cmd, line, got, ok, body)
+			}
+		}
+		p.ExpectCmd(221, "HEAD %s", id)
+		if got := headerValue(p.ReadDotLines(), "Message-ID"); got != id {
+			t.Errorf("the header has the Message-ID %q, want %q", got, id)
+		}
+		_, line, _ := strings.Cut(list, "\t"+id+"\t") // groups, distribution, path, flag
+		if f := strings.Split(line, "\t"); len(f) < 4 || f[3] != flag {
+			t.Errorf("-Q has %.40q for %s, want the flag %s", line, id, flag)
+		}
+	}
+	arts := []struct {
+		mode, flag string
+		tail       []string // the last header lines, the empty line, the body
+	}{
+		{"HEADFEED", "1", []string{"Bytes: 812", ""}}, // 11 bytes with the LF
+		{"HEADFEED", "1", []string{"Bytes: 1812 20", ""}},
+		{"HEADFEED", "0", []string{"Bytes: 812", "", ""}},
+		{"HEADFEED", "1", []string{"Control: cancel <none@e2e.test>", "Bytes: 812", ""}},
+		{"HEADFEED", "0", []string{"Control: cancel <none@e2e.test>", "Bytes: 812", "", "body"}},
+		{"ARTFEED", "0", []string{"Lines: 1", "", "body"}},
+		{"ARTFEED", "0", []string{"Lines: 0", ""}},
+		{"ARTFEED", "0", []string{"Bytes: 812", "", "1"}},
+		{"ARTFEED", "1", []string{"Bytes: 812", ""}},
+	}
+	for _, c := range []struct{ name, wire, spool string }{
+		{"text", "off", ""},
+		{"wire format", "on", ""},
+		{"compressed", "off", "    compresslvl 6\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{Config: map[string]string{"wireformat": c.wire}, SpoolCtl: "spool 00\n    minfree 1m\n" +
+				c.spool + "end\nmetaspool trad\n    spool 00\n    reallocint 1d\nend\nexpire * trad\n"})
+			ids := rebuildIDs(t, len(arts))
+			p := s.Peer(t)
+			for i, a := range arts {
+				p.ExpectCmd(250, "MODE %s", a.mode)
+				p.ExpectCmd(335, "IHAVE %s", ids[i])
+				head, _ := splitArticle(newArticle(ids[i], "e2e.test", "rebuild"))
+				p.MustSend(client.Stuff(append(head, a.tail...)))
+				p.ExpectStatus(235, "IHAVE "+ids[i])
+			}
+			p.ExpectCmd(205, "QUIT")
+			s.shutdown(t)
+			hist := filepath.Join(s.Dir, "dhistory")
+			if err := os.Rename(hist, hist+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, exit := rebuildRun(t, s, s.Dir, "-a", "-f", "-F", hist); exit != 0 {
+				t.Errorf("exit status %d, want 0", exit)
+			}
+			list, _, _ := rebuildRun(t, s, s.Dir, "-Q", "-a")
+			rebuildStart(t, s)
+			p = s.Peer(t)
+			p.Strict = false
+			for i, a := range arts {
+				entry, want := rebuildLookup(s, hist, ids[i]), rebuildLookup(s, hist+".old", ids[i])
+				if (a.mode == "HEADFEED") != (a.flag == "1") { // not what the feeder had entered
+					want = strings.NewReplacer("ex=32868", "ex=100", "f=H]", "f=]", "ex=100", "ex=32868", "f=]", "f=H]").Replace(want)
+				}
+				if entry == "" || entry != want {
+					t.Errorf("article %d: the new history has %q, want %q", i+1, entry, want)
+				}
+				_, body := splitArticle(a.tail)
+				check(t, p, list, ids[i], a.flag, body)
+			}
+			p.ExpectCmd(205, "QUIT")
+		})
+	}
+	// What only versions before 7.0 stored: in wire format a bare LF as the empty line, without a body and
+	// with one empty line as the body, and in text format CR LF as the empty line (CR CR LF from the peer).
+	t.Run("older versions", func(t *testing.T) {
+		ends := []struct {
+			format    byte // 1: text, 4: wire format
+			end, flag string
+			body      []string
+		}{{4, "\n.\r\n", "1", nil}, {4, "\n\n.\r\n", "0", []string{""}}, {1, "\r\n", "1", nil}}
+		s := NewSite(t, SiteOptions{})
+		hist, name := filepath.Join(s.Dir, "dhistory"), fmt.Sprintf("D.%08x/B.0001", rebuildSlot())
+		ids := rebuildIDs(t, 2*len(ends)) // each plain and gzipped
+		arts := make([][]byte, len(ids))
+		for i, id := range ids {
+			e := ends[i/2]
+			head, _, _ := strings.Cut(rebuildText(id, "Bytes: 812"), "\nbody of ")
+			if e.format == 4 {
+				head = strings.ReplaceAll(head, "\n", "\r\n")
+			}
+			arts[i] = rebuildArt(head+e.end, i%2 == 1)
+			arts[i][4] = arts[i][4]&^1 | e.format
+			binary.NativeEndian.PutUint32(arts[i][8:], uint32(len(head)))
+		}
+		rebuildWrite(t, s, name, arts...)
+		rebuildRun(t, s, filepath.Join(s.Dir, "spool", "news"), "-q", "-F", hist, name)
+		list, _, _ := rebuildRun(t, s, s.Dir, "-Q", "-a")
+		p := s.Peer(t)
+		p.Strict = false
+		for i, id := range ids {
+			e := ends[i/2]
+			if l := rebuildLookup(s, hist, id); l == "" || strings.Contains(l, "f=H]") != (e.flag == "1") {
+				t.Errorf("article %d: the entry is %q, want the flag %s", i+1, l, e.flag)
+			}
+			check(t, p, list, id, e.flag, e.body)
+		}
+		p.ExpectCmd(205, "QUIT")
+	})
+	// The body is in a bad block of the disk from its first byte on (spoolReadSource), and only the end can be read.
+	t.Run("unreadable body", func(t *testing.T) {
+		s := NewSite(t, SiteOptions{NoStart: true})
+		id, so := msgID(t), preloadShim(t, "spoolread", withMark(spoolReadSource))
+		text := rebuildText(id, "Bytes: 812")
+		rebuildWrite(t, s, fmt.Sprintf("D.%08x/B.0001", rebuildSlot()), rebuildArt(text, false))
+		s.Env = append(s.Env, lockFaultEnv(so), "SHIM_MARK="+filepath.Join(t.TempDir(), "mark"),
+			fmt.Sprintf("SHIM_AT=%d", 24+strings.Index(text, "\n\n")+1)) // the empty line
+		list, stderr, exit := rebuildRun(t, s, s.Dir, "-Q", "-a")
+		if exit != 0 || stderr != "" || !strings.Contains(list, "\t"+id+"\te2e.test\t \t \t0\t") {
+			t.Errorf("exit status %d, standard error %q, listed %q, want the article as a whole one", exit, stderr, list)
+		}
+	})
+}
+
 // rebuildLongerRest is a file whose last article is followed by the end of a longer one that was in
 // its place before.
 func rebuildLongerRest(a [][]byte) []rebuildPiece {
@@ -634,7 +777,8 @@ func rebuildLongerRest(a [][]byte) []rebuildPiece {
 
 // spoolReadSource is an LD_PRELOAD library: a buffer whose size is a multiple of the page size gets
 // a page behind it that cannot be read, so a read past its end ends the program. When a spool file
-// (/B.xxxx) is read into such a buffer, it marks that (SHIM_MARK).
+// (/B.xxxx) is read into such a buffer, it marks that (SHIM_MARK). With NO_GUARD defined it leaves the
+// buffers alone, for programs that call realloc().
 //
 // When byte SHIM_AT of the spool file B.0001 is read, it first cuts the file to SHIM_CUT bytes, as the
 // feeder cuts off an article that it has taken back. Without SHIM_CUT that byte is in a bad block of
@@ -660,6 +804,7 @@ const spoolReadSource = `#define _GNU_SOURCE
 static char *base[SLOTS];
 static size_t size[SLOTS];
 
+#ifndef NO_GUARD
 void *
 malloc(size_t len)
 {
@@ -700,6 +845,7 @@ free(void *p)
 	real = (void (*)(void *))dlsym(RTLD_NEXT, "free");
     real(p);
 }
+#endif
 
 static void
 guarded(int fd, char *buf)
@@ -724,6 +870,7 @@ bad(int fd, long long off, size_t len)
     static int done;
     const char *at = getenv("SHIM_AT");
     const char *cut = getenv("SHIM_CUT");
+    const char *run = getenv("SHIM_RUN");
     char path[4096];
 
     if (at == NULL || off > atoll(at) || off + (long long)len <= atoll(at))
@@ -732,11 +879,11 @@ bad(int fd, long long off, size_t len)
     if (strstr(path, "/B.0001") == NULL)
 	return 0;
     if (!done++)
-	shim_mark("bad place: %d", cut ? truncate(path, (off_t)atoll(cut)) : 0);
+	shim_mark("bad place: %d", cut ? truncate(path, (off_t)atoll(cut)) : run ? system(run) : 0);
     else if (getenv("SHIM_ONCE") != NULL)
 	return 0;
     errno = EIO;
-    return cut == NULL;
+    return cut == NULL && run == NULL;
 }
 
 ssize_t
@@ -1003,6 +1150,191 @@ func TestHistoryRebuildCutAndReadError(t *testing.T) {
 						t.Errorf("%d bytes less: the new history has %q for article %d", n, entry, i+1)
 					}
 				}
+			}
+		})
+	}
+}
+
+// TestHistoryRebuildArticleTakenBack (D-570): when two peers send the same article at the same time,
+// the feeder takes the second copy back, and writes the next article over it or cuts the file off
+// there. A history that diloadfromspool makes before that can get the entry of this copy. The next
+// run finds the other copy and must put its place into the entry: the feeder does not find the article
+// at the old one. The same when the length of an entry is wrong, or when the copy has lost its end.
+// An entry whose article is still at its place stays (it has a NUL in a line before its Message-ID),
+// also in a file of the old format, without spool headers. The article is not at its place when
+// another one there has its Message-ID in a line of the body.
+func TestHistoryRebuildArticleTakenBack(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		before, later []string // the articles in B.0001 at the first run and after it
+	}{
+		{"longer article there", []string{"first", "back"}, []string{"first", "longer"}},
+		{"article of the same length there", []string{"first", "back"}, []string{"first", "same"}},
+		{"cut off", []string{"first", "back"}, []string{"first"}},
+		{"file gone", []string{"first", "back"}, nil},
+		{"still there", []string{"first", "back"}, []string{"first", "back"}},
+		{"old format, still there", []string{"old"}, []string{"old"}},
+		{"old format, its ID in a body there", []string{"old"}, []string{"quote"}},
+		{"its ID in a body there, header length too large", []string{"first", "back"}, []string{"first", "long"}},
+		{"end lost", []string{"first", "back"}, []string{"first", "lost"}},
+		{"wrong length", []string{"first", "longer"}, []string{"first", "same"}},
+	} {
+		for _, gz := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/gzip %v", c.name, gz), func(t *testing.T) {
+				ids := rebuildIDs(t, 3)
+				id := map[string]string{"first": ids[0], "back": ids[1], "old": ids[1], "good": ids[1], "lost": ids[1],
+					"same": ids[2], "longer": ids[2], "quote": ids[2], "long": ids[2]}
+				text := map[string]string{
+					"back":  strings.Replace(rebuildText(ids[1]), "Subject: r", "Subject: \x00", 1),
+					"old":   "Message-ID: " + ids[1] + "\nLines: 1\n\nbody of " + ids[1] + "\n",
+					"quote": "Message-ID: " + ids[2] + "\nLines: 2\n\nMessage-ID: " + ids[1] + "\nbody of " + ids[2] + "\n",
+					"long":  strings.Replace(rebuildText(ids[2]), "\n\n", "\n\nMessage-ID: "+ids[1]+"\n", 1),
+				}
+				for name := range id { // all have the same length, but these two
+					n := 1000 + map[string]int{"good": 50, "longer": 100}[name]
+					if text[name] == "" {
+						text[name] = rebuildText(id[name])
+					}
+					text[name] = strings.Replace(text[name], "\n\n", "\nX-Fill: "+strings.Repeat("x", n-9-len(text[name]))+"\n\n", 1)
+				}
+				s := NewSite(t, SiteOptions{NoStart: true, Setup: PrimeHostCache})
+				dir := fmt.Sprintf("D.%08x/", rebuildSlot())
+				hist := filepath.Join(s.Dir, "dhistory")
+				os.Remove(hist)
+				var want map[string]string // the entries of the articles that are in the spool
+				run := func(loaded string, args []string, files ...[]string) {
+					t.Helper()
+					want = make(map[string]string)
+					lost := 0                              // articles without their end, reported with two lines
+					for i := len(files) - 1; i >= 0; i-- { // the entry of the first file counts
+						name, off := fmt.Sprintf("%sB.%04x", dir, i+1), 0
+						var arts [][]byte
+						for _, a := range files[i] {
+							b, size := rebuildArt(text[a], gz), 24+len(text[a])
+							switch a {
+							case "old", "quote":
+								b, size = append([]byte(text[a]), 0), len(text[a])
+							case "long":
+								binary.NativeEndian.PutUint32(b[8:], uint32(len(text[a])-1))
+							}
+							if a == "lost" {
+								clear(b[len(b)-20:])
+								lost++
+							} else {
+								want[id[a]] = fmt.Sprintf("[%s off=%d len=%d", name, off, size)
+							}
+							arts = append(arts, b)
+							off += len(b)
+						}
+						rebuildWrite(t, s, name, arts...)
+						if arts == nil {
+							os.Remove(filepath.Join(s.Dir, "spool", "news", name))
+						}
+					}
+					stdout, stderr, exit := rebuildRun(t, s, s.Dir, append(args, "-a", "-q", "-F", hist)...)
+					if exit != 0 || strings.Count(stderr, "\n") != 2*lost || !strings.Contains(stdout, "diload: "+loaded) {
+						t.Errorf("exit status %d, %q, %q, want %d lines and %q", exit, stderr, stdout, 2*lost, loaded)
+					}
+					for id, w := range want {
+						f := strings.Fields(rebuildLookup(s, hist, id) + " x x x x x x x")
+						if e := strings.Join([]string{f[0], f[5], f[6]}, " "); e != w {
+							t.Errorf("%s has the entry %q, want %q", id, e, w)
+						}
+					}
+				}
+				run("", []string{"-f"}, c.before)
+				again := []string{"-f", "-u"}
+				if gz {
+					again = nil // on a history as diablo has it open
+				}
+				run("", again, c.later, []string{"good"})
+				run("0/", again, c.later, []string{"good"})
+				rebuildStart(t, s)
+				for id := range want {
+					if reply, whole := rebuildServed(t, s, id); !whole {
+						t.Errorf("%s is not served: %s", id, reply)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestHistoryRebuildCommentBeforeID (D-570): the feeder takes the Message-ID of an article from the
+// first "<" of its line on, so also behind a comment. A run that finds a second copy of such an
+// article, one without a body from a header-only feed, leaves the entry of the first copy as it is,
+// and the feeder still serves that one with its body.
+func TestHistoryRebuildCommentBeforeID(t *testing.T) {
+	s := NewSite(t, SiteOptions{})
+	id, hist := msgID(t), filepath.Join(s.Dir, "dhistory")
+	p := s.Peer(t)
+	p.ExpectCmd(335, "IHAVE %s", id)
+	p.MustSend(client.Stuff(newArticle("(a comment) "+id, "e2e.test", "comment", "body of "+id)))
+	p.ExpectStatus(235, "IHAVE "+id)
+	p.ExpectCmd(205, "QUIT")
+	s.shutdown(t)
+	entry := rebuildLookup(s, hist, id)
+	head, _, _ := strings.Cut(rebuildText(id, "Bytes: 812"), "body of ")
+	name := fmt.Sprintf("D.%08x/B.0001", rebuildSlot())
+	rebuildWrite(t, s, name, rebuildArt(head, false))
+	stdout, stderr, exit := rebuildRun(t, s, filepath.Join(s.Dir, "spool", "news"), "-q", "-F", hist, name)
+	if exit != 0 || stderr != "" || !strings.Contains(stdout, "diload: 0/1 entries loaded (1 duplicate)") {
+		t.Errorf("exit status %d, %q, %q, want one duplicate", exit, stderr, stdout)
+	}
+	if e := rebuildLookup(s, hist, id); e == "" || e != entry {
+		t.Errorf("the entry is %q, want %q", e, entry)
+	}
+	rebuildStart(t, s)
+	p = s.Peer(t)
+	p.ExpectCmd(220, "ARTICLE %s", id)
+	if l := p.ReadDotLines(); l[len(l)-1] != "body of "+id {
+		t.Errorf("the article is served without its body: %q", l)
+	}
+	p.ExpectCmd(205, "QUIT")
+}
+
+// TestHistoryRebuildEntryChanged (D-570): while a run looks at the place of an entry whose article was
+// taken back, another program changes the history (spoolReadSource). When another run has given the
+// entry the place of its copy, that one stays, and this run counts a duplicate. When the entry is
+// gone, this run adds one. Before, it took the place of the other run, or counted an entry that it
+// had not written.
+func TestHistoryRebuildEntryChanged(t *testing.T) {
+	so := preloadShim(t, "changed", withMark("#define NO_GUARD\n"+spoolReadSource))
+	for _, c := range []struct {
+		name, run, last string
+		file            int // the entry in the end
+	}{
+		{"by another run", "LD_PRELOAD= LD_PRELOAD_64= %[1]s/diloadfromspool -q -F %[2]s %[3]sB.0002 >/dev/null", "0/1 entries loaded (1 duplicate)", 2},
+		{"gone", "cat %[2]s.empty 1<>%[2]s", "1/1 entries loaded (0 duplicate)", 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, Setup: PrimeHostCache})
+			ids := rebuildIDs(t, 2)
+			dir, hist := fmt.Sprintf("D.%08x/", rebuildSlot()), filepath.Join(s.Dir, "dhistory")
+			os.Remove(hist)
+			rebuildRun(t, s, s.Dir, "-a", "-q", "-F", hist+".empty")
+			rebuildWrite(t, s, dir+"B.0001", rebuildArt(rebuildText(ids[0]), false))
+			rebuildRun(t, s, s.Dir, "-a", "-q", "-F", hist)
+			rebuildWrite(t, s, dir+"B.0001", rebuildArt(rebuildText(ids[1], "X-Fill: x"), false))
+			for i := 2; i <= 3; i++ {
+				rebuildWrite(t, s, fmt.Sprintf("%sB.%04x", dir, i), rebuildArt(rebuildText(ids[0]), false))
+			}
+			mark, env := filepath.Join(t.TempDir(), "mark"), s.Env
+			s.Env = append(s.Env, lockFaultEnv(so), "SHIM_MARK="+mark, "SHIM_AT=0", "SHIM_RUN="+fmt.Sprintf(c.run, s.Bin, hist, dir))
+			stdout, stderr, exit := rebuildRun(t, s, filepath.Join(s.Dir, "spool", "news"), "-q", "-F", hist, dir+"B.0003")
+			s.Env = env
+			if n := len(shimMarked(mark, "bad place: 0")); n != 1 {
+				t.Fatalf("setup: the other program has run %d times, want 1", n)
+			}
+			if exit != 0 || stderr != "" || !strings.HasSuffix(stdout, "diload: "+c.last+"\n") {
+				t.Errorf("exit status %d, %q, %q, want %q", exit, stderr, stdout, c.last)
+			}
+			if entry, want := rebuildLookup(s, hist, ids[0]), fmt.Sprintf("[%sB.%04x ", dir, c.file); !strings.Contains(entry, want) {
+				t.Errorf("the entry is %q, want %q in it", entry, want)
+			}
+			rebuildStart(t, s)
+			if reply, whole := rebuildServed(t, s, ids[0]); !whole {
+				t.Errorf("the article is not served: %s", reply)
 			}
 		})
 	}

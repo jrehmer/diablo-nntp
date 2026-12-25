@@ -283,6 +283,24 @@ a group X stays plain when its compressed name is also the data file name
 of a group X.gz, whether or not that group exists, by name or through a
 directory symlink, or when that
 cannot be checked ("not compressed: ...", with \-v or \-n).
+.PP
+A data file larger than 64 MiB is not compressed.
+.PP
+A run can be stopped after it has written the compressed file and before
+it has removed the plain file.
+Both files then exist.
+A later run with \-z compares them when the plain file is old enough to
+be compressed.
+If they hold the same data, it compresses the plain file again and
+removes it.
+If they differ, it keeps both files.
+It prints "Unable to compress" and exits with status 1.
+To remove both files, run dexpireover \-a \-R.
+It rewrites the group.
+Like every run with \-a, it also expires and resizes.
+Do not run it while a run with \-z is active.
+A group that dreaderd has open is not rewritten.
+Run the command again later.
 
 .SH INTERRUPTING
 Generally speaking, you should not interrupt a running dexpireover.  Doing

@@ -69,6 +69,7 @@ static void loadDirectory(char *dpath, int gmt, uint16 spoolobj);
 static void artFailed(const char *fpath, uint16 spoolobj, int b, int rest, const char *what, const char *why);
 static int spoolPeek(int fd, void *buf, int len, int off);
 static int spoolArtStart(const char *p, int left);
+static int articleThere(History *e, const char *id);
 static const char *spoolArtBad(int fd, int bytes, int b, SpoolArtHdr *ah, int *next, char *tail, const char **why);
 
 void
@@ -916,6 +917,7 @@ ScanSpoolFileNew(int fd, int bytes, int gmt, int iter, char *dpath, uint16 spool
 	const char *what;	/* what is wrong with the article */
 	const char *why = NULL;
 	int gz;
+	int haveBytes = 0;
 	int len;
 	int next;		/* where the next article starts */
 	char tail[TAILSIZE] = { 0 };
@@ -982,7 +984,7 @@ ScanSpoolFileNew(int fd, int bytes, int gmt, int iter, char *dpath, uint16 spool
 	artpos = artbase;
 	msgId[0] = 0;
 	newsgroups[0] = 0;
-	while (arthdrlen > 11) {
+	while (arthdrlen > 6) {
 	    int l;
 
 	    /*
@@ -1007,10 +1009,12 @@ ScanSpoolFileNew(int fd, int bytes, int gmt, int iter, char *dpath, uint16 spool
 		}
 	    }
 
-	    if (strncasecmp(artpos, "Message-ID:", 11) == 0) {
+	    if (l > 11 && strncasecmp(artpos, "Message-ID:", 11) == 0) {
 		diablo_strlcpynl(msgId, artpos + 11, l - 11, sizeof(msgId));
-	    } else if (strncasecmp(artpos, "Newsgroups:", 11) == 0) {
+	    } else if (l > 11 && strncasecmp(artpos, "Newsgroups:", 11) == 0) {
 		diablo_strlcpynl2(newsgroups, ',', artpos + 11, l - 11, sizeof(newsgroups));
+	    } else if (l > 6 && strncasecmp(artpos, "Bytes:", 6) == 0) {
+		haveBytes = 1;
 	    }
 	    arthdrlen -= l;
 	    artpos += l;
@@ -1020,6 +1024,9 @@ ScanSpoolFileNew(int fd, int bytes, int gmt, int iter, char *dpath, uint16 spool
 	    what = "no valid Message-ID in the article";
 	if (what == NULL) {
 	    History h = { 0 };
+	    /* the bytes behind the header lines, and without the "." line */
+	    int behind = ah.ArtLen - ah.ArtHdrLen;
+	    int end = behind - ((ah.StoreType & STORETYPE_WIRE) ? 3 : 0);
 
 	    h.hv = msgidhash(id);
 	    h.iter = iter;
@@ -1027,11 +1034,18 @@ ScanSpoolFileNew(int fd, int bytes, int gmt, int iter, char *dpath, uint16 spool
 	    h.exp = 100 + spoolobj;
 	    h.boffset = b;
 	    h.bsize = ah.StoreLen - 1;
-	    headOnly = 0;
-	    if (ah.ArtHdrLen == ah.ArtLen) {
+	    /*
+	     * An article from a header-only feed always has a Bytes: line,
+	     * as diablo refuses it without one, and seldom a body (a control
+	     * message can have one).  Without a body only the empty line is
+	     * there: LF, or CR LF in wire format.  Versions before 7.0 took
+	     * the other one too.  LF LF is a body of one empty line.  (Of
+	     * a plain article these bytes are in tail, not in artbase.)
+	     */
+	    headOnly = haveBytes && (end < 2 || (end == 2 &&
+		(gz ? artbase[ah.ArtHdrLen] : tail[TAILNEXT - 1 - behind]) == '\r'));
+	    if (headOnly)
 		h.exp |= EXPF_HEADONLY;
-		headOnly = 1;
-	    }
 	    cSize[0] = 0;
 	    if (ah.StoreType & STORETYPE_GZIP) {
 		h.bsize = ah.ArtLen + ah.HeadLen;
@@ -1172,6 +1186,80 @@ ScanSpoolFileOld(const char *base, int bytes, int gmt, int iter, char *dpath, ui
 	printf("%d entries", count);
 }
 
+/*
+ * articleThere() - is the article of the history entry e, with the
+ *		    Message-ID id, still at its place?  It is not there when
+ *		    it came from two peers at the same time and this is the
+ *		    entry of the copy that the feeder has taken back: the
+ *		    next article is written over that one, or it is cut off.
+ *		    Also 1 when the place cannot be read now.
+ */
+static int
+articleThere(History *e, const char *id)
+{
+    char path[PATH_MAX];
+    SpoolArtHdr ah;
+    char *art = NULL;
+    int there = 0;
+    int fd;
+    int r;
+
+    ArticleFileName(path, sizeof(path), e, ARTFILE_FILE);
+    if ((fd = open(path, O_RDONLY)) < 0)
+	return(errno != ENOENT);
+    if ((r = SpoolReadBuf(fd, e->boffset, (char *)&ah, sizeof(ah))) < 0) {
+	there = (errno != EINVAL);
+    } else if (ah.Magic1 != STORE_MAGIC1 && ah.Magic2 != STORE_MAGIC2) {
+	/* stored before there was a spool header: gzip data or text */
+	ah.StoreType = (ah.Magic1 == 0x1f && ah.Magic2 == 0x8b) ?
+					STORETYPE_GZIP : STORETYPE_TEXT;
+	ah.HeadLen = 0;
+	ah.ArtHdrLen = ah.ArtLen = ah.StoreLen = e->bsize;
+    }
+    if (r == 0 && (ah.HeadLen == sizeof(ah) || ah.HeadLen == 0) &&
+		ah.ArtHdrLen <= ah.ArtLen &&
+		(int64_t)ah.ArtLen + ah.HeadLen == e->bsize) {
+	off_t off = (off_t)e->boffset + ah.HeadLen;
+
+	r = -1;
+	art = calloc(1, (size_t)ah.ArtLen + 2);
+	if (art != NULL && (ah.StoreType & STORETYPE_GZIP) != 0)
+	    r = SpoolGunzip(fd, off, &ah, art, NULL);
+	else if (art != NULL)
+	    r = SpoolReadBuf(fd, off, art, (size_t)ah.ArtLen + 1);
+	there = (r == -1 && errno != EINVAL);
+	/* as ArticleOpen() in diablo: no NUL at either end, one behind it */
+	if (r == 0 && ah.ArtHdrLen > 0 && art[0] != 0 &&
+			art[ah.ArtLen - 1] != 0 && art[ah.ArtLen] == 0) {
+	    char *p = art;
+	    char *end = art + ah.ArtHdrLen;
+	    char *next;
+
+	    /*
+	     * Its header lines, up to the empty line: without a spool
+	     * header ArtHdrLen takes in the body.  As in LoadArticle() in
+	     * diablo the ID begins at the first '<' of the line, and a
+	     * line can have a NUL.
+	     */
+	    *end = 0;
+	    for (; p < end && *p != '\n' && (!(ah.StoreType & STORETYPE_WIRE) ||
+				p[0] != '\r' || p[1] != '\n'); p = next) {
+		next = p;
+		do {
+		    next = memchr(next, '\n', end - next);
+		    next = (next == NULL) ? end : next + 1;
+		} while (*next == ' ' || *next == '\t');
+		if (strncasecmp(p, "Message-ID:", 11) == 0 &&
+			(p = memchr(p + 11, '<', next - p - 11)) != NULL)
+		    there |= (strncmp(p, id, strlen(id)) == 0);
+	    }
+	}
+    }
+    free(art);
+    close(fd);
+    return(there);
+}
+
 void
 DoArticle(History *h, const char *id, char *nglist, char *dist,
 		char *npath, int headOnly, char *artType, char *cSize)
@@ -1191,7 +1279,25 @@ DoArticle(History *h, const char *id, char *nglist, char *dist,
     } else {
 	History htmp;
 
-	if ((r = HistoryLookupByHash(h->hv, &htmp)) == 0) {
+	if ((r = HistoryLookupByHash(h->hv, &htmp)) == 0 &&
+		!UnExpireOpt && !H_EXPIRED(htmp.exp) &&
+		(htmp.gmt / 10 != h->gmt / 10 || htmp.iter != h->iter ||
+		 H_SPOOL(htmp.exp) != H_SPOOL(h->exp) ||
+		 htmp.boffset != h->boffset || htmp.bsize != h->bsize) &&
+		!articleThere(&htmp, id)) {
+	    /* its article is not there any more */
+	    r = ForReal ? HistoryStore(h, &htmp) : 1;
+	    if (r < 0) {
+		fprintf(stderr, "Unable to update the history entry for %s: %s\n",
+						id, strerror(errno));
+		exit(1);
+	    }
+	    if (r == 0) {	/* changed since the lookup: look again */
+		DoArticle(h, id, nglist, dist, npath, headOnly, artType, cSize);
+		return;
+	    }
+	    ++LoadCount;
+	} else if (r == 0) {
 	    if (UnExpireOpt) {
 		uint32 pos = HistoryPosLookupByHash(h->hv, &htmp);
 		htmp.exp &= ~EXPF_EXPIRED;
