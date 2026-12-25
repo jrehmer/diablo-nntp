@@ -892,6 +892,8 @@ typedef struct OverInfo {
     OverData	*ov_HData;	/* hdata file reference linked list	*/
     OverData	*ov_HCache;	/* last accessed file reference		*/
     int         ov_OFd;
+    dev_t	ov_Dev;		/* the index file ov_OFd is open on	*/
+    ino_t	ov_Ino;
     OverHead	*ov_Head;
     off_t	ov_Size;
     int		ov_Iter;

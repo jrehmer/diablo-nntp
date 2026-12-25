@@ -276,6 +276,29 @@ OvCacheEvictOne(void)
 }
 
 /*
+ * OvCacheHasFile() - path is the index of a cached group and names another
+ * group than group (with crc and short md5 names two groups can have the
+ * same file name).  It must not be opened to find that out: a close() of it
+ * drops the fcntl() lock this process holds for the cached group.
+ */
+static int
+OvCacheHasFile(const char *path, const char *group)
+{
+    struct stat st;
+    OverInfo *ov;
+
+    if (stat(path, &st) < 0)
+	return(0);
+    for (ov = OvLruHead; ov; ov = ov->ov_LruNext) {
+	if (ov->ov_Ino == st.st_ino && ov->ov_Dev == st.st_dev &&
+	    ov->ov_Head->oh_Version > 1 &&
+	    strcmp(ov->ov_Head->oh_Gname, group) != 0)
+	    return(1);
+    }
+    return(0);
+}
+
+/*
  * An open() failed with err.  If the process is out of descriptors, close
  * a quarter of the cached groups (at least one) so the caller can retry.
  * Returns the number closed, with errno still err.
@@ -1641,6 +1664,10 @@ again:
 
 	    snprintf(path, pathSize, "%s/%s", MyGroupHome, gfname);
 	    ov->ov_OFd = -1;
+	    if (OvCacheHasFile(path, group)) {
+		iter++;
+		goto again;
+	    }
 	    if (create && MakeGroupDirectory(path) == -1) {
 		int e = errno;
 
@@ -1811,6 +1838,8 @@ again:
 		sprintf(tsBuf,"%06d", iter);
 		KPDBWrite(KDBActive, group, "ITER", tsBuf, 0);   
 	    }
+	    ov->ov_Dev = st.st_dev;
+	    ov->ov_Ino = st.st_ino;
 	    ov->ov_Iter = iter;
 	    ov->ov_endNo = endNo;
 	    ov->ov_Size = st.st_size;
