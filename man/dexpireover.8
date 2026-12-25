@@ -293,7 +293,8 @@ If they hold the same data, it compresses the plain file again and
 removes it.
 If they differ, it keeps both files, prints "Unable to compress" and
 exits with status 1.
-Run dexpireover \-a \-R to rewrite the group and remove both files.
+Run dexpireover \-a \-R, which also expires and resizes, to rewrite the
+group and remove both files, but not while a run with \-z is active.
 
 .SH INTERRUPTING
 Generally speaking, you should not interrupt a running dexpireover.  Doing

@@ -132,6 +132,137 @@ func TestDexpireoverCompressBesideExpiry(t *testing.T) {
 	}
 }
 
+// holdMissingOpen: the first open() of the file OVERVIEW_RENAME_TARGET that finds no file waits,
+// before it returns, for OVERVIEW_RENAME_RELEASE (see pauseOverviewRename()).
+const holdMissingOpen = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+typedef int (*open_fn)(const char *, int, ...);
+
+static int
+hold_open(const char *name, const char *path, int flags, mode_t mode)
+{
+    open_fn real = (open_fn)dlsym(RTLD_NEXT, name);
+    const char *base = strrchr(path, '/');
+    const char *target = getenv("OVERVIEW_RENAME_TARGET");
+    const char *ready = getenv("OVERVIEW_RENAME_READY");
+    const char *release = getenv("OVERVIEW_RENAME_RELEASE");
+    int fd = real(path, flags, mode), e = errno, mark, n;
+
+    if (fd < 0 && e == ENOENT && target && ready && release &&
+        strcmp(base ? base + 1 : path, target) == 0 &&
+        (mark = real(ready, O_CREAT|O_EXCL|O_WRONLY, 0600)) >= 0) {
+        close(mark);
+        for (n = 0; n < 6000 && access(release, F_OK) != 0; ++n)
+            usleep(10000);
+    }
+    errno = e;
+    return fd;
+}
+
+#define HOLD(name) \
+int \
+name(const char *path, int flags, ...) \
+{ \
+    mode_t mode = 0; \
+    va_list ap; \
+ \
+    if (flags & O_CREAT) { \
+        va_start(ap, flags); \
+        mode = (mode_t)va_arg(ap, int); \
+        va_end(ap); \
+    } \
+    return hold_open(#name, path, flags, mode); \
+}
+HOLD(open)
+#if defined(__linux__) && !defined(open64)
+HOLD(open64)
+#endif
+`
+
+// TestDexpireoverCleanupNextCompression (D-593): the clean-up of a run without -z must not take the
+// temporary file of a new compression for the one that it has found. Setup: compressSite(). A
+// first `-z` has written its temporary file and has removed the plain file (here both are put in
+// place by hand); a preloaded open() holds `dexpireover -y -v` right after it found no plain
+// file. Then the first temporary file goes away, the plain file is back (a late article makes
+// dreaderd write it again), and a second `dexpireover -y -z -v` is held just before it gives its
+// compressed file the final name. Expected: the clean-up exits 0 and leaves the temporary file of
+// the second -z as it is, and that run compresses the file and exits 0.
+func TestDexpireoverCleanupNextCompression(t *testing.T) {
+	s, data, raw, rows := compressSite(t, "crc")
+	temp := filepath.Join(filepath.Dir(data), "."+filepath.Base(data)+".gz")
+	parked, first := filepath.Join(s.Dir, "parked"), filepath.Join(s.Dir, "first.gz")
+	move := func(from, to string) {
+		t.Helper()
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeOver(t, temp, gzipBytes(raw))
+	move(data, parked)
+	cleanup := pauseOverviewRename(t, s, preloadShim(t, "hold-missing-open", holdMissingOpen), filepath.Base(data), "-y", "-v")
+	move(temp, first)
+	move(parked, data)
+	second := pauseOverviewRename(t, s, preloadShim(t, "hold-second-rename", interruptOverviewRename), filepath.Base(data)+".gz", "-y", "-z", "-v")
+	staged, err := os.ReadFile(temp)
+	if err != nil {
+		t.Fatalf("temporary file of the second compression: %v", err)
+	}
+	out, err := cleanup()
+	if err != nil {
+		t.Errorf("dexpireover -y -v: %v\n%s", err, out)
+	}
+	if got, err := os.ReadFile(temp); err != nil || !bytes.Equal(got, staged) {
+		t.Errorf("the clean-up removed or changed the temporary file of the second compression (%v)\n%s", err, out)
+	}
+	if out, err := second(); err != nil || !strings.Contains(out, "Compressed 1 files") {
+		t.Errorf("second compression: %v\n%s", err, out)
+	}
+	checkCompressed(t, s, data, raw, rows)
+}
+
+// TestDexpireoverCompressLargeFile (D-625): dreaderd and -R refuse a .gz with more than 64 MiB of
+// data, so -z leaves such a file plain. Setup: compressSite(), the first data file made longer
+// with zero bytes that no row uses, first to 64 MiB and one byte, then to 64 MiB. Expected of
+// `dexpireover -y -z -v`: "not eligible for compression: over 64 MiB", the file stays and OVER gives
+// the same rows; with 64 MiB it is compressed and OVER gives the same rows.
+func TestDexpireoverCompressLargeFile(t *testing.T) {
+	s, data, raw, rows := compressSite(t, "crc")
+	grow := func(size int64) {
+		t.Helper()
+		if err := os.Truncate(data, size); err != nil {
+			t.Fatal(err)
+		}
+		ageFile(t, data)
+	}
+	grow(64<<20 + 1)
+	if out := s.Run(t, "dexpireover", "-y", "-z", "-v"); !strings.Contains(out, "not eligible for compression: over 64 MiB") {
+		t.Errorf("a data file over 64 MiB:\n%s", out)
+	}
+	if _, err := os.Lstat(data + ".gz"); !os.IsNotExist(err) {
+		t.Errorf("a data file over 64 MiB was compressed (%v)", err)
+	}
+	restartReader(t, s)
+	if got := readOver(t, s, "e2e.test", len(rows)); !slices.Equal(got, rows) {
+		t.Errorf("OVER changed:\nbefore %q\nafter  %q", rows, got)
+	}
+	s.Proc.Stop()
+	if _, err := os.Lstat(data); err != nil {
+		t.Fatal(err)
+	}
+	grow(64 << 20)
+	s.Run(t, "dexpireover", "-y", "-z", "-v")
+	checkCompressed(t, s, data, append(raw, make([]byte, 64<<20-len(raw))...), rows)
+}
+
 // TestDexpireoverCompressAfterInterrupt (D-594): `dexpireover -z` is stopped after it gave the
 // compressed file its name and before it removed the plain one. Setup: compressSite(); a
 // preloaded rename() ends `dexpireover -y -z -v` right after it renamed the compressed file, so
@@ -142,7 +273,8 @@ func TestDexpireoverCompressBesideExpiry(t *testing.T) {
 // in its trailer, one with a wrong checksum, and the plain data not compressed. Expected with each:
 // `dexpireover -y -z -v` says "Unable to compress", exits 1 and changes neither file. With a whole
 // gzip file of the data whose size is a multiple of 8192 (zlib's read buffer; a comment in the gzip
-// header fills it up), and with the file of the stopped run: it compresses the block and exits 0,
+// header fills it up), with one that has more bytes behind its end, and with the file of the
+// stopped run: it compresses the block again (so nothing of the old file stays) and exits 0,
 // the plain file is gone and OVER is as before. Last, both files with different data and
 // `dexpireover -a -y -R`: the .gz is gone and OVER is as before.
 func TestDexpireoverCompressAfterInterrupt(t *testing.T) {
@@ -218,7 +350,8 @@ func compressAfterInterrupt(t *testing.T, shim, layout string, more int) {
 	if full.Len()%8192 != 0 {
 		t.Fatalf("test setup: a .gz of %d bytes, want a multiple of 8192", full.Len())
 	}
-	for _, gz := range [][]byte{full.Bytes(), left} {
+	junk := append(bytes.Clone(left), "junk"...)
+	for _, gz := range [][]byte{full.Bytes(), junk, left} {
 		writeOver(t, data, raw)
 		ageFile(t, data)
 		writeOver(t, data+".gz", gz)

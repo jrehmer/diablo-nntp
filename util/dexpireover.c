@@ -1490,15 +1490,24 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 		 * A running -z does not lock the index.  diablo_minigzip()
 		 * keeps the plain data file locked until its copy has the
 		 * final name (D-593).  Without a plain file no -z runs.
+		 * The -z of before can have ended meanwhile and a new one
+		 * begun, so the temporary file must still be the same one.
 		 */
 		if (strcmp(temp + len - 3, ".gz") == 0 &&
 		    overFileType(temp + 1) == 2) {
 		    char plain[PATH_MAX];
+		    struct stat now;
 
 		    snprintf(plain, sizeof(plain), "%.*s", (int)len - 4, temp + 1);
+		    if (lstat(den2->d_name, &st) < 0) {
+			close(fd);
+			continue;
+		    }
 		    dataFd = open(plain, O_RDONLY | O_NONBLOCK);
-		    if (dataFd < 0 ? errno != ENOENT :
-			hflock(dataFd, 0, XLOCK_SH | XLOCK_NB) < 0) {
+		    if ((dataFd < 0 ? errno != ENOENT :
+			 hflock(dataFd, 0, XLOCK_SH | XLOCK_NB) < 0) ||
+			lstat(den2->d_name, &now) < 0 ||
+			now.st_dev != st.st_dev || now.st_ino != st.st_ino) {
 			if (dataFd >= 0)
 			    close(dataFd);
 			close(fd);
@@ -2595,6 +2604,11 @@ again:
 			/* no overview data (readerxover trackonly): nothing to compress */
 		        if (VerboseOpt > 0) {
 			    printf("Overview %s not eligible for compression: empty\n", path);
+		        }
+		    } else if (st.st_size > 64 * 1048576) {
+			/* dreaderd and -R refuse to unpack more than that */
+		        if (VerboseOpt > 0) {
+			    printf("Overview %s not eligible for compression: over 64 MiB\n", path);
 		        }
 		    } else if (gzNameTaken(group, path, artBase, hier, why, sizeof(why))) {
 			if (VerboseOpt > 0) {
