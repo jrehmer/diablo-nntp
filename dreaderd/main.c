@@ -1648,6 +1648,8 @@ DoListen(ForkDesc *desc, time_t t)
 
 	bzero(&rsin, sizeof(rsin));
 	fd = accept(desc->d_Fd, (struct sockaddr *)&rsin, &rslen);
+	if (fd >= 0)
+	    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);	/* not for a log program */
 
 	if (fd < 0 && (errno == EMFILE || errno == ENFILE ||
 			errno == ENOBUFS || errno == ENOMEM)) {
@@ -2730,12 +2732,58 @@ DnsQDispatch(DnsQList *ql)
 }
 
 /*
+ * Make room in SlotQ for one more reader (from the address addr, if not
+ * NULL): give up the oldest client that has sent something and then closed
+ * its connection.  As long as there is room it keeps its place, because it
+ * may only have shut down its sending side and still wait for the answers.
+ *
+ * What it sent is unread, so only poll() with POLLRDHUP tells the close, on
+ * Linux and FreeBSD.  illumos has the flag, but reports it only once
+ * everything is read, and other systems do not have it: there only a reset is
+ * seen, and a client that has sent something counts as closed after
+ * SLOTQ_SENT_MS.
+ */
+#if defined(POLLRDHUP) && !defined(__sun)
+#define SLOTQ_CLOSED	POLLRDHUP
+#define SLOTQ_SENT_MS	0	/* no need to guess */
+#else
+#define SLOTQ_CLOSED	0	/* POLLHUP and POLLERR need no request */
+#define SLOTQ_SENT_MS	(60 * 1000)
+#endif
+
+static int
+SlotQMakeRoom(const struct sockaddr *addr)
+{
+    DnsQ **pdq;
+    DnsQ *dq;
+
+    for (pdq = &SlotQ.ql_Head; (dq = *pdq) != NULL; pdq = &dq->dq_Next) {
+	struct pollfd pfd;
+
+	if (!dq->dq_Sent || (addr != NULL &&
+		!DnsCacheSameAddr((struct sockaddr *)&dq->dq_RSin, addr)))
+	    continue;
+	pfd.fd = dq->dq_Fd;
+	pfd.events = SLOTQ_CLOSED;
+	pfd.revents = 0;
+	if (poll(&pfd, 1, 0) > 0 || (SLOTQ_SENT_MS != 0 &&
+		MonoMs() - dq->dq_When >= SLOTQ_SENT_MS)) {
+	    DnsTooBusy(dq->dq_Fd);
+	    DnsQRemove(&SlotQ, pdq);
+	    return(1);
+	}
+    }
+    return(0);
+}
+
+/*
  * Let a reader for whom there is no slot wait for one.  When there is one,
  * DnsQueueRun() gives the client to a DNS worker again, as dreader.access may
  * have changed by then; the names found now are kept.  Returns 0 if it may
  * not wait: readerdnsqueue readers wait already, descriptors run short, or as
  * many from its address wait as its maxconnperhost allows sessions (a proxy's
- * address stands for many clients and has no such limit).
+ * address stands for many clients and has no such limit), and
+ * SlotQMakeRoom() finds none to give up.
  */
 static int
 SlotQAdd(ForkDesc *desc, const DnsRes *dres)
@@ -2752,8 +2800,11 @@ SlotQAdd(ForkDesc *desc, const DnsRes *dres)
     for (dq = SlotQ.ql_Head; dq != NULL; dq = dq->dq_Next)
 	n += DnsCacheSameAddr((struct sockaddr *)&dq->dq_RSin,
 				(struct sockaddr *)&desc->d_SaveRSin);
-    if (SlotQ.ql_Len >= DOpts.ReaderDnsQueue || desc->d_FdPend >= DnsQFdCap ||
-	    (hlimit && n >= hlimit))
+    if (hlimit && n >= hlimit &&
+	    !SlotQMakeRoom((struct sockaddr *)&desc->d_SaveRSin))
+	return(0);
+    if ((SlotQ.ql_Len >= DOpts.ReaderDnsQueue ||
+	    desc->d_FdPend >= DnsQFdCap) && !SlotQMakeRoom(NULL))
 	return(0);
     bzero(&res, sizeof(res));
     res.dr_Lookup = dres->dr_Lookup;
@@ -2766,7 +2817,7 @@ SlotQAdd(ForkDesc *desc, const DnsRes *dres)
  * select() watches the clients in SlotQ too, so that one that goes away
  * leaves the queue at once.  One that has sent something is not watched any
  * more: what it sent stays unread, so select() would return for it every
- * time.  SlotQTick() looks after it.  Returns the first argument for select().
+ * time.  See SlotQMakeRoom().  Returns the first argument for select().
  */
 static int
 SlotQWatch(fd_set *rfds)
@@ -2809,37 +2860,8 @@ SlotQGone(fd_set *rfds)
 }
 
 /*
- * Has this client closed its connection, although something it sent is still
- * unread?  poll() tells with POLLRDHUP on Linux and FreeBSD.  illumos has the
- * flag, but reports it only once everything is read, and other systems do not
- * have it: there only a reset is seen, and such a client waits for
- * SLOTQ_SENT_MS at most, so that a closed one does not keep its place.
- */
-#if defined(POLLRDHUP) && !defined(__sun)
-#define SLOTQ_SENT_MS	0	/* no limit */
-#else
-#define SLOTQ_SENT_MS	(60 * 1000)
-#endif
-
-static int
-ClientClosed(int fd)
-{
-    struct pollfd pfd;
-
-    pfd.fd = fd;
-#if defined(POLLRDHUP) && !defined(__sun)
-    pfd.events = POLLRDHUP;
-#else
-    pfd.events = 0;		/* POLLHUP and POLLERR need no request */
-#endif
-    pfd.revents = 0;
-    return(poll(&pfd, 1, 0) > 0 && pfd.revents != 0);
-}
-
-/*
- * Go through SlotQ, ten times a second at most.  When dreaderd exits or is
- * paused (drcmd pause), all clients get a 400, as a new one does.  Those that
- * have sent something are dropped once they have closed.
+ * When dreaderd exits or is paused (drcmd pause), all clients in SlotQ get a
+ * 400, as a new one does.
  *
  * Log once that there are free slots again: when none was missing for 10
  * seconds, so a server that is just about full does not fill its log.
@@ -2847,34 +2869,19 @@ ClientClosed(int fd)
 static void
 SlotQTick(double now)
 {
-    static double looked;
     static double missing;	/* MonoMs(): no slot was free then */
-    DnsQ **pdq = &SlotQ.ql_Head;
     DnsQ *dq;
 
-    if (Exiting || PausedCount || now - looked >= 100) {
-	looked = now;
-	while ((dq = *pdq) != NULL) {
-	    if (Exiting || PausedCount) {
-		char errbuf[1024];
+    while ((Exiting || PausedCount) && (dq = SlotQ.ql_Head) != NULL) {
+	char errbuf[1024];
 
-		ReplyLine(errbuf, sizeof(errbuf), DOpts.NewsAdmin, "",
-			"400 %s: Server is temporarily unavailable, please try later",
-			DOpts.ReaderHostName);
-		WriteBestEffort(dq->dq_Fd, errbuf, strlen(errbuf));
-		close(dq->dq_Fd);
-		++FailCount;
-	    } else if (dq->dq_Sent && ClientClosed(dq->dq_Fd)) {
-		close(dq->dq_Fd);
-	    } else if (dq->dq_Sent && SLOTQ_SENT_MS != 0 &&
-			now - dq->dq_When >= SLOTQ_SENT_MS) {
-		DnsTooBusy(dq->dq_Fd);
-	    } else {
-		pdq = &dq->dq_Next;
-		continue;
-	    }
-	    DnsQRemove(&SlotQ, pdq);
-	}
+	ReplyLine(errbuf, sizeof(errbuf), DOpts.NewsAdmin, "",
+		"400 %s: Server is temporarily unavailable, please try later",
+		DOpts.ReaderHostName);
+	WriteBestEffort(dq->dq_Fd, errbuf, strlen(errbuf));
+	close(dq->dq_Fd);
+	++FailCount;
+	DnsQRemove(&SlotQ, &SlotQ.ql_Head);
     }
     if (SlotWaited == 0 && SlotRefused == 0)
 	return;
@@ -3129,8 +3136,9 @@ ReaderSlotsUsed(void)
 /*
  * No reader slot is free: accept clients all the same, because a feed may be
  * among them and a feed-only process has room for it?  Only while no client
- * waits for a DNS worker and at most half of the workers get busy by it: the
- * others stay in the listen backlog, and logins find a worker.
+ * waits for a DNS worker, and only until half of the workers (rounded up) are
+ * busy: the others stay in the listen backlog, and logins find a worker.  With
+ * readerdns 1 that is the only worker, and a login waits for the lookup.
  */
 static int
 FeedMayConnect(void)
