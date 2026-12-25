@@ -15,7 +15,7 @@ import (
 )
 
 // cleanLateSite is a running reader site in Xref slave mode with four articles per data file.
-// The articles numbers are fed to e2e.test, whose range begins with the first of them. It
+// The article numbers are fed to e2e.test, whose range begins with the first of them. It
 // returns the site and the directory of the group.
 func cleanLateSite(t *testing.T, policy string, numbers ...int) (*Site, string, map[int]string) {
 	t.Helper()
