@@ -151,7 +151,7 @@ lockcall(const char *name, int fd, int cmd, va_list va)
 	else
 	    old_locked = 1;
     }
-    return real(fd, cmd, va_arg(va, void *));
+    return real(fd, cmd, va_arg(va, struct flock *));
 }
 
 int

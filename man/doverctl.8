@@ -62,6 +62,8 @@ It locks the temporary file before it unpacks into it.
 In group subdirectories, clean removes such a file only if it can lock it.
 If the file is still there but clean cannot open it for reading and
 writing, clean keeps it and reports the error.
+Clean does the same if it cannot check the name of the file after it has
+locked it.
 The exit status is then 1.
 When checking whether a data file is stale, clean leaves it alone if
 the index is locked for a rewrite.  The number of articles per file
