@@ -24,6 +24,7 @@ type trimHold struct {
 	cmd  *exec.Cmd
 	out  bytes.Buffer
 	done chan error
+	want int // the exit status that finish wants
 }
 
 func trimHoldEnv(so, dir, step string) []string {
@@ -64,14 +65,14 @@ func (h *trimHold) reached() bool {
 	return false
 }
 
-// finish lets the program go on and wants it to end with status 0.
+// finish lets the program go on and wants it to end with the status h.want.
 func (h *trimHold) finish() {
 	h.t.Helper()
 	touch(h.t, filepath.Join(h.dir, h.step+".go"))
 	select {
 	case err := <-h.done:
-		if err != nil {
-			h.t.Fatalf("%s: %v\n%s", strings.Join(h.cmd.Args, " "), err, h.out.String())
+		if got := h.cmd.ProcessState.ExitCode(); got != h.want {
+			h.t.Fatalf("%s: %v, want exit status %d\n%s", strings.Join(h.cmd.Args, " "), err, h.want, h.out.String())
 		}
 	case <-time.After(testkit.Deadline()):
 		h.t.Fatalf("%s did not end", strings.Join(h.cmd.Args, " "))
@@ -94,7 +95,7 @@ func (h *trimHold) finish() {
 //   - swap, gone, nolock, nolock1: each time "dkp -w" asks for the shared lock, a new file has
 //     come in the place of dactive.kp, or the name is gone, or the lock fails with ENOLCK (nolock1:
 //     only the first time). The new group is in the file with the name, or dkp says that it
-//     cannot open the file;
+//     cannot open the file and ends with status 1 (D-660), and with nolock the file is as before;
 //   - sort: "dkp -t" has put the new file in place and has not sorted it yet. "dgrpctl newgroup"
 //     for a group that is there opens it: the group still has one record. The file was closed
 //     a moment before the trim, so that its time stamp does not ask for a sort. The file is
@@ -167,7 +168,11 @@ func TestActiveTrimOpener(t *testing.T) {
 			_, spool := spoolStore(t)
 			s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true})
 			db := filepath.Join(s.Dir, "dactive.kp")
+			before := mustRead(t, db)
 			w := startTrimHold(t, s, so, step, "dkp", "-w", db, "a.new", "NB=0000000001")
+			if step != "nolock1" {
+				w.want = 1 // D-660
+			}
 			w.finish()
 			if !w.reached() {
 				t.Fatalf("setup: dkp -w did not ask for the shared lock:\n%s", w.out.String())
@@ -176,6 +181,9 @@ func TestActiveTrimOpener(t *testing.T) {
 			if fileExists(db) {
 				live, _, _ := kpRecords(t, db, "a.new")
 				written = len(live) == 1
+			}
+			if step == "nolock" && mustRead(t, db) != before {
+				t.Error("the refused dkp -w changed dactive.kp")
 			}
 			refused := strings.Contains(w.out.String(), "Unable to open KPDB")
 			if want := step == "nolock1"; written != want || refused == want {

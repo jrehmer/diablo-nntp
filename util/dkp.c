@@ -249,7 +249,7 @@ main(int ac, char **av)
 
     if (db == NULL) {
 	fprintf(stderr, "Unable to open KPDB %s\n", fileName);
-	exit(0);
+	exit(writeMode ? 1 : 0);
     }
 
     /* after a trim the first open has sorted, ours or another program's */
