@@ -868,6 +868,23 @@ syncDir(const char *path)
 }
 
 /*
+ * Remove our link to FileName at BackupTmp, if it is still there.  A run on a
+ * different history with the same backup name can be writing its own backup at
+ * that name meanwhile: its file stays.
+ */
+static void
+removeLink(void)
+{
+    struct stat a;
+    struct stat b;
+
+    if (stat(FileName, &a) == 0 && lstat(BackupTmp, &b) == 0 &&
+	(!S_ISREG(b.st_mode) ||
+	    (a.st_dev == b.st_dev && a.st_ino == b.st_ino)))
+	remove(BackupTmp);
+}
+
+/*
  * Called before the old history is marked dead: can the backup be made?  On
  * the filesystem of the history BackupOld() links it.  On another one (-m) it
  * is a copy, which takes minutes for a big history or a slow disk: only its
@@ -906,7 +923,7 @@ OpenBackup(void)
     }
     if (why == NULL) {
 	if (link(FileName, BackupTmp) == 0) {
-	    remove(BackupTmp);
+	    removeLink();
 	    return;
 	}
 	if (errno == EXDEV && FileCopy)
@@ -938,14 +955,14 @@ BackupOld(void)
     if (link(FileName, BackupTmp) == -1)
 	Fail(NewFileName, "Unable to make the history backup");
     if (rename(BackupTmp, OldFileName) == -1) {
-	remove(BackupTmp);
+	removeLink();
 	Fail(NewFileName, "Unable to rename history backup");
     }
     /*
      * When OldFileName was a link to this history already (a run that ended
      * after its backup was made), rename() has done nothing and left both.
      */
-    remove(BackupTmp);
+    removeLink();
 }
 
 /*
