@@ -258,7 +258,7 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 	} else {
 	    off += sizeof(SpoolArtHdr);
 	}
-	if (tah.HeadLen > sizeof(tah) || tah.ArtLen > (1U << 30)) {
+	if (tah.HeadLen != sizeof(tah) || tah.ArtLen > (1U << 30)) {
 	    fprintf(LogFo, "Bad article header length (%d/%d)\n",
 				(int)tah.HeadLen, (int)tah.ArtLen);
 	    close(fd);

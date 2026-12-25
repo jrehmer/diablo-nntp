@@ -130,23 +130,25 @@ func wantFeed(t *testing.T, s *Site, opt string, bad int, ids ...string) {
 // many in each line. With a damaged octet in the name of the spool header or in its length, the header or
 // a part of it went out as the first line of the article, or the article began too late. With the middle
 // one of three control messages damaged (dnewslink -H sends those whole), dnewslink must send the other
-// two and count one bad. diablo must answer 430, and WHEREIS must not name a place. dreadart must fail.
+// two and count one bad. diablo must answer 430, and WHEREIS must not name a place. dreadart must end
+// with exit status 1 and say why.
 func TestDamagedArticleFormat(t *testing.T) {
 	for _, c := range []struct {
-		name, ctl, wire, opt string
-		at, octet            int // the new octet at a place in the spool header; -1: the "." line is overwritten
+		name, ctl, wire, opt, msg string
+		at, octet                 int // the new octet at a place in the spool header; -1: the "." line is overwritten
 	}{
-		{"text with the wire bit", "", "off", "", 4, 5},
-		{"text named wire", "", "off", "", 4, 4},
-		{"compressed with the wire bit", compressedSpoolCtl, "off", "", 4, 7},
-		{"wire without its bit", "", "on", "", 4, 0},
-		{"wire without its end", "", "on", "", 0, -1},
-		{"wire without its end, header feed", "", "on", "-H", 0, -1},
-		{"first magic octet", "", "off", "", 0, 0xfe},
-		{"first magic octet zero", "", "off", "", 0, 0},
-		{"second magic octet", "", "on", "", 1, 0},
-		{"a shorter header", "", "off", "", 3, 16},
-		{"a longer header", "", "off", "", 3, 200},
+		{"text with the wire bit", "", "off", "", "badArtHeader", 4, 5},
+		{"text named wire", "", "off", "", "badArtHeader", 4, 4},
+		{"compressed with the wire bit", compressedSpoolCtl, "off", "", "badArtHeader", 4, 7},
+		{"wire without its bit", "", "on", "", "badArtHeader", 4, 0},
+		{"wire without its end", "", "on", "", "badArtHeader", 0, -1},
+		{"wire without its end, header feed", "", "on", "-H", "badArtHeader", 0, -1},
+		{"first magic octet", "", "off", "", "badArtHeader", 0, 0xfe},
+		{"first magic octet zero", "", "off", "", "nullArtBody", 0, 0},
+		{"second magic octet", "", "on", "", "badArtHeader", 1, 0},
+		{"a shorter header", "", "off", "", "badArtHeader", 3, 16},
+		{"a shorter header, compressed", compressedSpoolCtl, "off", "", "Bad article header length", 3, 16},
+		{"a longer header", "", "off", "", "badArtHeader", 3, 200},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{SpoolCtl: c.ctl, Config: map[string]string{"wireformat": c.wire},
@@ -180,12 +182,8 @@ func TestDamagedArticleFormat(t *testing.T) {
 				}
 				p.Close()
 			}
-			msg := "badArtHeader"
-			if c.at == 0 && c.octet == 0 {
-				msg = "nullArtBody"
-			}
-			if out, err := s.TryRun("dreadart", ids[1]); err == nil || !strings.Contains(out, msg) {
-				t.Errorf("dreadart: %v, want %s and an error:\n%s", err, msg, out)
+			if out, err := s.TryRun("dreadart", ids[1]); fmt.Sprint(err) != "exit status 1" || !strings.Contains(out, c.msg) || strings.Contains(out, "Subject:") {
+				t.Errorf("dreadart: %v, want exit status 1, %s and no article:\n%s", err, c.msg, out)
 			}
 		})
 	}
@@ -234,14 +232,12 @@ func TestDreadartOldGzip(t *testing.T) {
 	if _, stderr, exit := rebuildRun(t, s, s.Dir, "-a", "-f", "-q", "-F", filepath.Join(s.Dir, "dhistory")); exit != 0 || stderr != "" {
 		t.Fatalf("setup: diloadfromspool: exit status %d, %q", exit, stderr)
 	}
-	for _, c := range []struct {
-		stored string
-		ok     bool
-	}{{text, true}, {text + "x\n", false}} {
-		rebuildWrite(t, s, file, gzipBytes([]byte(c.stored)), []byte{0})
-		out, err := s.TryRun("dreadart", id)
-		if ok := err == nil && strings.HasSuffix(out, "OK\n"+text); ok != c.ok {
-			t.Errorf("dreadart, %d octets stored, %d in the history: %v, article given: %v, want %v:\n%s", len(c.stored), len(text), err, ok, c.ok, out)
-		}
+	rebuildWrite(t, s, file, gzipBytes([]byte(text)), []byte{0})
+	if out, err := s.TryRun("dreadart", id); err != nil || !strings.HasSuffix(out, "OK\n"+text) {
+		t.Errorf("dreadart: %v, want the article:\n%s", err, out)
+	}
+	rebuildWrite(t, s, file, gzipBytes([]byte(text+"x\n")), []byte{0})
+	if out, err := s.TryRun("dreadart", id); fmt.Sprint(err) != "exit status 1" || !strings.Contains(out, "Error uncompressing article") || strings.Contains(out, "Subject:") {
+		t.Errorf("dreadart, 2 octets more than in the history: %v, want exit status 1, the reason and no article:\n%s", err, out)
 	}
 }
