@@ -1396,9 +1396,11 @@ func TestHistoryRebuildTimes(t *testing.T) {
 		{"winter time in Dublin", "IST-1GMT0,M10.5.0,M3.5.0/1", "10m", noon, "12251150 12251210"},
 		{"an hour that comes twice", chicago, "10m", "-tb 202611010130 -te 202611010130", "11010640 11010720"},
 		{"a skipped start", chicago, "10m", "-tb 202603080230", "There is no such local time: 202603080230\n"},
-		{"a skipped end", chicago, "10m", "-te 202603080230", "There is no such local time: 202603080230\n"},
+		{"a skipped end", "CST6CDT,M3.1.0,M11.1.0", "10m", "-te 202603010230", "There is no such local time: 202603010230\n"},
 		{"30 February", "UTC0", "10m", "-tb 202602301210", "There is no such local time: 202602301210\n"},
 		{"start after the end", "UTC0", "10m", "-tb 202612251220 -te 202612251210", "The time of -tb is after the time of -te\n"},
+		{"start after an end of 0", "UTC0", "10m", "-tb D.00000010 -te D.00000000", "The time of -tb is after the time of -te\n"},
+		{"an end of 0", "UTC0", "10m", "-te 197001010000", ""},
 		{"reallocint 5m", "UTC0", "5m", noon, "12251150 12251210"},
 		{"reallocint 1h", "UTC0", "1h", noon, "12251010 12251140 12251150 12251210"},
 		{"reallocint 12500d", "UTC0", "12500d", noon, "07011630 07011640 07011700 07011710 11010550 11010640 11010720 11010740 12251000 12251010 12251140 12251150 12251210"},
@@ -1417,7 +1419,7 @@ func TestHistoryRebuildTimes(t *testing.T) {
 					got += " " + time.Unix(d*60, 0).UTC().Format("01021504")
 				}
 			}
-			if got = strings.TrimPrefix(got, " "); got != c.want || (exit == 1) != failed {
+			if got = strings.TrimPrefix(got, " "); got != c.want || exit != map[bool]int{false: 0, true: 1}[failed] {
 				t.Errorf("exit status %d, got %q, want %q", exit, got, c.want)
 			}
 			if failed {

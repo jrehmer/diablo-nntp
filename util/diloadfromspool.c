@@ -117,6 +117,7 @@ timeConv(char *tstr, int last)
     } else {
 	struct tm tm, lt;
 	time_t n, t = -1;
+	long long s;		/* time_t can have 32 bits */
 	int i;
 
 	bzero(&tm, sizeof(tm));
@@ -131,10 +132,12 @@ timeConv(char *tstr, int last)
 	 * depends on the system, so look through the day before and after it.
 	 */
 	lt = tm;
-	n = mktime(&lt) - 24 * 60 * 60;
-	for (i = 0; i <= 48 * 60 && (last || t == -1); ++i, n += 60) {
-	    localtime_r(&n, &lt);
-	    if (lt.tm_mday == tm.tm_mday && lt.tm_hour == tm.tm_hour &&
+	s = mktime(&lt);
+	for (i = -24 * 60; s != -1 && i <= 24 * 60 && (last || t == -1); ++i) {
+	    n = (time_t)(s + i * 60);
+	    if (n == s + i * 60 && localtime_r(&n, &lt) != NULL &&
+		lt.tm_year == tm.tm_year && lt.tm_mon == tm.tm_mon &&
+		lt.tm_mday == tm.tm_mday && lt.tm_hour == tm.tm_hour &&
 						lt.tm_min == tm.tm_min)
 		t = n;
 	}
@@ -153,6 +156,7 @@ main(int ac, char **av)
     int uflag = 0;
     int aflag = 0;
     int startIsTime = 0;
+    int endGiven = 0;
     uint16 spoolObj = (uint16)-1;
     char *historyFileName = NULL;
 
@@ -236,6 +240,7 @@ main(int ac, char **av)
 		    } else if (*ptr == 'e') {
 			ptr++;
 			GmtEnd = timeConv(*ptr ? ptr : av[++i], 1);
+			endGiven = 1;
 		    } else {
 			fprintf(stderr, "Invalid option: %s\n", &ptr[-2]);
 			Usage();
@@ -277,10 +282,12 @@ main(int ac, char **av)
 	    flags &= ~HGF_NOSEARCH;
     }
 
-    if (GmtEnd != 0 && GmtStart > GmtEnd) {
+    if (endGiven && GmtStart > GmtEnd) {
 	fprintf(stderr, "The time of -tb is after the time of -te\n");
 	exit(1);
     }
+    if (endGiven && GmtEnd == 0)
+	GmtEnd = 1;		/* 0 means no end */
 
     LoadSpoolCtl(0, 1);
 
