@@ -104,7 +104,7 @@ On RPM-based systems, add `gcc` and `make` to the `dnf` line if they aren't inst
 
 These supply the zlib, Berkeley DB, Cancel-Lock and OpenSSL headers and libraries of the tested Linux configuration. Other Linux distributions may use different package names. The optional libraries are listed under "Optional Features" below.
 
-**The news user:** create the `news` user and group and the directory `/news`, owned by them, before `make install`; see `INSTALL`.
+**The news user:** create the `news` user and group and the directory `/news` before `make install`; see `INSTALL`.
 
 ### SmartOS Build Packages
 
@@ -408,6 +408,8 @@ make install
 ```
 
 A live installation requires appropriate permissions and the configured `news` user and group.
+
+The programs, the scripts, the samples, the manual pages and `/news` itself are owned by `root`. The configuration files and the data are owned by `news`. At a site that was installed with an earlier version, `install` and `bininstall` show a list of the owners and modes that would change, and ask before they change them. `make show-owners` only shows this list. `make set-owners` shows it and makes the changes. See "Who owns the files" in `INSTALL`.
 
 `install` copies the configuration files from `samples/` into `/news` as real files, mode 0640 (owner and group `news`, as `dreader.access` can hold secrets), but only those that don't exist yet: an existing configuration file is never overwritten, and one readable by everyone gets a note recommending `chmod 640`. `dactive.kp` is created empty (`samples/dactive.kp` is only an example). The scripts from `samples/adm` go to `/news/adm` with their execute bit; a locally changed script is kept and the new version is installed next to it as `<name>.new`.
 

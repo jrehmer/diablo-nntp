@@ -14,7 +14,8 @@ LDLIBS += -lfilter -ldiablo -lm -lmd -lcrypto
 # The libraries behind the optional features are found by ./configure, which sets the options
 # in lib/vendor.h and writes their compiler and linker flags, and the programs they add
 # (OPTIONAL_PROGS), to config.mk.
-.if !exists(config.mk) && empty(.TARGETS:Mclean) && empty(.TARGETS:Mdistclean)
+.if !exists(config.mk) && empty(.TARGETS:Mclean) && empty(.TARGETS:Mdistclean) && \
+    empty(.TARGETS:Mshow-owners) && empty(.TARGETS:Mset-owners)
 .error config.mk not found: run ./configure first (see INSTALL)
 .endif
 .sinclude "config.mk"
@@ -35,7 +36,7 @@ BINS = dbin/dreaderd ${UTIL_PROGS:S,^,dbin/,g} ${SUP_PROGS:S,^,dbin/,g}
 # Editing the shared version defaults rebuilds objects with updated version strings.
 ${LIB_OBJS} ${FILTER_OBJS} ${DR_OBJS} ${UTIL_OBJS} ${SUP_OBJS}: build-version.mk
 .MAIN: all
-.PHONY: all clean distclean install bininstall uninstall help
+.PHONY: all clean distclean install bininstall uninstall show-owners set-owners help
 all: ${BINS} obj/libdreader.a
 obj/lib-protos.h: ${LIB_SRCS}
 	@mkdir -p obj
@@ -108,13 +109,20 @@ DESTDIR?=
 INSTALL_USER?= news
 INSTALL_GROUP?= news
 
+# The name of make, for the messages; not MAKE itself in the commands, see Makefile.
+MAKENAME = ${MAKE:T}
+
 install bininstall: all
-	sh ./install-portable.sh ${.TARGET} "${PREFIX}" "${DESTDIR}" "${INSTALL_USER}" "${INSTALL_GROUP}"
+	sh ./install-portable.sh ${.TARGET} "${PREFIX}" "${DESTDIR}" "${INSTALL_USER}" "${INSTALL_GROUP}" "${MAKENAME}" INSTALL_USER
+
+# The owners of an installed site: show what would change, change it.
+show-owners set-owners:
+	@sh ./install-portable.sh ${.TARGET} "${PREFIX}" "" "${INSTALL_USER}" "${INSTALL_GROUP}" "${MAKENAME}" INSTALL_USER
 
 uninstall:
 	sh ./install-portable.sh uninstall "${PREFIX}" "${DESTDIR}" "${INSTALL_USER}" "${INSTALL_GROUP}"
 help:
-	@echo 'Targets: all clean distclean help; installation: install bininstall uninstall; PREFIX=/news DESTDIR= optional.'
+	@echo 'Targets: all clean distclean help; installation: install bininstall uninstall show-owners set-owners; PREFIX=/news DESTDIR= optional.'
 .for dep in ${LIB_OBJS} ${FILTER_OBJS} ${DR_OBJS} ${UTIL_OBJS} ${SUP_OBJS}
 .if exists(${dep:R}.d)
 .include "${dep:R}.d"

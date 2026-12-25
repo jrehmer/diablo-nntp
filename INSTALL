@@ -28,7 +28,8 @@ file that already exists, such as a log from an earlier run, keeps its mode
 (the 0750 directory covers it; chmod it if you want it narrower).  Keep
 dreader.access and the other configuration files 0640 as the installer makes
 them.  If another account (monitoring, a log reader) needs a file, put it in
-the news group or relax that one file.
+the news group or relax that one file.  The members of the news group can also
+create files in /news itself (see "Who owns the files" below).
 
 Starting the daemons at boot: samples/init/ has a systemd unit, FreeBSD rc.d
 scripts, an SMF manifest for illumos/SmartOS and SysV init scripts; they only
@@ -122,18 +123,16 @@ the feeder (diablo), the reader (dreaderd) or both.
 	On SmartOS, new accounts are locked and cron refuses their jobs;
 	run "passwd -N news" (no password, no logins).
 
-Create the installation prefix and make it owned by the installation
-user and group before installing:
+Create the installation prefix before installing:
 
 	mkdir /news
-	chown news:news /news
 
 Install as root:
 
 	make install		(gmake install on illumos)
 
 The installer creates dbin, adm, log, run, dqueue, spool, spool/news,
-spool/group, spool/cache, man and samples under /news, owned by news.
+spool/group, spool/cache, man and samples under /news.
 The home is /news; another PREFIX doesn't change where the programs
 look for their files at run time (use -C or DIABLO_CONFIG_PATH).
 "make bininstall" also updates samples and manual pages and installs the
@@ -147,6 +146,49 @@ feed: /news/spool/news (feeder articles), /news/spool/group (reader
 overview), /news/spool/cache (reader cache), and /news/dqueue
 (outgoing queues).  Mount them before installing, or make sure the
 mount points are owned by news.
+
+Who owns the files: the programs (dbin), the scripts (adm), samples, man and
+diablo-ctl.conf are owned by root, with the group news.  Only root can change
+them.  Your other configuration files and the data (log, run, dqueue, spool,
+dhistory, dactive.kp and the caches) are owned by news.
+
+/news itself is owned by root and has mode 1775.  The user news can create files
+in /news, but can rename and remove only the files that it owns (the 1 in the
+mode is the sticky bit, which does this).
+
+When root starts the daemons with diablo-ctl, root only reads diablo-ctl.conf,
+sets the limit of open files and starts the daemon.  Everything else runs as the
+user news.
+
+Mode 1775 also means:
+
+	- Every member of the group news can create files in /news.
+	- sshd refuses a login as news with an ssh key when /news is the home
+	  directory of news.  Give news another home directory if you need
+	  such logins.
+	- On Linux with fs.protected_regular set to 2 (the default of Debian,
+	  for one) root cannot save the configuration files in /news with some
+	  editors, nor add to them with >>.  Edit them as the user news, for
+	  example: su news -s /bin/sh -c 'vi /news/diablo.config'
+
+Up to 7.0-REL all of these files were owned by news.  At such a site "make
+install" shows a list of the owners and modes that would change, and asks whether
+to change them.  If you only press Enter, it does not change them.  Without a
+terminal it does not ask and does not change them.  Files in dbin and adm that do
+not come from Diablo are listed separately and are never changed.  Two more
+commands (use gmake on illumos):
+
+	make show-owners	(only shows the list; can be run before an upgrade)
+	make set-owners		(shows the list and makes the changes)
+
+After an upgrade from 7.0-REL, /news/adm/diablo-ctl is still the old script.
+The installer does not replace a script that differs from the new one.  It puts
+the new one beside it as diablo-ctl.new.  The old script still works, but when
+root uses it, all of it runs as root.  To use the new one, run as root:
+
+	mv /news/adm/diablo-ctl.new /news/adm/diablo-ctl
+
+If you have changed the old script, add your changes to the new one first.
 
 The configuration files are read from /news itself (not /news/etc).
 The install puts a default copy of each one there and never overwrites
@@ -190,6 +232,15 @@ It must be owned by root, writable only by root and readable by the group news:
 
 	chown root:news /news/diablo-ctl.conf
 	chmod 640 /news/diablo-ctl.conf
+
+"make install" creates this file, without settings, if it does not exist and
+/news is owned by root.  Keep it, even if it has no settings.
+
+If the programs are owned by root and root runs "start", "restart" or "check",
+this file must be a regular file with only one hard link, not a symbolic link.
+The directory it is in must also be owned by root.  To use another settings file,
+name it with -f; the same rules apply to it.  A file named with -f in a directory
+owned by news, outside /news, is read as before.
 
 The sample controller options contain example hostnames and ports. Replace
 them for your site: in particular, its feeder -P 435 overrides the combined

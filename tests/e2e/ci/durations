@@ -939,6 +939,8 @@ TestInstallConfigFiles 4.52
 TestInstallConvertsConfigSymlinks 7.48
 TestInstallKeepsDirectoryModes 1.89
 TestInstallNeedsBuiltPrograms 0.00
+TestInstallConfigLinkKept 6.00
+TestInstallOwnersListed 7.00
 TestInstallReportsAdminUpdates 11.50
 TestInstallStopsWhenFindFails 2.67
 TestISCControlCheckgroups 4.55

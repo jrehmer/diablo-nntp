@@ -47,7 +47,7 @@ LDLIBS += -lfilter -ldiablo -lm -lcrypto
 # their compiler and linker flags, and the programs they add (OPTIONAL_PROGS), to config.mk.
 # Run it before make.
 ifeq ($(wildcard config.mk),)
-ifeq ($(filter clean distclean,$(MAKECMDGOALS)),)
+ifeq ($(filter clean distclean show-owners set-owners,$(MAKECMDGOALS)),)
 $(error config.mk not found: run ./configure first (see INSTALL))
 endif
 endif
@@ -140,7 +140,7 @@ $(LIB_OBJS) $(FILTER_OBJS) $(DR_OBJS) $(UTIL_OBJS) $(SUP_OBJS): build-version.mk
 
 # Main targets
 
-.PHONY: all clean distclean install bininstall uninstall help
+.PHONY: all clean distclean install bininstall uninstall show-owners set-owners help
 
 all: $(BINS) obj/libdreader.a
 
@@ -245,11 +245,20 @@ DESTDIR ?=
 INSTALL_OWNER ?= news
 INSTALL_GROUP ?= news
 
+# The name of make, for the messages.  Not MAKE itself in the commands: make would
+# run them with -n too.
+MAKENAME = $(notdir $(MAKE))
+
 # install-portable.sh takes these as arguments (as BSDmakefile passes them),
 # not from the environment.
 install bininstall uninstall: all
 	@sh ./install-portable.sh "$@" "$(PREFIX)" "$(DESTDIR)" \
-	  "$(INSTALL_OWNER)" "$(INSTALL_GROUP)"
+	  "$(INSTALL_OWNER)" "$(INSTALL_GROUP)" "$(MAKENAME)"
+
+# The owners of an installed site: show what would change, change it.
+show-owners set-owners:
+	@sh ./install-portable.sh "$@" "$(PREFIX)" "" \
+	  "$(INSTALL_OWNER)" "$(INSTALL_GROUP)" "$(MAKENAME)"
 
 # Maintenance
 
@@ -261,6 +270,7 @@ distclean: clean
 
 help:
 	@echo 'Targets: all clean distclean install bininstall uninstall help'
+	@echo '         show-owners set-owners (the owners of an installed site)'
 	@echo 'Default installation prefix: /news'
 	@echo 'Use PREFIX=/path to override the installation prefix.'
 	@echo 'Use DESTDIR=/path for staged installations.'
