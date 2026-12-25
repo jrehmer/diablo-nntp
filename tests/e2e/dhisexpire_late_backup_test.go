@@ -33,6 +33,7 @@ import (
 //	                   history has been marked dead
 //	LATEBAK_ENOSPC=1   every write() from the second on fails with ENOSPC
 //	LATEBAK_CLOSE=1    the first close() of the file reports EIO
+//	LATEBAK_LOCK=n     the lock number n that is asked for on path.tmp fails with EIO
 //	LATEBAK_UNBUFFERED=1  each output line is written at once, as when the buffer is full
 //
 // It writes "latebak: marked dead" to stderr when a history is marked dead (the write of a header
@@ -42,6 +43,7 @@ const lateBackupSource = `#define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,6 +105,54 @@ hold(const char *step)
     snprintf(p, sizeof(p), "%s/go", dir);
     for (i = 0; i < 6000 && access(p, F_OK) != 0; i++)
 	usleep(10000);
+}
+
+static int
+lock(const char *name, int fd, int cmd, void *arg)
+{
+    typedef int (*fcntl_fn)(int, int, ...);
+    fcntl_fn real = (fcntl_fn)dlsym(RTLD_NEXT, name);
+    static int calls;
+    const char *bak = getenv("LATEBAK");
+    const char *nth = getenv("LATEBAK_LOCK");
+    struct stat a, b;
+    char p[4096];
+
+    if (real == NULL)
+	real = (fcntl_fn)dlsym(RTLD_NEXT, "fcntl");
+    if (cmd == F_SETLK && bak != NULL && nth != NULL && ((struct flock *)arg)->l_type == F_WRLCK) {
+	snprintf(p, sizeof(p), "%s.tmp", bak);
+	if (fstat(fd, &a) == 0 && stat(p, &b) == 0 && a.st_dev == b.st_dev &&
+	    a.st_ino == b.st_ino && ++calls == atoi(nth)) {
+	    errno = EIO;
+	    return -1;
+	}
+    }
+    return real(fd, cmd, arg);
+}
+
+int
+fcntl(int fd, int cmd, ...)
+{
+    va_list va;
+    void *arg;
+
+    va_start(va, cmd);
+    arg = va_arg(va, void *);
+    va_end(va);
+    return lock("fcntl", fd, cmd, arg);
+}
+
+int
+fcntl64(int fd, int cmd, ...)
+{
+    va_list va;
+    void *arg;
+
+    va_start(va, cmd);
+    arg = va_arg(va, void *);
+    va_end(va);
+    return lock("fcntl64", fd, cmd, arg);
 }
 
 int
@@ -172,15 +222,17 @@ write(int fd, const void *buf, size_t n)
 }
 `
 
-// statDirFailSource is an LD_PRELOAD shim that makes one stat() of the directory $STATDIR fail with
+// statDirFailSource is an LD_PRELOAD shim that makes one stat() or lstat() of $STATDIR fail with
 // EIO: the call number $STATDIR_NTH. It then writes "statdir: failed" to stderr. The names are
 // those of statFailSource.
 const statDirFailSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #if defined(__NetBSD__)
 #define REAL_STAT "__stat50"	/* <sys/stat.h> renames stat() to it */
+#define REAL_LSTAT "__lstat50"
 #else
 #define REAL_STAT "stat"
+#define REAL_LSTAT "lstat"
 #endif
 #include <dlfcn.h>
 #include <errno.h>
@@ -214,12 +266,30 @@ stat(const char *path, struct stat *st)
     return fail(path) ? -1 : real(path, st);
 }
 
+int
+lstat(const char *path, struct stat *st)
+{
+    int (*real)(const char *, struct stat *) =
+	(int (*)(const char *, struct stat *))dlsym(RTLD_NEXT, REAL_LSTAT);
+
+    return fail(path) ? -1 : real(path, st);
+}
+
 #ifdef __GLIBC__	/* the name stat() has with _FILE_OFFSET_BITS=64 */
 int
 stat64(const char *path, struct stat64 *st)
 {
     int (*real)(const char *, struct stat64 *) =
 	(int (*)(const char *, struct stat64 *))dlsym(RTLD_NEXT, "stat64");
+
+    return fail(path) ? -1 : real(path, st);
+}
+
+int
+lstat64(const char *path, struct stat64 *st)
+{
+    int (*real)(const char *, struct stat64 *) =
+	(int (*)(const char *, struct stat64 *))dlsym(RTLD_NEXT, "lstat64");
 
     return fail(path) ? -1 : real(path, st);
 }
@@ -254,7 +324,10 @@ func startLateBackup(t *testing.T, s *Site, so, hist, bak string, at ...string) 
 	b := &lateBackup{keep: keepHistory(t, hist), hold: t.TempDir()}
 	env := []string{lockFaultEnv(so), "LATEBAK=" + bak, "LATEBAK_HOLD=" + b.hold}
 	for _, step := range at {
-		env = append(env, "LATEBAK_AT="+step)
+		if !strings.Contains(step, "=") { // else a variable for the shim
+			step = "LATEBAK_AT=" + step
+		}
+		env = append(env, step)
 	}
 	cmd, in, out, done := histCmd(t, s, env, "dhisexpire", "-a", "-m", "-o", bak, hist)
 	in.Close()
@@ -447,6 +520,7 @@ func TestDhisexpireBackupCopyFails(t *testing.T) {
 		{"DiskFull", syscall.ENOSPC, "LATEBAK_ENOSPC=1"},
 		{"Close", syscall.EIO, "LATEBAK_CLOSE=1"},
 		{"Rename", syscall.EIO, ""},
+		{"LockAfterClose", syscall.EIO, "LATEBAK_LOCK=2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true})
@@ -483,8 +557,9 @@ func TestDhisexpireBackupCopyFails(t *testing.T) {
 				t.Errorf("the earlier backup is now %d bytes, %v", len(b), err)
 			}
 			for _, name := range []string{bak + ".tmp", hist + ".new", hist + ".tmp"} {
-				if fileExists(name) {
-					t.Errorf("%s left behind", name)
+				// without the lock the file can be another run's: it is not removed
+				if left := name == bak+".tmp" && tc.name == "LockAfterClose"; fileExists(name) != left {
+					t.Errorf("%s there: %v, want %v", name, !left, left)
 				}
 			}
 			if _, found := histExp(t, s, hist, addSecond()); !found {
@@ -635,7 +710,7 @@ func TestDhisexpireBackupNohup(t *testing.T) {
 }
 
 // TestDhisexpireBackupNotPossible (D-577): when the backup file on another filesystem cannot be
-// made (no such directory, or no right to write there), dhisexpire -a -m ends with exit status 1
+// made (no such directory, or no right to write there) or cannot be locked, dhisexpire -a -m ends with exit status 1
 // and the reason before it has marked the history dead, and leaves the history as it was. Fails
 // on main: the history was marked dead first and then alive again, and the error had no reason.
 func TestDhisexpireBackupNotPossible(t *testing.T) {
@@ -646,14 +721,22 @@ func TestDhisexpireBackupNotPossible(t *testing.T) {
 	}{
 		{"NoDirectory", syscall.ENOENT},
 		{"NoRight", syscall.EACCES},
+		{"NoLock", syscall.EIO},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "save")
-			if tc.reason == syscall.EACCES {
+			env := "LATEBAK_LOCK="
+			mode := os.FileMode(0o555)
+			switch tc.reason {
+			case syscall.EACCES:
 				if os.Geteuid() == 0 {
 					t.Skip("root may write everywhere")
 				}
-				if err := os.Mkdir(dir, 0o555); err != nil {
+			case syscall.EIO:
+				env, mode = "LATEBAK_LOCK=1", 0o755
+			}
+			if tc.reason != syscall.ENOENT {
+				if err := os.Mkdir(dir, mode); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -661,7 +744,7 @@ func TestDhisexpireBackupNotPossible(t *testing.T) {
 			hist := newHistory(t, s)
 			keep := keepHistory(t, hist)
 			bak := filepath.Join(dir, "dhistory.bak")
-			_, in, buf, done := histCmd(t, s, []string{lockFaultEnv(so), "LATEBAK=" + bak},
+			_, in, buf, done := histCmd(t, s, []string{lockFaultEnv(so), "LATEBAK=" + bak, env},
 				"dhisexpire", "-a", "-m", "-o", bak, hist)
 			in.Close()
 			err := <-done
@@ -940,7 +1023,8 @@ func TestDhisexpireNewHistoryGone(t *testing.T) {
 // the switch and leaves the history in use as it is; a SIGTERM to the first one afterwards ends it
 // as usual. Only between the close of the complete copy, which drops the lock, and the next step
 // of the first one can the second take the file for one that was left: the first one then ends
-// with exit status 1, and the second makes its backup. Fails on a first version of the late
+// with exit status 1, and the second makes its backup. A lock that fails with an error (EIO) ends
+// the second run, too. Fails on a first version of the late
 // copy: the second run began its own copy, and the first one, held at the rename, gave that
 // unfinished file the final name.
 func TestDhisexpireBackupCopyOverlap(t *testing.T) {
@@ -953,6 +1037,7 @@ func TestDhisexpireBackupCopyOverlap(t *testing.T) {
 		{"Write", "write", false, false},
 		{"WriteTERM", "write", true, false},
 		{"Rename", "rename", false, false},
+		{"RenameLockError", "rename", false, false},
 		{"Close", "close", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -983,7 +1068,7 @@ func TestDhisexpireBackupCopyOverlap(t *testing.T) {
 				b := holdLateBackup(t, s, so, hist, bak) // in the middle of its copy
 				a.release(t)
 				out, err := a.wait(t)
-				if got := lateExitStatus(t, err); got != 1 || !strings.Contains(out, "removed or replaced") {
+				if got := lateExitStatus(t, err); got != 1 || !strings.Contains(out, "another dhisexpire is writing it") {
 					t.Errorf("the first dhisexpire: exit status %d, want 1 and the reason\n%s", got, out)
 				}
 				wantEarlier("the first run has ended")
@@ -1000,7 +1085,11 @@ func TestDhisexpireBackupCopyOverlap(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b := startLateBackup(t, s, so, hist, bak)
+			lock, reason := "LATEBAK_LOCK=", "another dhisexpire is writing it"
+			if tc.name == "RenameLockError" { // the second run cannot find out whether the file is locked
+				lock, reason = "LATEBAK_LOCK=1", ""
+			}
+			b := startLateBackup(t, s, so, hist, bak, lock)
 			if b.held(t) {
 				t.Errorf("the second run has made the new history and begun its own copy")
 				a.release(t)
@@ -1014,7 +1103,8 @@ func TestDhisexpireBackupCopyOverlap(t *testing.T) {
 				return
 			}
 			out, err := b.wait(t)
-			if got := lateExitStatus(t, err); got != 1 || !strings.Contains(out, "another dhisexpire is writing it") {
+			if got := lateExitStatus(t, err); got != 1 || !strings.Contains(out, reason) ||
+				reason == "" && !hasReason(out, bak+": ", syscall.EIO) {
 				t.Errorf("the second dhisexpire: exit status %d, want 1 and the reason\n%s", got, out)
 			}
 			if now, err := os.Stat(hist); err != nil || !os.SameFile(inUse, now) || strings.Contains(out, "latebak: marked dead") {
@@ -1058,7 +1148,8 @@ func TestDhisexpireBackupCopyOverlap(t *testing.T) {
 
 // TestDhisexpireBackupIsDirectory: a directory as the backup name, also with a backup on another
 // filesystem, is refused with exit status 1 at the start: the rename at the end would fail, when
-// the new history is in use already. Fails on a first version of the late copy.
+// the new history is in use already. So is one that cannot be looked at (EIO). Fails on a first
+// version of the late copy.
 func TestDhisexpireBackupIsDirectory(t *testing.T) {
 	so := preloadShim(t, "latebackup", lateBackupSource)
 	s := NewSite(t, SiteOptions{NoStart: true})
@@ -1068,17 +1159,27 @@ func TestDhisexpireBackupIsDirectory(t *testing.T) {
 	if err := os.Mkdir(bak, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"-a", "-am"} {
+	fail := preloadShim(t, "statdirfail", statDirFailSource)
+	for _, mode := range []string{"-a", "-am", "unknown"} {
 		args := []string{"-a", "-o", bak, hist}
-		if mode == "-am" {
+		if mode != "-a" {
 			args = append([]string{"-m"}, args...)
 		}
-		_, in, buf, done := histCmd(t, s, []string{lockFaultEnv(so), "LATEBAK=" + bak}, "dhisexpire", args...)
+		reason := syscall.EISDIR
+		env := []string{lockFaultEnv(so), "LATEBAK=" + bak}
+		if mode == "unknown" {
+			if glibcBefore(2, 33) {
+				continue // it does not export lstat(): programs call __lxstat
+			}
+			reason = syscall.EIO
+			env = []string{lockFaultEnv(so) + " " + fail, "LATEBAK=" + bak, "STATDIR=" + bak, "STATDIR_NTH=1"}
+		}
+		_, in, buf, done := histCmd(t, s, env, "dhisexpire", args...)
 		in.Close()
 		err := <-done
 		out := buf.String()
 		if got := lateExitStatus(t, err); got != 1 ||
-			!hasReason(out, bak+": ", syscall.EISDIR) {
+			!hasReason(out, bak+": ", reason) {
 			t.Errorf("dhisexpire %v: exit status %d, want 1 and the reason\n%s", args, got, out)
 		}
 		a, errA := os.Stat(hist)
@@ -1089,6 +1190,43 @@ func TestDhisexpireBackupIsDirectory(t *testing.T) {
 		if fileExists(hist+".new") || fileExists(bak+".tmp") {
 			t.Errorf("dhisexpire %v: a file was made", args)
 		}
+	}
+}
+
+// TestDhisexpireNewHistoryStat: when the new history cannot be looked at (EIO) right after it was
+// made, dhisexpire -a ends with exit status 1 and names the error. The old history stays in use,
+// and the new file is removed, so that the next run works. Fails on a first version, which went
+// on, said that the new history had been replaced, and left the file.
+func TestDhisexpireNewHistoryStat(t *testing.T) {
+	if glibcBefore(2, 33) {
+		t.Skip("the shim interposes stat(), which glibc before 2.33 does not export (programs call __xstat)")
+	}
+	so := preloadShim(t, "statdirfail", statDirFailSource)
+	s := NewSite(t, SiteOptions{NoStart: true})
+	hist := newHistory(t, s)
+	record := addRecord(t, s, hist)
+	keep := keepHistory(t, hist)
+	// the first stat() of the name is that of HistoryOpen(): there must be no such file yet
+	_, in, buf, done := histCmd(t, s, []string{lockFaultEnv(so), "STATDIR=" + hist + ".new", "STATDIR_NTH=2"},
+		"dhisexpire", "-a", hist)
+	in.Close()
+	err := <-done
+	out := buf.String()
+	if got := lateExitStatus(t, err); got != 1 || !hasReason(out, hist+".new: ", syscall.EIO) {
+		t.Errorf("exit status %d, want 1 and the reason\n%s", got, out)
+	}
+	a, errA := os.Stat(hist)
+	b, errB := os.Stat(keep)
+	if errA != nil || errB != nil || !os.SameFile(a, b) || markedDead(t, hist) {
+		t.Errorf("the old history is not in use as before (%v, %v)\n%s", errA, errB, out)
+	}
+	if fileExists(hist + ".new") {
+		t.Errorf("%s.new left behind", hist)
+	}
+	s.Run(t, "dhisexpire", "-a", hist)
+	wantNewHistory(t, hist, keep)
+	if _, found := histExp(t, s, hist, record); !found {
+		t.Errorf("the record is not in the history")
 	}
 }
 
