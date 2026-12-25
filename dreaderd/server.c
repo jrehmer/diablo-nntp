@@ -1720,8 +1720,9 @@ NNServerTerminate(Connection *conn)
     conn->co_Flags |= COF_CLOSESERVER;
     /*
      * The request ends here, with a part of the article or without its client.
-     * One that is asked again needs no such care: the next connection gets it
-     * at once, before its address can be remembered.
+     * One without any reply is asked again and needs no such care: the next
+     * connection gets it at once, before its address can be remembered.  For a
+     * cut reply see spoolReplyEnded().
      */
     if ((sreq = conn->co_SReq) != NULL &&
 	    (sreq->sr_CConn == NULL || sreq->sr_SpoolOutput || conn->co_RMBuf.mh_RError))
