@@ -1211,6 +1211,7 @@ TestReaderFutureOverviewVersion 0.30
 TestReaderFutureOverviewVersionAfterLock 0.04
 TestReaderGroupNoIndexCreate 0.14
 TestReaderGroupsByMessageId 0.38
+TestReaderGrowingPostsMemory 2.00
 TestReaderHalfCloseWholeReply 5.13
 TestReaderHandbackFdLostReleased 0.53
 TestReaderHandbackFullTableKept 0.22

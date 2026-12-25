@@ -166,11 +166,16 @@ func TestReaderPostArticleLongLine(t *testing.T) {
 		t.Errorf("two lines under the limit are logged as too long:\n%s", generalLog(s))
 	}
 	post(msgID(t), 441, "before", numberedLine(max+1), "after")
-	// the whole body is one line over the limit
-	c.ExpectCmd(340, "POST")
-	c.MustSend(requeuePostHead(msgID(t), "long line") + client.Stuff([]string{numberedLine(max + 1)}))
-	if _, line, err := c.ReadStatus(); !strings.HasPrefix(line, "441 Article too big") {
-		t.Errorf("POST of one line over the limit: %q (%v), want 441 Article too big", line, err)
+	// the line over the limit is the whole body, or the first header line
+	for _, art := range []string{
+		requeuePostHead(msgID(t), "long line") + client.Stuff([]string{numberedLine(max + 1)}),
+		"X-Long: " + numberedLine(max+1) + "\r\n" + requeuePostHead(msgID(t), "long line") + "body\r\n.\r\n",
+	} {
+		c.ExpectCmd(340, "POST")
+		c.MustSend(art)
+		if _, line, err := c.ReadStatus(); !strings.HasPrefix(line, "441 Article too big") {
+			t.Errorf("POST with a line over the limit (%.20q...): %q (%v), want 441 Article too big", art, line, err)
+		}
 	}
 	if want := fmt.Sprintf("a line longer than %d bytes (limit set by readermaxartsize in diablo.config)", max); !strings.Contains(generalLog(s), want) {
 		t.Errorf("no log line with %q:\n%s", want, generalLog(s))

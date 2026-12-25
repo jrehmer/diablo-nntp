@@ -1205,8 +1205,11 @@ NNPostBuffer(Connection *conn)
 	errMsg = "441 Required \"From\" header is missing\r\n";
     if (haveSubject == 0)
 	errMsg = "441 Required \"Subject\" header is missing\r\n";
-    if (artLen <= 2 && !tooBig)	/* the body can be the line that was too long */
+    if (artLen <= 2)
 	errMsg = "441 Article has no body -- just headers\r\n";
+    /* what is missing can be the line that was too long, or come after it */
+    if (tooBig)
+	errMsg = "441 Article too big for this server\r\n";
 
     /*
      * If no error, add our own headers
