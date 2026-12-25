@@ -181,8 +181,9 @@ expire * trad
 
 // TestFeederCorruptSpoolHeader: a compressed article whose spool header has a bad length
 // (ArtLen far too large, so large that the buffer size wraps, or not matching the history
-// entry; HeadLen not the header's size; ArtHdrLen above ArtLen) or a wrong magic octet, or has text over all of it, is
-// refused with 430 and logged, without sizing a buffer from it, and the connection keeps serving. **Fails** on main and before this fix:
+// entry; HeadLen not the header's size; ArtHdrLen above ArtLen) or a wrong magic octet, or is overwritten
+// with one of two texts that do not begin with a header line, is refused with 430 and logged, without
+// sizing a buffer from it, and the connection keeps serving. **Fails** on main and before this fix:
 // no check, so the buffer size wrapped (ArtLen 0xfffffff0 allocated 10 bytes and the
 // article was inflated into it) or HeadLen copied past the header. With only ArtHdrLen unchecked (until
 // 8675e980) BODY read behind the buffer and the child crashed.
