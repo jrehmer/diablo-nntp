@@ -18,8 +18,20 @@ import (
 // after it are sent and removed. The numbers in use then grow with every rotation, and
 // dspoolout took them for the number of queue files.
 
-// queueGapHold locks the queue file as a dnewslink that sends it does, until the test ends.
-func queueGapHold(t *testing.T, file string) {
+// queueGapStatEnv is the environment that makes every stat() of the label's first queue file,
+// fake.S00000, fail with an I/O error. The file can still be opened.
+func queueGapStatEnv(t *testing.T, s *Site) []string {
+	t.Helper()
+	if glibcBefore(2, 33) {
+		t.Skip("the shim interposes stat(), which glibc before 2.33 does not export (programs call __xstat)")
+	}
+	return []string{lockFaultEnv(preloadShim(t, "statfail", statFailSource)),
+		"STATFAIL_PATH=" + OutLabel + ".S00000", "STATFAIL_MARK=" + filepath.Join(s.Dir, "stat")}
+}
+
+// queueGapHold locks the queue file as a dnewslink that sends it does, until the test ends or
+// calls the function returned.
+func queueGapHold(t *testing.T, file string) func() {
 	t.Helper()
 	f, err := os.OpenFile(file, os.O_RDWR, 0)
 	if err != nil {
@@ -29,6 +41,7 @@ func queueGapHold(t *testing.T, file string) {
 	if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &syscall.Flock_t{Type: syscall.F_WRLCK}); err != nil {
 		t.Fatal(err)
 	}
+	return func() { f.Close() }
 }
 
 // TestDspooloutQueueGap (D-586): fake.S00000 has stayed and the next queue files are fake.S00040
@@ -38,6 +51,7 @@ func queueGapHold(t *testing.T, file string) {
 //     the numbers without a file; with maxparallel 2 the second one starts at fake.S00040.
 //   - "being sent": another dnewslink has fake.S00000 locked. With maxparallel 2 one is started
 //     at fake.S00040. The control: with maxparallel 1 none is, the busy one is the one allowed.
+//     That holds too when stat() of fake.S00000 fails with another error than "no such file".
 //
 // Fails on main but for the control: dspoolout looked at 32 numbers from the first file on, and
 // gave each dnewslink 32 numbers at most.
@@ -46,12 +60,14 @@ func TestDspooloutQueueGap(t *testing.T) {
 		name  string
 		par   int
 		fault bool
+		stat  bool // stat() of the first file fails
 		sent  bool
 	}{
-		{"cannot be read, maxparallel 1", 1, true, true},
-		{"cannot be read, maxparallel 2", 2, true, true},
-		{"being sent, maxparallel 2", 2, false, true},
-		{"control: being sent, maxparallel 1", 1, false, false},
+		{"cannot be read, maxparallel 1", 1, true, false, true},
+		{"cannot be read, maxparallel 2", 2, true, false, true},
+		{"being sent, maxparallel 2", 2, false, false, true},
+		{"control: being sent, maxparallel 1", 1, false, false, false},
+		{"being sent, stat() fails, maxparallel 1", 1, false, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var so string
@@ -68,6 +84,9 @@ func TestDspooloutQueueGap(t *testing.T) {
 			} else {
 				queueGapHold(t, first)
 			}
+			if c.stat {
+				s.Env = append(s.Env, queueGapStatEnv(t, s)...)
+			}
 			var ids []string
 			for n := 40; n <= 42; n++ {
 				ids = append(ids, queueReadLines(t, filepath.Join(dir, fmt.Sprintf("%s.S%05d", OutLabel, n)), 1000+n, 1000+n)...)
@@ -77,6 +96,9 @@ func TestDspooloutQueueGap(t *testing.T) {
 			testkit.WaitFor(t, testkit.Deadline(), "the end of dnewslink", func() bool {
 				return len(sitePids(t, s, "dnewslink")) == 0 && len(sitePids(t, s, "dspoolout")) == 0
 			})
+			if c.stat && !exists(filepath.Join(s.Dir, "stat")) {
+				t.Fatal("the error of stat() was not raised")
+			}
 			if !c.sent {
 				if outqTaken(got, ids[0]) || strings.Contains(out, d425RunBatch) {
 					t.Errorf("a second dnewslink was started with maxparallel 1:\n%s", out)
@@ -96,14 +118,10 @@ func TestDspooloutQueueGap(t *testing.T) {
 }
 
 // TestDspooloutFirstQueueFileStat (D-586): in three dspoolout runs stat() of fake.S00000, the
-// first queue file, fails with an I/O error. The file is there, so its number has to stay the
-// first one, while the queue file of each run is sent. The run after them, without the error,
-// sends fake.S00000. Fails on main: the first number went up, and no run looked at the file again.
+// first queue file, fails with an I/O error, while a dnewslink still has it locked. The file is
+// there, so its number has to stay the first one, and the queue file of each run is sent. The
+// run after them, without the error and the lock, sends fake.S00000. Fails on main: the first number went up, and no run looked at the file again.
 func TestDspooloutFirstQueueFileStat(t *testing.T) {
-	if glibcBefore(2, 33) {
-		t.Skip("the shim interposes stat(), which glibc before 2.33 does not export (programs call __xstat)")
-	}
-	so := preloadShim(t, "statfail", statFailSource)
 	peer, got := newPeer(t, &fakeserver.PeerOptions{})
 	s, dir := d425Site(t, peer, "    maxparallel 2\n")
 	dnlSpool(t, s)
@@ -117,8 +135,9 @@ func TestDspooloutFirstQueueFileStat(t *testing.T) {
 		})
 		return out
 	}
-	env, mark := s.Env, filepath.Join(s.Dir, "stat")
-	s.Env = append(slices.Clone(env), lockFaultEnv(so), "STATFAIL_PATH="+OutLabel+".S00000", "STATFAIL_MARK="+mark)
+	env := s.Env
+	s.Env = append(slices.Clone(env), queueGapStatEnv(t, s)...)
+	release := queueGapHold(t, filepath.Join(dir, OutLabel+".S00000"))
 	for n := 1; n <= 3; n++ {
 		ids := queueReadLines(t, filepath.Join(dir, OutLabel), 10*n, 10*n)
 		out := run()
@@ -134,10 +153,11 @@ func TestDspooloutFirstQueueFileStat(t *testing.T) {
 			t.Errorf("after run %d the sequence numbers are %d to %d, want 0 to %d", n, beg, end, n+1)
 		}
 	}
-	if !exists(mark) {
+	if !exists(filepath.Join(s.Dir, "stat")) {
 		t.Fatal("the error of stat() was not raised")
 	}
 	s.Env = env
+	release()
 	out := run()
 	if !outqTaken(got, first...) || exists(filepath.Join(dir, OutLabel+".S00000")) {
 		t.Errorf("the run after the error did not send %s.S00000:\n%s", OutLabel, out)
@@ -146,16 +166,21 @@ func TestDspooloutFirstQueueFileStat(t *testing.T) {
 
 // TestDspooloutQueueGapRealtime (D-586): a realtime feed whose dnewslink has ended, for example
 // with the server. fake.S00000 has stayed, 40 numbers are in use: the realtime dnewslink must
-// be started again. The control: with three queue files it is not, the feed is behind.
+// be started again. The control: with three queue files it is not, the feed is behind. A file
+// whose stat() fails with another error than "no such file" counts too: the feed is behind, and
+// the two connections of maxparallel are left for the queue files.
 // Fails on main but for the control: more than two numbers in use counted as behind.
 func TestDspooloutQueueGapRealtime(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		files []int
+		held  []int // those that a dnewslink still sends
+		stat  bool  // stat() of the first file fails
 		want  bool
 	}{
-		{"one file stays", []int{0}, true},
-		{"control: three files", []int{0, 38, 39}, false},
+		{"one file stays", []int{0}, []int{0}, false, true},
+		{"control: three files", []int{0, 38, 39}, []int{0, 38, 39}, false, false},
+		{"three files, stat() fails", []int{0, 38, 39}, []int{38}, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			peer, got := newPeer(t, &fakeserver.PeerOptions{})
@@ -164,12 +189,20 @@ func TestDspooloutQueueGapRealtime(t *testing.T) {
 			for _, n := range c.files {
 				file := filepath.Join(dir, fmt.Sprintf("%s.S%05d", OutLabel, n))
 				queueReadLines(t, file, 1000+n, 1000+n)
-				queueGapHold(t, file)
+				if slices.Contains(c.held, n) {
+					queueGapHold(t, file)
+				}
 			}
 			d425Seq(t, dir, 0, 40)
+			if c.stat {
+				s.Env = append(s.Env, queueGapStatEnv(t, s)...)
+			}
 			out := s.Run(t, "dspoolout")
 			if strings.Contains(out, d425RunRealtime) != c.want {
 				t.Fatalf("realtime dnewslink started: %v, want %v\n%s", !c.want, c.want, out)
+			}
+			if c.stat && !outqWithin(30*time.Second, func() bool { return outqTaken(got, "<qre1000@e2e.test>", "<qre1039@e2e.test>") }) {
+				t.Errorf("the free queue files were not sent, the peer has %q", got.list())
 			}
 			if !c.want {
 				return
