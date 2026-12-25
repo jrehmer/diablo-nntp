@@ -1640,9 +1640,11 @@ NNCommand2(Connection *conn)
 	return;
 
     /*
-     * get command
+     * get command.  The connection can stay open for days: it does not keep
+     * the memory of the articles it has sent or got.
      */
 
+    MBRelease(conn);
     if ((len = MBReadLine(&conn->co_RMBuf, &buf)) == 0) {
 	StatusUpdate(conn, "(idle)");
 	return;

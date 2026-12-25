@@ -44,6 +44,14 @@ func holdPort(t *testing.T, port int) (int, func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if l.Addr().(*net.TCPAddr).Port == port { // the port that is to be held: take another one
+		l2, err := net.Listen("tcp", "127.0.0.1:0")
+		l.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		l = l2
+	}
 	defer l.Close()
 	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}, Timeout: 10 * time.Second,
 		// for a port with old connections in TIME_WAIT
@@ -165,12 +173,20 @@ func countLog(s *Site, text string) int {
 }
 
 // spoolAgain closes the spool server, and with it dreaderd's connection, and starts it again at
-// the same address. It returns when dreaderd has connected again.
-func spoolAgain(t *testing.T, st *fakeserver.Store, spool *fakeserver.Server) *fakeserver.Server {
+// the same address. dreaderd is stopped meanwhile: it can connect again at once, and would find
+// nothing at the address. It returns when dreaderd has connected again.
+func spoolAgain(t *testing.T, s *Site, st *fakeserver.Store, spool *fakeserver.Server) *fakeserver.Server {
 	t.Helper()
 	addr := spool.Addr()
+	if err := s.Proc.SignalGroup(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Proc.SignalGroup(syscall.SIGCONT) // also when the test ends below
 	spool.Close()
 	spool = serveAt(t, fakeserver.Options{Addr: addr, Store: st})
+	if err := s.Proc.SignalGroup(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
 	testkit.WaitFor(t, 60*time.Second, "dreaderd to connect to the spool server again", func() bool {
 		return spool.Accepted() > 0
 	})
@@ -228,7 +244,7 @@ func TestServerNextAddress(t *testing.T) {
 
 			for range 2 {
 				provenAddress(t, s, id)
-				spool = spoolAgain(t, st, spool)
+				spool = spoolAgain(t, s, st, spool)
 			}
 			articleWithin(t, s, id, 45*time.Second)
 			if n := countLog(s, want); n != 1 {
@@ -270,7 +286,7 @@ func TestServerNextAddressSilent(t *testing.T) {
 			t.Errorf("%q is %d times in the log, want once:\n%s", want, n, strings.Join(serverLog(s), "\n"))
 		}
 		provenAddress(t, s, id)
-		spoolAgain(t, st, spool)
+		spoolAgain(t, s, st, spool)
 		t.Logf("after the lost connection: article after %v", articleWithin(t, s, id, 45*time.Second))
 		if n := countLog(s, "[::1]"); n != 1 {
 			t.Errorf("the silent address was tried again after the lost connection:\n%s", strings.Join(serverLog(s), "\n"))
@@ -740,7 +756,7 @@ func TestServerNextAddressQuiet(t *testing.T) {
 			} else {
 				time.Sleep(60 * time.Second) // 10 s, and dreaderd looks at a quiet connection every 30 s or so
 			}
-			spoolAgain(t, st, spool)
+			spoolAgain(t, s, st, spool)
 			articleWithin(t, s, id, 45*time.Second)
 			if n := countLog(s, fmt.Sprintf(" for [::1]:%d: ", port)); n != 1 {
 				t.Errorf("the first address was tried %d times, want once:\n%s", n, strings.Join(serverLog(s), "\n"))

@@ -149,6 +149,8 @@ static void serverAway(int type) { ++ServersTerminated; }
 static void MBFree(Buf *b) { b->mh_Bytes = 0; }
 /* only for a line that is too long (mh_RError) */
 static const char *notAvailableReply(ServReq *r) { abort(); }
+static void NNSpoolResponse1(Connection *conn) { abort(); }
+static void NNGetLocal1(Connection *conn) { abort(); }
 `
 
 const interruptedFetchCases = `

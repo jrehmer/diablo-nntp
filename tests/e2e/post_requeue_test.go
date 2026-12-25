@@ -423,14 +423,21 @@ func resetClose(t *testing.T, c *client.Conn) {
 	c.Close()
 }
 
-// letGo reports whether dreaderd logged that it let the client with local address tag go.
+// letGo reports whether dreaderd logged that it let the client with local address tag go. An
+// earlier client can have had the same port, so a "closed from" before the last "connect to" with
+// this address does not count.
 func letGo(s *Site, tag string) bool {
+	closed := false
 	for _, l := range strings.Split(generalLog(s), "\n") {
-		if strings.Contains(l, "closed from") && strings.Contains(l, tag) {
-			return true
+		if strings.Contains(l, tag) {
+			if strings.Contains(l, "closed from") {
+				closed = true
+			} else if strings.Contains(l, ": connect to ") {
+				closed = false
+			}
 		}
 	}
-	return false
+	return closed
 }
 
 // TestPostClientCloseKeepsPost: a client that sends a complete POST and then closes its

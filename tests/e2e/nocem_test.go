@@ -185,6 +185,7 @@ func nocemArticle(body string, extra ...string) string {
 // runDnocem writes the notice into the site's directory and runs dnocem args... on it.
 func runDnocem(t *testing.T, s *Site, k *nocemKeys, notice string, args ...string) (string, error) {
 	t.Helper()
+	waitSpoolClosedFor(t, s, args)
 	path := filepath.Join(s.Dir, fmt.Sprintf("notice.%d", nocemSeq.Add(1)))
 	if err := os.WriteFile(path, []byte(notice), 0o644); err != nil {
 		t.Fatal(err)

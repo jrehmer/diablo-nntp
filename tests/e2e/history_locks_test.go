@@ -334,6 +334,7 @@ func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{})
 			ids := s.Inject(t, "e2e.test", 3)
+			waitSpoolClosed(t, s)
 			hist := filepath.Join(s.Dir, "dhistory")
 			hold := t.TempDir()
 

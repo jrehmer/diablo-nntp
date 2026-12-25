@@ -21,6 +21,7 @@ import (
 // status (-1 when it was killed at the limit).
 func runQueue(t *testing.T, s *Site, args ...string) (string, int) {
 	t.Helper()
+	waitSpoolClosedFor(t, s, args)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dnocem"), args...)

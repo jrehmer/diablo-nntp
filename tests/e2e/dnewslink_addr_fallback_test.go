@@ -1134,7 +1134,7 @@ func TestDnewslinkManyAddresses(t *testing.T) {
 // TestDnewslinkGreetingWaitTerminated: SIGTERM while dnewslink waits for a greeting still
 // ends it; only the -t alarm of a build without poll() fails just that address. Input: the
 // peer's name resolves to ::1, where a server sends no greeting, and then 127.0.0.1, where
-// the peer listens; -t 4; SIGTERM once ::1 has accepted the connection. Expected: dnewslink
+// the peer listens; -t 4; SIGTERM a second after ::1 has accepted the connection. Expected: dnewslink
 // exits within 10 s without connecting to 127.0.0.1 (nothing offered), and logs "[::1]:<port>
 // out.S00000 connect: greeting wait ended by a termination signal". Passes on 1266964b apart
 // from that log line (TermFlag was set on every signal); it checks that the greeting-timeout
@@ -1161,6 +1161,9 @@ func TestDnewslinkGreetingWaitTerminated(t *testing.T) {
 	testkit.WaitFor(t, 10*time.Second, "the connection to [::1]", func() bool {
 		return silent.Accepted() == 1
 	})
+	// the system accepts the connection before dnewslink sees that it is there: the signal must
+	// not come while dnewslink still waits for that. The wait for the greeting is 4 s.
+	time.Sleep(time.Second)
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 	select {
 	case <-done:

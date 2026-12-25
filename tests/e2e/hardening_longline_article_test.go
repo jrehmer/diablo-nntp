@@ -2,7 +2,8 @@ package e2e
 
 // dreaderd: an article with a line over the limit is refused, the connection stays open (a
 // feeder that is dropped offers the article again). A command line over the limit still
-// closes the connection, after a 500.
+// closes the connection, after a 500. The limit for an article is the largest one: 1 MiB here
+// (longLineLimits), for longer lines see article_long_line_test.go.
 
 import (
 	"github.com/go-while/nntp-testkit/client"
@@ -16,11 +17,14 @@ import (
 // longLine is a line of 2 MiB, twice the limit.
 var longLine = strings.Repeat("L", 2*clientMaxLine)
 
+// longLineLimits makes clientMaxLine the longest line of an article too.
+var longLineLimits = map[string]string{"readermaxartsize": "1m", "feedermaxartsize": "1m"}
+
 // TestReaderIHaveLongLine: IHAVE of an article with a 2 MiB body line gets 437 and the
 // connection stays open: the next IHAVE is taken (235).
 func TestReaderIHaveLongLine(t *testing.T) {
 	st, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: longLineLimits})
 	p := s.dialFrom(t, PeerIP)
 
 	id := msgID(t)
@@ -42,7 +46,7 @@ func TestReaderIHaveLongLine(t *testing.T) {
 // TestReaderTakeThisLongLine: the same with TAKETHIS, answered 439.
 func TestReaderTakeThisLongLine(t *testing.T) {
 	_, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: longLineLimits})
 	p := s.dialFrom(t, PeerIP)
 
 	id := msgID(t)
@@ -55,7 +59,7 @@ func TestReaderTakeThisLongLine(t *testing.T) {
 // connection still works.
 func TestReaderPostLongLine(t *testing.T) {
 	_, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: longLineLimits})
 	c := s.Reader(t)
 
 	c.ExpectCmd(340, "POST")

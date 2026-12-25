@@ -18,6 +18,30 @@ func TestDKPTrimMissingFile(t *testing.T) {
 	}
 }
 
+// TestDKPOpenFails (D-660): "dkp -w" and "dkp -w -x" for a file that cannot be opened say so and
+// end with status 1. A lookup (-r) says the same and ends with 0, as before.
+func TestDKPOpenFails(t *testing.T) {
+	dkp := filepath.Join(bin(t), "dkp")
+	db := filepath.Join(t.TempDir(), "missing", "dactive.kp")
+	for _, c := range []struct {
+		want int
+		args []string
+	}{
+		{1, []string{"-w", db, "a.new", "NB=0000000001"}},
+		{1, []string{"-w", "-x", db, "a.new"}},
+		{0, []string{"-r", db, "a.new"}},
+	} {
+		cmd := exec.Command(dkp, c.args...)
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil {
+			t.Fatal(err)
+		}
+		if got := cmd.ProcessState.ExitCode(); got != c.want || !strings.Contains(string(out), "Unable to open KPDB "+db) {
+			t.Errorf("dkp %s: exit status %d, %q, want %d and the message", strings.Join(c.args, " "), got, out, c.want)
+		}
+	}
+}
+
 // An installation failure must leave the original database untouched and be
 // reported, rather than silently sorting the old file and returning success.
 func TestDKPTrimRenameFailure(t *testing.T) {

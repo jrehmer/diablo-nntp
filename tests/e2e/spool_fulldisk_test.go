@@ -92,13 +92,7 @@ func TestFeederFullDiskBacksOff(t *testing.T) {
 		}
 		p.ExpectStatus(431, fmt.Sprintf("TAKETHIS %d on a full disk", i+1))
 	}
-	line, err := p.ReadLine()
-	if err != nil || !strings.HasPrefix(line, "400 ") {
-		t.Fatalf("after 10 failed articles: %q (%v), want 400 and the end of the session", line, err)
-	}
-	if l, err := p.ReadLine(); err == nil {
-		t.Errorf("the session went on after the 400: %q", l)
-	}
+	fullSpoolEnded(t, p)
 	logged, _ := os.ReadFile(filepath.Join(s.Dir, "log", "general.log"))
 	if !strings.Contains(string(logged)+s.Proc.Stderr(), "asking the peer to back off") {
 		t.Errorf("no back-off line in log/general.log or stderr:\n%s", logged)

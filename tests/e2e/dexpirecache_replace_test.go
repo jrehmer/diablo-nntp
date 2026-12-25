@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // Fail only the installation of this fixture's empty marker.
@@ -54,6 +55,12 @@ func TestDexpirecacheReplace(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := os.Chmod(path, 0o640); err != nil {
+				t.Fatal(err)
+			}
+			// a minute old: time() can be a few milliseconds behind the clock of the file
+			// system, and dexpirecache removes no file from a second that is still to come
+			old := time.Now().Add(-time.Minute)
+			if err := os.Chtimes(path, old, old); err != nil {
 				t.Fatal(err)
 			}
 			reader, err := os.Open(path)

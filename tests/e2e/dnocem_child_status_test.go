@@ -84,6 +84,7 @@ func ignoreChldWrapper(t *testing.T) string {
 // output and exit status (-1 when it was killed at the limit).
 func runQueueWrapped(t *testing.T, s *Site, wrapper string, args ...string) (string, int) {
 	t.Helper()
+	waitSpoolClosedFor(t, s, args)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, wrapper, append([]string{filepath.Join(s.Bin, "dnocem")}, args...)...)

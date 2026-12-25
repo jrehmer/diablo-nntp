@@ -1,0 +1,1 @@
+- `dkp -w`: when dkp cannot open the file, it now ends with exit status 1. Before, it printed the error and ended with 0, so a script took the write for done. `dkp -r`, `-s` and `-x` without `-w` still end with 0 in this case (D-660).
