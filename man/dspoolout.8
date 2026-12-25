@@ -190,7 +190,7 @@ reading the active file, or one that the realtime dnewslink kept with entries no
 dspoolout starts the realtime dnewslink however many queue files are
 waiting.
 Queue files that no dnewslink sends are kept. A positive maxqueue set for
-the feed or in GLOBAL removes old
+the feed, in one of its groupdefs or in GLOBAL removes old
 ones. In dnewsfeeds, maxqueue 0 means unlimited.
 While the realtime dnewslink still has the queue file rotated last
 locked (it is still sending it: delayfeed, a slow peer), dspoolout does

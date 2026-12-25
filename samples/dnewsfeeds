@@ -17,10 +17,14 @@
 #  articles to be rejected before they are saved to disk.
 #
 #  groupref/groupdef are used to define groups and then reference them in
-#  feed labels.  These are capable of recursion.  Diablo now allows some
+#  feed labels.  These are capable of recursion.  Diablo now allows the
 #  directives normally specified in a label to also be specified in a 
-#  group recursion. The list of directives has not yet been determined
-#  so it is a matter of trial and error.
+#  group recursion, except hostname, inhost and hashfeed; of host only the
+#  alias counts.  What the label sets itself counts first, then what its
+#  grouprefs set, in their order, then GLOBAL.  A 0 or off counts as not
+#  set, except in the options listed for dspoolout below.  The lines for
+#  groups, aliases, filters and spam hosts are a list instead: GLOBAL's
+#  come first, and a later line wins.
 #
 #  WARNING!  control messages add a pseudo-newsgroup called 'control.MSGTYPE'
 #	     to the newsgroup list for filtering purposes.  Thus, if you
@@ -656,6 +660,10 @@
 #	still process some/all skipped files when it has finished
 #	processing old files, so this delay is not guaranteed.
 #	Default is 0.
+#
+# maxstream		N
+#	The most articles to offer at once when streaming.
+#	Default is 16, which is also the maximum.
 #
 # notify		on/off
 #	If this option and 'realtime' are enabled, dnewslink will contact

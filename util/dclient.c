@@ -257,7 +257,8 @@ dodumpfile(char *filename)
      * back to the server (seen on illumos: the greeting in front of the file).
      */
     fflush(fp);
-    while (fgets(line, sizeof(line), f) != NULL) {
+    /* Some stdio implementations return a partial line on a read error. */
+    while (fgets(line, sizeof(line), f) != NULL && !ferror(f)) {
 	size_t len = strlen(line);
 	int eol = (len > 0 && line[len - 1] == '\n');
 	int full = (len == sizeof(line) - 1 && !eol);
