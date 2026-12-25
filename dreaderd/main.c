@@ -188,7 +188,7 @@ static DnsQList DnsQNew = { NULL, &DnsQNew.ql_Head, 0, 0 };
  */
 static DnsQList SlotQ = { NULL, &SlotQ.ql_Head, 0, 0 };
 static int SlotWaited;		/* readers that came here since SlotQTick() logged */
-static int SlotRefused;		/* ... that got a 400 instead */
+static int SlotRefused;		/* ... that got a 400, at once or while they waited */
 static int DnsQFdCap;		/* queue new connections only below this fd */
 static int DnsQAuthFdCap;	/* queue AUTHINFO logins only below this fd */
 static double ListenPauseUntil;	/* MonoMs(): listeners off until then */
@@ -256,6 +256,7 @@ static int ReaderSlotsFree(void);
 static int ReaderSlotsUsed(void);
 static int FeedMayConnect(void);
 static int SlotForNew(void);
+static int DnsQDispatch(DnsQList *ql);
 static int SlotQWatch(fd_set *rfds);
 static void SlotQGone(fd_set *rfds);
 static void CloseQueuedFds(void);
@@ -1470,6 +1471,13 @@ main(int ac, char **av)
 #endif
 			switch(desc->d_Type) {
 			case THREAD_LISTEN:
+			    /*
+			     * A slot and a worker that became free in this
+			     * pass are for a reader that waits, not for a
+			     * new client.
+			     */
+			    if (!PausedCount && DnsQDispatch(&DnsQAuth))
+				DnsQDispatch(&SlotQ);
 			    /*
 			     * Another listener may have accepted a client in
 			     * this pass: is there still a slot or a worker?
@@ -2793,6 +2801,7 @@ SlotQMakeRoom(const ForkDesc *desc, const DnsRes *dres)
 	if (poll(&pfd, 1, 0) > 0 || (SLOTQ_SENT_MS != 0 &&
 		MonoMs() - dq->dq_When >= SLOTQ_SENT_MS)) {
 	    DnsTooBusy(dq->dq_Fd);
+	    ++SlotRefused;
 	    DnsQRemove(&SlotQ, pdq);
 	    return(1);
 	}
@@ -2933,6 +2942,7 @@ SlotQTick(double now)
 	WriteBestEffort(dq->dq_Fd, errbuf, strlen(errbuf));
 	close(dq->dq_Fd);
 	++FailCount;
+	++SlotRefused;
 	DnsQRemove(&SlotQ, &SlotQ.ql_Head);
     }
     if (SlotWaited == 0 && SlotRefused == 0)
