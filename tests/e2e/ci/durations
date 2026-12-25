@@ -1523,6 +1523,8 @@ TestZallocStrTrim2Passes 0.16
 TestReaderListPassThenXpat 4
 TestReaderXPatMaxLen 0.03
 TestReaderXPatMaxLenOption 0.06
+TestReaderXPatFoldedHeader 0.03
+TestReaderXPatLongHeadersYield 2
 TestReaderListDeletedRowsYield 10
 TestReaderListDeletedRowsMixed 4
 TestSpoolReadNotMapped 1

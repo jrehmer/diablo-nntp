@@ -47,7 +47,7 @@ int hisfd = -1;
 char msgId[MAXMSGIDLEN];
 char newsgroups[16384];
 uint32 GmtStart = 0;
-uint32 GmtEnd = 0;
+uint32 GmtEnd = (uint32)-1;	/* no end */
 const char *HistName;		/* the history file the entries go to */
 int LoadFailed = 0;		/* something could not be read: exit status 1 */
 int DamageCount = 0;		/* damaged places reported by artFailed() */
@@ -129,11 +129,13 @@ timeConv(char *tstr, int last)
 	/*
 	 * This is local time.  The clock can skip it, or show it twice: then
 	 * -tb takes the first one and -te the last.  What mktime() does there
-	 * depends on the system, so look through the day before and after it.
+	 * depends on the system, and it can be 25 hours off (Samoa, 2012), so
+	 * look through 26 hours before and after it.
 	 */
 	lt = tm;
+	lt.tm_isdst = -1;	/* mktime() finds out */
 	s = mktime(&lt);
-	for (i = -24 * 60; s != -1 && i <= 24 * 60 && (last || t == -1); ++i) {
+	for (i = -26 * 60; s != -1 && i <= 26 * 60 && (last || t == -1); ++i) {
 	    n = (time_t)(s + i * 60);
 	    if (n == s + i * 60 && localtime_r(&n, &lt) != NULL &&
 		lt.tm_year == tm.tm_year && lt.tm_mon == tm.tm_mon &&
@@ -156,7 +158,6 @@ main(int ac, char **av)
     int uflag = 0;
     int aflag = 0;
     int startIsTime = 0;
-    int endGiven = 0;
     uint16 spoolObj = (uint16)-1;
     char *historyFileName = NULL;
 
@@ -240,7 +241,6 @@ main(int ac, char **av)
 		    } else if (*ptr == 'e') {
 			ptr++;
 			GmtEnd = timeConv(*ptr ? ptr : av[++i], 1);
-			endGiven = 1;
 		    } else {
 			fprintf(stderr, "Invalid option: %s\n", &ptr[-2]);
 			Usage();
@@ -282,12 +282,10 @@ main(int ac, char **av)
 	    flags &= ~HGF_NOSEARCH;
     }
 
-    if (endGiven && GmtStart > GmtEnd) {
+    if (GmtStart > GmtEnd) {
 	fprintf(stderr, "The time of -tb is after the time of -te\n");
 	exit(1);
     }
-    if (endGiven && GmtEnd == 0)
-	GmtEnd = 1;		/* 0 means no end */
 
     LoadSpoolCtl(0, 1);
 
@@ -307,11 +305,11 @@ main(int ac, char **av)
     }
 
     if (VerboseOpt) {
-	if (GmtStart != 0 && GmtEnd != 0)
+	if (GmtStart != 0 && GmtEnd != (uint32)-1)
 	    printf("Scanning directories from D.%08x to D.%08x\n", GmtStart, GmtEnd);
-	else if (GmtStart == 0 && GmtEnd != 0)
+	else if (GmtStart == 0 && GmtEnd != (uint32)-1)
 	    printf("Scanning directories from earliest to D.%08x\n", GmtEnd);
-	else if (GmtStart != 0 && GmtEnd == 0)
+	else if (GmtStart != 0)
 	    printf("Scanning directories from D.%08x to latest\n", GmtStart);
     }
     if (UnExpireOpt) {
@@ -661,8 +659,7 @@ ScanSpool(uint16 spoolobj)
 	    int sd;
 
 	    if (sscanf(den->d_name, "D.%x", &gmt) == 1) {
-		if ((GmtStart != 0 && gmt < GmtStart) ||
-					(GmtEnd != 0 && gmt > GmtEnd))
+		if (gmt < GmtStart || gmt > GmtEnd)
 		    continue;
 		addFile(strdup(den->d_name));
 	    } else if (sscanf(den->d_name, "N.%x", &sd) == 1) {
@@ -708,7 +705,7 @@ ScanSpoolDirectory(char *dpath, int gmt, uint16 spoolobj)
 {
     DIR *dir;
 
-    if ((GmtStart != 0 && gmt < GmtStart) || (GmtEnd != 0 && gmt > GmtEnd))
+    if (gmt < GmtStart || gmt > GmtEnd)
 	return;
 
     if (VerboseOpt)
