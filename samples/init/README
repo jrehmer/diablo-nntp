@@ -66,12 +66,15 @@ To change a site that was started as root until now:
      names a place outside /news, check the files there too.
      diablo-ctl.conf, dbin, adm, samples and man may be owned by root.
   3. diablo.config and diablo-ctl.conf must be readable by news, or "start" is
-     refused:
+     refused.  Leave /news/diablo-ctl.conf out of both commands if you do not
+     use it.
 		chown root:news /news/diablo.config /news/diablo-ctl.conf
 		chmod 640 /news/diablo.config /news/diablo-ctl.conf
      If you name another settings file with -f, do the same for that file.
   4. Put the new file in place of the old one as described above ("systemctl
      daemon-reload" after the copy, or "svccfg import") and start the daemons.
+     If path_log names another directory, set PIDFile in both systemd units to
+     the corresponding file in that directory.
      On FreeBSD first do what is said below about mac_portacl.
 
 systemd older than version 229 knows neither AmbientCapabilities nor two numbers
@@ -103,6 +106,10 @@ with one entry for each port, separated by commas:
 
 		net.inet.ip.portrange.reservedhigh=0
 		security.mac.portacl.rules=uid:8:tcp:119
+
+If you already use mac_portacl, keep the existing rules and add one entry for
+each Diablo port, both in /etc/sysctl.conf and when setting the rules with
+sysctl.
 
 These files are read at boot.  To apply the settings now, without a reboot:
 
