@@ -408,6 +408,10 @@ LoadDiabloConfig(int ac, char **av)
 			logit(LOG_CRIT, "readerfeedforks must be 0..%d: %s",
 					    READERFORKS_MAX, opt);
 		    }
+		} else if (strcasecmp(cmd, "readercontrolagecheck") == 0) {
+		    /* not in SetCommand(): the running feed processes keep it */
+		    DOpts.ReaderControlAgeCheck = enabled(opt);
+		    optErr = 0;
 		} else if (strcasecmp(cmd, "readerovcache") == 0) {
 		    if (confRange(opt, 1, 65536, &DOpts.ReaderOvCache)) {
 			optErr = 0;
@@ -758,11 +762,6 @@ SetCommand(FILE *fo, char *cmd, char *opt, int *cmdErr)
 	} else if (strcasecmp(cmd, "readerautoaddtoactive") == 0) {
 	    if (opt) {
 		DOpts.ReaderAutoAddToActive = enabled(opt);
-		optErr = 0;
-	    }
-	} else if (strcasecmp(cmd, "readercontrolagecheck") == 0) {
-	    if (opt) {
-		DOpts.ReaderControlAgeCheck = enabled(opt);
 		optErr = 0;
 	    }
 	} else if (strcasecmp(cmd, "readerdetaillog") == 0) {
@@ -1218,7 +1217,7 @@ dumpConfigReader(FILE *fo, char *cmd)
     if (cmd == NULL || strcasecmp(cmd, "readerautoaddtoactive") == 0)
 	fprintf(fo, "readerautoaddtoactive: %d\n", DOpts.ReaderAutoAddToActive);
     if (cmd == NULL || strcasecmp(cmd, "readercontrolagecheck") == 0)
-	fprintf(fo, "readercontrolagecheck: %d\n", DOpts.ReaderControlAgeCheck);
+	fprintf(fo, "*readercontrolagecheck: %d\n", DOpts.ReaderControlAgeCheck);
     if (cmd == NULL || strcasecmp(cmd, "readernocem") == 0)
 	fprintf(fo, "readernocem: %d\n", DOpts.ReaderNocem);
     if (cmd == NULL || strcasecmp(cmd, "readernocemfetch") == 0)
