@@ -1,0 +1,1 @@
+- `dexpireover`: a run that starts while another one compresses overview data (`-z`) no longer removes the temporary file of that compression. Before, the first run said `Unable to compress` and exited 1, and the block stayed uncompressed until a later run (D-593).

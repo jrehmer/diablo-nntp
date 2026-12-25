@@ -1,0 +1,122 @@
+package e2e
+
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// compressSite is a reader with 12 articles in e2e.test, four in each data file. dreaderd is
+// stopped. The first data file is a day old, so it is the only one that -z may compress. It
+// returns the path of that file, its contents and the OVER rows.
+func compressSite(t *testing.T, layout string) (s *Site, data string, raw []byte, rows []string) {
+	t.Helper()
+	const articles = 12
+	_, spool := spoolStore(t)
+	s = NewReaderSite(t, ReaderOptions{
+		Spool:  spool,
+		Groups: []string{"e2e.test"},
+		Config: map[string]string{"readergrouphash": layout},
+		Files:  map[string]string{"dexpire.ctl": "*:x30:e4:F1:Z1\n"},
+	})
+	expiryFeed(t, s, "e2e.test", articles)
+	if rows = readOver(t, s, "e2e.test", articles); len(rows) != articles {
+		t.Fatalf("before compression: OVER returned %d rows, want %d", len(rows), articles)
+	}
+	s.Proc.Stop()
+	name := map[string]string{"crc": "data.0.*", "md5-32/32": "*.d.32.0", "hierarchy": "d.0.e2e.test"}[layout]
+	home := strings.TrimSpace(s.Run(t, "dpath", "group"))
+	var found []string
+	for _, dir := range []string{"*", "*/*"} {
+		m, err := filepath.Glob(filepath.Join(home, dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		found = append(found, m...)
+	}
+	if len(found) != 1 {
+		t.Fatalf("first data file %s: found %q, want one", name, found)
+	}
+	data = found[0]
+	raw, err := os.ReadFile(data)
+	if err != nil || len(raw) == 0 {
+		t.Fatalf("first data file: %d bytes, %v", len(raw), err)
+	}
+	ageFile(t, data)
+	return s, data, raw, rows
+}
+
+func ageFile(t *testing.T, path string) {
+	t.Helper()
+	old := time.Now().Add(-24 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// checkCompressed: data exists only as .gz, with the contents raw, and OVER gives rows.
+func checkCompressed(t *testing.T, s *Site, data string, raw []byte, rows []string) {
+	t.Helper()
+	if _, err := os.Lstat(data); !os.IsNotExist(err) {
+		t.Errorf("the plain data file is still there: %v", err)
+	}
+	if z, err := os.ReadFile(data + ".gz"); err != nil {
+		t.Errorf("no compressed data file: %v", err)
+	} else if zr, err := gzip.NewReader(bytes.NewReader(z)); err != nil {
+		t.Errorf("compressed data file: %v", err)
+	} else if got, err := io.ReadAll(zr); err != nil || !bytes.Equal(got, raw) {
+		t.Errorf("the compressed data file does not hold the data of before (%v)", err)
+	}
+	restartReader(t, s)
+	if got := readOver(t, s, "e2e.test", len(rows)); !slices.Equal(got, rows) {
+		t.Errorf("OVER changed:\nbefore %q\nafter  %q", rows, got)
+	}
+	s.Proc.Stop()
+}
+
+// TestDexpireoverCompressBesideExpiry (D-593): a second dexpireover runs while the first one
+// compresses. Setup: compressSite() in three layouts. A preloaded rename() holds
+// `dexpireover -y -z -v` just before it gives the compressed file its name; `dexpireover -y -v`
+// and `dexpireover -y -z -v` run meanwhile. Expected: both exit 0 and leave the temporary file as
+// it is; the first run then compresses the file and exits 0, and OVER is as before. Then the
+// temporary file is put back as an abandoned one: the next run removes it.
+func TestDexpireoverCompressBesideExpiry(t *testing.T) {
+	shim := preloadShim(t, "hold-gzip-rename", interruptOverviewRename)
+	for _, layout := range []string{"crc", "md5-32/32", "hierarchy"} {
+		t.Run(layout, func(t *testing.T) {
+			s, data, raw, rows := compressSite(t, layout)
+			temp := filepath.Join(filepath.Dir(data), "."+filepath.Base(data)+".gz")
+			resume := pauseOverviewRename(t, s, shim, filepath.Base(data)+".gz", "-y", "-z", "-v")
+			staged, err := os.ReadFile(temp)
+			if err != nil {
+				t.Fatalf("temporary file of the held run: %v", err)
+			}
+			for _, args := range [][]string{{"-y", "-v"}, {"-y", "-z", "-v"}} {
+				out, err := s.TryRun("dexpireover", args...)
+				if err != nil {
+					t.Errorf("dexpireover %q beside a compression: %v\n%s", args, err, out)
+				}
+				if got, err := os.ReadFile(temp); err != nil || !bytes.Equal(got, staged) {
+					t.Errorf("dexpireover %q removed or changed the temporary file of the first run (%v)\n%s", args, err, out)
+				}
+			}
+			out, err := resume()
+			if err != nil || !strings.Contains(out, "Compressed 1 files") {
+				t.Errorf("compression beside a second run: %v\n%s", err, out)
+			}
+			checkCompressed(t, s, data, raw, rows)
+
+			writeOver(t, temp, staged)
+			out = s.Run(t, "dexpireover", "-y", "-v")
+			if _, err := os.Lstat(temp); !os.IsNotExist(err) {
+				t.Errorf("an abandoned temporary file stays (%v)\n%s", err, out)
+			}
+		})
+	}
+}

@@ -1471,7 +1471,8 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 		temp = expanded;
 	    }
 	    if (tempRewriteName(path, temp, &live)) {
-		int fd;
+		int fd, dataFd = -1;
+		size_t len = strlen(temp);
 
 		/*
 		 * a symlink was reported by the first pass; a directory
@@ -1485,7 +1486,28 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 		    continue;
 		if ((fd = lockTempIndex(live)) < 0)
 		    continue;
+		/*
+		 * A running -z does not lock the index.  diablo_minigzip()
+		 * keeps the plain data file locked until its copy has the
+		 * final name (D-593).  Without a plain file no -z runs.
+		 */
+		if (strcmp(temp + len - 3, ".gz") == 0 &&
+		    overFileType(temp + 1) == 2) {
+		    char plain[PATH_MAX];
+
+		    snprintf(plain, sizeof(plain), "%.*s", (int)len - 4, temp + 1);
+		    dataFd = open(plain, O_RDONLY | O_NONBLOCK);
+		    if (dataFd < 0 ? errno != ENOENT :
+			hflock(dataFd, 0, XLOCK_SH | XLOCK_NB) < 0) {
+			if (dataFd >= 0)
+			    close(dataFd);
+			close(fd);
+			continue;
+		    }
+		}
 		DeleteJunkFile(path, den2->d_name);
+		if (dataFd >= 0)
+		    close(dataFd);
 		close(fd);
 		continue;
 	    }
