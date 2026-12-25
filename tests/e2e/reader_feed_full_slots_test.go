@@ -12,12 +12,14 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	testkit "github.com/go-while/nntp-testkit"
+	"github.com/go-while/nntp-testkit/client"
 	"github.com/go-while/nntp-testkit/proc"
 )
 
@@ -854,40 +856,130 @@ func TestReaderWaitingLoginExpires(t *testing.T) {
 	w.greeted(t)
 }
 
-// TestReaderFeedLoginKeepsPlace: the only place of the feed-only process is taken by a feed that
-// logs in, which takes two seconds (its lookup fails for the moment and is made again). A second
-// feed that comes meanwhile does not get the place, and the login is answered 281. While the
-// reader slot is taken the second feed waits and gets the place later; while it is free, the
-// second feed is accepted and gets a 400.
+// slowFeedLoginAccess: 127.8.1.1 is a feed that has to log in. The resolver shim lets its lookup
+// fail for the moment, so the lookup is made again at the login, which takes DSHIM_DELAY_MS.
+const slowFeedLoginAccess = limitsAccess + `authdef fd
+    user fd
+    pass fdpass
+end
+readerdef feedlogin
+    feed yes
+    auth fd
+end
+access 127.8.1.1 feedlogin
+`
+
+// startFeedLogin starts a site with these settings and two listeners, connects the feed that
+// logs in, takes the reader slot if there is only one, and sends the password. It returns the
+// second address and the connection.
+func startFeedLogin(t *testing.T, sh *dnsShim, conf map[string]string, pass string) (*Site, string, *client.Conn) {
+	t.Helper()
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: slowFeedLoginAccess, NoStart: true, Config: oneSlot(conf)})
+	s.Env = append(s.Env, "LD_PRELOAD="+sh.so, "DSHIM_DELAY_MS=2000")
+	second := startTwoListeners(t, s)
+	s.dialFrom(t, PeerIP).ExpectCmd(205, "QUIT") // its lookup is kept
+	a := s.dialFrom(t, "127.8.1.1")
+	a.ExpectCmd(381, "AUTHINFO USER fd")
+	if conf["readerforks"] == "" {
+		openSessions(t, s, "127.0.0.1", 1)
+	}
+	a.MustSend("AUTHINFO PASS " + pass + "\r\n")
+	time.Sleep(300 * time.Millisecond)
+	return s, second, a
+}
+
+// TestReaderFeedLoginKeepsPlace: a feed logs in, which takes two seconds. Meanwhile other feeds
+// come, whose lookups are known, at each of two listeners in one pass. They do not get the place
+// of the first one: its login is answered 281. With one place they all wait, with two (two
+// feed-only processes) one of them is greeted. While reader slots are free, and with readerforks
+// 0, the others may get a 400 instead. When the first feed has left, a feed gets its place.
 func TestReaderFeedLoginKeepsPlace(t *testing.T) {
 	sh := buildDNSShim(t)
-	access := limitsAccess + "authdef fd\n    user fd\n    pass fdpass\nend\nreaderdef feedlogin\n    feed yes\n    auth fd\nend\naccess 127.8.1.1 feedlogin\n"
-	for _, slot := range []string{"taken", "free"} {
-		t.Run("reader slot "+slot, func(t *testing.T) {
-			_, spool := spoolStore(t)
-			s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access, Config: oneSlot(map[string]string{"readerdns": "3"}),
-				Env: []string{"LD_PRELOAD=" + sh.so, "DSHIM_DELAY_MS=2000"}})
-
-			s.dialFrom(t, PeerIP).ExpectCmd(205, "QUIT") // its lookup is kept
-			a := s.dialFrom(t, "127.8.1.1")
-			if slot == "taken" {
-				openSessions(t, s, "127.0.0.1", 1)
+	for _, c := range []struct {
+		name    string
+		conf    map[string]string
+		greeted int
+		refused bool // a 400 is allowed
+	}{
+		{"one place", map[string]string{"readerdns": "5"}, 0, false},
+		{"two places", map[string]string{"readerdns": "5", "readerfeedforks": "2"}, 1, false},
+		{"two places, reader slots free", map[string]string{"readerdns": "5", "readerfeedforks": "2", "readerforks": "4"}, 1, true},
+		{"two places, readerforks 0", map[string]string{"readerdns": "5", "readerfeedforks": "2", "readerforks": "0"}, 1, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, second, a := startFeedLogin(t, sh, c.conf, "fdpass")
+			var ws []*waitingReader
+			stopped(t, s, func() {
+				ws = append(ws, dialWaiting(t, s.Addr, PeerIP), dialWaiting(t, second, PeerIP))
+			})
+			greeted := 0
+			for i, w := range ws {
+				w.nc.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+				line, err := w.br.ReadString('\n')
+				switch {
+				case strings.HasPrefix(line, "20"):
+					greeted++
+				case c.refused && strings.HasPrefix(line, "400 "+PathHost+": Global connection limit reached"):
+				case line != "" || !isTimeout(err):
+					t.Errorf("feed %d during the login: %q (%v)", i+1, line, err)
+				}
 			}
-			a.ExpectCmd(381, "AUTHINFO USER fd")
-			a.MustSend("AUTHINFO PASS fdpass\r\n")
-			time.Sleep(300 * time.Millisecond)
-			if slot == "free" {
-				expectRefusal(t, s, PeerIP, "400 "+PathHost+": Global connection limit reached")
-				a.ExpectStatus(281, "AUTHINFO PASS")
-				return
+			if greeted != c.greeted {
+				t.Errorf("%d feeds greeted during the login, want %d", greeted, c.greeted)
 			}
-			b := noGreeting(t, s, PeerIP, 500*time.Millisecond)
 			a.ExpectStatus(281, "AUTHINFO PASS")
-			b.stillWaiting(t, 300*time.Millisecond)
+			a.ExpectCmd(203, "MODE STREAM")
 			a.ExpectCmd(205, "QUIT")
-			b.nc.SetReadDeadline(time.Now().Add(10 * time.Second))
+			for _, w := range ws {
+				w.nc.Close()
+			}
+			places := 1
+			if c.conf["readerfeedforks"] == "2" {
+				places = 2
+			}
+			testkit.WaitFor(t, 15*time.Second, "all places again", func() bool {
+				for range places {
+					nc, _, line, _ := rawDialFrom(t, s.Addr, PeerIP, time.Second)
+					defer nc.Close()
+					if !strings.HasPrefix(line, "20") {
+						return false
+					}
+				}
+				return true
+			})
+		})
+	}
+}
+
+// TestReaderFeedLoginPlaceComesBack: the only place of the feed-only process is kept for a feed
+// that logs in. It is free again when the login fails, when the feed closes its connection
+// meanwhile, and when the DNS worker is killed that works on it.
+func TestReaderFeedLoginPlaceComesBack(t *testing.T) {
+	sh := buildDNSShim(t)
+	for _, end := range []string{"wrong password", "client gone", "DNS worker killed"} {
+		t.Run(end, func(t *testing.T) {
+			pass := "fdpass"
+			if end == "wrong password" {
+				pass = "wrong"
+			}
+			s, _, a := startFeedLogin(t, sh, map[string]string{"readerdns": "3"}, pass)
+			b := noGreeting(t, s, PeerIP, 300*time.Millisecond)
+			switch end {
+			case "wrong password":
+				a.ExpectStatus(481, "AUTHINFO PASS")
+			case "client gone":
+				a.Close()
+			default:
+				for _, m := range regexp.MustCompile(`forked reader-dns child process ([0-9]+)\r?\n`).FindAllStringSubmatch(s.Proc.Stderr(), -1) {
+					if pid, err := strconv.Atoi(m[1]); err == nil && slices.Contains(procChildren(t, s.Proc.Pid()), pid) {
+						syscall.Kill(pid, syscall.SIGKILL)
+					}
+				}
+			}
+			b.nc.SetReadDeadline(time.Now().Add(20 * time.Second))
 			if line, err := b.br.ReadString('\n'); !strings.HasPrefix(line, "20") {
-				t.Errorf("second feed after the first one has left: %q (%v), want its greeting", line, err)
+				t.Errorf("second feed after the end of the login: %q (%v), want its greeting", line, err)
 			}
 		})
 	}

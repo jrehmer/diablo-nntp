@@ -1190,7 +1190,8 @@ TestReaderControlLogLockFailure 0.47
 TestReaderEqualPostsMemory 1.55
 TestReaderExitRefusesNothing 1.00
 TestReaderFeedBesideFullReaders 13
-TestReaderFeedLoginKeepsPlace 17
+TestReaderFeedLoginKeepsPlace 33
+TestReaderFeedLoginPlaceComesBack 23
 TestReaderForksZeroTakesFeeds 0.36
 TestReaderFullSlotsDelayedClose 1
 TestReaderFullSlotsLimitLowered 2
