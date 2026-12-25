@@ -51,24 +51,35 @@ file, clean keeps that data file too.
 A read error during these checks is reported even without \-v and gives exit status 1.
 While dexpireover holds a shared lock on
 .I dexpireover.lock
-in the group home, clean leaves temporary files of dexpireover for a later run.
+in the group home, clean leaves the temporary files of dexpireover for a
+later run.
 This includes temporary files of other groups.
-A file
+When an article for a compressed data file arrives, dreaderd unpacks the
+file into a temporary file named
 .I .over\-restore.*
-in a group directory is one that dreaderd unpacks compressed overview into;
-clean removes it only when no dreaderd has it locked.
-If clean cannot open such a file for reading and writing, it keeps and
-reports it, and the exit status is 1.
+in the group directory.
+It locks the temporary file before it unpacks into it.
+In group subdirectories, clean removes such a file only if it can lock it.
+If the file is still there but clean cannot open it for reading and
+writing, clean keeps it and reports the error.
+The exit status is then 1.
 When checking whether a data file is stale, clean leaves it alone if
 the index is locked for a rewrite.  The number of articles per file
 can change during the rewrite.
-Clean reads the article range of the group again for this check and
-keeps its record in the active file locked until the data file is gone,
-so an article that arrives meanwhile keeps its overview.
-A dreaderd process that needs this record, for the feed or for the GROUP
-of a reader, waits until then with all its clients, for one data file at
-a time.
-Upgrade dreaderd, dexpireover and doverctl together and run them as the same user.
+For this check clean reads the article range of the group from the active
+file again.
+It keeps the group's record locked through the check and any attempt to
+remove the stale file.
+This prevents clean from removing the overview of an article that arrives
+meanwhile.
+A dreaderd process that needs this record waits that long.
+The feed needs it, and so does the GROUP command of a reader.
+All clients of that process wait too.
+Clean holds the lock for one data file at a time.
+Two group records can be locked for one file.
+Upgrade dreaderd, dexpireover and doverctl together.
+Run dexpireover and doverctl as the user that dreaderd runs as.
+A dreaderd started by root runs as news.
 Leave the lock file in place between runs.
 A signal while the active file is being read stops doverctl with status 1
 before it removes any further files.
@@ -324,10 +335,11 @@ sets a more verbose logging level.
 .PP
 .B \-f activefile
 Sets which active file to use when obtaining the list of newsgroups.
-For a
-.B clean
-while dreaderd runs it must be the active file that dreaderd uses, as the
-article ranges and the locks are those of this file.
+For
+.BR clean ,
+use the active file that dreaderd uses.
+Clean takes the group list and article ranges from that file.
+It locks the group records there.
 .PP
 .B \-w wildmat
 limits the newsgroups that are converted. This option is probably not useful
