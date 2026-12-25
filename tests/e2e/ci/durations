@@ -437,6 +437,7 @@ TestDiabloCtlActiveFileReading 1.02
 TestDiabloCtlChecks 4.12
 TestDiabloCtlConfigErrors 0.37
 TestDiabloCtlConfUnreadable 0.50
+TestDiabloCtlFileLimit 3.00
 TestDiabloCtlDkpTrim 2.88
 TestDiabloCtlFeeder 2.77
 TestDiabloCtlHomeConfBin 0.07
