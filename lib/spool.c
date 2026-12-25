@@ -701,7 +701,9 @@ valueError(const char *arg, const char *next, const char *const *units)
     if (*arg == '#' && arg[strcspn(arg, "0123456789")] == '\0')
 	return(NULL);
     if (*arg == '-' && isdigit((unsigned char)arg[1]))
-	return("it is less than 0");
+	return("it is less than 0; for no limit, write 0");
+    if (arg[strcspn(arg, "0123456789")] == '\0')	/* none, unlimited */
+	return("there is no number in it; for no limit, write 0");
     /*
      * strtol() would skip white space that strtok() leaves in arg (form
      * feed, vertical tab) and take a sign behind it.  Later in the value,

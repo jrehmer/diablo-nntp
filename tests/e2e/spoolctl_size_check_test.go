@@ -75,7 +75,8 @@ const (
 	badTime    = "a time is a whole number, "
 	badOctal   = "a number with a 0 in front is octal"
 	badLarge   = "the number is too large"
-	badMinus   = "it is less than 0"
+	badMinus   = "it is less than 0; for no limit, write 0"
+	badNone    = "there is no number in it; for no limit, write 0"
 	badBlank   = "a value has no blanks in it"
 	hugeNumber = "99999999999999999999"
 )
@@ -98,8 +99,10 @@ func TestSpoolCtlSizeRefused(t *testing.T) {
 		{"50%", "50%", badSize},
 		{"1e3g", "1e3g", badSize},
 		{"2g500m", "2g500m", badSize},
-		{"abc", "abc", badSize},
-		{"-", "-", badSize},
+		{"abc", "abc", badNone},
+		{"-", "-", badNone},
+		{"none", "none", badNone}, // this and the next were 0, no limit
+		{"unlimited # comment", "unlimited", badNone},
 		{"=100g", "=100g", badSize},
 		{"#100g", "#100g", badSize},
 		{"2.5t # comment", "2.5t", badSize},
@@ -262,7 +265,8 @@ func TestSpoolCtlKeeptimeRefused(t *testing.T) {
 		{"6mo", "6mo", badTime},
 		{"1mon", "1mon", badTime},
 		{"30d;", "30d;", badTime},
-		{"abc", "abc", badTime},
+		{"abc", "abc", badNone},
+		{"forever", "forever", badNone}, // this was 0, no limit
 		{"#30d", "#30d", badTime},
 		{"08d", "08d", badOctal}, // this was 0, no limit
 		{"-1", "-1", badMinus},
