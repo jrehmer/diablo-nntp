@@ -49,6 +49,15 @@ or the byte order differs.
 When one of these prevents checking the number of articles per data
 file, clean keeps that data file too.
 A read error during these checks is reported even without \-v and gives exit status 1.
+While dexpireover holds a shared lock on
+.I dexpireover.lock
+in the group home, clean leaves temporary overview files for a later run.
+This includes temporary files of other groups.
+When checking whether a data file is stale, clean leaves it alone if
+the index is locked for a rewrite.  The number of articles per file
+can change during the rewrite.
+Upgrade both tools together and run them as the same user.
+Leave the lock file in place between runs.
 A signal while the active file is being read stops doverctl with status 1
 before it removes any further files.
 .PP

@@ -368,6 +368,7 @@ TestDexpireoverHierarchyGzWild 0.10
 TestDexpireoverHierarchyIter 0.05
 TestDexpireOverListUnwritable 12.04
 TestDexpireoverLockTimeoutKept 1.02
+TestDexpireoverMaintenanceWait 1.12
 TestDexpireoverMd564SignSymlink 0.11
 TestDexpireoverNewIterBeforeIterWrite 0.15
 TestDexpireoverRewriteGzipData 0.05
@@ -500,6 +501,8 @@ TestDnewsfeedsConnTimersExec 0.02
 TestDnewsfeedsDirectiveWithoutArgument 0.07
 TestDnewsfeedsGlobalNotReappliedInGroupref 0.04
 TestDnewsfeedsGreetTimeoutFallback 2.16
+TestDnewsfeedsGroupdefBeforeGlobal 0.04
+TestDnewsfeedsGroupdefZero 0.01
 TestDnewsfeedsGrouprefIncomingFilter 0.12
 TestDnewsfeedsGrouprefSelf 0.02
 TestDnewsfeedsGrouprefSpamLabels 2.74
@@ -511,6 +514,7 @@ TestDnewsfeedsLimitsDfeedtest 0.05
 TestDnewsfeedsLimitsLive 0.21
 TestDnewsfeedsLogAfter 0.01
 TestDnewsfeedsMaxconnect 0.03
+TestDnewsfeedsNegativeNumbers 0.10
 TestDnewsfeedsNortflushDomismatch 0.11
 TestDnewsfeedsPeerTableRequiregroup 0.05
 TestDnewsfeedsReloadWithoutArgument 61.25
@@ -590,6 +594,8 @@ TestDnocemSpoolRefusal 1.77
 TestDnocemTempFileCloseFails 0.60
 TestDoutqRunning 0.15
 TestDoverctlCleanCrcHashCollision 0.15
+TestDoverctlCleanDataGone 0.10
+TestDoverctlCleanDataStdoutStalled 0.10
 TestDoverctlCleanFollowsOldNameSymlink 0.15
 TestDoverctlCleanGroupCreatedDuringClean 0.25
 TestDoverctlCleanHierarchyGz 0.15
@@ -597,6 +603,7 @@ TestDoverctlCleanHierarchyGzCreatedDuringClean 0.30
 TestDoverctlCleanHierarchyGzGroupName 0.30
 TestDoverctlCleanHierarchyOneCharComponent 0.15
 TestDoverctlCleanIterChangeDuringClean 0.30
+TestDoverctlCleanKeepsOverviewTemporaries 0.91
 TestDoverctlCleanKeepsUnreadableOverview 0.90
 TestDoverctlCleanLeavesForeignDirs 0.45
 TestDoverctlCleanMd5NumBuckets 0.30
@@ -623,6 +630,7 @@ TestDoverctlCleanOverFileSetUp 1.80
 TestDoverctlCleanOverFileStdoutStalled 0.20
 TestDoverctlCleanOverFileSymlink 0.10
 TestDoverctlCleanRemovesUnknownEntries 0.02
+TestDoverctlCleanShortResizeName 0.01
 TestDoverctlCleanSignalBeforeRescan 0.40
 TestDoverctlCleanSignalDuringActiveScan 1.30
 TestDoverctlCleanSkipsNewNameSymlink 0.30
@@ -684,6 +692,7 @@ TestDserverHostsLongLineSkipped 0.21
 TestDserverHostsNumbers 0.05
 TestDspaminfoClearNeedsCache 0.00
 TestDspoolHashfeedSelectsSpoolByMessageID 0.31
+TestDspooloutGroupdefOptions 0.03
 TestDspooloutGrouprefNoGlobal 0.03
 TestDspooloutGrouprefOptions 0.22
 TestDspooloutLabelLikeOption 4.60
@@ -726,6 +735,7 @@ TestFeederDeadHistoryNotReplaced 48.23
 TestFeederDroppedXrefDotLine 2.78
 TestFeederExitWithoutCleanupIsQuick 0.03
 TestFeederFullDiskBacksOff 10.18
+TestFeederGroupdefMaxsize 0.31
 TestFeederFullDiskCountsWriteFailuresInARow 19.58
 TestFeederFullDiskOpenFileBacksOff 11.26
 TestFeederFullDiskOpenFileBacksOffCompressed 11.23

@@ -96,6 +96,25 @@ spoolReadLine(Connection *conn, char **pptr)
 }
 
 /*
+ * spoolReadStatus() - the same for a status line.  The EOF has the request
+ *		       asked again, which has no end when the server cuts each
+ *		       reply: the second time for a request this is a line that
+ *		       has no code, and it is handled as an unexpected reply.
+ */
+static int
+spoolReadStatus(Connection *conn, char **pptr)
+{
+    int len = MBReadLine(&conn->co_RMBuf, pptr);
+
+    if (len > 0 && conn->co_RMBuf.mh_NoNL) {
+	if (conn->co_SReq->sr_StatusCut++ == 0)
+	    return(-1);
+	*pptr = "(a part of a line)";
+    }
+    return(len);
+}
+
+/*
  * spoolReplyNamesOther() - D-401: whether the status line buf of a 220 or
  *			    221 names another article than msgid.  The
  *			    status line names the article it is for (RFC 3977
@@ -187,7 +206,7 @@ NNGetLocal1(Connection *conn)
 
     *smaxage = '\0';
 
-    if ((len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
+    if ((len = spoolReadStatus(conn, &buf)) > 0) {
 	conn->co_ServerByteCount += len;
 
 	if (sreq->sr_MaxAge) {
@@ -521,7 +540,7 @@ NNSpoolResponse1(Connection *conn)
     conn->co_Func = NNSpoolResponse1;
     conn->co_State = "spres1";
 
-    if ((len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
+    if ((len = spoolReadStatus(conn, &buf)) > 0) {
 	conn->co_ServerByteCount += len;
 	code = NntpCode(buf);
 	/* a text block that follows starts after a CRLF (spoolAfterCrlf()) */

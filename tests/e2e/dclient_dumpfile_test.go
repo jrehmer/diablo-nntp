@@ -142,25 +142,45 @@ func TestDclientDumpFileLastLineSizes(t *testing.T) {
 // TestDclientDumpFileReadError (D-291): after a complete command and a full
 // piece of the next command, the third fgets gets a real read error. dclient
 // must report the input file and exit 1 without sending its held CR, a line
-// ending, or QUIT. Before the fix it treated the failure as EOF and sent all three.
+// ending, or QUIT. Before #670 it treated the failure as EOF and sent all three.
+// With #670 alone a read that also returned a byte still sent the held CR,
+// that byte and a line ending before reporting the error.
 func TestDclientDumpFileReadError(t *testing.T) {
 	so := preloadShim(t, "dumpreadfault", withMark(installFaultSource))
+	t.Run("no bytes", func(t *testing.T) { checkDumpReadError(t, so, false) })
+	t.Run("partial line", func(t *testing.T) { checkDumpReadError(t, so, true) })
+}
+
+func checkDumpReadError(t *testing.T, so string, returnByte bool) {
+	t.Helper()
 	dir := t.TempDir()
 	dump := filepath.Join(dir, "dump.txt")
 	mark := filepath.Join(dir, "mark")
 	flag := filepath.Join(dir, "fail")
 	const first = "MODE READER"
 	partial := strings.Repeat("a", 16382)
-	if err := os.WriteFile(dump, []byte(first+"\n"+partial+"\r\n"), 0o644); err != nil {
+	tail := "\n"
+	if returnByte {
+		tail = "more\n"
+	}
+	if err := os.WriteFile(dump, []byte(first+"\n"+partial+"\r"+tail), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(flag, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, out, errOut, err := runDumpFile(t, dump, lockFaultEnv(so),
-		"SHIM_MARK="+mark, "ACFAULT_FLAG="+flag,
-		"ACFAULT_FGETS=/dump.txt", "ACFAULT_FGETS_AFTER=2")
-	if hits := shimMarked(mark, "refused fgets"); len(hits) != 1 {
+	env := []string{
+		lockFaultEnv(so),
+		"SHIM_MARK=" + mark, "ACFAULT_FLAG=" + flag,
+		"ACFAULT_FGETS=/dump.txt", "ACFAULT_FGETS_AFTER=2",
+	}
+	wantMark := "refused fgets"
+	if returnByte {
+		env = append(env, "ACFAULT_FGETS_PARTIAL=1")
+		wantMark = "partial fgets"
+	}
+	got, out, errOut, err := runDumpFile(t, dump, env...)
+	if hits := shimMarked(mark, wantMark); len(hits) != 1 {
 		t.Fatalf("read fault triggered %d times, want 1: %v\n%s%s", len(hits), err, out, errOut)
 	}
 	var exitErr *exec.ExitError

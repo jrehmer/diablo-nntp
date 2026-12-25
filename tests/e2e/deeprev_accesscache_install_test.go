@@ -37,7 +37,8 @@ import (
 //     first read, and at the failing call its descriptor is replaced (dup2) by a write-only
 //     descriptor of /dev/null, so the next read() fails with EBADF and the libc itself sets
 //     the error flag of the stream (no stdio internals are touched, it is the same on every
-//     libc; a directory descriptor is not used, NetBSD lets read() of a directory succeed);
+//     libc; a directory descriptor is not used, NetBSD lets read() of a directory succeed).
+//     With ACFAULT_FGETS_PARTIAL, return one byte from the file along with the error.
 //   - fchmod() of a descriptor whose name ends in one of the comma-separated suffixes of
 //     ACFAULT_FCHMOD fails with EPERM;
 //   - fclose() of a FILE whose name ends in ACFAULT_FCLOSE closes it and fails with ENOSPC (the
@@ -147,12 +148,27 @@ fgets_fault(char *(*real)(char *, int, FILE *), char *s, int n, FILE *fp)
 		setvbuf(fp, NULL, _IONBF, 0);	/* nothing is read ahead: every byte is a read() */
 	    }
 	    if (lines >= (after ? atol(after) : 0)) {
+		int ch = EOF;
 		int wrfd = open("/dev/null", O_WRONLY);
 
+		if (getenv("ACFAULT_FGETS_PARTIAL") && n > 1 && !ferror(fp))
+		    ch = fgetc(fp);
 		shim_mark("refused fgets of %s after %ld lines", path, lines);
 		if (wrfd >= 0) {
 		    dup2(wrfd, fileno(fp));
 		    close(wrfd);
+		}
+		if (ch != EOF) {
+		    char *r = real(s, n, fp);
+		    int error = errno;
+
+		    if (r != NULL || !ferror(fp))
+			return r;
+		    s[0] = ch;
+		    s[1] = '\0';
+		    shim_mark("partial fgets of %s", path);
+		    errno = error;
+		    return s;
 		}
 		return real(s, n, fp);	/* read() fails now */
 	    }

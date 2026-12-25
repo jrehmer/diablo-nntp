@@ -5,7 +5,10 @@ package e2e
 // spool server answers (D-583).
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,7 +44,8 @@ func articleServer(t *testing.T, answer func(c *fakeserver.Conn, n int32, cmd, i
 // line, and closes the connection. In the body the reply to the client ends after the last whole
 // line, with the line about it and ".", every line with CRLF. In the header nothing has gone to
 // the client yet: it gets the whole article from the next connection, and so does HDR by
-// Message-ID, for which dreaderd asks with HEAD.
+// Message-ID, for which dreaderd asks with HEAD. The same goes for a part of the status line,
+// and for a part of the reply to WHEREIS (localspool=), whose length can lack its last digits.
 func TestReaderSpoolClosesInsideLine(t *testing.T) {
 	for _, tc := range []struct{ name, cmd, last string }{
 		{"text", "ARTICLE", "abc"},
@@ -56,17 +60,25 @@ func TestReaderSpoolClosesInsideLine(t *testing.T) {
 		{"header, dot, CR and NUL", "ARTICLE", ".\r\x00"},
 		{"header of hdr", "HDR Subject", "Subj"},
 		{"header of hdr, dot, CR and NUL", "HDR Subject", ".\r\x00"},
+		{"status line, 1 octet", "ARTICLE", "2"},
+		{"status line, 2 octets", "ARTICLE", "22"},
+		{"status line, code only", "ARTICLE", "220"},
+		{"status line, part of the id", "ARTICLE", "220 0 article <TestR"},
+		{"status line of hdr", "HDR Subject", "221 0 <TestR"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			id := msgID(t)
 			head, body := splitArticle(newArticle(id, "e2e.test", "inside a line", "first line", "second line"))
-			inHeader := strings.HasPrefix(tc.name, "header")
+			inStatus := strings.HasPrefix(tc.name, "status line")
+			inHeader := inStatus || strings.HasPrefix(tc.name, "header")
 			release := make(chan struct{})
 			spool, asked := articleServer(t, func(c *fakeserver.Conn, n int32, cmd, id string) bool {
 				lines := slices.Concat([]string{map[string]string{"ARTICLE": "220", "HEAD": "221"}[cmd] + " 0 " + id}, head)
 				if n == 1 && inHeader {
-					_ = c.WriteLines(lines[:3]...)
+					if !inStatus {
+						_ = c.WriteLines(lines[:3]...)
+					}
 					_, _ = c.Raw().Write([]byte(tc.last))
 					return false
 				}
@@ -97,7 +109,7 @@ func TestReaderSpoolClosesInsideLine(t *testing.T) {
 			got := c.ReadDotLines() // fails on a line without CRLF
 			want := slices.Clone(body)
 			switch {
-			case strings.HasPrefix(tc.name, "header of hdr"):
+			case tc.cmd == "HDR Subject":
 				if len(got) != 1 || !strings.HasSuffix(got[0], " inside a line") {
 					t.Errorf("HDR Subject: %q", got)
 				}
@@ -109,7 +121,7 @@ func TestReaderSpoolClosesInsideLine(t *testing.T) {
 			if tc.cmd == "ARTICLE" {
 				_, got = splitArticle(got)
 			}
-			if !strings.HasPrefix(tc.name, "header of hdr") && !slices.Equal(got, want) {
+			if tc.cmd != "HDR Subject" && !slices.Equal(got, want) {
 				t.Errorf("the server sends %q and closes: the client gets the body %q, want %q", tc.last, got, want)
 			}
 			c.ExpectCmd(111, "DATE") // the client is in step
@@ -118,6 +130,63 @@ func TestReaderSpoolClosesInsideLine(t *testing.T) {
 			}
 		})
 	}
+	t.Run("status line each time", func(t *testing.T) { // the request comes to an end
+		t.Parallel()
+		spool, asked := articleServer(t, func(c *fakeserver.Conn, _ int32, _, _ string) bool {
+			_, _ = c.Raw().Write([]byte("220 0 art"))
+			return false
+		})
+		s := NewReaderSite(t, ReaderOptions{Spool: spool})
+		defer keepBusy(t, s)()
+		c := s.Reader(t)
+		c.Deadline = 60 * time.Second
+		c.ExpectCmd(430, "ARTICLE %s", msgID(t))
+		if n := asked.Load(); n != 2 {
+			t.Errorf("%d commands for the article at the spool server, want 2", n)
+		}
+	})
+	t.Run("whereis line", func(t *testing.T) {
+		t.Parallel()
+		id := msgID(t)
+		art := newArticle(id, "e2e.test", "whereis", slices.Repeat([]string{strings.Repeat("w", 60)}, 40)...)
+		text := strings.Join(art, "\n") + "\n"
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "art1"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		reply := "223 0 whereis " + id + " in art1 offset 0 length " + strconv.Itoa(len(text))
+		var asked atomic.Int32
+		spool := fakeserver.New(t, fakeserver.Options{Deadline: 2 * time.Minute, Handler: func(c *fakeserver.Conn) {
+			for {
+				line, err := c.ReadLine()
+				if err != nil {
+					return
+				}
+				if !strings.HasPrefix(line, "whereis ") {
+					_ = c.WriteLines("500 unknown command")
+				} else if asked.Add(1) == 1 {
+					_, _ = c.Raw().Write([]byte(reply[:len(reply)-1]))
+					return
+				} else {
+					_ = c.WriteLines(reply)
+				}
+			}
+		}})
+		s := NewReaderSite(t, ReaderOptions{Spool: spool, Files: map[string]string{
+			"dserver.hosts": "127.0.0.1\ts1p" + strconv.Itoa(spool.Port()) + "\tlocalspool=" + dir + "\n"}})
+		defer keepBusy(t, s)()
+		c := s.Reader(t)
+		c.Deadline = 60 * time.Second
+		c.ExpectCmd(220, "ARTICLE %s", id)
+		_, want := splitArticle(art)
+		if _, got := splitArticle(c.ReadDotLines()); !slices.Equal(got, want) {
+			t.Errorf("the client gets %d body lines, the last %.70q, want %d", len(got), tailOfLines(got), len(want))
+		}
+		c.ExpectCmd(111, "DATE")
+		if n := asked.Load(); n != 2 {
+			t.Errorf("%d WHEREIS commands, want 2", n)
+		}
+	})
 }
 
 // TestReaderOverviewRecordGone (D-583): a client asks for an article by number, and the article
