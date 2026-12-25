@@ -62,11 +62,13 @@ To change a site that was started as root until now:
      and so must dhistory, dactive.kp and the cache files in /news.  For each of
      these that is listed, run: chown news:news FILE
      Check log/general.log in particular: if root started dreaderd 7.0-REL, this
-     file can be owned by root.
+     file can be owned by root.  If path_log or path_generallog in diablo.config
+     names a place outside /news, check the files there too.
      diablo-ctl.conf, dbin, adm, samples and man may be owned by root.
-  3. diablo-ctl.conf must be readable by news, or "start" is refused:
-		chown root:news /news/diablo-ctl.conf
-		chmod 640 /news/diablo-ctl.conf
+  3. diablo.config and diablo-ctl.conf must be readable by news, or "start" is
+     refused:
+		chown root:news /news/diablo.config /news/diablo-ctl.conf
+		chmod 640 /news/diablo.config /news/diablo-ctl.conf
      If you name another settings file with -f, do the same for that file.
   4. Put the new file in place of the old one as described above ("systemctl
      daemon-reload" after the copy, or "svccfg import") and start the daemons.
@@ -76,6 +78,9 @@ systemd older than version 229 knows neither AmbientCapabilities nor two numbers
 in LimitNOFILE: leave User, Group and AmbientCapabilities out there, and write
 one number.  The second number of LimitNOFILE is the most that DIABLO_NOFILE in
 diablo-ctl.conf can set.
+
+If DIABLO_NOFILE is higher than the user news can set, "start" is refused.  With
+systemd, raise the second number of LimitNOFILE in the unit.
 
 illumos: the user news can set the limit of open files (DIABLO_NOFILE in
 diablo-ctl.conf) to at most 65536.  For more, run this once as root, with your
