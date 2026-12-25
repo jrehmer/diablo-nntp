@@ -468,35 +468,54 @@ func TestReaderFeedControlLongLine(t *testing.T) {
 	}
 }
 
-// TestReaderFeedControlLargeHeaders: a control message goes to its one control group, so only that
-// group counts for the size of its overview record, however many are in its Newsgroups line: a
-// newgroup whose headers end 1 KiB below the limit is taken, executed and listed.
+// TestReaderFeedControlLargeHeaders: a control message goes to its one control group, so that group
+// counts for the size of its overview record, and not those of its Newsgroups line: however many
+// the reader has of them, a newgroup whose headers end 1 KiB below the limit is taken, executed
+// and listed; and when it has none, one whose record would be too long with the control group in
+// its Xref line is refused.
 func TestReaderFeedControlLargeHeaders(t *testing.T) {
-	groups := []string{"control.newgroup", "e2e.test"}
+	var carried []string
 	for i := range 100 {
-		groups = append(groups, fmt.Sprintf("e2e.carried.%03d", i))
+		carried = append(carried, fmt.Sprintf("e2e.carried.%03d", i))
 	}
-	_, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: groups,
-		Config: map[string]string{"readermaxartsize": "2m"}, Files: map[string]string{"dcontrol.ctl": "newgroup:*:*:doit\n"}})
-	a := controlArticle(t, "newgroup e2e.fresh", "body")
-	for i := range a {
-		if strings.HasPrefix(a[i], "Newsgroups: ") {
-			a[i] = "Newsgroups: " + strings.Join(groups[1:], ",")
-		}
-	}
-	id := headerValue(a, "Message-ID")
-	fill := 512<<10 - 1024 - len(strings.Join(a, "\r\n")) - len("X-Long: \r\n\r\n")
-	p := s.dialFrom(t, PeerIP)
-	p.ExpectCmd(335, "IHAVE %s", id)
-	p.MustSend(client.Stuff(append([]string{"X-Long: " + numberedLine(fill)}, a...)))
-	p.ExpectStatus(235, "IHAVE of the newgroup")
-	testkit.WaitFor(t, 10*time.Second, "the new group e2e.fresh", func() bool { return kpFields(t, s, "e2e.fresh") != nil })
-	c := s.Reader(t)
-	waitCount(t, c, "control.newgroup", 1)
-	c.ExpectCmd(224, "OVER 1")
-	if l := c.ReadDotLines(); len(l) != 1 || !strings.Contains(l[0], id) {
-		t.Errorf("OVER 1 in control.newgroup: %d lines, want the message", len(l))
+	for _, tc := range []struct {
+		name       string
+		newsgroups []string
+		below      int // octets from the end of the headers to the limit
+		code       int
+	}{
+		{"many groups of the reader", carried, 1024, 235},
+		{"no group of the reader", []string{"e2e.absent"}, 36, 437},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, spool := spoolStore(t)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: append([]string{"control.newgroup"}, carried...),
+				Config: map[string]string{"readermaxartsize": "2m"}, Files: map[string]string{"dcontrol.ctl": "newgroup:*:*:doit\n"}})
+			a := controlArticle(t, "newgroup e2e.fresh", "body")
+			for i := range a {
+				if strings.HasPrefix(a[i], "Newsgroups: ") {
+					a[i] = "Newsgroups: " + strings.Join(tc.newsgroups, ",")
+				}
+			}
+			id := headerValue(a, "Message-ID")
+			head, _ := splitArticle(a)
+			size := len(strings.Join(head, "\r\n")) + 2
+			a = append([]string{"X-Long: " + numberedLine(512<<10-tc.below-size-len("X-Long: \r\n"))}, a...)
+			p := s.dialFrom(t, PeerIP)
+			p.ExpectCmd(335, "IHAVE %s", id)
+			p.MustSend(client.Stuff(a))
+			p.ExpectStatus(tc.code, "IHAVE of the newgroup")
+			if tc.code != 235 {
+				return
+			}
+			testkit.WaitFor(t, 10*time.Second, "the new group e2e.fresh", func() bool { return kpFields(t, s, "e2e.fresh") != nil })
+			c := s.Reader(t)
+			waitCount(t, c, "control.newgroup", 1)
+			c.ExpectCmd(224, "OVER 1")
+			if l := c.ReadDotLines(); len(l) != 1 || !strings.Contains(l[0], id) {
+				t.Errorf("OVER 1 in control.newgroup: %d lines, want the message", len(l))
+			}
+		})
 	}
 }
 
