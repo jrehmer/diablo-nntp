@@ -51,7 +51,7 @@
 Prototype int diablo_minigzip(char *file);
 Prototype int RestoreOverviewData(const char *file);
 Prototype int dominigzip(int ifd, int ofd, const char *outbase, uint32_t mtime, off_t *osize);
-Prototype int SpoolGunzip(int fd, off_t off, char *buf, int len);
+Prototype int SpoolGunzip(int fd, off_t off, const SpoolArtHdr *ah, char *buf, const char **msg);
 Prototype char *SpoolRead(int fd, off_t off, size_t len);
 Prototype int SpoolReadBuf(int fd, off_t off, char *buf, size_t len);
 Prototype const char *GzErrorText(const char *msg);
@@ -97,17 +97,13 @@ GzReadError(gzFile f, const char **msg)
 }
 
 /*
- * GzReadEnd() - GzReadError() after a gzread() that returned a whole
- * spool article from its own gzip member (opened with "rG"), once one
- * more byte was asked for.  zlib stops when the output is full and checks
- * the trailer (CRC32, ISIZE) only once it has read it: when the trailer
- * is not yet in its input (read in GZBUFSIZE, 8 KB, pieces from the start
- * of the member), the whole article comes back and a bad trailer is never
- * looked at.  The extra byte makes zlib read the rest of the member.
- * What follows it (the NUL terminator, the next article's spool header,
- * or the end of the file) is not gzip, and zlib takes it for the end of
- * the data without an error.  A byte read means that the member holds
- * more than the article: Z_DATA_ERROR.
+ * GzReadEnd() - GzReadError() after a gzread() that returned all the data
+ * of a gzip file (opened with "rG"), once one more byte was asked for.
+ * zlib stops when the output is full and checks the trailer (CRC32, ISIZE)
+ * only once it has read it: when the trailer is not yet in its input (read
+ * in GZBUFSIZE, 8 KB, pieces), all the data come back and a bad trailer is
+ * never looked at.  The extra byte makes zlib read the rest of the member.
+ * A byte read means that the member holds more: Z_DATA_ERROR.
  */
 int
 GzReadEnd(gzFile f, const char **msg)
@@ -658,41 +654,70 @@ SpoolRead(int fd, off_t off, size_t len)
 }
 
 /*
- * SpoolGunzip() - inflate the gzip member at off in fd into buf, which it
- * must fill exactly: len bytes, ending with the member's trailer (CRC and
- * length checked by zlib).  Anything else (bad data or checksum, a member
- * longer or shorter than len, a truncated member) is an error.  What
- * follows the member (the terminator, the next article) is not read
- * beyond the input buffer and not looked at.
+ * SpoolGunzip() - read the article whose data start at off in fd into buf:
+ * ah->ArtLen bytes, uncompressed if its spool header *ah says gzip, else as
+ * they are.  A gzip member must fill buf exactly and end with its trailer
+ * (CRC and length checked by zlib).  Anything else (bad data or checksum, a
+ * member longer or shorter than that, a truncated member) is damage.  So is
+ * an uncompressed article whose lengths in *ah do not fit each other: its
+ * StoreLen also counts the NUL behind it, unless it has no spool header
+ * (HeadLen 0).
+ *
+ * What follows the article, by the lengths in *ah, is not read: a bad block
+ * of the disk there must not cost this article too.  Only when the member is
+ * longer than that are more bytes read.
  *
  * It reads with pread(), leaving fd and its offset alone: gzdopen(dup(fd))
  * would close a descriptor for the file at gzclose(), and that drops our
- * lock on it when it is the spool file we are appending to.  Used by
- * diablo (serving an article) and dcancel (rewriting a spool file).
+ * lock on it when it is the spool file we are appending to.
+ *
+ * Returns 0, -1 if the article cannot be read (errno), or -2 if it is
+ * damaged; *msg (unless msg is NULL) then says why.
  */
 int
-SpoolGunzip(int fd, off_t off, char *buf, int len)
+SpoolGunzip(int fd, off_t off, const SpoolArtHdr *ah, char *buf, const char **msg)
 {
     z_stream z;
     char ibuf[16384];
+    off_t left = (off_t)ah->StoreLen - ah->HeadLen;
+    const char *why = "it ends early";
+    int error = 0;
     int zr;
 
+    if ((ah->StoreType & STORETYPE_GZIP) == 0) {
+	if (left != (off_t)ah->ArtLen + (ah->HeadLen != 0)) {
+	    why = "damaged article header";
+	    goto failed;
+	}
+	if (SpoolReadBuf(fd, off, buf, ah->ArtLen) == 0)
+	    return(0);
+	if (errno != EINVAL)
+	    error = errno;
+	goto failed;
+    }
     bzero(&z, sizeof(z));
-    if (inflateInit2(&z, MAX_WBITS + 16) != Z_OK)
-	return(-1);
+    if (inflateInit2(&z, MAX_WBITS + 16) != Z_OK) {
+	error = ENOMEM;
+	goto failed;
+    }
     z.next_out = (Bytef *)buf;
-    z.avail_out = len;
+    z.avail_out = ah->ArtLen;
     for (;;) {
 	if (z.avail_in == 0) {
-	    ssize_t n = pread(fd, ibuf, sizeof(ibuf), off);
+	    size_t want = (left > 0 && left < (off_t)sizeof(ibuf)) ?
+						(size_t)left : sizeof(ibuf);
+	    ssize_t n = pread(fd, ibuf, want, off);
 
 	    if (n < 0 && errno == EINTR)
 		continue;
 	    if (n <= 0) {
+		if (n < 0)
+		    error = errno;
 		zr = Z_BUF_ERROR;	/* read error or truncated member */
 		break;
 	    }
 	    off += n;
+	    left -= n;
 	    z.next_in = (Bytef *)ibuf;
 	    z.avail_in = n;
 	}
@@ -704,12 +729,25 @@ SpoolGunzip(int fd, off_t off, char *buf, int len)
 	/*
 	 * Z_DATA_ERROR (bad data, CRC or length), Z_MEM_ERROR, Z_NEED_DICT,
 	 * or Z_BUF_ERROR with input left: buf is full but the member is not
-	 * done (it is longer than len).
+	 * done (it is longer than ah->ArtLen).
 	 */
+	if (zr == Z_MEM_ERROR)
+	    error = ENOMEM;
+	else if (z.msg != NULL)
+	    why = z.msg;
+	else
+	    why = "the article is longer than its header says";
 	break;
     }
     inflateEnd(&z);
-    if (zr != Z_STREAM_END || z.avail_out != 0)
-	return(-1);
-    return(0);
+    if (zr == Z_STREAM_END && z.avail_out == 0)
+	return(0);
+failed:
+    if (error != 0) {
+	errno = error;
+	why = strerror(error);
+    }
+    if (msg != NULL)
+	*msg = why;
+    return((error != 0) ? -1 : -2);
 }

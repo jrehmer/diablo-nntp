@@ -12,6 +12,7 @@ import (
 
 // statFailSource makes stat() of a path that holds STATFAIL_PATH fail with EIO (with
 // STATFAIL_COUNT=n only the first n times), and appends the path to the file STATFAIL_MARK.
+// With STATFAIL_FLAG it fails only when that file exists, and removes it: once for each time.
 // On NetBSD <sys/stat.h> renames stat() to __stat50, so the stat() defined here is __stat50
 // too, but the real one must be looked up by that name: "stat" is the old-ABI compat
 // function, whose struct stat does not match (the D-170 select() shim had the same problem).
@@ -38,11 +39,14 @@ fail(const char *path)
     const char *only = getenv("STATFAIL_PATH");
     const char *mark = getenv("STATFAIL_MARK");
     const char *count = getenv("STATFAIL_COUNT");
+    const char *flag = getenv("STATFAIL_FLAG");
     FILE *f;
 
     if (only == NULL || strstr(path, only) == NULL)
 	return 0;
     if (count != NULL && hits >= atoi(count))
+	return 0;
+    if (flag != NULL && unlink(flag) < 0)
 	return 0;
     ++hits;
     if (mark != NULL && (f = fopen(mark, "a")) != NULL) {

@@ -63,13 +63,20 @@ neither this article nor the rest of this spool file is loaded:
 Failed from offset 5082 of D.01c93d84/B.036b (spool 00), the rest of the file is not loaded: the file ends before the article does
 .fi
 .PP
-What is left out gets no new entry: with a new history the feeder takes it
-again when a peer offers it, but an entry that an existing history already has
-for it stays.  "Failed at offset" means that only the article at
+What is left out gets no new entry.  With a new history the feeder takes it
+again when a peer offers it.  An entry that an existing history already has
+for it stays, unless another whole copy of the article is found (see below).
+"Failed at offset" means that only the article at
 this offset was left out.  On an active system there can be such a
 line behind the last article of a file though nothing is missing, or for the
 article that is being written: to get that one into a new history, run the
 program again a little later (with \-f, add \-u).
+.PP
+An article that already has an entry counts as a duplicate.  Its entry stays.
+There is one exception: the article is no longer at the place in its entry.
+Then the entry gets the place of the copy that is found.  That copy counts as
+loaded.  The entry of an expired or cancelled article always keeps its place.
+So does an entry whose place cannot be read.
 .PP
 .B -a
 Instruction DILoadFromSpool to scan the entire spool.  This could take
