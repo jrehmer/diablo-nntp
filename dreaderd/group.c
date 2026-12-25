@@ -1876,7 +1876,7 @@ static artno_t OverBufArt;
 static int OverBufCount;
 
 /* the record asked for last */
-static OverData *OverLastData;
+static OverInfo *OverLastInfo;
 static artno_t OverLastArt;
 
 /*
@@ -1889,7 +1889,8 @@ static artno_t OverLastArt;
  *	record (openzfs/zfs #14548).
  *
  *	When the articles are asked for in rising order, the records of the
- *	next ones are read with it, up to OVER_READSIZE.  The feed can take a
+ *	next ones are read with it, up to OVER_READSIZE, also when the range
+ *	goes on into the next data file.  The feed can take a
  *	record back when its index record cannot be written whole, and write
  *	another article there (WriteOverview()).  So what is in the buffer is
  *	used only for an index record that is still the same, byte for byte.
@@ -1897,10 +1898,10 @@ static artno_t OverLastArt;
 static const char *
 OverDataRead(OverInfo *ov, OverData *od, const OverArt *rec, artno_t artno, int xpos, int xsize)
 {
-    int ahead = OverLastData == od && artno > OverLastArt &&
+    int ahead = OverLastInfo == ov && artno > OverLastArt &&
 				artno - OverLastArt < OVER_READSLOTS;
 
-    OverLastData = od;
+    OverLastInfo = ov;
     OverLastArt = artno;
 
     if (OverBufData != od || artno < OverBufArt ||
@@ -3095,6 +3096,8 @@ FreeOverInfo(OverInfo *ov)
 	ov->ov_HData = od->od_Next;
 	FreeOverData(od);
     }
+    if (OverLastInfo == ov)
+	OverLastInfo = NULL;
     if (ov->ov_Head)
 	xunmap((void *)ov->ov_Head, ov->ov_Size);
     if (ov->ov_OFd >= 0) {
@@ -3115,8 +3118,6 @@ FreeOverData(OverData *od)
 {
     if (OverBufData == od)
 	OverBufData = NULL;
-    if (OverLastData == od)
-	OverLastData = NULL;
     if (od->od_HMapBase) {
 	xunmap((void *)od->od_HMapBase, od->od_HMapBytes);
 	od->od_HMapBase = NULL;
