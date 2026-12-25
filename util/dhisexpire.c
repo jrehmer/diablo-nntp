@@ -889,17 +889,21 @@ syncDir(const char *path)
  * Remove our link to the history (LinkSt) at BackupTmp, if it is still there.
  * A run on a different history with the same backup name can be writing its own
  * backup at that name meanwhile: its file stays.  FileName can be the history
- * of another run by now.  Returns NULL, or why the link may still be there.
+ * of another run by now, also since just before the link(), which then is one to
+ * that history.  Returns NULL, or why the link may still be there.
  */
 static const char *
 removeLink(void)
 {
     struct stat st;
+    struct stat now;
 
     if (lstat(BackupTmp, &st) < 0)
 	return((errno == ENOENT) ? NULL : strerror(errno));
     if ((!S_ISREG(st.st_mode) ||
-	    (st.st_dev == LinkSt.st_dev && st.st_ino == LinkSt.st_ino)) &&
+	    (st.st_dev == LinkSt.st_dev && st.st_ino == LinkSt.st_ino) ||
+	    (stat(FileName, &now) == 0 &&
+		st.st_dev == now.st_dev && st.st_ino == now.st_ino)) &&
 			remove(BackupTmp) < 0 && errno != ENOENT)
 	return(strerror(errno));
     return(NULL);
@@ -1001,6 +1005,7 @@ CopyBackup(int fd)
 {
     const char *why = NULL;	/* the reason of a failure */
     const char *lost = NULL;	/* the reason why the file is not ours */
+    char copyErr[256];		/* a later strerror() can use the same buffer */
     int hold;
 
     if (!QuietOpt) {
@@ -1012,8 +1017,10 @@ CopyBackup(int fd)
 	rsignal(SIGHUP, sigBackup);
     rsignal(SIGTERM, sigBackup);
 
-    if (copyToFd(fd, BackupFd) < 0)
-	why = strerror(errno);
+    if (copyToFd(fd, BackupFd) < 0) {
+	snprintf(copyErr, sizeof(copyErr), "%s", strerror(errno));
+	why = copyErr;
+    }
     if (!backupIsOurs()) {
 	lost = (errno != 0) ? strerror(errno) :
 			"the unfinished copy was removed or replaced";
@@ -1029,8 +1036,10 @@ CopyBackup(int fd)
 	 */
 	if ((hold = open(BackupTmp, O_WRONLY)) < 0)
 	    why = strerror(errno);
-	if (close(BackupFd) < 0 && why == NULL)
-	    why = strerror(errno);
+	if (close(BackupFd) < 0 && why == NULL) {
+	    snprintf(copyErr, sizeof(copyErr), "%s", strerror(errno));
+	    why = copyErr;
+	}
 	BackupFd = hold;
 	/* no second strerror() after a failed open: it can have one buffer */
 	lost = (hold < 0) ? why : lockBackup();

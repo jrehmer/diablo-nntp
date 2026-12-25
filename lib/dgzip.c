@@ -49,6 +49,7 @@
 
 
 Prototype int diablo_minigzip(char *file);
+Prototype int gzipNameFree(const char *outname, int ifd, off_t size);
 Prototype int RestoreOverviewData(const char *file);
 Prototype int dominigzip(int ifd, int ofd, const char *outbase, uint32_t mtime, off_t *osize);
 Prototype int SpoolGunzip(int fd, off_t off, const SpoolArtHdr *ah, char *buf, const char **msg);
@@ -257,6 +258,12 @@ dominigzip(int ifd, int ofd, const char *outbase, uint32_t mtime, off_t *osizep)
 
 
 
+/*
+ * diablo_minigzip() - replace file by its compressed copy, file.gz.  Returns
+ *		       0, -1 on an error, or when there is nothing to do: 1
+ *		       for a file that is too large, 2 for one that is gone or
+ *		       new, as another run was here first.
+ */
 int
 diablo_minigzip(char *file)
 {
@@ -264,13 +271,14 @@ diablo_minigzip(char *file)
     int fd, result = -1, error;
 
     if ((fd = open(file, O_RDWR)) < 0)
-	return(-1);
+	return(errno == ENOENT ? 2 : -1);
     /* The feed takes this lock through the append and index write. Keep the
      * input descriptor open until the compressed name has replaced it. */
-    if (hflock(fd, 0, XLOCK_EX) == 0 && fstat(fd, &input) == 0 &&
-	stat(file, &named) == 0) {
-	if (input.st_dev != named.st_dev || input.st_ino != named.st_ino)
-	    errno = ESTALE;
+    if (hflock(fd, 0, XLOCK_EX) == 0 && fstat(fd, &input) == 0) {
+	if (stat(file, &named) < 0)
+	    result = (errno == ENOENT) ? 2 : -1;
+	else if (input.st_dev != named.st_dev || input.st_ino != named.st_ino)
+	    result = 2;
 	else if (input.st_size > 64 * 1048576)
 	    result = 1;		/* a late article: too large for a reader now */
 	else
@@ -288,7 +296,7 @@ diablo_minigzip(char *file)
  * run left which was stopped before it removed the plain file (D-594).
  * Else -1, with errno EEXIST or the errno of stat().
  */
-static int
+int
 gzipNameFree(const char *outname, int ifd, off_t size)
 {
 	char data[32768], plain[32768];
@@ -528,7 +536,7 @@ RestoreOverviewData(const char *file)
     char archive[PATH_MAX + 1], temp[PATH_MAX + 1];
     unsigned char magic[2];
     const char *slash;
-    struct stat source;
+    struct stat source, st;
     int fd, out, n, result = -1, error;
     ssize_t size;
 
@@ -564,9 +572,21 @@ RestoreOverviewData(const char *file)
     }
     if ((out = mkstemp(temp)) < 0)
 	goto close_source;
+    /* doverctl clean removes a restore file that nobody has locked (D-592).
+     * If it was quicker than our lock, the caller tries again. */
+    error = 0;
+    if (hflock(out, 0, XLOCK_EX) < 0 || fstat(out, &st) < 0)
+	error = errno;
+    else if (st.st_nlink == 0)
+	error = EAGAIN;
+    if (error) {
+	close(out);		/* the name can be another restore's by now */
+	errno = error;
+	goto close_source;
+    }
     if (inflateOverviewData(fd, out) < 0 ||
 	fchmod(out, source.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) < 0 ||
-	fsync(out) < 0 || hflock(out, 0, XLOCK_EX) < 0 ||
+	fsync(out) < 0 ||
 	checkOverviewArchive(archive, &source) < 0)
 	goto close_temp;
 

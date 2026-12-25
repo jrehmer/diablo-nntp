@@ -99,7 +99,7 @@ Usage(void)
 }
 
 uint32
-timeConv(char *tstr)
+timeConv(char *tstr, int last)
 {
     if (tstr == NULL || (strlen(tstr) != 12 && strlen(tstr) != 10)) {
 	fprintf(stderr, "Invalid time specification for -t option\n");
@@ -115,8 +115,10 @@ timeConv(char *tstr)
 	}
 	return(t);
     } else {
-	struct tm tm;
-	time_t t;
+	struct tm tm, lt;
+	time_t n, t = -1;
+	long long s;		/* time_t can have 32 bits */
+	int i;
 
 	bzero(&tm, sizeof(tm));
 	if (strptime(tstr, "%Y%m%d%H%M", &tm) == NULL) {
@@ -124,7 +126,25 @@ timeConv(char *tstr)
 	    fprintf(stderr, "Must be yyyymmddhhmm or D.nnnnnnnn\n");
 	    Usage();
 	}
-	t = mktime(&tm);
+	/*
+	 * This is local time.  The clock can skip it, or show it twice: then
+	 * -tb takes the first one and -te the last.  What mktime() does there
+	 * depends on the system, so look through the day before and after it.
+	 */
+	lt = tm;
+	s = mktime(&lt);
+	for (i = -24 * 60; s != -1 && i <= 24 * 60 && (last || t == -1); ++i) {
+	    n = (time_t)(s + i * 60);
+	    if (n == s + i * 60 && localtime_r(&n, &lt) != NULL &&
+		lt.tm_year == tm.tm_year && lt.tm_mon == tm.tm_mon &&
+		lt.tm_mday == tm.tm_mday && lt.tm_hour == tm.tm_hour &&
+						lt.tm_min == tm.tm_min)
+		t = n;
+	}
+	if (t < 0) {
+	    fprintf(stderr, "There is no such local time: %s\n", tstr);
+	    exit(1);
+	}
 	return((uint32)(t / 60));
     }
 }
@@ -135,6 +155,8 @@ main(int ac, char **av)
     int flags = 0;
     int uflag = 0;
     int aflag = 0;
+    int startIsTime = 0;
+    int endGiven = 0;
     uint16 spoolObj = (uint16)-1;
     char *historyFileName = NULL;
 
@@ -212,10 +234,13 @@ main(int ac, char **av)
 	    case 't':
 		    if (*ptr == 'b') {
 			ptr++;
-			GmtStart = timeConv(*ptr ? ptr : av[++i]);
+			ptr = *ptr ? ptr : av[++i];
+			GmtStart = timeConv(ptr, 0);
+			startIsTime = (*ptr != 'D');
 		    } else if (*ptr == 'e') {
 			ptr++;
-			GmtEnd = timeConv(*ptr ? ptr : av[++i]);
+			GmtEnd = timeConv(*ptr ? ptr : av[++i], 1);
+			endGiven = 1;
 		    } else {
 			fprintf(stderr, "Invalid option: %s\n", &ptr[-2]);
 			Usage();
@@ -257,6 +282,30 @@ main(int ac, char **av)
 	    flags &= ~HGF_NOSEARCH;
     }
 
+    if (endGiven && GmtStart > GmtEnd) {
+	fprintf(stderr, "The time of -tb is after the time of -te\n");
+	exit(1);
+    }
+    if (endGiven && GmtEnd == 0)
+	GmtEnd = 1;		/* 0 means no end */
+
+    LoadSpoolCtl(0, 1);
+
+    /*
+     * A connection stores for one reallocint in the directory of the time at
+     * which it began to, rounded down to a reallocint and to ten minutes.  So
+     * what came since the time of -tb can be in older directories, too.
+     */
+    if (startIsTime) {
+	MetaSpool *ms;
+	int r = 0;
+
+	for (ms = MetaSpools; ms != NULL; ms = ms->ms_Next)
+	    r = (ms->ms_ReAllocInterval > r) ? ms->ms_ReAllocInterval : r;
+	r = r / 30 + 9;		/* minutes, for two of them */
+	GmtStart = (GmtStart > r) ? GmtStart - r : 0;
+    }
+
     if (VerboseOpt) {
 	if (GmtStart != 0 && GmtEnd != 0)
 	    printf("Scanning directories from D.%08x to D.%08x\n", GmtStart, GmtEnd);
@@ -273,8 +322,6 @@ main(int ac, char **av)
 	    exit(1);
 	}
     }
-
-    LoadSpoolCtl(0, 1);
 
     if (spoolObj != (uint16)-1 &&
 			GetSpoolPath(spoolObj, 0, ARTFILE_DIR) == NULL) {

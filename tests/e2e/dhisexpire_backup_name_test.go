@@ -14,10 +14,11 @@ import (
 // backupTmpSource is an LD_PRELOAD shim for dhisexpire and the unfinished backup $BAKTMP.
 //
 //	BAKTMP_HOLD=dir    the step BAKTMP_AT makes dir/reached and waits for dir/go (at most 60 s)
-//	BAKTMP_AT=step     link: after the first link() to $BAKTMP; rename: after the rename() from it
+//	BAKTMP_AT=step     before: before the first link() to $BAKTMP; link: after the first link() to $BAKTMP; rename: after the rename() from it
 //	BAKTMP_EXDEV=1     a link() to $BAKTMP fails with EXDEV, as on another filesystem
 //	BAKTMP_STAT=n      the stat() number n of $BAKTMP fails with EIO
 //	BAKTMP_LSTAT=n     the lstat() number n of $BAKTMP fails with EIO
+//	BAKTMP_ENOSPC=1    each write() to the file at $BAKTMP fails with ENOSPC
 //	BAKTMP_CHMOD=n     the stat() number n of $BAKTMP takes all rights from the file
 const backupTmpSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
@@ -73,6 +74,8 @@ link(const char *from, const char *to)
 	errno = EXDEV;
 	return -1;
     }
+    if (istmp(to))
+	hold("before");
     r = ((int (*)(const char *, const char *))dlsym(RTLD_NEXT, "link"))(from, to);
     if (r == 0 && istmp(to))
 	hold("link");
@@ -104,6 +107,22 @@ fail(const char *path)
 	return 0;
     errno = EIO;
     return 1;
+}
+
+ssize_t
+write(int fd, const void *buf, size_t n)
+{
+    if (getenv("BAKTMP_ENOSPC") != NULL && getenv("BAKTMP") != NULL) {
+	struct stat a, b;
+
+	if (fstat(fd, &a) == 0 &&
+	    ((int (*)(const char *, struct stat *))dlsym(RTLD_NEXT, REAL_STAT))(getenv("BAKTMP"), &b) == 0 &&
+	    a.st_dev == b.st_dev && a.st_ino == b.st_ino) {
+	    errno = ENOSPC;
+	    return -1;
+	}
+    }
+    return ((ssize_t (*)(int, const void *, size_t))dlsym(RTLD_NEXT, "write"))(fd, buf, n);
 }
 
 static int
@@ -344,44 +363,79 @@ func TestDhisexpireTrialLinkCheckFails(t *testing.T) {
 	}
 }
 
-// TestDhisexpireTrialLinkTwoRuns (D-577): a dhisexpire -a is held after its trial link, and another one
-// that makes no backup (-o 0) puts its new history in place. Expected: the held run ends with exit
-// status 1, as the history was replaced, and the trial link is gone. Fails before the fix: the link
-// was compared with the new history and stayed, and with it the whole old history.
+// TestDhisexpireTrialLinkTwoRuns (D-577): a dhisexpire -a is held just before or after its trial link,
+// and another one that makes no backup (-o 0) puts its new history in place. Expected: the held run
+// ends with exit status 1, as the history was replaced, and the trial link is gone. The first
+// case fails at #694: the link stayed, and with it later the whole history of the other run. 7.0-REL
+// removes the link.
 func TestDhisexpireTrialLinkTwoRuns(t *testing.T) {
+	so := preloadShim(t, "backuptmp", backupTmpSource)
+	for _, at := range []string{"before", "link"} {
+		t.Run(at, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true})
+			hist := newHistory(t, s)
+			keep := keepHistory(t, hist)
+			tmp := hist + ".bak.tmp"
+
+			hold := t.TempDir()
+			_, in, out, done := histCmd(t, s, []string{lockFaultEnv(so), "BAKTMP=" + tmp, "BAKTMP_AT=" + at, "BAKTMP_HOLD=" + hold},
+				"dhisexpire", "-a", hist, hist+".a")
+			in.Close()
+			testkit.WaitFor(t, 60*time.Second, "dhisexpire to reach the trial link", func() bool {
+				return fileExists(filepath.Join(hold, "reached"))
+			})
+			s.Run(t, "dhisexpire", "-a", "-o", "0", hist, hist+".b")
+			other, err := os.Stat(hist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(hold, "go"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			err = <-done
+			if got := lateExitStatus(t, err); got != 1 || !strings.Contains(out.String(), hist+" was replaced or moved away") {
+				t.Errorf("the held dhisexpire: exit status %d, want 1 and the reason\n%s", got, out)
+			}
+			wantNewHistory(t, hist, keep)
+			if now, err := os.Stat(hist); err != nil || !os.SameFile(other, now) {
+				t.Errorf("the history is not the one the other run has put in place (%v)", err)
+			}
+			if fileExists(tmp) {
+				t.Errorf("%s left behind", tmp)
+			}
+			if fileExists(hist + ".a") {
+				t.Errorf("%s.a left behind", hist)
+			}
+		})
+	}
+}
+
+// TestDhisexpireBackupTwoErrors (D-577): the copy of the old history fails because the disk is full,
+// and then the look at the unfinished copy fails with EIO. Expected: exit status 1 and the first
+// reason, the new history is in use, and the file stays, as it is not known whose it is. Fails at
+// #694 where strerror() has one buffer (shown on FreeBSD): the message had the second reason.
+func TestDhisexpireBackupTwoErrors(t *testing.T) {
+	if glibcBefore(2, 33) {
+		t.Skip("the shim interposes stat(), which glibc before 2.33 does not export (programs call __xstat)")
+	}
 	so := preloadShim(t, "backuptmp", backupTmpSource)
 	s := NewSite(t, SiteOptions{NoStart: true})
 	hist := newHistory(t, s)
+	addRecord(t, s, hist)
 	keep := keepHistory(t, hist)
-	tmp := hist + ".bak.tmp"
-
-	hold := t.TempDir()
-	_, in, out, done := histCmd(t, s, []string{lockFaultEnv(so), "BAKTMP=" + tmp, "BAKTMP_AT=link", "BAKTMP_HOLD=" + hold},
-		"dhisexpire", "-a", hist, hist+".a")
+	bak := filepath.Join(t.TempDir(), "dhistory.bak")
+	_, in, out, done := histCmd(t, s, []string{lockFaultEnv(so), "BAKTMP=" + bak + ".tmp", "BAKTMP_EXDEV=1", "BAKTMP_STAT=2",
+		"BAKTMP_ENOSPC=1"}, "dhisexpire", "-a", "-m", "-o", bak, hist)
 	in.Close()
-	testkit.WaitFor(t, 60*time.Second, "dhisexpire to reach the trial link", func() bool {
-		return fileExists(filepath.Join(hold, "reached"))
-	})
-	s.Run(t, "dhisexpire", "-a", "-o", "0", hist, hist+".b")
-	other, err := os.Stat(hist)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(hold, "go"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	err = <-done
-	if got := lateExitStatus(t, err); got != 1 || !strings.Contains(out.String(), hist+" was replaced or moved away") {
-		t.Errorf("the held dhisexpire: exit status %d, want 1 and the reason\n%s", got, out)
+	err := <-done
+	if got := lateExitStatus(t, err); got != 1 || !hasReason(out.String(), "Unable to copy the old history to "+bak+": ", syscall.ENOSPC) {
+		t.Errorf("exit status %d, want 1 and the reason %q\n%s", got, syscall.ENOSPC, out)
 	}
 	wantNewHistory(t, hist, keep)
-	if now, err := os.Stat(hist); err != nil || !os.SameFile(other, now) {
-		t.Errorf("the history is not the one the other run has put in place (%v)", err)
+	if !fileExists(bak + ".tmp") {
+		t.Errorf("the unfinished backup is gone")
 	}
-	if fileExists(tmp) {
-		t.Errorf("%s left behind", tmp)
-	}
-	if fileExists(hist + ".a") {
-		t.Errorf("%s.a left behind", hist)
+	if fileExists(bak) {
+		t.Errorf("the file has got the name of the backup")
 	}
 }

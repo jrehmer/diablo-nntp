@@ -449,6 +449,16 @@ ReaderTask(int fd, const char *id)
 	    ScanThreads(THREAD_NNTP, InitialTimeoutCheck);
 	}
 
+	/*
+	 * A connect() to a server with several addresses has had its
+	 * time (checkSetupTime()).  select() returns within 2 seconds
+	 * anyway, so nothing wakes this process more often for it.
+	 */
+	if (ServerConnectDue != 0 && CurTime.tv_sec >= ServerConnectDue) {
+	    ServerConnectDue = 0;
+	    forceallcheck = 1;
+	}
+
 	for (i = 0; i < MaxFds; ++i) {
 	    if (FD_ISSET(i, &rfds) && FD_ISSET(i, &read_only_to_find_eof_fds)) {
 		char junk_byte;

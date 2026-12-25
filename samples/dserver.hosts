@@ -6,6 +6,9 @@
 #	     synchronously and may stall readers.  This is on the TODO.  Use
 #	     an IP address if you run into trouble.
 #
+# If a hostname has several addresses, they are tried one after the other
+# until one works.
+#
 # WARNING!!! when running dreaderd and diablo (feeder side) on the same 
 #	     machine, don't accidently specify dreaderd's port!
 #

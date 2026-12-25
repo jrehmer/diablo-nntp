@@ -86,7 +86,8 @@ static void OtherGoneAdd(const char *name);
 static int OtherGone(const char *name);
 static int OtherOverGone(const char *name);
 static int OtherOverEntryGone(const char *name);
-static void CleanOtherCheck(int fd, int fdZ);
+typedef struct DataCheck DataCheck;
+static void CleanOtherCheck(DataCheck *check, DataCheck *checkZ);
 int getDataEntries(const char *path, int *locked);
 
 #define	ACT_CONVERT	0x01
@@ -2473,6 +2474,13 @@ CleanSpool(char *cleanDir)
 	CleanTop();
 }
 
+/* A temporary file of RestoreOverviewData(). */
+static int
+RestoreTempName(const char *name)
+{
+    return(strncmp(name, ".over-restore.", 14) == 0);
+}
+
 /*
  * D-353: dexpireover holds dexpireover.lock shared from before it creates
  * a temporary file through its last rename. A temporary file itself can
@@ -2480,18 +2488,26 @@ CleanSpool(char *cleanDir)
  * Take the lock exclusively without waiting, through the unlink. Leave
  * the lock file in place so every worker opens the same inode. Never
  * wait on output while holding up a worker. Both callers are in dirPath.
+ * D-592: the feed holds the lock of a restore file (RestoreOverviewData())
+ * until it is gone, so for that one the lock file is the file itself.
+ * Only the holder of that lock removes the name, so what the name is
+ * under the lock it still is at the unlink.
  */
 static void
 DeleteTemp(const char *dirPath, const char *name, int top)
 {
-    struct stat st;
+    struct stat st, named;
     int fd, error = 0;
     int flags = O_RDWR | O_NONBLOCK | O_NOFOLLOW;
+    int restore = RestoreTempName(name);
+    const char *lock = restore ? name : "dexpireover.lock";
 
-    if (ForReal)
+    if (ForReal && !restore)
 	flags |= O_CREAT;
-    fd = openat(GroupHomeFd, "dexpireover.lock", flags, 0644);
+    fd = openat(restore ? AT_FDCWD : GroupHomeFd, lock, flags, 0644);
     if (fd < 0) {
+	if (restore && errno == ENOENT)
+	    return;		/* the restore is done */
 	if (ForReal || errno != ENOENT)
 	    error = errno;
     } else {
@@ -2507,6 +2523,18 @@ DeleteTemp(const char *dirPath, const char *name, int top)
 		    printf("Temporary files in use, keeping %s/%s\n", dirPath, name);
 		return;
 	    }
+	} else if (restore && lstat(name, &named) < 0) {
+	    error = errno;
+	    close(fd);
+	    if (error != ENOENT) {	/* else it is gone */
+		printf("Unable to check %s/%s, keeping it: %s\n", dirPath, name, strerror(error));
+		++Failures;
+	    }
+	    return;
+	} else if (restore &&
+		    (named.st_dev != st.st_dev || named.st_ino != st.st_ino)) {
+	    close(fd);		/* another restore has the name now */
+	    return;
 	} else if (ForReal && unlink(name) < 0) {
 	    error = errno;
 	    close(fd);
@@ -2519,8 +2547,8 @@ DeleteTemp(const char *dirPath, const char *name, int top)
 	close(fd);
     }
     if (error) {
-	printf("Unable to lock dexpireover.lock, keeping %s/%s: %s\n",
-				dirPath, name, strerror(error));
+	printf("Unable to lock %s, keeping %s/%s: %s\n",
+				lock, dirPath, name, strerror(error));
 	++Failures;
 	return;
     }
@@ -2884,45 +2912,44 @@ DeleteFile(const char *dirPath, const char *name)
 
 /* A .gz name can belong to two groups. Resolve both paths before
  * locking either index and report the results after closing both. */
-typedef struct {
+struct DataCheck {
     char path[PATH_MAX];
     int fd;
+    int recOff;			/* locked active record, 0 = none */
     int entries;
     int error;
-} DataCheck;
+};
 
 /*
  * DataIndexPath() and DataFileStale() - the data file path (artBase, iteration iter) is outside
  * the range of group, or is not aligned to its over file's slots.  OD_HARTS
  * (the data entries of the over file) is a fudge to make 100% sure we do
  * not delete a brand new data file.  A group that left the active file
- * after the scan began is not judged: the file is not stale for it.  The
- * over file is the one of the group's name in the current directory, the
+ * after the scan began is not judged: the file is not stale for it.  NB
+ * and NE are read again, and the record stays locked until DataCheckDone():
+ * the feed changes them under that lock before it writes the data (D-591).
+ * The over file is the one of the group's name in the current directory, the
  * data file's; with ownDir (clean -o, a reading in the directory of the
  * other hierarchy layout whose over file there this run removes, D-337 r2)
  * the one in the group's directory of the configured layout, so that the
  * result does not depend on whether readdir() gave the old over file first.
  */
 static int
-DataIndexPath(DataCheck *check, Group *group, int iter, const char *path, int ownDir)
+DataIndexPath(DataCheck *check, Group *group, int iter, int ownDir)
 {
     int recLen;
     int n;
     const char *rec = KPDBReadRecord(KDBActive, group->gr_GroupName,
                                                         KP_LOCK, &recLen);
 
-    if (rec == NULL) {
-	if (VerboseOpt)
-	    printf("group %s no longer in the active file, skipping %s\n",
-		group->gr_GroupName, path);
+    if (rec == NULL)
 	return(0);
-    }
-    /*
-     * Refresh the EndNo
-     */
+    /* an offset: the lookup of a second group can move the map */
+    check->recOff = rec - KDBActive->kp_MapBase;
+    group->gr_StartNo = strtoll(KPDBGetField(rec, recLen, "NB",
+							NULL, "-1"), NULL, 10);
     group->gr_EndNo = strtoll(KPDBGetField(rec, recLen, "NE",
 							NULL, "-1"), NULL, 10);
-    KPDBUnlock(KDBActive, rec);
 
     if (ownDir)
 	n = snprintf(check->path, sizeof(check->path), "%s/%s", PatExpand(GroupHomePat),
@@ -2932,14 +2959,19 @@ DataIndexPath(DataCheck *check, Group *group, int iter, const char *path, int ow
 	n = snprintf(check->path, sizeof(check->path), "%s",
 			GFName(group->gr_GroupName, GRPFTYPE_OVER, 0, 0, iter,
 					&DOpts.ReaderGroupHashMethod));
-    return(n >= 0 && (size_t)n < sizeof(check->path));
+    if (n < 0 || (size_t)n >= sizeof(check->path))
+	check->error = ENAMETOOLONG;
+    return(1);
 }
 
 static int
 DataFileStale(DataCheck *check, Group *group, artno_t artBase)
 {
-    int dataEntries = getDataEntries(check->path, &check->fd);
+    int dataEntries;
 
+    if (check->error)
+	return(0);
+    dataEntries = getDataEntries(check->path, &check->fd);
     if (dataEntries < 0)
 	check->error = errno;
     if (dataEntries <= 0)
@@ -2954,6 +2986,18 @@ DataFileStale(DataCheck *check, Group *group, artno_t artBase)
 	return(1);
     }
     return(0);
+}
+
+/* Release the index and the active record. */
+static void
+DataCheckDone(DataCheck *check)
+{
+    if (check->fd >= 0)
+	close(check->fd);
+    if (check->recOff)
+	KPDBUnlock(KDBActive, KDBActive->kp_MapBase + check->recOff);
+    check->fd = -1;
+    check->recOff = 0;
 }
 
 static void
@@ -3112,6 +3156,7 @@ ProcessFile(const char *dirPath, const char *name, int top)
     if ((type = ExtractGroupHashInfoGz(name, DOpts.ReaderGroupHashMethod.gh_type, Hash, HashZ, &artBase, &iter)) == HASHGRP_NONE) {
 	/* Includes the shortened .r0. index name of ResizeGroup(). */
 	if (name[0] == '.' && (strncmp(name, ".r0.", 4) == 0 ||
+	    RestoreTempName(name) ||
 	    ExtractGroupHashInfo(name + 1, DOpts.ReaderGroupHashMethod.gh_type,
 				    Hash, &artBase, &iter) != HASHGRP_NONE)) {
 	    DeleteTemp(dirPath, name, 0);
@@ -3233,7 +3278,7 @@ ProcessFile(const char *dirPath, const char *name, int top)
 								held, path);
 		    return;
 		}
-		CleanOtherCheck(-1, -1);
+		CleanOtherCheck(NULL, NULL);
 		printf("Removing file of %s in the directory of the other hierarchy layout: %s\n",
 							og->gr_GroupName, path);
 		/*
@@ -3433,25 +3478,30 @@ ProcessFile(const char *dirPath, const char *name, int top)
 	    return;
 	}
 	index.fd = indexZ.fd = -1;
+	index.recOff = indexZ.recOff = 0;
 	index.entries = indexZ.entries = 0;
 	index.error = indexZ.error = 0;
-	if (!DataIndexPath(&index, group, iter, path, group == assumed) ||
-	    (groupZ && !DataIndexPath(&indexZ, groupZ, iter, path, groupZ == assumed)))
+	if (!DataIndexPath(&index, group, iter, group == assumed) ||
+	    (groupZ && !DataIndexPath(&indexZ, groupZ, iter, groupZ == assumed))) {
+	    const char *gone = index.recOff ? groupZ->gr_GroupName : group->gr_GroupName;
+
+	    DataCheckDone(&index);
+	    if (VerboseOpt)
+		printf("group %s no longer in the active file, skipping %s\n", gone, path);
 	    return;
-	/* Keep both possible groups' index locks through removal. A rewrite
-	 * publishes the data files before its new block size (D-353). */
+	}
+	/* Keep both possible groups' index and record locks through removal.
+	 * A rewrite publishes the data files before its new block size (D-353). */
 	stale = DataFileStale(&index, group, artBase) &&
 		(groupZ == NULL || DataFileStale(&indexZ, groupZ, artBase));
 	if (stale) {
 	    if (assumed != NULL)
-		CleanOtherCheck(index.fd, indexZ.fd);
+		CleanOtherCheck(&index, &indexZ);
 	    if (ForReal && remove(path) != 0)
 		rmErrno = errno;
 	}
-	if (indexZ.fd >= 0)
-	    close(indexZ.fd);
-	if (index.fd >= 0)
-	    close(index.fd);
+	DataCheckDone(&indexZ);
+	DataCheckDone(&index);
 	ReportDataCheck(&index, group, artBase, path);
 	if (groupZ)
 	    ReportDataCheck(&indexZ, groupZ, artBase, path);
@@ -3614,16 +3664,16 @@ CleanOtherGroup(const char *name)
  * connect() per file.
  */
 static void
-CleanOtherCheck(int fd, int fdZ)
+CleanOtherCheck(DataCheck *check, DataCheck *checkZ)
 {
     char why[PATH_MAX + 128];
 
     if (ReaderRunning(why, sizeof(why))) {
 	/* Release data-check locks before reporting why the run stopped. */
-	if (fdZ >= 0)
-	    close(fdZ);
-	if (fd >= 0)
-	    close(fd);
+	if (check != NULL) {
+	    DataCheckDone(checkZ);
+	    DataCheckDone(check);
+	}
 	fprintf(stderr, "clean -o: dreaderd may be running (%s): stopped, %d files removed before; stop dreaderd and run it again\n",
 							why, RemovedFiles);
 	exit(1);
