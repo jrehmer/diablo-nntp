@@ -389,7 +389,8 @@ func TestReaderFeedLargeHeadersTrackonly(t *testing.T) {
 
 // TestReaderFeedLargeHeadersCrosspost: only the groups that get a number go into the Xref line of
 // the overview record: the many groups of a crosspost that the reader does not have do not
-// make headers too large that fit without them. Groups that it has do count.
+// make headers too large that fit without them, nor does one group that is named many times.
+// Groups that it has do count.
 func TestReaderFeedLargeHeadersCrosspost(t *testing.T) {
 	groups := func(n int) string {
 		var b strings.Builder
@@ -401,18 +402,20 @@ func TestReaderFeedLargeHeadersCrosspost(t *testing.T) {
 	}
 	const limit = 512 << 10
 	for _, tc := range []struct {
-		name string
-		has  []string
-		code int
+		name       string
+		newsgroups string
+		has        []string
+		code       int
 	}{
-		{"the reader has one", []string{"e2e.test"}, 235},
-		{"the reader has all", strings.Split(groups(300), ","), 437},
+		{"the reader has one", groups(300), []string{"e2e.test"}, 235},
+		{"the reader has all", groups(300), strings.Split(groups(300), ","), 437},
+		{"one named 300 times", "e2e.test" + strings.Repeat(",e2e.test", 299), []string{"e2e.test"}, 235},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, spool := spoolStore(t)
 			s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: tc.has, Config: map[string]string{"readermaxartsize": "2m"}})
 			id := msgID(t)
-			a := newArticle(id, groups(300), "crosspost", "body")
+			a := newArticle(id, tc.newsgroups, "crosspost", "body")
 			head, _ := splitArticle(a)
 			fill := limit - 4096 - len(strings.Join(head, "\r\n")) // the headers end 4 KiB below the limit
 			p := s.dialFrom(t, PeerIP)
@@ -431,15 +434,13 @@ func TestReaderFeedLargeHeadersCrosspost(t *testing.T) {
 	}
 }
 
-// TestReaderFeedLargeHeadersGroupAdded: a group of a crosspost is added to the active file after
-// dreaderd has measured the headers and before it numbers the article: the record, which names
-// that group too now, would be too long. The article is refused and listed nowhere.
+// TestReaderFeedLargeHeadersGroupAdded: a group of a crosspost is added to the active file while
+// dreaderd is about to number the article: the record, which names that group too now, would be
+// too long. The article is refused and listed nowhere.
 func TestReaderFeedLargeHeadersGroupAdded(t *testing.T) {
-	// the shim of newCreateRace, but it stops at the second lock on a record instead of the append
-	// lock: dreaderd looks for e2e.test when it measures, and then to number the article
-	const armed = "    if (access(name, F_OK) != 0)\n	return;\n"
+	// the shim of newCreateRace, but it stops at the first lock on a record instead of the append
+	// lock: dreaderd looks for e2e.test, the first group
 	src := strings.Replace(groupCreatePauseSource, "fl->l_start != 4", "fl->l_start == 4", 1)
-	src = strings.Replace(src, armed, armed+"    {\n	static int seen;\n\n	if (seen++ == 0)\n	    return;\n    }\n", 1)
 	r := newCreateRaceFrom(t, "groupnumber", src)
 	added := "e2e." + strings.Repeat("a", 76)
 	_, spool := spoolStore(t)
@@ -530,7 +531,8 @@ func TestReaderFeedControlLongLine(t *testing.T) {
 // the reader has of them, a newgroup whose headers end 1 KiB below the limit is taken, executed
 // and listed; and when it has none, one whose record would be too long with the control group in
 // its Xref line is refused. When the reader does not have the control group no record is made, and
-// the size of the headers does not count.
+// the size of the headers does not count, also in xref slave mode with a number for that group in
+// the message's own Xref line.
 func TestReaderFeedControlLargeHeaders(t *testing.T) {
 	var carried []string
 	for i := range 100 {
@@ -541,18 +543,26 @@ func TestReaderFeedControlLargeHeaders(t *testing.T) {
 		control    string // the group of the reader for the message
 		newsgroups []string
 		below      int // octets from the end of the headers to the limit
+		slave      bool
 		code       int
 	}{
-		{"many groups of the reader", "control.newgroup", carried, 1024, 235},
-		{"no group of the reader", "control.newgroup", []string{"e2e.absent"}, 36, 437},
-		{"no control group", "control.cancel", carried, 36, 235},
-		{"no control group, over the limit", "control.cancel", carried, -100000, 235},
+		{"many groups of the reader", "control.newgroup", carried, 1024, false, 235},
+		{"no group of the reader", "control.newgroup", []string{"e2e.absent"}, 20, false, 437},
+		{"no control group", "control.cancel", carried, 20, false, 235},
+		{"no control group, over the limit", "control.cancel", carried, -100000, false, 235},
+		{"slave", "control.newgroup", carried, -100000, true, 437},
+		{"slave, no control group", "control.cancel", carried, -100000, true, 235},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, spool := spoolStore(t)
-			s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: append([]string{tc.control}, carried...),
-				Config: map[string]string{"readermaxartsize": "2m"}, Files: map[string]string{"dcontrol.ctl": "newgroup:*:*:doit\n"}})
+			cfg := map[string]string{"readermaxartsize": "2m"}
 			a := controlArticle(t, "newgroup e2e.fresh", "body")
+			if tc.slave {
+				cfg["readerxrefslavehost"] = "upstream.example.com"
+				a = append([]string{"Xref: upstream.example.com control.newgroup:1"}, a...)
+			}
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: append([]string{tc.control}, carried...),
+				Config: cfg, Files: map[string]string{"dcontrol.ctl": "newgroup:*:*:doit\n"}})
 			for i := range a {
 				if strings.HasPrefix(a[i], "Newsgroups: ") {
 					a[i] = "Newsgroups: " + strings.Join(tc.newsgroups, ",")

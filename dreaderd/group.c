@@ -105,16 +105,14 @@ int WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char
 /*
  * WriteOverview() returns 0 (the record is written; or the group has no
  * number for the article; or no record is written on purpose: a duplicate
- * in xref-slave mode, readerxovermode 0), 1 (an error, answered 400),
+ * in xref-slave mode, readerxovermode 0), 1 (an error, answered 400), or
  * OVER_SKIPPED_LONG
- * (D-334: no record, the group's over or data file name would be too long),
- * or OVER_SKIPPED_LARGE (no record, it would be too long to be read).
+ * (D-334: no record, the group's over or data file name would be too long).
  * AssignArticleNo() returns 0, or OVER_SKIPPED_LONG when the group gets no
  * number because its over file name would be too long, or because
  * readerautoaddtoactive does not make it for its long name.
  */
 #define OVER_SKIPPED_LONG	2
-#define OVER_SKIPPED_LARGE	3
 OverData *MakeOverHFile(OverInfo *ov, artno_t artNo, int create);
 void FreeOverInfo(OverInfo *ov);
 void FreeOverData(OverData *od);
@@ -411,46 +409,6 @@ OverCacheLimit(void)
     return(OvCacheMax);
 }
 
-/*
- * xrefLineMax() - the most octets that the Xref: line WriteOverview() makes
- *		   for the groups of newsgroups can have: ' ', the group, ':'
- *		   and up to 20 digits for each.  With active only the groups
- *		   of the active file count: the others get no number.  0 when
- *		   no group counts: no line and no record is made.
- */
-static int
-xrefLineMax(char *newsgroups, int active)
-{
-    int n = 0;
-    char *p = newsgroups;
-
-    while (*p) {
-	int l = strcspn(p, ",");
-	int counts = (l > 0 && l <= MAXGNAME);
-
-	if (counts && active) {
-	    char c = p[l];
-	    const char *rec;
-	    int len;
-
-	    p[l] = 0;
-	    if ((rec = KPDBReadRecord(KDBActive, p, KP_LOCK_RO, &len)) != NULL)
-		KPDBUnlock(KDBActive, rec);
-	    else
-		counts = 0;
-	    p[l] = c;
-	}
-	if (counts)
-	    n += 1 + l + 1 + 20;
-	p += l;
-	if (*p == ',')
-	    ++p;
-    }
-    if (n > 0)
-	n += strlen("Xref: \r\n") + (DOpts.ReaderXRefHost ? strlen(DOpts.ReaderXRefHost) : 0);
-    return(n);
-}
-
 void
 NNFeedOverview(Connection *conn)
 {
@@ -471,7 +429,6 @@ NNFeedOverview(Connection *conn)
     char *xref = NULL;
     char *control = NULL;
     char *supers = NULL;	/* Supersedes */
-    int recLen;			/* the most its overview record can have */
     int msgidCount = 0;		/* Message-ID: headers seen (D-402) */
     int msgidCtl = 0;		/* a control byte inside its <...> */
 
@@ -577,55 +534,6 @@ NNFeedOverview(Connection *conn)
     if (control == NULL)
 	conn->co_Flags &= ~COF_WASCONTROL;
 
-    /*
-     * if it is a control message, we don't really care what the newsgroups
-     * line says.  instead, we cobble up "control.<type>" or just "control"
-     *
-     * <type> is the leading letters of the command, at most 63, in
-     * small letters, as the feeder takes them for the group it adds
-     * (ctlAdd() in util/diablo.c: keep the two the same).  This copy of
-     * the value has no CR or LF (zallocStrTrim2()), and the feeder skips
-     * them too, so a fold or a CR before the command, or a CR in it,
-     * gives both the same letters.  Only a value that starts with no
-     * letter differs: it is filed under "control" here, and the feeder
-     * adds no group for it.  Nothing else of the value goes in: the name
-     * is read as a list of groups below, where a comma would start
-     * another one.
-     */
-
-    if ((conn->co_Flags & COF_WASCONTROL) && newsgroups != NULL) {
-	char cmsgtype[8 + 64] = "control.";	/* the letters and a NUL after it */
-	const char *cptr;
-	int i = 8;
-
-	cptr = control;
-	while (*cptr == ' ' || *cptr == '\t') {
-	    cptr++;
-	}
-	while (i < sizeof(cmsgtype) - 1 && isalpha((unsigned char)*cptr))
-	    cmsgtype[i++] = tolower((unsigned char)*cptr++);
-	if (i == 8)
-	    --i;			/* no letters: just "control" */
-	cmsgtype[i] = '\0';
-	zfreeStr(&conn->co_MemPool, &newsgroups);
-	newsgroups = zallocStr(&conn->co_MemPool, cmsgtype);
-    }
-
-    /*
-     * The headers and, if there is none, the Xref: line that WriteOverview()
-     * adds.  (The record of a control message has its body too, which is not
-     * counted: the message is executed also when the record is too long to
-     * be read.)
-     */
-    recLen = line - art;
-    if (newsgroups != NULL && xref == NULL) {
-	int xrefLen = xrefLineMax(newsgroups, 0);
-
-	if (recLen + xrefLen > OVER_HMAPSIZE / 2 && !DOpts.ReaderAutoAddToActive)
-	    xrefLen = xrefLineMax(newsgroups, 1);
-	recLen = (xrefLen > 0) ? recLen + xrefLen : 0;	/* 0: no record */
-    }
-
     if (conn->co_Flags & COF_POSTTOOBIG) {
 	conn->co_Auth.dr_PostFailCount++;
 	if (conn->co_Flags & COF_IHAVE) {
@@ -645,26 +553,6 @@ NNFeedOverview(Connection *conn)
 	    MBLogPrintf(conn, &conn->co_TMBuf, "437 Rejected, headers missing\r\n");
 	} else {
 	    MBLogPrintf(conn, &conn->co_TMBuf, "439 %s\r\n",  conn->co_IHaveMsgId);
-	}
-    } else if (recLen > OVER_HMAPSIZE / 2 && DOpts.ReaderXOverMode == 1) {
-	/*
-	 * GetOverRecord() takes no longer record: the article would be
-	 * accepted, and no reader would find it.  (The other modes of
-	 * readerxover store no headers.)
-	 */
-	char logbuf[1024];
-
-	conn->co_Auth.dr_PostFailCount++;
-	snprintf(logbuf, sizeof(logbuf), "%s rejected: its headers are too large "
-	    "for the overview (%d bytes, the limit is %d)",
-	    conn->co_IHaveMsgId ? conn->co_IHaveMsgId : "<>", recLen, OVER_HMAPSIZE / 2);
-	LogCmd(conn, '-', logbuf);
-	if (DRIncomingLogPat != NULL)
-	    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
-	if (conn->co_Flags & COF_IHAVE) {
-	    MBLogPrintf(conn, &conn->co_TMBuf, "437 Rejected, headers too large for overview\r\n");
-	} else {
-	    MBLogPrintf(conn, &conn->co_TMBuf, "439 %s headers too large for overview\r\n",  conn->co_IHaveMsgId);
 	}
     } else if (msgidCount != 1 || msgidCtl || conn->co_IHaveMsgId == NULL ||
 	strcmp(msgid, conn->co_IHaveMsgId) != 0
@@ -729,8 +617,42 @@ NNFeedOverview(Connection *conn)
 	int skipped = 0;	/* groups skipped for a long name (D-334) */
 	int numbered = 0;	/* groups that gave the article a number,
 				   or would but for a long name */
-	int large = 0;		/* the record would be too long */
+	int large = 0;		/* the record would be too long to be read */
 
+
+	/*
+	 * if it is a control message, we don't really care what the newsgroups
+	 * line says.  instead, we cobble up "control.<type>" or just "control"
+	 *
+	 * <type> is the leading letters of the command, at most 63, in
+	 * small letters, as the feeder takes them for the group it adds
+	 * (ctlAdd() in util/diablo.c: keep the two the same).  This copy of
+	 * the value has no CR or LF (zallocStrTrim2()), and the feeder skips
+	 * them too, so a fold or a CR before the command, or a CR in it,
+	 * gives both the same letters.  Only a value that starts with no
+	 * letter differs: it is filed under "control" here, and the feeder
+	 * adds no group for it.  Nothing else of the value goes in: the name
+	 * is read as a list of groups below, where a comma would start
+	 * another one.
+	 */
+
+	if (conn->co_Flags & COF_WASCONTROL) {
+	    char cmsgtype[8 + 64] = "control.";	/* the letters and a NUL after it */
+	    const char *cptr;
+	    int i = 8;
+
+	    cptr = control;
+	    while (*cptr == ' ' || *cptr == '\t') {
+		cptr++;
+	    }
+	    while (i < sizeof(cmsgtype) - 1 && isalpha((unsigned char)*cptr))
+		cmsgtype[i++] = tolower((unsigned char)*cptr++);
+	    if (i == 8)
+		--i;			/* no letters: just "control" */
+	    cmsgtype[i] = '\0';
+	    zfreeStr(&conn->co_MemPool, &newsgroups);
+	    newsgroups = zallocStr(&conn->co_MemPool, cmsgtype);
+	}
 	if (DebugOpt)
 	    printf("Feed overview %s %s\n", msgid, newsgroups);
 
@@ -803,8 +725,33 @@ NNFeedOverview(Connection *conn)
 		++ngroup;
 	}
 
+	/*
+	 * The record is the same in each group that gave a number: the
+	 * article, and the Xref: line of these groups if it has none.  When
+	 * it is longer than GetOverRecord() takes, nothing is written and the
+	 * article is refused: no reader would find it.  Of a control message
+	 * only the headers count: it is executed also when its body makes the
+	 * record too long.  (The other modes of readerxover store no headers.)
+	 */
+	if (ANABase != NULL && DOpts.ReaderXOverMode == 1) {
+	    ArtNumAss *an;
+	    long long recLen = (conn->co_Flags & COF_WASCONTROL) ? line - art : artLen;
+
+	    if (xref == NULL) {
+		recLen += strlen("Xref: \r\n") +
+		    (DOpts.ReaderXRefHost ? strlen(DOpts.ReaderXRefHost) : 0);
+		for (an = ANABase; an; an = an->an_Next)
+		    recLen += snprintf(NULL, 0, " :%lld", an->an_ArtNo) + an->an_GroupLen;
+	    }
+	    large = (recLen > OVER_HMAPSIZE / 2);
+	}
+
+	/*
+	 * pass 2 - write the records
+	 */
+
 	err = 0;
-	for (group = newsgroups; *group; group = ngroup) {
+	for (group = newsgroups; *group && !large; group = ngroup) {
 	    char c;
 	    char whspc = 0;
 	    char *whspptr;
@@ -832,9 +779,7 @@ NNFeedOverview(Connection *conn)
 	    }
 
 	    r = WriteOverview(conn, ANABase, group, xref, art, artLen, msgid);
-	    if (r == OVER_SKIPPED_LARGE)
-		large = 1;
-	    if (r == OVER_SKIPPED_LONG || r == OVER_SKIPPED_LARGE)
+	    if (r == OVER_SKIPPED_LONG)
 		++skipped;
 	    else
 		err += r;
@@ -875,7 +820,7 @@ NNFeedOverview(Connection *conn)
 	 * cancel itself.
 	 */
 
-	if (supers && !err && numbered > skipped) {
+	if (supers && !err && !large && numbered > skipped) {
 	    size_t ml = msgid ? strlen(msgid) : 0;
 
 	    if (ml > 0 && strncmp(supers, msgid, ml) == 0 &&
@@ -892,7 +837,7 @@ NNFeedOverview(Connection *conn)
 		ExecuteSupersedes(conn, supers, msgid, art, artLen);
 	    }
 	}
-	if (conn->co_Flags & COF_WASCONTROL) {
+	if ((conn->co_Flags & COF_WASCONTROL) && !large) {
 	    if (DebugOpt)
 		printf("Control message: %s %s\n", msgid, newsgroups);
 	    LogCmd(conn, 'c', control);
@@ -902,7 +847,7 @@ NNFeedOverview(Connection *conn)
 	    ExecuteControl(conn, control, art, artLen);
 	}
 
-	if (!err && skipped > 0 && skipped == numbered) {
+	if (large || (!err && skipped > 0 && skipped == numbered)) {
 	    /*
 	     * D-334: every group that numbered the article has a name too
 	     * long for its overview files, so no record of it was written:
@@ -910,8 +855,8 @@ NNFeedOverview(Connection *conn)
 	     * RFC 4644 section 2.5, 439).  A crosspost with a group written
 	     * is taken (235/239).  A group whose over file name is too long
 	     * got no number in pass 1; the numbers given to groups whose data
-	     * file name was too long in pass 2 stay used.  The same for a
-	     * record that would be too long (large): it is so in each group.
+	     * file name was too long in pass 2 stay used, and so do those of
+	     * an article whose record would be too long (large).
 	     */
 	    const char *why = large ? "headers too large for overview" :
 		"group name too long for overview";
@@ -1346,16 +1291,6 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 
     if (artNo == 0)
 	return(0);
-
-    /*
-     * NNFeedOverview() has refused headers that are too large for the groups
-     * of the active file.  A group that was added since then is in the
-     * Xref: line of each group too: with it the record can be too long.
-     */
-    if (xref == NULL && DOpts.ReaderXOverMode == 1 &&
-	(conn->co_Flags & COF_WASCONTROL) == 0 &&
-	artLen + xtmpLen - 1 > OVER_HMAPSIZE / 2)
-	return(OVER_SKIPPED_LARGE);
 
     /*
      * XXX We should find some way to aggregate these into one log entry.
