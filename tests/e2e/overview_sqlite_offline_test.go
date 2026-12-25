@@ -373,10 +373,10 @@ func TestOfflineOverviewSQLiteShortGzip(t *testing.T) {
 		t.Fatalf("expected an overview extent smaller than 256 bytes, got %d", size)
 	}
 	database := filepath.Join(work, "short-gzip.sqlite")
-	if out := run("convert", "doverstore-export", database); !strings.Contains(out, "rows skipped") || !strings.Contains(out, "converted 2 groups and 1 rows") {
-		t.Fatalf("short gzip extent did not leave exactly one overview hole: %s", out)
+	if out := run("convert", "doverstore-export", database); strings.Contains(out, "rows skipped") || !strings.Contains(out, "converted 2 groups and 2 rows") {
+		t.Fatalf("expected both rows with a short gzip extent: %s", out)
 	}
-	if out := run("verify", "ovlegacy-test", database); !strings.Contains(out, "verified 2 groups and 1 rows") {
-		t.Fatalf("legacy reader did not verify the retained overview row: %s", out)
+	if out := run("verify", "ovlegacy-test", database); !strings.Contains(out, "verified 2 groups and 2 rows") {
+		t.Fatalf("legacy reader did not verify both overview rows: %s", out)
 	}
 }
