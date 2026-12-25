@@ -844,6 +844,7 @@ main(int ac, char **av)
 
 	if (PipeOpt) {
 	    fd = 0;
+	    fstat(fd, &CurSt);
 	} else {
 	    fd = open(CurrentBatchFile, O_RDWR | (RealTimeOpt ? O_CREAT : 0), 0600);
 	    if (fd < 0) {
@@ -895,12 +896,12 @@ main(int ac, char **av)
 			break;
 		    continue;
 		}
+		CurSt = st;
 		eNoBat = 0;
 	    }
 	    fprintf(stderr, "%s\n", CurrentBatchFile);
 	} /* pipeopt */
 
-	fstat(fd, &CurSt);
 	WouldHaveRefiled = 0;
 
 	Stats->SentStats.TimeStart = Stats->SentStats.DeltaStart =

@@ -530,8 +530,8 @@ QueueFiles(const char *spoolFile, int seq, int endSeq, int max, int *next)
 
     for (; seq < endSeq && count < max; ++seq) {
 	snprintf(path, sizeof(path), "%s.S%05d", spoolFile, seq);
-	if (stat(path, &st) == 0)
-	    ++count;
+	if (stat(path, &st) == 0 || errno != ENOENT)
+	    ++count;		/* after another error it may be there */
     }
     if (next != NULL)
 	*next = seq;
@@ -887,7 +887,8 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	    char numBuf[32];
 
 	    snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, use);
-	    if (stat(newFile, &st) < 0)
+	    /* after another error open() and the lock below decide */
+	    if (stat(newFile, &st) < 0 && errno == ENOENT)
 		continue;
 	    ++files;
 
