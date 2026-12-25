@@ -4565,7 +4565,7 @@ readline(int fd, char *buf, int size, time_t t)
 	n = read(fd, rbs->rb_Buf + rbs->rb_Len, sizeof(rbs->rb_Buf) - rbs->rb_Len);
 	if (n < 0 && !PipeOpt) {
 	    /*
-	     * One line for a file is enough: a realtime dnewslink opens the
+	     * One line for a file is enough: a realtime dnewslink reads the
 	     * same file again.  The input of -p is not a queue file of ours.
 	     */
 	    static ino_t logged;
@@ -4574,14 +4574,15 @@ readline(int fd, char *buf, int size, time_t t)
 
 	    /*
 	     * dl_logit() puts CurrentBatchFile before the text.  After a
-	     * rotation that is the new active file, not the one we read:
-	     * give the inode number then.
+	     * rotation, now or later, that is the new active file, not
+	     * the one we read: the inode number tells which one it is.
 	     */
 	    if (CurSt.st_ino == logged)
 		;
 	    else if (stat(CurrentBatchFile, &st) == 0 &&
 		st.st_dev == CurSt.st_dev && st.st_ino == CurSt.st_ino)
-		dl_logit("Cannot read the queue file: %s, keeping it", strerror(error));
+		dl_logit("Cannot read the queue file (inode %llu): %s, keeping it",
+		    (unsigned long long)CurSt.st_ino, strerror(error));
 	    else
 		dl_logit("Cannot read a queue file whose name has changed or cannot be checked (inode %llu): %s, keeping it",
 		    (unsigned long long)CurSt.st_ino, strerror(error));
