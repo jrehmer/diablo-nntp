@@ -215,6 +215,15 @@ main(int argc, char **argv) {
 	    Opened = 0;
 	    printf("New history\n");
 	    fflush(stdout);
+	    /* moved away: HistoryOpen() exits when the new one is not there yet */
+	    while (stat(HistoryFile, &st) != 0) {
+		if (errno != ENOENT && errno != EINTR) {
+		    fprintf(stderr, "Unable to look at %s: %s\n",
+			HistoryFile, strerror(errno));
+		    exit(1);
+		}
+		sleep(SleepTime);
+	    }
 	}
     }
 }
