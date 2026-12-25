@@ -352,7 +352,8 @@ func TestReaderFullSlotsRefusedLog(t *testing.T) {
 // leave descriptors for a reader: it waits for the slot and gets it.
 func TestReaderFullSlotsDelayedClose(t *testing.T) {
 	_, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: limitsAccess, NoStart: true, Config: oneSlot(nil)})
+	access := strings.Replace(limitsAccess, "access 127.0.0.6 rpall\n", "", 1)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access, NoStart: true, Config: oneSlot(nil)})
 	l := listenOn(t, s)
 	_, port, _ := net.SplitHostPort(s.Addr)
 	s.Proc = startOnListener(t, l, proc.Options{
@@ -364,7 +365,7 @@ func TestReaderFullSlotsDelayedClose(t *testing.T) {
 	}, s)
 
 	idle := openSessions(t, s, "127.0.0.1", 1)[0]
-	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.77")}, Timeout: testkit.Deadline()}
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.6")}, Timeout: testkit.Deadline()}
 	for range 90 {
 		nc, err := d.Dial("tcp", s.Addr)
 		if err != nil {
