@@ -2622,7 +2622,6 @@ again:
 			    CompressEligible++;
 			} else {
 			    int r;
-
 			    lockTempFiles();
 			    if ((r = diablo_minigzip(path)) == 0) {
 				CompressedFiles++;

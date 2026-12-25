@@ -273,13 +273,14 @@ func TestDexpireoverCompressGrownFile(t *testing.T) {
 		Config: map[string]string{"readerxrefslavehost": PathHost, "readergrouphash": "hierarchy"},
 		Files:  map[string]string{"dexpire.ctl": "*:x30:e4:F1:Z1\n"}})
 	ids := make([]string, 12)
-	feed := func(i int) {
-		ids[i] = msgID(t)
-		overviewLateIhave(t, s.dialFrom(t, PeerIP), ids[i], overviewLateXref(ids[i], "e2e.test", 100+i))
+	feed := func(numbers ...int) {
+		p := s.dialFrom(t, PeerIP)
+		for _, i := range numbers {
+			ids[i] = msgID(t)
+			overviewLateIhave(t, p, ids[i], overviewLateXref(ids[i], "e2e.test", 100+i))
+		}
 	}
-	for _, i := range []int{0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11} {
-		feed(i)
-	}
+	feed(0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11)
 	s.Proc.Stop()
 	data := filepath.Join(strings.TrimSpace(s.Run(t, "dpath", "group")), "e2e", "d.100.e2e.test")
 	if err := os.Truncate(data, 64<<20); err != nil {
