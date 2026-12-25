@@ -441,6 +441,31 @@ func TestServerNextAddressBind(t *testing.T) {
 			}
 		})
 	}
+	// The address that worked is remembered; then bind= changes to the other family. The only
+	// address that fits now does not answer, and has its 60 seconds.
+	t.Run("changed", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("needs a listener that drops SYNs (Linux, a full accept queue)")
+		}
+		t.Parallel()
+		st, spool := spoolStore(t)
+		port := spool.Port()
+		free6(t, port)
+		s, id := nextAddrReader(t, st, port, "", "::1", "127.0.0.1")
+		articleWithin(t, s, id, 45*time.Second)
+		silentListener6(t, port)
+		s.WriteFile(t, "dserver.hosts", fmt.Sprintf("%s\ts1p%d bind=::1\n", dualName, port))
+		n := spool.Accepted()
+		spool.Close()
+		spool = serveAt(t, fakeserver.Options{Addr: spool.Addr(), Store: st})
+		out := fmt.Sprintf("connect(%s) leaves out 127.0.0.1:%d: bind=::1 has no address of its family", dualName, port)
+		testkit.WaitFor(t, 60*time.Second, "the next connect()", func() bool { return countLog(s, out) > 0 })
+		time.Sleep(30 * time.Second)
+		if n != 1 || spool.Accepted() != 0 || countLog(s, "failed to bind") != 0 || countLog(s, "timed out") != 0 {
+			t.Errorf("127.0.0.1 got %d connections, then %d; want 1 and 0, and no failure within 30 s:\n%s",
+				n, spool.Accepted(), strings.Join(serverLog(s), "\n"))
+		}
+	})
 	t.Run("none", func(t *testing.T) {
 		t.Parallel()
 		st, spool := spoolStore(t)

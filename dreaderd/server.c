@@ -583,6 +583,22 @@ serverAddrNote(ServerHost *sh)
 }
 
 /*
+ * serverAddrFits() - whether bind= has an address of the family of ai.
+ *		      Without bind= every address fits.
+ */
+static int
+serverAddrFits(ServerHost *sh, struct addrinfo *ai)
+{
+    struct addrinfo *src;
+
+    for (src = sh->sh_Src; src != NULL; src = src->ai_next) {
+	if (src->ai_family == ai->ai_family)
+	    return(1);
+    }
+    return(sh->sh_BindInfo == NULL);
+}
+
+/*
  * nextServerAddr() - ai, or the first address after it that is still to be
  *		      tried: not sh_First, which was the first one, and one
  *		      with a bind= address of its family.  One without is
@@ -592,17 +608,12 @@ serverAddrNote(ServerHost *sh)
 static struct addrinfo *
 nextServerAddr(ServerHost *sh, struct addrinfo *ai)
 {
-    struct addrinfo *src;
     const char *st;
 
     for (; ai != NULL; ai = ai->ai_next) {
 	if (ai == sh->sh_First)
 	    continue;
-	for (src = sh->sh_Src; src != NULL; src = src->ai_next) {
-	    if (src->ai_family == ai->ai_family)
-		break;
-	}
-	if (src != NULL || sh->sh_BindInfo == NULL)
+	if (serverAddrFits(sh, ai))
 	    break;
 	if (sh->sh_Count > 1) {
 	    st = NetAddrToSt(0, ai->ai_addr, 1, 1, 1);
@@ -789,6 +800,10 @@ AddServer(char *bindinfo, int txbufsize, int rxbufsize, const char *host, int ty
 	}
 	sh->sh_Src = ai;
     }
+
+    /* bind= can be another one than at the last connection */
+    if (sh->sh_First != NULL && !serverAddrFits(sh, sh->sh_First))
+	sh->sh_First = NULL;
 
     /* when bind= fits none of them, the first one fails and says so */
     sh->sh_Left = nextServerAddr(sh, sh->sh_Dst);
