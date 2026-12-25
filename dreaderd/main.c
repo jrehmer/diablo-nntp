@@ -188,6 +188,7 @@ static DnsQList DnsQNew = { NULL, &DnsQNew.ql_Head, 0, 0 };
  */
 static DnsQList SlotQ = { NULL, &SlotQ.ql_Head, 0, 0 };
 static int SlotWaited;		/* readers that came here since SlotQTick() logged */
+static int SlotRefused;		/* ... that got a 400 instead */
 static int DnsQFdCap;		/* queue new connections only below this fd */
 static int DnsQAuthFdCap;	/* queue AUTHINFO logins only below this fd */
 static double ListenPauseUntil;	/* MonoMs(): listeners off until then */
@@ -201,7 +202,8 @@ static double ListenPauseUntil;	/* MonoMs(): listeners off until then */
 #define DQR_NOFD	8	/* hand-back arrived without its fd	*/
 #define DQR_INFLIGHT	9	/* fd pass to a reader: ETOOMANYREFS	*/
 #define DQR_READER	10	/* waited readerdnswait for its reader	*/
-#define DQR_N		11	/* reasons are 1..10; 0 = admitted */
+#define DQR_SLOT	11	/* no reader slot, may not wait for one	*/
+#define DQR_N		12	/* reasons are 1..11; 0 = admitted */
 static void DnsRefuseLog(int r);
 static void DnsQInitLimits(void);
 static int IsAuthRefusal(const char *s);
@@ -1381,7 +1383,8 @@ main(int ac, char **av)
 	    {
 		/* wait3() follows the fork loops. Return soon to replace a lost worker. */
 		int ms = (retryReaders || DnsQAuth.ql_Head ||
-			  DnsQNew.ql_Head || SlotWaited || ReaderOutLen) ?
+			  DnsQNew.ql_Head || SlotWaited || SlotRefused ||
+			  ReaderOutLen) ?
 			250 : 10 * 1000;
 
 		if (ReaderOutBackoff && ms > READEROUT_BACKOFF_MS)
@@ -2172,6 +2175,9 @@ DnsRefuseText(int r, char *buf, size_t len)
 	snprintf(buf, len, "connect: reader did not take the connection in %d seconds - rejecting connection",
 	    DOpts.ReaderDnsWait);
 	break;
+    case DQR_SLOT:
+	snprintf(buf, len, "All reader slots are taken and no more readers may wait for one - rejecting connection");
+	break;
     default:
 	snprintf(buf, len, "reader handed back a connection without its descriptor (descriptor limit?)");
 	break;
@@ -2753,19 +2759,14 @@ SlotQAdd(ForkDesc *desc, const DnsRes *dres)
     res.dr_Lookup = dres->dr_Lookup;
     memcpy(res.dr_RevHost, dres->dr_RevHost, sizeof(res.dr_RevHost));
     res.dr_LookupAddr = dres->dr_LookupAddr;
-    if (!DnsQAdd(&SlotQ, desc->d_FdPend, (void *)&desc->d_SaveRSin, &res, 1))
-	return(0);
-    if (SlotWaited++ == 0)
-	logit(LOG_NOTICE, "all %d reader slots are taken, new readers wait for one",
-	    NumReaderForks * DOpts.ReaderThreads);
-    return(1);
+    return(DnsQAdd(&SlotQ, desc->d_FdPend, (void *)&desc->d_SaveRSin, &res, 1));
 }
 
 /*
  * select() watches the clients in SlotQ too, so that one that goes away
- * leaves the queue at once.  One that has sent something keeps its place and
- * is not watched any more: what it sent stays unread, so select() would
- * return for it every time.  Returns the first argument for select().
+ * leaves the queue at once.  One that has sent something is not watched any
+ * more: what it sent stays unread, so select() would return for it every
+ * time.  SlotQTick() looks after it.  Returns the first argument for select().
  */
 static int
 SlotQWatch(fd_set *rfds)
@@ -2808,27 +2809,82 @@ SlotQGone(fd_set *rfds)
 }
 
 /*
- * When dreaderd exits, the clients in SlotQ get a 400.  Else log once that
- * there are free slots again: when none was missing for 10 seconds, so a
- * server that is just about full does not fill its log.
+ * Has this client closed its connection, although something it sent is still
+ * unread?  poll() tells with POLLRDHUP on Linux and FreeBSD.  illumos has the
+ * flag, but reports it only once everything is read, and other systems do not
+ * have it: there only a reset is seen, and such a client waits for
+ * SLOTQ_SENT_MS at most, so that a closed one does not keep its place.
+ */
+#if defined(POLLRDHUP) && !defined(__sun)
+#define SLOTQ_SENT_MS	0	/* no limit */
+#else
+#define SLOTQ_SENT_MS	(60 * 1000)
+#endif
+
+static int
+ClientClosed(int fd)
+{
+    struct pollfd pfd;
+
+    pfd.fd = fd;
+#if defined(POLLRDHUP) && !defined(__sun)
+    pfd.events = POLLRDHUP;
+#else
+    pfd.events = 0;		/* POLLHUP and POLLERR need no request */
+#endif
+    pfd.revents = 0;
+    return(poll(&pfd, 1, 0) > 0 && pfd.revents != 0);
+}
+
+/*
+ * Go through SlotQ, ten times a second at most.  When dreaderd exits or is
+ * paused (drcmd pause), all clients get a 400, as a new one does.  Those that
+ * have sent something are dropped once they have closed.
+ *
+ * Log once that there are free slots again: when none was missing for 10
+ * seconds, so a server that is just about full does not fill its log.
  */
 static void
 SlotQTick(double now)
 {
+    static double looked;
     static double missing;	/* MonoMs(): no slot was free then */
+    DnsQ **pdq = &SlotQ.ql_Head;
+    DnsQ *dq;
 
-    while (Exiting && SlotQ.ql_Head != NULL) {
-	DnsTooBusy(SlotQ.ql_Head->dq_Fd);
-	DnsQRemove(&SlotQ, &SlotQ.ql_Head);
+    if (Exiting || PausedCount || now - looked >= 100) {
+	looked = now;
+	while ((dq = *pdq) != NULL) {
+	    if (Exiting || PausedCount) {
+		char errbuf[1024];
+
+		ReplyLine(errbuf, sizeof(errbuf), DOpts.NewsAdmin, "",
+			"400 %s: Server is temporarily unavailable, please try later",
+			DOpts.ReaderHostName);
+		WriteBestEffort(dq->dq_Fd, errbuf, strlen(errbuf));
+		close(dq->dq_Fd);
+		++FailCount;
+	    } else if (dq->dq_Sent && ClientClosed(dq->dq_Fd)) {
+		close(dq->dq_Fd);
+	    } else if (dq->dq_Sent && SLOTQ_SENT_MS != 0 &&
+			now - dq->dq_When >= SLOTQ_SENT_MS) {
+		DnsTooBusy(dq->dq_Fd);
+	    } else {
+		pdq = &dq->dq_Next;
+		continue;
+	    }
+	    DnsQRemove(&SlotQ, pdq);
+	}
     }
-    if (SlotWaited == 0)
+    if (SlotWaited == 0 && SlotRefused == 0)
 	return;
     if (SlotQ.ql_Head != NULL || !ReaderSlotsFree()) {
 	missing = now;
     } else if (now - missing >= 10 * 1000) {
-	logit(LOG_NOTICE, "reader slots are free again, %d readers had to wait for one",
-	    SlotWaited);
+	logit(LOG_NOTICE, "reader slots are free again: %d readers had to wait for one, %d got a 400",
+	    SlotWaited, SlotRefused);
 	SlotWaited = 0;
+	SlotRefused = 0;
     }
 }
 
@@ -2838,7 +2894,8 @@ DnsQueueRun(void)
     double now;
 
     DnsRefuseFlush();
-    if (DnsQAuth.ql_Head == NULL && DnsQNew.ql_Head == NULL && SlotWaited == 0)
+    if (DnsQAuth.ql_Head == NULL && DnsQNew.ql_Head == NULL &&
+	    SlotWaited == 0 && SlotRefused == 0)
 	return;
     now = MonoMs();
     DnsQExpire(&DnsQAuth, now);
@@ -3352,6 +3409,7 @@ HandleDnsThread(ForkDesc *desc)
     const char *vsname = "-";	/* only known once SetAuthDetails() ran */
     char errbuf[1024], *p;
     int noslot = 0;		/* a new client, and there is no reader slot */
+    int logged = 0;		/* its refusal is logged already */
     int r;
 #ifdef READER_BAN_LISTS
     int bantime;
@@ -3544,11 +3602,18 @@ HandleDnsThread(ForkDesc *desc)
 		reader = PickReader(THREAD_FEEDER);
 	    dres.dr_Flags |= DF_FEEDONLY;
 	} else if (noslot) {
+	    if (SlotWaited == 0 && SlotRefused == 0)
+		logit(LOG_NOTICE, "all %d reader slots are taken",
+		    NumReaderForks * DOpts.ReaderThreads);
 	    if (SlotQAdd(desc, &dres)) {
+		++SlotWaited;
 		desc->d_FdPend = -1;
 		--NumActive;
 		return;
 	    }
+	    ++SlotRefused;
+	    DnsRefuseLog(DQR_SLOT);	/* not one line for each */
+	    logged = 1;
 	} else {
 	    reader = FindLeastUsedThread(THREAD_READER, DOpts.ReaderThreads, 0, &RandCounter, -1, NULL, NULL);
 	    if (reader != NULL && reader->d_OutQ != NULL)
@@ -3781,7 +3846,7 @@ HandleDnsThread(ForkDesc *desc)
 
     if (error1 != NULL) {
 	PendingClose *pc;
-	if ((dres.dr_Flags & DF_QUIET) == 0) {
+	if ((dres.dr_Flags & DF_QUIET) == 0 && !logged) {
 	    logit(
 		LOG_NOTICE, 
 		"connection to %s from %s%s%s (%s) rejected: %s", 
@@ -3793,8 +3858,12 @@ HandleDnsThread(ForkDesc *desc)
 		error2
 	    );
 	}
-	/* the number of those without a slot has no limit but descriptors */
-	if (!DelayedClose || (noslot && desc->d_FdPend >= DnsQFdCap)) {
+	/*
+	 * Clients without a slot are not limited in number by the slots:
+	 * they are held back only on the lower half of the descriptors for
+	 * new connections.  The rest is for the readers that wait for a slot.
+	 */
+	if (!DelayedClose || (noslot && desc->d_FdPend >= DnsQFdCap / 2)) {
 	    WriteBestEffort(desc->d_FdPend, error1, strlen(error1));
 	    close(desc->d_FdPend);
 	    desc->d_FdPend = -1;
