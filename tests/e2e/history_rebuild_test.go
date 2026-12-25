@@ -851,7 +851,6 @@ metaspool m0
 end
 metaspool m3
     spool 03
-    reallocint 1h
 end
 metaspool m4
     spool 04
@@ -886,22 +885,11 @@ func rebuildSpoolsSite(t *testing.T) (s *Site, ids, files map[string]string) {
 
 // TestHistoryRebuildSpooldirs (D-562): a spool object with spooldirs has its directories below
 // N.xx. diloadfromspool -a, -S and -Q -a find the articles there, and -tb and -te apply to
-// them; dreadart then finds each article through the new history. Both can be local time (D-603),
-// here with summer time from 60 days ago on, an hour ahead of UTC. -tb then goes back by two times
-// the longest reallocint, the hour of m3, and 9 minutes.
+// them; dreadart then finds each article through the new history.
 func TestHistoryRebuildSpooldirs(t *testing.T) {
 	s, ids, files := rebuildSpoolsSite(t)
 	hist := filepath.Join(s.Dir, "dhistory")
 	day := filepath.Base(filepath.Dir(files["04"]))
-	var slot int64
-	if _, err := fmt.Sscanf(day, "D.%x", &slot); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Unix(slot*60, 0).UTC()
-	s.Env = append(s.Env, fmt.Sprintf("TZ=XST0XDT-1,J%d,J%d", (now.YearDay()+305)%365+1, (now.YearDay()+60)%365+1))
-	local := func(minutes int) string {
-		return now.Add(time.Hour + time.Duration(minutes)*time.Minute).Format("200601021504")
-	}
 	for _, c := range []struct {
 		name string
 		args []string
@@ -911,8 +899,6 @@ func TestHistoryRebuildSpooldirs(t *testing.T) {
 		{"one object", []string{"-S", "4"}, []string{"04", "04b"}},
 		{"one object without spooldirs", []string{"-S", "3"}, []string{"03"}},
 		{"a time", []string{"-S", "4", "-tb", day, "-te", day}, []string{"04"}},
-		{"since a local time", []string{"-S", "4", "-tb", local(125)}, []string{"04"}},
-		{"until a local time", []string{"-S", "4", "-te", local(-1)}, []string{"04b"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			os.Remove(hist)
@@ -936,6 +922,63 @@ func TestHistoryRebuildSpooldirs(t *testing.T) {
 		if want := fmt.Sprintf("SOUT\t%s\t0,", files[k]); exit != 0 || !strings.Contains(stdout, want) || !strings.Contains(stdout, id) {
 			t.Errorf("diloadfromspool -Q -a (exit status %d) has no line %q...", exit, want)
 		}
+	}
+}
+
+// TestHistoryRebuildTimes (D-603): the spool directories that -tb and -te take for a time. It is
+// local time; of an hour that comes twice, -tb takes the first one and -te the last. -tb then goes
+// back by two times the longest reallocint, that of m1 or the 10 minutes of m0, and 9 minutes. With
+// a time that does not exist, or a start after the end, nothing is listed and no history is made.
+func TestHistoryRebuildTimes(t *testing.T) {
+	const chicago, noon = "CST6CDT,M3.2.0,M11.1.0", "-tb 202612251210 -te 202612251210"
+	ctl := func(reallocint string) string {
+		return "spool 00\n    minfree 1m\nend\nmetaspool m0\n    spool 00\nend\nmetaspool m1\n    spool 00\n    reallocint " + reallocint + "\nend\nexpire * m0\n"
+	}
+	s := NewSite(t, SiteOptions{NoStart: true, SpoolCtl: ctl("10m"), Setup: func(tb testing.TB, s *Site) {
+		for _, d := range strings.Fields("07011630 07011640 07011700 07011710 11010550 11010640 11010720 11010740 12251000 12251010 12251140 12251150 12251210 12251220") {
+			at, err := time.Parse("200601021504", "2026"+d)
+			if err != nil {
+				tb.Fatal(err)
+			}
+			rebuildWrite(tb, s, fmt.Sprintf("D.%08x/B.0001", at.Unix()/60), rebuildArt(rebuildText(msgID(tb)), false))
+		}
+	}})
+	for _, c := range []struct{ name, zone, reallocint, args, want string }{
+		{"summer time", chicago, "10m", "-tb 202607011205 -te 202607011205", "07011640 07011700"},
+		{"winter time in Dublin", "IST-1GMT0,M10.5.0,M3.5.0/1", "10m", noon, "12251150 12251210"},
+		{"an hour that comes twice", chicago, "10m", "-tb 202611010130 -te 202611010130", "11010640 11010720"},
+		{"a skipped start", chicago, "10m", "-tb 202603080230", "There is no such local time: 202603080230\n"},
+		{"a skipped end", chicago, "10m", "-te 202603080230", "There is no such local time: 202603080230\n"},
+		{"30 February", "UTC0", "10m", "-tb 202602301210", "There is no such local time: 202602301210\n"},
+		{"start after the end", "UTC0", "10m", "-tb 202612251220 -te 202612251210", "The time of -tb is after the time of -te\n"},
+		{"reallocint 5m", "UTC0", "5m", noon, "12251150 12251210"},
+		{"reallocint 1h", "UTC0", "1h", noon, "12251010 12251140 12251150 12251210"},
+		{"reallocint 12500d", "UTC0", "12500d", noon, "07011630 07011640 07011700 07011710 11010550 11010640 11010720 11010740 12251000 12251010 12251140 12251150 12251210"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s.WriteFile(t, "dspool.ctl", ctl(c.reallocint))
+			env := s.Env
+			defer func() { s.Env = env }()
+			s.Env = append(s.Env[:len(env):len(env)], "TZ="+c.zone)
+			args := append(strings.Fields(c.args), "-a")
+			stdout, got, exit := rebuildRun(t, s, s.Dir, append(args, "-Q")...)
+			failed := got != ""
+			for _, l := range strings.Split(stdout, "\n") {
+				var d int64
+				if _, err := fmt.Sscanf(l, "SOUT D.%x/", &d); err == nil {
+					got += " " + time.Unix(d*60, 0).UTC().Format("01021504")
+				}
+			}
+			if got = strings.TrimPrefix(got, " "); got != c.want || (exit == 1) != failed {
+				t.Errorf("exit status %d, got %q, want %q", exit, got, c.want)
+			}
+			if failed {
+				_, _, exit = rebuildRun(t, s, s.Dir, args...)
+				if _, err := os.Stat(filepath.Join(s.Dir, "dhistory")); exit != 1 || err == nil {
+					t.Errorf("without -Q: exit status %d, want 1 and no history", exit)
+				}
+			}
+		})
 	}
 }
 

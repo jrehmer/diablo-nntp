@@ -97,7 +97,7 @@ Usage(void)
 }
 
 uint32
-timeConv(char *tstr)
+timeConv(char *tstr, int last)
 {
     if (tstr == NULL || (strlen(tstr) != 12 && strlen(tstr) != 10)) {
 	fprintf(stderr, "Invalid time specification for -t option\n");
@@ -113,8 +113,9 @@ timeConv(char *tstr)
 	}
 	return(t);
     } else {
-	struct tm tm;
-	time_t t;
+	struct tm tm, lt;
+	time_t n, t = -1;
+	int i;
 
 	bzero(&tm, sizeof(tm));
 	if (strptime(tstr, "%Y%m%d%H%M", &tm) == NULL) {
@@ -122,8 +123,23 @@ timeConv(char *tstr)
 	    fprintf(stderr, "Must be yyyymmddhhmm or D.nnnnnnnn\n");
 	    Usage();
 	}
-	tm.tm_isdst = -1;	/* local time, be it summer time or not */
-	t = mktime(&tm);
+	/*
+	 * This is local time.  The clock can skip it, or show it twice: then
+	 * -tb takes the first one and -te the last.  What mktime() does there
+	 * depends on the system, so look through the day before and after it.
+	 */
+	lt = tm;
+	n = mktime(&lt) - 24 * 60 * 60;
+	for (i = 0; i <= 48 * 60 && (last || t == -1); ++i, n += 60) {
+	    lt = *localtime(&n);
+	    if (lt.tm_mday == tm.tm_mday && lt.tm_hour == tm.tm_hour &&
+						lt.tm_min == tm.tm_min)
+		t = n;
+	}
+	if (t < 0) {
+	    fprintf(stderr, "There is no such local time: %s\n", tstr);
+	    exit(1);
+	}
 	return((uint32)(t / 60));
     }
 }
@@ -213,11 +229,11 @@ main(int ac, char **av)
 		    if (*ptr == 'b') {
 			ptr++;
 			ptr = *ptr ? ptr : av[++i];
-			GmtStart = timeConv(ptr);
+			GmtStart = timeConv(ptr, 0);
 			startIsTime = (*ptr != 'D');
 		    } else if (*ptr == 'e') {
 			ptr++;
-			GmtEnd = timeConv(*ptr ? ptr : av[++i]);
+			GmtEnd = timeConv(*ptr ? ptr : av[++i], 1);
 		    } else {
 			fprintf(stderr, "Invalid option: %s\n", &ptr[-2]);
 			Usage();
@@ -259,6 +275,11 @@ main(int ac, char **av)
 	    flags &= ~HGF_NOSEARCH;
     }
 
+    if (GmtEnd != 0 && GmtStart > GmtEnd) {
+	fprintf(stderr, "The time of -tb is after the time of -te\n");
+	exit(1);
+    }
+
     LoadSpoolCtl(0, 1);
 
     /*
@@ -272,7 +293,7 @@ main(int ac, char **av)
 
 	for (ms = MetaSpools; ms != NULL; ms = ms->ms_Next)
 	    r = (ms->ms_ReAllocInterval > r) ? ms->ms_ReAllocInterval : r;
-	r = 2 * r / 60 + 9;
+	r = r / 30 + 9;		/* minutes, for two of them */
 	GmtStart = (GmtStart > r) ? GmtStart - r : 0;
     }
 

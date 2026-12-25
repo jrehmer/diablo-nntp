@@ -161,10 +161,18 @@ What is said above about the top, N.xx and the spool object goes for a file too.
 .PP
 Only scan spool directories from (\-tb) or until (\-te) this time,
 given as yyyymmddhhmm in local time or as a spool directory name D.nnnnnnnn.
-A connection stores for one reallocint (see dspool.ctl) in the directory of the
-time at which it began to, so an article can be in a directory that is older
-than the time at which it came: up to 20 minutes with the default of 10.
-\-tb with a time goes back far enough to find it, with a name it starts there.
+.PP
+An article can be in a spool directory that is older than its arrival.  With the
+default reallocint of 10 minutes (see dspool.ctl) that is up to 20 minutes.  So
+\-tb with a time starts at an older directory.  It goes back by two times the
+longest reallocint in the current dspool.ctl, also with \-S, plus 9 minutes.
+\-tb with a directory name starts exactly at that directory.  If reallocint was
+longer when the articles came, give the name of an older directory.  A directory
+is scanned whole, so some articles from before \-tb or after \-te are taken too.
+.PP
+When summer time ends, an hour comes twice.  \-tb takes the first one, \-te the
+last.  A time that the clock skips is an error.  A \-tb after \-te is an error
+too.
 .PP
 .B \-C diablo.config
 .PP
