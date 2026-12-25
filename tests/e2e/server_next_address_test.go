@@ -478,8 +478,8 @@ func TestServerNextAddressGreetsAndCloses(t *testing.T) {
 
 // TestServerNextAddressBadAnswer: the first address refuses; the server at the second one
 // greets, answers the first command and then has no good answer to ARTICLE: 400 or 502 and a
-// close, a close without an answer, or a part of the article, of which the client has got a line
-// already, and a close. It gets its first request at once, or after a minute without one, when
+// close, a close without an answer (also when it takes 12 seconds for the first command), or a part
+// of the article, of which the client has got a line already, and a close. It gets its first request at once, or after a minute without one, when
 // dreaderd has remembered its address. Expected: a server is up at the first address by then, and
 // the connection after the one that failed goes there (after a close without an answer the same
 // request is asked once more at the second one), so a client gets the article. Fails on main: the
@@ -488,12 +488,14 @@ func TestServerNextAddressBadAnswer(t *testing.T) {
 	for _, quiet := range []time.Duration{0, 60 * time.Second} {
 		for _, c := range []struct {
 			name, answer string
-			conns        int // connections to the bad server, at most
+			conns        int           // connections to the bad server, at most
+			slow         time.Duration // how long it takes for the first command
 		}{
-			{"400", "400 going down\r\n", 1},
-			{"502", "502 no access\r\n", 1},
-			{"nothing", "", 2},
-			{"a part", "220 0 %[1]s article\r\nPath: x\r\nNewsgroups: e2e.test\r\nMessage-ID: %[1]s\r\nSubject: a part\r\n\r\nthe first line\r\n", 1},
+			{"400", "400 going down\r\n", 1, 0},
+			{"502", "502 no access\r\n", 1, 0},
+			{"nothing", "", 2, 0},
+			{"nothing, slow set-up", "", 2, 12 * time.Second},
+			{"a part", "220 0 %[1]s article\r\nPath: x\r\nNewsgroups: e2e.test\r\nMessage-ID: %[1]s\r\nSubject: a part\r\n\r\nthe first line\r\n", 1, 0},
 		} {
 			t.Run(fmt.Sprintf("%s after %v", c.name, quiet), func(t *testing.T) {
 				t.Parallel()
@@ -516,6 +518,7 @@ func TestServerNextAddressBadAnswer(t *testing.T) {
 							}
 							return
 						}
+						f.Sleep(c.slow)
 						_ = f.WriteLines("500 what?")
 					}
 				}})

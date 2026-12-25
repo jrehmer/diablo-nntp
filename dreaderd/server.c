@@ -79,7 +79,7 @@ static int PostServersAway;
  * worked is tried first the next time (sh_Good), while the name still leads
  * to it: a client would otherwise wait for the dead address again whenever
  * the connection is lost.  An address has worked when its connection is still
- * in order CONNECT_WAIT seconds after the greeting (NNServerIdle()): neither
+ * in order CONNECT_WAIT seconds after its set-up (NNServerIdle()): neither
  * the greeting nor an answer is enough, as a server can close after them.  A
  * request that fails on it makes it forgotten again (forgetServerAddr()).
  * Without such an address the next connection begins with the resolver's
@@ -1621,6 +1621,11 @@ NNServerStart(Connection *conn)
 {
     conn->co_Desc->d_Count = 0;
     conn->co_Flags &= ~(COF_INPROGRESS|COF_ININIT);
+    /*
+     * checkSetupTime() is done with it.  From now on it is for NNServerIdle():
+     * a request that waits goes out first, however long the set-up took.
+     */
+    conn->co_SessionStartTime = time(NULL);
 
     if (conn->co_Desc->d_Type ==  THREAD_SPOOL)
 	--NReadServAct;
