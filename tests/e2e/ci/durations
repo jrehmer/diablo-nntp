@@ -1171,6 +1171,7 @@ TestReaderExitRefusesNothing 1.00
 TestReaderForksZeroTakesFeeds 0.36
 TestReaderGeneralLogOwner 0.00
 TestReaderPipedLogKept 1.20
+TestStartWithoutUserChange 5.00
 TestReaderGroupsHeaderDotLine 2.25
 TestReaderLargeArtnums 0.30
 TestReaderLargeArtnumsAlias 0.14
@@ -1318,6 +1319,8 @@ TestReaderPerlAuthFullCode 0.08
 TestReaderPidsFromLog 0.00
 TestReaderPipedGeneralLogProgramEnds 12.85
 TestReaderLogProgramNoSocket 10.80
+TestReaderLogProgramNoPair 2.00
+TestReaderDetachedLogProgram 15.00
 TestReaderPost 0.05
 TestReaderPostBareLFHeaders 0.07
 TestReaderPostBytesCountedOnce 0.27

@@ -3,6 +3,8 @@ package e2e
 // Daemons that root starts, and their logs. The tests with giveToNews() need root: CI skips them.
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -113,12 +115,208 @@ func wantNewsLog(t *testing.T, uid int, read func() ([]string, string)) {
 		return strings.Contains(log, "Listening on")
 	})
 	uids, _ := read()
+	if err := onlyNews(uids, uid); err != nil {
+		t.Error(err)
+	}
+}
+
+// onlyNews checks the uids that the log program has noted: at least one, and all are news.
+func onlyNews(uids []string, uid int) error {
+	if len(uids) == 0 {
+		return errors.New("the log program has not noted who runs it")
+	}
 	for _, u := range uids {
 		if u != strconv.Itoa(uid) {
-			t.Errorf("the log program ran as uid %s, want news (%d) only: %v", u, uid, uids)
-			break
+			return fmt.Errorf("the log program ran as uid %s, want news (%d) only: %v", u, uid, uids)
 		}
 	}
+	return nil
+}
+
+// TestOnlyNews: the check above fails without a uid and with another one.
+func TestOnlyNews(t *testing.T) {
+	for _, c := range []struct {
+		uids []string
+		ok   bool
+	}{{nil, false}, {[]string{"9"}, true}, {[]string{"9", "9"}, true}, {[]string{"9", "0"}, false}} {
+		if err := onlyNews(c.uids, 9); (err == nil) != c.ok {
+			t.Errorf("%v: %v, want ok %v", c.uids, err, c.ok)
+		}
+	}
+}
+
+// noNewsSource makes a daemon believe that root runs it, unless $NOTROOT is set, and refuses the
+// change to the group news. The lines for syslog go to the file $SYSLOGFILE, and with LOG_PERROR to
+// the terminal as well.
+const noNewsSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <syslog.h>
+#include <unistd.h>
+#include <grp.h>
+
+static int perr;
+
+uid_t geteuid(void)
+{
+	return getenv("NOTROOT") ? getuid() : 0;
+}
+
+#if defined(__linux__)
+int setgroups(size_t n, const gid_t *g)
+#else
+int setgroups(int n, const gid_t *g)
+#endif
+{
+	(void)n;
+	(void)g;
+	errno = EPERM;
+	return -1;
+}
+
+void openlog(const char *ident, int opt, int facility)
+{
+	(void)ident;
+	(void)facility;
+#ifdef LOG_PERROR
+	perr = (opt & LOG_PERROR) != 0;
+#endif
+}
+
+void vsyslog(int pri, const char *fmt, va_list va)
+{
+	char buf[2048];
+	int fd;
+
+	(void)pri;
+	vsnprintf(buf, sizeof(buf) - 1, fmt, va);
+	strcat(buf, "\n");
+	if ((fd = open(getenv("SYSLOGFILE"), O_WRONLY | O_CREAT | O_APPEND, 0644)) >= 0) {
+		if (write(fd, buf, strlen(buf)) < 0)
+			_exit(99);
+		close(fd);
+	}
+	if (perr && write(2, buf, strlen(buf)) < 0)
+		_exit(99);
+}
+
+void syslog(int pri, const char *fmt, ...)
+{
+	va_list va;
+
+	va_start(va, fmt);
+	vsyslog(pri, fmt, va);
+	va_end(va);
+}
+
+#if defined(__GLIBC__)
+void __vsyslog_chk(int pri, int flag, const char *fmt, va_list va)
+{
+	(void)flag;
+	vsyslog(pri, fmt, va);
+}
+
+void __syslog_chk(int pri, int flag, const char *fmt, ...)
+{
+	va_list va;
+
+	(void)flag;
+	va_start(va, fmt);
+	vsyslog(pri, fmt, va);
+	va_end(va);
+}
+#endif
+`
+
+// TestStartWithoutUserChange (D-580): root starts a daemon, and the change to the user news fails.
+// The daemon does not start, and the reason is once in syslog, whatever path_generallog is, and at
+// most once on the terminal: with -d once, without it only from dreaderd, whose start waits for the
+// result. When something else fails, path_generallog NONE stays quiet: a port that is taken is told
+// on the terminal only.
+func TestStartWithoutUserChange(t *testing.T) {
+	so := preloadShim(t, "nonews", noNewsSource)
+	run := func(t *testing.T, daemon, generallog, addr string, debug, root bool) (terminal, syslog string) {
+		t.Helper()
+		s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"path_generallog": generallog}})
+		if daemon == "dreaderd" {
+			_, spool := spoolStore(t)
+			s = NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true, Config: map[string]string{"path_generallog": generallog}})
+		}
+		if addr == "" {
+			addr = s.Addr
+		}
+		args := []string{"-p", PathHost, "-h", PathHost, "-P", addr}
+		if debug {
+			args = append([]string{"-d"}, args...)
+		}
+		if daemon == "diablo" {
+			args = append(args, "server")
+		}
+		file := filepath.Join(s.Dir, "syslog")
+		cmd := exec.Command(filepath.Join(s.Bin, daemon), args...)
+		cmd.Dir = s.Dir
+		cmd.Env = append(append(os.Environ(), s.Env...), lockFaultEnv(so), "SYSLOGFILE="+file)
+		if !root {
+			cmd.Env = append(cmd.Env, "NOTROOT=1")
+		}
+		out, code := runInit(t, cmd)
+		if detached := daemon == "diablo" && !debug; (code == 0) != detached {
+			t.Errorf("exit %d\n%s", code, out)
+		}
+		for i := 0; i < 50 && root; i++ { // diablo has detached and may still be at work
+			if b, _ := os.ReadFile(file); len(b) > 0 {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		time.Sleep(200 * time.Millisecond) // for a second line
+		b, _ := os.ReadFile(file)
+		return out, string(b)
+	}
+	const reason = "news" // "supplementary groups to news", or no such user or group
+	for _, daemon := range []string{"diablo", "dreaderd"} {
+		for _, generallog := range []string{"NONE", "%s/general.log"} {
+			for _, debug := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s %s debug %v", daemon, strings.TrimPrefix(generallog, "%s/"), debug), func(t *testing.T) {
+					terminal, syslog := run(t, daemon, generallog, "", debug, true)
+					lines := func(s string) (n int) {
+						for _, l := range strings.Split(s, "\n") {
+							if strings.Contains(l, reason) && !strings.Contains(l, "news@") {
+								n++
+							}
+						}
+						return n
+					}
+					wantTerminal := 1
+					if daemon == "diablo" && !debug {
+						wantTerminal = 0
+					}
+					if n := lines(syslog); n != 1 {
+						t.Errorf("%d lines in syslog, want 1:\n%s", n, syslog)
+					}
+					if n := lines(terminal); n != wantTerminal {
+						t.Errorf("%d lines on the terminal, want %d:\n%s", n, wantTerminal, terminal)
+					}
+				})
+			}
+		}
+	}
+	t.Run("diablo NONE, port taken", func(t *testing.T) {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		terminal, syslog := run(t, "diablo", "NONE", l.Addr().String(), true, false)
+		if strings.Count(terminal, "bind: ") != 1 || syslog != "" {
+			t.Errorf("want the reason once on the terminal and nothing in syslog\nterminal:\n%s\nsyslog:\n%s", terminal, syslog)
+		}
+	})
 }
 
 // TestReaderRootStartLogsAsNews (D-580): a dreaderd that root starts opens its general log after

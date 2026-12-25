@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -50,15 +51,33 @@ func TestFeederPipedLogsKept(t *testing.T) {
 	}
 }
 
+// noSndbufSource refuses every size of a send buffer, as other systems do for one that is too big.
+const noSndbufSource = `#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <sys/socket.h>
+
+int setsockopt(int fd, int level, int name, const void *val, socklen_t len)
+{
+	static int (*real)(int, int, int, const void *, socklen_t);
+
+	if (level == SOL_SOCKET && name == SO_SNDBUF) {
+		errno = ENOBUFS;
+		return -1;
+	}
+	if (!real)
+		real = (int (*)(int, int, int, const void *, socklen_t))dlsym(RTLD_NEXT, "setsockopt");
+	return real(fd, level, name, val, len);
+}
+`
+
 // TestFeederLogProgramNoPort (D-584): the program of the general log goes on after diablo has
 // ended. It must not hold diablo's port, with a port that diablo opens itself and with a socket
-// it is given (-b): the port can be opened again at once.
+// it is given (-b), and when the program is started before diablo has bound its socket, by the line
+// about a buffer size that the system refuses: the port can be opened again at once.
 func TestFeederLogProgramNoPort(t *testing.T) {
-	for _, given := range []bool{false, true} {
-		name := "own port"
-		if given {
-			name = "given socket"
-		}
+	for _, name := range []string{"own port", "given socket", "own port, buffer size refused"} {
+		given := name == "given socket"
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			// each process of diablo has its own log program; only the master's, whose
@@ -68,8 +87,17 @@ func TestFeederLogProgramNoPort(t *testing.T) {
 				"cat > /dev/null", "[ \"$PPID\" = \"$(cat "+stay+")\" ] || exit 0", "exec sleep 60")
 			s := NewSite(t, SiteOptions{NoStart: !given, Config: map[string]string{"path_generallog": "|" + prog}})
 			if !given {
-				s.Proc = startSiteTCP(t, proc.Options{Path: filepath.Join(s.Bin, "diablo"), Env: s.Env, Dir: s.Dir,
-					Args: []string{"-d", "-p", PathHost, "-h", PathHost, "-P", s.Addr, "server"}}, s.Addr)
+				o := proc.Options{Path: filepath.Join(s.Bin, "diablo"), Env: s.Env, Dir: s.Dir,
+					Args: []string{"-d", "-p", PathHost, "-h", PathHost, "-P", s.Addr}}
+				if strings.HasSuffix(name, "refused") {
+					// the first log line comes between socket() and bind(). Linux takes every size.
+					o.Args = append(o.Args, "-T", "1000000000")
+					if runtime.GOOS == "linux" {
+						o.Env = append(append([]string{}, o.Env...), lockFaultEnv(preloadShim(t, "sndbuf", noSndbufSource)))
+					}
+				}
+				o.Args = append(o.Args, "server")
+				s.Proc = startSiteTCP(t, o, s.Addr)
 			}
 			var pid int
 			testkit.WaitFor(t, 10*time.Second, "the log program", func() bool {

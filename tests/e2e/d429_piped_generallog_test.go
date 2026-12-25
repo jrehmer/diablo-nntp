@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -189,6 +190,132 @@ func TestReaderLogProgramNoSocket(t *testing.T) {
 	if c, err := net.Dial("unix", filepath.Join(s.Dir, "run", ".dreadersock")); err == nil {
 		c.Close()
 		t.Error("dreaderd has ended, its control socket still takes connections")
+	}
+}
+
+// TestReaderDetachedLogProgram (D-580): dreaderd is started without -d, and a line of diablo.config
+// is logged before it detaches, so the first log program is a child of the process that ends. The
+// master has a program of its own then: when that ends, the master notices it and starts another
+// one, which gets the lines that follow.
+func TestReaderDetachedLogProgram(t *testing.T) {
+	dir := t.TempDir()
+	// each program has a file of its own, named after its parent and itself
+	prog := pgpvScript(t, dir, "logprog", "exec cat > "+filepath.Join(dir, "log.")+"$PPID.$$")
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true,
+		Config: map[string]string{"path_generallog": "|" + prog, "readerforks": "1", "path_dnntpspool": "%s/dnntpspool.ctl"}})
+	o := readerProc(s, s.Addr)
+	cmd := exec.Command(o.Path, o.Args[1:]...) // without -d
+	cmd.Env, cmd.Dir = append(os.Environ(), o.Env...), o.Dir
+	if out, code := runInit(t, cmd); code != 0 {
+		t.Fatalf("dreaderd: exit %d\n%s", code, out)
+	}
+	master := readMainPid(t, s)
+	t.Cleanup(func() {
+		_ = syscall.Kill(master, syscall.SIGTERM)
+		for i := 0; i < 100 && syscall.Kill(master, 0) == nil; i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+		_ = syscall.Kill(master, syscall.SIGKILL)
+	})
+	// own returns the pid of a program of the master that has the text, except the one given
+	own := func(text string, except int) (pid int) {
+		m, _ := filepath.Glob(filepath.Join(dir, fmt.Sprintf("log.%d.*", master)))
+		for _, p := range m {
+			if n, _ := strconv.Atoi(p[strings.LastIndex(p, ".")+1:]); n != except && strings.Contains(d429Read(p), text) {
+				pid = n
+			}
+		}
+		return pid
+	}
+	var first int
+	testkit.WaitFor(t, 10*time.Second, "a log program of the master with \"Listening on\"", func() bool {
+		first = own("Listening on", 0)
+		return first > 0
+	})
+	if err := syscall.Kill(first, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WaitFor(t, 30*time.Second, "another log program of the master with its later lines", func() bool {
+		d429Session(t, s)
+		time.Sleep(300 * time.Millisecond)
+		return own(d429MasterLine, first) > 0
+	})
+}
+
+// lateLogProgSource waits for the socket pair of the first DNS worker. Then the log program, whose
+// name did not exist, is put in place ($LATEPROG.off becomes $LATEPROG), and the clock goes on by
+// 20 seconds: the next log line starts the program.
+const lateLogProgSource = `#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <time.h>
+
+static int ahead;
+
+time_t time(time_t *t)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_REALTIME, &ts);
+	ts.tv_sec += ahead;
+	if (t)
+		*t = ts.tv_sec;
+	return ts.tv_sec;
+}
+
+int socketpair(int domain, int type, int protocol, int sv[2])
+{
+	static int (*real)(int, int, int, int *);
+	int r;
+
+	if (!real)
+		real = (int (*)(int, int, int, int *))dlsym(RTLD_NEXT, "socketpair");
+	r = real(domain, type, protocol, sv);
+	if (r == 0 && type == SOCK_SEQPACKET && !ahead) {
+		char off[4096];
+		const char *prog = getenv("LATEPROG");
+
+		snprintf(off, sizeof(off), "%s.off", prog);
+		if (rename(off, prog) == 0)
+			ahead = 20;
+	}
+	return r;
+}
+`
+
+// TestReaderLogProgramNoPair (D-584): the log program starts at the line about the DNS workers, when
+// dreaderd has just made the pair of sockets for the first one. The program has no socket open.
+func TestReaderLogProgramNoPair(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads /proc/<pid>/fd (Linux)")
+	}
+	dir := t.TempDir()
+	prog := pgpvScript(t, dir, "logprog", "echo $$ > "+filepath.Join(dir, "prog.")+"$PPID", "exec cat > "+filepath.Join(dir, "log.")+"$PPID")
+	if err := os.Rename(prog, prog+".off"); err != nil {
+		t.Fatal(err)
+	}
+	s := d429Site(t, prog)
+	s.Env = append(s.Env, lockFaultEnv(preloadShim(t, "lateprog", lateLogProgSource)), "LATEPROG="+prog)
+	pgpvStartReader(t, s)
+	line := "DNS worker IPC uses"
+	testkit.WaitFor(t, 10*time.Second, "the line about the DNS workers in the program's file", func() bool {
+		return strings.Contains(d429Read(filepath.Join(dir, fmt.Sprintf("log.%d", s.Proc.Pid()))), line)
+	})
+	if log := d429Read(filepath.Join(dir, fmt.Sprintf("log.%d", s.Proc.Pid()))); !strings.Contains(strings.SplitN(log, "\n", 2)[0], line) {
+		t.Fatalf("the program did not start at the line %q:\n%s", line, log)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, fmt.Sprintf("prog.%d", s.Proc.Pid())))
+	fds, _ := filepath.Glob("/proc/" + strings.TrimSpace(string(b)) + "/fd/*")
+	if len(fds) == 0 {
+		t.Fatalf("no open files of the log program %q", b)
+	}
+	for _, fd := range fds {
+		if to, _ := os.Readlink(fd); strings.HasPrefix(to, "socket:") {
+			t.Errorf("the log program has a socket open: %s", fd)
+		}
 	}
 }
 
