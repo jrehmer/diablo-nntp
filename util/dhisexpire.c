@@ -43,6 +43,7 @@ void CopyNew(void);
 char InstallTmp[PATH_MAX + 8];	/* -m: the copy of the new history */
 char BackupTmp[PATH_MAX + 8];	/* the backup until it is complete: not
 				 * .new, which the new history can be */
+struct stat LinkSt;		/* the history when OpenBackup() linked it */
 int BackupFd = -1;	/* -m: BackupTmp, open for the copy after the switch */
 
 /*
@@ -885,20 +886,23 @@ syncDir(const char *path)
 }
 
 /*
- * Remove our link to FileName at BackupTmp, if it is still there.  A run on a
- * different history with the same backup name can be writing its own backup at
- * that name meanwhile: its file stays.
+ * Remove our link to the history (LinkSt) at BackupTmp, if it is still there.
+ * A run on a different history with the same backup name can be writing its own
+ * backup at that name meanwhile: its file stays.  FileName can be the history
+ * of another run by now.  Returns NULL, or why the link may still be there.
  */
-static void
+static const char *
 removeLink(void)
 {
-    struct stat a;
-    struct stat b;
+    struct stat st;
 
-    if (stat(FileName, &a) == 0 && lstat(BackupTmp, &b) == 0 &&
-	(!S_ISREG(b.st_mode) ||
-	    (a.st_dev == b.st_dev && a.st_ino == b.st_ino)))
-	remove(BackupTmp);
+    if (lstat(BackupTmp, &st) < 0)
+	return((errno == ENOENT) ? NULL : strerror(errno));
+    if ((!S_ISREG(st.st_mode) ||
+	    (st.st_dev == LinkSt.st_dev && st.st_ino == LinkSt.st_ino)) &&
+			remove(BackupTmp) < 0 && errno != ENOENT)
+	return(strerror(errno));
+    return(NULL);
 }
 
 /*
@@ -938,11 +942,12 @@ OpenBackup(void)
     } else if (errno != ENOENT) {
 	why = strerror(errno);
     }
-    if (why == NULL) {
-	if (link(FileName, BackupTmp) == 0) {
-	    removeLink();
+    if (why == NULL && stat(FileName, &LinkSt) < 0)
+	why = strerror(errno);
+    if (why == NULL && link(FileName, BackupTmp) == 0) {
+	if ((why = removeLink()) == NULL)
 	    return;
-	}
+    } else if (why == NULL) {
 	if (errno == EXDEV && FileCopy)
 	    BackupFd = open(BackupTmp, O_CREAT|O_EXCL|O_WRONLY, 0644);
 	if (BackupFd < 0) {

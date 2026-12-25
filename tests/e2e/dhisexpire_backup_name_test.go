@@ -17,13 +17,16 @@ import (
 //	BAKTMP_AT=step     link: after the first link() to $BAKTMP; rename: after the rename() from it
 //	BAKTMP_EXDEV=1     a link() to $BAKTMP fails with EXDEV, as on another filesystem
 //	BAKTMP_STAT=n      the stat() number n of $BAKTMP fails with EIO
+//	BAKTMP_LSTAT=n     the lstat() number n of $BAKTMP fails with EIO
 //	BAKTMP_CHMOD=n     the stat() number n of $BAKTMP takes all rights from the file
 const backupTmpSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #if defined(__NetBSD__)
-#define REAL_STAT "__stat50"	/* <sys/stat.h> renames stat() to it */
+#define REAL_STAT "__stat50"	/* <sys/stat.h> renames stat() and lstat() to these */
+#define REAL_LSTAT "__lstat50"
 #else
 #define REAL_STAT "stat"
+#define REAL_LSTAT "lstat"
 #endif
 #include <dlfcn.h>
 #include <errno.h>
@@ -103,6 +106,27 @@ fail(const char *path)
     return 1;
 }
 
+static int
+lfail(const char *path)
+{
+    static int calls;
+    const char *nth = getenv("BAKTMP_LSTAT");
+
+    if (nth == NULL || !istmp(path) || ++calls != atoi(nth))
+	return 0;
+    errno = EIO;
+    return 1;
+}
+
+int
+lstat(const char *path, struct stat *st)
+{
+    int (*real)(const char *, struct stat *) =
+	(int (*)(const char *, struct stat *))dlsym(RTLD_NEXT, REAL_LSTAT);
+
+    return lfail(path) ? -1 : real(path, st);
+}
+
 int
 stat(const char *path, struct stat *st)
 {
@@ -112,7 +136,7 @@ stat(const char *path, struct stat *st)
     return fail(path) ? -1 : real(path, st);
 }
 
-#ifdef __GLIBC__	/* the name stat() has with _FILE_OFFSET_BITS=64 */
+#ifdef __GLIBC__	/* the names they have with _FILE_OFFSET_BITS=64 */
 int
 stat64(const char *path, struct stat64 *st)
 {
@@ -120,6 +144,15 @@ stat64(const char *path, struct stat64 *st)
 	(int (*)(const char *, struct stat64 *))dlsym(RTLD_NEXT, "stat64");
 
     return fail(path) ? -1 : real(path, st);
+}
+
+int
+lstat64(const char *path, struct stat64 *st)
+{
+    int (*real)(const char *, struct stat64 *) =
+	(int (*)(const char *, struct stat64 *))dlsym(RTLD_NEXT, "lstat64");
+
+    return lfail(path) ? -1 : real(path, st);
 }
 #endif
 `
@@ -255,5 +288,100 @@ func TestDhisexpireBackupStatFails(t *testing.T) {
 			wantNewHistory(t, hist, keep)
 			wantWholeBackup(t, s, bak, keep, record, "")
 		})
+	}
+}
+
+// TestDhisexpireTrialLinkCheckFails (D-577): dhisexpire -a has made its trial link to the temporary
+// name of the backup, and its look at that name fails with EIO. Expected: exit status 1 and the
+// reason of the system, before the history is marked dead (it is not written to at all); the file at
+// the temporary name stays, as it is not known whose it is; the next run ends with 0 and leaves none.
+// Fails before the fix: the history was marked dead, the link for the backup failed because the name
+// was taken, and the message had no reason.
+func TestDhisexpireTrialLinkCheckFails(t *testing.T) {
+	if glibcBefore(2, 33) {
+		t.Skip("the shim interposes lstat(), which glibc before 2.33 does not export (programs call __lxstat)")
+	}
+	so := preloadShim(t, "backuptmp", backupTmpSource)
+	s := NewSite(t, SiteOptions{NoStart: true})
+	hist := newHistory(t, s)
+	record := addRecord(t, s, hist)
+	keep := keepHistory(t, hist)
+	bak := hist + ".bak"
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(hist, past, past); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.Stat(hist)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, in, out, done := histCmd(t, s, []string{lockFaultEnv(so), "BAKTMP=" + bak + ".tmp", "BAKTMP_LSTAT=2"},
+		"dhisexpire", "-a", hist)
+	in.Close()
+	err = <-done
+	if got := lateExitStatus(t, err); got != 1 || !hasReason(out.String(), "Unable to make the history backup "+bak+": ", syscall.EIO) {
+		t.Errorf("exit status %d, want 1 and the reason of the system\n%s", got, out)
+	}
+	now, err := os.Stat(hist)
+	if err != nil || !os.SameFile(old, now) || markedDead(t, hist) {
+		t.Errorf("the history is not in use as before (%v)", err)
+	} else if !now.ModTime().Equal(old.ModTime()) {
+		t.Errorf("the history was written to: it was marked dead for a moment")
+	}
+	if !fileExists(bak + ".tmp") {
+		t.Errorf("the file at the temporary name was removed")
+	}
+	if fileExists(bak) {
+		t.Errorf("the run has made a backup")
+	}
+
+	s.Run(t, "dhisexpire", "-a", hist)
+	wantNewHistory(t, hist, keep)
+	wantWholeBackup(t, s, bak, keep, record, "")
+	if fileExists(bak + ".tmp") {
+		t.Errorf("%s.tmp left behind", bak)
+	}
+}
+
+// TestDhisexpireTrialLinkTwoRuns (D-577): a dhisexpire -a is held after its trial link, and another one
+// that makes no backup (-o 0) puts its new history in place. Expected: the held run ends with exit
+// status 1, as the history was replaced, and the trial link is gone. Fails before the fix: the link
+// was compared with the new history and stayed, and with it the whole old history.
+func TestDhisexpireTrialLinkTwoRuns(t *testing.T) {
+	so := preloadShim(t, "backuptmp", backupTmpSource)
+	s := NewSite(t, SiteOptions{NoStart: true})
+	hist := newHistory(t, s)
+	keep := keepHistory(t, hist)
+	tmp := hist + ".bak.tmp"
+
+	hold := t.TempDir()
+	_, in, out, done := histCmd(t, s, []string{lockFaultEnv(so), "BAKTMP=" + tmp, "BAKTMP_AT=link", "BAKTMP_HOLD=" + hold},
+		"dhisexpire", "-a", hist, hist+".a")
+	in.Close()
+	testkit.WaitFor(t, 60*time.Second, "dhisexpire to reach the trial link", func() bool {
+		return fileExists(filepath.Join(hold, "reached"))
+	})
+	s.Run(t, "dhisexpire", "-a", "-o", "0", hist, hist+".b")
+	other, err := os.Stat(hist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hold, "go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = <-done
+	if got := lateExitStatus(t, err); got != 1 || !strings.Contains(out.String(), hist+" was replaced or moved away") {
+		t.Errorf("the held dhisexpire: exit status %d, want 1 and the reason\n%s", got, out)
+	}
+	wantNewHistory(t, hist, keep)
+	if now, err := os.Stat(hist); err != nil || !os.SameFile(other, now) {
+		t.Errorf("the history is not the one the other run has put in place (%v)", err)
+	}
+	if fileExists(tmp) {
+		t.Errorf("%s left behind", tmp)
+	}
+	if fileExists(hist + ".a") {
+		t.Errorf("%s.a left behind", hist)
 	}
 }
