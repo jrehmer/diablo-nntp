@@ -313,7 +313,7 @@ func TestInstallReportsAdminUpdates(t *testing.T) {
 				out := install(t, root, mode, stage)
 				for _, name := range names {
 					path := filepath.Join(stage, "news", "adm", name)
-					note := "NOTE: " + path + " was changed locally; the new version is " + path + ".new\n"
+					note := "NOTE: " + path + " differs from the new version, which is " + path + ".new\n"
 					if !strings.Contains(out, note) {
 						t.Errorf("pass %d: missing exact note %q in output:\n%s", pass, note, out)
 					}
