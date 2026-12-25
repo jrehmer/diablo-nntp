@@ -35,36 +35,49 @@ func free6(t *testing.T, port int) {
 }
 
 // holdPort makes 127.0.0.1:port refuse connections, and keeps another test's server from getting
-// that port: a socket has the address and does not listen. With port 0 it takes a free one. It
-// returns the port and what gives it back.
+// that port: it is the local end of an established connection, and nothing listens there. (A
+// socket that is bound and does not listen is not enough: NetBSD drops a SYN to it without an
+// answer.) With port 0 it takes a free one. It returns the port and what gives it back.
 func holdPort(t *testing.T, port int) (int, func()) {
 	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}, Timeout: 10 * time.Second,
+		// for a port with old connections in TIME_WAIT
+		Control: func(_, _ string, rc syscall.RawConn) error {
+			var err error
+			if e := rc.Control(func(fd uintptr) {
+				err = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
+			}); e != nil {
+				return e
+			}
+			return err
+		}}
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		syscall.ForkLock.RLock()
-		fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
-		if err == nil {
-			syscall.CloseOnExec(fd)
+		c, err := d.Dial("tcp", l.Addr().String())
+		if err != nil {
+			if time.Now().After(end) {
+				t.Fatalf("127.0.0.1:%d: %v", port, err)
+			}
+			continue
 		}
-		syscall.ForkLock.RUnlock()
+		peer, err := l.Accept()
 		if err != nil {
 			t.Fatal(err)
 		}
-		// for a port with old connections in TIME_WAIT; the system does not give it out as a free one
-		_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
-		if err = syscall.Bind(fd, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}}); err == nil {
-			var release sync.Once
-			free := func() { release.Do(func() { _ = syscall.Close(fd) }) }
-			t.Cleanup(free)
-			sa, err := syscall.Getsockname(fd)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return sa.(*syscall.SockaddrInet4).Port, free
+		var once sync.Once
+		free := func() {
+			once.Do(func() {
+				_ = c.(*net.TCPConn).SetLinger(0) // a reset: no TIME_WAIT keeps the port
+				c.Close()
+				peer.Close()
+			})
 		}
-		_ = syscall.Close(fd)
-		if time.Now().After(end) {
-			t.Fatalf("127.0.0.1:%d: %v", port, err)
-		}
+		t.Cleanup(free)
+		return c.LocalAddr().(*net.TCPAddr).Port, free
 	}
 }
 
@@ -942,6 +955,13 @@ func TestDsyncgroupsNextAddress(t *testing.T) {
 const highSocketSource = `
 #include <sys/resource.h>
 
+#if defined(__NetBSD__)
+/* <sys/socket.h> renames socket() to this; the old socket() of libc calls it, so it would call us */
+#define REAL_SOCKET "__socket30"
+#else
+#define REAL_SOCKET "socket"
+#endif
+
 static int
 highSocket(int (*real)(int, int, int), int domain, int type, int protocol)
 {
@@ -975,7 +995,7 @@ socket(int domain, int type, int protocol)
     static int (*real)(int, int, int);
 
     if (real == NULL)
-	real = (int (*)(int, int, int))dlsym(RTLD_NEXT, "socket");
+	real = (int (*)(int, int, int))dlsym(RTLD_NEXT, REAL_SOCKET);
     return highSocket(real, domain, type, protocol);
 }
 
