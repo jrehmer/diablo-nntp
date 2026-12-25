@@ -437,46 +437,39 @@ in sequence.
 .PP
 With
 .B readercontrolagecheck
-on in diablo.config (default off), dreaderd does not act on a control
-message (newgroup, rmgroup, checkgroups, cancel) whose Date: is more than
+on in diablo.config, dreaderd ignores old control messages (newgroup,
+rmgroup, checkgroups, cancel).
+The default is off.
+A message is old when its Date: is more than
 .B feedermaxacceptage
-(the default is the
-.B remember
-time) in the past or the future.
-The message is stored as any other article.
-The general log has a line "control ... refused: Date: ..." for a newgroup,
-rmgroup or cancel that a line of dcontrol.ctl would carry out.
-It has one for every such checkgroups that a line matches, also when that is
-only a log, mail or drop line; the groups of that checkgroups are not
-reported.
+in the past.
+A Date: that far in the future counts as well.
+The message is still stored.
+The general log has a line "control ... refused: Date: ..." when
+dcontrol.ctl would have carried it out.
+A checkgroups that only a log, mail or drop line of dcontrol.ctl matches is
+ignored too.
+Its groups are not reported.
+The general log has the line for it as well.
 With
-.B "strictdate yes"
-a Date: that cannot be read is refused too.
+.BR "strictdate yes" ,
+a message whose Date: cannot be read is ignored too.
 .B "feedermaxacceptage 0"
 turns this check off.
-The check does not apply to a
-.B Supersedes:
-header; the usual rules for those articles still apply.
-The limit is the one in the diablo.config that dreaderd reads;
+Articles with a Supersedes: header are not checked.
 .B "diablo \-r"
-does not change it.
+does not change the limit of dreaderd.
 .PP
-The age counts when the message reaches dreaderd, not when the feeder took
-it.
-When dreaderd was down for longer than the limit, or a new reader is filled
-from an old spool, the old cancels in the feeder's queue are not carried
-out, and the articles they withdraw stay readable.
-To let them act, set
-.B readercontrolagecheck
-to off in diablo.config before dreaderd is started.
-If dreaderd is already running, stop it first with
-.B "drcmd exit"
-(see drcmd(8)): the queue then waits at the feeder.
-dreaderd reads the option only when it starts, and
-.B "drcmd config"
-cannot change it.
-A message that was not acted on has been accepted (235 or 239).
-It is not carried out later when the option is changed.
+The age counts when the message reaches dreaderd.
+If dreaderd was down for longer than
+.BR feedermaxacceptage ,
+it ignores the cancels that waited at the feeder.
+To carry them out, set this option to off before dreaderd starts.
+If dreaderd is running, stop it first with
+.BR "drcmd exit" .
+The queue then waits at the feeder.
+A message that was ignored is not carried out later.
+dreaderd reads this option only when it starts.
 
 .PP
 With
