@@ -28,10 +28,12 @@ func xpatHeaderSite(t *testing.T, config map[string]string, headers []string) *S
 // TestReaderXPatLongHeadersYield (D-645): 60 articles, each with a header of 60,000 times "a" (below
 // the 64 KB of feedermaxheadersize), but every 20th one with 600 times "a" and a "b". One client sends
 // XPAT with a pattern of 497 bytes, the longest allowed by default, that is slow to match: "*", 495
-// times "a", "b". While it runs, another client of the same reader process asks for the DATE again and
-// again. The XPAT must list the articles 20, 40 and 60, and at least 10 DATEs must be answered before
-// it ends: a pass of XPAT takes two of these articles, so there are about 30 passes. The number of
-// answers does not depend on the speed of the host.
+// times "a", "b". From its 221 to its end another client of the same reader process asks for the DATE
+// again and again. The XPAT must list the articles 20, 40 and 60, and at least 10 DATEs must be answered
+// before it ends: a pass of XPAT takes two of these articles, so there are about 30 passes. With
+// the pauses below, 10 answers need 50 ms and their round trips; the XPAT took 1.9 seconds on the fastest
+// test host so far. (The 10 does not hold for a USE_OVER_MADVISE build, which is off
+// by default: it ends a pass only with a window of the overview, and answers fewer.)
 //
 // Then an XPAT of three articles with a pattern of 1802 bytes (readerxpatmaxlen 2000), for which one
 // article alone is more than a pass allows: it must end and list the article 20.
@@ -62,25 +64,27 @@ func TestReaderXPatLongHeadersYield(t *testing.T) {
 		lines []string
 		err   error
 	}
-	done := make(chan reply, 1)
+	started, done := make(chan struct{}), make(chan reply, 1)
 	start := time.Now()
 	go func() {
 		var r reply
 		r.code, r.line, r.err = c.TryCmd("XPAT X-Long 1-%d *%sb", n, strings.Repeat("a", 495))
+		close(started)
 		if r.err == nil && r.code == 221 {
 			r.lines, r.err = c.TryReadDotLines()
 		}
 		done <- r
 	}()
+	<-started
 	dates := 0
 	var r reply
 	for finished := false; !finished; {
 		other.ExpectCmd(111, "DATE")
-		dates++
 		select {
-		case r = <-done:
+		case r = <-done: // this DATE can have been answered after the XPAT
 			finished = true
 		case <-time.After(5 * time.Millisecond): // the end of the XPAT can be on its way
+			dates++
 		}
 	}
 	t.Logf("%d DATEs answered during an XPAT of %v", dates, time.Since(start))

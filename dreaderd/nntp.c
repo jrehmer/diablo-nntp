@@ -451,20 +451,27 @@ SelectGroup(Connection *conn, const char *group)
     conn->co_ArtNo = artBeg;
     conn->co_ArtBeg = artBeg;
     conn->co_ArtEnd = artEnd;
+    if (artEnd < artBeg)
+	conn->co_ArtNo = 0;	/* empty: no current article */
     return(0);
 }
 
 /*
  * NoCurrentArticle() - the selected group has no current article (it is
  *			empty, or the current number is outside it): RFC 3977
- *			answers 420 then.
+ *			answers 420 then.  A number above the range of GROUP
+ *			is an article that came since, if NE is as high now.
  */
 int
 NoCurrentArticle(Connection *conn)
 {
-    return(conn->co_ArtEnd < conn->co_ArtBeg ||
-	   conn->co_ArtNo < conn->co_ArtBeg ||
-	   conn->co_ArtNo > conn->co_ArtEnd);
+    artno_t low;
+    artno_t high;
+
+    return(conn->co_ArtNo < conn->co_ArtBeg ||
+	   (conn->co_ArtNo > conn->co_ArtEnd &&
+	    (ArtNoWindow(conn->co_GroupName, &low, &high) < 0 ||
+	     conn->co_ArtNo > high)));
 }
 
 /*
@@ -488,7 +495,9 @@ NNTPLast(Connection *conn, char **pptr)
     artno_t saveArtNo = conn->co_ArtNo;
     artno_t low;
     artno_t high;
+    artno_t maxArts = DEFMAXARTSINGROUP;
     int window;
+    OverInfo *ov;
 
     if (parseword(pptr, " \t") != NULL) {
 	MBLogPrintf(conn, &conn->co_TMBuf, "501 Usage error\r\n");
@@ -512,12 +521,26 @@ NNTPLast(Connection *conn, char **pptr)
      * NE may have moved since (D-344).
      */
     window = ArtNoWindow(conn->co_GroupName, &low, &high);
+    if (conn->co_ArtNo > conn->co_ArtEnd &&
+	(ov = GetOverInfo(conn->co_GroupName)) != NULL) {
+	maxArts = ov->ov_Head->oh_MaxArts;
+	PutOverInfo(ov);
+    }
     while (artno_art(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_ArtNo, conn->co_Numbering) > artno_nb(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_Numbering)) {
 	const char *ovdata;
 	const char *msgid;
 	int ovlen;
 
-	--conn->co_ArtNo;
+	/*
+	 * Below an article that came after GROUP can be a gap of any size:
+	 * leave out the numbers that are neither in the range of GROUP nor
+	 * in the one it would give now.
+	 */
+	if (conn->co_ArtNo > conn->co_ArtEnd &&
+	    saveArtNo - conn->co_ArtNo >= maxArts)
+	    conn->co_ArtNo = conn->co_ArtEnd;
+	else
+	    --conn->co_ArtNo;
 	if (window == 0 && conn->co_ArtNo >= low && conn->co_ArtNo <= high &&
 	    (ovdata = NNRetrieveHead(conn, &ovlen, &msgid, NULL, NULL, NULL)) != NULL) {
 	    MBLogPrintf(conn, &conn->co_TMBuf, 
@@ -541,6 +564,7 @@ NNTPNext(Connection *conn, char **pptr)
     artno_t low;
     artno_t high;
     int window;
+    OverInfo *ov;
 
     if (parseword(pptr, " \t") != NULL) {
 	MBLogPrintf(conn, &conn->co_TMBuf, "501 Usage error\r\n");
@@ -564,6 +588,10 @@ NNTPNext(Connection *conn, char **pptr)
      * NE may have moved since (D-344).
      */
     window = ArtNoWindow(conn->co_GroupName, &low, &high);
+    /* no index, no article: look for it once, not again for each number */
+    if ((ov = GetOverInfo(conn->co_GroupName)) == NULL)
+	window = -1;
+    PutOverInfo(ov);
     while (artno_art(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_ArtNo, conn->co_Numbering) < artno_ne(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_Numbering)) {
 	const char *ovdata;
 	const char *msgid;
@@ -679,6 +707,7 @@ NNArticleRetrieveByArtNo(Connection *conn, artno_t artNo, int current)
     artno_t endNo=0;
     artno_t low;
     artno_t high;
+    artno_t saveArtNo = conn->co_ArtNo;
 
     if (DebugOpt)
 	printf("ArtNo %lld\n", artNo);
@@ -758,6 +787,7 @@ NNArticleRetrieveByArtNo(Connection *conn, artno_t artNo, int current)
 	MBLogPrintf(conn, &conn->co_TMBuf, "420 Current article number is invalid\r\n");
 	NNCommand(conn);
     } else {
+	conn->co_ArtNo = saveArtNo;	/* only an article moves it (RFC 3977 6.2.1.2) */
 	MBLogPrintf(conn, &conn->co_TMBuf, "423 No such article number in this group\r\n");
 	NNCommand(conn);
     }

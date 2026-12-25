@@ -187,17 +187,27 @@ main(int ac, char **av)
 		int c;
 		int bol = 1;	/* at the start of a record */
 		int skip = 0;	/* the current record is deleted */
+		int head = 1;	/* the file starts with a control line */
+		off_t pos;
 
 		/*
 		 * Copy byte by byte: a record of any length is dropped up to
 		 * and including its newline, and a NUL byte (a torn write)
 		 * neither ends nor truncates a record, as it did with fgets()
 		 * and strlen().
+		 *
+		 * The offsets of the sorted order (lib/kpdb.c) are those of
+		 * the old file.  Until we have sorted the new one below, its
+		 * control line says so in the cccccccc field: a program that
+		 * opens the file before that sorts it.
 		 */
-		while ((c = getc(fi)) != EOF) {
+		for (pos = 0; (c = getc(fi)) != EOF; ++pos) {
 		    if (bol)
 			skip = (c == '-');
-		    if (!skip && putc(c, fo) == EOF)
+		    if (pos < 2 && c != "$V"[pos])
+			head = 0;
+		    if (!skip && putc((head && pos >= 26 && pos < 34) ?
+				    "0FFFFFFF"[pos - 26] : c, fo) == EOF)
 			break;
 		    bol = (c == '\n');
 		}
@@ -242,9 +252,9 @@ main(int ac, char **av)
 	exit(0);
     }
 
-    if (forceSort) {
-	KPDBReSort(db);
-    }
+    /* after a trim the first open has sorted, ours or another program's */
+    if (forceSort)
+	KPDBReSortIf(db, trimMode);
 
     if (key == NULL && (readMode || writeMode)) {
 	char *buf = NULL;

@@ -92,6 +92,8 @@ typedef struct ForkDesc {
     double	d_OutRetryMs;	/* main: after ENOBUFS, retry from then on */
     double	d_SendMs;	/* when the last DNS request went out (ms) */
     int		d_SendKnown;	/* ... and needed no lookups */
+    int		d_NoSlot;	/* ... for a client without a reader slot: not in NumActive */
+    int		d_FeedLogin;	/* ... for a feed that logs in and keeps its place, see FeedRoom() */
     struct sockaddr_storage d_SaveRSin;
     char	*d_LocalSpool;	/* direct spool access	*/
     int		d_Cache;	/* is spooler to be locally cached */
@@ -799,7 +801,8 @@ typedef struct ServReq {
     int		sr_Denied;	/* D-195: the reader may not read this article */
     int		sr_SpoolOutput;	/* the fetch moved data to the client's transmit buffer */
     int		sr_Post;	/* 1: a POST (SWrite, post servers), 0: a fetch */
-    int		sr_Ended;	/* replies that have begun and did not end, see spoolReplyEnded() */
+    int		sr_Ended;	/* replies that have begun and did not end, see spoolReplyEnded(),
+				 * or articles with no answer, see postNoAnswer() */
 } ServReq;
 
 #define SREQ_RETRIEVE	1
