@@ -639,25 +639,33 @@ func dialWaiting(t *testing.T, addr, ip string) *waitingReader {
 }
 
 // TestReaderFullSlotsListenersTakeTurns: the only slot is taken, readerdns is 1, and 20 clients
-// whose lookup takes 0.6 s each wait at the first listener. A feed at the second one is greeted
-// within 5 s: it does not wait until the first listener has nobody left.
+// whose lookup takes 0.6 s each wait at one of two listeners. A feed at the other one is greeted
+// within 5 s: it does not wait until the first listener has nobody left. The same with the
+// listeners exchanged.
 func TestReaderFullSlotsListenersTakeTurns(t *testing.T) {
 	sh := buildDNSShim(t)
-	_, spool := spoolStore(t)
-	access := strings.Replace(limitsAccess, "access 127.0.0.4 rp\n", "access 127.0.0.4 rp\naccess 127.1.0.0/16 rp\n", 1)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access, NoStart: true, Config: oneSlot(nil)})
-	s.Env = append(s.Env, "LD_PRELOAD="+sh.so, "DSHIM_DELAY_MS=300")
-	second := startTwoListeners(t, s)
+	for _, name := range []string{"crowd at the first", "crowd at the second"} {
+		t.Run(name, func(t *testing.T) {
+			_, spool := spoolStore(t)
+			access := strings.Replace(limitsAccess, "access 127.0.0.4 rp\n", "access 127.0.0.4 rp\naccess 127.1.0.0/16 rp\n", 1)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access, NoStart: true, Config: oneSlot(nil)})
+			s.Env = append(s.Env, "LD_PRELOAD="+sh.so, "DSHIM_DELAY_MS=300")
+			crowd, feed := s.Addr, startTwoListeners(t, s)
+			if name == "crowd at the second" {
+				crowd, feed = feed, crowd
+			}
 
-	openSessions(t, s, "127.0.0.1", 1)
-	stopped(t, s, func() {
-		for i := range 20 {
-			dialWaiting(t, s.Addr, fmt.Sprintf("127.1.1.%d", i+1))
-		}
-	})
-	start := time.Now()
-	if _, _, line, err := rawDialFrom(t, second, PeerIP, 5*time.Second); !strings.HasPrefix(line, "20") {
-		t.Errorf("feed at the second listener: %q (%v) after %v, want a greeting", line, err, time.Since(start).Round(time.Millisecond))
+			openSessions(t, s, "127.0.0.1", 1)
+			stopped(t, s, func() {
+				for i := range 20 {
+					dialWaiting(t, crowd, fmt.Sprintf("127.1.1.%d", i+1))
+				}
+			})
+			start := time.Now()
+			if _, _, line, err := rawDialFrom(t, feed, PeerIP, 5*time.Second); !strings.HasPrefix(line, "20") {
+				t.Errorf("feed at the other listener: %q (%v) after %v, want a greeting", line, err, time.Since(start).Round(time.Millisecond))
+			}
+		})
 	}
 }
 
