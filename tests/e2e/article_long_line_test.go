@@ -530,7 +530,7 @@ func TestReaderFeedControlLongLine(t *testing.T) {
 // counts for the size of its overview record, and not those of its Newsgroups line: however many
 // the reader has of them, a newgroup whose headers end 1 KiB below the limit is taken, executed
 // and listed; and when it has none, one whose record would be too long with the control group in
-// its Xref line is refused. When the reader does not have the control group no record is made, and
+// its Xref line is refused and not executed. When the reader does not have the control group no record is made, and
 // the size of the headers does not count, also in xref slave mode with a number for that group in
 // the message's own Xref line.
 func TestReaderFeedControlLargeHeaders(t *testing.T) {
@@ -577,6 +577,10 @@ func TestReaderFeedControlLargeHeaders(t *testing.T) {
 			p.MustSend(client.Stuff(a))
 			p.ExpectStatus(tc.code, "IHAVE of the newgroup")
 			if tc.code != 235 {
+				time.Sleep(time.Second)
+				if kpFields(t, s, "e2e.fresh") != nil {
+					t.Error("the refused newgroup was executed: e2e.fresh is there")
+				}
 				return
 			}
 			testkit.WaitFor(t, 10*time.Second, "the new group e2e.fresh", func() bool { return kpFields(t, s, "e2e.fresh") != nil })
