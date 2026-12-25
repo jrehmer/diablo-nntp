@@ -53,6 +53,10 @@ While dexpireover holds a shared lock on
 .I dexpireover.lock
 in the group home, clean leaves temporary overview files for a later run.
 This includes temporary files of other groups.
+A file
+.I .over\-restore.*
+in a group directory is one that dreaderd unpacks compressed overview into;
+clean removes it only when no dreaderd has it locked.
 When checking whether a data file is stale, clean leaves it alone if
 the index is locked for a rewrite.  The number of articles per file
 can change during the rewrite.

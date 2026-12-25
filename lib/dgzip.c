@@ -501,7 +501,7 @@ RestoreOverviewData(const char *file)
     char archive[PATH_MAX + 1], temp[PATH_MAX + 1];
     unsigned char magic[2];
     const char *slash;
-    struct stat source;
+    struct stat source, st;
     int fd, out, n, result = -1, error;
     ssize_t size;
 
@@ -537,9 +537,17 @@ RestoreOverviewData(const char *file)
     }
     if ((out = mkstemp(temp)) < 0)
 	goto close_source;
+    /* doverctl clean removes a restore file that nobody has locked (D-592).
+     * If it was quicker than our lock, the caller tries again. */
+    if (hflock(out, 0, XLOCK_EX) < 0 || fstat(out, &st) < 0)
+	goto close_temp;
+    if (st.st_nlink == 0) {
+	errno = EAGAIN;
+	goto close_temp;
+    }
     if (inflateOverviewData(fd, out) < 0 ||
 	fchmod(out, source.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) < 0 ||
-	fsync(out) < 0 || hflock(out, 0, XLOCK_EX) < 0 ||
+	fsync(out) < 0 ||
 	checkOverviewArchive(archive, &source) < 0)
 	goto close_temp;
 

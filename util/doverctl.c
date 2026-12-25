@@ -2474,6 +2474,13 @@ CleanSpool(char *cleanDir)
 	CleanTop();
 }
 
+/* A temporary file of RestoreOverviewData(). */
+static int
+RestoreTempName(const char *name)
+{
+    return(strncmp(name, ".over-restore.", 14) == 0);
+}
+
 /*
  * D-353: dexpireover holds dexpireover.lock shared from before it creates
  * a temporary file through its last rename. A temporary file itself can
@@ -2481,6 +2488,8 @@ CleanSpool(char *cleanDir)
  * Take the lock exclusively without waiting, through the unlink. Leave
  * the lock file in place so every worker opens the same inode. Never
  * wait on output while holding up a worker. Both callers are in dirPath.
+ * D-592: the feed holds the lock of a restore file (RestoreOverviewData())
+ * until it is gone, so for that one the lock file is the file itself.
  */
 static void
 DeleteTemp(const char *dirPath, const char *name, int top)
@@ -2488,11 +2497,15 @@ DeleteTemp(const char *dirPath, const char *name, int top)
     struct stat st;
     int fd, error = 0;
     int flags = O_RDWR | O_NONBLOCK | O_NOFOLLOW;
+    int restore = RestoreTempName(name);
+    const char *lock = restore ? name : "dexpireover.lock";
 
-    if (ForReal)
+    if (ForReal && !restore)
 	flags |= O_CREAT;
-    fd = openat(GroupHomeFd, "dexpireover.lock", flags, 0644);
+    fd = openat(restore ? AT_FDCWD : GroupHomeFd, lock, flags, 0644);
     if (fd < 0) {
+	if (restore && errno == ENOENT)
+	    return;		/* the restore is done */
 	if (ForReal || errno != ENOENT)
 	    error = errno;
     } else {
@@ -2520,8 +2533,8 @@ DeleteTemp(const char *dirPath, const char *name, int top)
 	close(fd);
     }
     if (error) {
-	printf("Unable to lock dexpireover.lock, keeping %s/%s: %s\n",
-				dirPath, name, strerror(error));
+	printf("Unable to lock %s, keeping %s/%s: %s\n",
+				lock, dirPath, name, strerror(error));
 	++Failures;
 	return;
     }
@@ -3129,6 +3142,7 @@ ProcessFile(const char *dirPath, const char *name, int top)
     if ((type = ExtractGroupHashInfoGz(name, DOpts.ReaderGroupHashMethod.gh_type, Hash, HashZ, &artBase, &iter)) == HASHGRP_NONE) {
 	/* Includes the shortened .r0. index name of ResizeGroup(). */
 	if (name[0] == '.' && (strncmp(name, ".r0.", 4) == 0 ||
+	    RestoreTempName(name) ||
 	    ExtractGroupHashInfo(name + 1, DOpts.ReaderGroupHashMethod.gh_type,
 				    Hash, &artBase, &iter) != HASHGRP_NONE)) {
 	    DeleteTemp(dirPath, name, 0);
