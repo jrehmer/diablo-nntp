@@ -2490,11 +2490,13 @@ RestoreTempName(const char *name)
  * wait on output while holding up a worker. Both callers are in dirPath.
  * D-592: the feed holds the lock of a restore file (RestoreOverviewData())
  * until it is gone, so for that one the lock file is the file itself.
+ * Only the holder of that lock removes the name, so what the name is
+ * under the lock it still is at the unlink.
  */
 static void
 DeleteTemp(const char *dirPath, const char *name, int top)
 {
-    struct stat st;
+    struct stat st, named;
     int fd, error = 0;
     int flags = O_RDWR | O_NONBLOCK | O_NOFOLLOW;
     int restore = RestoreTempName(name);
@@ -2521,6 +2523,10 @@ DeleteTemp(const char *dirPath, const char *name, int top)
 		    printf("Temporary files in use, keeping %s/%s\n", dirPath, name);
 		return;
 	    }
+	} else if (restore && (lstat(name, &named) < 0 ||
+		    named.st_dev != st.st_dev || named.st_ino != st.st_ino)) {
+	    close(fd);		/* gone, or another restore has the name now */
+	    return;
 	} else if (ForReal && unlink(name) < 0) {
 	    error = errno;
 	    close(fd);

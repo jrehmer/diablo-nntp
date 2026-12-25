@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -15,16 +16,25 @@ import (
 // restoreHoldSource holds dreaderd while it unpacks a compressed overview data file: once in
 // all processes, right after the mkstemp() of the .over-restore file, before its fsync() or
 // before its link() (RESTORE_AT). It makes the file RESTORE_HELD and waits (at most 60 s) until
-// RESTORE_GO exists.
+// RESTORE_GO exists. With RESTORE_REUSE the first two of these files are removed as soon as they
+// are made, as clean does it, and there is a new file of the same name, as of another restore.
+// In doverctl it moves the file RESTORE_NEW to the name RESTORE_OLD when RESTORE_OLD, already
+// open, is about to be locked: another clean has removed the old file, and a new restore has its name.
 const restoreHoldSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
+typedef int (*fcntl_fn)(int, int, ...);
+
 static int restore_fd = -1;
+static int reused;
 
 static void
 hold(const char *at)
@@ -50,6 +60,10 @@ made(const char *name, char *path)
 
     if (fd >= 0 && strstr(path, "/.over-restore.") != NULL) {
 	restore_fd = fd;
+	if (getenv("RESTORE_REUSE") != NULL && reused++ < 2) {
+	    unlink(path);
+	    close(open(path, O_WRONLY | O_CREAT | O_EXCL, 0600));
+	}
 	hold("mkstemp");
     }
     return fd;
@@ -89,6 +103,46 @@ link(const char *from, const char *to)
 	hold("link");
     return real(from, to);
 }
+
+static int
+lockcall(const char *name, int fd, int cmd, void *arg)
+{
+    fcntl_fn real = (fcntl_fn)dlsym(RTLD_NEXT, name);
+    const char *old = getenv("RESTORE_OLD");
+    const char *new = getenv("RESTORE_NEW");
+    struct stat a, b;
+
+    if (real == NULL)
+	real = (fcntl_fn)dlsym(RTLD_NEXT, "fcntl");
+    if (old != NULL && new != NULL && cmd == F_SETLK && fstat(fd, &a) == 0 &&
+	stat(old, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino)
+	rename(new, old);
+    return real(fd, cmd, arg);
+}
+
+int
+fcntl(int fd, int cmd, ...)
+{
+    va_list va;
+    void *arg;
+
+    va_start(va, cmd);
+    arg = va_arg(va, void *);
+    va_end(va);
+    return lockcall("fcntl", fd, cmd, arg);
+}
+
+int
+fcntl64(int fd, int cmd, ...)
+{
+    va_list va;
+    void *arg;
+
+    va_start(va, cmd);
+    arg = va_arg(va, void *);
+    va_end(va);
+    return lockcall("fcntl64", fd, cmd, arg);
+}
 `
 
 // TestDoverctlCleanKeepsRestoreFile (D-592): e2e.test holds the articles 100 to 111 without 102,
@@ -99,9 +153,11 @@ link(const char *from, const char *to)
 // Expected: clean exits 0, removes the abandoned file and leaves the locked one alone. One that
 // is not locked yet goes too, and dreaderd makes a new one. The feed gets 235, OVER lists all
 // twelve articles, and no .over-restore file and no .gz file is left.
+// In the case reuse two files have gone before dreaderd could lock them, and other files have
+// their names. Expected: dreaderd leaves those alone, and the third try takes the article.
 func TestDoverctlCleanKeepsRestoreFile(t *testing.T) {
 	so := preloadShim(t, "restorehold", restoreHoldSource)
-	for _, at := range []string{"fsync", "link", "mkstemp"} {
+	for _, at := range []string{"fsync", "link", "mkstemp", "reuse"} {
 		t.Run(at, func(t *testing.T) {
 			s, dir, ids := cleanLateSite(t, "*:x30:e4:F1:Z1\n", 100, 101, 103, 104, 105, 106, 107, 108, 109, 110, 111)
 			s.Proc.Stop()
@@ -120,8 +176,14 @@ func TestDoverctlCleanKeepsRestoreFile(t *testing.T) {
 			held, resume := filepath.Join(gates, "held"), filepath.Join(gates, "go")
 			defer os.WriteFile(resume, nil, 0o600)
 			env := s.Env
-			s.Env = append(slices.Clone(env), lockFaultEnv(so),
-				"RESTORE_AT="+at, "RESTORE_HELD="+held, "RESTORE_GO="+resume)
+			s.Env = append(slices.Clone(env), lockFaultEnv(so), "RESTORE_HELD="+held, "RESTORE_GO="+resume)
+			want := 2 // the abandoned file and the one of dreaderd
+			if at == "reuse" {
+				s.Env = append(s.Env, "RESTORE_AT=fsync", "RESTORE_REUSE=1")
+				want = 4
+			} else {
+				s.Env = append(s.Env, "RESTORE_AT="+at)
+			}
 			restartReader(t, s)
 			s.Env = env
 
@@ -132,27 +194,31 @@ func TestDoverctlCleanKeepsRestoreFile(t *testing.T) {
 			if !waitMarker(held, testkit.Deadline()) {
 				t.Fatal("dreaderd was not held while it unpacked the data file")
 			}
-			var live string
-			for _, f := range filesBelow(t, dir) {
-				if strings.HasPrefix(f, ".over-restore.") && f != filepath.Base(abandoned) {
-					live = filepath.Join(dir, f)
+			restores := func() (n int) {
+				for _, f := range filesBelow(t, dir) {
+					if strings.HasPrefix(f, ".over-restore.") {
+						n++
+					}
 				}
+				return n
 			}
-			if live == "" {
-				t.Fatal("setup: no .over-restore file of dreaderd")
+			if n := restores(); n != want {
+				t.Errorf("%d .over-restore files while dreaderd is held, want %d", n, want)
 			}
 			out, err := s.TryRun("doverctl", "-v", "clean")
 			if err != nil {
 				t.Errorf("doverctl clean: %v\n%s", err, out)
 			}
-			if at != "mkstemp" && !hfxExists(live) {
-				t.Errorf("clean removed the file dreaderd is unpacking into:\n%s", out)
-			}
-			if at == "mkstemp" && hfxExists(live) {
-				t.Errorf("setup: clean kept the file that is not locked yet:\n%s", out)
-			}
 			if hfxExists(abandoned) {
 				t.Errorf("clean kept the abandoned file:\n%s", out)
+			}
+			// only the file that dreaderd has locked stays
+			want = 1
+			if at == "mkstemp" {
+				want = 0
+			}
+			if n := restores(); n != want {
+				t.Errorf("%d .over-restore files after clean, want %d:\n%s", n, want, out)
 			}
 			if err := os.WriteFile(resume, nil, 0o600); err != nil {
 				t.Fatal(err)
@@ -171,5 +237,38 @@ func TestDoverctlCleanKeepsRestoreFile(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestDoverctlCleanRestoreNameReused (D-592): clean has opened an abandoned .over-restore file.
+// Before it locks the file, a preloaded library puts another file at that name, which the test
+// holds locked as dreaderd does. Expected: clean exits 0 and the new file is still there.
+func TestDoverctlCleanRestoreNameReused(t *testing.T) {
+	so := preloadShim(t, "restorehold", restoreHoldSource)
+	s, home := overSite(t, map[string]string{"readergrouphash": "hierarchy"})
+	name := filepath.Join(home, "e2e", ".over-restore.abcdef")
+	other := filepath.Join(home, "restore.new")
+	writeOver(t, name, []byte("abandoned"))
+	writeOver(t, other, []byte("another restore"))
+	f, err := os.OpenFile(other, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	lk := syscall.Flock_t{Type: syscall.F_WRLCK, Whence: 0, Start: 0, Len: 4}
+	if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lk); err != nil {
+		t.Fatal(err)
+	}
+	s.Env = append(s.Env, lockFaultEnv(so), "RESTORE_OLD="+name, "RESTORE_NEW="+other)
+	out, err := s.TryRun("doverctl", "-v", "clean")
+	if err != nil {
+		t.Errorf("doverctl clean: %v\n%s", err, out)
+	}
+	want, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.Stat(name); err != nil || !os.SameFile(got, want) {
+		t.Errorf("the file of the other restore is not at its name after clean: %v\n%s", err, out)
 	}
 }

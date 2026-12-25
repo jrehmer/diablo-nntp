@@ -542,8 +542,9 @@ RestoreOverviewData(const char *file)
     if (hflock(out, 0, XLOCK_EX) < 0 || fstat(out, &st) < 0)
 	goto close_temp;
     if (st.st_nlink == 0) {
+	close(out);		/* the name can be another restore's by now */
 	errno = EAGAIN;
-	goto close_temp;
+	goto close_source;
     }
     if (inflateOverviewData(fd, out) < 0 ||
 	fchmod(out, source.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) < 0 ||
