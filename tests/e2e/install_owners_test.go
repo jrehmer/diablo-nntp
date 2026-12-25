@@ -141,13 +141,11 @@ func TestInstallOwnersListed(t *testing.T) {
 		{"set-owners", 1, []string{"Run this as root: gmake set-owners PREFIX=" + home}},
 	} {
 		path := os.Getenv("PATH")
-		if c.mode == "show-owners" {
-			t.Setenv("PATH", shim+string(os.PathListSeparator)+path)
-		}
+		t.Setenv("PATH", shim+string(os.PathListSeparator)+path)
 		out, code := installAs(t, c.mode, home, u.Username, g.Name)
 		t.Setenv("PATH", path)
-		if strings.Contains(out, "not found") {
-			t.Errorf("%s: a program was not found\n%s", c.mode, out)
+		if strings.Contains(out, "not found") || strings.Contains(out, "differs from the new version") {
+			t.Errorf("%s: a program was not found, or an unchanged script is called different\n%s", c.mode, out)
 		}
 		if code != c.code {
 			t.Errorf("%s: exit %d, want %d\n%s", c.mode, code, c.code, out)

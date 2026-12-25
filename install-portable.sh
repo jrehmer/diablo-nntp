@@ -282,7 +282,7 @@ compare() {
 
 # same <file> <file>: true if they have the same contents.  Not with cmp: a small system
 # may not have it.
-same() { [ "$(cksum < "$1")" = "$(cksum < "$2")" ]; }
+same() { sum1=$(cksum < "$1") && sum2=$(cksum < "$2") && [ "$sum1" = "$sum2" ]; }
 
 # look_first: what may stop working, or stays open, after the change.
 look_first() {
@@ -635,7 +635,7 @@ if [ "$mode" != uninstall ]; then
         dst="$root/adm/${src##*/}"
         bits=644
         [ -x "$src" ] && bits=755
-        if [ -f "$dst" ] && ! cmp -s "$src" "$dst"; then
+        if [ -f "$dst" ] && ! same "$src" "$dst"; then
             copy_file "$src" "$dst.new" "$bits"
             echo "NOTE: $dst differs from the new version, which is $dst.new" >&2
         else
@@ -660,7 +660,7 @@ else
     for src in samples/adm/*; do
         [ -f "$src" ] || continue
         dst="$root/adm/${src##*/}"
-        if [ -f "$dst" ] && cmp -s "$src" "$dst"; then rm -f "$dst"; fi
+        if [ -f "$dst" ] && same "$src" "$dst"; then rm -f "$dst"; fi
         rm -f "$dst.new"
     done
     # Preserve locally modified samples and manual pages.
@@ -668,7 +668,7 @@ else
     printf '%s\n' "$files" | while IFS= read -r src; do
         [ -n "$src" ] || continue
         dst="$root/$src"
-        if [ -f "$dst" ] && cmp -s "$src" "$dst"; then rm -f "$dst"; fi
+        if [ -f "$dst" ] && same "$src" "$dst"; then rm -f "$dst"; fi
     done
     files=$(scan man -type f)
     printf '%s\n' "$files" | while IFS= read -r src; do
@@ -678,7 +678,7 @@ else
             *.8) dst="$root/man/man8/${src##*/}" ;;
             *) continue ;;
         esac
-        if [ -f "$dst" ] && cmp -s "$src" "$dst"; then rm -f "$dst"; fi
+        if [ -f "$dst" ] && same "$src" "$dst"; then rm -f "$dst"; fi
     done
     # Executables are build-managed; do not remove data, logs or configuration directories.
     for src in dbin/*; do
