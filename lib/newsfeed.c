@@ -102,6 +102,12 @@ typedef struct NewsFeed {
 
 #define MAXRECURSION	16
 
+/*
+ * An option of dspoolout that is not set (setLinkStart()).  Not -1: a negative
+ * number in GLOBAL is a value (linkNumber()).
+ */
+#define LINK_UNSET	INT_MIN
+
 #define RTF_ENABLED	0x01			/* enable realtime feed  */
 #define RTF_NOBATCH	0x02			/* do not generate batch */
 
@@ -151,6 +157,8 @@ void AltFeed(NewsFeed *nf, FILE *fi);
 int TooNear(time_t t);
 void setLinkGLOBAL(NewslinkInfo *nf);
 void setLinkStart(NewslinkInfo *nf);
+static void setLinkAll(NewslinkInfo *nf, int n);
+static int linkNumber(NewsFeed *nf, int n);
 void setLinkDefaults(NewslinkInfo *nf, NewslinkInfo *gl);
 void resolveDefaults(NewsFeed *nf, Node *no);
 
@@ -1530,7 +1538,6 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			    err = 0;
 			    if (strcmp(nf->nf_Label, "GLOBAL") == 0) {
 				NFGlob = nf;
-				setLinkGLOBAL(&nf->nf_LinkInfo);
 			    } else {
 				char *gl = "GLOBAL";
 
@@ -1727,18 +1734,11 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			    nf->nf_ArtTypes = NULL;
 			    strcpy(nf->nf_Label, s2);
 			    /*
-			     * Not set (-1), as in GLOBAL (setLinkGLOBAL()): a
-			     * label that refers to this groupdef took the 0 of
-			     * zalloc() for a value set here (setLinkDefaults()).
-			     * Only these three: GLOBAL has a value for all other
-			     * numbers, so a 0 here reaches a label only when
-			     * there is no GLOBAL label.  There it keeps realtime
-			     * and nobatch off, which dspoolout takes as on while
-			     * they are not set.
+			     * Not set, as in a label: a label that refers
+			     * to this groupdef would take the 0 of zalloc() for
+			     * a value set here (setLinkDefaults()).
 			     */
-			    nf->nf_LinkInfo.li_LogAfter = -1;
-			    nf->nf_LinkInfo.li_GreetTimeout = -1;
-			    nf->nf_LinkInfo.li_ReconnectDelay = -1;
+			    setLinkStart(&nf->nf_LinkInfo);
 			    pfNode = &nf->nf_FilterBase;
 			    paNode = &nf->nf_PathAliasBase;
 			    psaNode = &nf->nf_SpamPathAliasBase;
@@ -1849,37 +1849,39 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			}
 		    } else if (strcmp(s1, "startdelay") == 0) {
 			if (nf && s2) {
-			    nf->nf_LinkInfo.li_StartDelay = atoi(s2);
+			    int n = atoi(s2);
+
+			    nf->nf_LinkInfo.li_StartDelay = (n < 0) ? -1 : n;
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "delayfeed") == 0) {
 			if (nf && s2) {
-			    nf->nf_LinkInfo.li_DelayFeed = atoi(s2);
+			    nf->nf_LinkInfo.li_DelayFeed = linkNumber(nf, atoi(s2));
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "delayinfeed") == 0) {
 			if (nf && s2) {
-			    nf->nf_LinkInfo.li_DelayInFeed = atoi(s2);
+			    nf->nf_LinkInfo.li_DelayInFeed = linkNumber(nf, atoi(s2));
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "transmitbuf") == 0) {
 			if (nf && s2) {
-			    nf->nf_LinkInfo.li_TransmitBuf = atoi(s2);
+			    nf->nf_LinkInfo.li_TransmitBuf = linkNumber(nf, atoi(s2));
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "receivebuf") == 0) {
 			if (nf && s2) {
-			    nf->nf_LinkInfo.li_ReceiveBuf = atoi(s2);
+			    nf->nf_LinkInfo.li_ReceiveBuf = linkNumber(nf, atoi(s2));
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "settos") == 0) {
 			if (nf && s2) {
-			    nf->nf_LinkInfo.li_TOS = strtol(s2,NULL,0); /* both hex & decimal */
+			    nf->nf_LinkInfo.li_TOS = linkNumber(nf, strtol(s2,NULL,0)); /* both hex & decimal */
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "maxparallel") == 0) {
 			if (nf && s2) {
-			    nf->nf_LinkInfo.li_MaxParallel = atoi(s2);
+			    nf->nf_LinkInfo.li_MaxParallel = linkNumber(nf, atoi(s2));
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "stream") == 0) {
@@ -1966,7 +1968,7 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			}
 		    } else if (strcmp(s1, "maxqueue") == 0) {
 			if (nf && s2) {
-			    nf->nf_LinkInfo.li_MaxQueueFile = atoi(s2);
+			    nf->nf_LinkInfo.li_MaxQueueFile = linkNumber(nf, atoi(s2));
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "headfeed") == 0) {
@@ -1995,17 +1997,17 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			}
 		    } else if (strcmp(s1, "compress") == 0) {
 			if (nf && s2) {
-			    nf->nf_LinkInfo.li_Compress = atoi(s2);
+			    nf->nf_LinkInfo.li_Compress = linkNumber(nf, atoi(s2));
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "maxstream") == 0) {
 			if (nf && s2) {
-			    nf->nf_LinkInfo.li_MaxStream = atoi(s2);
+			    nf->nf_LinkInfo.li_MaxStream = linkNumber(nf, atoi(s2));
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "queueskip") == 0) {
 			if (nf && s2) {
-			    nf->nf_LinkInfo.li_QueueSkip = atoi(s2);
+			    nf->nf_LinkInfo.li_QueueSkip = linkNumber(nf, atoi(s2));
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "nobatch") == 0) {
@@ -2015,12 +2017,12 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 			}
 		    } else if (strcmp(s1, "priority") == 0) {
 			if (nf && s2) {
-			    nf->nf_LinkInfo.li_Priority = atoi(s2);
+			    nf->nf_LinkInfo.li_Priority = linkNumber(nf, atoi(s2));
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "port") == 0) {
 			if (nf && s2) {
-			    nf->nf_LinkInfo.li_Port = atoi(s2);
+			    nf->nf_LinkInfo.li_Port = linkNumber(nf, atoi(s2));
 			    err = 0;
 			}
 		    } else if (strcmp(s1, "hostname") == 0) {
@@ -2199,6 +2201,7 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 	 */
 	{
 	    NewsFeed *nf;
+	    NewslinkInfo builtin;
 
 	    for (nf = NFBase; nf; nf = nf->nf_Next)
 		resolveFeedGroupLists(nf);
@@ -2221,12 +2224,23 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 	     * one that is most likely to be short.
 	     *
 	     * We must also resolve global defaults in
+	     *
+	     * What a label sets itself counts first, then the first of its
+	     * groupdefs that has a value, then GLOBAL, then the built-in
+	     * value (D-575).  The first node of a label is the implicit
+	     * groupref to GLOBAL, so its own grouprefs are resolved first,
+	     * from the second node on.  The second call walks them again,
+	     * after GLOBAL, and finds nothing left to set.
 	     */
 
+	    bzero(&builtin, sizeof(builtin));
+	    setLinkGLOBAL(&builtin);
 	    for (nf = NFBase; nf; nf = nf->nf_Next) {
+		resolveDefaults(nf, nf->nf_FilterBase->no_Next);
 		resolveDefaults(nf, nf->nf_FilterBase);
 		if (NFGlob)
 		    resolveDefaults(nf, NFGlob->nf_FilterBase);
+		setLinkDefaults(&nf->nf_LinkInfo, &builtin);
 	    }
 
 	    /*
@@ -2452,7 +2466,8 @@ feedSpamFeedOK(int feed, int article)
 }
 
 /*
- * Set the starting values for GLOBAL - these can be overwritten
+ * Set the built-in values: a label gets them for what is set neither in it,
+ * nor in its groupdefs, nor in GLOBAL.  -1: dnewslink has its own default.
  */
 void
 setLinkGLOBAL(NewslinkInfo *nf)
@@ -2487,98 +2502,123 @@ setLinkGLOBAL(NewslinkInfo *nf)
 }
 
 /*
- * Set the initial values for each newsfeed link entry. These will
- * all get overwritten by the GLOBAL or user specified entries.
- *
- * They are set to -1, because we need to use 0
+ * linkNumber() - the value of an option of dspoolout with the number n in the
+ *		  label, groupdef or GLOBAL nf.  A negative number counts in
+ *		  GLOBAL, as -1, for the labels that do not set the option; in
+ *		  a label or groupdef it is the same as no line.  Not for
+ *		  startdelay: there it counts everywhere, see dspoolout.
+ */
+static int
+linkNumber(NewsFeed *nf, int n)
+{
+    if (n < 0)
+	n = (nf == NFGlob) ? -1 : LINK_UNSET;
+    return(n);
+}
+
+/*
+ * Set the initial values for each newsfeed link entry: a label, a groupdef
+ * or GLOBAL. In a label these will all get overwritten by the user
+ * specified entries, those of its groupdefs or GLOBAL, or the built-in
+ * values (setLinkGLOBAL()).
  */
 void
 setLinkStart(NewslinkInfo *nf)
 {
-    nf->li_Port = -1;
-    nf->li_StartDelay = -1;
-    nf->li_TransmitBuf = -1;
-    nf->li_ReceiveBuf = -1;
-    nf->li_TOS = -1;
+    setLinkAll(nf, LINK_UNSET);
+}
+
+/* Set every option with a number to n, the others to none. */
+static void
+setLinkAll(NewslinkInfo *nf, int n)
+{
+    nf->li_Port = n;
+    nf->li_StartDelay = n;
+    nf->li_TransmitBuf = n;
+    nf->li_ReceiveBuf = n;
+    nf->li_TOS = n;
     nf->li_BindAddress = NULL;
-    nf->li_MaxParallel = -1;
-    nf->li_NoStream = -1;
-    nf->li_DelayFeed = -1;
-    nf->li_DelayInFeed = -1;
-    nf->li_RealTime = -1;
-    nf->li_ConnLife = -1;
-    nf->li_LogAfter = -1;
-    nf->li_GreetTimeout = -1;
-    nf->li_ReconnectDelay = -1;
-    nf->li_Notify = -1;
-    nf->li_MaxQueueFile = -1;
-    nf->li_HeadFeed = -1;
-    nf->li_PreserveBytes = -1;
-    nf->li_GenLines = -1;
-    nf->li_Check = -1;
-    nf->li_Compress = -1;
-    nf->li_QueueSkip = -1;
-    nf->li_NoBatch = -1;
-    nf->li_MaxStream = -1;
-    nf->li_Priority = -1;
+    nf->li_MaxParallel = n;
+    nf->li_NoStream = n;
+    nf->li_DelayFeed = n;
+    nf->li_DelayInFeed = n;
+    nf->li_RealTime = n;
+    nf->li_ConnLife = n;
+    nf->li_LogAfter = n;
+    nf->li_GreetTimeout = n;
+    nf->li_ReconnectDelay = n;
+    nf->li_Notify = n;
+    nf->li_MaxQueueFile = n;
+    nf->li_HeadFeed = n;
+    nf->li_PreserveBytes = n;
+    nf->li_GenLines = n;
+    nf->li_Check = n;
+    nf->li_Compress = n;
+    nf->li_QueueSkip = n;
+    nf->li_NoBatch = n;
+    nf->li_MaxStream = n;
+    nf->li_Priority = n;
     nf->li_LogArts = NULL;
     nf->li_Hours = NULL;
 }
 
+/*
+ * What is not set in nf is taken from gl, where it can be not set either.
+ */
 void
 setLinkDefaults(NewslinkInfo *nf, NewslinkInfo *gl)
 {
-    if (nf->li_Port < 0 && gl->li_Port >= 0)
+    if (nf->li_Port == LINK_UNSET)
 	nf->li_Port = gl->li_Port;
-    if (nf->li_StartDelay < 0 && gl->li_StartDelay >= 0)
+    if (nf->li_StartDelay == LINK_UNSET)
 	nf->li_StartDelay = gl->li_StartDelay;
-    if (nf->li_TransmitBuf < 0 && gl->li_TransmitBuf >= 0)
+    if (nf->li_TransmitBuf == LINK_UNSET)
 	nf->li_TransmitBuf = gl->li_TransmitBuf;
-    if (nf->li_ReceiveBuf < 0 && gl->li_ReceiveBuf >= 0)
+    if (nf->li_ReceiveBuf == LINK_UNSET)
 	nf->li_ReceiveBuf = gl->li_ReceiveBuf;
-    if (nf->li_TOS < 0 && gl->li_TOS >= 0)
+    if (nf->li_TOS == LINK_UNSET)
 	nf->li_TOS = gl->li_TOS;
     if (!nf->li_BindAddress && gl->li_BindAddress)
 	nf->li_BindAddress = gl->li_BindAddress;
-    if (nf->li_MaxParallel < 0 && gl->li_MaxParallel >= 0)
+    if (nf->li_MaxParallel == LINK_UNSET)
 	nf->li_MaxParallel = gl->li_MaxParallel;
-    if (nf->li_NoStream < 0 && gl->li_NoStream >= 0)
+    if (nf->li_NoStream == LINK_UNSET)
 	nf->li_NoStream = gl->li_NoStream;
-    if (nf->li_DelayFeed < 0 && gl->li_DelayFeed >= 0)
+    if (nf->li_DelayFeed == LINK_UNSET)
 	nf->li_DelayFeed = gl->li_DelayFeed;
-    if (nf->li_DelayInFeed < 0 && gl->li_DelayInFeed >= 0)
+    if (nf->li_DelayInFeed == LINK_UNSET)
 	nf->li_DelayInFeed = gl->li_DelayInFeed;
-    if (nf->li_RealTime < 0 && gl->li_RealTime >= 0)
+    if (nf->li_RealTime == LINK_UNSET)
 	nf->li_RealTime = gl->li_RealTime;
-    if (nf->li_ConnLife < 0 && gl->li_ConnLife >= 0)
+    if (nf->li_ConnLife == LINK_UNSET)
 	nf->li_ConnLife = gl->li_ConnLife;
-    if (nf->li_LogAfter < 0 && gl->li_LogAfter >= 0)
+    if (nf->li_LogAfter == LINK_UNSET)
 	nf->li_LogAfter = gl->li_LogAfter;
-    if (nf->li_GreetTimeout < 0 && gl->li_GreetTimeout >= 0)
+    if (nf->li_GreetTimeout == LINK_UNSET)
 	nf->li_GreetTimeout = gl->li_GreetTimeout;
-    if (nf->li_ReconnectDelay < 0 && gl->li_ReconnectDelay >= 0)
+    if (nf->li_ReconnectDelay == LINK_UNSET)
 	nf->li_ReconnectDelay = gl->li_ReconnectDelay;
-    if (nf->li_Notify < 0 && gl->li_Notify >= 0)
+    if (nf->li_Notify == LINK_UNSET)
 	nf->li_Notify = gl->li_Notify;
-    if (nf->li_MaxQueueFile < 0 && gl->li_MaxQueueFile >= 0)
+    if (nf->li_MaxQueueFile == LINK_UNSET)
 	nf->li_MaxQueueFile = gl->li_MaxQueueFile;
-    if (nf->li_HeadFeed < 0 && gl->li_HeadFeed >= 0)
+    if (nf->li_HeadFeed == LINK_UNSET)
 	nf->li_HeadFeed = gl->li_HeadFeed;
-    if (nf->li_PreserveBytes < 0 && gl->li_PreserveBytes >= 0)
+    if (nf->li_PreserveBytes == LINK_UNSET)
 	nf->li_PreserveBytes = gl->li_PreserveBytes;
-    if (nf->li_GenLines < 0 && gl->li_GenLines >= 0)
+    if (nf->li_GenLines == LINK_UNSET)
 	nf->li_GenLines = gl->li_GenLines;
-    if (nf->li_Check < 0 && gl->li_Check >= 0)
+    if (nf->li_Check == LINK_UNSET)
 	nf->li_Check = gl->li_Check;
-    if (nf->li_Compress < 0 && gl->li_Compress >= 0)
+    if (nf->li_Compress == LINK_UNSET)
 	nf->li_Compress = gl->li_Compress;
-    if (nf->li_QueueSkip < 0 && gl->li_QueueSkip >= 0)
+    if (nf->li_QueueSkip == LINK_UNSET)
 	nf->li_QueueSkip = gl->li_QueueSkip;
-    if (nf->li_NoBatch < 0 && gl->li_NoBatch >= 0)
+    if (nf->li_NoBatch == LINK_UNSET)
 	nf->li_NoBatch = gl->li_NoBatch;
-    if (nf->li_MaxStream < 0 && gl->li_MaxStream >= 0)
+    if (nf->li_MaxStream == LINK_UNSET)
 	nf->li_MaxStream = gl->li_MaxStream;
-    if (nf->li_Priority < 0 && gl->li_Priority >= 0)
+    if (nf->li_Priority == LINK_UNSET)
 	nf->li_Priority = gl->li_Priority;
     if (!nf->li_LogArts && gl->li_LogArts)
 	nf->li_LogArts = gl->li_LogArts;
@@ -3067,6 +3107,8 @@ void
 DumpFeedInfo(FILE *fo, char *label)
 {
     NewsFeed *nf = NULL;
+    NewsFeed shown;
+    NewslinkInfo none;
     HashFeed_MatchList *hfptr;
     int nhf;
 
@@ -3086,6 +3128,11 @@ DumpFeedInfo(FILE *fo, char *label)
 		break;
     if (nf == NULL)
 	return;
+    /* an option that is not set (in a groupdef or GLOBAL) is shown as -1 */
+    shown = *nf;
+    setLinkAll(&none, -1);
+    setLinkDefaults(&shown.nf_LinkInfo, &none);
+    nf = &shown;
     fprintf(fo, "label %s\n", nf->nf_Label);
     fprintf(fo, "  MaxCrossPost   : %d\n", nf->nf_MaxCrossPost);
     fprintf(fo, "  MinCrossPost   : %d\n", nf->nf_MinCrossPost);

@@ -253,23 +253,27 @@ func TestDspooloutNobatchMaxQueueControls(t *testing.T) {
 	}
 }
 
-// TestDspooloutNobatchUnsetOptions (D-425 r3): without a GLOBAL label, an option a label does
-// not set stays unset (-1), and only realtime and nobatch that are set on make a realtime-only
-// feed. The dnewsfeeds has no GLOBAL, only the label (hostname, port, alias, addgroup); five
-// old queue files and an entry in the active file, one dspoolout run. "hostname only" (none
-// of realtime, nobatch, maxqueue): all six queue files stay, and no realtime dnewslink is
-// started with six queue files waiting. "realtime and nobatch on" (control): all six stay too,
-// and the realtime dnewslink is started. "hostname only" fails on 2c7cce0a, which took the unset values for realtime and
-// nobatch and started a realtime dnewslink.
+// TestDspooloutNobatchUnsetOptions (D-425 r3, D-433): without a GLOBAL label, an option a label
+// does not set has its built-in value, so realtime and nobatch are off, and only realtime and
+// nobatch that are set on make a realtime-only feed. The dnewsfeeds has no GLOBAL, only the label
+// (hostname, port, alias, addgroup); five old queue files and an entry in the active file, one
+// dspoolout run. All six queue files stay in every case. "hostname only" and "realtime on": batch
+// dnewslinks are started, and no realtime one with six queue files waiting. "nobatch on": neither.
+// "realtime and nobatch on" (control): the realtime dnewslink only. The first two fail before
+// D-575, when an option that was not set counted as on: no batch dnewslink was started.
+// "hostname only" also failed on 2c7cce0a, which started a realtime dnewslink.
 func TestDspooloutNobatchUnsetOptions(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		opts     string
 		want     []int
 		realtime bool
+		batch    bool
 	}{
-		{"hostname only", "", d425Span(0, 5), false},
-		{"realtime and nobatch on", "    realtime on\n    nobatch on\n", d425Span(0, 5), true},
+		{"hostname only", "", d425Span(0, 5), false, true},
+		{"realtime on", "    realtime on\n", d425Span(0, 5), false, true},
+		{"nobatch on", "    nobatch on\n", d425Span(0, 5), false, false},
+		{"realtime and nobatch on", "    realtime on\n    nobatch on\n", d425Span(0, 5), true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			peer := newHoldPeer(t)
@@ -288,6 +292,9 @@ func TestDspooloutNobatchUnsetOptions(t *testing.T) {
 			}
 			if got := strings.Contains(out, d425RunRealtime); got != c.realtime {
 				t.Errorf("realtime dnewslink started: %v, want %v; output:\n%s", got, c.realtime, out)
+			}
+			if got := strings.Contains(out, d425RunBatch); got != c.batch {
+				t.Errorf("batch dnewslink started: %v, want %v; output:\n%s", got, c.batch, out)
 			}
 		})
 	}
