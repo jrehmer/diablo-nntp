@@ -311,14 +311,20 @@ Like every run with \-a, it also expires and resizes.
 A group that dreaderd has open is not rewritten.
 Run the command again later.
 .PP
-While a file is compressed, the index of its group is locked for \-R,
-\-s and \-a.
-Such a run waits for the lock as long as \-l says.
-\-R waits up to twice, for the resize and for the data files.
-What it cannot lock in that time, it leaves for a later run.
-It then prints "file in use".
-For the data files it prints this only with \-v3.
-Its exit status stays 0.
+While a file is compressed, the index of its group is locked.
+A rewrite with \-R must wait for this lock.
+So must a resize with \-s or \-a.
+Header expiry does not need to wait for it.
+Each wait lasts at most as long as \-l says.
+With \-l0 there is no time limit.
+\-R can wait twice: for the resize and for the data files.
+What cannot be locked in that time is left for a later run.
+Headers are still expired in such a run if \-a or \-y is given.
+For a resize that is left, dexpireover prints "file in use".
+With \-v0 it does not print this.
+For data files that are left, it prints "file in use" only with \-v3 or
+higher.
+The exit status stays 0 in these cases.
 
 .SH INTERRUPTING
 Generally speaking, you should not interrupt a running dexpireover.  Doing
