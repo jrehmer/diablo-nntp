@@ -101,6 +101,18 @@ derive() {
     dqueue=$(cd "$("$DIABLO_BIN/dpath" dqueue 2>/dev/null)" 2>/dev/null && pwd -P) || dqueue=""
 }
 derive
+# The settings file exists but is not readable by this user (it is owned by root, mode
+# 600, and diablo-ctl runs as news): without it a start would use the wrong daemons
+# and options, so it is refused.  stop and status go on and look at both daemons,
+# as they do when DIABLO_DAEMONS names no valid one.
+if [ -z "$conf" ] && [ -e "$home/diablo-ctl.conf" ] && [ ! -r "$home/diablo-ctl.conf" ]; then
+    unread="$home/diablo-ctl.conf is not readable by user $(id -un)"
+    case $action in
+	start|restart|check) say "$unread.  Run as root: chgrp $(id -gn) $home/diablo-ctl.conf; chmod 640 $home/diablo-ctl.conf"; exit 1 ;;
+    esac
+    say "warning: $unread; using the defaults"
+    DIABLO_DAEMONS="diablo dreaderd"
+fi
 if [ -z "$conf" ] && [ -r "$home/diablo-ctl.conf" ]; then
     oldbin=$DIABLO_BIN
     . "$home/diablo-ctl.conf"
@@ -493,6 +505,17 @@ report_start() {
     return 0
 }
 
+# nofile_ok <daemon>: true if DIABLO_NOFILE is not set or can be set as the limit for
+# open files.  Tried in a subshell, so the limit of this script does not change.
+nofile_ok() {
+    [ -n "${DIABLO_NOFILE:-}" ] || return 0
+    (ulimit -n "$DIABLO_NOFILE") >/dev/null 2>&1 && return 0
+    say "$1 not started: the limit for open files cannot be set to $DIABLO_NOFILE (DIABLO_NOFILE)."
+    say "The user $(id -un) can set at most $(ulimit -Hn) here."
+    say "Use a lower number, or raise the limit of the service: see DIABLO_NOFILE in samples/init/README."
+    return 1
+}
+
 start_one() {
     d=$1
     if up "$d"; then
@@ -509,6 +532,7 @@ start_one() {
 	1) return 1 ;;
 	2) report_start "$d" "is already running"; return $? ;;
     esac
+    nofile_ok "$d" || return 1
     [ -n "${DIABLO_NOFILE:-}" ] && ulimit -n "$DIABLO_NOFILE"
     # Start in path_home (dreaderd keeps its cwd).
     cd "$home" || { say "cannot cd to $home"; return 1; }
@@ -667,8 +691,9 @@ case $action in
 	# Check every selected daemon before stopping even the first one.
 	if [ "$force" != yes ] && [ "$DIABLO_PREFLIGHT" = yes ]; then
 	    for d in $daemons; do preflight "$d" || rc=1; done
-	    [ "$rc" -eq 0 ] || { say "restart refused: a check failed; no daemon stopped"; exit 1; }
 	fi
+	for d in $daemons; do nofile_ok "$d" || rc=1; done
+	[ "$rc" -eq 0 ] || { say "restart refused: a check failed; no daemon stopped"; exit 1; }
 	for d in dreaderd diablo; do
 	    case " $daemons " in
 		*" $d "*) stop_one "$d" || { rc=1; break; } ;;

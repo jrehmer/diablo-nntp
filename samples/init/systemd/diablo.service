@@ -9,6 +9,12 @@ RequiresMountsFor=/news
 
 [Service]
 Type=forking
+# diablo runs as the user news from the start; AmbientCapabilities lets it open a
+# port below 1024, such as 119.  If the site was started as root until now, read
+# WHO RUNS THE DAEMONS in samples/init/README before you use this unit.
+User=news
+Group=news
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 # diablo writes its pid file in path_log
 PIDFile=/news/log/diablo.pid
 ExecStart=/news/adm/diablo-ctl start diablo
@@ -16,8 +22,10 @@ ExecStop=/news/adm/diablo-ctl stop diablo
 # diablo-ctl waits for the daemon to answer, and for a clean exit
 TimeoutStartSec=90
 TimeoutStopSec=120
-# diablo-ctl sets DIABLO_NOFILE when diablo-ctl.conf has it; this is the floor
-LimitNOFILE=4096
+# diablo-ctl sets DIABLO_NOFILE when diablo-ctl.conf has it; this is the limit
+# when DIABLO_NOFILE is not set (the first number) and the most it can be set to
+# (the second)
+LimitNOFILE=4096:524288
 # Core dumps hold the AUTHINFO and Cancel-Lock secrets of dreader.access: no
 # core files.  Raise this (LimitCORE=infinity) only to debug a crash.
 LimitCORE=0

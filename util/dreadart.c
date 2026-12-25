@@ -231,10 +231,10 @@ int
 MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSize, int *compressedFormat)
 {
     if (SpoolCompressed(H_SPOOL(h->exp))) {
-	gzFile gzf;
 	SpoolArtHdr tah = { 0 };
+	off_t off = h->boffset;
+	const char *zmsg;
 	char *p;
-	int gz;
 
 	lseek(fd, h->boffset, 0);
 	if (read(fd, &tah, sizeof(SpoolArtHdr)) != sizeof(SpoolArtHdr)) {
@@ -245,31 +245,23 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 	}
 	if ((uint8)tah.Magic1 != STORE_MAGIC1 &&
 					(uint8)tah.Magic2 != STORE_MAGIC2) {
-	    lseek(fd, h->boffset, 0);
+	    /* stored before there was a spool header: gzip data or text */
+	    tah.StoreType = ((uint8)tah.Magic1 == 0x1f &&
+				(uint8)tah.Magic2 == 0x8b) ?
+				STORETYPE_GZIP : STORETYPE_TEXT;
 	    tah.Magic1 = STORE_MAGIC1;
 	    tah.Magic2 = STORE_MAGIC2;
 	    tah.HeadLen = sizeof(tah);
 	    tah.ArtLen = h->bsize;
 	    tah.ArtHdrLen = h->bsize;
-	    tah.StoreLen = h->bsize;
-	    gz = 0;
+	    tah.StoreLen = (uint32)h->bsize + tah.HeadLen + 1;
 	} else {
-	    gz = (tah.StoreType & STORETYPE_GZIP) != 0;
-	}
-	/*
-	 * An article whose header says gzip is read as gzip only ("G"): in
-	 * the auto-detect mode zlib 1.3.2 reads a damaged first block as
-	 * the end of an empty stream (D-347).  Others are read as before.
-	 */
-	gzf = gzdopen(fd, gz ? "rG" : "r");
-	if (gzf == NULL) {
-	    fprintf(LogFo, "Error opening compressed article\n");
-	    return(-1);
+	    off += sizeof(SpoolArtHdr);
 	}
 	if (tah.HeadLen > sizeof(tah) || tah.ArtLen > (1U << 30)) {
 	    fprintf(LogFo, "Bad article header length (%d/%d)\n",
 				(int)tah.HeadLen, (int)tah.ArtLen);
-	    gzclose(gzf);
+	    close(fd);
 	    return(-1);
 	}
 	{
@@ -279,7 +271,7 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 	    if (*base == NULL) {
 		fprintf(LogFo, "Unable to malloc %lu bytes for article (%s)\n",
 				(unsigned long)need, strerror(errno));
-		gzclose(gzf);
+		close(fd);
 		return(-1);
 	    }
 	}
@@ -287,33 +279,19 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 	*p++ = 0;
 	bcopy(&tah, p, tah.HeadLen);
 	p += tah.HeadLen;
-	{
-	    int n = gzread(gzf, p, tah.ArtLen);
-	    const char *zmsg;
-	    /*
-	     * Also after the full length: zlib 1.3.2 returns the data
-	     * decoded before an error (a bad CRC32 or ISIZE in the
-	     * trailer) and defers the error, and zlib may not have read the
-	     * trailer yet (GzReadEnd()).
-	     */
-	    int zerr = (n == (int)tah.ArtLen && gz) ?
-			GzReadEnd(gzf, &zmsg) : GzReadError(gzf, &zmsg);
-
-	    if (n != (int)tah.ArtLen || zerr != Z_OK) {
-		fprintf(LogFo, "Error uncompressing article in %s @ %lld: %s\n",
-		    fname, (long long)h->boffset,
-		    (zerr != Z_OK) ? zmsg : "it ends early");
-		gzclose(gzf);
-		free(*base);
-		return(-1);
-	    }
+	if (SpoolGunzip(fd, off, &tah, p, &zmsg) < 0) {
+	    fprintf(LogFo, "Error uncompressing article in %s @ %lld: %s\n",
+				fname, (long long)h->boffset, zmsg);
+	    close(fd);
+	    free(*base);
+	    return(-1);
 	}
 	p[tah.ArtLen] = 0;
 	*extra = 1;
 	*artSize = tah.ArtLen;
 	*artSize += tah.HeadLen;
 	*compressedFormat = 1;
-	gzclose(gzf);
+	close(fd);
     } else {
 	    if (h->bsize < 0) {		/* from the command line */
 		*base = NULL;
@@ -333,7 +311,7 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 				 (int)(h->bsize + *extra + 1),
 				*extra
 	);
-	close(fd);	/* an uncompressed article: gzclose() did not */
+	close(fd);
 	return(-1);
     }
     return(0);

@@ -116,7 +116,7 @@ inflateData(DataFile *data, int fd, off_t length, const char *path)
 	sourceError(path, "invalid gzip overview data");
     data->size = (uint32_t)trailer[0] | (uint32_t)trailer[1] << 8 |
 		 (uint32_t)trailer[2] << 16 | (uint32_t)trailer[3] << 24;
-    if (data->size < 256 || data->size > 64 * 1024 * 1024) {
+    if (data->size == 0 || data->size > 64 * 1024 * 1024) {
 	/* The legacy reader leaves rows from these extents unavailable. */
 	fprintf(stderr, "warning: %s: gzip overview data outside native size limits; rows skipped\n", path);
 	data->size = 0;

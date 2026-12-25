@@ -5182,7 +5182,8 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int lines, int *multiA
 	 * with a spool header; without one, and without gzip data, it can
 	 * only be the text of an old article: read as an uncompressed one,
 	 * with the checks for the size and the \0 behind it.  Either starts
-	 * after the \0 of the article before, and not behind a spool header.
+	 * after the \0 of the article before, and not behind a spool header
+	 * (a whole one: its first octets can also be text).
 	 */
 	if (fstat(mc->mc_Fd, &st) < 0 || (off <= st.st_size - 4 &&
 		SpoolReadBuf(mc->mc_Fd, off - before, (char *)buf, before + 4) < 0)) {
@@ -5190,11 +5191,15 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int lines, int *multiA
 	    return(NULL);
 	}
 	if (!isSpoolHeader(mg)) {
+	    int type = buf[offsetof(SpoolArtHdr, StoreType)] & ~STORETYPE_GZIP;
+
 	    if (mg[0] > ' ' && mg[0] < 0x7f)
 		oldText = 1;
 	    if ((!oldText && (mg[0] != 0x1f || mg[1] != 0x8b)) ||
 		(before > 0 && mg[-1] != 0) ||
-		(before == (int)sizeof(SpoolArtHdr) && isSpoolHeader(buf))) {
+		(before == (int)sizeof(SpoolArtHdr) && isSpoolHeader(buf) &&
+		 (type == STORETYPE_TEXT || type == STORETYPE_WIRE) &&
+		 buf[offsetof(SpoolArtHdr, HdrEnd)] == 0)) {
 		logit(LOG_CRIT, "no article at %s @ %lld", path, (long long)off);
 		cdfault(SPOOL_BAD, 0);
 		return(NULL);
@@ -5203,12 +5208,9 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int lines, int *multiA
     }
     if (cSize > 0 && !oldText) {
 	char *p;
-	gzFile gzf;
-	int dfd;
 	int n;
-	int rerr;
-	int zerr;
 	const char *zmsg;
+	off_t data = off + sizeof(SpoolArtHdr);
 	SpoolArtHdr tah = { 0 };
 
 	n = (lseek(mc->mc_Fd, off, 0) < 0) ? -1 :
@@ -5222,35 +5224,20 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int lines, int *multiA
 	}
 	if ((uint8)tah.Magic1 != (uint8)STORE_MAGIC1 &&
 			    (uint8)tah.Magic2 != (uint8)STORE_MAGIC2) {
-	    lseek(mc->mc_Fd, off, 0);
+	    data = off;			/* gzip data (checked above) */
 	    tah.Magic1 = STORE_MAGIC1;
 	    tah.Magic2 = STORE_MAGIC2;
 	    tah.HeadLen = sizeof(tah);
 	    tah.ArtLen = *psize;
 	    tah.ArtHdrLen = *psize;
 	    tah.StoreLen = *psize;
-	    tah.StoreType = STORETYPE_TEXT;
+	    tah.StoreType = STORETYPE_TEXT | STORETYPE_GZIP;
 	    *multiArtFile = 1;
 	}
 	if (tah.HeadLen > sizeof(tah) || tah.ArtLen == 0 || tah.ArtLen > (1U << 30)) {
 	    logit(LOG_CRIT, "Bad article header length (%d/%d)\n",
 			    (int)tah.HeadLen, (int)tah.ArtLen);
 	    cdfault(SPOOL_BAD, 0);
-	    return(NULL);
-	}
-	if ((dfd = dup(mc->mc_Fd)) < 0) {
-	    cdfault(SPOOL_ERR, errno);
-	    return(NULL);
-	}
-	/*
-	 * An article whose header says gzip is read as gzip only ("G"): in
-	 * the auto-detect mode zlib 1.3.2 reads a damaged first block as
-	 * the end of an empty stream (D-347).  Others (no spool article
-	 * header: STORETYPE_TEXT above) are read as before.
-	 */
-	if ((gzf = gzdopen(dfd, (tah.StoreType & STORETYPE_GZIP) ? "rG" : "r")) == NULL) {
-	    cdfault(SPOOL_ERR, errno ? errno : ENOMEM);
-	    close(dfd);
 	    return(NULL);
 	}
 	{
@@ -5261,50 +5248,26 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int lines, int *multiA
 		logit(LOG_CRIT, "Unable to malloc %lu bytes for article (%s)\n",
 			    (unsigned long)need, strerror(errno));
 		cdfault(SPOOL_ERR, ENOMEM);
-		gzclose(gzf);
 		return(NULL);
 	    }
 	}
 	p = ptr;
 	bcopy(&tah, p, tah.HeadLen);
 	p += tah.HeadLen;
-	n = gzread(gzf, p, tah.ArtLen);
-	rerr = errno;		/* the read's, before anything else runs */
-	/*
-	 * Also after the full length: zlib 1.3.2 returns the data decoded
-	 * before an error (a bad CRC32 or ISIZE in the trailer) and defers
-	 * the error, and zlib may not have read the trailer yet
-	 * (GzReadEnd()).
-	 */
-	if (n == (int)tah.ArtLen && (tah.StoreType & STORETYPE_GZIP)) {
-	    zerr = GzReadEnd(gzf, &zmsg);
-	    rerr = errno;
-	} else {
-	    zerr = GzReadError(gzf, &zmsg);
-	}
-	if (n != (int)tah.ArtLen || zerr != Z_OK) {
-	    if (zerr == Z_ERRNO) {
-		/*
-		 * The spool file could not be read: an error to keep the
-		 * entry for, also when some bytes were decoded before it
-		 * (gzread() then returns a short count).
-		 */
-		cdfault(SPOOL_ERR, rerr ? rerr : EIO);
-	    } else if (zerr == Z_MEM_ERROR) {
-		/* zlib ran out of memory: the article may read next time */
-		cdfault(SPOOL_ERR, ENOMEM);
+	if ((n = SpoolGunzip(mc->mc_Fd, data, &tah, p, &zmsg)) < 0) {
+	    if (n == -1) {
+		/* a read error, or no memory: it may read next time */
+		cdfault(SPOOL_ERR, errno);
 	    } else {
 		dl_logit("cannot uncompress article: %s @ %lld: %s",
-		    path, (long long)off, (zerr != Z_OK) ? zmsg : "it ends early");
+		    path, (long long)off, zmsg);
 		cdfault(SPOOL_BAD, 0);
 	    }
 	    free(ptr);
-	    gzclose(gzf);
 	    return(NULL);
 	}
 	p[tah.ArtLen] = 0;
 	*psize = tah.ArtLen + tah.HeadLen;
-	gzclose(gzf);
     } else {
 	/*
 	 * An entry past the end of the file (truncated, or a bad queue

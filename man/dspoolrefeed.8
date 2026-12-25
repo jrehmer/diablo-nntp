@@ -68,9 +68,16 @@ that it hashes to the history entry; an entry whose offset no longer holds
 that article is left out.
 Expired entries, header-only entries, and entries whose file or article is
 gone are left out too.
-A damaged compressed article is reported on standard error, left out, and
-counted as damaged; one that cannot be read (a read error, or zlib out of
-memory) is reported too, and counted as gone.
+When unpacking a compressed article,
+.B dspoolrefeed
+reports damage on standard error and counts the article as damaged.
+A read error or lack of memory while unpacking is reported too.
+The article then counts as gone.
+If the initial read of the spool header fails, the article counts as gone
+without a separate message.
+On a spool object with
+.BR compresslvl ,
+the same counts and messages apply to uncompressed articles.
 At the end, the counts of written and left-out entries go to standard
 error.
 .SH OPTIONS

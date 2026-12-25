@@ -1471,7 +1471,8 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 		temp = expanded;
 	    }
 	    if (tempRewriteName(path, temp, &live)) {
-		int fd;
+		int fd, dataFd = -1;
+		size_t len = strlen(temp);
 
 		/*
 		 * a symlink was reported by the first pass; a directory
@@ -1485,7 +1486,37 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 		    continue;
 		if ((fd = lockTempIndex(live)) < 0)
 		    continue;
+		/*
+		 * A running -z does not lock the index.  diablo_minigzip()
+		 * keeps the plain data file locked until its copy has the
+		 * final name (D-593).  Without a plain file no -z runs.
+		 * The -z of before can have ended meanwhile and a new one
+		 * begun, so the temporary file must still be the same one.
+		 */
+		if (strcmp(temp + len - 3, ".gz") == 0 &&
+		    overFileType(temp + 1) == 2) {
+		    char plain[PATH_MAX];
+		    struct stat now;
+
+		    snprintf(plain, sizeof(plain), "%.*s", (int)len - 4, temp + 1);
+		    if (lstat(den2->d_name, &st) < 0) {
+			close(fd);
+			continue;
+		    }
+		    dataFd = open(plain, O_RDONLY | O_NONBLOCK);
+		    if ((dataFd < 0 ? errno != ENOENT :
+			 hflock(dataFd, 0, XLOCK_SH | XLOCK_NB) < 0) ||
+			lstat(den2->d_name, &now) < 0 ||
+			now.st_dev != st.st_dev || now.st_ino != st.st_ino) {
+			if (dataFd >= 0)
+			    close(dataFd);
+			close(fd);
+			continue;
+		    }
+		}
 		DeleteJunkFile(path, den2->d_name);
+		if (dataFd >= 0)
+		    close(dataFd);
 		close(fd);
 		continue;
 	    }
@@ -2574,6 +2605,11 @@ again:
 		        if (VerboseOpt > 0) {
 			    printf("Overview %s not eligible for compression: empty\n", path);
 		        }
+		    } else if (st.st_size > 64 * 1048576) {
+			/* dreaderd and -R refuse to unpack more than that */
+		        if (VerboseOpt > 0) {
+			    printf("Overview %s not eligible for compression: over 64 MiB\n", path);
+		        }
 		    } else if (gzNameTaken(group, path, artBase, hier, why, sizeof(why))) {
 			if (VerboseOpt > 0) {
 			    printf("Overview %s not compressed: %s\n", path, why);
@@ -2585,9 +2621,13 @@ again:
 			if (!ForReal) {
 			    CompressEligible++;
 			} else {
+			    int r;
 			    lockTempFiles();
-			    if (diablo_minigzip(path) == 0) {
+			    if ((r = diablo_minigzip(path)) == 0) {
 				CompressedFiles++;
+			    } else if (r > 0) {		/* grown meanwhile */
+				if (VerboseOpt > 0)
+				    printf("Overview %s not eligible for compression: over 64 MiB\n", path);
 			    } else {
 				printf("Unable to compress %s\n", path);
 				CompressFailed++;
@@ -4044,7 +4084,7 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 				     */
 				    xunmap((void *)zmap, st.st_size);
 				    close(tmpfd);
-				} else if (zlen < 256 || zlen > (64 * 1048576)) {
+				} else if (zlen == 0 || zlen > (64 * 1048576)) {
 				    printf("Bad zlen %d for gzcat %s\n",
 						(int)zlen, path);
 				    xunmap((void *)zmap, st.st_size);

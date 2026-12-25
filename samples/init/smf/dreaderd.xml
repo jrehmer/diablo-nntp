@@ -23,6 +23,12 @@
       <service_fmri value="svc:/site/diablo"/>
     </dependency>
 
+    <!-- dreaderd runs as the user news from the start; the privilege net_privaddr lets it open a port
+         below 1024, such as 119.  See WHO RUNS THE DAEMONS in samples/init/README. -->
+    <method_context working_directory="/news">
+      <method_credential user="news" group="news" privileges="basic,net_privaddr"/>
+    </method_context>
+
     <!-- diablo-ctl starts the daemon, which detaches; it lives in the contract of the service -->
     <exec_method type="method" name="start" exec="/news/adm/diablo-ctl start dreaderd" timeout_seconds="120"/>
     <exec_method type="method" name="stop" exec="/news/adm/diablo-ctl stop dreaderd" timeout_seconds="150"/>

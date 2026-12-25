@@ -447,7 +447,7 @@ InflateArticle(int fd, char *fname, off_t offset, const SpoolArtHdr *ah, int *ar
 	baseLen = need;
     }
     bcopy(ah, base, ah->HeadLen);
-    if (SpoolGunzip(fd, offset + ah->HeadLen, base + ah->HeadLen, ah->ArtLen) < 0) {
+    if (SpoolGunzip(fd, offset + ah->HeadLen, ah, base + ah->HeadLen, NULL) < 0) {
 	fprintf(stderr, "Unable to uncompress the article at %lld in %s\n",
 						(long long)offset, fname);
 	return(NULL);
@@ -469,7 +469,7 @@ HistoryStoreQueue(HistoryList *pl, int installed)
 
     for (; pl != NULL; pl = next) {
 	next = pl->nextent;
-	if (installed && HistoryStore(&pl->h) < 0) {
+	if (installed && HistoryStore(&pl->h, NULL) < 0) {
 	    fprintf(stderr, "Unable to store the history entry %08x.%08x: %s\n",
 		pl->h.hv.h1, pl->h.hv.h2, strerror(errno));
 	    HistoryFailed = 1;
