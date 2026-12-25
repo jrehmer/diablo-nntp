@@ -297,13 +297,21 @@ gzipNameFree(const char *outname, int ifd, off_t size)
 	struct stat sb;
 	gzFile gz;
 	off_t off = 0;
-	int n, same;
+	int n, same, zerr = Z_OK;
 
 	if (stat(outname, &sb) < 0)
 		return(errno == ENOENT ? 0 : -1);
 	if (S_ISREG(sb.st_mode) && (gz = gzopen(outname, "rb")) != NULL) {
+		/*
+		 * zlib 1.3.2 takes a whole file for a cut one when it ends
+		 * just where zlib's buffer is full, and forgets that a file
+		 * is cut at the next gzread().
+		 */
+		gzbuffer(gz, sb.st_size % 8192 ? 8192 : 8193);
 		while ((n = gzread(gz, data, sizeof(data))) > 0) {
-			if (SpoolReadBuf(ifd, off, plain, n) < 0 ||
+			gzerror(gz, &zerr);
+			if (zerr != Z_OK ||
+			    SpoolReadBuf(ifd, off, plain, n) < 0 ||
 			    memcmp(data, plain, n) != 0)
 				break;
 			off += n;

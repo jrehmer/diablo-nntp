@@ -129,8 +129,10 @@ func TestDexpireoverCompressBesideExpiry(t *testing.T) {
 // both files are there. First the compressed file is replaced by others in turn: a gzip file of
 // other data, one with less data, one with more, one cut in its trailer, one with a wrong
 // checksum, and the plain data not compressed. Expected with each: `dexpireover -y -z -v` says
-// "Unable to compress", exits 1 and changes neither file. With the file of the stopped run: it
-// compresses the block and exits 0, the plain file is gone and OVER is as before.
+// "Unable to compress", exits 1 and changes neither file. With a whole gzip file of the data whose
+// size is a multiple of 8192 (zlib's read buffer; a comment in the gzip header fills it up), and with
+// the file of the stopped run: it compresses the block and exits 0, the plain file is gone and OVER
+// is as before.
 func TestDexpireoverCompressAfterInterrupt(t *testing.T) {
 	shim := preloadShim(t, "stop-after-gzip-rename",
 		strings.Replace(interruptOverviewRename, "_exit(77)", "_exit(real_rename(from, to) == 0 ? 77 : 78)", 1))
@@ -177,10 +179,22 @@ func TestDexpireoverCompressAfterInterrupt(t *testing.T) {
 		}
 	}
 
-	writeOver(t, data+".gz", left)
-	out, err = s.TryRun("dexpireover", "-y", "-z", "-v")
-	if err != nil || !strings.Contains(out, "Compressed 1 files") {
-		t.Errorf("dexpireover -z after a stopped run: %v\n%s", err, out)
+	var full bytes.Buffer
+	w := gzip.NewWriter(&full)
+	w.Comment = strings.Repeat("c", 8191-len(gzipBytes(raw))%8192) // and its NUL
+	w.Write(raw)
+	w.Close()
+	if full.Len()%8192 != 0 {
+		t.Fatalf("test setup: a .gz of %d bytes, want a multiple of 8192", full.Len())
 	}
-	checkCompressed(t, s, data, raw, rows)
+	for _, gz := range [][]byte{full.Bytes(), left} {
+		writeOver(t, data, raw)
+		ageFile(t, data)
+		writeOver(t, data+".gz", gz)
+		out, err = s.TryRun("dexpireover", "-y", "-z", "-v")
+		if err != nil || !strings.Contains(out, "Compressed 1 files") {
+			t.Errorf("dexpireover -z after a stopped run, .gz of %d bytes: %v\n%s", len(gz), err, out)
+		}
+		checkCompressed(t, s, data, raw, rows)
+	}
 }
