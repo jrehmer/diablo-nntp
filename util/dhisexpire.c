@@ -43,6 +43,7 @@ void CopyNew(void);
 char InstallTmp[PATH_MAX + 8];	/* -m: the copy of the new history */
 char BackupTmp[PATH_MAX + 8];	/* the backup until it is complete: not
 				 * .new, which the new history can be */
+struct stat LinkSt;		/* the history when OpenBackup() linked it */
 int BackupFd = -1;	/* -m: BackupTmp, open for the copy after the switch */
 
 /*
@@ -190,15 +191,23 @@ sigDead(int sigNo)
 }
 #endif
 
-/* Is the file open as BackupFd still the one at BackupTmp? */
+/*
+ * Is the file open as BackupFd still the one at BackupTmp?  When it returns 0,
+ * errno is 0 if another file or none is there, else why that is not known.
+ */
 static int
 backupIsOurs(void)
 {
     struct stat a;
     struct stat b;
 
-    return(fstat(BackupFd, &a) == 0 && stat(BackupTmp, &b) == 0 &&
-	a.st_dev == b.st_dev && a.st_ino == b.st_ino);
+    if (fstat(BackupFd, &a) < 0 || stat(BackupTmp, &b) < 0) {
+	if (errno == ENOENT)
+	    errno = 0;
+	return(0);
+    }
+    errno = 0;
+    return(a.st_dev == b.st_dev && a.st_ino == b.st_ino);
 }
 
 /*
@@ -213,6 +222,8 @@ lockBackup(void)
     if (hflock(BackupFd, HDEADLOCK, XLOCK_EX|XLOCK_NB) == 0) {
 	if (backupIsOurs())
 	    return(NULL);
+	if (errno != 0)
+	    return(strerror(errno));
     } else if (errno != EAGAIN && errno != EACCES) {
 	return(strerror(errno));
     }
@@ -559,9 +570,10 @@ DoExpire(int fd, int hsize, int rsize)
 	    /*
 	     * A short read can end inside a record: read that record again
 	     * next time instead of losing the record boundary.  At the end
-	     * of the file a partial last record still reads as 0 records.
+	     * of the file a partial last record still reads as 0 records;
+	     * the second pass must find it at its start too.
 	     */
-	    if (n > 0 && r % rsize != 0 &&
+	    if (r % rsize != 0 &&
 			lseek(fd, -(off_t)(r % rsize), SEEK_CUR) == (off_t)-1) {
 		snprintf(emsg, sizeof(emsg),
 		    "Unable to seek in the history file: %s", strerror(errno));
@@ -612,6 +624,8 @@ DoExpire(int fd, int hsize, int rsize)
 	    } else {
 		off_t seekpos = lseek(fd, 0, SEEK_CUR);
 		HistHead hh = { 0 };
+		struct stat a;
+		struct stat b;
 
 		/*
 		 * Held while the history is dead, until it is replaced or
@@ -620,6 +634,26 @@ DoExpire(int fd, int hsize, int rsize)
 		 */
 		if (hflock(fd, HDEADLOCK, XLOCK_EX|XLOCK_NB) < 0)
 		    Fail(NewFileName, "Unable to lock the history dead marker");
+		/*
+		 * Another run that began on the same file may have put its
+		 * new history in place: ours has none of the entries added
+		 * since.  No run can do that from here on, we hold the lock.
+		 */
+		r = (fstat(fd, &a) < 0 || stat(FileName, &b) < 0) ? errno : 0;
+		if (r != 0 && r != ENOENT) {
+		    char emsg[PATH_MAX + 256];
+
+		    snprintf(emsg, sizeof(emsg), "Unable to look at the history %s: %s",
+			FileName, strerror(r));
+		    Fail(NewFileName, emsg);
+		}
+		if (r != 0 || a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
+		    char emsg[PATH_MAX + 256];
+
+		    snprintf(emsg, sizeof(emsg), "%s was replaced or moved away during the run: "
+			"it stays as it is now, the new history of this run is removed", FileName);
+		    Fail(NewFileName, emsg);
+		}
 		if (lseek(fd, 0, SEEK_SET) == -1)
 		    Fail(NewFileName, "Unable to seek to pos 0 in history");
 		if (read(fd, &hh, sizeof(hh)) == -1)
@@ -852,6 +886,26 @@ syncDir(const char *path)
 }
 
 /*
+ * Remove our link to the history (LinkSt) at BackupTmp, if it is still there.
+ * A run on a different history with the same backup name can be writing its own
+ * backup at that name meanwhile: its file stays.  FileName can be the history
+ * of another run by now.  Returns NULL, or why the link may still be there.
+ */
+static const char *
+removeLink(void)
+{
+    struct stat st;
+
+    if (lstat(BackupTmp, &st) < 0)
+	return((errno == ENOENT) ? NULL : strerror(errno));
+    if ((!S_ISREG(st.st_mode) ||
+	    (st.st_dev == LinkSt.st_dev && st.st_ino == LinkSt.st_ino)) &&
+			remove(BackupTmp) < 0 && errno != ENOENT)
+	return(strerror(errno));
+    return(NULL);
+}
+
+/*
  * Called before the old history is marked dead: can the backup be made?  On
  * the filesystem of the history BackupOld() links it.  On another one (-m) it
  * is a copy, which takes minutes for a big history or a slow disk: only its
@@ -888,11 +942,12 @@ OpenBackup(void)
     } else if (errno != ENOENT) {
 	why = strerror(errno);
     }
-    if (why == NULL) {
-	if (link(FileName, BackupTmp) == 0) {
-	    remove(BackupTmp);
+    if (why == NULL && stat(FileName, &LinkSt) < 0)
+	why = strerror(errno);
+    if (why == NULL && link(FileName, BackupTmp) == 0) {
+	if ((why = removeLink()) == NULL)
 	    return;
-	}
+    } else if (why == NULL) {
 	if (errno == EXDEV && FileCopy)
 	    BackupFd = open(BackupTmp, O_CREAT|O_EXCL|O_WRONLY, 0644);
 	if (BackupFd < 0) {
@@ -922,14 +977,14 @@ BackupOld(void)
     if (link(FileName, BackupTmp) == -1)
 	Fail(NewFileName, "Unable to make the history backup");
     if (rename(BackupTmp, OldFileName) == -1) {
-	remove(BackupTmp);
+	removeLink();
 	Fail(NewFileName, "Unable to rename history backup");
     }
     /*
      * When OldFileName was a link to this history already (a run that ended
      * after its backup was made), rename() has done nothing and left both.
      */
-    remove(BackupTmp);
+    removeLink();
 }
 
 /*
@@ -960,7 +1015,8 @@ CopyBackup(int fd)
     if (copyToFd(fd, BackupFd) < 0)
 	why = strerror(errno);
     if (!backupIsOurs()) {
-	lost = "the unfinished copy was removed or replaced";
+	lost = (errno != 0) ? strerror(errno) :
+			"the unfinished copy was removed or replaced";
     } else if (why == NULL) {
 	/* complete: a signal must not say from here on that it is not */
 	rsignal(SIGINT, SIG_IGN);
@@ -976,7 +1032,8 @@ CopyBackup(int fd)
 	if (close(BackupFd) < 0 && why == NULL)
 	    why = strerror(errno);
 	BackupFd = hold;
-	lost = lockBackup();
+	/* no second strerror() after a failed open: it can have one buffer */
+	lost = (hold < 0) ? why : lockBackup();
 	if (why == NULL && lost == NULL) {
 	    if (rename(BackupTmp, OldFileName) == 0)
 		return;
