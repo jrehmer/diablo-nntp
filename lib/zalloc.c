@@ -56,6 +56,20 @@ int __dbg_line;
 
 MemPool *initPool(int bytes);
 
+/*
+ * largeArea() - an area that is larger than the usual one, which nzalloc()
+ *		 makes for small allocations.  pagealloc() rounds the size up
+ *		 to whole pages, so with pages of more than POOLSIZE the usual
+ *		 area is one page, and larger than POOLSIZE itself.  One made
+ *		 for an allocation of more than POOLSIZE that fits in that page
+ *		 has the same size and counts as usual.
+ */
+static int
+largeArea(MemPool *mp)
+{
+    return(mp->mp_Size > POOLSIZE && mp->mp_Size - getpagesize() >= POOLSIZE);
+}
+
 void *
 nzalloc(MemPool **pmp, int bytes)
 {
@@ -68,9 +82,11 @@ nzalloc(MemPool **pmp, int bytes)
 	/*
 	 * An area that was made for one large allocation stays free for
 	 * the next one, or for trimPool(): a small one that lives long
-	 * would hold all of it.
+	 * would hold all of it.  The area that allocPool() makes below for
+	 * a small one must never count as large: it would be skipped, and
+	 * the next one made, without end.
 	 */
-	if (mp->mp_Size > POOLSIZE && bytes < POOLSIZE)
+	if (bytes < POOLSIZE && largeArea(mp))
 	    continue;
 	if (bytes <= mp->mp_Size - mp->mp_Used) {
             MemNode **pmn;
@@ -388,7 +404,7 @@ trimPool(MemPool **pmp)
     int kept = 0;
 
     while ((mp = *pmp) != NULL) {
-	if (mp->mp_Used == 0 && (mp->mp_Size > POOLSIZE || kept++ > 0)) {
+	if (mp->mp_Used == 0 && (largeArea(mp) || kept++ > 0)) {
 	    *pmp = mp->mp_Next;
 	    pagefree(mp->mp_Base, mp->mp_Size);
 	    free(mp);
