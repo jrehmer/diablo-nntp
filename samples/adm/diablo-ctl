@@ -101,6 +101,18 @@ derive() {
     dqueue=$(cd "$("$DIABLO_BIN/dpath" dqueue 2>/dev/null)" 2>/dev/null && pwd -P) || dqueue=""
 }
 derive
+# The settings file exists but is not readable by this user (it is owned by root, mode
+# 600, and diablo-ctl runs as news): without it a start would use the wrong daemons
+# and options, so it is refused.  stop and status go on and look at both daemons,
+# as they do when DIABLO_DAEMONS names no valid one.
+if [ -z "$conf" ] && [ -e "$home/diablo-ctl.conf" ] && [ ! -r "$home/diablo-ctl.conf" ]; then
+    unread="$home/diablo-ctl.conf is not readable by user $(id -un)"
+    case $action in
+	start|restart|check) say "$unread.  Run as root: chgrp $(id -gn) $home/diablo-ctl.conf; chmod 640 $home/diablo-ctl.conf"; exit 1 ;;
+    esac
+    say "warning: $unread; using the defaults"
+    DIABLO_DAEMONS="diablo dreaderd"
+fi
 if [ -z "$conf" ] && [ -r "$home/diablo-ctl.conf" ]; then
     oldbin=$DIABLO_BIN
     . "$home/diablo-ctl.conf"

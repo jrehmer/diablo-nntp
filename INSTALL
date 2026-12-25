@@ -39,6 +39,10 @@ optional dkp trim of the active file.  The checks are on by default and a start
 is refused when one fails, for example dreaderd without an active file at a
 site set up by hand: create it (README.READER) or start once with
 "diablo-ctl -F start dreaderd".  See samples/init/README.
+The systemd units and the SMF manifests start the daemons as the user news.  The
+FreeBSD and SysV scripts start them as root, and the daemons change to the user
+news after they have opened their port.  WHO RUNS THE DAEMONS in
+samples/init/README says how to change that.
 
 Please read the README.READER and README.SERVER files if you haven't
 already.
@@ -182,6 +186,10 @@ a reader.  It runs dspoolout, the expire and the log and history trims.
 Start and stop the daemons with /news/adm/diablo-ctl. To customize its
 settings, copy /news/samples/adm/diablo-ctl.conf to /news/diablo-ctl.conf
 and edit it; the script reads that optional file from the Diablo home.
+It must be owned by root, writable only by root and readable by the group news:
+
+	chown root:news /news/diablo-ctl.conf
+	chmod 640 /news/diablo-ctl.conf
 
 The sample controller options contain example hostnames and ports. Replace
 them for your site: in particular, its feeder -P 435 overrides the combined
