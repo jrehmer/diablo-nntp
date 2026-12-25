@@ -97,3 +97,50 @@ func TestReaderXPatLongHeadersYield(t *testing.T) {
 	}
 	c.ExpectCmd(111, "DATE")
 }
+
+// TestReaderXPatFoldedHeader (D-647): articles whose Keywords header is folded in several ways. For
+// each one XHDR gives the text on one line, and XPAT with exactly that text as the pattern must list
+// the article with the same line; so must "?" for the space of a fold and "*" over it. A pattern
+// without the space lists nothing. The header with 40 lines is longer than the buffer of 128 bytes
+// on the stack. The last two articles have no fold.
+//
+// Fails on 541bedbc: XPAT matched the line ends and blanks of the folds, so only the articles without
+// a fold and the "*" were listed.
+func TestReaderXPatFoldedHeader(t *testing.T) {
+	long := make([]string, 40)
+	for i := range long {
+		long[i] = fmt.Sprintf("word%02d", i+1)
+	}
+	cases := []struct{ header, shown string }{
+		{"Keywords: one\r\n two", "one two"},
+		{"Keywords: one \r\n\t two\tand\r\n    three  four", "one  two\tand three  four"},
+		{"Keywords:\r\n one", "one"},
+		{"Keywords: " + strings.Join(long, "\r\n\t"), strings.Join(long, " ")},
+		{"Keywords:  one two", "one two"},
+		{"Keywords: a\tb  c", "a\tb  c"},
+	}
+	var headers []string
+	for _, tc := range cases {
+		headers = append(headers, tc.header)
+	}
+	s := xpatHeaderSite(t, nil, headers)
+	c := s.Reader(t)
+	defer c.Close()
+	c.ExpectCmd(211, "GROUP e2e.test")
+	check := func(cmd string, want ...string) {
+		t.Helper()
+		c.ExpectCmd(221, "%s", cmd)
+		if got := c.ReadDotLines(); !slices.Equal(got, want) {
+			t.Errorf("%q: %q, want %q", cmd, got, want)
+		}
+	}
+	for i, tc := range cases {
+		line := fmt.Sprintf("%d %s", i+1, tc.shown)
+		check(fmt.Sprintf("XHDR Keywords %d", i+1), line)
+		check(fmt.Sprintf("XPAT Keywords %d %s", i+1, tc.shown), line)
+	}
+	check("XPAT Keywords 1 one?two", "1 one two")
+	check("XPAT Keywords 1 one*two", "1 one two")
+	check("XPAT Keywords 1 onetwo")
+	check("XPAT Keywords 1- one two", "1 one two", "5 one two")
+}

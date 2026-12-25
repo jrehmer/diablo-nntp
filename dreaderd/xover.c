@@ -826,25 +826,29 @@ OutputOverview(Connection *conn, const char *res, int resLen, int artSize, int l
 		    {
 			char hdr[128];
 			char *p = hdr;
-			int glen = rrlen;
-
-			if (glen < rlen && rline[glen] == ':')
-			    ++glen;
-			while (glen < rlen && 
-			    (rline[glen] == ' ' || rline[glen] == '\t')
-			) {
-			    ++glen;
-			}
+			int i;
+			int o = 0;
+			int skip = 1;
 
 			if (rlen >= sizeof(hdr))
 			    p = zalloc(&conn->co_MemPool, rlen + 1);
-			memcpy(p, rline, rlen);
-			/* Handle CR/LF in overview data */
-			if (rlen > 2 && p[rlen - 2] == '\r' && p[rlen - 1] == '\n') {
-			    p[rlen - 2] = 0;
+			/*
+			 * Match the text that XHDR prints (below):
+			 * without the blanks and folds at its start,
+			 * each other fold as one space (D-647).
+			 */
+			for (i = rrlen + 1; i < rlen; ++i) {
+			    if (rline[i] == '\r' || rline[i] == '\n') {
+				skip = 1;
+			    } else if (!skip || (rline[i] != ' ' && rline[i] != '\t')) {
+				if (skip && o > 0)
+				    p[o++] = ' ';
+				skip = 0;
+				p[o++] = rline[i];
+			    }
 			}
-			p[rlen] = 0;
-			if (wildmat(p + glen, conn->co_ListPat))
+			p[o] = 0;
+			if (wildmat(p, conn->co_ListPat))
 			    printHdr = ' ';
 			if (p != hdr)
 			    zfree(&conn->co_MemPool, p, rlen + 1);
