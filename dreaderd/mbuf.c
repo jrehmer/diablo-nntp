@@ -211,18 +211,27 @@ MBFree(MBufHead *mh)
  * MBRelease() - give the buffer memory of a connection back if nothing is
  *		 buffered.  The pool of its buffers never gets smaller, so
  *		 after a line or an article of many megabytes a connection
- *		 that stays open for days would keep that much.  A pool that is
- *		 not alone means more than the usual few buffers (they fit in
- *		 one).  The last line of MBReadLine() is not valid any more.
+ *		 that stays open for days would keep that much.  Up to
+ *		 MBUF_KEEP bytes stay: mapping them again for each article of a
+ *		 usual size costs time.  The last line of MBReadLine() is not
+ *		 valid any more.
  */
+
+#define MBUF_KEEP	(1024 * 1024)
 
 void
 MBRelease(Connection *conn)
 {
-    if (conn->co_BufPool != NULL && conn->co_BufPool->mp_Next != NULL &&
-	conn->co_RMBuf.mh_Bytes == 0 && conn->co_TMBuf.mh_MBuf == NULL &&
-	conn->co_ArtBuf.mh_MBuf == NULL &&
-	!conn->co_RMBuf.mh_REof) {	/* MBFree() clears it: the session ends */
+    MemPool *mp;
+    int kept = 0;
+
+    if (conn->co_RMBuf.mh_Bytes != 0 || conn->co_TMBuf.mh_MBuf != NULL ||
+	conn->co_ArtBuf.mh_MBuf != NULL ||
+	conn->co_RMBuf.mh_REof)		/* MBFree() clears it: the session ends */
+	return;
+    for (mp = conn->co_BufPool; mp != NULL && kept <= MBUF_KEEP; mp = mp->mp_Next)
+	kept += mp->mp_Size;
+    if (kept > MBUF_KEEP) {
 	MBFree(&conn->co_RMBuf);
 	freePool(&conn->co_BufPool);
     }
