@@ -133,7 +133,7 @@ timeConv(char *tstr, int last)
 	lt = tm;
 	n = mktime(&lt) - 24 * 60 * 60;
 	for (i = 0; i <= 48 * 60 && (last || t == -1); ++i, n += 60) {
-	    lt = *localtime(&n);
+	    localtime_r(&n, &lt);
 	    if (lt.tm_mday == tm.tm_mday && lt.tm_hour == tm.tm_hour &&
 						lt.tm_min == tm.tm_min)
 		t = n;
