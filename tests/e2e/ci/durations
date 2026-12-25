@@ -1358,7 +1358,7 @@ TestRejectArtsWithNul 0.11
 TestRejectDbNotBuilt 0.06
 TestServerNextAddress 40.00
 TestServerNextAddressAllDown 48.72
-TestServerNextAddressBind 1.70
+TestServerNextAddressBind 52.30
 TestServerNextAddressGreetsAndCloses 28.46
 TestServerNextAddressPost 0.54
 TestServerNextAddressSilent 98.08
