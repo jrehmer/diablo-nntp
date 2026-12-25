@@ -39,8 +39,11 @@ func spoolValueSite(t *testing.T, spoolOpt, metaOpt string, ages ...int64) (*Sit
 }
 
 // caseName is value as the name of a subtest. NewSite names the site's directory after the test,
-// and a # in a path begins a comment in diablo.config.
-func caseName(value string) string { return strings.ReplaceAll(value, "#", "hash") }
+// and a # in a path begins a comment in diablo.config. Go puts a # behind a name that is used
+// twice, so white space gets names of its own.
+func caseName(value string) string {
+	return strings.NewReplacer("#", "hash", "\f", "FF", "\v", "VT", "\r", "CR").Replace(value)
+}
 
 func missingDirs(dirs []string) (gone []string) {
 	for _, d := range dirs {
