@@ -139,8 +139,8 @@ look for their files at run time (use -C or DIABLO_CONFIG_PATH).
 maintenance scripts. A differing existing adm file is kept and the new
 version written alongside it as .new. Unlike install, bininstall does not
 create missing configuration files (except diablo-ctl.conf, if /news is owned
-by root and has mode 1775) or dactive.kp; both modes migrate old
-configuration symlinks to real copies where applicable.
+by root and has the sticky bit (mode 1775)) or dactive.kp; both modes migrate
+old configuration symlinks to real copies where applicable.
 
 Directories that should be separately mounted partitions for a real
 feed: /news/spool/news (feeder articles), /news/spool/group (reader
@@ -185,8 +185,8 @@ more commands (use gmake on illumos):
 	make show-owners	(only shows the list; can be run before an upgrade)
 	make set-owners		(shows the list and makes the changes)
 
-Both work only on an installed site, not with DESTDIR.  If news is the owner, the
-group must be news too.
+Both need /news/dbin, and they do not work with DESTDIR.  If news is the owner,
+the group must be news too.
 
 After an upgrade from 7.0-REL, /news/adm/diablo-ctl is still the old script.
 The installer does not replace a script that differs from the new one.  It puts
@@ -241,7 +241,8 @@ It must be owned by root, writable only by root and readable by the group news:
 	chmod 640 /news/diablo-ctl.conf
 
 "make install" creates this file, without settings, if it does not exist and
-/news is owned by root and has mode 1775.  Keep it, even if it has no settings.
+/news is owned by root and has the sticky bit (mode 1775).  Keep it, even if it
+has no settings.
 
 If the programs are owned by root and root runs "start", "restart" or "check",
 this file must be a regular file with only one hard link, not a symbolic link.

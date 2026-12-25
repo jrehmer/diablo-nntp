@@ -578,6 +578,34 @@ func TestInstallOwnersRefused(t *testing.T) {
 			}
 			sameOwners(t, mode, before, owners(t, home))
 		}
+		// uninstall leaves dbin
+		if err := os.Mkdir(filepath.Join(home, "dbin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := installAs(t, "show-owners", home, u.Username, g.Name); code != 0 || strings.Contains(out, "is not installed") {
+			t.Errorf("show-owners with an empty dbin: exit %d, want 0\n%s", code, out)
+		}
+	})
+	t.Run("sticky bit", func(t *testing.T) {
+		if os.Geteuid() != 0 {
+			t.Skip("needs root: gives files to root and to news")
+		}
+		news, err := user.Lookup("news")
+		if err != nil {
+			t.Skip(err)
+		}
+		gid, _ := strconv.Atoi(news.Gid)
+		for mode, made := range map[os.FileMode]bool{0o770: false, 0o770 | os.ModeSticky: true} {
+			home := filepath.Join(t.TempDir(), "news")
+			if err := errors.Join(os.MkdirAll(filepath.Join(home, "dbin"), 0o755), os.Chown(home, 0, gid), os.Chmod(home, mode)); err != nil {
+				t.Fatal(err)
+			}
+			out, code := installAs(t, "bininstall", home, "news", "news")
+			_, err := os.Stat(filepath.Join(home, "diablo-ctl.conf"))
+			if code != 0 || (err == nil) != made {
+				t.Errorf("home with mode %v: exit %d; diablo-ctl.conf: %v, want it made: %v\n%s", mode, code, err, made, out)
+			}
+		}
 	})
 	t.Run("group", func(t *testing.T) {
 		if os.Geteuid() != 0 {
