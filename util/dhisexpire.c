@@ -190,15 +190,23 @@ sigDead(int sigNo)
 }
 #endif
 
-/* Is the file open as BackupFd still the one at BackupTmp? */
+/*
+ * Is the file open as BackupFd still the one at BackupTmp?  When it returns 0,
+ * errno is 0 if another file or none is there, else why that is not known.
+ */
 static int
 backupIsOurs(void)
 {
     struct stat a;
     struct stat b;
 
-    return(fstat(BackupFd, &a) == 0 && stat(BackupTmp, &b) == 0 &&
-	a.st_dev == b.st_dev && a.st_ino == b.st_ino);
+    if (fstat(BackupFd, &a) < 0 || stat(BackupTmp, &b) < 0) {
+	if (errno == ENOENT)
+	    errno = 0;
+	return(0);
+    }
+    errno = 0;
+    return(a.st_dev == b.st_dev && a.st_ino == b.st_ino);
 }
 
 /*
@@ -213,6 +221,8 @@ lockBackup(void)
     if (hflock(BackupFd, HDEADLOCK, XLOCK_EX|XLOCK_NB) == 0) {
 	if (backupIsOurs())
 	    return(NULL);
+	if (errno != 0)
+	    return(strerror(errno));
     } else if (errno != EAGAIN && errno != EACCES) {
 	return(strerror(errno));
     }
@@ -993,7 +1003,8 @@ CopyBackup(int fd)
     if (copyToFd(fd, BackupFd) < 0)
 	why = strerror(errno);
     if (!backupIsOurs()) {
-	lost = "the unfinished copy was removed or replaced";
+	lost = (errno != 0) ? strerror(errno) :
+			"the unfinished copy was removed or replaced";
     } else if (why == NULL) {
 	/* complete: a signal must not say from here on that it is not */
 	rsignal(SIGINT, SIG_IGN);
@@ -1009,7 +1020,8 @@ CopyBackup(int fd)
 	if (close(BackupFd) < 0 && why == NULL)
 	    why = strerror(errno);
 	BackupFd = hold;
-	lost = lockBackup();
+	/* no second strerror() after a failed open: it can have one buffer */
+	lost = (hold < 0) ? why : lockBackup();
 	if (why == NULL && lost == NULL) {
 	    if (rename(BackupTmp, OldFileName) == 0)
 		return;
