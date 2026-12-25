@@ -635,7 +635,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-619](#d-619-path-and-xref-differ-between-the-spool-server-and-the-reader-cache-in-two-rare-cases) | Low | `Path:` and `Xref:` differ between the spool server and the reader cache in two rare cases | open |
 | [D-625](#d-625-an-overview-data-file-under-256-bytes-cannot-be-read-once-it-is-compressed) | Low | An overview data file under 256 bytes cannot be read once it is compressed | fixed (this PR) |
 | [D-653](#d-653-diablo-answers-430-for-an-article-stored-without-a-spool-header) | Low | diablo answers 430 for an article stored without a spool header | fixed (this PR) |
-| [D-660](#d-660-dkp-exits-0-when-it-cannot-open-the-file) | Low | dkp exits 0 when it cannot open the file | open |
+| [D-660](#d-660-dkp-exits-0-when-it-cannot-open-the-file) | Low | dkp exits 0 when it cannot open the file | partly fixed (`dkp -w`, this PR) |
 
 Feature requests are at the end: [F-01 Cancel-Lock](#f-01-cancel-lock-rfc-8315), [F-02 configure script](#f-02-configure-script-for-the-build-options), [F-03 refeed a whole spool](#f-03-refeed-a-whole-spool-to-another-server), [F-04 NoCeM notices](#f-04-nocem-notices), [F-05 init scripts](#f-05-init-scripts-and-adm-script-replacements), [F-06 Perl authentication](#f-06-perl-authentication-for-dreaderd), [F-07 POST as an injecting agent](#f-07-dreaderd-post-as-an-rfc-55365537-injecting-agent), [F-08 smaller overview](#f-08-smaller-overview-overview-fields-only-one-copy-per-article).
 
@@ -3638,7 +3638,7 @@ Fixed (this PR): the flag does not count when the article begins with the name o
 
 ### D-660 dkp exits 0 when it cannot open the file
 `main()` in `util/dkp.c` (`:240-243` at main 3439c6ae): when `KPDBOpen()` fails, dkp prints `Unable to open KPDB <file>` and ends with `exit(0)`. Triggering input: `dkp -w`, `-x`, `-r` or `-s` for a file that is not there, that the user may not open, or whose lock fails; `dkp -t` when it cannot open the file again after it has put the new one in place. Who: the local admin, or a script that uses dkp, such as `diablo-ctl` with `DIABLO_DKP_TRIM="yes"` and `biweekly.atrim`, which look at the status. Harm: a script takes a write or a sort that was not done for done; the message on stderr is the only sign. Crash: none. Exploit: none. 7.0-REL does the same. With D-255 an open fails in a few more cases (no shared lock, another file under the name after ten tries), and dkp ends with 0 there too. Found by jesse/chatgpt-1 in the review of #710; from the code, and `TestActiveTrimOpener` runs into it. Effort: S.
-Plan: `dkp -w` ends with 1 when it cannot open the file, prints the error and leaves the file unchanged. Jesse decided this on 25 December, as a change of its own after #710. His decision covers the write case only; the other options are open. `dkp -t -B` for a file that is in use stays at 0, as its man page says.
+Fixed for `dkp -w` (this PR): it ends with 1 when it cannot open the file, also with `-x`. Jesse decided this on 25 December. Open: `-r`, `-s`, `-x` without `-w`, and `-t` when it cannot open the new file, still end with 0. The decision covers the write case only. `dkp -t -B` for a file that is in use stays at 0, as its man page says.
 
 ## Feature requests
 

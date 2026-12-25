@@ -507,6 +507,7 @@ TestDjoblogLogsLines 0.03
 TestDjoblogRotation 3.04
 TestDjoblogSyslog 0.03
 TestDjoblogUsage 0.06
+TestDKPOpenFails 0.01
 TestDKPStdinLongLine 0.13
 TestDKPTrimCloseFailure 0.13
 TestDKPTrimLongDeletedRecord 0.12
