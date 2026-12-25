@@ -606,7 +606,10 @@ TestDoverctlCleanHierarchyGzGroupName 0.30
 TestDoverctlCleanHierarchyOneCharComponent 0.15
 TestDoverctlCleanIterChangeDuringClean 0.30
 TestDoverctlCleanKeepsOverviewTemporaries 0.91
+TestDoverctlCleanKeepsRestoreFile 0.23
 TestDoverctlCleanKeepsUnreadableOverview 0.90
+TestDoverctlCleanLateArticleAfterScan 0.09
+TestDoverctlCleanLateArticleAtRemove 3.09
 TestDoverctlCleanLeavesForeignDirs 0.45
 TestDoverctlCleanMd5NumBuckets 0.30
 TestDoverctlCleanMd5OneCharDirs 0.15
