@@ -778,47 +778,81 @@ func TestDsyncgroupsNextAddress(t *testing.T) {
 	}
 }
 
-// manyFilesSource goes with gaiShimSource: the program starts with files open up to descriptor
-// 200000, or as many as the hard limit allows. It exits with status 77 when that is below 8192.
-const manyFilesSource = `
+// highSocketSource goes with gaiShimSource: a TCP socket for IPv6 gets a descriptor number just
+// below 200000, or below the hard limit when that is lower, and the number is written to the
+// log of the shim. Only that socket: a FILE of FreeBSD cannot have a number above 32767, so the
+// configuration and the connection that dsyncgroups reads from must stay below.
+const highSocketSource = `
 #include <sys/resource.h>
 
-static void __attribute__((constructor))
-manyFiles(void)
+static int
+highSocket(int (*real)(int, int, int), int domain, int type, int protocol)
 {
     struct rlimit rl;
     int max = 200000;
-    int fd;
+    int fd = real(domain, type, protocol);
+    int high;
+    const char *log = getenv("SHIM_GAI_LOG");
 
-    if (getrlimit(RLIMIT_NOFILE, &rl) < 0)
-	_exit(77);
+    if (fd < 0 || domain != AF_INET6 || type != SOCK_STREAM || log == NULL ||
+	    getrlimit(RLIMIT_NOFILE, &rl) < 0)
+	return fd;
     if (rl.rlim_max != RLIM_INFINITY && rl.rlim_max < max)
 	max = rl.rlim_max;
     rl.rlim_cur = max;
-    if (max < 8192 || setrlimit(RLIMIT_NOFILE, &rl) < 0)
-	_exit(77);
-    do {
-	if ((fd = open("/dev/null", O_RDONLY)) < 0)
-	    _exit(77);
-    } while (fd < max - 100);
+    if (setrlimit(RLIMIT_NOFILE, &rl) < 0 || (high = fcntl(fd, F_DUPFD, max - 100)) < 0)
+	return fd;
+    close(fd);
+    if ((fd = open(log, O_WRONLY|O_CREAT|O_APPEND, 0644)) >= 0) {
+	char line[64];
+	int n = snprintf(line, sizeof(line), "socket %d\n", high);
+	(void)write(fd, line, n);
+	close(fd);
+    }
+    return high;
 }
+
+int
+socket(int domain, int type, int protocol)
+{
+    static int (*real)(int, int, int);
+
+    if (real == NULL)
+	real = (int (*)(int, int, int))dlsym(RTLD_NEXT, "socket");
+    return highSocket(real, domain, type, protocol);
+}
+
+#if defined(__sun)
+/* as __xnet_getaddrinfo() above */
+int
+__xnet_socket(int domain, int type, int protocol)
+{
+    static int (*real)(int, int, int);
+
+    if (real == NULL)
+	real = (int (*)(int, int, int))dlsym(RTLD_NEXT, "__xnet_socket");
+    return highSocket(real, domain, type, protocol);
+}
+#endif
 `
 
-// TestDsyncgroupsNextAddressHighDescriptor: as "refused" of TestDsyncgroupsNextAddress, with so
-// many open files that the socket of dsyncgroups has a number far above FD_SETSIZE of select(),
-// which lib/defs.h raises to 4096 where it can. The group list comes from the second address.
+// TestDsyncgroupsNextAddressHighDescriptor: as "refused" of TestDsyncgroupsNextAddress, but the
+// socket for the first address has a number far above FD_SETSIZE of select(), which lib/defs.h
+// raises to 4096 where it can. The group list comes from the second address.
 func TestDsyncgroupsNextAddressHighDescriptor(t *testing.T) {
 	s := NewSite(t, SiteOptions{NoStart: true})
 	port := dsyncPeer{Active: []string{"e2e.real 10 1 y"}, Newsgroups: []string{"e2e.real\tReal."}}.listen(t)
 	free6(t, port)
-	env, _ := gaiShimEnvSource(t, "gaishimfiles", gaiShimSource+manyFilesSource, "::1", "127.0.0.1")
+	env, log := gaiShimEnvSource(t, "gaishimhigh", gaiShimSource+highSocketSource, "::1", "127.0.0.1")
 	db := filepath.Join(s.Dir, "new.kp")
 	cmd := exec.Command(filepath.Join(s.Bin, "dsyncgroups"), "-h", dualName, "-p", strconv.Itoa(port), "-F", db, "-a")
 	cmd.Dir = s.Dir
 	cmd.Env = append(append(os.Environ(), s.Env...), env...)
 	out, err := cmd.CombinedOutput()
-	if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 77 {
-		t.Skip("8192 open files are not allowed here")
+	b, _ := os.ReadFile(log)
+	_, number, _ := strings.Cut(string(b), "socket ")
+	if n, _ := strconv.Atoi(strings.TrimSpace(number)); n <= 4096 && err == nil {
+		t.Skipf("the socket has no number above 4096 here: %q", b)
 	}
 	if err != nil {
 		t.Fatalf("dsyncgroups: %v\n%s", err, out)
