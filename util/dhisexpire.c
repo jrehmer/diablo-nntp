@@ -613,6 +613,8 @@ DoExpire(int fd, int hsize, int rsize)
 	    } else {
 		off_t seekpos = lseek(fd, 0, SEEK_CUR);
 		HistHead hh = { 0 };
+		struct stat a;
+		struct stat b;
 
 		/*
 		 * Held while the history is dead, until it is replaced or
@@ -621,6 +623,19 @@ DoExpire(int fd, int hsize, int rsize)
 		 */
 		if (hflock(fd, HDEADLOCK, XLOCK_EX|XLOCK_NB) < 0)
 		    Fail(NewFileName, "Unable to lock the history dead marker");
+		/*
+		 * Another run that began on the same file may have put its
+		 * new history in place: ours has none of the entries added
+		 * since.  No run can do that from here on, we hold the lock.
+		 */
+		if (fstat(fd, &a) < 0 || stat(FileName, &b) < 0 ||
+			a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
+		    char emsg[PATH_MAX + 256];
+
+		    snprintf(emsg, sizeof(emsg), "%s was replaced or moved away during the run: "
+			"it stays as it is now, the new history of this run is removed", FileName);
+		    Fail(NewFileName, emsg);
+		}
 		if (lseek(fd, 0, SEEK_SET) == -1)
 		    Fail(NewFileName, "Unable to seek to pos 0 in history");
 		if (read(fd, &hh, sizeof(hh)) == -1)
