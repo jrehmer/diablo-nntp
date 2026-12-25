@@ -15,6 +15,7 @@ Prototype void NNArticleRetrieveByMessageId(Connection *conn, const char *msgid,
 Prototype void NNServerIdle(Connection *conn);
 Prototype void NNServerTerminate(Connection *conn);
 Prototype void NNFinishSReq(Connection *conn, const char *ctl, int requeue);
+Prototype void forgetServerAddr(Connection *conn);
 Prototype const char *notAvailableReply(ServReq *sreq);
 Prototype void NNServerRequest(Connection *conn, const char *grp, const char *msgid, const int maxage, int req, int TimeRcvd, int grpIter, artno_t endNo);
 
@@ -80,8 +81,9 @@ static int PostServersAway;
  * the connection is lost.  An address has worked when its connection is still
  * in order CONNECT_WAIT seconds after the greeting (NNServerIdle()): neither
  * the greeting nor an answer is enough, as a server can close after them.  A
- * reply that is out of step (COF_BROKEN) makes it forgotten again.  Without
- * such an address the next connection begins with the resolver's order.
+ * request that fails on it makes it forgotten again (forgetServerAddr()).
+ * Without such an address the next connection begins with the resolver's
+ * order.
  *
  * There is one ServerHost for each name and type (a process has one
  * connection for these), kept for the life of the process.
@@ -144,6 +146,20 @@ rememberServerAddr(Connection *conn)
 	memcpy(&sh->sh_Good, sh->sh_Cur->ai_addr, sh->sh_Cur->ai_addrlen);
 	sh->sh_GoodLen = sh->sh_Cur->ai_addrlen;
     }
+}
+
+/*
+ * forgetServerAddr() - a request has failed on this connection: do not begin
+ *			with its address the next time, another one can be
+ *			better.  When the connection stays in order for another
+ *			CONNECT_WAIT seconds, NNServerIdle() remembers it again:
+ *			a server can close a moment after its answer.
+ */
+void
+forgetServerAddr(Connection *conn)
+{
+    findServerHost(conn->co_Desc->d_Type, conn->co_Desc->d_Id)->sh_GoodLen = 0;
+    conn->co_SessionStartTime = time(NULL);
 }
 
 /*
@@ -1639,11 +1655,10 @@ NNServerIdle(Connection *conn)
 
     /*
      * A reply that was out of step (COF_BROKEN) may have left lines unread:
-     * the next request would take them for its reply.  Close instead, and
-     * do not begin with this address again: another one can be better.
+     * the next request would take them for its reply.  Close instead.
      */
     if (conn->co_Flags & COF_BROKEN) {
-	findServerHost(conn->co_Desc->d_Type, conn->co_Desc->d_Id)->sh_GoodLen = 0;
+	forgetServerAddr(conn);
 	NNServerTerminate(conn);
 	return;
     }
@@ -1698,6 +1713,14 @@ NNServerTerminate(Connection *conn)
 	return;
 
     conn->co_Flags |= COF_CLOSESERVER;
+    /*
+     * The request ends here, with a part of the article or without its client.
+     * One that is asked again needs no such care: the next connection gets it
+     * at once, before its address can be remembered.
+     */
+    if ((sreq = conn->co_SReq) != NULL &&
+	    (sreq->sr_CConn == NULL || sreq->sr_SpoolOutput || conn->co_RMBuf.mh_RError))
+	forgetServerAddr(conn);
     if ((sreq = conn->co_SReq) && sreq->sr_CConn && sreq->sr_SpoolOutput) {
 	/* Keep the closing spool unavailable while NNFinishSReq resumes
 	 * the client. Its NNServerIdle callback sees COF_CLOSESERVER. */

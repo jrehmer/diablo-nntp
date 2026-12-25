@@ -477,28 +477,43 @@ func TestServerNextAddressGreetsAndCloses(t *testing.T) {
 }
 
 // TestServerNextAddressBadAnswer: the first address refuses; the server at the second one
-// greets, answers the first command and then has no good answer to ARTICLE: 400 and a close, a
-// close without an answer, or a part of an article and a close. It gets its first request at
-// once, or after a minute without one, when dreaderd has remembered its address. Expected: once
-// a server is up at the first address, dreaderd comes to it and a client gets the article. Fails
-// on main: the second address is never tried.
+// greets, answers the first command and then has no good answer to ARTICLE: 400 or 502 and a
+// close, a close without an answer, or a part of the article, of which the client has got a line
+// already, and a close. It gets its first request at once, or after a minute without one, when
+// dreaderd has remembered its address. Expected: a server is up at the first address by then, and
+// the connection after the one that failed goes there (after a close without an answer the same
+// request is asked once more at the second one), so a client gets the article. Fails on main: the
+// second address is never tried.
 func TestServerNextAddressBadAnswer(t *testing.T) {
 	for _, quiet := range []time.Duration{0, 60 * time.Second} {
-		for _, c := range []struct{ name, answer string }{
-			{"400", "400 going down\r\n"},
-			{"nothing", ""},
-			{"a part", "220 0 <x@example.com> article\r\nSubject: a part\r\n\r\nthe first line\r\n"},
+		for _, c := range []struct {
+			name, answer string
+			conns        int // connections to the bad server, at most
+		}{
+			{"400", "400 going down\r\n", 1},
+			{"502", "502 no access\r\n", 1},
+			{"nothing", "", 2},
+			{"a part", "220 0 %[1]s article\r\nPath: x\r\nNewsgroups: e2e.test\r\nMessage-ID: %[1]s\r\nSubject: a part\r\n\r\nthe first line\r\n", 1},
 		} {
 			t.Run(fmt.Sprintf("%s after %v", c.name, quiet), func(t *testing.T) {
 				t.Parallel()
+				part := strings.Contains(c.answer, "%")
+				seen := make(chan struct{}) // the client has a line of the part
 				bad := fakeserver.New(t, fakeserver.Options{Handler: func(f *fakeserver.Conn) {
 					for {
 						line, err := f.ReadLine()
 						if err != nil {
 							return
 						}
-						if strings.HasPrefix(strings.ToLower(line), "article") {
-							_, _ = f.Raw().Write([]byte(c.answer))
+						if w := strings.Fields(line); len(w) > 1 && strings.EqualFold(w[0], "article") {
+							answer := c.answer
+							if part {
+								answer = fmt.Sprintf(answer, w[1])
+							}
+							_, _ = f.Raw().Write([]byte(answer))
+							if part {
+								f.Wait(seen)
+							}
 							return
 						}
 						_ = f.WriteLines("500 what?")
@@ -513,6 +528,17 @@ func TestServerNextAddressBadAnswer(t *testing.T) {
 				time.Sleep(quiet)
 				serveAt(t, fakeserver.Options{Addr: net.JoinHostPort("::1", strconv.Itoa(port)), Store: st})
 				start := time.Now()
+				if part {
+					var once sync.Once
+					first := askArticle(t, s, id, 45*time.Second, func(answer string) {
+						if strings.Contains(answer, "the first line\r\n") {
+							once.Do(func() { close(seen) })
+						}
+					})
+					if !strings.Contains(first, "the first line\r\n") || strings.Contains(first, "body of "+id) {
+						t.Fatalf("the client did not get the part of the article first: %q", first)
+					}
+				}
 				for n := 1; !strings.Contains(askArticle(t, s, id, 100*time.Second), "body of "+id); n++ {
 					if time.Since(start) > 100*time.Second {
 						t.Fatalf("no article after %d requests in %v, and %d connections to the bad server:\n%s", n,
@@ -521,14 +547,78 @@ func TestServerNextAddressBadAnswer(t *testing.T) {
 					time.Sleep(time.Second)
 				}
 				t.Logf("article after %v and %d connections to the bad server", time.Since(start).Round(time.Second), bad.Accepted())
+				if n := bad.Accepted(); n > c.conns {
+					t.Errorf("%d connections to the bad server, want %d at most:\n%s", n, c.conns, strings.Join(serverLog(s), "\n"))
+				}
 			})
 		}
 	}
 }
 
+// TestServerNextAddressBadPost: as TestServerNextAddressBadAnswer after a quiet minute, for the
+// outgoing ('o') server: the one at the second address answers IHAVE, or the article, with 400
+// and closes. The client gets a 441, the post is not sent again, and the next post goes to the
+// first address. Fails on main: the second address is never tried.
+func TestServerNextAddressBadPost(t *testing.T) {
+	for _, after := range []string{"IHAVE", "the article"} {
+		t.Run("400 after "+after, func(t *testing.T) {
+			t.Parallel()
+			_, spool := spoolStore(t)
+			bad := fakeserver.New(t, fakeserver.Options{Handler: func(f *fakeserver.Conn) {
+				for {
+					line, err := f.ReadLine()
+					if err != nil {
+						return
+					}
+					if !strings.HasPrefix(strings.ToLower(line), "ihave") {
+						_ = f.WriteLines("500 what?")
+						continue
+					}
+					if after != "IHAVE" {
+						_ = f.WriteLines("335 send it")
+						_, _ = f.ReadDotBlock()
+					}
+					_ = f.WriteLines("400 going down")
+					return
+				}
+			}})
+			port := bad.Port()
+			free6(t, port)
+			env, _ := gaiShimEnv(t, "::1", "127.0.0.1")
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Env: env, Files: map[string]string{"dserver.hosts": fmt.Sprintf(
+				"127.0.0.1\ts1p%d\n%s\to1p%d\n", spool.Port(), dualName, port)}})
+			testkit.WaitFor(t, 60*time.Second, "a connection to the second address", func() bool { return bad.Accepted() > 0 })
+			time.Sleep(60 * time.Second)
+			good := serveAt(t, fakeserver.Options{Addr: net.JoinHostPort("::1", strconv.Itoa(port)),
+				Handler: fakeserver.PeerHandler(&fakeserver.PeerOptions{})})
+			send := func(want int) {
+				t.Helper()
+				c := client.DialWith(t, s.Addr, 60*time.Second)
+				defer c.Close()
+				c.ExpectCmd(340, "POST")
+				c.MustSend(client.Stuff([]string{"From: E2E Poster <poster@example.invalid>", "Newsgroups: e2e.test",
+					"Subject: a post", "Message-ID: " + msgID(t), "", "posted body"}))
+				c.ExpectStatus(want, "POST article")
+			}
+			send(441)
+			testkit.WaitFor(t, 60*time.Second, "the next connection at the first address", func() bool { return good.Accepted() > 0 })
+			time.Sleep(3 * time.Second)
+			if n := good.Count("IHAVE"); n != 0 {
+				t.Errorf("the refused post was sent again: %d IHAVE", n)
+			}
+			send(240)
+			if n, m := bad.Accepted(), good.Count("IHAVE"); n != 1 || m != 1 {
+				t.Errorf("%d connections to the bad server, %d IHAVE at the good one; want 1 and 1:\n%s", n, m,
+					strings.Join(serverLog(s), "\n"))
+			}
+		})
+	}
+}
+
 // askArticle asks the reader for the article <id> and returns what comes, up to the end of the
-// answer: the "." line, or a status line that is not 220. It ends after d.
-func askArticle(t *testing.T, s *Site, id string, d time.Duration) string {
+// answer: the "." line, or a status line that is not 220. It ends after d. Each time
+// something has come, it calls more with what there is so far.
+func askArticle(t *testing.T, s *Site, id string, d time.Duration, more ...func(answer string)) string {
 	t.Helper()
 	c, err := net.Dial("tcp", s.Addr)
 	if err != nil {
@@ -542,6 +632,9 @@ func askArticle(t *testing.T, s *Site, id string, d time.Duration) string {
 		n, err := c.Read(buf)
 		got += string(buf[:n])
 		_, answer, _ := strings.Cut(got, "\r\n") // after the greeting
+		for _, f := range more {
+			f(answer)
+		}
 		if err != nil || strings.HasSuffix(answer, "\r\n.\r\n") ||
 			(strings.HasSuffix(answer, "\r\n") && !strings.HasPrefix(answer, "220")) {
 			return answer

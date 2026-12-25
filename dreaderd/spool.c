@@ -667,6 +667,9 @@ NNSpoolResponse1(Connection *conn)
 	    /* NNFinishSReq() goes on to NNServerIdle(), which closes it */
 	    conn->co_Flags |= COF_BROKEN;
 	}
+	/* a refusal that is not about this article (480, 502, ...) */
+	if (!(code == 430 || code == 423 || code == 412 || code == 420 || code == 443))
+	    forgetServerAddr(conn);
 
 	if (sreq->sr_CConn == NULL)
 	    NNFinishSReq(conn, NULL, 0);

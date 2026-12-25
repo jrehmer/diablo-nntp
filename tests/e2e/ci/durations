@@ -1381,6 +1381,7 @@ TestRejectDbNotBuilt 0.06
 TestServerNextAddress 66.00
 TestServerNextAddressAllDown 48.72
 TestServerNextAddressBadAnswer 75
+TestServerNextAddressBadPost 90
 TestServerNextAddressBind 52.30
 TestServerNextAddressGreetsAndCloses 28.46
 TestServerNextAddressPost 0.54
