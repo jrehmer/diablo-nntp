@@ -735,3 +735,32 @@ func TestReaderFullSlotsLoginWaitsForWorker(t *testing.T) {
 	c.ExpectStatus(281, "AUTHINFO PASS")
 	w.stillWaiting(t, 300*time.Millisecond)
 }
+
+// TestReaderFullSlotsProxiedWaitsForWorker: as TestReaderFullSlotsLoginWaitsForWorker, with a
+// proxied reader in the only slot. The only DNS worker is busy with a new client (2 s) when the
+// proxy names the reader's address. While that lookup waits for the worker the slot is not free:
+// another new client gets no "400 Server too busy", it waits. The reader is greeted.
+func TestReaderFullSlotsProxiedWaitsForWorker(t *testing.T) {
+	sh := buildDNSShim(t)
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: proxyFloodAccess, Config: oneSlot(nil),
+		Env: []string{"LD_PRELOAD=" + sh.so, "DSHIM_DELAY_MS=1000"}})
+
+	p := dialWaiting(t, s.Addr, "127.0.0.1")
+	greeting := func(within time.Duration) {
+		t.Helper()
+		p.nc.SetReadDeadline(time.Now().Add(within))
+		if line, err := p.br.ReadString('\n'); !strings.HasPrefix(line, "201 ") {
+			t.Fatalf("proxied reader: %q (%v), want 201", line, err)
+		}
+	}
+	greeting(10 * time.Second)
+	dialWaiting(t, s.Addr, "127.1.1.1")
+	time.Sleep(300 * time.Millisecond)
+	fmt.Fprint(p.nc, "proxied 127.1.1.3:5000\r\n")
+	time.Sleep(1300 * time.Millisecond) // so long the lookup lasts already: it counts for the expected wait
+	w := dialWaiting(t, s.Addr, "127.1.1.2")
+	w.stillWaiting(t, 300*time.Millisecond)
+	greeting(10 * time.Second)
+	w.stillWaiting(t, 300*time.Millisecond)
+}
