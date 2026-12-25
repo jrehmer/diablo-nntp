@@ -65,6 +65,13 @@ nzalloc(MemPool **pmp, int bytes)
     bytes = (bytes + MEMNODE_SIZE_MASK) & ~MEMNODE_SIZE_MASK;
 
     for(mp = *pmp; mp != NULL; mp = mp->mp_Next) {
+	/*
+	 * An area that was made for one large allocation stays free for
+	 * the next one, or for trimPool(): a small one that lives long
+	 * would hold all of it.
+	 */
+	if (mp->mp_Size > POOLSIZE && bytes < POOLSIZE)
+	    continue;
 	if (bytes <= mp->mp_Size - mp->mp_Used) {
             MemNode **pmn;
             MemNode *mn;
@@ -370,17 +377,18 @@ freePool(MemPool **pmp)
 }
 
 /*
- * trimPool() - give back the areas that were made for one large allocation
- *		and have nothing allocated any more.  The usual ones stay.
+ * trimPool() - give back the areas that have nothing allocated any more,
+ *		except one of the usual size.
  */
 void
 trimPool(MemPool **pmp)
 {
 #ifndef DEBUG_ZALLOC
     MemPool *mp;
+    int kept = 0;
 
     while ((mp = *pmp) != NULL) {
-	if (mp->mp_Used == 0 && mp->mp_Size > POOLSIZE) {
+	if (mp->mp_Used == 0 && (mp->mp_Size > POOLSIZE || kept++ > 0)) {
 	    *pmp = mp->mp_Next;
 	    pagefree(mp->mp_Base, mp->mp_Size);
 	    free(mp);

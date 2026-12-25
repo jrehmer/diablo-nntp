@@ -1515,6 +1515,7 @@ NNPostBuffer(Connection *conn)
 	zfreeStr(&conn->co_MemPool, &newsGrps);
     if (newsGrps2)
 	zfreeStr(&conn->co_MemPool, &newsGrps2);
+    trimPool(&conn->co_MemPool);	/* NNCommand() did it while they were in use */
 }
 
 /*

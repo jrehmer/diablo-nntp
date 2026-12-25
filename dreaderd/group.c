@@ -105,14 +105,16 @@ int WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char
 /*
  * WriteOverview() returns 0 (the record is written; or the group has no
  * number for the article; or no record is written on purpose: a duplicate
- * in xref-slave mode, readerxovermode 0), 1 (an error, answered 400), or
+ * in xref-slave mode, readerxovermode 0), 1 (an error, answered 400),
  * OVER_SKIPPED_LONG
- * (D-334: no record, the group's over or data file name would be too long).
+ * (D-334: no record, the group's over or data file name would be too long),
+ * or OVER_SKIPPED_LARGE (no record, it would be too long to be read).
  * AssignArticleNo() returns 0, or OVER_SKIPPED_LONG when the group gets no
  * number because its over file name would be too long, or because
  * readerautoaddtoactive does not make it for its long name.
  */
 #define OVER_SKIPPED_LONG	2
+#define OVER_SKIPPED_LARGE	3
 OverData *MakeOverHFile(OverInfo *ov, artno_t artNo, int create);
 void FreeOverInfo(OverInfo *ov);
 void FreeOverData(OverData *od);
@@ -413,12 +415,13 @@ OverCacheLimit(void)
  * xrefLineMax() - the most octets that the Xref: line WriteOverview() makes
  *		   for the groups of newsgroups can have: ' ', the group, ':'
  *		   and up to 20 digits for each.  With active only the groups
- *		   of the active file count: the others get no number.
+ *		   of the active file count: the others get no number.  0 when
+ *		   no group counts: no line and no record is made.
  */
 static int
 xrefLineMax(char *newsgroups, int active)
 {
-    int n = strlen("Xref: \r\n") + (DOpts.ReaderXRefHost ? strlen(DOpts.ReaderXRefHost) : 0);
+    int n = 0;
     char *p = newsgroups;
 
     while (*p) {
@@ -443,6 +446,8 @@ xrefLineMax(char *newsgroups, int active)
 	if (*p == ',')
 	    ++p;
     }
+    if (n > 0)
+	n += strlen("Xref: \r\n") + (DOpts.ReaderXRefHost ? strlen(DOpts.ReaderXRefHost) : 0);
     return(n);
 }
 
@@ -613,12 +618,12 @@ NNFeedOverview(Connection *conn)
      * be read.)
      */
     recLen = line - art;
-    if (newsgroups != NULL && xref == NULL && recLen <= OVER_HMAPSIZE / 2) {
+    if (newsgroups != NULL && xref == NULL) {
 	int xrefLen = xrefLineMax(newsgroups, 0);
 
 	if (recLen + xrefLen > OVER_HMAPSIZE / 2 && !DOpts.ReaderAutoAddToActive)
 	    xrefLen = xrefLineMax(newsgroups, 1);
-	recLen += xrefLen;
+	recLen = (xrefLen > 0) ? recLen + xrefLen : 0;	/* 0: no record */
     }
 
     if (conn->co_Flags & COF_POSTTOOBIG) {
@@ -724,6 +729,7 @@ NNFeedOverview(Connection *conn)
 	int skipped = 0;	/* groups skipped for a long name (D-334) */
 	int numbered = 0;	/* groups that gave the article a number,
 				   or would but for a long name */
+	int large = 0;		/* the record would be too long */
 
 	if (DebugOpt)
 	    printf("Feed overview %s %s\n", msgid, newsgroups);
@@ -826,7 +832,9 @@ NNFeedOverview(Connection *conn)
 	    }
 
 	    r = WriteOverview(conn, ANABase, group, xref, art, artLen, msgid);
-	    if (r == OVER_SKIPPED_LONG)
+	    if (r == OVER_SKIPPED_LARGE)
+		large = 1;
+	    if (r == OVER_SKIPPED_LONG || r == OVER_SKIPPED_LARGE)
 		++skipped;
 	    else
 		err += r;
@@ -902,22 +910,29 @@ NNFeedOverview(Connection *conn)
 	     * RFC 4644 section 2.5, 439).  A crosspost with a group written
 	     * is taken (235/239).  A group whose over file name is too long
 	     * got no number in pass 1; the numbers given to groups whose data
-	     * file name was too long in pass 2 stay used.
+	     * file name was too long in pass 2 stay used.  The same for a
+	     * record that would be too long (large): it is so in each group.
 	     */
+	    const char *why = large ? "headers too large for overview" :
+		"group name too long for overview";
 	    char logbuf[1024];
 
 	    conn->co_Auth.dr_PostFailCount++;
 	    /* as the other 437/439 refusals: in the detail log (readerdetaillog) */
-	    snprintf(logbuf, sizeof(logbuf), "%s rejected: no overview record "
-		"written, every group's file name would be longer than %d "
-		"characters", msgid, HIER_FILE_NAME_MAX);
+	    if (large)
+		snprintf(logbuf, sizeof(logbuf), "%s rejected: its headers are too large "
+		    "for the overview", msgid);
+	    else
+		snprintf(logbuf, sizeof(logbuf), "%s rejected: no overview record "
+		    "written, every group's file name would be longer than %d "
+		    "characters", msgid, HIER_FILE_NAME_MAX);
 	    LogCmd(conn, '-', logbuf);
 	    if (DRIncomingLogPat != NULL)
 		LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
 	    if (conn->co_Flags & COF_IHAVE) {
-		MBLogPrintf(conn, &conn->co_TMBuf, "437 Rejected, group name too long for overview\r\n");
+		MBLogPrintf(conn, &conn->co_TMBuf, "437 Rejected, %s\r\n", why);
 	    } else {
-		MBLogPrintf(conn, &conn->co_TMBuf, "439 %s group name too long for overview\r\n",  conn->co_IHaveMsgId);
+		MBLogPrintf(conn, &conn->co_TMBuf, "439 %s %s\r\n",  conn->co_IHaveMsgId, why);
 	    }
 	} else if (!err) {
 	    ncmAccepted = 1;
@@ -1331,6 +1346,16 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 
     if (artNo == 0)
 	return(0);
+
+    /*
+     * NNFeedOverview() has refused headers that are too large for the groups
+     * of the active file.  A group that was added since then is in the
+     * Xref: line of each group too: with it the record can be too long.
+     */
+    if (xref == NULL && DOpts.ReaderXOverMode == 1 &&
+	(conn->co_Flags & COF_WASCONTROL) == 0 &&
+	artLen + xtmpLen - 1 > OVER_HMAPSIZE / 2)
+	return(OVER_SKIPPED_LARGE);
 
     /*
      * XXX We should find some way to aggregate these into one log entry.
