@@ -321,7 +321,7 @@ if [ -z "${DIABLO_USER:-}" ]; then
     if [ "$(id -u)" -eq 0 ]; then DIABLO_USER=news; else DIABLO_USER=$(id -un); fi
 fi
 if { [ "$rootowned" = yes ] || [ "$stage" = root ]; } && [ "$DIABLO_USER" != news ]; then
-    say "DIABLO_USER is $DIABLO_USER.  If the programs are owned by root, root can use diablo-ctl only for daemons that run as news.  Run diablo-ctl as the user $DIABLO_USER."
+    say "DIABLO_USER is $DIABLO_USER.  The programs are owned by root, so root can use diablo-ctl only for daemons that run as news.  Run diablo-ctl as the user $DIABLO_USER."
     exit 1
 fi
 
