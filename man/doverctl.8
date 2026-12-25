@@ -51,12 +51,37 @@ file, clean keeps that data file too.
 A read error during these checks is reported even without \-v and gives exit status 1.
 While dexpireover holds a shared lock on
 .I dexpireover.lock
-in the group home, clean leaves temporary overview files for a later run.
+in the group home, clean leaves the temporary files of dexpireover for a
+later run.
 This includes temporary files of other groups.
+When an article for a compressed data file arrives, dreaderd unpacks the
+file into a temporary file named
+.I .over\-restore.*
+in the group directory.
+It locks the temporary file before it unpacks into it.
+In group subdirectories, clean removes such a file only if it can lock it.
+If the file is still there but clean cannot open it for reading and
+writing, clean keeps it and reports the error.
+Clean does the same if it cannot check the name of the file after it has
+locked it.
+The exit status is then 1.
 When checking whether a data file is stale, clean leaves it alone if
 the index is locked for a rewrite.  The number of articles per file
 can change during the rewrite.
-Upgrade both tools together and run them as the same user.
+For this check clean reads the article range of the group from the active
+file again.
+It keeps the group's record locked through the check and any attempt to
+remove the stale file.
+This prevents clean from removing the overview of an article that arrives
+meanwhile.
+A dreaderd process that needs this record waits that long.
+The feed needs it, and so does the GROUP command of a reader.
+All clients of that process wait too.
+Clean holds the lock for one data file at a time.
+Two group records can be locked for one file.
+Upgrade dreaderd, dexpireover and doverctl together.
+Run dexpireover and doverctl as the user that dreaderd runs as.
+A dreaderd started by root runs as news.
 Leave the lock file in place between runs.
 A signal while the active file is being read stops doverctl with status 1
 before it removes any further files.
@@ -312,6 +337,11 @@ sets a more verbose logging level.
 .PP
 .B \-f activefile
 Sets which active file to use when obtaining the list of newsgroups.
+For
+.BR clean ,
+use the active file that dreaderd uses.
+Clean takes the group list and article ranges from that file.
+It locks the group records there.
 .PP
 .B \-w wildmat
 limits the newsgroups that are converted. This option is probably not useful

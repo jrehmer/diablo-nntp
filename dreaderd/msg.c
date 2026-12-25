@@ -192,6 +192,8 @@ RecvMsg(int from_fd, int *recv_fd, DnsRes *dres)
 	    cmsg->cmsg_type == SCM_RIGHTS &&
 	    cmsg->cmsg_len >= CMSG_LEN(sizeof(*recv_fd))) {
 	    memcpy(recv_fd, CMSG_DATA(cmsg), sizeof(*recv_fd));
+	    /* a client's connection is not for a program this process starts */
+	    (void)fcntl(*recv_fd, F_SETFD, FD_CLOEXEC);
 	} else if ((msg.msg_flags & MSG_CTRUNC) == 0) {
 	    logit(LOG_ERR, "recvmsg got invalid control message (controllen=%u flags=%d)",
 		    (unsigned)msg.msg_controllen, msg.msg_flags);
