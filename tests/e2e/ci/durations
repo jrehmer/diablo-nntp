@@ -709,6 +709,7 @@ TestDoverctlConvertTopRange 0.07
 TestDoverctlConvertUnreadableSource 0.20
 TestDoverctlUnknownActionPreservesOverview 0.49
 TestDreadartLongDumpLine 0.04
+TestDreadartOldGzip 0.05
 TestDreadartShortSize 0.30
 TestDreadartShortSpoolCloses 0.2
 TestDreaderdOverDirRemovedBeforeCreate 1.00
@@ -868,6 +869,7 @@ TestGroupNameTooLongRefused 0.02
 TestHdrMessageIdSpool 0.08
 TestHdrMessageIdSpoolAsync 0.11
 TestHdrMessageIdSpoolBound 0.08
+TestHeaderFeedLostEnd 0.05
 TestHeaderFeedReadsHeaders 1
 TestHeaderFeedToReader 0.10
 TestHierarchyFullCleanOneCharDirs 0.09

@@ -5062,8 +5062,9 @@ headersSuffice(const char *buf, int n, int wire, int lines)
 /*
  * headerFeedRead() - SpoolRead() for a header-only feed: the buffer has room
  * for the article of size bytes and, with multi, its \0 terminator, but the
- * body is read only when it is needed (headersSuffice()); otherwise it is
- * zeros in the buffer, and *headOnly is set.  The terminator is always read.
+ * body is read only when it is needed (headersSuffice()); otherwise what was
+ * not read of it is zeros in the buffer, and *headOnly is set when that is
+ * the end of the article.  The terminator is always read.
  */
 static char *
 headerFeedRead(int fd, off_t off, int size, int multi, int lines, int *headOnly)
@@ -5098,7 +5099,7 @@ headerFeedRead(int fd, off_t off, int size, int multi, int lines, int *headOnly)
 			(ah.StoreType & STORETYPE_WIRE) != 0, lines)) {
 	    if (multi && SpoolReadBuf(fd, off + size, buf + size, 1) < 0)
 		goto failed;
-	    *headOnly = 1;
+	    *headOnly = (have < (size_t)size);
 	    return(buf);
 	}
     }
@@ -5155,7 +5156,8 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int lines, int *multiA
     XCache *mc;
     char *ptr = NULL;
     int oldText = 0;
-    int headOnly = 0;	/* the body was left out */
+    int headOnly = 0;	/* the end was not read */
+    static const SpoolArtHdr zeros = { 0 };
 
     *multiArtFile = 0;
     if (*psize || off) {
@@ -5316,7 +5318,8 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int lines, int *multiA
 	}
     }
     /* an entry of zeros still goes out, unlike in diablo and dreadart */
-    if (ptr != NULL && ptr[0] != 0 && !SpoolFormatOk(ptr, *psize, headOnly)) {
+    if (ptr != NULL && !SpoolFormatOk(ptr, *psize, headOnly) &&
+		memcmp(ptr, &zeros, sizeof(zeros)) != 0) {
 	logit(LOG_CRIT, "damaged article: %s @ %lld,%d", path, (long long)off, *psize);
 	free(ptr);
 	cdfault(SPOOL_BAD, 0);

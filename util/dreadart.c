@@ -248,7 +248,7 @@ MapArticle(int fd, char *fname, char **base, History *h, int *extra, int *artSiz
 	    /* stored before there was a spool header: gzip data or text */
 	    tah.StoreType = ((uint8)tah.Magic1 == 0x1f &&
 				(uint8)tah.Magic2 == 0x8b) ?
-				STORETYPE_GZIP : STORETYPE_TEXT;
+				STORETYPE_TEXT | STORETYPE_GZIP : STORETYPE_TEXT;
 	    tah.Magic1 = STORE_MAGIC1;
 	    tah.Magic2 = STORE_MAGIC2;
 	    tah.HeadLen = sizeof(tah);

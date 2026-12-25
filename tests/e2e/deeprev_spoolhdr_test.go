@@ -105,6 +105,24 @@ func TestArticleWithoutSpoolHeader(t *testing.T) {
 	}
 }
 
+// wantFeed sends the queue to a streaming peer, which must get the articles ids and no other.
+func wantFeed(t *testing.T, s *Site, opt string, bad int, ids ...string) {
+	t.Helper()
+	fp := newFramingPeer(t)
+	out, err := s.TryRun("dnewslink", strings.Fields(fmt.Sprintf("-b %s -h 127.0.0.1 -P %d -d -t 5 %s", OutLabel, fp.Port(), opt))...)
+	var got []string
+	_, arts, _ := fp.result()
+	for _, a := range arts {
+		got = append(got, strings.Fields(a.cmd)[1]) // takethis <id>
+	}
+	if err != nil || !slices.Equal(got, ids) {
+		t.Errorf("dnewslink: %v, the peer has %q, want %q\n%s", err, got, ids, out)
+	}
+	if bad > 0 {
+		wantGoneLog(t, out, 0, bad, 0)
+	}
+}
+
 // TestDamagedArticleFormat (D-654): one octet of the spool header says whether an article is stored as
 // text or in wire format, which ends with its "." line. A text article with the bit for wire format, and
 // a wire format article without that line, went out without an end: the peer took the next article as a
@@ -125,6 +143,7 @@ func TestDamagedArticleFormat(t *testing.T) {
 		{"wire without its end", "", "on", "", 0, -1},
 		{"wire without its end, header feed", "", "on", "-H", 0, -1},
 		{"first magic octet", "", "off", "", 0, 0xfe},
+		{"first magic octet zero", "", "off", "", 0, 0},
 		{"second magic octet", "", "on", "", 1, 0},
 		{"a shorter header", "", "off", "", 3, 16},
 		{"a longer header", "", "off", "", 3, 200},
@@ -153,17 +172,7 @@ func TestDamagedArticleFormat(t *testing.T) {
 			if err := os.WriteFile(file, b, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			fp := newFramingPeer(t)
-			out, err := s.TryRun("dnewslink", strings.Fields(fmt.Sprintf("-b %s -h 127.0.0.1 -P %d -d -t 5 %s", OutLabel, fp.Port(), c.opt))...)
-			var got []string
-			_, arts, _ := fp.result()
-			for _, a := range arts {
-				got = append(got, strings.Fields(a.cmd)[1]) // takethis <id>
-			}
-			if want := []string{ids[0], ids[2]}; err != nil || !slices.Equal(got, want) {
-				t.Errorf("dnewslink: %v, the peer has %q, want %q\n%s", err, got, want, out)
-			}
-			wantGoneLog(t, out, 0, 1, 0)
+			wantFeed(t, s, c.opt, 1, ids[0], ids[2])
 			for cmd, want := range map[string]int{"ARTICLE": 430, "HEAD": 430, "BODY": 430, "WHEREIS": 503} {
 				p := s.Peer(t)
 				if code, line, err := p.TryCmd("%s %s", cmd, ids[1]); err != nil || code != want {
@@ -171,9 +180,68 @@ func TestDamagedArticleFormat(t *testing.T) {
 				}
 				p.Close()
 			}
-			if out, err := s.TryRun("dreadart", ids[1]); err == nil || !strings.Contains(out, "badArtHeader") {
-				t.Errorf("dreadart: %v, want badArtHeader and an error:\n%s", err, out)
+			msg := "badArtHeader"
+			if c.at == 0 && c.octet == 0 {
+				msg = "nullArtBody"
+			}
+			if out, err := s.TryRun("dreadart", ids[1]); err == nil || !strings.Contains(out, msg) {
+				t.Errorf("dreadart: %v, want %s and an error:\n%s", err, msg, out)
 			}
 		})
+	}
+}
+
+// TestHeaderFeedLostEnd (D-654): dnewslink -H reads the first 4096 octets of an entry. When that is the
+// whole article in wire format, it must see that the "." line is lost and count the article as bad. When
+// the end was not read, the header goes out. The whole articles before and behind it always go out.
+func TestHeaderFeedLostEnd(t *testing.T) {
+	for _, size := range []int{4095, 4096, 4097} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true})
+			var file, queue []byte
+			ids := rebuildIDs(t, 3)
+			for i, id := range ids {
+				end := ".\r\n"
+				if i == 1 {
+					end = "xxx"
+				}
+				text := strings.ReplaceAll(rebuildText(id), "\n", "\r\n")
+				art := rebuildArt(text+strings.Repeat("x", size-24-len(text)-2-len(end))+"\r\n"+end, false)
+				art[4] = 4 // wire format
+				queue = fmt.Appendf(queue, "D.00000001/B.0001 %s %d,%d\n", id, len(file), size)
+				file = append(file, art...)
+			}
+			rebuildWrite(t, s, "D.00000001/B.0001", file)
+			if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", OutLabel), queue, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if size <= 4096 {
+				wantFeed(t, s, "-H", 1, ids[0], ids[2])
+			} else {
+				wantFeed(t, s, "-H", 0, ids...)
+			}
+		})
+	}
+}
+
+// TestDreadartOldGzip (D-654): in a compressed spool an article from before November 2001 can be gzip
+// data without a spool header. dreadart must give it, but not when it is longer than the history says.
+func TestDreadartOldGzip(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true, SpoolCtl: compressedSpoolCtl})
+	id, file := msgID(t), fmt.Sprintf("D.%08x/B.0001", rebuildSlot())
+	text := rebuildText(id)
+	rebuildWrite(t, s, file, []byte(text+"\x00")) // the history gets its place and its length from this
+	if _, stderr, exit := rebuildRun(t, s, s.Dir, "-a", "-f", "-q", "-F", filepath.Join(s.Dir, "dhistory")); exit != 0 || stderr != "" {
+		t.Fatalf("setup: diloadfromspool: exit status %d, %q", exit, stderr)
+	}
+	for _, c := range []struct {
+		stored string
+		ok     bool
+	}{{text, true}, {text + "x\n", false}} {
+		rebuildWrite(t, s, file, gzipBytes([]byte(c.stored)), []byte{0})
+		out, err := s.TryRun("dreadart", id)
+		if ok := err == nil && strings.HasSuffix(out, "OK\n"+text); ok != c.ok {
+			t.Errorf("dreadart, %d octets stored, %d in the history: %v, article given: %v, want %v:\n%s", len(c.stored), len(text), err, ok, c.ok, out)
+		}
 	}
 }
