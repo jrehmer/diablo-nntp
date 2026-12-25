@@ -34,6 +34,7 @@
 #include <sys/vfs.h>
 #endif
 
+Prototype MetaSpool *MetaSpools;
 Prototype void ArticleFileName(char *path, int pathSize, History *h, int opt);
 Prototype int SpoolCompressed(uint16 spool);
 Prototype char *GetSpoolPath(uint16 spool, int gmt, int opt);

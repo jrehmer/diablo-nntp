@@ -246,6 +246,14 @@ name, where %s stands for path_log (by default /news/log):
 
 path_pathlog and path_artlog cannot use syslog (see samples/diablo.config).
 
+A program that runs as root does not open the logs set here.  It writes their
+lines to syslog.  A log that is set to NONE stays off.  djoblog without -s
+writes its own file in path_log, also as root.  A daemon that root starts uses
+the logs in diablo.config as soon as it runs as the user news.  The cron jobs
+of the user news log to the logs in diablo.config.  A daemon that cannot open
+a log logs to syslog.  If the general log is owned by root, run:
+chown news:news /news/log/general.log
+
 The daemons and most tools send their syslog messages with the "news"
 facility.  A few tools (such as drequeue) and errors at startup, before
 a program has set up its log, use syslog's default facility (user)

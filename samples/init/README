@@ -71,10 +71,10 @@ To change a site that was started as root until now:
 		chown root:news /news/diablo.config /news/diablo-ctl.conf
 		chmod 640 /news/diablo.config /news/diablo-ctl.conf
      If you name another settings file with -f, do the same for that file.
-  4. Put the new file in place of the old one as described above ("systemctl
-     daemon-reload" after the copy, or "svccfg import") and start the daemons.
-     If path_log names another directory, set PIDFile in both systemd units to
+  4. If path_log names another directory, set PIDFile in both systemd units to
      the corresponding file in that directory.
+     Put the new file in place of the old one as described above ("systemctl
+     daemon-reload" after the copy, or "svccfg import") and start the daemons.
      On FreeBSD first do what is said below about mac_portacl.
 
 systemd older than version 229 knows neither AmbientCapabilities nor two numbers
