@@ -677,7 +677,7 @@ BecomeNews(void)
  * The master cannot start: say why, and exit.  It has detached by then and
  * its stderr is /dev/null (unless -d), so the reason goes to the log too: as
  * news into the log that diablo.config names, or, when even that change of
- * user fails, as root into syslog.
+ * user fails, as root into syslog (LogUserFailed()).
  */
 static void
 StartFailed(const char *ctl, ...)
@@ -688,9 +688,15 @@ StartFailed(const char *ctl, ...)
     va_start(va, ctl);
     vsnprintf(why, sizeof(why), ctl, va);
     va_end(va);
-    fprintf(stderr, "%s\n", why);
     (void)BecomeNews();
-    logit(LOG_ERR, "not started: %s", why);
+    if (geteuid() == 0) {
+	if (!DebugOpt || LOG_PERROR == 0)
+	    fprintf(stderr, "%s\n", why);	/* else syslog() writes it there */
+	LogUserFailed("not started: %s", why);
+    } else {
+	fprintf(stderr, "%s\n", why);
+	logit(LOG_ERR, "not started: %s", why);
+    }
     exit(1);
 }
 
@@ -785,6 +791,12 @@ DiabloServer(int lfd)
 	if ((lfd = socket(res->ai_family, res->ai_socktype, res->ai_protocol)) < 0) {
 	    StartFailed("socket: %s", strerror(errno));
 	}
+	/*
+	 * Before the next log line, which can start a log program: that must
+	 * not hold the port when diablo has ended.  main() does this for the
+	 * socket of -b.
+	 */
+	(void)fcntl(lfd, F_SETFD, FD_CLOEXEC);
 	if (!DOpts.FeederBindHost && res->ai_family == PF_INET6) {
 	    int on = 0;
 	    setsockopt(lfd, IPPROTO_IPV6, IPV6_V6ONLY,
@@ -802,6 +814,7 @@ DiabloServer(int lfd)
 	if ((lfd = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
 	    StartFailed("socket: %s", strerror(errno));
 	}
+	(void)fcntl(lfd, F_SETFD, FD_CLOEXEC);	/* see above */
 
 	sin.sin_family = AF_INET;
 
@@ -907,8 +920,6 @@ DiabloServer(int lfd)
     if (listen(lfd, 10) < 0) {
 	StartFailed("listen: %s", strerror(errno));
     }
-    /* a log program does not hold the port when diablo has ended */
-    (void)fcntl(lfd, F_SETFD, FD_CLOEXEC);
     FD_SET(lfd, &RFds);
     if (MaxFds <= lfd)
 	MaxFds = lfd + 1;
@@ -981,6 +992,7 @@ DiabloServer(int lfd)
 	if ((ufd = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) {
 	    StartFailed("udom-socket: %s", strerror(errno));
 	}
+	(void)fcntl(ufd, F_SETFD, FD_CLOEXEC);	/* not for a log program */
 	soun.sun_family = AF_UNIX;
 
 	sockpath = PatRunExpand(DiabloSocketPat);
@@ -1003,7 +1015,6 @@ DiabloServer(int lfd)
 	if (listen(ufd, 200) < 0) {
 	    StartFailed("udom-listen: %s", strerror(errno));
 	}
-	(void)fcntl(ufd, F_SETFD, FD_CLOEXEC);	/* nor the control socket */
 
 	FD_SET(ufd, &RFds);
 	if (MaxFds <= ufd)

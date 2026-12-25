@@ -12,6 +12,7 @@ Prototype int LogProgEnded(pid_t pid, const char *how);
 Prototype void Log(LogInfo *LI, int priority, const char *ctl, ...);
 Prototype void VLog(LogInfo *LI, int priority, const char *ctl, va_list va);
 Prototype void logit(int priority, const char *ctl, ...);
+Prototype void LogUserFailed(const char *ctl, ...);
 Prototype void vlogit(int priority, const char *ctl, va_list va);
 Prototype void LogPost(int priority, const char *ctl, ...);
 Prototype void LogIncoming(const char *format, char *label, const char *msgid, char *err);
@@ -184,10 +185,11 @@ openLog(LogInfo *LI)
 	LI->NextCheck = time(NULL) + 10;
 	/*
 	 * As root no log file is opened and no "|prog" is started, the lines
-	 * go to syslog.  A log file must be owned by news: one that root creates could
-	 * not be opened by the daemons and jobs that run as news.  A daemon
-	 * that root starts closes the log when it has become news, and its
-	 * next line opens the one diablo.config names.
+	 * go to syslog.  A log file must be owned by news: one that root
+	 * creates could not be opened by the daemons and jobs that run as
+	 * news.  A daemon that root starts closes the log when it has
+	 * changed to the user news, and its next line opens the one
+	 * diablo.config names.
 	 */
 	if (LogSyslogOnly || strcmp(*LI->Pat, "SYSLOG") == 0 ||
 		(geteuid() == 0 && strcmp(*LI->Pat, "NONE") != 0)) {
@@ -409,6 +411,33 @@ logit(int priority, const char *ctl, ...)
     va_start(va, ctl);
     vlogit(priority, ctl, va);
     va_end(va);
+}
+
+/*
+ * LogUserFailed() - a daemon could not change to the user news and does not
+ *		     start.  While it is still root this goes to syslog(), also
+ *		     with path_generallog NONE, and once to the terminal: with
+ *		     LOG_PERROR (-d) syslog() writes it there itself.  In a
+ *		     process that is not root it is a log line like any other.
+ */
+void
+LogUserFailed(const char *ctl, ...)
+{
+    char buf[1024];
+    va_list va;
+
+    va_start(va, ctl);
+    vsnprintf(buf, sizeof(buf), ctl, va);
+    va_end(va);
+    if (geteuid() != 0) {
+	logit(LOG_ERR, "%s", buf);
+	return;
+    }
+    syslog(LOG_CRIT, "%s", buf);
+    if (LogCopyFd >= 0 && (!DebugOpt || LOG_PERROR == 0)) {
+	(void)WriteAll(LogCopyFd, buf, strlen(buf));
+	(void)WriteAll(LogCopyFd, "\n", 1);
+    }
 }
 
 void

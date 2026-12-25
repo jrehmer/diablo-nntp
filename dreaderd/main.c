@@ -825,6 +825,13 @@ main(int ac, char **av)
 	(void)fcntl(startfd, F_SETFD, FD_CLOEXEC);	/* not for a log program */
 	LogCopyFd = startfd;
 	/*
+	 * A log program that runs already is a child of the process that
+	 * ends now, so nobody here would notice its end.  Leave it to that
+	 * process: the next line starts one that is our own child.
+	 */
+	CloseLog(NULL, 0);
+	OpenLog("dreaderd", LOG_NDELAY | LOG_PID);
+	/*
 	 * child continues, close stdin, stdout, stderr, detach tty,
 	 * detach process group.
 	 */
@@ -866,11 +873,11 @@ main(int ac, char **av)
         gid_t gid;
 
         if (pw == NULL) {
-            logit(LOG_ERR, "there is no user news");
+            LogUserFailed("there is no user news");
             exit(1);
         }
         if (gr == NULL) {
-            logit(LOG_ERR, "there is no group news");
+            LogUserFailed("there is no group news");
             exit(1);
         }
         gid = gr->gr_gid;
@@ -881,17 +888,17 @@ main(int ac, char **av)
          */
         if (geteuid() == 0) {
             if (setgroups(1, &gid) < 0) {
-                logit(LOG_CRIT, "Unable to set supplementary groups to news: %s",
+                LogUserFailed("Unable to set supplementary groups to news: %s",
                        strerror(errno));
                 exit(1);
             }
             if (setgid(gr->gr_gid) < 0) {
-                logit(LOG_CRIT, "Unable to set group ID to news: %s",
+                LogUserFailed("Unable to set group ID to news: %s",
                        strerror(errno));
                 exit(1);
             }
             if (setuid(pw->pw_uid) < 0) {
-                logit(LOG_CRIT, "Unable to set user ID to news: %s",
+                LogUserFailed("Unable to set user ID to news: %s",
                        strerror(errno));
                 exit(1);
             }
@@ -2754,6 +2761,9 @@ ForkPipe(int *pfd, void (*task)(int fd, const char *id), const char *description
 	    return((pid_t)-1);
 	}
     }
+    /* not for a log program, which the next log line can start */
+    (void)fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(fds[1], F_SETFD, FD_CLOEXEC);
     if (task == DnsTask && DnsSockType != sockType) {
 	DnsSockType = sockType;
 	logit(LOG_INFO, "DNS worker IPC uses %s",
@@ -2775,7 +2785,6 @@ ForkPipe(int *pfd, void (*task)(int fd, const char *id), const char *description
 	int opt;
 
 	for (i = 0; i < 2; ++i) {
-	    (void)fcntl(fds[i], F_SETFD, FD_CLOEXEC);	/* not for a log program */
 	    for (opt = 0; opt < 2; ++opt) {
 		int name = (opt == 0) ? SO_SNDBUF : SO_RCVBUF;
 		int sz = 256 * 1024;
