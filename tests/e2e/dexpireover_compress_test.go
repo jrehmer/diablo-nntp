@@ -3,8 +3,10 @@ package e2e
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -119,4 +121,66 @@ func TestDexpireoverCompressBesideExpiry(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDexpireoverCompressAfterInterrupt (D-594): `dexpireover -z` is stopped after it gave the
+// compressed file its name and before it removed the plain one. Setup: compressSite(); a
+// preloaded rename() ends `dexpireover -y -z -v` right after it renamed the compressed file, so
+// both files are there. First the compressed file is replaced by others in turn: a gzip file of
+// other data, one with less data, one with more, one cut in its trailer, one with a wrong
+// checksum, and the plain data not compressed. Expected with each: `dexpireover -y -z -v` says
+// "Unable to compress", exits 1 and changes neither file. With the file of the stopped run: it
+// compresses the block and exits 0, the plain file is gone and OVER is as before.
+func TestDexpireoverCompressAfterInterrupt(t *testing.T) {
+	shim := preloadShim(t, "stop-after-gzip-rename",
+		strings.Replace(interruptOverviewRename, "_exit(77)", "_exit(real_rename(from, to) == 0 ? 77 : 78)", 1))
+	s, data, raw, rows := compressSite(t, "crc")
+	out, err := runWith(t, s, "", []string{lockFaultEnv(shim), "OVERVIEW_RENAME_TARGET=" + filepath.Base(data) + ".gz"},
+		"dexpireover", "-y", "-z", "-v")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 77 {
+		t.Fatalf("compression was not stopped after the rename: %v\n%s", err, out)
+	}
+	left, err := os.ReadFile(data + ".gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(data); err != nil || !bytes.Equal(got, raw) {
+		t.Fatalf("the plain file of the stopped run: %v", err)
+	}
+
+	other := bytes.Clone(raw)
+	other[len(other)/2] ^= 1
+	badSum := bytes.Clone(left)
+	badSum[len(badSum)-8] ^= 1
+	for _, c := range []struct {
+		name string
+		gz   []byte
+	}{
+		{"other data", gzipBytes(other)},
+		{"less data", gzipBytes(raw[:len(raw)-1])},
+		{"more data", gzipBytes(append(bytes.Clone(raw), 0))},
+		{"cut", left[:len(left)-4]},
+		{"wrong checksum", badSum},
+		{"not compressed", raw},
+	} {
+		writeOver(t, data+".gz", c.gz)
+		out, err := s.TryRun("dexpireover", "-y", "-z", "-v")
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(out, "Unable to compress "+data) {
+			t.Errorf("%s at the compressed name: want exit 1 and \"Unable to compress\", got %v\n%s", c.name, err, out)
+		}
+		if got, err := os.ReadFile(data + ".gz"); err != nil || !bytes.Equal(got, c.gz) {
+			t.Errorf("%s at the compressed name was changed (%v)", c.name, err)
+		}
+		if got, err := os.ReadFile(data); err != nil || !bytes.Equal(got, raw) {
+			t.Errorf("%s at the compressed name: the plain file was changed (%v)", c.name, err)
+		}
+	}
+
+	writeOver(t, data+".gz", left)
+	out, err = s.TryRun("dexpireover", "-y", "-z", "-v")
+	if err != nil || !strings.Contains(out, "Compressed 1 files") {
+		t.Errorf("dexpireover -z after a stopped run: %v\n%s", err, out)
+	}
+	checkCompressed(t, s, data, raw, rows)
 }
