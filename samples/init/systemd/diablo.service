@@ -22,8 +22,9 @@ ExecStop=/news/adm/diablo-ctl stop diablo
 # diablo-ctl waits for the daemon to answer, and for a clean exit
 TimeoutStartSec=90
 TimeoutStopSec=120
-# diablo-ctl sets DIABLO_NOFILE when diablo-ctl.conf has it; this is the floor
-# (the first number) and the most it can be set to (the second)
+# diablo-ctl sets DIABLO_NOFILE when diablo-ctl.conf has it; this is the limit
+# when DIABLO_NOFILE is not set (the first number) and the most it can be set to
+# (the second)
 LimitNOFILE=4096:524288
 # Core dumps hold the AUTHINFO and Cancel-Lock secrets of dreader.access: no
 # core files.  Raise this (LimitCORE=infinity) only to debug a crash.
