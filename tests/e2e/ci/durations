@@ -428,6 +428,10 @@ TestDhisexpireNoteWithoutA 0.05
 TestDhisexpireRemember 0.08
 TestDhisexpireSeekFailureKeepsHistory 0.15
 TestDhisexpireWriterTimeout 1.02
+TestDhisexpireBackupNameShared 0.71
+TestDhisexpireBackupStatFails 0.57
+TestDhisexpirePartialLastRecord 0.34
+TestDhisexpireTwoRuns 0.45
 TestDhistorySaveBiweeklyAtrim 0.09
 TestDhistorySaveDumphist 0.12
 TestDhistorySaveDumphistNoDir 0.04
@@ -496,6 +500,7 @@ TestDlockhistoryAllGrows 4.02
 TestDlockhistoryDoesNotCreateHistory 4.05
 TestDlockhistorySleepOption 1.51
 TestDlockhistoryUsesStoredMethod 6.12
+TestDlockhistoryWaitsForMovedHistory 4.06
 TestDnewsfeedsConnTimers 0.02
 TestDnewsfeedsConnTimersBadValues 0.05
 TestDnewsfeedsConnTimersEdited 0.02
