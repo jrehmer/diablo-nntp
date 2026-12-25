@@ -589,8 +589,8 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | open |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | open |
-| [D-593](#d-593-a-second-dexpireover-can-remove-a-compression-temporary-file) | Low | A second dexpireover can remove a compression temporary file | open |
-| [D-594](#d-594-interrupted-overview-compression-can-block-later-compression-runs) | Low | Interrupted overview compression can block later compression runs | open |
+| [D-593](#d-593-a-second-dexpireover-can-remove-a-compression-temporary-file) | Low | A second dexpireover can remove a compression temporary file | fixed (this PR) |
+| [D-594](#d-594-interrupted-overview-compression-can-block-later-compression-runs) | Low | Interrupted overview compression can block later compression runs | fixed (this PR) |
 | [D-602](#d-602-a-423-for-an-article-number-changes-the-current-article-number) | Low | A 423 for an article number changes the current article number | open |
 | [D-611](#d-611-a-spool-server-that-always-closes-without-a-reply-is-asked-without-an-end) | Low | A spool server that always closes without a reply is asked without an end | open |
 
@@ -3366,12 +3366,12 @@ Plan to coordinate cleanup with restoration so it removes only abandoned restore
 ### D-593 A second dexpireover can remove a compression temporary file
 `scanFiles()` in `util/dexpireover.c` can remove the temporary gzip file of a running `dexpireover -z`. The cleanup pass takes a shared lock on the group's index, while `diablo_minigzip()` in `lib/dgzip.c` locks the plain data file. This affects an admin whose expiry runs overlap. In a test a second `dexpireover -y` removed the temporary file before the first run could rename it. The first run reported `Unable to compress` and exited 1. The plain data and its overview rows remained.
 
-Plan to coordinate temporary file cleanup between expiry processes. A regression test should run a second expiry while the first is about to publish a compressed file and verify that compression finishes successfully and all overview rows remain readable.
+Fixed (this PR): before `scanFiles()` removes the temporary gzip file of a data file, it also takes a shared lock on the plain data file, without waiting. `diablo_minigzip()` holds that file locked until the compressed file has its name, so a second run without `-R` leaves the temporary file alone and a later run removes it if it is abandoned. Without a plain data file it is removed as before. Test: `TestDexpireoverCompressBesideExpiry` (`tests/e2e/dexpireover_compress_test.go`).
 
 ### D-594 Interrupted overview compression can block later compression runs
 `compressOverviewData()` in `lib/dgzip.c` publishes the compressed file before removing the plain one. An interrupted `dexpireover -z` can leave both copies. When the admin runs compression again, `gzipNameFree()` refuses the occupied destination. In a test three later compression attempts reported `Unable to compress` and exited 1 for that file. No overview rows were lost, and compression succeeded after a `dexpireover -a -R` rewrite.
 
-Plan to recover from an interrupted compression only after verifying that the two names belong to the same block and their contents agree. A regression test should interrupt compression between publication and removal, then verify that a retry succeeds and all overview rows remain readable. Include a different file at the destination and verify that it is preserved.
+Fixed (this PR): when there is a file at the compressed name, `gzipNameFree()` compares it with the plain data file, which is locked. If it is a complete gzip file with exactly the same data, the block is compressed again and the new file takes the place of the old one. Any other file there stays as it is, with `Unable to compress` and exit status 1 as before. That includes a plain file that got a late article after the interruption. Test: `TestDexpireoverCompressAfterInterrupt` (same file).
 
 ### D-602 A 423 for an article number changes the current article number
 `NNArticleRetrieveByArtNo()` (`dreaderd/nntp.c:687` at main 1e4fd845) sets the current article number before it looks whether there is an article with that number. Triggering input: ARTICLE, HEAD, BODY or STAT with a number that the group has no article for. Who: a client that goes on with a command without a number, or with NEXT or LAST. Crash: none. Effect: shown in a run in a group with the articles 1 to 3: after `STAT 2` and `STAT 9` (423), `STAT` answers `420 No current article selected`, not article 2; NEXT and LAST also answer 420. RFC 3977 6.2.1.2 has the number set when there is such an article. Effort: S.
