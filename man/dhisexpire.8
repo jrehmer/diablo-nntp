@@ -95,6 +95,16 @@ renames the copy into place, so the new history can be on another
 filesystem. A backup on another filesystem is copied as well. A new
 history or backup on the same filesystem is linked, not copied.
 .PP
+The copy of the old history to a backup on another filesystem is made
+after the switch: the diablo processes use the new history meanwhile and do
+not wait for it. The old history takes its space until the copy is
+complete. Before the switch, dhisexpire creates and locks the backup file. If
+that fails, dhisexpire ends and the old history stays in use. The filesystem of
+the backup must support file locks. If the copy fails later (a full
+disk, for example) or SIGINT, SIGHUP or SIGTERM ends it, dhisexpire prints
+an error and exits with status 1; the new history stays in use, and there is no backup of
+the old one.
+.PP
 For a history on a RAM disk, give
 .B \-m
 and a backup with
