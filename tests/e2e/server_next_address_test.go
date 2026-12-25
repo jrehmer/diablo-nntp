@@ -625,30 +625,47 @@ func TestDsyncgroupsNextAddress(t *testing.T) {
 	}
 }
 
+// manyFilesSource goes with gaiShimSource: the program starts with files open up to descriptor
+// 200000, or as many as the hard limit allows. It exits with status 77 when that is below 8192.
+const manyFilesSource = `
+#include <sys/resource.h>
+
+static void __attribute__((constructor))
+manyFiles(void)
+{
+    struct rlimit rl;
+    int max = 200000;
+    int fd;
+
+    if (getrlimit(RLIMIT_NOFILE, &rl) < 0)
+	_exit(77);
+    if (rl.rlim_max != RLIM_INFINITY && rl.rlim_max < max)
+	max = rl.rlim_max;
+    rl.rlim_cur = max;
+    if (max < 8192 || setrlimit(RLIMIT_NOFILE, &rl) < 0)
+	_exit(77);
+    do {
+	if ((fd = open("/dev/null", O_RDONLY)) < 0)
+	    _exit(77);
+    } while (fd < max - 100);
+}
+`
+
 // TestDsyncgroupsNextAddressHighDescriptor: as "refused" of TestDsyncgroupsNextAddress, with so
-// many open files inherited that the socket of dsyncgroups has a number above 1024 (FD_SETSIZE of
-// select() on most systems). The group list comes from the second address.
+// many open files that the socket of dsyncgroups has a number far above FD_SETSIZE of select(),
+// which lib/defs.h raises to 4096 where it can. The group list comes from the second address.
 func TestDsyncgroupsNextAddressHighDescriptor(t *testing.T) {
 	s := NewSite(t, SiteOptions{NoStart: true})
 	port := dsyncPeer{Active: []string{"e2e.real 10 1 y"}, Newsgroups: []string{"e2e.real\tReal."}}.listen(t)
 	free6(t, port)
-	env, _ := gaiShimEnv(t, "::1", "127.0.0.1")
-	null, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer null.Close()
+	env, _ := gaiShimEnvSource(t, "gaishimfiles", gaiShimSource+manyFilesSource, "::1", "127.0.0.1")
 	db := filepath.Join(s.Dir, "new.kp")
-	cmd := exec.Command("/bin/sh", "-c", `ulimit -n 2048 || exit 77; exec "$@"`, "sh", filepath.Join(s.Bin, "dsyncgroups"),
-		"-h", dualName, "-p", strconv.Itoa(port), "-F", db, "-a")
+	cmd := exec.Command(filepath.Join(s.Bin, "dsyncgroups"), "-h", dualName, "-p", strconv.Itoa(port), "-F", db, "-a")
 	cmd.Dir = s.Dir
 	cmd.Env = append(append(os.Environ(), s.Env...), env...)
-	for range 1100 {
-		cmd.ExtraFiles = append(cmd.ExtraFiles, null)
-	}
 	out, err := cmd.CombinedOutput()
 	if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 77 {
-		t.Skipf("no 2048 open files here: %s", out)
+		t.Skip("8192 open files are not allowed here")
 	}
 	if err != nil {
 		t.Fatalf("dsyncgroups: %v\n%s", err, out)
