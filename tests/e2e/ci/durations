@@ -1465,3 +1465,4 @@ TestSpoolReadNotMapped 1
 TestDexpireoverCleanupNextCompression 0.15
 TestDexpireoverCompressShortFile 0.08
 TestDexpireoverCompressLargeFile 1.50
+TestDexpireoverCompressGrownFile 0.50

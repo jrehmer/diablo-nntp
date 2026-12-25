@@ -2621,9 +2621,14 @@ again:
 			if (!ForReal) {
 			    CompressEligible++;
 			} else {
+			    int r;
+
 			    lockTempFiles();
-			    if (diablo_minigzip(path) == 0) {
+			    if ((r = diablo_minigzip(path)) == 0) {
 				CompressedFiles++;
+			    } else if (r > 0) {		/* grown meanwhile */
+				if (VerboseOpt > 0)
+				    printf("Overview %s not eligible for compression: over 64 MiB\n", path);
 			    } else {
 				printf("Unable to compress %s\n", path);
 				CompressFailed++;

@@ -132,8 +132,8 @@ func TestDexpireoverCompressBesideExpiry(t *testing.T) {
 	}
 }
 
-// holdMissingOpen: the first open() of the file OVERVIEW_RENAME_TARGET that finds no file waits,
-// before it returns, for OVERVIEW_RENAME_RELEASE (see pauseOverviewRename()).
+// holdMissingOpen: the first open() of the file OVERVIEW_RENAME_TARGET that finds no file, or opens
+// it for writing too, waits, before it returns, for OVERVIEW_RENAME_RELEASE (see pauseOverviewRename()).
 const holdMissingOpen = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #include <dlfcn.h>
@@ -157,7 +157,7 @@ hold_open(const char *name, const char *path, int flags, mode_t mode)
     const char *release = getenv("OVERVIEW_RENAME_RELEASE");
     int fd = real(path, flags, mode), e = errno, mark, n;
 
-    if (fd < 0 && e == ENOENT && target && ready && release &&
+    if ((fd < 0 ? e == ENOENT : (flags & O_ACCMODE) == O_RDWR) && target && ready && release &&
         strcmp(base ? base + 1 : path, target) == 0 &&
         (mark = real(ready, O_CREAT|O_EXCL|O_WRONLY, 0600)) >= 0) {
         close(mark);
@@ -261,6 +261,47 @@ func TestDexpireoverCompressLargeFile(t *testing.T) {
 	grow(64 << 20)
 	s.Run(t, "dexpireover", "-y", "-z", "-v")
 	checkCompressed(t, s, data, append(raw, make([]byte, 64<<20-len(raw))...), rows)
+}
+
+// TestDexpireoverCompressGrownFile (D-625): a late article takes a data file over 64 MiB after -z has
+// looked at its size. Setup: Xref slave, articles 100 to 111 without 102, the file of 100 to 103 made
+// 64 MiB long. A preloaded open() holds `dexpireover -y -z -v` before it locks that file; 102 comes in.
+// Expected: exit 0, nothing compressed, the plain file stays and OVER lists all twelve.
+func TestDexpireoverCompressGrownFile(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool,
+		Config: map[string]string{"readerxrefslavehost": PathHost, "readergrouphash": "hierarchy"},
+		Files:  map[string]string{"dexpire.ctl": "*:x30:e4:F1:Z1\n"}})
+	ids := make([]string, 12)
+	feed := func(i int) {
+		ids[i] = msgID(t)
+		overviewLateIhave(t, s.dialFrom(t, PeerIP), ids[i], overviewLateXref(ids[i], "e2e.test", 100+i))
+	}
+	for _, i := range []int{0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11} {
+		feed(i)
+	}
+	s.Proc.Stop()
+	data := filepath.Join(strings.TrimSpace(s.Run(t, "dpath", "group")), "e2e", "d.100.e2e.test")
+	if err := os.Truncate(data, 64<<20); err != nil {
+		t.Fatal(err)
+	}
+	ageFile(t, data)
+	restartReader(t, s)
+	resume := pauseOverviewRename(t, s, preloadShim(t, "hold-data-open", holdMissingOpen), filepath.Base(data), "-y", "-z", "-v")
+	feed(2)
+	out, err := resume()
+	if err != nil || !strings.Contains(out, "not eligible for compression: over 64 MiB") || strings.Contains(out, "Compressed 1 files") {
+		t.Errorf("a data file that grew over 64 MiB: %v\n%s", err, out)
+	}
+	fi, err := os.Stat(data)
+	if _, gz := os.Lstat(data + ".gz"); err != nil || fi.Size() <= 64<<20 || !os.IsNotExist(gz) {
+		t.Errorf("the plain file is gone or did not grow (%v), or was compressed (%v)", err, gz)
+	}
+	restartReader(t, s)
+	_, over := overviewLateOver(t, s, "e2e.test", 100, 111)
+	if missing, n := overviewLateMissing(over, 100, ids); n != 0 {
+		t.Errorf("OVER does not list %s", missing)
+	}
 }
 
 // TestDexpireoverCompressAfterInterrupt (D-594): `dexpireover -z` is stopped after it gave the

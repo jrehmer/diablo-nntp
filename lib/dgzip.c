@@ -273,10 +273,12 @@ diablo_minigzip(char *file)
      * input descriptor open until the compressed name has replaced it. */
     if (hflock(fd, 0, XLOCK_EX) == 0 && fstat(fd, &input) == 0 &&
 	stat(file, &named) == 0) {
-	if (input.st_dev == named.st_dev && input.st_ino == named.st_ino)
-	    result = compressOverviewData(file, fd, &input);
-	else
+	if (input.st_dev != named.st_dev || input.st_ino != named.st_ino)
 	    errno = ESTALE;
+	else if (input.st_size > 64 * 1048576)
+	    result = 1;		/* a late article: too large for a reader now */
+	else
+	    result = compressOverviewData(file, fd, &input);
     }
     error = errno;
     close(fd);
