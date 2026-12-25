@@ -409,6 +409,43 @@ OverCacheLimit(void)
     return(OvCacheMax);
 }
 
+/*
+ * xrefLineMax() - the most octets that the Xref: line WriteOverview() makes
+ *		   for the groups of newsgroups can have: ' ', the group, ':'
+ *		   and up to 20 digits for each.  With active only the groups
+ *		   of the active file count: the others get no number.
+ */
+static int
+xrefLineMax(char *newsgroups, int active)
+{
+    int n = strlen("Xref: \r\n") + (DOpts.ReaderXRefHost ? strlen(DOpts.ReaderXRefHost) : 0);
+    char *p = newsgroups;
+
+    while (*p) {
+	int l = strcspn(p, ",");
+	int counts = (l > 0 && l <= MAXGNAME);
+
+	if (counts && active) {
+	    char c = p[l];
+	    const char *rec;
+	    int len;
+
+	    p[l] = 0;
+	    if ((rec = KPDBReadRecord(KDBActive, p, KP_LOCK_RO, &len)) != NULL)
+		KPDBUnlock(KDBActive, rec);
+	    else
+		counts = 0;
+	    p[l] = c;
+	}
+	if (counts)
+	    n += 1 + l + 1 + 20;
+	p += l;
+	if (*p == ',')
+	    ++p;
+    }
+    return(n);
+}
+
 void
 NNFeedOverview(Connection *conn)
 {
@@ -531,18 +568,17 @@ NNFeedOverview(Connection *conn)
 
     /*
      * The headers and, if there is none, the Xref: line that WriteOverview()
-     * adds: ' ', the group, ':' and up to 20 digits for each group.  (The
-     * record of a control message has its body too, which is not counted:
-     * the message is executed also when the record is too long to be read.)
+     * adds.  (The record of a control message has its body too, which is not
+     * counted: the message is executed also when the record is too long to
+     * be read.)
      */
     recLen = line - art;
-    if (newsgroups != NULL && xref == NULL) {
-	const char *p;
+    if (newsgroups != NULL && xref == NULL && recLen <= OVER_HMAPSIZE / 2) {
+	int xrefLen = xrefLineMax(newsgroups, 0);
 
-	recLen += strlen("Xref: \r\n") + strlen(newsgroups) + 22 +
-	    (DOpts.ReaderXRefHost ? strlen(DOpts.ReaderXRefHost) : 0);
-	for (p = newsgroups; (p = strchr(p, ',')) != NULL; ++p)
-	    recLen += 21;
+	if (recLen + xrefLen > OVER_HMAPSIZE / 2 && !DOpts.ReaderAutoAddToActive)
+	    xrefLen = xrefLineMax(newsgroups, 1);
+	recLen += xrefLen;
     }
 
     /*
@@ -573,10 +609,11 @@ NNFeedOverview(Connection *conn)
 	} else {
 	    MBLogPrintf(conn, &conn->co_TMBuf, "439 %s\r\n",  conn->co_IHaveMsgId);
 	}
-    } else if (recLen > OVER_HMAPSIZE / 2 && DOpts.ReaderXOverMode != 0) {
+    } else if (recLen > OVER_HMAPSIZE / 2 && DOpts.ReaderXOverMode == 1) {
 	/*
 	 * GetOverRecord() takes no longer record: the article would be
-	 * accepted, and no reader would find it.
+	 * accepted, and no reader would find it.  (The other modes of
+	 * readerxover store no headers.)
 	 */
 	char logbuf[1024];
 

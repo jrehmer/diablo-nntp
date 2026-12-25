@@ -37,6 +37,7 @@ static void nocemBodyLine(Connection *conn, const char *buf, int len);
 void NNAcceptArticleStart(Connection *conn, const char *msgid);
 Prototype void NNAcceptArticle(Connection *conn);
 Prototype int ArtMaxLine(int posted);
+Prototype const char *ArtMaxLineName(int posted);
 
 void DebugData(const char *h, const void *buf, int n);
 
@@ -268,6 +269,21 @@ ArtMaxLine(int posted)
 }
 
 /*
+ * ArtMaxLineName() - what sets ArtMaxLine(), for a log line.
+ */
+const char *
+ArtMaxLineName(int posted)
+{
+    int r = (DOpts.ReaderMaxArtSize > 0) ? DOpts.ReaderMaxArtSize : ARTLINE_ANYSIZE;
+    int f = (DOpts.FeederMaxArtSize > 0) ? DOpts.FeederMaxArtSize : ARTLINE_ANYSIZE;
+
+    if (ArtMaxLine(posted) == INT_MAX / 2)
+	return("no longer line can be taken");
+    return((posted || r > f) ? "limit set by readermaxartsize in diablo.config" :
+	"limit set by feedermaxartsize in diablo.config");
+}
+
+/*
  * artTooBig() - the article coming in will be refused.  Nothing of the rest
  *		 is kept, so its longer lines are dropped as they come.
  */
@@ -302,17 +318,17 @@ NNAcceptArticle(Connection *conn)
     while (--maxl > 0 && (len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
 	if (conn->co_RMBuf.mh_LongLine) {
 	    conn->co_RMBuf.mh_LongLine = 0;
-	    /* the Message-ID of a post is not known yet: the post log has it */
+	    /* the Message-ID of a post may still come: see the post log */
 	    if (conn->co_Flags & COF_POSTTOOBIG)
 		;
 	    else if (conn->co_Flags & COF_POST)
-		logit(LOG_NOTICE, "%s: post refused: a line longer than %d bytes (limit set by readermaxartsize in diablo.config)",
-		    conn->co_Auth.dr_Host, conn->co_RMBuf.mh_MaxLine);
+		logit(LOG_NOTICE, "%s: post refused: a line longer than %d bytes (%s)",
+		    conn->co_Auth.dr_Host, conn->co_RMBuf.mh_MaxLine, ArtMaxLineName(1));
 	    else
-		logit(LOG_NOTICE, "%s: article %s refused: a line longer than %d bytes (limit set by feedermaxartsize in diablo.config)",
+		logit(LOG_NOTICE, "%s: article %s refused: a line longer than %d bytes (%s)",
 		    conn->co_Auth.dr_Host,
 		    conn->co_IHaveMsgId ? conn->co_IHaveMsgId : "-",
-		    conn->co_RMBuf.mh_MaxLine);
+		    conn->co_RMBuf.mh_MaxLine, ArtMaxLineName(0));
 	    artTooBig(conn);
 	    /* its ending is known once the line is dropped: mh_LongCR */
 	    conn->co_PrevCrlf = -1;

@@ -40,6 +40,7 @@ Prototype void zfree(MemPool **mpool, void *ptr, int bytes);
 Prototype void zfreeStr(MemPool **pmp, char **ps);
 Prototype void allocPool(MemPool **mpool, int bytes);
 Prototype void freePool(MemPool **mpool);
+Prototype void trimPool(MemPool **mpool);
 
 #ifdef DEBUG_ZALLOC
 Prototype void dbg_install_sighandler(void);
@@ -366,6 +367,28 @@ freePool(MemPool **pmp)
 	pagefree(mp->mp_Base, mp->mp_Size);
 	free(mp);
     }
+}
+
+/*
+ * trimPool() - give back the areas that were made for one large allocation
+ *		and have nothing allocated any more.  The usual ones stay.
+ */
+void
+trimPool(MemPool **pmp)
+{
+#ifndef DEBUG_ZALLOC
+    MemPool *mp;
+
+    while ((mp = *pmp) != NULL) {
+	if (mp->mp_Used == 0 && mp->mp_Size > POOLSIZE) {
+	    *pmp = mp->mp_Next;
+	    pagefree(mp->mp_Base, mp->mp_Size);
+	    free(mp);
+	} else {
+	    pmp = &mp->mp_Next;
+	}
+    }
+#endif
 }
 
 #ifdef DEBUG_ZALLOC

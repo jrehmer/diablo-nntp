@@ -1417,9 +1417,10 @@ NNServerTerminate(Connection *conn)
     if (conn->co_RMBuf.mh_RError && conn->co_SReq != NULL &&
 	    (conn->co_Flags & COF_INPROGRESS) &&
 	    conn->co_Desc->d_Type == THREAD_SPOOL)
-	logit(LOG_ERR, "spool server %s: the reply for %s has a line longer than %d bytes, closing it"
-	    " (in an article the limit is set by feedermaxartsize in diablo.config)",
-	    conn->co_Desc->d_Id, conn->co_SReq->sr_MsgId, conn->co_RMBuf.mh_MaxLine);
+	logit(LOG_ERR, "spool server %s: the reply for %s has a line longer than %d bytes, closing it (%s)",
+	    conn->co_Desc->d_Id, conn->co_SReq->sr_MsgId, conn->co_RMBuf.mh_MaxLine,
+	    (conn->co_RMBuf.mh_MaxLine < ArtMaxLine(0)) ? "limit for a line before the article" :
+	    ArtMaxLineName(0));
     if ((sreq = conn->co_SReq) && sreq->sr_CConn && sreq->sr_SpoolOutput) {
 	/* Keep the closing spool unavailable while NNFinishSReq resumes
 	 * the client. Its NNServerIdle callback sees COF_CLOSESERVER. */

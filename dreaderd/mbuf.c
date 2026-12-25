@@ -214,7 +214,8 @@ MBFree(MBufHead *mh)
  *		 that stays open for days would keep that much.  Up to
  *		 MBUF_KEEP bytes stay: mapping them again for each article of a
  *		 usual size costs time.  The last line of MBReadLine() is not
- *		 valid any more.
+ *		 valid any more.  The copies of large header lines go back also
+ *		 while something is buffered: they have a pool of their own.
  */
 
 #define MBUF_KEEP	(1024 * 1024)
@@ -225,6 +226,7 @@ MBRelease(Connection *conn)
     MemPool *mp;
     int kept = 0;
 
+    trimPool(&conn->co_MemPool);
     if (conn->co_RMBuf.mh_Bytes != 0 || conn->co_TMBuf.mh_MBuf != NULL ||
 	conn->co_ArtBuf.mh_MBuf != NULL ||
 	conn->co_RMBuf.mh_REof)		/* MBFree() clears it: the session ends */
