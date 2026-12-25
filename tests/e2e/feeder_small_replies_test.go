@@ -1,13 +1,10 @@
 package e2e
 
 import (
-	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/go-while/nntp-testkit/client"
@@ -32,6 +29,9 @@ func TestFeederQuotaTryAgain(t *testing.T) {
 	p.ExpectCmd(335, "IHAVE %s", id)
 	p.MustSend(client.Stuff(art))
 	p.ExpectStatus(436, "IHAVE over the quota")
+	if l := feederLogs(s); !strings.Contains(l, "unable to open/create article file") || strings.Contains(l, "aborting") {
+		t.Errorf("want a log line about the spool file that does not say \"aborting\", as the session goes on:\n%s", l)
+	}
 	for i := 1; i < spoolBackOffAfter; i++ {
 		id := msgID(t)
 		fullSpoolTake(t, p, 431, id, newArticle(id, "e2e.test", "over the quota", "body"), "IOError", "TAKETHIS over the quota")
@@ -131,9 +131,7 @@ func TestFeederLongCommandLine(t *testing.T) {
 			if line, err := p.ReadLine(); err != nil || line != "400 Line too long" {
 				t.Fatalf("the reply to the long line is %q (%v), want 400 Line too long", line, err)
 			}
-			if line, err := p.ReadLine(); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
-				t.Errorf("after the 400: %q (%v), want the end of the connection", line, err)
-			}
+			connEnded(t, p)
 		})
 	}
 }

@@ -6272,6 +6272,7 @@ ArticleFile(History *h, off_t *pbpos)
 
 	for (cnt = 0; cnt < 10000; ++cnt) {
 	    char path[PATH_MAX];
+	    int goesOn;
 
 	    errno = 0;
 	    af->af_Iter &= 0x7FFF;
@@ -6337,18 +6338,18 @@ ArticleFile(History *h, off_t *pbpos)
 	    }
 
 	    openErr = errno;	/* logit() and sleep() may change errno */
-	    logit(LOG_CRIT, "unable to open/create article file %s (%s) - aborting",
-							path, strerror(openErr));
+	    goesOn = (openErr == ENOSPC || openErr == EDQUOT ||
+			openErr == EIO || openErr == EMFILE ||
+			openErr == ENFILE);
+	    logit(LOG_CRIT, "unable to open/create article file %s (%s)%s",
+			path, strerror(openErr), goesOn ? "" : " - aborting");
 	    /*
 	     * The intermediate directory is missing
 	     */
 
 	    sleep(1);
-	    if (openErr == ENOSPC || openErr == EDQUOT || openErr == EIO ||
-		openErr == EMFILE || openErr == ENFILE
-	    ) {
+	    if (goesOn)
 		break;
-	    }
 
 	    /*
 	     * The spool article directory is missing. This should not

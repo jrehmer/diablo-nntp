@@ -18,6 +18,8 @@ import (
 //     line) is refused with NoHdrEnd; with an empty line near its end the reason is HeaderTooBig.
 //   - none of them is kept in the history: a second peer that offers the good article gets 238 to
 //     CHECK and 335 to IHAVE, and it is taken (235).
+//   - a whole article with a header over the limit that is over feedermaxartsize (120000) too is
+//     refused with TooBig, and it is in the history: a second peer gets 438 and 435.
 //   - a header about 1 KB below the limit is taken (235, 239).
 //
 // **Fails** on main 444ea729 for the first group (NoHdrEnd, HdrOnlyNoBytes with MODE HEADFEED)
@@ -36,7 +38,7 @@ func TestFeederHeaderTooBigReason(t *testing.T) {
 		}
 	}
 	for _, wire := range []string{"off", "on"} {
-		s := NewSite(t, SiteOptions{Config: map[string]string{"wireformat": wire}})
+		s := NewSite(t, SiteOptions{Config: map[string]string{"wireformat": wire, "feedermaxartsize": "120000"}})
 		for _, tc := range []struct {
 			name, mode string
 			art        func(head []string) string // what is sent, from the usual header lines
@@ -47,6 +49,7 @@ func TestFeederHeaderTooBigReason(t *testing.T) {
 			{"header feed", "HEADFEED", big(fill(70, "Bytes: 100000", "")), "HeaderTooBig"},
 			{"damaged", "STREAM", damaged(""), "NoHdrEnd"},
 			{"damaged, empty line", "STREAM", damaged("\r\nbody\r\n"), "HeaderTooBig"},
+			{"article too", "STREAM", big(append(fill(70, ""), fill(60)...)), "TooBig"},
 			{"64 lines", "STREAM", big(fill(64, "", "body")), ""},
 		} {
 			for _, cmd := range []string{"IHAVE", "TAKETHIS"} {
@@ -79,6 +82,11 @@ func TestFeederHeaderTooBigReason(t *testing.T) {
 					}
 					if !logged {
 						t.Errorf("no line with %s and %s in the incoming log:\n%s", id, tc.why, feederLogs(s))
+					}
+					if tc.why == "TooBig" {
+						q.ExpectCmd(438, "CHECK %s", id)
+						q.ExpectCmd(435, "IHAVE %s", id)
+						return
 					}
 					q.ExpectCmd(238, "CHECK %s", id)
 					q.ExpectCmd(335, "IHAVE %s", id)
