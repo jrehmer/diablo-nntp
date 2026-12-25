@@ -439,6 +439,7 @@ TestDhisexpireSeekFailureKeepsHistory 0.15
 TestDhisexpireWriterTimeout 1.02
 TestDhisexpireBackupNameShared 0.71
 TestDhisexpireBackupStatFails 0.57
+TestDhisexpireBackupTwoErrors 0.20
 TestDhisexpireTrialLinkCheckFails 0.20
 TestDhisexpireTrialLinkTwoRuns 0.20
 TestDhisexpireHistoryStatFails 0.30
