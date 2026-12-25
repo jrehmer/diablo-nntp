@@ -565,7 +565,7 @@ NNFeedOverview(Connection *conn)
 	 * (RFC 3977 3.6).  Else the overview would list the article under
 	 * another Message-ID than the one the peer offered, which is the
 	 * one a feeder keeps it under in its history.  The feeder's
-	 * LoadArticle() refuses such an article too (MissingHeader,
+	 * LoadArticle() refuses such an article too (DuplicateHeader,
 	 * MsgIdMismatch).  A control byte inside the header's <...> is
 	 * refused too (msgidCtl): the copy in msgid has its CR and LF
 	 * dropped, so the compare cannot see them.

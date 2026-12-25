@@ -775,6 +775,7 @@ TestFeederCorruptGzipData 0.05
 TestFeederCorruptSpoolHeader 0.06
 TestFeederDeadHistoryNotReplaced 48.23
 TestFeederDroppedXrefDotLine 2.78
+TestFeederDuplicateHeaderReason 0.02
 TestFeederExitWithoutCleanupIsQuick 0.03
 TestFeederFullDiskBacksOff 10.18
 TestFeederGroupdefMaxsize 0.31
@@ -785,6 +786,7 @@ TestFeederFullDiskTryAgain 2.16
 TestFeederFullSpoolFileKeepsLock 0.04
 TestFeederHeaderDotLine 5.49
 TestFeederHeaderEndsAtDotLF 2.16
+TestFeederHeaderTooBigReason 0.56
 TestFeederHistoryWriteFailureTryAgain 0.17
 TestFeederIdleClosesRemovedSpoolFiles 10.07
 TestFeederLogFrequency 3.11
@@ -796,6 +798,7 @@ TestFeederLoneCRHeaderArtType 0.07
 TestFeederLoneCRHeaderLine 0.18
 TestFeederLoneCRNoEmptyLine 0.05
 TestFeederLoneCRNoEmptyLineIhave 0.04
+TestFeederLongCommandLine 0.02
 TestFeederMasterSigtermEndsSessions 0.03
 TestFeederMaxAcceptAge 1.49
 TestFeederMaxHeaderSize 0.04
@@ -805,6 +808,7 @@ TestFeederNeedsNewsfeeds 0.02
 TestFeederNulCommandLine 0.04
 TestFeederOutqRunning 0.04
 TestFeederPidFileOfNewerMaster 0.03
+TestFeederQuotaTryAgain 10.06
 TestFeederPieceBoundaryHeaderArtType 0.11
 TestFeederLogProgramNoPort 0.50
 TestFeederLogProgramNoSocket 1.60
