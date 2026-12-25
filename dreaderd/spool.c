@@ -83,6 +83,19 @@ spoolAfterCrlf(Connection *conn, const char *buf, int len)
 }
 
 /*
+ * spoolReadLine() - MBReadLine() for the lines of a text block.  A line that
+ *		     the connection closed inside of (no LF, mh_NoNL) is not
+ *		     whole: it is left out, and this is the EOF already.
+ */
+static int
+spoolReadLine(Connection *conn, char **pptr)
+{
+    int len = MBReadLine(&conn->co_RMBuf, pptr);
+
+    return((len > 0 && conn->co_RMBuf.mh_NoNL) ? -1 : len);
+}
+
+/*
  * spoolReplyNamesOther() - D-401: whether the status line buf of a 220 or
  *			    221 names another article than msgid.  The
  *			    status line names the article it is for (RFC 3977
@@ -658,7 +671,7 @@ NNSpoolHdrResponse(Connection *conn)
 
     conn->co_Func = NNSpoolHdrResponse;
     conn->co_State = "sphdr";
-    while ((len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
+    while ((len = spoolReadLine(conn, &buf)) > 0) {
 	Connection *client = sreq->sr_CConn;
 	int afterCrlf = spoolAfterCrlf(conn, buf, len);
 
@@ -745,7 +758,7 @@ NNSpoolResponse2(Connection *conn)
     else
 	vserver = "";
 
-    while ((len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
+    while ((len = spoolReadLine(conn, &buf)) > 0) {
 	int afterCrlf = spoolAfterCrlf(conn, buf, len);
 
 #ifdef STATS_ART_AGE_DR
@@ -929,14 +942,7 @@ NNSpoolResponse3(Connection *conn)
     conn->co_State = "spres3";
 
     for (;;) {
-	len = MBReadLine(&conn->co_RMBuf, &buf);
-
-	/*
-	 * A line without its LF (MBReadLine() puts a \0 in the place of the
-	 * LF): the connection closed inside it, and it is left out.
-	 */
-	if (len > 0 && buf[len - 1] != '\0')
-	    len = -1;
+	len = spoolReadLine(conn, &buf);
 
 	/*
 	 * EOF: termination retries a request that has sent nothing to the

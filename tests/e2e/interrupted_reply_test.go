@@ -48,10 +48,14 @@ func TestReaderSpoolClosesInsideLine(t *testing.T) {
 		{"text and CR", "ARTICLE", "abc\r"},
 		{"dot", "ARTICLE", "."},
 		{"dot and CR", "ARTICLE", ".\r"},
+		{"text and NUL", "ARTICLE", "abc\x00"},
+		{"dot, CR and NUL", "ARTICLE", ".\r\x00"},
 		{"body command", "BODY", "abc"},
 		{"whole line", "ARTICLE", "abc\r\n"},
 		{"header", "ARTICLE", "Subj"},
+		{"header, dot, CR and NUL", "ARTICLE", ".\r\x00"},
 		{"header of hdr", "HDR Subject", "Subj"},
+		{"header of hdr, dot, CR and NUL", "HDR Subject", ".\r\x00"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -93,7 +97,7 @@ func TestReaderSpoolClosesInsideLine(t *testing.T) {
 			got := c.ReadDotLines() // fails on a line without CRLF
 			want := slices.Clone(body)
 			switch {
-			case tc.name == "header of hdr":
+			case strings.HasPrefix(tc.name, "header of hdr"):
 				if len(got) != 1 || !strings.HasSuffix(got[0], " inside a line") {
 					t.Errorf("HDR Subject: %q", got)
 				}
@@ -105,7 +109,7 @@ func TestReaderSpoolClosesInsideLine(t *testing.T) {
 			if tc.cmd == "ARTICLE" {
 				_, got = splitArticle(got)
 			}
-			if tc.name != "header of hdr" && !slices.Equal(got, want) {
+			if !strings.HasPrefix(tc.name, "header of hdr") && !slices.Equal(got, want) {
 				t.Errorf("the server sends %q and closes: the client gets the body %q, want %q", tc.last, got, want)
 			}
 			c.ExpectCmd(111, "DATE") // the client is in step

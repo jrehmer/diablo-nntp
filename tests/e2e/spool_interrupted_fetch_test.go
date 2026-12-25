@@ -38,15 +38,18 @@ func TestSpoolInterruptedFetch(t *testing.T) {
 	if i < 0 || j <= i {
 		t.Fatal("network fast-copy block not found")
 	}
-	// NNSpoolResponse3() calls the static spoolAfterCrlf() helper where
-	// spool.c has it (bare-LF framing): copy it in before the function.
+	// NNSpoolResponse3() calls the static helpers spoolAfterCrlf() (bare-LF
+	// framing) and spoolReadLine() where spool.c has them: copy them in
+	// before the function.
 	helpers := ""
-	if _, tail, ok := strings.Cut(spool, "\nstatic int\nspoolAfterCrlf("); ok {
-		body, _, end := strings.Cut(tail, "\n}\n")
-		if !end {
-			t.Fatal("end of spoolAfterCrlf not found")
+	for _, name := range []string{"spoolAfterCrlf", "spoolReadLine"} {
+		if _, tail, ok := strings.Cut(spool, "\nstatic int\n"+name+"("); ok {
+			body, _, end := strings.Cut(tail, "\n}\n")
+			if !end {
+				t.Fatalf("end of %s not found", name)
+			}
+			helpers += "static int\n" + name + "(" + body + "\n}\n"
 		}
-		helpers = "static int\nspoolAfterCrlf(" + body + "\n}\n"
 	}
 	prog := interruptedFetchDriver + helpers + response + "\nstatic void publish(ServReq *sreq) {\n" + response[i:j] + "}\n"
 	if strings.Contains(spool, "\nNNFinishInterruptedSpool(") {
@@ -88,7 +91,7 @@ enum { COF_CLOSESERVER=1, COF_ININIT=2, COF_INPROGRESS=4,
        COM_BODYNOSTAT=4, COM_HEAD=5, COM_NOCEMFETCH=6, NCMS_FETCHED=0x40,
        LOG_ERR=3 };
 #define logit(...) ((void)0)
-typedef struct { int mh_Bytes, mh_RError; } Buf;
+typedef struct { int mh_Bytes, mh_RError, mh_NoNL; } Buf;
 typedef struct { int d_Count, d_Type, d_Timeout; const char *d_Id; } Desc;
 typedef struct Connection Connection;
 typedef struct ServReq {
