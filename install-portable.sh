@@ -172,8 +172,8 @@ if [ "$mode" != uninstall ]; then
             set_owner "$dst"
         fi
     fi
-    # The cron and maintenance scripts, executable.  A locally changed script
-    # is kept; the new version is installed next to it as <name>.new.
+    # The cron and maintenance scripts, executable.  One that differs is
+    # kept; the new version is installed next to it as <name>.new.
     for src in samples/adm/*; do
         [ -f "$src" ] || continue
         dst="$root/adm/${src##*/}"
@@ -181,7 +181,7 @@ if [ "$mode" != uninstall ]; then
         [ -x "$src" ] && bits=755
         if [ -f "$dst" ] && ! cmp -s "$src" "$dst"; then
             copy_file "$src" "$dst.new" "$bits"
-            echo "NOTE: $dst was changed locally; the new version is $dst.new" >&2
+            echo "NOTE: $dst differs from the new version, which is $dst.new" >&2
         else
             copy_file "$src" "$dst" "$bits"
         fi
