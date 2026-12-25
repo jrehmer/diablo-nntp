@@ -274,9 +274,14 @@ func TestLocalspoolHeaderEndPastFile(t *testing.T) {
 // TestLocalspoolHeaderEndReadError: the reader can open what the spool server names, but not read
 // it (a directory). Nothing is decided from it: dreaderd asks for the article with ARTICLE, and
 // ARTICLE, HEAD, BODY and STAT give it when it is in a group the reader may read, and 480 for
-// another. The log names the file and the error. Fails on main: 480 for both, without a request
-// for the article and without a line in the log.
+// another. The log names the file and the error. Skipped where read() of a directory works
+// (NetBSD). Fails on main: 480 for both, without a request for the article and without a line in
+// the log.
 func TestLocalspoolHeaderEndReadError(t *testing.T) {
+	if !dirReadFails(t) {
+		// what it gives begins with the inode number, and an octet 0x0a there is an empty line
+		t.Skip("read() of a directory works here")
+	}
 	dir, local := t.TempDir(), t.TempDir()
 	s, sp := lheFileReader(t, dir, local, 0)
 	for n, group := range []string{"e2e.test", "e2e.other"} {
@@ -298,8 +303,7 @@ func TestLocalspoolHeaderEndReadError(t *testing.T) {
 			t.Errorf("the reader sent %d whereis and %d article, want %d of each", w, a, 4*(n+1))
 		}
 	}
-	// where read() of a directory works (NetBSD), no end of the header is found in what it gives
-	if l := generalLog(s); dirReadFails(t) && (strings.Count(l, "cannot read the header of ") != 8 || strings.Contains(l, " bytes read of ")) {
+	if l := generalLog(s); strings.Count(l, "cannot read the header of ") != 8 || strings.Contains(l, " bytes read of ") {
 		t.Errorf("general.log, want 8 lines \"cannot read the header of\":\n%s", l)
 	}
 }
