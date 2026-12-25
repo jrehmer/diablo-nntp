@@ -345,7 +345,8 @@ func TestReaderWaitingPipedLog(t *testing.T) {
 }
 
 // TestReaderWaitingPaused: drcmd pause gives the readers that wait for a slot the 400 a new
-// client gets. After drcmd go a reader waits again, and gets the slot.
+// client gets. After drcmd go a reader waits again, and gets the slot. The log line that there
+// are free slots again counts both and the 400.
 func TestReaderWaitingPaused(t *testing.T) {
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: limitsAccess, Config: oneSlot(nil)})
@@ -362,6 +363,10 @@ func TestReaderWaitingPaused(t *testing.T) {
 	w = noGreeting(t, s, "127.0.0.3", 300*time.Millisecond)
 	idle.ExpectCmd(205, "QUIT")
 	w.greeted(t)
+	w.nc.Close()
+	// 3 when the first session had to wait too, for the end of the site's start-up check
+	free := regexp.MustCompile(`reader slots are free again: [23] readers had to wait for one, 1 got a 400`)
+	testkit.WaitFor(t, 40*time.Second, "log line "+free.String(), func() bool { return free.MatchString(generalLog(s)) })
 }
 
 // TestReaderFullSlotsRefusedLog: with readerdnsqueue 0 no reader waits. 50 readers that get a
@@ -593,27 +598,55 @@ func TestReaderFullSlotsVserverLimit(t *testing.T) {
 	}
 }
 
-// TestReaderWaitingOrderOfArrival: the lookup of the first reader that waits takes two seconds,
-// that of the second none, as its result is known. The first one gets the slot.
+// TestReaderWaitingOrderOfArrival: the lookup of the first reader that comes takes two seconds,
+// that of the next none, as its result is known. When both wait in the queue, the first one gets
+// the slot. With readerdnsqueue 1 the next one is in the queue first, and the first gets a 400.
+// A slot that becomes free during the lookup of the first goes to the next one.
 func TestReaderWaitingOrderOfArrival(t *testing.T) {
 	sh := buildDNSShim(t)
-	_, spool := spoolStore(t)
-	access := strings.Replace(limitsAccess, "access 127.0.0.4 rp\n", "access 127.0.0.4 rp\naccess 127.1.0.0/16 rp\n", 1)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access, Config: oneSlot(map[string]string{"readerdns": "5"}),
-		Env: []string{"LD_PRELOAD=" + sh.so, "DSHIM_DELAY_MS=1000"}})
+	for _, c := range []struct{ name, queue string }{
+		{"both in the queue", "10"},
+		{"queue of one", "1"},
+		{"slot free during the lookup", "10"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, spool := spoolStore(t)
+			access := strings.Replace(limitsAccess, "access 127.0.0.4 rp\n", "access 127.0.0.4 rp\naccess 127.1.0.0/16 rp\n", 1)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access,
+				Config: oneSlot(map[string]string{"readerdns": "5", "readerdnsqueue": c.queue}),
+				Env:    []string{"LD_PRELOAD=" + sh.so, "DSHIM_DELAY_MS=1000"}})
 
-	openSessions(t, s, "127.0.0.4", 1)[0].ExpectCmd(205, "QUIT") // its lookup is kept
-	idle := openSessions(t, s, "127.0.0.1", 1)[0]
-	first := noGreeting(t, s, "127.1.1.1", 100*time.Millisecond)
-	next := noGreeting(t, s, "127.0.0.4", 500*time.Millisecond)
-	testkit.WaitFor(t, 20*time.Second, "the lookup of the first reader", func() bool {
-		return strings.Contains(s.Run(t, "drcmd", "status"), "Dns=0/")
-	})
-	idle.ExpectCmd(205, "QUIT")
-	first.greeted(t)
-	next.stillWaiting(t, 300*time.Millisecond)
-	first.nc.Close()
-	next.greeted(t)
+			openSessions(t, s, "127.0.0.4", 1)[0].ExpectCmd(205, "QUIT") // its lookup is kept
+			idle := openSessions(t, s, "127.0.0.1", 1)[0]
+			first := noGreeting(t, s, "127.1.1.1", 100*time.Millisecond)
+			next := noGreeting(t, s, "127.0.0.4", 300*time.Millisecond)
+			if c.name == "slot free during the lookup" {
+				idle.ExpectCmd(205, "QUIT")
+				next.greeted(t)
+				first.stillWaiting(t, 3*time.Second)
+				next.nc.Close()
+				first.greeted(t)
+				return
+			}
+			testkit.WaitFor(t, 20*time.Second, "the lookup of the first reader", func() bool {
+				return strings.Contains(s.Run(t, "drcmd", "status"), "Dns=0/")
+			})
+			if c.queue == "1" {
+				const full = "400 " + PathHost + ": Global connection limit reached"
+				if lines, closed := readToClose(first.nc, first.br, 5*time.Second); len(lines) != 1 || !strings.HasPrefix(lines[0], full) || !closed {
+					t.Fatalf("first reader with a queue of one: %q, closed %v; want %q and the close", lines, closed, full)
+				}
+				idle.ExpectCmd(205, "QUIT")
+				next.greeted(t)
+				return
+			}
+			idle.ExpectCmd(205, "QUIT")
+			first.greeted(t)
+			next.stillWaiting(t, 300*time.Millisecond)
+			first.nc.Close()
+			next.greeted(t)
+		})
+	}
 }
 
 // stopped runs f while the site's main process is stopped, so that it finds all that f has done
@@ -763,4 +796,34 @@ func TestReaderFullSlotsProxiedWaitsForWorker(t *testing.T) {
 	w.stillWaiting(t, 300*time.Millisecond)
 	greeting(10 * time.Second)
 	w.stillWaiting(t, 300*time.Millisecond)
+}
+
+// TestReaderWaitingBeforeNewer: a reader waits for the only slot, and the only DNS worker is busy
+// with a newer client (2 s) when the slot becomes free. dreaderd is stopped until that lookup has
+// ended and another new client is there, so it finds the worker's answer and the new client in
+// one pass. The worker is for the reader that waits: it is greeted within 1 s, not after the
+// lookup of the new client.
+func TestReaderWaitingBeforeNewer(t *testing.T) {
+	sh := buildDNSShim(t)
+	_, spool := spoolStore(t)
+	access := strings.Replace(limitsAccess, "access 127.0.0.4 rp\n", "access 127.0.0.4 rp\naccess 127.1.0.0/16 rp\n", 1)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access, Config: oneSlot(nil),
+		Env: []string{"LD_PRELOAD=" + sh.so, "DSHIM_DELAY_MS=1000"}})
+
+	openSessions(t, s, "127.0.0.4", 1)[0].ExpectCmd(205, "QUIT") // its lookup is kept
+	idle := openSessions(t, s, "127.0.0.1", 1)[0]
+	w := noGreeting(t, s, "127.0.0.4", 300*time.Millisecond)
+	dialWaiting(t, s.Addr, "127.1.1.1")
+	time.Sleep(300 * time.Millisecond)
+	idle.ExpectCmd(205, "QUIT")
+	time.Sleep(200 * time.Millisecond)
+	stopped(t, s, func() {
+		time.Sleep(2 * time.Second)
+		dialWaiting(t, s.Addr, "127.1.1.2")
+	})
+	start := time.Now()
+	w.greeted(t)
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("the reader that waited was greeted after %v, want 1 s at most", d)
+	}
 }

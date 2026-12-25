@@ -1383,8 +1383,9 @@ TestReaderTakeThisLongLine 0.10
 TestReaderTimeoutClientNotReadingClosed 60.31
 TestReaderTooManyRefsHostLimit 0.39
 TestReaderUnavailableCommand502 0.28
-TestReaderWaitingOrderOfArrival 5
-TestReaderWaitingPaused 1
+TestReaderWaitingBeforeNewer 5
+TestReaderWaitingOrderOfArrival 14
+TestReaderWaitingPaused 11
 TestReaderWaitingPipedLog 2
 TestReaderWaitingSentAndClosed 6
 TestReaderWaitingSlotChanges 4
