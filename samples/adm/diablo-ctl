@@ -939,8 +939,9 @@ case $action in
 	for d in $daemons; do
 	    part status "$d"
 	    case $? in
-		1) rc=1 ;;
+		0) ;;
 		3) [ "$rc" -eq 0 ] && rc=3 ;;
+		*) rc=1 ;;	# also when the part that runs as news could not run
 	    esac
 	done ;;
     check)

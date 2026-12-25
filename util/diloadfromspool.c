@@ -1312,6 +1312,7 @@ DoArticle(History *h, const char *id, char *nglist, char *dist,
     if (RequeueOpt) {
 	char path[PATH_MAX];
 	ArticleFileName(path, (int)sizeof(path), h, ARTFILE_FILE_REL);
+	NormalizeNewsgroups(nglist);	/* no tab in it: that ends a field */
 	if (printf("SOUT\t%s\t%lld,%ld\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
 	    path, (long long)h->boffset, (long)h->bsize, id, nglist, dist,
 	    npath, headOnly, artType, cSize
