@@ -163,6 +163,12 @@ func TestReaderPostArticleLongLine(t *testing.T) {
 		t.Errorf("two lines under the limit are logged as too long:\n%s", generalLog(s))
 	}
 	post(msgID(t), 441, "before", numberedLine(max+1), "after")
+	// the whole body is one line over the limit
+	c.ExpectCmd(340, "POST")
+	c.MustSend(requeuePostHead(msgID(t), "long line") + client.Stuff([]string{numberedLine(max + 1)}))
+	if _, line, err := c.ReadStatus(); !strings.HasPrefix(line, "441 Article too big") {
+		t.Errorf("POST of one line over the limit: %q (%v), want 441 Article too big", line, err)
+	}
 	if want := fmt.Sprintf("a line longer than %d bytes (limit set by readermaxartsize in diablo.config)", max); !strings.Contains(generalLog(s), want) {
 		t.Errorf("no log line with %q:\n%s", want, generalLog(s))
 	}
@@ -301,8 +307,8 @@ func TestReaderLineNeverEnds(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("reads /proc")
 	}
-	const max = 4 << 20
-	limits := map[string]string{"readermaxartsize": fmt.Sprint(max), "feedermaxartsize": fmt.Sprint(max)}
+	const limit = 4 << 20
+	limits := map[string]string{"readermaxartsize": fmt.Sprint(limit), "feedermaxartsize": fmt.Sprint(limit)}
 	chunk := strings.Repeat("A", 1<<20)
 	t.Run("post", func(t *testing.T) {
 		_, spool := spoolStore(t)
@@ -314,7 +320,7 @@ func TestReaderLineNeverEnds(t *testing.T) {
 		for range 40 {
 			c.MustSend(chunk)
 		}
-		memoryBack(t, s, "40 MiB of a line posted", r0, 2*max>>10)
+		memoryBack(t, s, "40 MiB of a line posted", r0, 2*limit>>10)
 		c.MustSend("\r\n.\r\n")
 		c.ExpectStatus(441, "POST with a line of 40 MiB")
 		c.ExpectCmd(111, "DATE")
@@ -332,8 +338,8 @@ func TestReaderLineNeverEnds(t *testing.T) {
 		} else if code == 220 {
 			c.ReadDotLines()
 		}
-		memoryBack(t, s, "a line without an end from a spool server", r0, 2*max>>10)
-		if want := fmt.Sprintf("has a line longer than %d bytes, closing it (in an article the limit is set by feedermaxartsize in diablo.config)", max); !strings.Contains(generalLog(s), want) {
+		memoryBack(t, s, "a line without an end from a spool server", r0, 2*limit>>10)
+		if want := fmt.Sprintf("has a line longer than %d bytes, closing it (in an article the limit is set by feedermaxartsize in diablo.config)", limit); !strings.Contains(generalLog(s), want) {
 			t.Errorf("no log line with %q:\n%s", want, generalLog(s))
 		}
 		c.ExpectCmd(111, "DATE")
@@ -352,6 +358,75 @@ func TestReaderLineNeverEnds(t *testing.T) {
 			c.ExpectCmd(205, "QUIT")
 		}
 		memoryBack(t, s, "three articles with a line of 9 MiB", r0, 4<<10)
+	})
+	// the memory while the lines of one article come, each a little longer than the last
+	bounded := func(t *testing.T, s *Site, r0 int64) {
+		t.Helper()
+		var peak int64
+		for range 20 {
+			peak = max(peak, feedTreeAnonKB(t, s.Proc.Pid())-r0)
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Logf("RssAnon of dreaderd and its forks: at most %+d kB", peak)
+		if peak > 32<<10 && !asanBuild() {
+			t.Errorf("the memory of dreaderd and its forks grew by %d kB, want at most %d", peak, 32<<10)
+		}
+	}
+	growing := make([]string, 80)
+	for i := range growing {
+		growing[i] = strings.Repeat("G", 1<<20+4096*i) + "\r\n"
+	}
+	t.Run("longer and longer lines, takethis", func(t *testing.T) {
+		_, spool := spoolStore(t)
+		s := NewReaderSite(t, ReaderOptions{Spool: spool})
+		p := s.dialFrom(t, PeerIP)
+		r0 := feedTreeAnonKB(t, s.Proc.Pid())
+		id := msgID(t)
+		p.MustSend("TAKETHIS " + id + "\r\n" + strings.TrimSuffix(client.Stuff(newArticle(id, "e2e.test", "growing", "body")), ".\r\n"))
+		for _, l := range growing {
+			p.MustSend(l)
+		}
+		bounded(t, s, r0)
+		p.MustSend(".\r\n")
+		p.ExpectStatus(239, "TAKETHIS")
+	})
+	t.Run("longer and longer lines, post", func(t *testing.T) {
+		_, spool := spoolStore(t)
+		s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readermaxartsize": "10000000"}})
+		c := s.Reader(t)
+		r0 := feedTreeAnonKB(t, s.Proc.Pid())
+		c.ExpectCmd(340, "POST")
+		c.MustSend(requeuePostHead(msgID(t), "growing"))
+		for _, l := range growing {
+			c.MustSend(l)
+		}
+		bounded(t, s, r0)
+		c.MustSend(".\r\n")
+		c.ExpectStatus(441, "POST over readermaxartsize")
+	})
+	t.Run("longer and longer lines, spool server", func(t *testing.T) {
+		end := make(chan struct{})
+		spool := fakeserver.New(t, fakeserver.Options{Deadline: 120 * time.Second, Handler: fakeserver.LineHandler(func(c *fakeserver.Conn, line string) ([]string, bool) {
+			f := strings.Fields(line)
+			if len(f) < 2 || !strings.EqualFold(f[0], "article") {
+				return []string{"500 unknown command"}, false
+			}
+			_, _ = io.WriteString(c.Raw(), "220 0 article "+f[1]+"\r\nPath: a!b\r\nNewsgroups: e2e.test\r\nMessage-ID: "+f[1]+"\r\n\r\n")
+			for _, l := range growing {
+				_, _ = io.WriteString(c.Raw(), l)
+			}
+			<-end
+			return []string{"."}, false
+		})})
+		s := NewReaderSite(t, ReaderOptions{Spool: spool})
+		defer keepBusy(t, s)()
+		c := s.Reader(t)
+		r0 := feedTreeAnonKB(t, s.Proc.Pid())
+		c.MustSend("HEAD " + msgID(t) + "\r\n") // dreaderd reads the body too, the client gets the header
+		bounded(t, s, r0)
+		close(end)
+		c.ExpectStatus(221, "HEAD")
+		c.ReadDotLines()
 	})
 	t.Run("memory of a feed", func(t *testing.T) {
 		_, spool := spoolStore(t)
