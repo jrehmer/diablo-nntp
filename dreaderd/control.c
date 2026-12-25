@@ -43,6 +43,7 @@ const char *CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const c
 const char *CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *body, int bodyLen, const char *sender, const char *from, int hasPGP, const char *pgpUnlisted, int hasDGP, const char *ctlMsg);
 int CtlFromMatches(const char *pat, const char *from);
 static void CtlLogArticle(FILE *fo, const char *art, int artLen);
+static const char *CtlDateBad(char *date);
 #if DIABLO_PGP_SUPPORT
 static int SigListNames(const char *sig, int sigLen, const char *name);
 #endif
@@ -294,6 +295,23 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
 	    CtlLogArticle(ctl->ct_LogFo, art, artLen);
 
 	/*
+	 * With readercontrolagecheck a message that a line of dcontrol.ctl
+	 * would act on is not acted on when its Date is outside
+	 * feedermaxacceptage (D-396).  An article with a Supersedes: header
+	 * is not a control message: not checked.
+	 */
+	if (DOpts.ReaderControlAgeCheck && SupersedeBy == NULL &&
+	    ((ctl->ct_Flags & CTF_EXECUTE) || strcasecmp(cmd[0], "checkgroups") == 0)
+	) {
+	    char date[64] = "";		/* a longer Date is cut, as in LoadArticle() */
+
+	    CanLockFindHeader(art, artLen, "Date", date, sizeof(date));
+	    if ((badCmd = CtlDateBad(date)) != NULL)
+		logit(LOG_NOTICE, "control %s %s refused: %s:%s", cmd[0],
+		    cmd[1] ? cmd[1] : "", badCmd, date);
+	}
+
+	/*
 	 * options
 	 */
 
@@ -507,6 +525,27 @@ CtlLogArticle(FILE *fo, const char *art, int artLen)
 	    phead = 1;
     }
     fprintf(fo, "\n");
+}
+
+/*
+ * CtlDateBad() - why a control message with this Date is not acted on, or NULL:
+ * feedermaxacceptage and strictdate, as the feeder applies them to every
+ * article (LoadArticle(), util/diablo.c).
+ */
+static const char *
+CtlDateBad(char *date)
+{
+    time_t d;
+    long long dt;
+
+    if (DOpts.FeederMaxAcceptAge <= 0)
+	return(NULL);
+    if ((d = parsedate(date)) == (time_t)-1)
+	return(DOpts.FeederStrictDate ? "Date: cannot be read (strictdate)" : NULL);
+    dt = (long long)time(NULL) - (long long)d;
+    if (dt > DOpts.FeederMaxAcceptAge || dt < -(long long)DOpts.FeederMaxAcceptAge)
+	return("Date: outside feedermaxacceptage");
+    return(NULL);
 }
 
 /*
