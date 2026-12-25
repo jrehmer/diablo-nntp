@@ -501,7 +501,8 @@
 #
 #  transmitbuf		16384
 #	Set the transmit buffer size for socket. Min suggested size: 4096
-#	Nominal suggested size: 16384 to 65536 depending on kernel config
+#	Best left out: the system then chooses the size itself.  A small
+#	size makes a feed over a long distance much slower.
 #
 #  receivebuf		8192
 #	Set the receive buffer size for socket. Min suggested size: 4096
