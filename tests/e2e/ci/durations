@@ -771,11 +771,13 @@ TestFeederBareLFDotIsData 0.06
 TestFeederCachedChecksFollowNewHistory 0.59
 TestFeederChildSighupAfterQuit 4.96
 TestFeederCompressedSpoolKeepsLock 0.04
+TestFeederConnectionLogProgramEnds 34.88
 TestFeederCorruptGzipData 0.05
 TestFeederCorruptSpoolHeader 0.06
 TestFeederDeadHistoryNotReplaced 48.23
 TestFeederDroppedXrefDotLine 2.78
 TestFeederExitWithoutCleanupIsQuick 0.03
+TestFeederFlushKeepsSyslogName 5.31
 TestFeederFullDiskBacksOff 10.18
 TestFeederGroupdefMaxsize 0.31
 TestFeederFullDiskCountsWriteFailuresInARow 19.58
@@ -1363,6 +1365,7 @@ TestReaderPerlAuth 0.13
 TestReaderPerlAuthFullCode 0.08
 TestReaderPidsFromLog 0.00
 TestReaderPipedGeneralLogProgramEnds 12.85
+TestReaderPipedGeneralLogProgramReadsNoMore 22.28
 TestReaderLogProgramNoSocket 10.80
 TestReaderLogProgramNoPair 2.00
 TestReaderDetachedLogProgram 15.00
