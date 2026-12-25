@@ -775,6 +775,33 @@ func TestDkpRootWorksAsOwner(t *testing.T) {
 			t.Errorf("after dkp %s the file is owned by uid %d, want news (%d)", opt, o, uid)
 		}
 	}
+	// news itself, which is not in the group: a setgid directory gives the group to the new file
+	st, err := os.Stat(s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newsGid := st.Sys().(*syscall.Stat_t).Gid
+	for name, trimmed := range map[string]bool{"inherited": true, "own": false} {
+		dir, dirGid := filepath.Join(s.Dir, name), int(newsGid)
+		mode := os.FileMode(0o755)
+		if trimmed {
+			dirGid, mode = group, 0o755|os.ModeSetgid
+		}
+		file, text := filepath.Join(dir, "test.kp"), "- a dead record\n+ another\n"
+		if err := errors.Join(os.Mkdir(dir, 0o755), os.Chown(dir, uid, dirGid), os.Chmod(dir, mode),
+			os.WriteFile(file, []byte(text), 0o660), os.Chown(file, uid, group)); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(filepath.Join(s.Bin, "dkp"), "-t", file)
+		cmd.Dir = "/"
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: newsGid}}
+		out, err := cmd.CombinedOutput()
+		b, _ := os.ReadFile(file)
+		st, serr := os.Stat(file)
+		if serr != nil || (err == nil) != trimmed || strings.Contains(string(b), "dead") == trimmed || st.Sys().(*syscall.Stat_t).Gid != group {
+			t.Errorf("%s: %v, trimmed: want %v, with the group %d kept: %q %+v\n%s", name, err, trimmed, group, b, st, out)
+		}
+	}
 	other := filepath.Join(t.TempDir(), "other")
 	if err := os.WriteFile(other, []byte("some text\n"), 0o600); err != nil {
 		t.Fatal(err)
