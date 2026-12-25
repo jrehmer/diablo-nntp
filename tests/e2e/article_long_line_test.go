@@ -674,15 +674,25 @@ func TestReaderLineNeverEnds(t *testing.T) {
 		p.ExpectCmd(203, "MODE STREAM")
 		r0 := feedTreeAnonKB(t, s.Proc.Pid())
 		for i := range 4 { // each larger than the last
-			subject := strings.Repeat("s", 2<<20+i<<19)
-			id, id2 := msgID(t), msgID(t)
-			p.ExpectCmd(335, "IHAVE %s", id)
-			p.MustSend(client.Stuff(newArticle(id, "e2e.test", subject, "body")))
-			p.ExpectStatus(437, "IHAVE with a long Subject")
-			p.MustSend("TAKETHIS " + id2 + "\r\n" + client.Stuff(newArticle(id2, "e2e.test", subject, "body")))
-			p.ExpectStatus(439, "TAKETHIS with a long Subject")
+			value := strings.Repeat("v", 2<<20+i<<19)
+			art := func(name string) (string, string) {
+				id := msgID(t)
+				if name == "Subject" {
+					return id, client.Stuff(newArticle(id, "e2e.test", value, "body"))
+				}
+				return id, client.Stuff(append([]string{name + ": " + value}, newArticle(id, "e2e.test", "long "+name, "body")...))
+			}
+			for _, name := range []string{"Subject", "Supersedes", "Control"} {
+				id, a := art(name)
+				p.ExpectCmd(335, "IHAVE %s", id)
+				p.MustSend(a)
+				p.ExpectStatus(437, "IHAVE with a long "+name)
+				id, a = art(name)
+				p.MustSend("TAKETHIS " + id + "\r\n" + a)
+				p.ExpectStatus(439, "TAKETHIS with a long "+name)
+			}
 		}
-		memoryBack(t, s, "articles with a Subject of 2 MiB and more", r0, 1<<10)
+		memoryBack(t, s, "articles with a Subject, Supersedes or Control of 2 MiB and more", r0, 1<<10)
 		p.ExpectCmd(111, "DATE")
 		p.ExpectCmd(205, "QUIT")
 	})

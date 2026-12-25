@@ -461,8 +461,8 @@ NNFeedOverview(Connection *conn)
 
     char *newsgroups = NULL;
     char *msgid = NULL;
-    char *subject = NULL;
-    char *date = NULL;
+    const char *subject = NULL;	/* in art: only that they are there counts */
+    const char *date = NULL;
     char *xref = NULL;
     char *control = NULL;
     char *supers = NULL;	/* Supersedes */
@@ -547,11 +547,9 @@ NNFeedOverview(Connection *conn)
 	    zfreeStr(&conn->co_MemPool, &msgid);
 	    msgid = zallocStrTrim2(&conn->co_MemPool, 0, line + 11, l - 11);
 	} else if (ch == 's' && strncasecmp(line, "Subject:", 8) == 0) {
-	    zfreeStr(&conn->co_MemPool, &subject);
-	    subject = zallocStrTrim2(&conn->co_MemPool, 0, line + 8, l - 8);
+	    subject = line;
 	} else if (ch == 'd' && strncasecmp(line, "Date:", 5) == 0) {
-	    zfreeStr(&conn->co_MemPool, &date);
-	    date = zallocStrTrim2(&conn->co_MemPool, 0, line + 5, l - 5);
+	    date = line;
 	} else if (ch == 'x' && strncasecmp(line, "Xref:", 5) == 0) {
 	    zfreeStr(&conn->co_MemPool, &xref);
 	    xref = zallocStrTrim2(&conn->co_MemPool, ',', line + 5, l - 5);
@@ -933,8 +931,6 @@ NNFeedOverview(Connection *conn)
     }
 
     zfreeStr(&conn->co_MemPool, &newsgroups);
-    zfreeStr(&conn->co_MemPool, &subject);
-    zfreeStr(&conn->co_MemPool, &date);
     zfreeStr(&conn->co_MemPool, &xref);
     zfreeStr(&conn->co_MemPool, &control);
     zfreeStr(&conn->co_MemPool, &supers);
