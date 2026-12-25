@@ -74,20 +74,24 @@ func TestDiabloCtlConfUnreadable(t *testing.T) {
 }
 
 // TestDiabloCtlFileLimit (D-580): DIABLO_NOFILE is higher than the hard limit for open files that
-// diablo-ctl has. start does not start the daemon and says what to do, and restart does not stop
-// one before it refuses. A lower number is set for the daemon.
+// diablo-ctl has. start does not start the daemon and says what to do. restart, also with -F, does
+// not ask a daemon that runs to exit. A lower number is set for the daemon.
 func TestDiabloCtlFileLimit(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can raise its hard limit")
 	}
 	s := NewSite(t, SiteOptions{NoStart: true})
 	ctlp := ctlPath(t, s)
-	started := filepath.Join(t.TempDir(), "started")
-	bin := fakeBin(t, s, map[string]string{"diablo": "ulimit -n > '" + started + "'\nexit 1\n"})
-	run := func(number, action string) (string, int) {
+	started, runs, asked := filepath.Join(t.TempDir(), "started"), filepath.Join(t.TempDir(), "runs"), filepath.Join(t.TempDir(), "asked")
+	bin := fakeBin(t, s, map[string]string{
+		"diablo": "ulimit -n > '" + started + "'\nexit 1\n",
+		// a diablo that runs while the file "runs" is there, until it is asked to exit
+		"dicmd": "case $1 in exit) echo x > '" + asked + "'; rm -f '" + runs + "' ;; esac\ntest -f '" + runs + "' && echo 211 running\n",
+	})
+	run := func(number string, args ...string) (string, int) {
 		s.WriteFile(t, "diablo-ctl.conf", "DIABLO_NOFILE="+number+"\nDIABLO_PREFLIGHT=no\n")
-		cmd := exec.Command("/bin/sh", "-c", `ulimit -n 256 && exec /bin/sh "$@"`, "sh",
-			ctlp, "-C", filepath.Join(s.Dir, "diablo.config"), action, "diablo")
+		cmd := exec.Command("/bin/sh", append([]string{"-c", `ulimit -n 256 && exec /bin/sh "$@"`, "sh",
+			ctlp, "-C", filepath.Join(s.Dir, "diablo.config")}, append(args, "diablo")...)...)
 		cmd.Dir = t.TempDir()
 		cmd.Env = append(os.Environ(), "DIABLO_BIN="+bin)
 		return runInit(t, cmd)
@@ -99,18 +103,51 @@ func TestDiabloCtlFileLimit(t *testing.T) {
 	want := "diablo-ctl: diablo not started: the limit for open files cannot be set to 600000 (DIABLO_NOFILE).\n" +
 		"diablo-ctl: The user " + u.Username + " can set at most 256 here.\n" +
 		"diablo-ctl: Use a lower number, or raise the limit of the service: see DIABLO_NOFILE in samples/init/README.\n"
-	for action, more := range map[string]string{"start": "", "restart": "diablo-ctl: restart refused: a check failed; no daemon stopped\n"} {
-		if out, code := run("600000", action); code != 1 || out != want+more {
-			t.Errorf("%s: exit %d, want 1 and\n%s\ngot\n%s", action, code, want+more, out)
+	refused := want + "diablo-ctl: restart refused: a check failed; no daemon stopped\n"
+	for _, c := range []struct {
+		args []string
+		runs bool
+		want string
+	}{
+		{[]string{"start"}, false, want},
+		{[]string{"restart"}, false, refused},
+		{[]string{"restart"}, true, refused},
+		{[]string{"-F", "restart"}, true, refused},
+	} {
+		_ = os.Remove(runs)
+		if c.runs {
+			if err := os.WriteFile(runs, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if out, code := run("600000", c.args...); code != 1 || out != c.want {
+			t.Errorf("%v: exit %d, want 1 and\n%s\ngot\n%s", c.args, code, c.want, out)
 		}
 		if b, err := os.ReadFile(started); err == nil {
-			t.Errorf("%s started diablo with the limit %s", action, b)
+			t.Errorf("%v started diablo with the limit %s", c.args, b)
 			_ = os.Remove(started)
 		}
+		if _, err := os.Stat(asked); err == nil {
+			t.Errorf("%v asked the running diablo to exit", c.args)
+			_ = os.Remove(asked)
+		}
 	}
-	out, _ := run("200", "start")
-	if b, err := os.ReadFile(started); strings.TrimSpace(string(b)) != "200" {
-		t.Errorf("DIABLO_NOFILE=200: diablo started with the limit %q (%v)\n%s", b, err, out)
+	// the number can be set: start sets it, and restart asks the running diablo to exit first
+	for _, action := range []string{"start", "restart"} {
+		_ = os.Remove(runs)
+		if action == "restart" {
+			if err := os.WriteFile(runs, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, _ := run("200", action)
+		if b, err := os.ReadFile(started); strings.TrimSpace(string(b)) != "200" {
+			t.Errorf("DIABLO_NOFILE=200: %s started diablo with the limit %q (%v)\n%s", action, b, err, out)
+		}
+		_ = os.Remove(started)
+		if _, err := os.Stat(asked); (err == nil) != (action == "restart") {
+			t.Errorf("DIABLO_NOFILE=200: %s asked diablo to exit: %v\n%s", action, err == nil, out)
+		}
 	}
 }
 
