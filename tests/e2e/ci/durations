@@ -1216,6 +1216,7 @@ TestReaderFeedAndRead 0.06
 TestReaderFeedArticleLongLine 2.50
 TestReaderFeedBareLFControlInBody 0.06
 TestReaderFeedBareLFDotIsData 0.06
+TestReaderFeedControlLongLine 0.40
 TestReaderFeedDroppedFoldedHeaderFromFeeder 6.21
 TestReaderFeedDroppedFoldedHeaderGroups 2.76
 TestReaderFeedDroppedFoldedHeaderMessageID 1.84
@@ -1223,6 +1224,8 @@ TestReaderFeedDroppedHeaderAtPassEnd 1.47
 TestReaderFeedDroppedHeaderFreesSlot 1.66
 TestReaderFeedDroppedHeaderFromFeeder 3.36
 TestReaderFeedLargeHeaders 1.00
+TestReaderFeedLargeHeadersCrosspost 1.30
+TestReaderFeedLargeHeadersTrackonly 0.20
 TestReaderFeedLongLineWriteError 0.50
 TestReaderFeedNulHeaderMemory 1.24
 TestReaderFeedRepeatedHeadersMemory 6.07
@@ -1285,6 +1288,7 @@ TestReaderLogcmdMasksPassword 0.07
 TestReaderLoginsQueueForDNSWorker 0.06
 TestReaderLongLineAtLimit 0.11
 TestReaderLongLineClosed 0.06
+TestReaderLongLineLimitNamed 0.60
 TestReaderMaxConnPerVsAlone 0.84
 TestReaderModeratorGetsNoInjectionInfo 0.07
 TestReaderNewnewsKeepsSelectedGroup 0.07
