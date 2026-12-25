@@ -394,6 +394,9 @@ func TestInitSysV(t *testing.T) {
 	conf := filepath.Join(s.Dir, "diablo-ctl.test.conf")
 	s.WriteFile(t, "diablo-ctl.test.conf", "DIABLO_BIN='"+s.Bin+"'\nDIABLO_DAEMONS='diablo'\n"+
 		"DIABLO_OPTS='-p "+PathHost+" -h "+PathHost+" -P "+s.Addr+"'\nDIABLO_STOP_WAIT=15\n")
+	if os.Geteuid() == 0 {
+		giveToNews(t, s) // the daemon changes to news and has to write there
+	}
 	t.Cleanup(func() { ctl(t, s, ctlp, conf, "stop") })
 	run := func(arg string) (string, int) {
 		cmd := exec.Command("/bin/sh", script, arg)
@@ -445,6 +448,9 @@ func TestInitRcdFreeBSD(t *testing.T) {
 	conf := filepath.Join(s.Dir, "diablo-ctl.test.conf")
 	s.WriteFile(t, "diablo-ctl.test.conf", "DIABLO_BIN='"+s.Bin+"'\nDIABLO_DAEMONS='diablo'\n"+
 		"DIABLO_OPTS='-p "+PathHost+" -h "+PathHost+" -P "+s.Addr+"'\nDIABLO_STOP_WAIT=15\n")
+	if os.Geteuid() == 0 {
+		giveToNews(t, s) // the daemon changes to news and has to write there
+	}
 	t.Cleanup(func() { ctl(t, s, ctlp, conf, "stop") })
 	run := func(arg string) (string, int) {
 		cmd := exec.Command("/bin/sh", script, arg)

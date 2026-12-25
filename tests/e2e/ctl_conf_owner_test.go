@@ -91,14 +91,94 @@ func newRootSite(t *testing.T, rootOwns, real bool, config map[string]string) *r
 		t.Fatal(err)
 	}
 	r.gid = int(st.Sys().(*syscall.Stat_t).Gid)
+	// dstart as a file of its own, not a link to the one that was built
+	b, err = os.ReadFile(filepath.Join(s.Bin, "dstart"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstart := filepath.Join(dbin, "dstart")
+	if err := errors.Join(os.Remove(dstart), os.WriteFile(dstart, b, 0o755), os.Chown(dstart, r.uid, r.gid)); err != nil {
+		t.Fatal(err)
+	}
 	if rootOwns {
 		for p, mode := range map[string]os.FileMode{s.Dir: 0o775 | os.ModeSticky, adm: 0o755, dbin: 0o755} {
 			if err := errors.Join(os.Chown(p, 0, r.gid), os.Chmod(p, mode)); err != nil {
 				t.Fatal(err)
 			}
 		}
+		r.programs(t, 0)
 	}
 	return r
+}
+
+// programs changes the owner of the programs that root starts.
+func (r *rootSite) programs(t *testing.T, uid int) {
+	t.Helper()
+	for _, p := range []string{"dstart", "diablo", "dreaderd"} {
+		if err := os.Chown(filepath.Join(r.Dir, "dbin", p), uid, r.gid); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestDiabloCtlRootOwnersAbove (D-580): the home directory and dbin are owned by root. If a program
+// that root starts, or a directory above the site, is owned by news, diablo-ctl works as in 7.0-REL:
+// root runs dpath itself. If all are owned by root, news runs it.
+func TestDiabloCtlRootOwnersAbove(t *testing.T) {
+	check := func(t *testing.T, r *rootSite, when string, asNews bool) {
+		t.Helper()
+		conf := filepath.Join(r.Dir, "diablo-ctl.conf")
+		r.conf(t, conf, "", 0, 0o640)
+		want := "0"
+		if asNews {
+			want = strconv.Itoa(r.uid)
+		}
+		for _, confArg := range [][]string{nil, {"-f", conf}} {
+			for _, c := range []struct {
+				action string
+				code   int
+				text   string
+			}{{"start", 1, "diablo did not start (exit status 1)"}, {"status", 3, "diablo is not running"}, {"stop", 0, "diablo is not running"}} {
+				r.uids("*")
+				out, code := r.run(t, "", append(confArg, c.action, "diablo")...)
+				if code != c.code || !strings.Contains(out, c.text) {
+					t.Errorf("%s, %v %s: exit %d, want %d and %q\n%s", when, confArg, c.action, code, c.code, c.text, out)
+				}
+				if u := r.uids("dpath"); u != want {
+					t.Errorf("%s, %v %s: dpath run by uid %q, want %s\n%s", when, confArg, c.action, u, want, out)
+				}
+				if u := r.uids("diablo"); c.action == "start" && u != "0" {
+					t.Errorf("%s, %v start: diablo run by uid %q, want 0\n%s", when, confArg, u, out)
+				}
+			}
+		}
+	}
+	t.Run("programs", func(t *testing.T) {
+		r := newRootSite(t, true, false, nil)
+		r.programs(t, r.uid) // a change of owners that has come as far as the directories
+		check(t, r, "programs owned by news", false)
+		for _, p := range []string{"dstart", "diablo", "dreaderd"} {
+			r.programs(t, 0)
+			if err := os.Chown(filepath.Join(r.Dir, "dbin", p), r.uid, r.gid); err != nil {
+				t.Fatal(err)
+			}
+			check(t, r, p+" owned by news", false)
+		}
+		r.programs(t, 0)
+		check(t, r, "programs owned by root", true)
+	})
+	t.Run("directory above", func(t *testing.T) {
+		r := newRootSite(t, true, false, nil)
+		above := filepath.Dir(r.Dir)
+		if err := os.Chown(above, r.uid, r.gid); err != nil {
+			t.Fatal(err)
+		}
+		check(t, r, "the directory above owned by news", false)
+		if err := os.Chown(above, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		check(t, r, "the directory above owned by root", true)
+	})
 }
 
 // conf writes a settings file that notes who reads it, with that owner and mode.
