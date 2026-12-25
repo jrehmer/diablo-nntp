@@ -83,6 +83,51 @@ spoolAfterCrlf(Connection *conn, const char *buf, int len)
 }
 
 /*
+ * spoolReadLine() - MBReadLine() for a status line or a line of a text block.
+ *		     A line that the connection closed inside of (no LF,
+ *		     mh_NoNL) is not whole: it is left out, and this is the
+ *		     EOF already.
+ */
+static int
+spoolReadLine(Connection *conn, char **pptr)
+{
+    int len = MBReadLine(&conn->co_RMBuf, pptr);
+
+    return((len > 0 && conn->co_RMBuf.mh_NoNL) ? -1 : len);
+}
+
+/*
+ * spoolReplyEnded() - the connection ended before the end of the reply; begun
+ *		       is 0 when nothing of the reply came.  As long as nothing
+ *		       has gone to the client, NNServerTerminate() has the
+ *		       request asked again.  That has no end with a server that
+ *		       always closes inside the reply, so the second reply to a
+ *		       request that has begun and does not come to its end is
+ *		       the last from this server: the request goes to the next
+ *		       one or is answered as not found, and NNServerIdle()
+ *		       closes the connection.  A connection that closes without
+ *		       any reply does not count: the server may be restarted,
+ *		       and the request waits for it.
+ */
+static void
+spoolReplyEnded(Connection *conn, int begun)
+{
+    ServReq *sreq = conn->co_SReq;
+
+    if (!begun || sreq->sr_CConn == NULL || sreq->sr_SpoolOutput ||
+	    conn->co_RMBuf.mh_RError || sreq->sr_Ended++ == 0) {
+	NNServerTerminate(conn);
+	return;
+    }
+    logit(LOG_ERR, "spool server %s: connection closed before the end of the reply to %s, not asked again",
+	conn->co_Desc->d_Id, sreq->sr_MsgId);
+    conn->co_Flags |= COF_BROKEN;
+    conn->co_ServerArticleMiscErrorCount++;
+    MBFree(&sreq->sr_CConn->co_ArtBuf);
+    NNFinishSReq(conn, notAvailableReply(sreq), 1);
+}
+
+/*
  * spoolReplyNamesOther() - D-401: whether the status line buf of a 220 or
  *			    221 names another article than msgid.  The
  *			    status line names the article it is for (RFC 3977
@@ -174,7 +219,7 @@ NNGetLocal1(Connection *conn)
 
     *smaxage = '\0';
 
-    if ((len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
+    if ((len = spoolReadLine(conn, &buf)) > 0) {
 	conn->co_ServerByteCount += len;
 
 	if (sreq->sr_MaxAge) {
@@ -240,9 +285,8 @@ NNGetLocal1(Connection *conn)
 			     * the spool server answered.  Nothing follows a
 			     * whereis reply, so there is no article to drop:
 			     * answer the client, the stream is in step.
-			     * NNSpoolResponseScrap() waited here for lines
-			     * that never came.  No requeue: the record is
-			     * gone here, another spool server cannot help.
+			     * No requeue: the record is gone here, another
+			     * spool server cannot help.
 			     */
 			    NNFinishSReq(conn, "423 No such article number in this group\r\n", 0);
 			    return;
@@ -482,7 +526,7 @@ NNGetLocal1(Connection *conn)
 		NNFinishSReq(conn, "430 No such article\r\n", 1);
 	}
     } else if (len < 0) {
-	NNServerTerminate(conn);
+	spoolReplyEnded(conn, conn->co_RMBuf.mh_NoNL);	/* a part of the line? */
     } else {
 	/* else we haven't got the response yet */
 	/* note that we get here at least every 30s or so via forceallcheck */
@@ -509,7 +553,7 @@ NNSpoolResponse1(Connection *conn)
     conn->co_Func = NNSpoolResponse1;
     conn->co_State = "spres1";
 
-    if ((len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
+    if ((len = spoolReadLine(conn, &buf)) > 0) {
 	conn->co_ServerByteCount += len;
 	code = NntpCode(buf);
 	/* a text block that follows starts after a CRLF (spoolAfterCrlf()) */
@@ -633,7 +677,7 @@ NNSpoolResponse1(Connection *conn)
 	else
             NNFinishSReq(conn, "430 No such article\r\n", 1);
     } else if (len < 0) {
-	NNServerTerminate(conn);
+	spoolReplyEnded(conn, conn->co_RMBuf.mh_NoNL);	/* a part of the line? */
     } else {
 	/* else we haven't got the response yet */
 	/* note that we get here at least every 30s or so via forceallcheck */
@@ -659,7 +703,7 @@ NNSpoolHdrResponse(Connection *conn)
 
     conn->co_Func = NNSpoolHdrResponse;
     conn->co_State = "sphdr";
-    while ((len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
+    while ((len = spoolReadLine(conn, &buf)) > 0) {
 	Connection *client = sreq->sr_CConn;
 	int afterCrlf = spoolAfterCrlf(conn, buf, len);
 
@@ -710,7 +754,7 @@ NNSpoolHdrResponse(Connection *conn)
 	}
     }
     if (len < 0) {
-	NNServerTerminate(conn);
+	spoolReplyEnded(conn, 1);
     } else if (conn->co_Desc->d_Timeout &&
 	       time(NULL) > sreq->sr_SentTime + conn->co_Desc->d_Timeout) {
 	logit(LOG_ERR, "Timeout waiting for %s HEAD %s, closing spool server",
@@ -746,7 +790,7 @@ NNSpoolResponse2(Connection *conn)
     else
 	vserver = "";
 
-    while ((len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
+    while ((len = spoolReadLine(conn, &buf)) > 0) {
 	int afterCrlf = spoolAfterCrlf(conn, buf, len);
 
 #ifdef STATS_ART_AGE_DR
@@ -924,7 +968,7 @@ NNSpoolResponse2(Connection *conn)
 
     }
     if (len < 0) {
-	NNServerTerminate(conn);
+	spoolReplyEnded(conn, 1);
     } else {
 	/* else we haven't got the response yet */
 	/* note that we get here at least every 30s or so via forceallcheck */
@@ -950,7 +994,7 @@ NNSpoolResponse3(Connection *conn)
     conn->co_State = "spres3";
 
     for (;;) {
-	len = MBReadLine(&conn->co_RMBuf, &buf);
+	len = spoolReadLine(conn, &buf);
 
 	/*
 	 * EOF: termination retries a request that has sent nothing to the
@@ -959,7 +1003,7 @@ NNSpoolResponse3(Connection *conn)
 	 */
 
 	if (len < 0) {
-	    NNServerTerminate(conn);
+	    spoolReplyEnded(conn, 1);
 	    return;
 	}
 
@@ -1069,41 +1113,29 @@ NNFinishInterruptedSpool(Connection *conn)
 	"(spool server died prior to completion of the article dump)\r\n.\r\n", 0);
 }
 
+/*
+ * NNSpoolResponseScrap() - ARTICLE by number, and its overview record went
+ *			    away (cancelled, expired) while the spool server
+ *			    answered.  The client gets its 423 now and is taken
+ *			    off the request.  The article, which follows the
+ *			    220 just read, is read to its end as for a client
+ *			    that has gone: the connection stays in step, and
+ *			    all of the article goes into the cache file.  No
+ *			    requeue: the record is gone here, another spool
+ *			    server cannot help.
+ */
 void
 NNSpoolResponseScrap(Connection *conn)
 {
-    char *buf;
-    int len;
     ServReq *sreq = conn->co_SReq;
+    Connection *client = sreq->sr_CConn;
 
-    conn->co_Func = NNSpoolResponse3;
-    conn->co_State = "spres3";
-
-    while ((len = MBReadLine(&conn->co_RMBuf, &buf)) > 0) {
-	conn->co_ServerByteCount += len + 1;
-	if (spoolAfterCrlf(conn, buf, len) && len == 3 &&
-		strcmp(buf, ".\r") == 0) {
-	    conn->co_ServerArticleCount++;
-	    if (sreq->sr_Cache) {
-		fflush(sreq->sr_Cache);
-		if (ferror(sreq->sr_Cache))
-		    AbortCache(fileno(sreq->sr_Cache), sreq->sr_MsgId, 0);
-		else
-		    CommitCache(conn, 0);
-		fclose(sreq->sr_Cache);
-		sreq->sr_Cache = NULL;
-	    }
-	    if (sreq->sr_CConn == NULL)
-		NNFinishSReq(conn, NULL, 0);
-	    else if (sreq->sr_CConn->co_RequestFlags == ARTFETCH_ARTNO)
-		NNFinishSReq(conn, "423 No such article number in this group\r\n", 1);
-	    else
-		NNFinishSReq(conn, "430 No such article\r\n", 1);
-	    return;
-	}
-    }
-    if (len < 0) {
-	NNServerTerminate(conn);
-    } /* else we are still waiting for input */
+    MBLogPrintf(client, &client->co_TMBuf, "423 No such article number in this group\r\n");
+    /* as NNFinishSReq(): the client's next command waits for its own turn */
+    client->co_FCounter = 1;
+    client->co_SReq = NULL;
+    sreq->sr_CConn = NULL;
+    NNCommand(client);
+    NNSpoolResponse2(conn);
 }
 

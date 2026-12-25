@@ -82,6 +82,8 @@
 #		the file (stored compressed, or in wire format) is fetched
 #		from it with ARTICLE instead.
 #		So is an article for a reader with an age limit (maxagepolicy).
+#		An article fetched with ARTICLE can go into the reader cache.
+#		Set cache=off on the server line to prevent that.
 #
 #	hash= Specify which server of a group to send this request to
 #	      based on a hash of the MessageID. The value is specified as
