@@ -30,6 +30,7 @@ TestAccessNoLineKeepsRules 0.78
 TestAccessNoLineNoStart 0.94
 TestAccessStopOtherRealm 0.07
 TestAccessUndefinedNames 0.10
+TestActiveSortKilled 3.30
 TestAdmActsync 0.04
 TestAdmBiweeklyAtrim 0.15
 TestAdmBiweeklyAtrimBusy 0.12
@@ -523,6 +524,7 @@ TestDnewsfeedsSetTOS 0.02
 TestDnewslinkAddrFallbackSilentIPv6 6.67
 TestDnewslinkBadCompressLevel 3.02
 TestDnewslinkBadPlace 0.60
+TestDnewslinkBadPlaceCompressed 1.40
 TestDnewslinkBatchTemplatePercentLabel 0.04
 TestDnewslinkBindAddressPerFamily 0.31
 TestDnewslinkCheck431DuringReplay 0.02
@@ -823,6 +825,7 @@ TestGroupNameTooLongRefused 0.02
 TestHdrMessageIdSpool 0.08
 TestHdrMessageIdSpoolAsync 0.11
 TestHdrMessageIdSpoolBound 0.08
+TestHeaderFeedReadsHeaders 1
 TestHeaderFeedToReader 0.10
 TestHierarchyFullCleanOneCharDirs 0.09
 TestHierarchyFullConfig 0.09
@@ -901,6 +904,8 @@ TestISCControlRmgroup 4.61
 TestKPDBBlankLine 0.10
 TestKPDBConcurrentUpdate 0.03
 TestKPDBInterruptedSortResorts 0.88
+TestKPDBKilledSort 2.38
+TestKPDBKilledSortMarkerRead 2.40
 TestKPDBLockFailureStops 0.96
 TestKPDBLockInterrupted 0.15
 TestKPDBLockRelookup 0.64
@@ -910,6 +915,7 @@ TestKPDBMissNoWaitPastLimit 0.71
 TestKPDBReadLockFailureKeepsReader 0.19
 TestKPDBSameValueNoWrite 0.01
 TestKPDBSortFewWrites 0.88
+TestKPDBSortInsideLookup 1.14
 TestKPDBTooLarge 0.35
 TestKPDBTornLineEdges 0.02
 TestKPDBTornTail 0.03
@@ -1342,7 +1348,9 @@ TestReaderSessionTimeoutFeedNotReadingClosed 79.33
 TestReaderSessionTimeoutListWhole 7.02
 TestReaderSessionTimeoutQueuedReply 7.50
 TestReaderSessionTimeoutSpoolArticleWhole 4.97
+TestReaderSpoolClosesEachTime 40.00
 TestReaderSpoolClosesInsideLine 8.00
+TestReaderSpoolClosesWithoutReply 17.00
 TestReaderSpoolLineTooLong 12.00
 TestReaderStatusActFeedApart 0.07
 TestReaderSigchldIgnoredWorkerReplaced 11.23
@@ -1370,8 +1378,13 @@ TestSpoolArticleReplyCode 30.18
 TestSpoolCtlBadReloadKeepsRunning 103.30
 TestSpoolCtlBadReloadRetried 83.65
 TestSpoolCtlDontstoreWithoutSpools 0.04
+TestSpoolCtlFaultyOpenConnection 92
 TestSpoolCtlIncomplete 45.00
+TestSpoolCtlNewObjectOpenConnection 40
+TestSpoolCtlObjectNotThere 32
+TestSpoolCtlRelativePathOpenConnection 32
 TestSpoolCtlSizeSuffix 0.05
+TestSpoolCtlSpooldirsMadeAtOnce 1.50
 TestSpoolCtlTooManySpoolLines 0.00
 TestSpoolCtlUnknownOption 0.01
 TestSpoolDefaultWeightPath 0.00
