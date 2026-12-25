@@ -689,14 +689,17 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
      * Discard beginning sequence numbers that are now deleted, or
      * delete queue files that are too old.  After another error than
      * "no such file" the file may be there: stay with its number, no
-     * later run looks below the first one.
+     * later run looks below the first one, but only as long as maxqueue
+     * allows that number.
      */
 
     while (begSeq < endSeq) {
 	snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, begSeq);
 	if (li->li_MaxQueueFile > 0 && begSeq < endSeq - li->li_MaxQueueFile)
 	    remove(newFile);
-	if (stat(newFile, &st) == 0 || errno != ENOENT)
+	if (stat(newFile, &st) == 0 || (errno != ENOENT &&
+			(li->li_MaxQueueFile <= 0 ||
+			begSeq >= endSeq - li->li_MaxQueueFile)))
 	    break;
 	++begSeq;
     }

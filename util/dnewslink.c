@@ -564,6 +564,7 @@ main(int ac, char **av)
     int i;
     int eNoBat = 0;
     int retainedCfd = -1;
+    int keptFd = -1;		/* a renamed queue file to read once more */
     int retire = 0;
     const char *configOverride = NULL;
     time_t cdflushTime;		/* runs on from one queue file to the next */
@@ -770,6 +771,7 @@ main(int ac, char **av)
 	time_t ddTime;
 	time_t ddCount = 0;
 	int fd;
+	int kept = 0;		/* fd is keptFd */
 	int cfd = -1;
 	/* a realtime feed without -K at the last of its -N queue files */
 	int lastBatch = (RealTimeOpt && ConnLife == 0 && NumBatches == 0);
@@ -845,6 +847,10 @@ main(int ac, char **av)
 	if (PipeOpt) {
 	    fd = 0;
 	    fstat(fd, &CurSt);
+	} else if (keptFd >= 0) {
+	    fd = keptFd;	/* CurSt and the lock are those of this file */
+	    keptFd = -1;
+	    kept = 1;
 	} else {
 	    fd = open(CurrentBatchFile, O_RDWR | (RealTimeOpt ? O_CREAT : 0), 0600);
 	    if (fd < 0) {
@@ -1735,10 +1741,26 @@ main(int ac, char **av)
 	     * dspoolout does not start another one.
 	     */
 	    if (QueueReadError && RealTimeOpt && !RotatedBatch &&
-		!TermFlag && NumBatches != 0)
+		!TermFlag && NumBatches != 0) {
+		struct stat st, nst;
+
 		sleep(WaitTime > 0 ? WaitTime : 1);
+
+		/*
+		 * If dspoolout has renamed the file meanwhile, read it once
+		 * more from its start: with nobatch nobody else does.  Only
+		 * once, or a lasting error would keep us from the new
+		 * active file.
+		 */
+		if (!kept && fstat(fd, &st) == 0 && st.st_nlink != 0 &&
+		    (stat(CurrentBatchFile, &nst) != 0 ||
+		    nst.st_dev != st.st_dev || nst.st_ino != st.st_ino) &&
+		    lseek(fd, 0, SEEK_SET) == 0)
+		    keptFd = fd;
+	    }
 	    readreset(fd);
-	    close(fd);
+	    if (keptFd < 0)
+		close(fd);
 	}
 	if (cfd < 0 || TermFlag || retire || NumBatches == 0)
 	    break;
