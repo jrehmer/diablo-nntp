@@ -308,8 +308,11 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
 	    if ((badCmd = CtlDateBad(art, artLen, date, sizeof(date))) != NULL) {
 		logit(LOG_NOTICE, "control %s %s refused: %s: %s", cmd[0],
 		    cmd[1] ? cmd[1] : "", badCmd, date);
-		if (strcasecmp(cmd[0], "checkgroups") == 0)
+		if (strcasecmp(cmd[0], "checkgroups") == 0) {
 		    ctl->ct_Flags &= ~CTF_MAIL;	/* CgRun() decides on mail */
+		    if (ctl->ct_LogFo)
+			fprintf(ctl->ct_LogFo, ">> unable to execute control (%s)\n", badCmd);
+		}
 	    }
 	}
 
