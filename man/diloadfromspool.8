@@ -179,7 +179,10 @@ Print the version and exit.
 this: look for lines with "Failed" on standard error.
 .PP
 1 when something else is missing in the history, or with \-Q in the list.
-The reason is on standard error.
+The reason is on standard error.  When it is "the file got shorter", the
+feeder has usually taken back the last article while its file was read, and
+nothing else is missing.  Of a file of the old format (without spool headers)
+no article is loaded then.
 .PP
 If an entry could not be written, for example because the disk is full, the
 program has stopped at once.  A new history made with \-f cannot be used then:

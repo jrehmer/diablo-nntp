@@ -188,7 +188,8 @@ a template rather then a filename.
 This option specifies the number of sequential sequence numbers to attempt
 to feed out.  DSpoolout usually specifies 32 here.  If there are more then
 32 batch files or if dnewslink gets interrupted before completion, dspoolout
-will simply start another one.  For realtime batches dspoolout specifies a
+will simply start another one.  When some of the numbers have no batch file,
+dspoolout specifies more, for up to 32 batch files.  For realtime batches dspoolout specifies a
 higher number which reflects the number of new queue files it is allowed to
 rotate through before exiting.  A realtime dnewslink that exits for this
 reason has dspoolout start its replacement at once.  For queue-delayed batches (queueskip option in
@@ -259,6 +260,8 @@ This option specifies the connection fail / reconnection delay in seconds.
 The default is 10 seconds.
 In realtime mode (-r) dnewslink goes over the addresses up to five
 times, this many seconds apart, before it gives up (see -t for fewer).
+It also waits this long, one second at least, before it reads the active
+queue file again after a read error.
 After a connection that failed it waits a third of this before it exits.
 Set per label with reconnectdelay in dnewsfeeds; dspoolout passes it.
 
