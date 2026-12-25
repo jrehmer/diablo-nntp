@@ -164,6 +164,26 @@ func TestDspooloutFirstQueueFileStat(t *testing.T) {
 	}
 }
 
+// TestDspooloutQueueStatMaxqueue (D-586): stat() of the first queue file always fails, and with
+// maxqueue 5 that file is too old. dspoolout does not stay with its number then, so the last five
+// of 21 queue files are left. -n: no dnewslink sends them.
+func TestDspooloutQueueStatMaxqueue(t *testing.T) {
+	peer, _ := newPeer(t, &fakeserver.PeerOptions{})
+	s, dir := d425Site(t, peer, "    maxqueue 5\n")
+	for n := range 21 {
+		queueReadLines(t, filepath.Join(dir, fmt.Sprintf("%s.S%05d", OutLabel, n)), n+1, n+1)
+	}
+	d425Seq(t, dir, 0, 21)
+	s.Env = append(s.Env, queueGapStatEnv(t, s)...)
+	out := s.Run(t, "dspoolout", "-n")
+	if !exists(filepath.Join(s.Dir, "stat")) {
+		t.Fatal("the error of stat() was not raised")
+	}
+	if q := d425Queue(t, dir); !slices.Equal(q, d425Span(16, 20)) {
+		t.Errorf("queue files left: %d, want 16 to 20\n%s", q, out)
+	}
+}
+
 // TestDspooloutQueueGapRealtime (D-586): a realtime feed whose dnewslink has ended, for example
 // with the server. fake.S00000 has stayed, 40 numbers are in use: the realtime dnewslink must
 // be started again. The control: with three queue files it is not, the feed is behind. A file

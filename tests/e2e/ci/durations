@@ -570,7 +570,7 @@ TestDnewslinkQueueFieldsPerLine 0.01
 TestDnewslinkQueueReadError 1.20
 TestDnewslinkRealtimeCountUsedUp 1.47
 TestDnewslinkRealtimeDeferRotation 33.88
-TestDnewslinkRealtimeQueueReadError 14.85
+TestDnewslinkRealtimeQueueReadError 28.00
 TestDnewslinkRealtimeReconnectLookupFails 1.20
 TestDnewslinkReconnectAfterAllAddressesFailed 2.07
 TestDnewslinkRefileKeepsFlags 0.01
@@ -715,6 +715,7 @@ TestDspooloutNobatchUnsetOptions 3.37
 TestDspooloutQueueGap 0.70
 TestDspooloutQueueGapRealtime 3.54
 TestDspooloutQueueReadError 0.29
+TestDspooloutQueueStatMaxqueue 0.10
 TestDspooloutSeqLockFailure 0.14
 TestDspooloutUnknownOption 0.26
 TestDspoolrefeed 0.53

@@ -261,6 +261,10 @@ func TestDspooloutQueueReadError(t *testing.T) {
 //     looks once more for lines that diablo still wrote, and that read fails: the renamed file
 //     stays for a batch run, and dnewslink goes on with the new active file. The log line gives
 //     the inode number of the renamed file.
+//   - "rotated during the wait": a read of the active file fails, and dspoolout renames it while
+//     dnewslink waits before it opens the file again. dnewslink reads the renamed file once
+//     more: with nobatch nobody else does. If the error lasts, it leaves the file and goes on
+//     with the new active one.
 //   - "active": every read of the active file but the first one fails. dnewslink ends its pass
 //     and opens the same file again until its -N is used up, but waits for the time of -w before
 //     that, one second at least; the file stays, and the log has one line, not one for each pass.
@@ -330,6 +334,55 @@ func TestDnewslinkRealtimeQueueReadError(t *testing.T) {
 					t.Errorf("the log line does not have %q: %s", want, l)
 				}
 			}
+		})
+	}
+
+	// The error comes before the rename, dspoolout rotates while dnewslink waits.
+	for _, lasting := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rotated during the wait, lasting error %v", lasting), func(t *testing.T) {
+			peer, got := newPeer(t, &fakeserver.PeerOptions{})
+			s := NewSite(t, SiteOptions{NoStart: true})
+			q := newRtQueue(t, s)
+			ids := queueReadLines(t, filepath.Join(q.dir, "rt"), 1, 300)
+			old := dnlQueue(t, s, "rt")
+			// The lasting error has to follow the file to its new name and leave the new active
+			// file alone: it is for a file of more than 5000 bytes, whatever its name ends in.
+			so := queueReadShim(t, false)
+			if lasting {
+				src := strings.Replace(readFailSource, "strcmp(path + n - m, suffix) != 0",
+					"strstr(path, suffix) == NULL || fstat(fd, &st) != 0 || st.st_size < 5000", 1)
+				src = strings.Replace(src, "    size_t n, m;\n", "    size_t n, m;\n    struct stat st;\n", 1)
+				src = strings.Replace(src, "#include <sys/types.h>\n", "#include <sys/types.h>\n#include <sys/stat.h>\n", 1)
+				if strings.Count(src, "struct stat st;") != 1 || !strings.Contains(src, "st_size < 5000") || !strings.Contains(src, "<sys/stat.h>") {
+					t.Fatal("readFailSource has changed: the check of the path is not found in it")
+				}
+				so = preloadShim(t, "readfail", src)
+			}
+			mark := filepath.Join(s.Dir, "readfail.mark")
+			cmd := start(t, s, peer.Port(), queueReadEnv(so, "/rt", 2, mark), "-r", "-w", "3", "-N", "100")
+			t.Cleanup(func() {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			})
+			if !outqWithin(30*time.Second, func() bool { return strings.Contains(generalLog(s), "Cannot read the queue file") }) {
+				t.Fatalf("no read error in the log\n%s", generalLog(s))
+			}
+			q.rotate()
+			q.n = 1000
+			later := q.add("B.0001")
+			if !outqWithin(60*time.Second, func() bool { return outqTaken(got, later) }) {
+				t.Fatalf("the article of the new active file did not reach the peer\n%s", generalLog(s))
+			}
+			numbered := filepath.Join(q.dir, "rt.S00000")
+			if lasting {
+				queueReadKept(t, numbered, old)
+			} else {
+				queueReadCount(t, s, ids, got)
+				if exists(numbered) {
+					t.Error("rt.S00000 was read to its end and is still there")
+				}
+			}
+			queueReadLog(t, s, 1)
 		})
 	}
 
