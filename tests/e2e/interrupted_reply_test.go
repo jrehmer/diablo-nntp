@@ -189,12 +189,13 @@ func TestReaderSpoolClosesInsideLine(t *testing.T) {
 func TestReaderSpoolClosesEachTime(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		lines int // whole lines of the reply that come: 1 is the status line, 3 has two header lines
+		lines int // whole lines of the reply that come: 1 is the status line, 3 has two header lines, 5 ends with the Subject
 		last  string
 	}{
 		{"status line", 0, "22"},
 		{"after the status line", 1, ""},
 		{"between header lines", 3, ""},
+		{"after the Subject", 5, ""},
 		{"header line", 3, "Subj"},
 		{"header, dot, CR and NUL", 3, ".\r\x00"},
 	} {
@@ -204,7 +205,13 @@ func TestReaderSpoolClosesEachTime(t *testing.T) {
 					t.Parallel()
 					id := msgID(t)
 					head, body := splitArticle(newArticle(id, "e2e.test", "each time", "body"))
-					reply := func(cmd, id string) []string {
+					wantHead := lsRewritten(head) // the Path has this site's name in front
+					// the server that closes has other values, so nothing of its replies can pass for the other's
+					badHead := slices.Clone(head)
+					for i, l := range badHead {
+						badHead[i] = strings.NewReplacer("e2e.peer", "closes.peer", "E2E Test", "Closes", "each time", "closes").Replace(l)
+					}
+					reply := func(head []string, cmd, id string) []string {
 						return slices.Concat([]string{map[string]string{"ARTICLE": "220", "HEAD": "221"}[cmd] + " 0 " + id}, head)
 					}
 					wait := func(c <-chan struct{}) {
@@ -218,7 +225,7 @@ func TestReaderSpoolClosesEachTime(t *testing.T) {
 						if cmd == "MODE" {
 							return c.WriteLines("200 reader mode") == nil
 						}
-						_ = c.WriteLines(reply(cmd, id)[:tc.lines]...)
+						_ = c.WriteLines(reply(badHead, cmd, id)[:tc.lines]...)
 						_, _ = c.Raw().Write([]byte(tc.last))
 						if n == 2 && servers == 2 {
 							wait(ready)
@@ -234,7 +241,7 @@ func TestReaderSpoolClosesEachTime(t *testing.T) {
 								wait(start) // not in service before
 								return c.WriteLines("200 reader mode") == nil
 							}
-							l := reply(cmd, id)
+							l := reply(head, cmd, id)
 							if cmd == "ARTICLE" {
 								l = append(append(l, ""), body...)
 							}
@@ -263,7 +270,10 @@ func TestReaderSpoolClosesEachTime(t *testing.T) {
 					if servers == 2 {
 						l := c.ReadDotLines()
 						if cmd == "ARTICLE" {
-							_, l = splitArticle(l)
+							var h []string
+							if h, l = splitArticle(l); !slices.Equal(h, wantHead) {
+								t.Errorf("%s: header %q, want %q", cmd, h, wantHead)
+							}
 						}
 						if cmd != "HDR Subject" && !slices.Equal(l, body) || cmd == "HDR Subject" && (len(l) != 1 || !strings.HasSuffix(l[0], " each time")) {
 							t.Errorf("%s: %q", cmd, l)
@@ -272,8 +282,8 @@ func TestReaderSpoolClosesEachTime(t *testing.T) {
 					c.ExpectCmd(111, "DATE")
 					if servers == 2 && cmd != "HDR Subject" { // the whole article is in the cache
 						c.ExpectCmd(220, "ARTICLE %s", id)
-						if h, b := splitArticle(c.ReadDotLines()); len(h) != len(head) || !slices.Equal(b, body) {
-							t.Errorf("ARTICLE after it: header %q, body %q, want %d header lines and %q", h, b, len(head), body)
+						if h, b := splitArticle(c.ReadDotLines()); !slices.Equal(h, wantHead) || !slices.Equal(b, body) {
+							t.Errorf("ARTICLE after it: header %q, body %q, want %q and %q", h, b, wantHead, body)
 						}
 					} else if f := filesBelow(t, s.Dir+"/spool/cache"); len(f) != 0 {
 						t.Errorf("in the cache: %q, want nothing", f)
