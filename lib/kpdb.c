@@ -30,7 +30,9 @@
  *	The database is [re]sorted when the append-account (cccccccc) field
  *	exceeds a certain value or if, on initial open, the mmmmmmmm timestamp
  *	does not match the file mtime (indicating a manual edit).  The m* field
- *	is updated on database close.
+ *	is updated on database close.  A sort that did not end (its process was
+ *	killed) is done again by the next open, or, when other processes have
+ *	the file open, by the next lookup that does not find its key.
  *
  *	The file starts with a fixed-format control line:
  *
@@ -101,6 +103,18 @@ int KPDBLookup(KPDB *kpdb, const char *key, int lockMe, int forceCheck);
 #define KPVERSION	"00.00"
 
 #define RESORT_LIMIT	128U
+
+/*
+ * A sort stores the offsets through a shared map, and a lookup reads them
+ * without a lock.  What a lookup makes of the control line holds only when
+ * its loads of the control line and of the offsets are not reordered (some
+ * processors do, arm64 for one).  No instruction on amd64.
+ */
+#if defined(__ATOMIC_ACQUIRE)
+#define KP_LOAD_FENCE()	__atomic_thread_fence(__ATOMIC_ACQUIRE)
+#else
+#define KP_LOAD_FENCE()	__sync_synchronize()
+#endif
 
 /* Never rely on a single write() for a fixed-size database update. */
 static int
@@ -395,9 +409,19 @@ KPDBReOpen(KPDB *kpdb)
 void
 KPDBReSort(KPDB *kpdb)
 {
+    uint32 aval;
+
     KPDBLockRec(kpdb, 4);		/* open sanity/sort */
     ++kpdb->kp_Lock4;
-    KPDBLookup(kpdb, "", 0, 1);		/* force remap if size changed */
+    /*
+     * Remap if the size changed.  Not by a lookup: it would sort a table
+     * that a killed sort left, and we would sort it a second time.
+     */
+    aval = strtol(kpdb->kp_MapBase + A_OFF, NULL, 16);
+    if (aval != kpdb->kp_AppendSeq) {
+	kpdb->kp_AppendSeq = aval;
+	KPDBReSize(kpdb);
+    }
     KPDBSort(kpdb);
     hflock(kpdb->kp_Fd, 4, XLOCK_UN);	/* open sanity/sort */
     --kpdb->kp_Lock4;
@@ -1086,6 +1110,8 @@ again:
 	    }
 	}
 
+	/* the lookup has sorted when it found a sort that did not end */
+	cval = strtol(kpdb->kp_MapBase + C_OFF, NULL, 16);
 	if ((uint32)cval > kpdb->kp_ResortLimit) {
 	    KPDBSort(kpdb);
 	    cval = 0;
@@ -1296,12 +1322,43 @@ KPDBValidate(KPDB *kpdb)
 
 int KPDBLookupBinary(KPDB *kpdb, const char *key, int l, int b, int e);
 
+/*
+ * KPDBSortMarked() - is the marker of a sort in the file?  Read from the
+ * file, not from the map, which on OpenBSD does not follow the writes.
+ * Without an answer the miss that asks proves nothing, and a writer would
+ * make a record that may be there: an interrupted or short read is tried
+ * again, any other failure is fatal, as that of a lock is.
+ */
+#define KP_READ_TRIES	100
+
+static int
+KPDBSortMarked(KPDB *kpdb)
+{
+    char buf[8];
+    size_t len = 0;
+    int tries = 0;
+
+    while (len < sizeof(buf)) {
+	ssize_t n = pread(kpdb->kp_Fd, buf + len, sizeof(buf) - len,
+						    C_OFF + (off_t)len);
+
+	if (n > 0) {
+	    len += (size_t)n;
+	} else if (n == 0 || errno != EINTR || ++tries >= KP_READ_TRIES) {
+	    if (n == 0)
+		errno = EIO;
+	    KPDBFatalIO(kpdb, "sort marker read");
+	}
+    }
+    return(memcmp(buf, "0FFFFFFF", sizeof(buf)) == 0);
+}
+
 int
 KPDBLookup(KPDB *kpdb, const char *key, int lockMe, int forceCheck)
 {
     int l = strlen(key);
     int found;
-    int sortWaited = 0;
+    char ctl[C_OFF + 8 - A_OFF];	/* aaaaaaaa mmmmmmmm cccccccc */
 
 again:
     found = -1;
@@ -1328,6 +1385,9 @@ again:
      */
 
     if (found < 0) {
+	/* the control line before the search, for the check of a miss */
+	memcpy(ctl, kpdb->kp_MapBase + A_OFF, sizeof(ctl));
+	KP_LOAD_FENCE();
 	found = KPDBLookupBinary(
 	    kpdb, 
 	    key,
@@ -1390,24 +1450,52 @@ again:
     }
 
     /*
-     * A miss while a sort rewrites the offsets proves nothing: the sort
+     * A miss while a sort rewrites the offsets proves nothing: a table half
+     * rewritten sends the binary search the wrong way (D-117).  The sort
      * (all callers hold the append lock, offset 4) leaves the C counter at
-     * the "needs sort" value from its first step to its last, and a table
-     * half rewritten sends the binary search the wrong way (D-117).  Wait
-     * for the append lock, which is free when the sort is over, and search
-     * again once.  A process that holds the lock itself is the sorter or
-     * the writer behind it: nothing to wait for.  Only the marker means a
-     * sort: a counter just past the limit stays so until the next write
-     * sorts, and the search scans that unsorted tail anyway, so a miss
-     * then is real and must not wait on every writer.
+     * the "needs sort" value from its first step to its last, then sets it
+     * to 0, and every append bumps the A counter.  So the control line shows
+     * a sort that ran during the search, also one that began and ended in
+     * it: only a sort with nothing new to sort can leave the line as it
+     * was, and that one stores the offsets that were there (but see D-585:
+     * a writer killed before it bumped the A counter).  After a remap
+     * (forceCheck < 0) an A counter that has moved on means that records,
+     * and a sort of them, came after the map was made.
+     *
+     * In these cases search again with the append lock, which is free when
+     * the sort is over.  A counter just past the limit is none of them: it
+     * stays so until the next write sorts, and the search scans that
+     * unsorted tail anyway, so a miss then is real and must not wait on
+     * every writer.  If the lock fails, the miss stands.
+     *
+     * With the append lock held, by us or by the writer that called us, no
+     * other process sorts.  A marker that is there all the same is from a
+     * sort whose process was killed (D-572): sort again and search again.
+     * When the map is not complete the remap below comes first, and its
+     * lookup sorts.
      */
-    if (found < 0 && kpdb->kp_Lock4 == 0 && sortWaited == 0 &&
-	strncmp(kpdb->kp_MapBase + C_OFF, "0FFFFFFF", 8) == 0
-    ) {
-	sortWaited = 1;
-	if (hflock(kpdb->kp_Fd, 4, XLOCK_EX) == 0) {
+    if (found < 0) {
+	uint32 aval;
+	int marked;
+
+	KP_LOAD_FENCE();
+	aval = strtol(kpdb->kp_MapBase + A_OFF, NULL, 16);
+	marked = (strncmp(kpdb->kp_MapBase + C_OFF, "0FFFFFFF", 8) == 0);
+
+	if (kpdb->kp_Lock4 != 0) {
+	    if (marked && aval == kpdb->kp_AppendSeq && KPDBSortMarked(kpdb)) {
+		KPDBSort(kpdb);
+		goto again;
+	    }
+	} else if ((marked ||
+		    memcmp(ctl, kpdb->kp_MapBase + A_OFF, sizeof(ctl)) != 0 ||
+		    (forceCheck < 0 && aval != kpdb->kp_AppendSeq)) &&
+		   hflock(kpdb->kp_Fd, 4, XLOCK_EX) == 0
+	) {
+	    kpdb->kp_Lock4 = 1;
+	    found = KPDBLookup(kpdb, key, 0, 0);
+	    kpdb->kp_Lock4 = 0;
 	    hflock(kpdb->kp_Fd, 4, XLOCK_UN);
-	    goto again;
 	}
     }
 
@@ -1677,6 +1765,7 @@ KPDBSort(KPDB *kpdb)
      */
     if (KPDBWriteAt(kpdb->kp_Fd, "0FFFFFFF", 8, C_OFF) < 0)
 	KPDBFatalIO(kpdb, "resort marker write");
+    __sync_synchronize();	/* no lookup sees an offset before the marker */
 
     /*
      * Store the offsets through a writable mapping of the file: one
@@ -1689,7 +1778,9 @@ KPDBSort(KPDB *kpdb)
      *
      * An interrupted sort is safe as before: the marker written above
      * stays until the last step, so the next open sorts again whatever
-     * part of the offsets is stored.
+     * part of the offsets is stored.  While other processes have the file
+     * open an open does not sort: then the next lookup that misses does,
+     * see KPDBLookup().
      *
      * If the file cannot be mapped for writing, store them one by one.
      * On OpenBSD always: it has no unified buffer cache (D-171), so a
@@ -1738,6 +1829,7 @@ KPDBSort(KPDB *kpdb)
 		KPDBFatalIO(kpdb, "sort offset sync");
 	    xunmap(wmap, kpdb->kp_MapSize);
 	}
+	__sync_synchronize();	/* nor the marker cleared before an offset */
     }
     {
 	char buf[10];
