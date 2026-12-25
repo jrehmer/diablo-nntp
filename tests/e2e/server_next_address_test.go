@@ -44,6 +44,14 @@ func holdPort(t *testing.T, port int) (int, func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if l.Addr().(*net.TCPAddr).Port == port { // the port that is to be held: take another one
+		l2, err := net.Listen("tcp", "127.0.0.1:0")
+		l.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		l = l2
+	}
 	defer l.Close()
 	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}, Timeout: 10 * time.Second,
 		// for a port with old connections in TIME_WAIT
