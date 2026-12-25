@@ -714,15 +714,21 @@ func TestKPDBLockInterrupted(t *testing.T) {
 // shim, for dactive.kp only): the worst case is a torn read. The first
 // version of this branch (a7cfecc) made every record lock failure fatal, so
 // GROUP ended the reader process and its connections. On main the result
-// was not checked at all, so this passes there.
+// was not checked at all, so this passes there. The fault begins when the
+// reader has the file open: no program opens it without its lock (D-255).
 func TestKPDBReadLockFailureKeepsReader(t *testing.T) {
 	so := lockFaultShim(t)
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true})
-	s.Env = append(s.Env, lockFaultEnv(so), "LOCKFAULT=enolck", "LOCKFAULT_FILE=dactive.kp")
+	on := filepath.Join(s.Dir, "lockfault-on")
+	s.Env = append(s.Env, lockFaultEnv(so), "LOCKFAULT=enolck", "LOCKFAULT_FILE=dactive.kp", "LOCKFAULT_ON="+on)
 	_, port, _ := strings.Cut(s.Addr, ":")
 	startReader(t, s, "[127.0.0.1]:"+port)
 
 	r := s.Reader(t)
+	r.ExpectCmd(211, "GROUP e2e.test")
+	if err := os.WriteFile(on, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 2; i++ {
 		r.ExpectCmd(211, "GROUP e2e.test")
 	}
@@ -733,7 +739,8 @@ func TestKPDBReadLockFailureKeepsReader(t *testing.T) {
 // database cannot be taken (ENOLCK from the injector), a write stops with an
 // error and leaves the file alone. Fails before the fix: the result was not
 // checked and the write went on without the lock (where two writers can hand
-// out one article number twice), and dkp exited 0.
+// out one article number twice), and dkp exited 0. The first two locks, those of
+// the open, are spared: without them dkp does not open the file (D-255).
 func TestKPDBLockFailureStops(t *testing.T) {
 	so := lockFaultShim(t)
 	dkp := filepath.Join(bin(t), "dkp")
@@ -750,7 +757,7 @@ func TestKPDBLockFailureStops(t *testing.T) {
 				t.Fatal(err)
 			}
 			cmd := exec.Command(dkp, "-w", db, tc.key, tc.tokval)
-			cmd.Env = append(os.Environ(), lockFaultEnv(so), "LOCKFAULT=enolck")
+			cmd.Env = append(os.Environ(), lockFaultEnv(so), "LOCKFAULT=enolck", "LOCKFAULT_SKIP=2")
 			out, err := cmd.CombinedOutput()
 			if err == nil {
 				t.Errorf("dkp -w %s %s exited 0 without its lock:\n%s", tc.key, tc.tokval, out)
