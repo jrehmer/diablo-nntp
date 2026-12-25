@@ -257,6 +257,7 @@ static int ReaderSlotsUsed(void);
 static int FeedMayConnect(void);
 static int SlotForNew(void);
 static int DnsQDispatch(DnsQList *ql);
+static void DnsQExpire(DnsQList *ql, double now);
 static int SlotQWatch(fd_set *rfds);
 static void SlotQGone(fd_set *rfds);
 static void CloseQueuedFds(void);
@@ -1474,8 +1475,10 @@ main(int ac, char **av)
 			    /*
 			     * A slot and a worker that became free in this
 			     * pass are for a reader that waits, not for a
-			     * new client.
+			     * new client.  Not for a login that has waited
+			     * too long.
 			     */
+			    DnsQExpire(&DnsQAuth, MonoMs());
 			    if (!PausedCount && DnsQDispatch(&DnsQAuth))
 				DnsQDispatch(&SlotQ);
 			    /*
@@ -2060,6 +2063,8 @@ TrySendDns(int fd, struct sockaddr_in *rsin, DnsRes *dres)
 	 */
 	best->d_NoSlot = (dres == NULL &&
 			    (SlotQ.ql_Head != NULL || !SlotForNew()));
+	best->d_FeedLogin = (dres != NULL && (dres->dr_Flags & DF_FEEDONLY) &&
+			    dres->dr_ResultFlags != DR_SESSEXIT_RPT);
 	if (!best->d_NoSlot)
 	    ++NumActive;
 	++NumPending;
@@ -3210,13 +3215,29 @@ ReaderSlotsUsed(void)
  * waits for a DNS worker, and only until half of the workers (rounded up) are
  * busy: the others stay in the listen backlog, and logins find a worker.  With
  * readerdns 1 that is the only worker, and a login waits for the lookup.
+ *
+ * A feed that logs in has handed its connection back and is not in d_Count
+ * until the DNS worker has answered, but it keeps its place.
  */
 static int
 FeedMayConnect(void)
 {
-    return(NumPending * 2 < NumDnsForks && DnsQAuth.ql_Head == NULL &&
-	    DnsQNew.ql_Head == NULL &&
-	    FindLeastUsedThread(THREAD_FEEDER, DOpts.ReaderThreads, 0, NULL, -1, NULL, NULL) != NULL);
+    int room = 0;
+    int i;
+
+    if (NumPending * 2 >= NumDnsForks || DnsQAuth.ql_Head != NULL ||
+	    DnsQNew.ql_Head != NULL)
+	return(0);
+    for (i = 0; i < MaxFds; ++i) {
+	ForkDesc *d = FindThread(i, -1);
+
+	if (d != NULL && d->d_Type == THREAD_FEEDER && !d->d_Dead &&
+		d->d_Count < DOpts.ReaderThreads)
+	    room += DOpts.ReaderThreads - d->d_Count;
+	else if (d != NULL && d->d_Type == THREAD_DNS && d->d_Count > 0)
+	    room -= d->d_FeedLogin;
+    }
+    return(room > 0);
 }
 
 /*
