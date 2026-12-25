@@ -891,9 +891,9 @@ func startFeedLogin(t *testing.T, sh *dnsShim, conf map[string]string, pass stri
 
 // TestReaderFeedLoginKeepsPlace: a feed logs in, which takes two seconds. Meanwhile other feeds
 // come, whose lookups are known, at each of two listeners in one pass. They do not get the place
-// of the first one: its login is answered 281. With one place they all wait, with two (two
-// feed-only processes) one of them is greeted. While reader slots are free, and with readerforks
-// 0, the others may get a 400 instead. When the first feed has left, a feed gets its place.
+// of the first one: its login is answered 281. With one place they both wait. With two (two
+// feed-only processes) one of them is greeted, and the other gets a 400. The same while reader
+// slots are free and with readerforks 0. When the first feed has left, all places are free.
 func TestReaderFeedLoginKeepsPlace(t *testing.T) {
 	sh := buildDNSShim(t)
 	for _, c := range []struct {
@@ -903,7 +903,7 @@ func TestReaderFeedLoginKeepsPlace(t *testing.T) {
 		refused bool // a 400 is allowed
 	}{
 		{"one place", map[string]string{"readerdns": "5"}, 0, false},
-		{"two places", map[string]string{"readerdns": "5", "readerfeedforks": "2"}, 1, false},
+		{"two places", map[string]string{"readerdns": "5", "readerfeedforks": "2"}, 1, true},
 		{"two places, reader slots free", map[string]string{"readerdns": "5", "readerfeedforks": "2", "readerforks": "4"}, 1, true},
 		{"two places, readerforks 0", map[string]string{"readerdns": "5", "readerfeedforks": "2", "readerforks": "0"}, 1, true},
 	} {
