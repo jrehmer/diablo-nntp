@@ -631,7 +631,11 @@ TestDoverctlCleanHierarchyGzGroupName 0.30
 TestDoverctlCleanHierarchyOneCharComponent 0.15
 TestDoverctlCleanIterChangeDuringClean 0.30
 TestDoverctlCleanKeepsOverviewTemporaries 0.91
+TestDoverctlCleanKeepsRestoreFile 0.54
 TestDoverctlCleanKeepsUnreadableOverview 0.90
+TestDoverctlCleanLateArticleAfterScan 0.09
+TestDoverctlCleanLateArticleAtRemove 3.09
+TestDoverctlCleanLateArticleTwoGroups 3.12
 TestDoverctlCleanLeavesForeignDirs 0.45
 TestDoverctlCleanMd5NumBuckets 0.30
 TestDoverctlCleanMd5OneCharDirs 0.15
@@ -657,6 +661,8 @@ TestDoverctlCleanOverFileSetUp 1.80
 TestDoverctlCleanOverFileStdoutStalled 0.20
 TestDoverctlCleanOverFileSymlink 0.10
 TestDoverctlCleanRemovesUnknownEntries 0.02
+TestDoverctlCleanRestoreCheckError 0.07
+TestDoverctlCleanRestoreNameReused 0.06
 TestDoverctlCleanShortResizeName 0.01
 TestDoverctlCleanSignalBeforeRescan 0.40
 TestDoverctlCleanSignalDuringActiveScan 1.30
