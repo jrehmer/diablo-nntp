@@ -9,6 +9,11 @@
 #
 # dreaderd_enable (bool):	Set to YES to enable dreaderd.  Default NO.
 # dreaderd_ctl (path):	diablo-ctl.  Default /news/adm/diablo-ctl.
+# dreaderd_user (str):	The user diablo-ctl and the daemon run as, for example "news".
+#			Default empty: root starts them, and the daemon changes to the
+#			user news after it has opened its port.  A daemon started as
+#			news needs mac_portacl(4) for a port below 1024: see
+#			samples/init/README.
 # dreaderd_flags (str):	Options of diablo-ctl, for example "-f /news/diablo-ctl.conf".
 
 . /etc/rc.subr
@@ -22,6 +27,7 @@ load_rc_config $name
 : ${dreaderd_enable:="NO"}
 : ${dreaderd_ctl:="/news/adm/diablo-ctl"}
 : ${dreaderd_flags:=""}
+: ${dreaderd_user:=""}
 
 extra_commands="check"
 start_cmd="dreaderd_start"
@@ -29,24 +35,34 @@ stop_cmd="dreaderd_stop"
 status_cmd="dreaderd_status"
 check_cmd="dreaderd_check"
 
+# dreaderd_run <action>: diablo-ctl, as dreaderd_user when that is set.
+dreaderd_run()
+{
+	if [ -n "${dreaderd_user}" ]; then
+		su -m "${dreaderd_user}" -c "${dreaderd_ctl} ${dreaderd_flags} $1 dreaderd"
+	else
+		${dreaderd_ctl} ${dreaderd_flags} $1 dreaderd
+	fi
+}
+
 dreaderd_start()
 {
-	${dreaderd_ctl} ${dreaderd_flags} start dreaderd
+	dreaderd_run start
 }
 
 dreaderd_stop()
 {
-	${dreaderd_ctl} ${dreaderd_flags} stop dreaderd
+	dreaderd_run stop
 }
 
 dreaderd_status()
 {
-	${dreaderd_ctl} ${dreaderd_flags} status dreaderd
+	dreaderd_run status
 }
 
 dreaderd_check()
 {
-	${dreaderd_ctl} ${dreaderd_flags} check dreaderd
+	dreaderd_run check
 }
 
 run_rc_command "$1"

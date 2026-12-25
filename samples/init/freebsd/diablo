@@ -9,6 +9,11 @@
 #
 # diablo_enable (bool):	Set to YES to enable diablo.  Default NO.
 # diablo_ctl (path):	diablo-ctl.  Default /news/adm/diablo-ctl.
+# diablo_user (str):	The user diablo-ctl and the daemon run as, for example "news".
+#			Default empty: root starts them, and the daemon changes to the
+#			user news after it has opened its port.  A daemon started as
+#			news needs mac_portacl(4) for a port below 1024: see
+#			samples/init/README.
 # diablo_flags (str):	Options of diablo-ctl, for example "-f /news/diablo-ctl.conf".
 
 . /etc/rc.subr
@@ -22,6 +27,7 @@ load_rc_config $name
 : ${diablo_enable:="NO"}
 : ${diablo_ctl:="/news/adm/diablo-ctl"}
 : ${diablo_flags:=""}
+: ${diablo_user:=""}
 
 extra_commands="check"
 start_cmd="diablo_start"
@@ -29,24 +35,34 @@ stop_cmd="diablo_stop"
 status_cmd="diablo_status"
 check_cmd="diablo_check"
 
+# diablo_run <action>: diablo-ctl, as diablo_user when that is set.
+diablo_run()
+{
+	if [ -n "${diablo_user}" ]; then
+		su -m "${diablo_user}" -c "${diablo_ctl} ${diablo_flags} $1 diablo"
+	else
+		${diablo_ctl} ${diablo_flags} $1 diablo
+	fi
+}
+
 diablo_start()
 {
-	${diablo_ctl} ${diablo_flags} start diablo
+	diablo_run start
 }
 
 diablo_stop()
 {
-	${diablo_ctl} ${diablo_flags} stop diablo
+	diablo_run stop
 }
 
 diablo_status()
 {
-	${diablo_ctl} ${diablo_flags} status diablo
+	diablo_run status
 }
 
 diablo_check()
 {
-	${diablo_ctl} ${diablo_flags} check diablo
+	diablo_run check
 }
 
 run_rc_command "$1"

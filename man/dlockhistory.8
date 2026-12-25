@@ -1,4 +1,4 @@
-.TH DLOCKHISTORY 8 "2026-10-26"
+.TH DLOCKHISTORY 8 "2026-12-25"
 .SH NAME
 dlockhistory \- keep the Diablo history hash table locked in memory
 .SH SYNOPSIS
@@ -26,7 +26,11 @@ so that history lookups don't wait for the disk.  It keeps running and
 checks every 5 seconds (\-s) whether the history file was replaced (a new inode,
 for example after
 .IR dhisexpire (8)),
-and then maps and locks the new file.
+and then maps and locks the new file.  When there is no file at the name at
+one of these checks, for example between the two
+.IR mv (1)
+commands that put another history in place, it waits until there is one.
+At the start the history must be there.
 .PP
 .IR mlock (2)
 usually needs root, so
