@@ -117,7 +117,7 @@ install bininstall: all
 
 # The owners of an installed site: show what would change, change it.
 show-owners set-owners:
-	@sh ./install-portable.sh ${.TARGET} "${PREFIX}" "" "${INSTALL_USER}" "${INSTALL_GROUP}" "${MAKENAME}" INSTALL_USER
+	@sh ./install-portable.sh ${.TARGET} "${PREFIX}" "${DESTDIR}" "${INSTALL_USER}" "${INSTALL_GROUP}" "${MAKENAME}" INSTALL_USER
 
 uninstall:
 	sh ./install-portable.sh uninstall "${PREFIX}" "${DESTDIR}" "${INSTALL_USER}" "${INSTALL_GROUP}"

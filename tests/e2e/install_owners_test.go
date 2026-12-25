@@ -118,7 +118,19 @@ func TestInstallOwnersListed(t *testing.T) {
 	}
 	before := owners(t, home)
 	// the command names what is not the default
-	command := "run as root: gmake set-owners PREFIX=" + home + " INSTALL_OWNER=" + u.Username + " INSTALL_GROUP=" + g.Name + "\n"
+	command := "run as root: gmake set-owners PREFIX=" + home
+	if u.Username != "news" {
+		command += " INSTALL_OWNER=" + u.Username
+	}
+	if g.Name != "news" {
+		command += " INSTALL_GROUP=" + g.Name
+	}
+	command += "\n"
+	// a small system without cmp
+	shim := t.TempDir()
+	if err := os.WriteFile(filepath.Join(shim, "cmp"), []byte("#!/bin/sh\necho cmp: not found >&2\nexit 127\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		mode string
 		code int
@@ -128,7 +140,15 @@ func TestInstallOwnersListed(t *testing.T) {
 		{"install", 0, []string{home + "/dbin, ", "The owners stay as they are.  To change them later, " + command, "install complete"}},
 		{"set-owners", 1, []string{"Run this as root: gmake set-owners PREFIX=" + home}},
 	} {
+		path := os.Getenv("PATH")
+		if c.mode == "show-owners" {
+			t.Setenv("PATH", shim+string(os.PathListSeparator)+path)
+		}
 		out, code := installAs(t, c.mode, home, u.Username, g.Name)
+		t.Setenv("PATH", path)
+		if strings.Contains(out, "not found") {
+			t.Errorf("%s: a program was not found\n%s", c.mode, out)
+		}
 		if code != c.code {
 			t.Errorf("%s: exit %d, want %d\n%s", c.mode, code, c.code, out)
 		}
@@ -246,14 +266,14 @@ func TestInstallOwners(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := owners(t, home)
-	for mode, want := range map[string]string{"show-owners": "To make these changes, run as root: gmake set-owners", "install": "No terminal to ask at: nothing was changed."} {
+	for mode, want := range map[string]string{"show-owners": "To make these changes, run as root: gmake set-owners", "install": "No terminal to ask at: the owners stay as they are."} {
 		out, code := installAs(t, mode, home, "news", "news")
 		if code != 0 || !strings.Contains(out, want) {
 			t.Errorf("%s: exit %d, want %q\n%s", mode, code, want, out)
 		}
 		sameOwners(t, mode, before, owners(t, home))
 	}
-	if out, code := installAs(t, "set-owners", home, "news", "daemon"); code != 1 || !strings.Contains(out, "Not possible: the account news is not in the group daemon.  Nothing was changed.") {
+	if out, code := installAs(t, "set-owners", home, "news", "daemon"); code != 1 || !strings.Contains(out, "Not possible with the group daemon: ") {
 		t.Errorf("set-owners with a group news is not in: exit %d\n%s", code, out)
 	}
 	sameOwners(t, "set-owners with another group", before, owners(t, home))
@@ -456,6 +476,124 @@ func TestInstallOwnersNotChanged(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestInstallOwnersHomeLast (D-580): while the owners change, the home directory is never owned by root
+// with a mode that keeps the user news from creating files in it.
+func TestInstallOwnersHomeLast(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root: gives files to root and to news")
+	}
+	news, err := user.Lookup("news")
+	if err != nil {
+		t.Skip(err)
+	}
+	uid, _ := strconv.Atoi(news.Uid)
+	gid, _ := strconv.Atoi(news.Gid)
+	home, shim := filepath.Join(t.TempDir(), "news"), t.TempDir()
+	seen := filepath.Join(shim, "seen")
+	if err := errors.Join(os.MkdirAll(filepath.Join(home, "dbin"), 0o755), os.Chown(home, uid, gid)); err != nil {
+		t.Fatal(err)
+	}
+	for _, prog := range []string{"chown", "chgrp", "chmod"} {
+		real, err := exec.LookPath(prog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\n" + real + " \"$@\"\nr=$?\nls -ldn '" + home + "' >> '" + seen + "'\nexit $r\n"
+		if err := os.WriteFile(filepath.Join(shim, prog), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, code := installAs(t, "set-owners", home, "news", "news"); code != 0 {
+		t.Fatalf("set-owners: exit %d\n%s", code, out)
+	}
+	b, _ := os.ReadFile(seen)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	for _, l := range lines {
+		f := strings.Fields(l)
+		if len(f) < 4 || f[2] == "0" && (!strings.HasPrefix(f[0], "drwxrwxr-t") || f[3] != news.Gid) {
+			t.Errorf("the home directory was for a moment: %s", l)
+		}
+	}
+	if len(lines) < 3 {
+		t.Errorf("only %d steps seen: %q", len(lines), lines)
+	}
+}
+
+// TestInstallOwnersRefused (D-580): what cannot work is refused before anything is changed.
+func TestInstallOwnersRefused(t *testing.T) {
+	t.Run("DESTDIR", func(t *testing.T) {
+		root := sourceRoot(t)
+		if _, err := os.Stat(filepath.Join(root, "config.mk")); err != nil {
+			t.Skip("the source tree is not configured")
+		}
+		ran := 0
+		for _, mk := range []string{"gmake", "bmake", "make"} {
+			if _, err := exec.LookPath(mk); err != nil {
+				continue
+			}
+			ran++
+			live, stage := filepath.Join(t.TempDir(), "news"), t.TempDir()
+			for _, d := range []string{live, filepath.Join(stage, live)} {
+				if err := os.MkdirAll(filepath.Join(d, "dbin"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b1, b2 := owners(t, live), owners(t, stage)
+			for _, target := range []string{"show-owners", "set-owners"} {
+				cmd := exec.Command(mk, target, "PREFIX="+live, "DESTDIR="+stage)
+				cmd.Dir = root
+				out, err := cmd.CombinedOutput()
+				if err == nil || !strings.Contains(string(out), target+" does not work with DESTDIR") {
+					t.Errorf("%s %s: %v, want an error that names DESTDIR\n%s", mk, target, err, out)
+				}
+				sameOwners(t, mk+" "+target, b1, owners(t, live))
+				sameOwners(t, mk+" "+target+" stage", b2, owners(t, stage))
+			}
+		}
+		if ran == 0 {
+			t.Skip("no make")
+		}
+	})
+	t.Run("group", func(t *testing.T) {
+		if os.Geteuid() != 0 {
+			t.Skip("needs root: gives files to root and to news")
+		}
+		news, err := user.Lookup("news")
+		if err != nil {
+			t.Skip(err)
+		}
+		uid, _ := strconv.Atoi(news.Uid)
+		other, err := user.LookupGroup("daemon")
+		if err != nil {
+			t.Skip(err)
+		}
+		// news is a member of the other group, as far as the installer can see
+		shim := t.TempDir()
+		real, err := exec.LookPath("id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(shim, "id"), []byte("#!/bin/sh\n[ \"$1\" != -Gn ] || { echo news daemon; exit 0; }\nexec "+real+" \"$@\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+		gid, _ := strconv.Atoi(other.Gid)
+		for mode, dir := range map[string]string{"set-owners": "news/dbin", "install": "news"} {
+			base := t.TempDir()
+			home := filepath.Join(base, "news")
+			if err := errors.Join(os.MkdirAll(filepath.Join(base, dir), 0o755), os.Chown(home, uid, gid)); err != nil {
+				t.Fatal(err)
+			}
+			before := owners(t, home)
+			if out, code := installAs(t, mode, home, "news", "daemon"); code != 1 || !strings.Contains(out, "Not possible with the group daemon") {
+				t.Errorf("%s: exit %d, want 1 and the reason\n%s", mode, code, out)
+			}
+			sameOwners(t, mode, before, owners(t, home))
+		}
+	})
 }
 
 // TestInstallConfigLinkKept: a configuration file is a symbolic link into samples/, as old installs made

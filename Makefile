@@ -257,7 +257,7 @@ install bininstall uninstall: all
 
 # The owners of an installed site: show what would change, change it.
 show-owners set-owners:
-	@sh ./install-portable.sh "$@" "$(PREFIX)" "" \
+	@sh ./install-portable.sh "$@" "$(PREFIX)" "$(DESTDIR)" \
 	  "$(INSTALL_OWNER)" "$(INSTALL_GROUP)" "$(MAKENAME)"
 
 # Maintenance

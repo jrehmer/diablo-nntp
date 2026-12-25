@@ -14,6 +14,10 @@ ownervar=${7:-INSTALL_OWNER}	# its variable for the owner
 case "$mode" in install|bininstall|uninstall|show-owners|set-owners) ;; *) echo "Unknown action: $mode" >&2; exit 2 ;; esac
 case "$prefix" in /*) ;; *) echo "PREFIX must be absolute" >&2; exit 2 ;; esac
 case "$prefix" in /) echo "PREFIX must not be /" >&2; exit 2 ;; esac
+case "$mode:$destdir" in show-owners:?*|set-owners:?*)
+    echo "$mode does not work with DESTDIR: it is only for an installed site.  Nothing was changed.  Run it again without DESTDIR." >&2
+    exit 2 ;;
+esac
 case "$destdir" in ''|/*) ;; *) echo "DESTDIR must be absolute" >&2; exit 2 ;; esac
 prefix=${prefix%/}
 destdir=${destdir%/}
@@ -276,6 +280,10 @@ compare() {
     listing="$listing$settings"
 }
 
+# same <file> <file>: true if they have the same contents.  Not with cmp: a small system
+# may not have it.
+same() { [ "$(cksum < "$1")" = "$(cksum < "$2")" ]; }
+
 # look_first: what may stop working, or stays open, after the change.
 look_first() {
     hints=""
@@ -308,12 +316,12 @@ END
     for f in "$root"/log/*.log "$root"/dhistory "$root"/dhistory.* "$root"/dactive.kp "$root"/dhosts.cache "$root"/cache.* \
 	"$root"/feedstats "$root"/pcommit.cache "$root"/spam.*.cache "$root"/dexpover.dat "$root"/.*lock "$root"/.dexpireover; do
 	if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(ownerof "$f")" = root ]; then
-	    hint "$f is owned by root, so the daemons cannot write to it:$nl      chown $owner:$group $f"
+	    hint "$f is owned by root, so the daemons cannot write to it.$nl    If a cron job of root uses it, run that job as $owner first.  Then run:$nl      chown $owner:$group $f"
 	fi
     done
     # Linux: with 2, only its owner can open a file there with O_CREAT, not even root
     if [ "$(cat /proc/sys/fs/protected_regular 2>/dev/null)" = 2 ]; then
-	hint "On this system root can then no longer save the settings files in $root with some$nl    editors, nor add to them with >>: Linux refuses that (fs.protected_regular is 2).$nl    Edit them as $owner."
+	hint "On this system root can then no longer open some files that are owned by $owner in $root:$nl    Linux refuses that (fs.protected_regular is 2).  Diablo's programs and scripts then fail$nl    when root runs them.  Run them as $owner, also from cron.  Root can also no longer save$nl    the settings files with some editors, nor add to them with >>.  Edit them as $owner."
     fi
     oldifs=$IFS; IFS=$nl
     for f in $links; do
@@ -325,7 +333,7 @@ END
     if [ -f "$f" ] && [ ! -L "$f" ] && [ -n "$(sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$f" 2>/dev/null)" ]; then
 	hint "$f exists.  Check its contents${asked:+ before you answer}."
     fi
-    if [ -f "$root/adm/diablo-ctl" ] && ! cmp -s samples/adm/diablo-ctl "$root/adm/diablo-ctl"; then
+    if [ -f "$root/adm/diablo-ctl" ] && ! same samples/adm/diablo-ctl "$root/adm/diablo-ctl"; then
 	hint "$root/adm/diablo-ctl is not the new version.  Move diablo-ctl.new over it:$nl    only the new one checks who can change diablo-ctl.conf."
     fi
 }
@@ -358,8 +366,13 @@ later() {
     echo "$c"
 }
 
-# group_ok: news can write to the home directory as a member of its group.
+# group_ok: news can write to the home directory as a member of its group.  Daemons that
+# root starts, and all that diablo-ctl runs as news, are only in the group news.
 group_ok() {
+    if [ "$owner" = news ] && [ "$group" != news ]; then
+	echo "Not possible with the group $group: the daemons run in the group news only, so they could not create files in $root.  Nothing was changed.  Use INSTALL_GROUP=news."
+	return 1
+    fi
     case " $(id -Gn "$owner" 2>/dev/null) " in *" $group "*) return 0 ;; esac
     echo "Not possible: the account $owner is not in the group $group.  Nothing was changed."
     return 1
@@ -437,7 +450,9 @@ change_owners() {
 	    fi
 	    err=$(own_file "$f" "$m" "$inplace") || failed="$failed Failed: $f: $err$nl"
 	else
-	    err=$( { chown -h root "$f" && chgrp -h "$group" "$f" &&
+	    # the home directory gets its owner last, so that news can create files in it all the time
+	    err=$( { if [ "$f" = "$root/." ]; then chgrp "$group" "$f" && chmod "$m" "$f"; fi &&
+		chown -h root "$f" && chgrp -h "$group" "$f" &&
 		if [ "$m" != - ] && [ ! -L "$f" ]; then chmod "$m" "$f"; fi; } 2>&1) ||
 		failed="$failed Failed: ${f%/.}: $err$nl"
 	fi
@@ -505,11 +520,11 @@ owners_for_install() {
 		read -r answer || answer=""
 		case $answer in
 		    [Yy]|[Yy][Ee][Ss])
-			change_owners && echo "Done: all owners and modes in the list are changed." || : ;;
+			if change_owners; then echo "Done: all owners and modes in the list are changed."; else incomplete=yes; fi ;;
 		    *) echo "The owners stay as they are.  To change them later, run as root: $(later)" ;;
 		esac
 	    else
-		echo "No terminal to ask at: nothing was changed.  To make these changes, run as root: $(later)"
+		echo "No terminal to ask at: the owners stay as they are.  To make these changes, run as root: $(later)"
 	    fi
 	    echo
 	fi
@@ -533,6 +548,7 @@ if [ "$mode" != uninstall ]; then
     done
     [ -n "$built" ] || { echo "No programs in dbin/: build first (make), then install" >&2; exit 1; }
     make_data_dir "$root"
+    incomplete=no
     [ -n "$destdir" ] || owners_for_install
     for dir in dbin samples samples/adm samples/feeder samples/feeder+reader samples/reader \
         samples/init samples/init/systemd samples/init/freebsd samples/init/smf samples/init/sysv \
@@ -626,6 +642,10 @@ if [ "$mode" != uninstall ]; then
             copy_file "$src" "$dst" "$bits"
         fi
     done
+    if [ $incomplete = yes ]; then
+	echo "The files are installed in $root, but not all owners were changed: see above.  Run as root: $(later)" >&2
+	exit 1
+    fi
     echo "$mode complete: $root"
 else
     [ -d "$root" ] || { echo "Nothing to uninstall: $root"; exit 0; }
