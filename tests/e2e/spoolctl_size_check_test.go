@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -321,6 +322,41 @@ func TestSpoolCtlKeeptimeRefused(t *testing.T) {
 			if err != nil || !strings.Contains(out, "SPOOL keeptime : "+tc.want+"\n") {
 				t.Errorf("keeptime %s: want %s seconds: %v\n%s", tc.value, tc.want, err, out)
 			}
+		})
+	}
+}
+
+// TestSpoolCtlKeeptimeLimit (D-581): the largest keeptime is the largest C long (on the systems
+// Diablo runs on it is as large as an int of Go), also as the sum of several parts. One second
+// more is refused. Before, the sum became negative, and dexpire removed what it could.
+func TestSpoolCtlKeeptimeLimit(t *testing.T) {
+	const limit, day, old = int64(math.MaxInt), 86400, 24 * 60
+	for _, value := range []string{
+		fmt.Sprintf("%d", limit),
+		fmt.Sprintf("%ds", limit),
+		fmt.Sprintf("%dd%ds", limit/day, limit%day),
+		fmt.Sprintf("%ds8m8m63s", limit-1023),
+	} {
+		t.Run("is "+value, func(t *testing.T) {
+			s, dirs := spoolValueSite(t, "keeptime "+value, "maxcross 10", 7*old, 6*old, 20)
+			out, err := s.TryRun("dexpire", "-a", "-h0", "-d4")
+			if gone := missingDirs(dirs); err != nil || len(gone) > 0 ||
+				!strings.Contains(out, fmt.Sprintf("SPOOL keeptime : %d\n", limit)) {
+				t.Errorf("keeptime %s: want %d seconds and no directory gone: %v, gone: %v\n%s", value, limit, err, gone, out)
+			}
+		})
+	}
+	for _, value := range []string{
+		fmt.Sprintf("%d", uint64(limit)+1),
+		fmt.Sprintf("%ds1s", limit),
+		fmt.Sprintf("%dd", limit/day+1),
+		fmt.Sprintf("%dd%ds", limit/day, limit%day+1),
+		// each of the last three parts is lost when they are added to a double
+		fmt.Sprintf("%ds8m8m64s", limit-1023),
+	} {
+		t.Run("above "+value, func(t *testing.T) {
+			s, dirs := spoolValueSite(t, "keeptime "+value, "maxcross 10", 7*old, 6*old, 20)
+			refusedSpoolValue(t, s, dirs, "keeptime", value, 2, badLarge)
 		})
 	}
 }

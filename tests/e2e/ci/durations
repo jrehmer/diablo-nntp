@@ -1380,6 +1380,7 @@ TestSpoolCtlDontstoreWithoutSpools 0.04
 TestSpoolCtlErrorNamesFile 0.05
 TestSpoolCtlFaultyOpenConnection 92
 TestSpoolCtlIncomplete 45.00
+TestSpoolCtlKeeptimeLimit 0.10
 TestSpoolCtlKeeptimeRefused 0.12
 TestSpoolCtlNewObjectOpenConnection 40
 TestSpoolCtlObjectNotThere 32
