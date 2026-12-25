@@ -255,8 +255,8 @@ func TestDexpireoverCompressLargeFile(t *testing.T) {
 		t.Errorf("OVER changed:\nbefore %q\nafter  %q", rows, got)
 	}
 	s.Proc.Stop()
-	if _, err := os.Lstat(data); err != nil {
-		t.Fatal(err)
+	if got, err := os.ReadFile(data); err != nil || len(got) != 64<<20+1 || !bytes.HasPrefix(got, raw) {
+		t.Errorf("the plain file over 64 MiB was changed: %d bytes (%v)", len(got), err)
 	}
 	grow(64 << 20)
 	s.Run(t, "dexpireover", "-y", "-z", "-v")
@@ -380,7 +380,8 @@ func compressAfterInterrupt(t *testing.T, shim, layout string, more int) {
 // again. Setup: a reader with two articles per data file (e2) and five articles with few and short
 // headers in e2e.test. The first data file holds only article 1, as there is no article 0; it is a
 // day old, dreaderd is stopped, and the test checks that the file is under 256 bytes.
-// `dexpireover -y -z -v` compresses it. Expected: OVER gives the same five rows as before, and
+// `dexpireover -y -z -v` compresses it, first made longer to 255 and to 256 bytes with bytes that
+// no row uses, then as it was. Expected each time: OVER gives the same five rows as before, and
 // STAT 1 gets 223; then `dexpireover -a -R -v` exits 0, the file is plain again, and OVER still
 // gives the same rows.
 func TestDexpireoverCompressShortFile(t *testing.T) {
@@ -411,10 +412,16 @@ func TestDexpireoverCompressShortFile(t *testing.T) {
 	if err != nil || len(raw) == 0 || len(raw) >= 256 {
 		t.Fatalf("first data file: %d bytes, want 1 to 255 (%v)", len(raw), err)
 	}
-	ageFile(t, data)
-
-	expireOver(t, s, "-y", "-z", "-v")
-	checkCompressed(t, s, data, raw, rows)
+	for _, size := range []int{255, 256, len(raw)} {
+		if err := os.Remove(data + ".gz"); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		want := append(bytes.Clone(raw), make([]byte, size-len(raw))...)
+		writeOver(t, data, want)
+		ageFile(t, data)
+		expireOver(t, s, "-y", "-z", "-v")
+		checkCompressed(t, s, data, want, rows)
+	}
 
 	expireOver(t, s, "-a", "-R", "-v")
 	if got, err := os.ReadFile(data); err != nil || !bytes.Equal(got, raw) {
