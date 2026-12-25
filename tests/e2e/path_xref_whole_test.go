@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-while/nntp-testkit/client"
+	"github.com/go-while/nntp-testkit/fakeserver"
 )
 
 // countedLine returns start, then elem (a format for a number) with 0, 1, 2 and so on, cut so that
@@ -201,5 +203,73 @@ func TestLocalspoolPathXrefWhole(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestReaderPathXrefBareLF: a Path or Xref line that ends in a bare LF, with a line of only a dot
+// behind it, which is data there and not stuffed (RFC 3977 3.1.1): ARTICLE and HEAD by Message-ID
+// give both lines with the line ends they came with, from the spool server and from the cache.
+// With a CRLF in the place of the bare LF the dot would end the reply. A Subject line with the
+// same bytes, in which dreaderd changes nothing, is the control.
+func TestReaderPathXrefBareLF(t *testing.T) {
+	for _, cache := range []string{"off", "on"} {
+		for _, name := range []string{"Path", "Xref", "Subject"} {
+			t.Run("cache "+cache+", "+name, func(t *testing.T) {
+				id := msgID(t)
+				header := func(path, xref string) string {
+					var b strings.Builder
+					for _, l := range [][2]string{{"Path", path + "e2e.peer!not-for-mail"}, {"Xref", xref + " e2e.test:1"}, {"Subject", "bare LF"}} {
+						b.WriteString(l[0] + ": " + l[1])
+						if l[0] == name {
+							b.WriteString("\n.")
+						}
+						b.WriteString("\r\n")
+					}
+					return b.String() + "From: E2E Test <e2e@example.invalid>\r\nNewsgroups: e2e.test\r\nMessage-ID: " + id +
+						"\r\nDate: Thu, 26 Nov 2026 20:00:00 +0000\r\n"
+				}
+				const body = "\r\nbody\r\nlast\r\n"
+				var asked atomic.Int32
+				spool := fakeserver.New(t, fakeserver.Options{Handler: func(c *fakeserver.Conn) {
+					for {
+						line, err := c.ReadLine()
+						if err != nil {
+							return
+						}
+						if f := strings.Fields(line); len(f) < 2 || !strings.EqualFold(f[0], "article") {
+							_ = c.WriteLines("500 unknown command")
+							continue
+						}
+						asked.Add(1)
+						if _, err := c.Raw().Write([]byte("220 0 " + id + "\r\n" + header("", "spool.example.test") + body + ".\r\n")); err != nil {
+							return
+						}
+					}
+				}})
+				s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readercache": cache}})
+				c := dialRaw(t, s.Addr)
+				want := header(PathHost+"!", PathHost)
+				for _, r := range []struct{ cmd, code, want string }{
+					{"ARTICLE", "220 ", want + body}, // fills the cache
+					{"ARTICLE", "220 ", want + body},
+					{"HEAD", "221 ", want},
+				} {
+					fmt.Fprintf(c.c, "%s %s\r\n", r.cmd, id)
+					if st := c.line(); !strings.HasPrefix(st, r.code) {
+						t.Fatalf("%s: %q, want %s", r.cmd, st, r.code)
+					}
+					if raw, ok := rfcBlock(c.r, 1<<20); !ok || string(raw) != r.want {
+						t.Fatalf("%s: %q (ended %v), want %q", r.cmd, raw, ok, r.want)
+					}
+				}
+				fmt.Fprintf(c.c, "DATE\r\n")
+				if st := c.line(); !strings.HasPrefix(st, "111 ") {
+					t.Errorf("DATE after the articles: %q, want 111", st)
+				}
+				if n, want := asked.Load(), map[string]int32{"off": 3, "on": 1}[cache]; n != want {
+					t.Errorf("%d ARTICLE commands at the spool server, want %d", n, want)
+				}
+			})
+		}
 	}
 }

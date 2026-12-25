@@ -855,14 +855,6 @@ NNSpoolResponse2(Connection *conn)
 		!sreq->sr_CConn->co_Auth.dr_VServerDef->vs_NoXrefHostUpdate &&
 		ch == 'x' && strncasecmp(buf, "Xref:", 5) == 0) {
 	    char *ptr;
-	    int l;
-
-	    /*
-	     * The len includes the trailing \n converted to a \0
-	     */
-	    l = len - 2;
-	    while (l > 5 && (buf[l] == '\r' || buf[l] == '\n'))
-		l--;
 
 	    ptr = buf + 5;
 	    while (isspace((unsigned char)*ptr))
@@ -872,17 +864,14 @@ NNSpoolResponse2(Connection *conn)
 	    while (isspace((unsigned char)*ptr))
 		ptr++;
 	    if (*ptr) {
-		l = (buf + l) - ptr + 1;
-		if (l < 0)
-		    l = 0;
+		buf[len-1] = '\n';	/* the \0 that MBReadLine() put there */
 
 		switch(sreq->sr_CConn->co_ArtMode) {
 		    case COM_HEAD:
 		    case COM_ARTICLE:
-			/* the rest of the line goes out whole, whatever its length */
+			/* the rest of the line goes out as it came, its line end too */
 			MBPrintf(&sreq->sr_CConn->co_ArtBuf, "Xref: %s ", vserver);
-			MBWrite(&sreq->sr_CConn->co_ArtBuf, ptr, l);
-			MBWrite(&sreq->sr_CConn->co_ArtBuf, "\r\n", 2);
+			MBWrite(&sreq->sr_CConn->co_ArtBuf, ptr, buf + len - ptr);
 			break;
 		}
 		doneconn = 1;
@@ -892,15 +881,7 @@ NNSpoolResponse2(Connection *conn)
 		!sreq->sr_CConn->co_Auth.dr_VServerDef->vs_NoReadPath &&
 			ch == 'p' && strncasecmp(buf, "Path:", 5) == 0) {
 	    char *ptr;
-	    int l;
 	    int vsl = strlen(vserver);
-
-	    /*
-	     * The len includes the trailing \n converted to a \0
-	     */
-	    l = len - 2;
-	    while (l > 5 && (buf[l] == '\r' || buf[l] == '\n'))
-		l--;
 
 	    ptr = buf + 5;
 	    while (isspace((unsigned char)*ptr))
@@ -908,17 +889,14 @@ NNSpoolResponse2(Connection *conn)
 	    if (*ptr && (strncmp(vserver, ptr, vsl) ||
 			 ((ptr[vsl] != '\0') &&
 			  (ptr[vsl] != '!')))) {
-		l = (buf + l) - ptr + 1;
-		if (l < 0)
-		    l = 0;
+		buf[len-1] = '\n';	/* the \0 that MBReadLine() put there */
 
 		switch(sreq->sr_CConn->co_ArtMode) {
 		    case COM_HEAD:
 		    case COM_ARTICLE:
-			/* the rest of the line goes out whole, whatever its length */
+			/* the rest of the line goes out as it came, its line end too */
 			MBPrintf(&sreq->sr_CConn->co_ArtBuf, "Path: %s!", vserver);
-			MBWrite(&sreq->sr_CConn->co_ArtBuf, ptr, l);
-			MBWrite(&sreq->sr_CConn->co_ArtBuf, "\r\n", 2);
+			MBWrite(&sreq->sr_CConn->co_ArtBuf, ptr, buf + len - ptr);
 			break;
 		}
 		doneconn = 1;

@@ -705,10 +705,9 @@ DumpArticleFromCache(Connection *conn, const char *map, int size, int grpIter, a
 		ptr++;
 	    /* ptr should point to first group name */
 	    if (ptr < eol) {
-		/* the rest of the line goes out whole, whatever its length */
+		/* the rest of the line goes out as it came, its line end too */
 		MBPrintf(&conn->co_TMBuf, "Xref: %s ", vserver);
-		MBWrite(&conn->co_TMBuf, ptr, eol - ptr);
-		MBWrite(&conn->co_TMBuf, "\r\n", 2);
+		MBWrite(&conn->co_TMBuf, ptr, map + i - ptr);
 		yes = 0;	/* the line is written */
             }
 
@@ -725,10 +724,9 @@ DumpArticleFromCache(Connection *conn, const char *map, int size, int grpIter, a
 	    if (ptr < eol && (eol - ptr <= vsl ||
 				strncmp(vserver, ptr, vsl) ||
 				ptr[vsl] != '!')) {
-		/* the rest of the line goes out whole, whatever its length */
+		/* the rest of the line goes out as it came, its line end too */
 		MBPrintf(&conn->co_TMBuf, "Path: %s!", vserver);
-		MBWrite(&conn->co_TMBuf, ptr, eol - ptr);
-		MBWrite(&conn->co_TMBuf, "\r\n", 2);
+		MBWrite(&conn->co_TMBuf, ptr, map + i - ptr);
 		yes = 0;	/* the line is written */
             }
 	}
