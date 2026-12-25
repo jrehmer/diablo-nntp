@@ -468,6 +468,38 @@ func TestReaderFeedControlLongLine(t *testing.T) {
 	}
 }
 
+// TestReaderFeedControlLargeHeaders: a control message goes to its one control group, so only that
+// group counts for the size of its overview record, however many are in its Newsgroups line: a
+// newgroup whose headers end 1 KiB below the limit is taken, executed and listed.
+func TestReaderFeedControlLargeHeaders(t *testing.T) {
+	groups := []string{"control.newgroup", "e2e.test"}
+	for i := range 100 {
+		groups = append(groups, fmt.Sprintf("e2e.carried.%03d", i))
+	}
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: groups,
+		Config: map[string]string{"readermaxartsize": "2m"}, Files: map[string]string{"dcontrol.ctl": "newgroup:*:*:doit\n"}})
+	a := controlArticle(t, "newgroup e2e.fresh", "body")
+	for i := range a {
+		if strings.HasPrefix(a[i], "Newsgroups: ") {
+			a[i] = "Newsgroups: " + strings.Join(groups[1:], ",")
+		}
+	}
+	id := headerValue(a, "Message-ID")
+	fill := 512<<10 - 1024 - len(strings.Join(a, "\r\n")) - len("X-Long: \r\n\r\n")
+	p := s.dialFrom(t, PeerIP)
+	p.ExpectCmd(335, "IHAVE %s", id)
+	p.MustSend(client.Stuff(append([]string{"X-Long: " + numberedLine(fill)}, a...)))
+	p.ExpectStatus(235, "IHAVE of the newgroup")
+	testkit.WaitFor(t, 10*time.Second, "the new group e2e.fresh", func() bool { return kpFields(t, s, "e2e.fresh") != nil })
+	c := s.Reader(t)
+	waitCount(t, c, "control.newgroup", 1)
+	c.ExpectCmd(224, "OVER 1")
+	if l := c.ReadDotLines(); len(l) != 1 || !strings.Contains(l[0], id) {
+		t.Errorf("OVER 1 in control.newgroup: %d lines, want the message", len(l))
+	}
+}
+
 // TestReaderLongLineLimitNamed: the log names the limit in force and the option that sets it: the
 // larger one for a feed and for a spool server. The post log has the Message-ID of a refused post
 // only when that header came before the line that was too long.
@@ -496,6 +528,46 @@ func TestReaderLongLineLimitNamed(t *testing.T) {
 			}
 		})
 	}
+	t.Run("below 1 MiB", func(t *testing.T) { // the limit is 1 MiB all the same
+		long := numberedLine(2 << 20)
+		spool := fakeserver.New(t, fakeserver.Options{Handler: fakeserver.LineHandler(func(_ *fakeserver.Conn, line string) ([]string, bool) {
+			f := strings.Fields(line)
+			switch {
+			case len(f) < 2 || !strings.EqualFold(f[0], "article"):
+				return []string{"500 unknown command"}, false
+			case strings.Contains(f[1], "status"):
+				return []string{"220 0 " + long}, false
+			}
+			return []string{"220 0 article " + f[1], "Path: a!b", "Newsgroups: e2e.test", "Message-ID: " + f[1], "", long, "."}, false
+		})})
+		s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readermaxartsize": "512k", "feedermaxartsize": "512k"}})
+		defer keepBusy(t, s)()
+		c := s.Reader(t)
+		c.ExpectCmd(340, "POST")
+		c.MustSend(requeuePostHead(msgID(t), "long line") + long + "\r\n.\r\n")
+		c.ExpectStatus(441, "POST with a line of 2 MiB")
+		p, id := s.dialFrom(t, PeerIP), msgID(t)
+		p.ExpectCmd(335, "IHAVE %s", id)
+		p.MustSend(client.Stuff(newArticle(id, "e2e.test", "long line", long)))
+		p.ExpectStatus(437, "IHAVE with a line of 2 MiB")
+		c.Deadline = 40 * time.Second
+		for _, id := range []string{"<status@example.com>", "<article@example.com>"} {
+			if code, _ := c.Cmd("ARTICLE %s", id); code == 220 {
+				c.ReadDotLines()
+			}
+		}
+		log := generalLog(s)
+		for _, want := range []string{
+			"post refused: a line longer than 1048576 bytes (the minimum, a larger readermaxartsize in diablo.config raises it)",
+			id + " refused: a line longer than 1048576 bytes (the minimum, a larger feedermaxartsize in diablo.config raises it)",
+			"<status@example.com> has a line longer than 1048576 bytes, closing it (limit for a line before the article)",
+			"<article@example.com> has a line longer than 1048576 bytes, closing it (the minimum, a larger feedermaxartsize in diablo.config raises it)",
+		} {
+			if !strings.Contains(log, want) {
+				t.Errorf("no log line with %q", want)
+			}
+		}
+	})
 	t.Run("post log", func(t *testing.T) {
 		_, spool := spoolStore(t)
 		s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readermaxartsize": "2m"}})

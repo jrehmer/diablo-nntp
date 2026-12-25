@@ -1218,6 +1218,7 @@ TestReaderFeedAndRead 0.06
 TestReaderFeedArticleLongLine 2.50
 TestReaderFeedBareLFControlInBody 0.06
 TestReaderFeedBareLFDotIsData 0.06
+TestReaderFeedControlLargeHeaders 1.00
 TestReaderFeedControlLongLine 0.40
 TestReaderFeedDroppedFoldedHeaderFromFeeder 6.21
 TestReaderFeedDroppedFoldedHeaderGroups 2.76
