@@ -7,7 +7,6 @@
 #include "defs.h"
 
 Prototype void OpenLog(const char *ident, int option);
-Prototype void ChownGeneralLog(uid_t uid, gid_t gid);
 Prototype void CloseLog(LogInfo *LI, int killit);
 Prototype int LogProgEnded(pid_t pid, const char *how);
 Prototype void Log(LogInfo *LI, int priority, const char *ctl, ...);
@@ -183,7 +182,15 @@ openLog(LogInfo *LI)
     if ((!LI->Fd && !LI->UseSyslog && !LI->Disabled) ||
     		(time(NULL) > LI->NextCheck)) {
 	LI->NextCheck = time(NULL) + 10;
-	if (LogSyslogOnly || strcmp(*LI->Pat, "SYSLOG") == 0) {
+	/*
+	 * As root no log file is opened and no "|prog" is started, the lines
+	 * go to syslog.  A log file must be owned by news: one that root creates could
+	 * not be opened by the daemons and jobs that run as news.  A daemon
+	 * that root starts closes the log when it has become news, and its
+	 * next line opens the one diablo.config names.
+	 */
+	if (LogSyslogOnly || strcmp(*LI->Pat, "SYSLOG") == 0 ||
+		(geteuid() == 0 && strcmp(*LI->Pat, "NONE") != 0)) {
 	    /*
 	     * I'm sure this seemed like a good idea at the time, but
 	     * this is really and truly broken.  dreaderd ends up calling
@@ -229,31 +236,6 @@ openLog(LogInfo *LI)
 	}
     }
 
-}
-
-/*
- * diablo and dreaderd open the general log as root during startup, then drop
- * privileges to news.  Make a root-created regular log writable by the
- * runtime user before the privilege change.  Use the open descriptor to
- * avoid races with log rotation or pathname substitution.  Do not change
- * ownership of an existing log belonging to a different account.
- */
-void
-ChownGeneralLog(uid_t uid, gid_t gid)
-{
-    struct stat st;
-
-    if (geteuid() != 0 || GeneralLog.Fd == NULL || GeneralLog.UseSyslog)
-        return;
-    if (fstat(fileno(GeneralLog.Fd), &st) != 0) {
-        syslog(LOG_ERR, "Unable to stat general log: %s", strerror(errno));
-        return;
-    }
-    if (!S_ISREG(st.st_mode) || st.st_uid != 0)
-        return;
-    if (fchown(fileno(GeneralLog.Fd), uid, gid) != 0)
-        syslog(LOG_ERR, "Unable to chown general log to %lu:%lu: %s",
-            (unsigned long)uid, (unsigned long)gid, strerror(errno));
 }
 
 void

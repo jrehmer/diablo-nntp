@@ -767,6 +767,8 @@ TestFeederNulCommandLine 0.04
 TestFeederOutqRunning 0.04
 TestFeederPidFileOfNewerMaster 0.03
 TestFeederPieceBoundaryHeaderArtType 0.11
+TestFeederLogProgramNoPort 0.50
+TestFeederLogProgramNoSocket 1.60
 TestFeederPipedLogsKept 0.40
 TestFeederPortTakenLogged 0.10
 TestFeederQuietFollowsNewHistory 10.06
@@ -1145,6 +1147,7 @@ TestReaderEqualPostsMemory 1.55
 TestReaderExitRefusesNothing 1.00
 TestReaderForksZeroTakesFeeds 0.36
 TestReaderGeneralLogOwner 0.00
+TestReaderPipedLogKept 1.20
 TestReaderGroupsHeaderDotLine 2.25
 TestReaderLargeArtnums 0.30
 TestReaderLargeArtnumsAlias 0.14
@@ -1288,6 +1291,7 @@ TestReaderPerlAuth 0.13
 TestReaderPerlAuthFullCode 0.08
 TestReaderPidsFromLog 0.00
 TestReaderPipedGeneralLogProgramEnds 12.85
+TestReaderLogProgramNoSocket 10.80
 TestReaderPost 0.05
 TestReaderPostBareLFHeaders 0.07
 TestReaderPostBytesCountedOnce 0.27

@@ -355,6 +355,7 @@ main(int ac, char **av)
     int i;
     int passedfd = -1;
     int startfd = -1;	/* to the parent, until the access rules are read */
+    int autoCpus = 0;	/* readerforks auto: the CPUs found */
 
     /*
      * dreaderd waits for its child processes (reader forks, pgpverify, the
@@ -548,16 +549,8 @@ main(int ac, char **av)
 	    AccessCheck = 1;
 	    /*
 	     * A check is not logged, stderr has its errors.  A log that a
-	     * line of diablo.config has opened by now ends here.  When that
-	     * made a new file as root, news gets it, as at a start.
+	     * line of diablo.config has opened by now ends here.
 	     */
-	    {
-		struct passwd *pw = getpwnam("news");
-		struct group *gr = getgrnam("news");
-
-		if (pw != NULL && gr != NULL)
-		    ChownGeneralLog(pw->pw_uid, gr->gr_gid);
-	    }
 	    GeneralLogPat = "NONE";
 	    CloseLog(NULL, 1);
 	    break;
@@ -643,57 +636,18 @@ main(int ac, char **av)
      * errors, so initialize syslog now.  OpenLog() also sets the identity
      * of the general log: without it the lines logged from here on until
      * the final OpenLog() ("Listening on ...", warnings) had no "dreaderd:"
-     * in front of them.
+     * in front of them.  As root the log is syslog (openLog()), so the
+     * lines of a normal start wait until dreaderd has become news.
      */
     OpenLog("dreaderd", (DebugOpt ? LOG_PERROR : 0) | LOG_NDELAY | LOG_PID);
 
     if (DOpts.ReaderForks == READERFORKS_AUTO) {
-	int cpus = AvailableCpus();
-
-	DOpts.ReaderForks = cpus;
+	autoCpus = AvailableCpus();
+	DOpts.ReaderForks = autoCpus;
 	if (DOpts.ReaderForks > READERFORKS_AUTO_CAP)
 	    DOpts.ReaderForks = READERFORKS_AUTO_CAP;
-	logit(LOG_NOTICE, "readerforks auto: %d (%d CPUs available)",
-						DOpts.ReaderForks, cpus);
     }
     MaxConnects = DOpts.ReaderThreads * DOpts.ReaderForks;
-
-#ifndef	CANLOCK_ENABLED
-    /*
-     * Without libcanlock no Cancel-Key can be verified: say what the mode
-     * then does, so that a build without the library is not a surprise.
-     */
-    {
-	int sm = (DOpts.ReaderSupersedeLock == CANLOCK_INHERIT) ?
-		DOpts.ReaderCanLock : DOpts.ReaderSupersedeLock;
-	int i;
-	char effect[128];
-
-	for (i = 0; i < 2; ++i) {
-	    int mode = (i == 0) ? DOpts.ReaderCanLock : sm;
-	    const char *opt = (i == 0) ? "readercanlock" :
-		(DOpts.ReaderSupersedeLock == CANLOCK_INHERIT) ? NULL :
-		"readersupersedelock";
-
-	    /* what the option decides: cancels, supersedes or both */
-	    const char *what = (i == 1) ? "supersede" :
-		(DOpts.ReaderSupersedeLock == CANLOCK_INHERIT) ?
-		"cancel or supersede" : "cancel";
-
-	    if (opt == NULL ||
-		(mode != CANLOCK_REQUIRE_AUTH && mode != CANLOCK_AUTH))
-		continue;
-	    if (mode == CANLOCK_AUTH)
-		snprintf(effect, sizeof(effect), "only articles without a "
-		    "Cancel-Lock can be withdrawn by a %s", what);
-	    else
-		snprintf(effect, sizeof(effect), "no %s is executed", what);
-	    logit(LOG_WARNING, "%s %s: this build has no libcanlock "
-		"(CANLOCK_ENABLED), so no Cancel-Key can be verified and %s",
-		opt, CanLockModeName(mode), effect);
-	}
-    }
-#endif
 
     /*
      * bind to our socket prior to changing uid/gid
@@ -811,14 +765,7 @@ main(int ac, char **av)
 	    listen(lfd, READER_LISTEN_BACKLOG);
 	    /* a log program does not hold the port when dreaderd has ended */
 	    (void)fcntl(lfd, F_SETFD, FD_CLOEXEC);
-	    if (bl->bl_Host != NULL && strchr(bl->bl_Host, ':') != NULL)
-		logit(LOG_INFO, "Listening on [%s]:%s",
-					bl->bl_Host ? bl->bl_Host : "ALL",
-					bl->bl_Port);
-	    else
-		logit(LOG_INFO, "Listening on %s:%s",
-					bl->bl_Host ? bl->bl_Host : "ALL",
-					bl->bl_Port);
+	    ++bl->bl_Sockets;	/* logged when dreaderd has become news */
 	    AddThread("acceptor", lfd, -1, THREAD_LISTEN, -1, 0);
 	}
 #ifdef INET6
@@ -927,7 +874,6 @@ main(int ac, char **av)
             exit(1);
         }
         gid = gr->gr_gid;
-        ChownGeneralLog(pw->pw_uid, gr->gr_gid);
         /*
          * Only root can change identity.  A non-root start keeps running
          * as the invoking user, as it always has; a failure while root
@@ -949,7 +895,70 @@ main(int ac, char **av)
                        strerror(errno));
                 exit(1);
             }
+            /* no longer root: the next line opens the log diablo.config names */
+            CloseLog(NULL, 1);
+            OpenLog("dreaderd", (DebugOpt ? LOG_PERROR : 0) | LOG_NDELAY | LOG_PID);
         }
+    }
+
+    /*
+     * What the start has to say, now that the general log can be opened
+     */
+    if (autoCpus > 0)
+	logit(LOG_NOTICE, "readerforks auto: %d (%d CPUs available)",
+						DOpts.ReaderForks, autoCpus);
+
+#ifndef	CANLOCK_ENABLED
+    /*
+     * Without libcanlock no Cancel-Key can be verified: say what the mode
+     * then does, so that a build without the library is not a surprise.
+     */
+    {
+	int sm = (DOpts.ReaderSupersedeLock == CANLOCK_INHERIT) ?
+		DOpts.ReaderCanLock : DOpts.ReaderSupersedeLock;
+	int i;
+	char effect[128];
+
+	for (i = 0; i < 2; ++i) {
+	    int mode = (i == 0) ? DOpts.ReaderCanLock : sm;
+	    const char *opt = (i == 0) ? "readercanlock" :
+		(DOpts.ReaderSupersedeLock == CANLOCK_INHERIT) ? NULL :
+		"readersupersedelock";
+
+	    /* what the option decides: cancels, supersedes or both */
+	    const char *what = (i == 1) ? "supersede" :
+		(DOpts.ReaderSupersedeLock == CANLOCK_INHERIT) ?
+		"cancel or supersede" : "cancel";
+
+	    if (opt == NULL ||
+		(mode != CANLOCK_REQUIRE_AUTH && mode != CANLOCK_AUTH))
+		continue;
+	    if (mode == CANLOCK_AUTH)
+		snprintf(effect, sizeof(effect), "only articles without a "
+		    "Cancel-Lock can be withdrawn by a %s", what);
+	    else
+		snprintf(effect, sizeof(effect), "no %s is executed", what);
+	    logit(LOG_WARNING, "%s %s: this build has no libcanlock "
+		"(CANLOCK_ENABLED), so no Cancel-Key can be verified and %s",
+		opt, CanLockModeName(mode), effect);
+	}
+    }
+#endif
+
+    {
+	BindList *bl;
+
+	for (bl = BindBase; bl; bl = bl->bl_Next) {
+	    for (i = 0; i < bl->bl_Sockets; ++i) {
+		if (bl->bl_Host != NULL && strchr(bl->bl_Host, ':') != NULL)
+		    logit(LOG_INFO, "Listening on [%s]:%s",
+					bl->bl_Host, bl->bl_Port);
+		else
+		    logit(LOG_INFO, "Listening on %s:%s",
+					bl->bl_Host ? bl->bl_Host : "ALL",
+					bl->bl_Port);
+	    }
+	}
     }
 
 #ifdef	USE_PRCTL
@@ -1114,6 +1123,7 @@ main(int ac, char **av)
             perror("udom-socket");
             exit(1);
         }
+        (void)fcntl(ufd, F_SETFD, FD_CLOEXEC);	/* not for a log program */
         soun.sun_family = AF_UNIX;
 
         sockpath = PatRunExpand(DReaderSocketPat);
@@ -1293,11 +1303,10 @@ main(int ac, char **av)
 		    DelThread(desc);
 		} else {
 		    /*
-		     * Another child of the master, such as a log program
-		     * (path_generallog |prog) that CloseLog() stopped but
-		     * could not wait for: reaped here, logged, skipped.
-		     * The log program still in use, which ended on its
-		     * own, is retired and reported by LogProgEnded().
+		     * Another child of the master.  The log program
+		     * (path_generallog |prog), which ended on its own,
+		     * is retired and reported by LogProgEnded(); any
+		     * other is reaped here, logged and skipped.
 		     */
 		    char how[32];
 
@@ -1626,6 +1635,8 @@ DoListen(ForkDesc *desc, time_t t)
 
 	bzero(&rsin, sizeof(rsin));
 	fd = accept(desc->d_Fd, (struct sockaddr *)&rsin, &rslen);
+	if (fd >= 0)
+	    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);	/* not for a log program */
 
 	if (fd < 0 && (errno == EMFILE || errno == ENFILE ||
 			errno == ENOBUFS || errno == ENOMEM)) {
@@ -1790,8 +1801,11 @@ DoCommand(int ufd)
 	FILE *fo;
 
 	fcntl(fd, F_SETFL, 0);
+	(void)fcntl(fd, F_SETFD, FD_CLOEXEC);	/* not for a log program */
 	fo = fdopen(dup(fd), "w");
 	fi = fdopen(fd, "r");
+	if (fo)
+	    (void)fcntl(fileno(fo), F_SETFD, FD_CLOEXEC);
 
 	if (fi && fo) {
 	    char buf[MAXLINE];
@@ -2761,6 +2775,7 @@ ForkPipe(int *pfd, void (*task)(int fd, const char *id), const char *description
 	int opt;
 
 	for (i = 0; i < 2; ++i) {
+	    (void)fcntl(fds[i], F_SETFD, FD_CLOEXEC);	/* not for a log program */
 	    for (opt = 0; opt < 2; ++opt) {
 		int name = (opt == 0) ? SO_SNDBUF : SO_RCVBUF;
 		int sz = 256 * 1024;
@@ -2780,12 +2795,15 @@ ForkPipe(int *pfd, void (*task)(int fd, const char *id), const char *description
 
     /*
      * Some systems can't deal with syslog through a
-     * fork.
+     * fork.  A log file or "|prog" stays open here; the child closes its
+     * copy and leaves the program alone (0), which belongs to this process:
+     * a program stopped at each fork lost the lines it had not read yet.
      */
 
-    CloseLog(NULL, 1);
+    closelog();
     pid = fork();
     if (pid == 0) {
+	CloseLog(NULL, 0);
 	OpenLog(description, (DebugOpt ? LOG_PERROR : 0) | LOG_NDELAY | LOG_PID);
 	SysLogDesc = description;
     } else {

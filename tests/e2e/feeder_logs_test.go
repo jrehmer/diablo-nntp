@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"io"
+	"net"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	testkit "github.com/go-while/nntp-testkit"
 	"github.com/go-while/nntp-testkit/client"
+	"github.com/go-while/nntp-testkit/proc"
 )
 
 // TestFeederPipedLogsKept (D-539): the general and the incoming log are programs. A connection
@@ -48,6 +50,113 @@ func TestFeederPipedLogsKept(t *testing.T) {
 	}
 }
 
+// TestFeederLogProgramNoPort (D-584): the program of the general log goes on after diablo has
+// ended. It must not hold diablo's port, with a port that diablo opens itself and with a socket
+// it is given (-b): the port can be opened again at once.
+func TestFeederLogProgramNoPort(t *testing.T) {
+	for _, given := range []bool{false, true} {
+		name := "own port"
+		if given {
+			name = "given socket"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			// each process of diablo has its own log program; only the master's, whose
+			// parent the file "stay" names, goes on after the end of its input
+			stay := filepath.Join(dir, "stay")
+			prog := pgpvScript(t, dir, "logprog", "echo $$ > "+filepath.Join(dir, "prog.")+"$PPID", "trap '' INT TERM",
+				"cat > /dev/null", "[ \"$PPID\" = \"$(cat "+stay+")\" ] || exit 0", "exec sleep 60")
+			s := NewSite(t, SiteOptions{NoStart: !given, Config: map[string]string{"path_generallog": "|" + prog}})
+			if !given {
+				s.Proc = startSiteTCP(t, proc.Options{Path: filepath.Join(s.Bin, "diablo"), Env: s.Env, Dir: s.Dir,
+					Args: []string{"-d", "-p", PathHost, "-h", PathHost, "-P", s.Addr, "server"}}, s.Addr)
+			}
+			var pid int
+			testkit.WaitFor(t, 10*time.Second, "the log program", func() bool {
+				b, _ := os.ReadFile(filepath.Join(dir, "prog."+strconv.Itoa(s.Proc.Pid())))
+				pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+				return pid > 0
+			})
+			t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+			if err := os.WriteFile(stay, []byte(strconv.Itoa(s.Proc.Pid())), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			s.Dicmd(t, "exit")
+			testkit.WaitFor(t, 15*time.Second, "the end of diablo", func() bool { return syscall.Kill(s.Proc.Pid(), 0) != nil })
+			if err := syscall.Kill(pid, 0); err != nil {
+				t.Fatalf("the log program ended with diablo: %v", err)
+			}
+			l, err := net.Listen("tcp", s.Addr)
+			if err != nil {
+				t.Fatalf("diablo has ended, its port is still taken: %v", err)
+			}
+			l.Close()
+		})
+	}
+}
+
+// TestFeederLogProgramNoSocket (D-584): programs of the incoming log that go on after the end of
+// their input, one of the main process and one of a session. The session's does not keep the
+// peer's connection open after QUIT, nor the main process waiting after "exit"; the main
+// process's does not hold the control socket: a dicmd after the end is refused at once.
+func TestFeederLogProgramNoSocket(t *testing.T) {
+	dir := t.TempDir()
+	prog := pgpvScript(t, dir, "logprog", "echo $$ > "+filepath.Join(dir, "prog.")+"$PPID", "trap '' INT TERM", "cat > /dev/null", "exec sleep 60")
+	s := NewSite(t, SiteOptions{Config: map[string]string{"path_incominglog": "|" + prog}})
+	pids := func() (master int, others []int) {
+		m, _ := filepath.Glob(filepath.Join(dir, "prog.*"))
+		for _, p := range m {
+			b, _ := os.ReadFile(p)
+			pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+			if strings.HasSuffix(p, "."+strconv.Itoa(s.Proc.Pid())) {
+				master = pid
+			} else if pid > 0 {
+				others = append(others, pid)
+			}
+		}
+		return master, others
+	}
+	t.Cleanup(func() {
+		m, o := pids()
+		for _, p := range append(o, m) {
+			if p > 0 {
+				_ = syscall.Kill(p, syscall.SIGKILL)
+			}
+		}
+	})
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(PeerIP)}, Timeout: testkit.Deadline()}
+	nc, err := d.Dial("tcp", s.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	p := client.New(t, nc)
+	p.ExpectStatus(200, "greeting")
+	// the main process logs an accepted article, the session a duplicate
+	id := fedArticle(t, p, "log programs")
+	p.MustSend("TAKETHIS " + id + "\r\n" + client.Stuff(newArticle(id, "e2e.test", "log programs", "body")))
+	p.ExpectStatus(439, "TAKETHIS of a duplicate")
+	var master int
+	testkit.WaitFor(t, 10*time.Second, "both log programs", func() bool {
+		m, o := pids()
+		master = m
+		return m > 0 && len(o) > 0
+	})
+	p.ExpectCmd(205, "QUIT")
+	if text, eof := readToEOF(nc, 5*time.Second); !eof {
+		t.Errorf("the connection is still open 5 seconds after QUIT (%q)", text)
+	}
+	s.Dicmd(t, "exit")
+	testkit.WaitFor(t, 15*time.Second, "the end of diablo", func() bool { return syscall.Kill(s.Proc.Pid(), 0) != nil })
+	if err := syscall.Kill(master, 0); err != nil {
+		t.Fatalf("the log program ended with diablo: %v", err)
+	}
+	if c, err := net.Dial("unix", filepath.Join(s.Dir, "run", ".diablosock")); err == nil {
+		c.Close()
+		t.Error("diablo has ended, its control socket still takes connections")
+	}
+}
+
 // TestFeederSyslogNotToPeer (D-540): the general log is a file and the incoming log SYSLOG. A
 // peer that connects before anything was accepted sends an article that IFILTER refuses, which
 // is logged with syslog(). The peer must read the 437 and nothing before it. Before, the line
@@ -73,8 +182,8 @@ func TestFeederSyslogNotToPeer(t *testing.T) {
 	}
 }
 
-// TestReaderGeneralLogOwner (D-541): dreaderd started as root, without a general log, gives the
-// one it makes to news, so that it can open it again as news. Needs root and a user news.
+// TestReaderGeneralLogOwner (D-541): dreaderd started as root, without a general log, creates
+// one that is owned by news, so that it can open it again as the user news. Needs root and a user news.
 func TestReaderGeneralLogOwner(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: starts dreaderd as root")
@@ -100,7 +209,7 @@ func TestReaderGeneralLogOwner(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// it opens the port itself, and logs that as root
+	// it opens the port itself, as root, and the log as the user news
 	s.Proc = startSiteTCP(t, readerProc(s, s.Addr), s.Addr)
 	s.Reader(t).ExpectCmd(205, "QUIT")
 	st, err := os.Stat(log)

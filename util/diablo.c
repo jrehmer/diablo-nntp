@@ -254,6 +254,19 @@ main(int ac, char **av)
      * need the buffers, we make them smaller.
      */
 
+    /*
+     * The socket of -b must not be held by a log program, which the first
+     * log line starts: LoadDiabloConfig() can log one already.
+     */
+    {
+	int i;
+
+	for (i = 1; i < ac; ++i) {
+	    if (strncmp(av[i], "-b", 2) == 0 && (av[i][2] || i + 1 < ac))
+		(void)fcntl(strtol(av[i][2] ? av[i] + 2 : av[i + 1], NULL, 0), F_SETFD, FD_CLOEXEC);
+	}
+    }
+
     LoadDiabloConfig(ac, av);
     (void)hhash("x");		/* prime hash table prior to forks */
 
@@ -609,26 +622,75 @@ static char PidFile[PATH_MAX];
 static int pidFileIsOurs(void);
 
 /*
+ * BecomeNews() - change the user and group of the master to news.  Only root
+ * can do that: a master that another user has started keeps that user, but
+ * news has to exist all the same.  Returns NULL, or what failed; the caller
+ * must not go on then, as the master may still be root.
+ * As root diablo has opened no log file (openLog()).  The next line that is
+ * logged opens the log in diablo.config, as the user news.
+ */
+static const char *
+BecomeNews(void)
+{
+    static char err[256];
+    struct passwd *pw;
+    struct group *gr;
+    gid_t gid;
+
+    /* a name that does not exist may leave errno as it is */
+    errno = 0;
+    if ((pw = getpwnam("news")) == NULL) {
+	snprintf(err, sizeof(err), "getpwnam('news'): %s",
+			errno ? strerror(errno) : "no such user");
+	return(err);
+    }
+    errno = 0;
+    if ((gr = getgrnam("news")) == NULL) {
+	snprintf(err, sizeof(err), "getgrnam('news'): %s",
+			errno ? strerror(errno) : "no such group");
+	return(err);
+    }
+    if (geteuid() != 0)
+	return(NULL);
+    gid = gr->gr_gid;
+    if (setgroups(1, &gid) < 0) {
+	snprintf(err, sizeof(err), "Unable to set supplementary groups to news: %s",
+			strerror(errno));
+	return(err);
+    }
+    if (setgid(gid) < 0) {
+	snprintf(err, sizeof(err), "Unable to set group ID to news: %s",
+			strerror(errno));
+	return(err);
+    }
+    if (setuid(pw->pw_uid) < 0) {
+	snprintf(err, sizeof(err), "Unable to set user ID to news: %s",
+			strerror(errno));
+	return(err);
+    }
+    CloseLog(NULL, 1);
+    OpenLog("diablo", (DebugOpt ? LOG_PERROR : 0)|LOG_PID|LOG_NDELAY);
+    return(NULL);
+}
+
+/*
  * The master cannot start: say why, and exit.  It has detached by then and
- * its stderr is /dev/null (unless -d), so the reason goes to the log too.
- * A log file this creates as root is given to news, as in a normal start:
- * else the daemons that run as news could not write to it.
+ * its stderr is /dev/null (unless -d), so the reason goes to the log too: as
+ * news into the log that diablo.config names, or, when even that change of
+ * user fails, as root into syslog.
  */
 static void
 StartFailed(const char *ctl, ...)
 {
     char why[1024];
     va_list va;
-    struct passwd *pw;
-    struct group *gr;
 
     va_start(va, ctl);
     vsnprintf(why, sizeof(why), ctl, va);
     va_end(va);
     fprintf(stderr, "%s\n", why);
+    (void)BecomeNews();
     logit(LOG_ERR, "not started: %s", why);
-    if ((pw = getpwnam("news")) != NULL && (gr = getgrnam("news")) != NULL)
-	ChownGeneralLog(pw->pw_uid, gr->gr_gid);
     exit(1);
 }
 
@@ -845,6 +907,23 @@ DiabloServer(int lfd)
     if (listen(lfd, 10) < 0) {
 	StartFailed("listen: %s", strerror(errno));
     }
+    /* a log program does not hold the port when diablo has ended */
+    (void)fcntl(lfd, F_SETFD, FD_CLOEXEC);
+    FD_SET(lfd, &RFds);
+    if (MaxFds <= lfd)
+	MaxFds = lfd + 1;
+
+    /*
+     * change my uid/gid
+     */
+
+    {
+	const char *err = BecomeNews();
+
+	if (err != NULL)
+	    StartFailed("%s", err);
+    }
+
     if (DOpts.FeederBindHost != NULL &&
 				strchr(DOpts.FeederBindHost, ':') != NULL)
 	logit(LOG_INFO, "Listening on [%s]:%s",
@@ -855,62 +934,12 @@ DiabloServer(int lfd)
 			DOpts.FeederBindHost ? DOpts.FeederBindHost : "ALL",
 			DOpts.FeederPort);
 
-    FD_SET(lfd, &RFds);
-    if (MaxFds <= lfd)
-	MaxFds = lfd + 1;
-
     /*
      * Upward compatibility hack - older versions of diablo create
      * the unix domain socket as root.  We have to make sure the
      * file path is cleared out so we can create the socket as user news.
      */
     remove(PatRunExpand(DiabloSocketPat));
-
-    /*
-     * change my uid/gid
-     */
-
-    {
-	struct passwd *pw;
-	struct group *gr;
-	gid_t gid;
-
-	/* a name that does not exist may leave errno as it is */
-	errno = 0;
-	if ((pw = getpwnam("news")) == NULL) {
-	    StartFailed("getpwnam('news'): %s",
-			errno ? strerror(errno) : "no such user");
-	}
-	errno = 0;
-	if ((gr = getgrnam("news")) == NULL) {
-	    StartFailed("getgrnam('news'): %s",
-			errno ? strerror(errno) : "no such group");
-	}
-	gid = gr->gr_gid;
-	ChownGeneralLog(pw->pw_uid, gr->gr_gid);
-	/*
-	 * Only root can change identity.  A non-root start keeps running
-	 * as the invoking user, as it always has; a failure while root
-	 * must not leave the daemon running with root privileges.
-	 */
-	if (geteuid() == 0) {
-	    if (setgroups(1, &gid) < 0) {
-		syslog(LOG_CRIT, "Unable to set supplementary groups to news: %s",
-		       strerror(errno));
-		exit(1);
-	    }
-	    if (setgid(gr->gr_gid) < 0) {
-		syslog(LOG_CRIT, "Unable to set group ID to news: %s",
-		       strerror(errno));
-		exit(1);
-	    }
-	    if (setuid(pw->pw_uid) < 0) {
-		syslog(LOG_CRIT, "Unable to set user ID to news: %s",
-		       strerror(errno));
-		exit(1);
-	    }
-	}
-    }
 
     /*
      * Pid file <path_log>/diablo.pid, next to dreaderd.pid, so that tools
@@ -974,6 +1003,7 @@ DiabloServer(int lfd)
 	if (listen(ufd, 200) < 0) {
 	    StartFailed("udom-listen: %s", strerror(errno));
 	}
+	(void)fcntl(ufd, F_SETFD, FD_CLOEXEC);	/* nor the control socket */
 
 	FD_SET(ufd, &RFds);
 	if (MaxFds <= ufd)
@@ -1340,6 +1370,8 @@ DoAccept(int lfd)
 	int count = 0;
 	int noDelay = 1;
 
+	/* not for a program the session starts, such as a log program (D-584) */
+	(void)fcntl(fd, F_SETFD, FD_CLOEXEC);
 	fcntl(fd, F_SETFL, 0);
 	/* A streaming peer can wait for replies before sending more input.
 	 * Do not hold a small reply for its delayed ACK of the previous one.
@@ -1424,6 +1456,9 @@ DoAccept(int lfd)
 	    pid_t pid;
 	    sigset_t forkBlocked, forkSaved;
 	    int forkMasked;
+
+	    (void)fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+	    (void)fcntl(fds[1], F_SETFD, FD_CLOEXEC);
 
 	    /*
 	     * we MUST clear our FILE stdio so a call to
@@ -2202,6 +2237,7 @@ DoSession(int fd, int count)
 	    logit(LOG_CRIT, "DoSession: dup()");
 	    exit(1);
 	}
+	(void)fcntl(nfd, F_SETFD, FD_CLOEXEC);	/* dup() does not copy it */
 	bi = bopen(nfd, DOpts.FeederBufferSize);
 	fo = fdopen(fd, "w");
 

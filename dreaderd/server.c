@@ -527,6 +527,7 @@ AddServer(char *bindinfo, int txbufsize, int rxbufsize, const char *host, int ty
 	logit(LOG_ERR, "socket() call failed on host %s\n", host);
 	return(-1);
     }
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);	/* not for a log program */
 
     if (bindinfo != NULL) {
 	hints.ai_flags = AddrConfigFlag(bindinfo);

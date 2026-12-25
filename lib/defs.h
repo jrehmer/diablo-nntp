@@ -250,6 +250,7 @@ typedef struct BindList {
     struct BindList *bl_Next;
     char        *bl_Port;
     char        *bl_Host;
+    int		bl_Sockets;	/* dreaderd: sockets it listens on for this entry */
 } BindList;
 
 #define READERFORKS_AUTO	(-1)	/* readerforks auto: set from the CPU count */
