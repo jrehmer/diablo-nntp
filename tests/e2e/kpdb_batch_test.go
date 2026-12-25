@@ -84,8 +84,8 @@ func kpbWant(t *testing.T, lines map[string]bool, want ...string) {
 }
 
 // TestKPDBSortFewWrites (D-90): sorting 600 records takes a constant number
-// of write calls (marker, timestamp, completion), not one per record, and
-// the offsets are right.  Fails on main: 600 + 3 writes.
+// of write calls (marker, timestamp, append sequence, completion), not one
+// per record, and the offsets are right.  Fails on main: 600 + 3 writes.
 func TestKPDBSortFewWrites(t *testing.T) {
 	exe := kpbBuild(t)
 	lines := kpbRun(t, exe, "sortcount")
