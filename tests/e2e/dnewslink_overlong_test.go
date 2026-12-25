@@ -59,17 +59,19 @@ func TestDnewslinkOverlongQueueLine(t *testing.T) {
 
 // TestDnewslinkQueueCommentLine (D-598): dnewslink reads a queue file in pieces of up to 8176 bytes, and
 // skips lines that begin with #. Each of the 400 articles must be sent once, also when such a line
-// ends where the first piece ends, or when an empty line follows it. The control: the line ends one
+// ends where the first piece ends, when an empty line follows it, or when a block of them at the
+// beginning leaves one byte of the first piece for the first entry. The control: the line ends one
 // byte before.
 func TestDnewslinkQueueCommentLine(t *testing.T) {
 	for _, c := range []struct {
 		name   string
-		end    int // the # line ends at this byte
+		end    int // the first # line ends at this byte
 		behind string
 	}{
 		{"ends at byte 8175", 8175, ""},
 		{"ends at byte 8176", 8176, ""},
 		{"empty line behind it", 100, "\n"},
+		{"a block of them to byte 8175", 20, strings.Repeat("#xxx\n", 1631)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true})
@@ -86,6 +88,9 @@ func TestDnewslinkQueueCommentLine(t *testing.T) {
 			s.Run(t, "dnewslink", "-h", "127.0.0.1", "-b", OutLabel+".S%05d", "-S", "0", "-N", "1",
 				"-P", strconv.Itoa(peer.Port()), "-D")
 			queueReadCount(t, s, ids, got)
+			if strings.Contains(generalLog(s), "Line too long") {
+				t.Errorf("dnewslink took a line for one that is too long:\n%s", generalLog(s))
+			}
 		})
 	}
 }

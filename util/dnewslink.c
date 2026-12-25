@@ -4491,17 +4491,6 @@ readline(int fd, char *buf, int size, time_t t)
 	return(-1);
     }
     
-    /*
-     * Ensure there is enough room for a full line
-     */
-
-    if (rbs->rb_Base > 0 && rbs->rb_Len > MAXCLINE / 2) {
-	memmove(rbs->rb_Buf, rbs->rb_Buf + rbs->rb_Base, rbs->rb_Len - rbs->rb_Base);
-	rbs->rb_Len -= rbs->rb_Base;
-	rbs->rb_Index -= rbs->rb_Base;
-	rbs->rb_Base = 0;
-    }
-
     for (;;) {
 	int n;
 
@@ -4554,9 +4543,16 @@ readline(int fd, char *buf, int size, time_t t)
 	rbs->rb_Index = n;
 
 	/*
-	 * None found, read and loop
+	 * None found, read and loop.  Ensure there is enough room for a
+	 * full line, also behind the # lines skipped above.
 	 */
 
+	if (rbs->rb_Base > 0 && rbs->rb_Len > MAXCLINE / 2) {
+	    memmove(rbs->rb_Buf, rbs->rb_Buf + rbs->rb_Base, rbs->rb_Len - rbs->rb_Base);
+	    rbs->rb_Len -= rbs->rb_Base;
+	    rbs->rb_Index -= rbs->rb_Base;
+	    rbs->rb_Base = 0;
+	}
 	if (rbs->rb_Len == sizeof(rbs->rb_Buf)) {
 	    /* Skip the line and keep reading, the entries behind it are valid */
 	    dl_logit("Line too long in batchfile, skipping it");
