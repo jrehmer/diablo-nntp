@@ -559,9 +559,10 @@ DoExpire(int fd, int hsize, int rsize)
 	    /*
 	     * A short read can end inside a record: read that record again
 	     * next time instead of losing the record boundary.  At the end
-	     * of the file a partial last record still reads as 0 records.
+	     * of the file a partial last record still reads as 0 records;
+	     * the second pass must find it at its start too.
 	     */
-	    if (n > 0 && r % rsize != 0 &&
+	    if (r % rsize != 0 &&
 			lseek(fd, -(off_t)(r % rsize), SEEK_CUR) == (off_t)-1) {
 		snprintf(emsg, sizeof(emsg),
 		    "Unable to seek in the history file: %s", strerror(errno));
