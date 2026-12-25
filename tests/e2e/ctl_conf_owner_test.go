@@ -646,7 +646,7 @@ func TestDiabloCtlRootReadsFirst(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if b, _ := os.ReadFile(file); st.Sys().(*syscall.Stat_t).Gid != group || string(b) != text || !strings.Contains(out, "dactive.kp was not trimmed.  Its group has the number 54321, ") {
+		if b, _ := os.ReadFile(file); st.Sys().(*syscall.Stat_t).Gid != group || string(b) != text || !strings.Contains(out, "dactive.kp was not trimmed.  Its group ID is 54321, and this user is not in that group.  To trim it, run as root: dkp -t ") {
 			t.Errorf("the group is %d, want %d; the file is %q, want it as it was, and the reason\n%s", st.Sys().(*syscall.Stat_t).Gid, group, b, out)
 		}
 		if m, _ := filepath.Glob(file + ".tmp*"); len(m) > 0 {
