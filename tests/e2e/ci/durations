@@ -767,6 +767,7 @@ TestFeederBareLFDotIsData 0.06
 TestFeederCachedChecksFollowNewHistory 0.59
 TestFeederChildSighupAfterQuit 4.96
 TestFeederCompressedSpoolKeepsLock 0.04
+TestFeederConnectionLogProgramEnds 11.11
 TestFeederCorruptGzipData 0.05
 TestFeederCorruptSpoolHeader 0.06
 TestFeederDeadHistoryNotReplaced 48.23

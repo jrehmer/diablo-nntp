@@ -1,0 +1,1 @@
+- diablo, dreaderd: when the log program of a connection (diablo) or of a reader process (dreaderd) ends on its own, the next lines go to syslog. The program is started again with the first line after ten seconds, as in the main process of dreaderd. Before, all later lines of that connection or process were lost (D-656).

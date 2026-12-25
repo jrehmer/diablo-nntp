@@ -263,6 +263,42 @@ func TestFeederSyslogNotToPeer(t *testing.T) {
 	}
 }
 
+// TestFeederConnectionLogProgramEnds (D-656): the incoming log is a program. The one that a
+// connection has started for an article it refused is stopped, and the connection goes on. It
+// must start the program again about ten seconds later, so that a later refused article is in
+// the log. Before, the lines of that connection were lost until it ended.
+func TestFeederConnectionLogProgramEnds(t *testing.T) {
+	dir := t.TempDir()
+	log, pidFile := filepath.Join(dir, "log"), filepath.Join(dir, "pid")
+	s := NewSite(t, SiteOptions{Newsfeeds: DefaultNewsfeeds + "label IFILTER\n    addgroup e2e.bad\nend\n",
+		Config: map[string]string{"path_incominglog": "|" + pgpvScript(t, dir, "logprog", "echo $$ > "+pidFile, "exec cat >> "+log)}})
+	p := s.Peer(t)
+	refusedAndLogged := func(within time.Duration) bool {
+		id := msgID(t)
+		p.ExpectCmd(335, "IHAVE %s", id)
+		p.MustSend(client.Stuff(newArticle(id, "e2e.bad", "refused", "body")))
+		p.ExpectStatus(437, "IHAVE "+id)
+		return outqWithin(within, func() bool {
+			b, _ := os.ReadFile(log)
+			return strings.Contains(string(b), id)
+		})
+	}
+	if !refusedAndLogged(10 * time.Second) {
+		t.Fatal("the first refused article is not in the log")
+	}
+	b, _ := os.ReadFile(pidFile)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("the pid of the log program is %q (%v)", b, err)
+	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if !outqWithin(25*time.Second, func() bool { return refusedAndLogged(500 * time.Millisecond) }) {
+		t.Fatal("no article refused after the end of the log program is in the log")
+	}
+}
+
 // TestReaderGeneralLogOwner (D-541): dreaderd started as root, without a general log, creates
 // one that is owned by news, so that it can open it again as the user news. Needs root and a user news.
 func TestReaderGeneralLogOwner(t *testing.T) {
