@@ -398,19 +398,46 @@ func TestServerNextAddressAllDown(t *testing.T) {
 }
 
 // TestServerNextAddressGreetsAndCloses: the first address refuses; the second one greets with
-// 200 and closes at the first command, so it is of no use and dreaderd does not remember it.
-// Expected: once a server is up at the first address, the next round finds it and the client
-// that waits gets its article. Fails on main: the second address is never tried.
+// 200 and closes at the first command, without a line or after one line (400 or 502). So it is
+// of no use, and dreaderd does not remember it. Expected: once a server is up at the first
+// address, the next round finds it and the client that waits gets its article. Fails on main: the
+// second address is never tried.
 func TestServerNextAddressGreetsAndCloses(t *testing.T) {
-	bad := fakeserver.New(t, fakeserver.Options{Handler: func(c *fakeserver.Conn) { _, _ = c.ReadLine() }})
-	port := bad.Port()
+	for _, line := range []string{"", "400 going down", "502 no access"} {
+		t.Run("answer "+strconv.Quote(line), func(t *testing.T) {
+			t.Parallel()
+			bad := fakeserver.New(t, fakeserver.Options{Handler: func(c *fakeserver.Conn) {
+				if _, err := c.ReadLine(); err == nil && line != "" {
+					_ = c.WriteLines(line)
+				}
+			}})
+			port := bad.Port()
+			free6(t, port)
+			st := fakeserver.NewStore()
+			st.AddGroup("e2e.test", "e2e test group")
+			s, id := nextAddrReader(t, st, port, "", "::1", "127.0.0.1")
+			testkit.WaitFor(t, 60*time.Second, "a connection to the second address", func() bool { return bad.Accepted() > 0 })
+			serveAt(t, fakeserver.Options{Addr: net.JoinHostPort("::1", strconv.Itoa(port)), Store: st})
+			t.Logf("article after %v", articleWithin(t, s, id, 90*time.Second))
+		})
+	}
+}
+
+// TestServerNextAddressQuiet: the connection over the second address is lost before anybody has
+// asked for an article. It was open for a while, so dreaderd begins with that address again and
+// the one that refuses is not tried a second time. Fails on main: the second one is never tried.
+func TestServerNextAddressQuiet(t *testing.T) {
+	st, spool := spoolStore(t)
+	port := spool.Port()
 	free6(t, port)
-	st := fakeserver.NewStore()
-	st.AddGroup("e2e.test", "e2e test group")
 	s, id := nextAddrReader(t, st, port, "", "::1", "127.0.0.1")
-	testkit.WaitFor(t, 60*time.Second, "a connection to the second address", func() bool { return bad.Accepted() > 0 })
-	serveAt(t, fakeserver.Options{Addr: net.JoinHostPort("::1", strconv.Itoa(port)), Store: st})
-	t.Logf("article after %v", articleWithin(t, s, id, 90*time.Second))
+	testkit.WaitFor(t, 45*time.Second, "the connection", func() bool { return spool.Accepted() > 0 })
+	time.Sleep(60 * time.Second) // 10 s, and dreaderd looks at a quiet connection every 30 s or so
+	spoolAgain(t, st, spool)
+	articleWithin(t, s, id, 45*time.Second)
+	if n := countLog(s, fmt.Sprintf(" for [::1]:%d: ", port)); n != 1 {
+		t.Errorf("the first address was tried %d times, want once:\n%s", n, strings.Join(serverLog(s), "\n"))
+	}
 }
 
 // TestServerNextAddressBind: with bind= a connection is made from a local address of the family

@@ -77,8 +77,10 @@ static int PostServersAway;
  * When a server came up only after an address had failed, the address that
  * worked is tried first the next time (sh_Good), while the name still leads
  * to it: a client would otherwise wait for the dead address again whenever
- * the connection is lost.  A connection that ends before it could be used
- * makes the next one begin with the resolver's order again.
+ * the connection is lost.  A connection works when it has answered a request
+ * or has stayed open for CONNECT_WAIT seconds; the greeting and the answer to
+ * the first command are not enough, as a server can close after them.  After
+ * one that did not, the next one begins with the resolver's order again.
  *
  * There is one ServerHost for each name and type (a process has one
  * connection for these), kept for the life of the process.
@@ -125,6 +127,22 @@ findServerHost(int type, const char *host)
     sh->sh_Next = ServerHostBase;
     ServerHostBase = sh;
     return(sh);
+}
+
+/*
+ * rememberServerAddr() - the address in use has shown that it works: begin
+ *			  with it the next time, when others failed before it,
+ *			  now or the last time.
+ */
+static void
+rememberServerAddr(Connection *conn)
+{
+    ServerHost *sh = findServerHost(conn->co_Desc->d_Type, conn->co_Desc->d_Id);
+
+    if (sh->sh_Failed > 0 || sh->sh_Cur == sh->sh_First) {
+	memcpy(&sh->sh_Good, sh->sh_Cur->ai_addr, sh->sh_Cur->ai_addrlen);
+	sh->sh_GoodLen = sh->sh_Cur->ai_addrlen;
+    }
 }
 
 /*
@@ -789,7 +807,7 @@ AddServer(char *bindinfo, int txbufsize, int rxbufsize, const char *host, int ty
 		memcmp(ai->ai_addr, &sh->sh_Good, sh->sh_GoodLen) == 0)
 	    sh->sh_First = ai;
     }
-    sh->sh_GoodLen = 0;		/* NNServerStart() sets it again */
+    sh->sh_GoodLen = 0;		/* rememberServerAddr() sets it again */
 
     if (bindinfo != NULL) {
 	hints.ai_flags = AddrConfigFlag(bindinfo);
@@ -1299,6 +1317,7 @@ NNFinishSReq(Connection *conn, const char *ctl, int requeue)
 	}
 
 	conn->co_Flags &= ~COF_INPROGRESS;
+	rememberServerAddr(conn);
 
 	/*
 	 * if requeue requested, attempt to requeue.  requeueServerRequest
@@ -1584,20 +1603,8 @@ NNServerPrimeAuth2(Connection *conn)
 void
 NNServerStart(Connection *conn)
 {
-    ServerHost *sh = findServerHost(conn->co_Desc->d_Type, conn->co_Desc->d_Id);
-
     conn->co_Desc->d_Count = 0;
     conn->co_Flags &= ~(COF_INPROGRESS|COF_ININIT);
-
-    /*
-     * Begin with this address next time, when others failed before it, now
-     * or the last time.  Not when the server has closed instead of answering
-     * the first command: NNServerPrime3() takes that for an answer too.
-     */
-    if ((sh->sh_Failed > 0 || sh->sh_Cur == sh->sh_First) && !conn->co_RMBuf.mh_REof) {
-	memcpy(&sh->sh_Good, sh->sh_Cur->ai_addr, sh->sh_Cur->ai_addrlen);
-	sh->sh_GoodLen = sh->sh_Cur->ai_addrlen;
-    }
 
     if (conn->co_Desc->d_Type ==  THREAD_SPOOL)
 	--NReadServAct;
@@ -1657,6 +1664,8 @@ NNServerIdle(Connection *conn)
         NNServerTerminate(conn);
         return;
     }
+    if (conn->co_SessionStartTime + CONNECT_WAIT < CurTime.tv_sec)
+	rememberServerAddr(conn);
     if (conn->co_SReq) {
 	conn->co_Flags |= COF_INPROGRESS;
 	conn->co_SReq->sr_SentTime = time(NULL);

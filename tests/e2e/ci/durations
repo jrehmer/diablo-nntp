@@ -1361,6 +1361,7 @@ TestServerNextAddressAllDown 48.72
 TestServerNextAddressBind 52.30
 TestServerNextAddressGreetsAndCloses 28.46
 TestServerNextAddressPost 0.54
+TestServerNextAddressQuiet 80
 TestServerNextAddressSilent 98.08
 TestSignedArticleNotRejectedAsBinary 0.31
 TestSiteMovesFromTakenPort 0.10
