@@ -97,19 +97,24 @@ spoolReadLine(Connection *conn, char **pptr)
 }
 
 /*
- * spoolReplyEnded() - the connection ended before the end of the reply.  When
- *		       nothing of it has gone to the client, NNServerTerminate()
- *		       has the request asked again.  That has no end with a
- *		       server that always closes there, so the second time for
- *		       a request it goes to the next server or is answered as
- *		       not found, and NNServerIdle() closes the connection.
+ * spoolReplyEnded() - the connection ended before the end of the reply; begun
+ *		       is 0 when nothing of the reply came.  As long as nothing
+ *		       has gone to the client, NNServerTerminate() has the
+ *		       request asked again.  That has no end with a server that
+ *		       always closes inside the reply, so the second reply to a
+ *		       request that has begun and does not come to its end is
+ *		       the last from this server: the request goes to the next
+ *		       one or is answered as not found, and NNServerIdle()
+ *		       closes the connection.  A connection that closes without
+ *		       any reply does not count: the server may be restarted,
+ *		       and the request waits for it.
  */
 static void
-spoolReplyEnded(Connection *conn)
+spoolReplyEnded(Connection *conn, int begun)
 {
     ServReq *sreq = conn->co_SReq;
 
-    if (sreq->sr_CConn == NULL || sreq->sr_SpoolOutput ||
+    if (!begun || sreq->sr_CConn == NULL || sreq->sr_SpoolOutput ||
 	    conn->co_RMBuf.mh_RError || sreq->sr_Ended++ == 0) {
 	NNServerTerminate(conn);
 	return;
@@ -521,7 +526,7 @@ NNGetLocal1(Connection *conn)
 		NNFinishSReq(conn, "430 No such article\r\n", 1);
 	}
     } else if (len < 0) {
-	spoolReplyEnded(conn);
+	spoolReplyEnded(conn, conn->co_RMBuf.mh_NoNL);	/* a part of the line? */
     } else {
 	/* else we haven't got the response yet */
 	/* note that we get here at least every 30s or so via forceallcheck */
@@ -672,7 +677,7 @@ NNSpoolResponse1(Connection *conn)
 	else
             NNFinishSReq(conn, "430 No such article\r\n", 1);
     } else if (len < 0) {
-	spoolReplyEnded(conn);
+	spoolReplyEnded(conn, conn->co_RMBuf.mh_NoNL);	/* a part of the line? */
     } else {
 	/* else we haven't got the response yet */
 	/* note that we get here at least every 30s or so via forceallcheck */
@@ -749,7 +754,7 @@ NNSpoolHdrResponse(Connection *conn)
 	}
     }
     if (len < 0) {
-	spoolReplyEnded(conn);
+	spoolReplyEnded(conn, 1);
     } else if (conn->co_Desc->d_Timeout &&
 	       time(NULL) > sreq->sr_SentTime + conn->co_Desc->d_Timeout) {
 	logit(LOG_ERR, "Timeout waiting for %s HEAD %s, closing spool server",
@@ -963,7 +968,7 @@ NNSpoolResponse2(Connection *conn)
 
     }
     if (len < 0) {
-	spoolReplyEnded(conn);
+	spoolReplyEnded(conn, 1);
     } else {
 	/* else we haven't got the response yet */
 	/* note that we get here at least every 30s or so via forceallcheck */
@@ -998,7 +1003,7 @@ NNSpoolResponse3(Connection *conn)
 	 */
 
 	if (len < 0) {
-	    spoolReplyEnded(conn);
+	    spoolReplyEnded(conn, 1);
 	    return;
 	}
 

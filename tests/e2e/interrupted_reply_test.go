@@ -176,18 +176,18 @@ func TestReaderSpoolClosesInsideLine(t *testing.T) {
 	})
 }
 
-// TestReaderSpoolClosesEachTime (D-582): a spool server closes the connection before the end of
-// the reply, each time it is asked, and nothing has gone to the client. The request comes to an
+// TestReaderSpoolClosesEachTime (D-582): a spool server closes the connection inside the reply,
+// each time it is asked, and nothing has gone to the client. The request comes to an
 // end: a 430 after the second time, or the answer of another server. Nothing of the article is
 // in the cache then but the copy of the other server, and the client is in step.
 func TestReaderSpoolClosesEachTime(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		lines int // whole lines of the reply that come: 0 none, 1 the status line, 3 with two header lines
+		lines int // whole lines of the reply that come: 1 is the status line, 3 has two header lines
 		last  string
 	}{
-		{"no reply", 0, ""},
 		{"status line", 0, "22"},
+		{"after the status line", 1, ""},
 		{"between header lines", 3, ""},
 		{"header line", 3, "Subj"},
 		{"header, dot, CR and NUL", 3, ".\r\x00"},
@@ -253,6 +253,28 @@ func TestReaderSpoolClosesEachTime(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// TestReaderSpoolClosesWithoutReply (D-582): a spool server that closes the connection without any
+// reply, as while it is restarted, does not count: the request waits for it, and the client gets
+// the article the fourth time.
+func TestReaderSpoolClosesWithoutReply(t *testing.T) {
+	art := newArticle(msgID(t), "e2e.test", "restarted", "body")
+	spool, asked := articleServer(t, "127.0.0.1", func(c *fakeserver.Conn, n int32, _, id string) bool {
+		return n > 3 && c.WriteLines(slices.Concat([]string{"220 0 " + id}, art, []string{"."})...) == nil
+	})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool})
+	defer keepBusy(t, s)()
+	c := s.Reader(t)
+	c.Deadline = 90 * time.Second
+	h, body := splitArticle(art)
+	c.ExpectCmd(220, "ARTICLE %s", headerValue(h, "Message-ID"))
+	if _, got := splitArticle(c.ReadDotLines()); !slices.Equal(got, body) {
+		t.Errorf("the client gets the body %q, want %q", got, body)
+	}
+	if n := asked.Load(); n != 4 {
+		t.Errorf("%d commands at the spool server, want 4", n)
 	}
 }
 
