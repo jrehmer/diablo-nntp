@@ -145,6 +145,7 @@ TestCheckgroupsVerifyDgpBlocks 0.38
 TestCheckgroupsVerifySkipped 0.06
 TestCheckgroupsVerifyTakesGroups 1.86
 TestChecksumListNotRejectedAsBinary 0.05
+TestCompressedArticleBeforeBadBlock 0.05
 TestCompressedOverviewFullTempKeepsReader 10.06
 TestConfigLongLine 0.00
 TestConfigPathPercent 0.01
@@ -161,10 +162,12 @@ TestControlMailRuleTempFile 0.59
 TestControlWithoutFromNoFdLeak 1.59
 TestCtypeHighByteInCacheHeader 0.06
 TestCtypeHighByteInGroupDesc 0.01
+TestD359GzipMagicError 0.01
 TestD371DgrpctlListGroupHashFileIter 0.16
 TestD371DreadoverIter 0.21
 TestD371DreadoverIterZeroControl 0.14
 TestD371DreadoverOtherGroupHeader 0.54
+TestD604GzipFlagLost 0.01
 TestDcancelAfterHistorySwap 0.05
 TestDcancelCompressedSpool 0.10
 TestDcancelDryRunDoesNotRewriteSpool 0.04
@@ -436,6 +439,8 @@ TestDiabloCtlActiveFileDetails 0.36
 TestDiabloCtlActiveFileReading 1.02
 TestDiabloCtlChecks 4.12
 TestDiabloCtlConfigErrors 0.37
+TestDiabloCtlConfUnreadable 0.50
+TestDiabloCtlFileLimit 3.00
 TestDiabloCtlDkpTrim 2.88
 TestDiabloCtlFeeder 2.77
 TestDiabloCtlHomeConfBin 0.07
@@ -871,10 +876,13 @@ TestHistoryOpenDuringDhisexpireFailure 3.17
 TestHistoryOpenWaitsForFastWriter 0.05
 TestHistoryReadOnlyWaitsForCreator 0.04
 TestHistoryRebuildArticleInText 5.00
+TestHistoryRebuildArticleTakenBack 0.90
+TestHistoryRebuildCommentBeforeID 0.10
 TestHistoryRebuildCutAndReadError 1.50
 TestHistoryRebuildCutByFewBytes 1.80
 TestHistoryRebuildCutLastArticle 13.80
 TestHistoryRebuildDamagedArticle 17.00
+TestHistoryRebuildEntryChanged 0.20
 TestHistoryRebuildFeederPlaces 1.80
 TestHistoryRebuildFileCut 0.50
 TestHistoryRebuildHistoryNotWritten 1.20
@@ -1074,6 +1082,8 @@ TestOverviewResizeReleasesExclusiveLock 0.43
 TestOverviewRewriteContinuesAfterNumberAssigned 0.51
 TestOverviewRewriteKeepsDataDuringExpiry 1.25
 TestOverWideRangeDoesNotBlock 0.82
+TestOverviewSameNameFeed 16.22
+TestOverviewSameNameReader 8.32
 TestOverviewReadAheadNextDataFile 0.09
 TestPaddedBase64GatewayFooter 0.08
 TestParsedateNoReadPastBuffer 0.27
