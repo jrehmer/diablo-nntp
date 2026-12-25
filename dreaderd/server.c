@@ -81,12 +81,14 @@ static int PostServersAway;
  * makes the next one begin with the resolver's order again.
  *
  * There is one ServerHost for each name and type (a process has one
- * connection for these), kept for the life of the process.
+ * connection for these).  freeServerHosts() gives it back when the server is
+ * gone from dserver.hosts and its connection has ended.
  */
 typedef struct ServerHost {
     struct ServerHost *sh_Next;
     char	*sh_Host;	/* its name in dserver.hosts	*/
     int		sh_Type;	/* THREAD_SPOOL or THREAD_POST	*/
+    int		sh_Listed;	/* AddServer() was called in this pass */
     int		sh_Port;
     int		sh_TxBufSize;
     int		sh_RxBufSize;
@@ -125,6 +127,34 @@ findServerHost(int type, const char *host)
     sh->sh_Next = ServerHostBase;
     ServerHostBase = sh;
     return(sh);
+}
+
+/*
+ * freeServerHosts() - after a pass over dserver.hosts: give back what belongs
+ *		       to a server without a connection for which the pass did
+ *		       not call AddServer(), as it is not in the file.
+ */
+static void
+freeServerHosts(void)
+{
+    ServerHost **psh = &ServerHostBase;
+    ServerHost *sh;
+
+    while ((sh = *psh) != NULL) {
+	if (sh->sh_Listed || FindThreadId(sh->sh_Type, sh->sh_Host) != NULL) {
+	    sh->sh_Listed = 0;
+	    psh = &sh->sh_Next;
+	    continue;
+	}
+	*psh = sh->sh_Next;
+	if (sh->sh_Dst != NULL)
+	    freeaddrinfo(sh->sh_Dst);
+	if (sh->sh_Src != NULL)
+	    freeaddrinfo(sh->sh_Src);
+	zfreeStr(&SysMemPool, &sh->sh_BindInfo);
+	zfreeStr(&SysMemPool, &sh->sh_Host);
+	zfree(&SysMemPool, sh, sizeof(ServerHost));
+    }
 }
 
 /*
@@ -490,6 +520,7 @@ CheckServerConfig(time_t t, int force)
 	    fclose(fi);
 	    ScanThreads(THREAD_SPOOL, setServerClosedRemovals);
 	    ScanThreads(THREAD_POST, setServerClosedRemovals);
+	    freeServerHosts();
 	    --SpoolServersAway;
 	    --PostServersAway;
 	}
@@ -764,6 +795,7 @@ AddServer(char *bindinfo, int txbufsize, int rxbufsize, const char *host, int ty
 	freeaddrinfo(sh->sh_Src);
     sh->sh_Dst = sh->sh_Src = NULL;
     sh->sh_First = sh->sh_Left = sh->sh_Cur = NULL;
+    sh->sh_Listed = 1;
     zfreeStr(&SysMemPool, &sh->sh_BindInfo);
     if (bindinfo != NULL)
 	sh->sh_BindInfo = zallocStr(&SysMemPool, bindinfo);

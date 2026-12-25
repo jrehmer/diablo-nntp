@@ -477,6 +477,27 @@ func TestServerNextAddressBind(t *testing.T) {
 	})
 }
 
+// TestServerNextAddressRemoved: a server is taken out of dserver.hosts, another one serves the
+// same articles, and later the first one is back in the file. Each time the client gets its
+// article, so what dreaderd keeps of a server's addresses is given back and made again.
+func TestServerNextAddressRemoved(t *testing.T) {
+	st, spool := spoolStore(t)
+	port := spool.Port()
+	free6(t, port)
+	s, id := nextAddrReader(t, st, port, "", "::1", "127.0.0.1")
+	articleWithin(t, s, id, 45*time.Second)
+	for i, host := range []string{"127.0.0.1", dualName, "127.0.0.1", dualName} {
+		n := spool.Accepted()
+		s.WriteFile(t, "dserver.hosts", fmt.Sprintf("%s\ts1p%d\n", host, port))
+		old := time.Now().Add(time.Duration(i-60) * time.Second) // a file that is too new is not read
+		if err := os.Chtimes(filepath.Join(s.Dir, "dserver.hosts"), old, old); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WaitFor(t, 90*time.Second, "the connection to "+host, func() bool { return spool.Accepted() > n })
+		articleWithin(t, s, id, 45*time.Second)
+	}
+}
+
 // TestServerNextAddressPost: the outgoing ('o') server of dserver.hosts, too: a post goes out
 // over the second address. Fails on main: the client gets no answer to its post.
 func TestServerNextAddressPost(t *testing.T) {
