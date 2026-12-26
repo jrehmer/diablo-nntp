@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -70,7 +71,7 @@ func TestCancelNewsgroupsSpace(t *testing.T) {
 }
 
 // TestEarlyCancelNewsgroupsSpace: a cancel, or an article with Supersedes:, that comes before its
-// target and has only a space or a fold between the names of two known groups in Newsgroups:.
+// target, with white space in Newsgroups: that hid each known group of the list.
 // With the mode all it is remembered, as one with a comma is, and the target is refused with 437;
 // with require-auth it is dropped and the target is taken. The mode of a supersede is
 // readersupersedelock, or readercanlock when that is not set. Fails before the fix of D-621: with
@@ -92,19 +93,21 @@ func TestEarlyCancelNewsgroupsSpace(t *testing.T) {
 				Files: map[string]string{"dcontrol.ctl": "cancel:*:*:doit,break\n"}})
 			c := s.Reader(t)
 			defer c.ExpectCmd(205, "QUIT")
-			for _, sep := range []struct{ name, text string }{
-				{"comma", ","}, // control
-				{"space", " "},
-				{"fold", "\r\n\t"},
+			for _, list := range []string{
+				"e2e.test,e2e.other", // control
+				"e2e.test e2e.other",
+				"e2e.test\r\n\te2e.other",
+				"e2e.test ,e2e.unknown",
+				"e2e.unknown e2e.test",
+				"e2e.test ,",
 			} {
-				list := "e2e.test" + sep.text + "e2e.other"
 				for kind, want := range map[string]int{"Control: cancel ": m.cancel, "Supersedes: ": m.supersede} {
 					target := msgID(t)
 					feedAndSettle(t, s, st, c, withHeaders(newArticle(msgID(t), list, "by", "body"), kind+target))
 					p := s.dialFrom(t, PeerIP)
 					p.ExpectCmd(335, "IHAVE %s", target)
 					p.MustSend(client.Stuff(newArticle(target, list, "late", "body")))
-					p.ExpectStatus(want, "IHAVE of the target after an early "+kind+"with a "+sep.name)
+					p.ExpectStatus(want, fmt.Sprintf("IHAVE of the target after an early %swith %q", kind, list))
 					p.ExpectCmd(205, "QUIT")
 				}
 			}
