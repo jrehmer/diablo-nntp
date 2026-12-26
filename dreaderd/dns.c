@@ -293,7 +293,7 @@ static int isReaderDef(const char *name);
 #if defined(CDB_ENABLED) || defined(REJECT_DB)
 /*
  * emptyFile() - whether path is a file of no bytes: as a list of refused
- * users it names nobody, though no database library opens it.
+ * users it names nobody, though not every database library opens it.
  */
 static int
 emptyFile(const char *path)

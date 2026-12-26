@@ -33,6 +33,9 @@ func TestReaderUnreadableDenyList(t *testing.T) {
 			if kind == "cdb" && !bytes.Contains(bin, []byte("dns auth cdb")) {
 				t.Skip("dreaderd is built without CDB_ENABLED")
 			}
+			if _, err := os.ReadFile(t.TempDir()); err == nil {
+				t.Skip("a directory can be read here, as on NetBSD with FFS: no read error")
+			}
 			list := t.TempDir()
 			s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: accessRulesHead +
 				"authdef a\n    " + kind + " !" + list + "\n    user pat\n    pass pw\nend\n" +
