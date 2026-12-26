@@ -217,7 +217,7 @@ access ` + PeerIP + ` feed
 
 // openSessions opens n sessions from ip; each gets 200 and answers DATE within 5 s. A failure
 // says how long each step took: until the greeting was read, until DATE was written, and until
-// the answer was read. Only the last one is dreaderd's time for the command.
+// the client read the answer.
 func openSessions(t *testing.T, s *Site, ip string, n int) []*client.Conn {
 	t.Helper()
 	cs := make([]*client.Conn, n)

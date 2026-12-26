@@ -302,31 +302,29 @@ func TestReaderWaitingSentAndClosed(t *testing.T) {
 			}
 			// The new reader has a place when the oldest one is let go. No answer within a short
 			// time does not show it: a 400 can be late.
-			answered := func(w *waitingReader) (string, bool) {
-				w.nc.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-				line, err := w.br.ReadString('\n')
-				return line, line != "" || !isTimeout(err)
-			}
-			var w *waitingReader
-			testkit.WaitFor(t, wait, "a place for a reader after three that waited have closed", func() bool {
-				w = dialWaiting(t, s.Addr, c.next)
-				for end := time.Now().Add(10 * time.Second); time.Now().Before(end); {
-					if line, ok := answered(ws[0]); ok {
-						if line != "" && !strings.HasPrefix(line, "400 ") {
-							t.Fatalf("the oldest reader that has closed: %q, want a 400 or the close", line)
-						}
-						return true
-					}
-					if line, ok := answered(w); ok {
-						if line != "" && !strings.HasPrefix(line, "400 ") {
-							t.Fatalf("a reader with all slots taken: %q, want a 400 or no answer yet", line)
-						}
-						return false
-					}
+			end := time.Now().Add(wait)
+			answered := func(w *waitingReader) bool {
+				limit := time.Now().Add(100 * time.Millisecond)
+				if limit.After(end) {
+					limit = end
 				}
-				t.Fatal("a new reader has no answer for 10 s, and the oldest one that has closed is still connected")
-				return false
-			})
+				w.nc.SetReadDeadline(limit)
+				line, err := w.br.ReadString('\n')
+				if time.Now().After(end) {
+					t.Fatalf("no place for a new reader within %v, after three that waited have closed", wait)
+				}
+				if line != "" && !strings.HasPrefix(line, "400 ") {
+					t.Fatalf("reader from %s with all slots taken: %q, want a 400, the close or no answer yet", w.ip, line)
+				}
+				return line != "" || !isTimeout(err)
+			}
+			w := dialWaiting(t, s.Addr, c.next)
+			for !answered(ws[0]) {
+				if answered(w) { // refused: try again
+					time.Sleep(50 * time.Millisecond)
+					w = dialWaiting(t, s.Addr, c.next)
+				}
+			}
 			ws[2].stillWaiting(t, 100*time.Millisecond)
 			idle.ExpectCmd(205, "QUIT")
 			for i, o := range ws[1:] {
