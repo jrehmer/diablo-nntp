@@ -3452,7 +3452,6 @@ SendArticle(const char *data, int fsize, FILE *fo, int doHead, int doBody)
 
 #define	LAERR_ACTIVEDROP	0x000001
 #define	LAERR_PATHTAB		0x000002
-#define	LAERR_NGTAB		0x000004
 #define	LAERR_ARTHASNUL		0x000008
 #define	LAERR_MINSIZE		0x000010
 #define	LAERR_HEADER		0x000020
@@ -4189,8 +4188,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		     * from the whole value, so that white space takes no
 		     * room in dist.  A TAB anywhere else ("wor<TAB>ld", or
 		     * next to a CR inside the line, which the copy drops)
-		     * still drops the article, as a TAB in Path: or
-		     * Newsgroups: does.  That white space may be FWS, a
+		     * still drops the article, as a TAB in Path: does.
+		     * That white space may be FWS, a
 		     * fold: the names on the continuation lines are added
 		     * above, and their TABs checked the same way (D-392),
 		     * as are those of the further pieces of a line longer
@@ -4222,21 +4221,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 			artError |= LAERR_NOGROUPS;
 
 		    /*
-		     * FeedAdd breaks if newsgroups: header contains a
-		     * tab, but we allow trailing tabs because many systems 
-		     * are screwed and add one.  NormalizeNewsgroups() (in ngAdd())
-		     * drops them.
+		     * FeedAdd breaks if nglist contains a tab.  It has
+		     * none: NormalizeNewsgroups() (in ngAdd()) takes a TAB
+		     * as it takes a space.  RFC 5536 3.1.4 allows both
+		     * around the commas.
 		     */
-		    {
-			int i;
-
-			for (i = 11; i < bytes; ++i) {
-			    if (p[i] == '\t' &&
-					p[i+1] != '\n' && p[i+1] != '\r') {
-				artError |= LAERR_NGTAB;
-			    }
-			}
-		    }
 		} else if (hch == 's' && bytes >= 8 &&
 			   strncasecmp(p, "Subject:", 8) == 0) {
 		    hdrSubject++;
@@ -4786,14 +4775,9 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		DoArtStats(STATS_REJECTED, STATS_REJ_PATHTAB, size);
 		DEBUGLOG(msgid, "PathTab");
 		SETREJECT("PathTab");
-	    } else if (artError & LAERR_NGTAB) {
-		(void)PreCommit(msgid, PC_DELCOMM);
-		DoArtStats(STATS_REJECTED, STATS_REJ_NGTAB, size);
-		DEBUGLOG(msgid, "NewsgroupsTab");
-		SETREJECT("NewsgroupsTab");
 	    } else if (artError & LAERR_DISTTAB) {
 		(void)PreCommit(msgid, PC_DELCOMM);
-		/* counted with the other "TAB in a header" rejects */
+		/* has the counter that a TAB in Newsgroups: had */
 		DoArtStats(STATS_REJECTED, STATS_REJ_NGTAB, size);
 		DEBUGLOG(msgid, "DistributionTab");
 		SETREJECT("DistributionTab");
@@ -4866,6 +4850,17 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		DoArtStats(STATS_REJECTED, STATS_REJ_BIGHEADER, size);
 		DEBUGLOG(msgid, "Header too big");
 		SETREJECT("HeaderTooBig");
+	    }
+	    /*
+	     * TooBig, Unapproved and NotInActive come before the check of
+	     * the Message-ID: header above.  The offered Message-ID goes
+	     * into the history only when that header was read, once, and
+	     * has it.  It was not read when the size limit was passed, or
+	     * another error found, before it came.
+	     */
+	    if (addRejectToHistory && (hdrMessageId != 1 || haveMsgId == 0)) {
+		(void)PreCommit(msgid, PC_DELCOMM);
+		addRejectToHistory = 0;
 	    }
 	    responded = 1;
 	    retcode = tryAgain ? RCTRYAGAIN : RCREJECT;

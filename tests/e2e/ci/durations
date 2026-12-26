@@ -1636,3 +1636,6 @@ TestFeedBesideCompress 1.16
 TestLateArticleBesideCompress 1.00
 TestDexpireoverCompressTwoRuns 0.50
 TestDexpireoverCompressAfterRewrite 1.00
+TestNewsgroupsTab 0.62
+TestNewsgroupsTabChecks 0.07
+TestFeederRefusedMessageID 0.55

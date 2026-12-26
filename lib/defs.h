@@ -842,7 +842,7 @@ typedef struct SentStats {
 #define STATS_REJ_IOERROR	22	/* rej, io error		*/
 #define STATS_REJ_NOTINACTV	23	/* rej, not in active file	*/
 #define STATS_REJ_PATHTAB	24	/* rej, TAB in Path: header	*/
-#define STATS_REJ_NGTAB		25	/* rej, TAB in Newsgroups: hdr	*/
+#define STATS_REJ_NGTAB		25	/* rej, TAB in Distribution: hdr */
 #define STATS_REJ_POSDUP	26	/* rej, dup detected after receive */
 #define STATS_REJ_HDRERROR	27	/* rej, dup or missing headers	*/
 #define STATS_REJ_TOOSMALL	28      /* rej, article too small	*/
