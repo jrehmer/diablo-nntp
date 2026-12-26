@@ -243,9 +243,10 @@ convHost(char *host, HostAccess *HA, FILE *fo)
     int found = 0;
 
     /*
-     * Handle the forcing of entry type
+     * Handle the forcing of entry type.  loadDiabloHosts() has taken the
+     * prefix of its line off and set testtype by it: that stays.  Without
+     * a prefix the callers give TESTTYPE_NONE.
      */
-    HA->testtype = TESTTYPE_NONE;
     if (strncmp(host, "IP:", 3) == 0) {
 	HA->testtype |= TESTTYPE_IP;
 	host += 3;
