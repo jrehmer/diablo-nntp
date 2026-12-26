@@ -411,7 +411,8 @@ func TestFilterNotNonblocking(t *testing.T) {
 			}
 			s := filterSite(t, firstRunFilter(filterHangs), "", conf, env...)
 			p := s.Peer(t)
-			set("nonblock", 1) // now: the connection of the peer is there
+			s.Dicmd(t, "status") // answered only after diablo made its pipe from the peer's process nonblocking
+			set("nonblock", 1)   // now: the connection of the peer is there
 			for i, body := range [][]string{hexLines(1, 5000), {"body"}, {"body"}} {
 				id := msgID(t)
 				set("mono", -clock-i*i) // the pause of the failure before is over
