@@ -2391,6 +2391,10 @@ OverStoreReadRange(OverStoreRange *range)
 {
     OverInfo *ov;
 
+#ifdef SQLITE_READER_ENABLED
+    if (DOpts.ReaderOverSqlite)
+	return OvSqliteRange(range);
+#endif
     if ((ov = GetOverInfo(range->group)) == NULL)
 	return(0);
 
@@ -2422,6 +2426,10 @@ OverStoreReadPoint(const char *group, artno_t number, OverStorePoint *point)
 {
     OverInfo *ov;
 
+#ifdef SQLITE_READER_ENABLED
+    if (DOpts.ReaderOverSqlite)
+	return group && OvSqlitePoint(group, number, point);
+#endif
     if (group == NULL || (ov = GetOverInfo(group)) == NULL)
 	return(0);
 
@@ -2716,6 +2724,10 @@ OverStoreFindMessageId(const char *group, const char *msgid, artno_t maxScan)
 
     if (KPDBReadRecord(KDBActive, group, 0, &recLen) == NULL)
 	return(-1);
+#ifdef SQLITE_READER_ENABLED
+    if (DOpts.ReaderOverSqlite)
+	return OvSqliteFind(group, msgid, maxScan);
+#endif
     if ((ov = GetOverInfo(group)) == NULL)
 	return(-1);
     if ((rec = KPDBReadRecord(KDBActive, group, KP_LOCK_RO, &recLen)) == NULL) {

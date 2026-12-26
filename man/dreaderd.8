@@ -431,6 +431,10 @@ dreaderd would not start with the file or cannot read it, else 0.
 Nothing is changed or logged, except messages about diablo.config itself,
 so another dreaderd may run.  The accessfile of a vserverdef is not
 checked.
+With
+.B readeroverstore sqlite
+in diablo.config, the exit status is also 1 when dreaderd would not start
+with the snapshot or the active file.
 
 .PP
 .B \-V

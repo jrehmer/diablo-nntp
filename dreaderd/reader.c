@@ -10,6 +10,7 @@
  */
 
 #include "defs.h"
+#include "overstore.h"
 
 Prototype void ReaderTask(int fd, const char *id);
 Prototype void NNCommand(Connection *conn);
@@ -240,6 +241,12 @@ ReaderTask(int fd, const char *id)
     }
 
     LoadExpireCtl(1);
+#ifdef SQLITE_READER_ENABLED
+    if (DOpts.ReaderOverSqlite && !OvSqliteOpen(0)) {
+	sleep(60);
+	exit(1);
+    }
+#endif
 
     /*
      * Only startup connections to backend spools for reader threads, and

@@ -106,7 +106,7 @@ DR_SRCS = \
     dreaderd/wildorcmp.c dreaderd/cancel.c \
     dreaderd/post-addr-ck.c dreaderd/cleanfrom.c \
     dreaderd/msg.c dreaderd/dfa.c dreaderd/filealloc.c \
-    dreaderd/crypto.c dreaderd/dnscache.c
+    dreaderd/crypto.c dreaderd/dnscache.c dreaderd/ovsqlite.c
 
 UTIL_PROGS = \
     dicmd drcmd didump dilookup dexpire didate \
@@ -203,7 +203,7 @@ obj/libdreader.a: $(DR_LIB_OBJS)
 # Reader daemon
 
 dbin/dreaderd: $(DR_OBJS) $(ILLUMOS_COMPAT_OBJS) obj/libfilter.a obj/libdiablo.a | dbin
-	$(CC) $(LDFLAGS) $(DR_OBJS) $(ILLUMOS_COMPAT_OBJS) -o $@ $(LDLIBS)
+	$(CC) $(LDFLAGS) $(DR_OBJS) $(ILLUMOS_COMPAT_OBJS) -o $@ $(LDLIBS) $(SQLITE_READER_LIBS)
 
 # Utility executables
 
@@ -225,7 +225,7 @@ obj/ovlegacy_test.o: tests/overview/legacy_oracle.c $(PROTOS) | obj
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 dbin/ovlegacy-test: obj/ovlegacy_test.o obj/ovlegacy_main.o $(DR_LIB_OBJS) $(ILLUMOS_COMPAT_OBJS) obj/libfilter.a obj/libdiablo.a | dbin
-	$(CC) $(LDFLAGS) obj/ovlegacy_test.o obj/ovlegacy_main.o $(DR_LIB_OBJS) $(ILLUMOS_COMPAT_OBJS) -o $@ $(LDLIBS)
+	$(CC) $(LDFLAGS) obj/ovlegacy_test.o obj/ovlegacy_main.o $(DR_LIB_OBJS) $(ILLUMOS_COMPAT_OBJS) -o $@ $(LDLIBS) $(SQLITE_READER_LIBS)
 
 # Support executables
 

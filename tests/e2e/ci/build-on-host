@@ -65,7 +65,9 @@ report() {
 # full install, where these are already present.
 if command -v apt-get >/dev/null; then
     have() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'; }
-    need=$(missing build-essential libssl-dev zlib1g-dev procps); report
+    extra=
+    [ "${E2E_SQLITE_READER:-}" != 1 ] || extra="libsqlite3-dev python3"
+    need=$(missing build-essential libssl-dev zlib1g-dev procps $extra); report
     nodb=; if wantdb && ! have libdb5.3-dev; then nodb=1; fi
     if [ -n "$need" ] || [ -n "$nodb" ]; then
         export DEBIAN_FRONTEND=noninteractive
@@ -344,6 +346,7 @@ fi
 # Berkeley DB, cdb, PAM, Perl, RADIUS) and writes config.mk.  The summary goes to the log.
 cfgargs=
 [ "${E2E_NO_CANLOCK:-}" != 1 ] || cfgargs="--without-canlock"
+[ "${E2E_SQLITE_READER:-}" != 1 ] || cfgargs="$cfgargs --with-sqlite"
 sh ./configure $cfgargs
 # E2E_NETREMOTE=1: build NetRemote in (off in lib/vendor.h by default, and
 # ./configure has no switch for it), so its tests run in one CI job.
@@ -457,6 +460,9 @@ jobs=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || getconf NPROCESSORS
 echo "cc: $($CCBIN --version 2>/dev/null | head -1)"
 status=0
 $MAKE -k -j"$jobs" $MAKEARGS > build.log 2>&1 || status=$?
+if [ "${E2E_SQLITE_READER:-}" = 1 ]; then
+    $MAKE -j"$jobs" $MAKEARGS dbin/doverstore-export dbin/ovlegacy-test >> build.log 2>&1 || status=$?
+fi
 echo "warnings: $(grep -c 'warning:' build.log || true)"
 echo "errors: $(grep -c 'error:' build.log || true)"
 ls dbin 2>/dev/null | wc -l | sed 's/^ */executables: /'

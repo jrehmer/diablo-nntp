@@ -134,6 +134,8 @@ initDOpts(void)
     DOpts.ReaderThreads = 40;
     DOpts.ReaderFeedForks = 2;
     DOpts.ReaderOvCache = 8;
+    DOpts.ReaderOverSqlite = 0;
+    DOpts.ReaderOverDb = NULL;
     DOpts.ReaderDns = 5;
     DOpts.ReaderDnsCacheTTL = 300;
     DOpts.ReaderDnsCacheNegTTL = 60;
@@ -412,6 +414,16 @@ LoadDiabloConfig(int ac, char **av)
 		    /* not in SetCommand(): the running feed processes keep it */
 		    DOpts.ReaderControlAgeCheck = enabled(opt);
 		    optErr = 0;
+		} else if (strcasecmp(cmd, "readeroverstore") == 0) {
+		    if (!strcasecmp(opt, "legacy") || !strcasecmp(opt, "sqlite")) {
+			DOpts.ReaderOverSqlite = !strcasecmp(opt, "sqlite");
+			optErr = 0;
+		    }
+		} else if (strcasecmp(cmd, "readeroverdb") == 0) {
+		    if (*opt == '/') {
+			strdupfree(&DOpts.ReaderOverDb, opt, NULL);
+			optErr = 0;
+		    }
 		} else if (strcasecmp(cmd, "readerovcache") == 0) {
 		    if (confRange(opt, 1, 65536, &DOpts.ReaderOvCache)) {
 			optErr = 0;
@@ -1174,6 +1186,10 @@ dumpConfigReader(FILE *fo, char *cmd)
 	fprintf(fo, "*readerforks: %d\n", DOpts.ReaderForks);
     if (cmd == NULL || strcasecmp(cmd, "readerfeedforks") == 0)
 	fprintf(fo, "*readerfeedforks: %d\n", DOpts.ReaderFeedForks);
+    if (cmd == NULL || strcasecmp(cmd, "readeroverstore") == 0)
+	fprintf(fo, "*readeroverstore: %s\n", DOpts.ReaderOverSqlite ? "sqlite" : "legacy");
+    if (cmd == NULL || strcasecmp(cmd, "readeroverdb") == 0)
+	fprintf(fo, "*readeroverdb: %s\n", safestr(DOpts.ReaderOverDb, NULL));
     if (cmd == NULL || strcasecmp(cmd, "readerovcache") == 0)
 	fprintf(fo, "*readerovcache: %d\n", DOpts.ReaderOvCache);
     if (cmd == NULL || strcasecmp(cmd, "readerdnscachettl") == 0)

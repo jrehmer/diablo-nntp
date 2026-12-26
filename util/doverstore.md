@@ -35,8 +35,8 @@ the self-contained file without replacing an existing destination. The
 destination directory must support hard links. If syncing that directory
 fails after publication, conversion reports the error and the path at
 which the finished snapshot remains available for verification.
-This tool is an opt-in build target and has no daemon configuration or
-install step.
+The converter is an opt-in build target. It creates a mode 0600 file. Run
+conversion as news or give the verified file to news before serving it.
 
 The format has SQLite application ID `DOVS` and `user_version` 1. A snapshot
 records its conversion time so verification uses the same legacy read-age
@@ -92,3 +92,51 @@ while a second connection changes memberships and checkpoints the WAL.
 To run the native parity check after building the regular test binaries and
 `dbin/ovlegacy-test`, set `DIABLO_OVERVIEW_TOOL` to the absolute path of
 `util/doverstore.py` and run `TestOfflineOverviewSQLite` from `tests/e2e`.
+
+## Serve a verified snapshot with dreaderd
+
+The default build and the default setting, `readeroverstore legacy`, use
+the native overview files. To include the optional snapshot reader, install
+the SQLite development files (3.24 or newer) before building.
+
+```sh
+./configure --with-sqlite
+make
+make dbin/doverstore-export
+```
+
+If `readernocem` is on, drain the NoCeM queue before the conversion with
+`dnocem -Q /news/nocem/reader -r`. If `path_nocem` is not `/news/nocem`, use its
+directory. Then `ls /news/nocem/reader` must show no file. The snapshot reader
+leaves the queue alone.
+
+Convert and verify the stopped reader's data as above. Keep the original
+tree for rollback. Use a private working copy of the matching `dactive.kp`
+and `dexpire.ctl` for the reader. It still opens the active file read-write
+for normal KPDB operation. Stop feeds and expiry jobs for this copy. In
+the reader's `diablo.config` set
+
+```
+readeroverstore sqlite
+readeroverdb /new/overview.sqlite
+```
+
+Restart dreaderd to switch stores. The path must be absolute. Use a closed,
+single-file DOVS v1 database from the current converter. The reader opens
+it read-only, with a connection per reader process. Do not write, replace
+or remove it or change the active data while serving. An unsupported build,
+a missing completion record, a wrong format, a WAL, shared memory or journal
+sidecar, or mismatched active group names or watermarks prevents startup.
+These checks do not replace offline verification of all rows and indexes.
+
+In this mode dreaderd disables posting and incoming feeds. If the readerdef
+allows only posting or incoming feeds, dreaderd returns 502 before the client
+can log in. For clients that should read, set `read yes` or require a login.
+Overview comes from the snapshot, including the original numbers and holes.
+The current read-age limit can hide more rows as time passes. Body retrieval
+still needs the normal spool service. To roll back, stop the reader and
+restore the legacy setting and matching native files before restarting.
+
+For the reader parity test, also build `dbin/ovlegacy-test` and set
+`E2E_SQLITE_READER=1` alongside `DIABLO_OVERVIEW_TOOL` for
+`TestOfflineOverviewSQLite`.

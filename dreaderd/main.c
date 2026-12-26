@@ -33,6 +33,7 @@
 #endif
 
 #include "defs.h"
+#include "overstore.h"
 #include <sys/resource.h>
 #include <poll.h>	/* lib/defs.h includes it only when USE_POLL is set */
 
@@ -361,7 +362,7 @@ Usage(void)
     fprintf(stderr, "   -r rtstatusfile  Set the filename to store realtime status data\n");
     fprintf(stderr, "   -S[T:R]#         Set TCP rx/tx buffer sizes\n");
     fprintf(stderr, "   -s statusline    Use this area of process space to write status data\n");
-    fprintf(stderr, "   -t               Only check dreader.access, start nothing\n");
+    fprintf(stderr, "   -t               Check dreader.access and any SQLite snapshot, start nothing\n");
     fprintf(stderr, "   -V               Print version\n");
     fprintf(stderr, "   -X               Set the default Xref: hostname shown to clients\n");
     fprintf(stderr, "   -x               Set the Xref: hostname that must match incoming\n");
@@ -680,6 +681,13 @@ main(int ac, char **av)
 	if (DOpts.ReaderForks > READERFORKS_AUTO_CAP)
 	    DOpts.ReaderForks = READERFORKS_AUTO_CAP;
     }
+    if (DOpts.ReaderOverSqlite) {
+	if (DOpts.ReaderForks == 0) {
+	    fprintf(stderr, "readeroverstore sqlite requires at least one reader fork\n");
+	    exit(1);
+	}
+	DOpts.ReaderFeedForks = 0;
+    }
     MaxConnects = DOpts.ReaderThreads * DOpts.ReaderForks;
 
     /*
@@ -939,6 +947,21 @@ main(int ac, char **av)
             CloseLog(NULL, 1);
             OpenLog("dreaderd", (DebugOpt ? LOG_PERROR : 0) | LOG_NDELAY | LOG_PID);
         }
+    }
+
+    /*
+     * Check the snapshot as the reader user, before signalling readiness.
+     * Each worker opens its own handle after fork.
+     */
+    if (DOpts.ReaderOverSqlite) {
+#ifdef SQLITE_READER_ENABLED
+	if (!OvSqliteOpen(1))
+	    exit(1);
+#else
+	fprintf(stderr, "readeroverstore sqlite requires ./configure --with-sqlite\n");
+	logit(LOG_CRIT, "readeroverstore sqlite requires ./configure --with-sqlite");
+	exit(1);
+#endif
     }
 
     /*
@@ -1202,9 +1225,11 @@ main(int ac, char **av)
 
     /*
      * NoCeM notices left queued (after an error or a stop): to dnocem,
-     * which NocemQueueKick() double-forks, so it is no child of ours
+     * which NocemQueueKick() double-forks, so it is no child of ours.
+     * Not beside a snapshot: dnocem would hide the articles only in the
+     * native overview, and the notices would be gone.
      */
-    if (DOpts.ReaderNocem)
+    if (DOpts.ReaderNocem && !DOpts.ReaderOverSqlite)
 	(void)NocemQueueKick("reader");
 
     logit(LOG_NOTICE, "Waiting for connections");

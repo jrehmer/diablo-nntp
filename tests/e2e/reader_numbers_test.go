@@ -412,6 +412,7 @@ func TestReaderFullGroupLowMark(t *testing.T) {
 			}
 			c.ExpectCmd(205, "QUIT")
 			wantExportedLow(t, s, ls.no(low))
+			sameFromSnapshot(t, s)
 		})
 	}
 }
@@ -469,6 +470,7 @@ func TestReaderFullGroupLowMarkRecord(t *testing.T) {
 				t.Errorf("GROUP e2e.test: %q, want %q", got, want)
 			}
 			wantExportedLow(t, s, tc.low)
+			sameFromSnapshot(t, s)
 		})
 	}
 }

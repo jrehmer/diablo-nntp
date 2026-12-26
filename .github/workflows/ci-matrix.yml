@@ -72,15 +72,18 @@ jobs:
   # Native build + test on GitHub-hosted runners (the two ubuntu jobs folded in
   # from the former e2e.yml), plus arm64 and a second ubuntu-24.04 build with
   # libcanlock off (E2E_NO_CANLOCK=1) so TestCancelLockWithoutLibcanlock runs
-  # instead of skipping. A quick run has the ubuntu-24.04 row only; keep that
+  # instead of skipping, and a third with the SQLite overview reader built in
+  # (off by default). A quick run has the ubuntu-24.04 row only; keep that
   # row equal to the first row of the full list below.
   hosted:
     name: hosted (${{ matrix.name }})
+    env:
+      E2E_SQLITE_READER: ${{ matrix.sqlite }}
     needs: mode
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.mode.outputs.full == 'true' && '[{"name":"ubuntu-24.04","os":"ubuntu-24.04","no_canlock":"0"},{"name":"ubuntu-22.04","os":"ubuntu-22.04","no_canlock":"0","netremote":"1"},{"name":"ubuntu-24.04-arm","os":"ubuntu-24.04-arm","no_canlock":"0"},{"name":"ubuntu-24.04-no-canlock","os":"ubuntu-24.04","no_canlock":"1"}]' || '[{"name":"ubuntu-24.04","os":"ubuntu-24.04","no_canlock":"0"}]') }}
+        include: ${{ fromJSON(needs.mode.outputs.full == 'true' && '[{"name":"ubuntu-24.04","os":"ubuntu-24.04","no_canlock":"0"},{"name":"ubuntu-22.04","os":"ubuntu-22.04","no_canlock":"0","netremote":"1"},{"name":"ubuntu-24.04-arm","os":"ubuntu-24.04-arm","no_canlock":"0"},{"name":"ubuntu-24.04-no-canlock","os":"ubuntu-24.04","no_canlock":"1"},{"name":"ubuntu-24.04-sqlite","os":"ubuntu-24.04","no_canlock":"0","sqlite":"1"}]' || '[{"name":"ubuntu-24.04","os":"ubuntu-24.04","no_canlock":"0"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -108,7 +111,7 @@ jobs:
       # Installs build packages, creates the news user, builds with RADIUS off
       # (Linux has no BSD libradius). E2E_NO_CANLOCK=1 builds Cancel-Lock out.
       - name: Build
-        run: sudo E2E_FAKE_SENDMAIL=1 E2E_NO_CANLOCK=${{ matrix.no_canlock }} E2E_NETREMOTE=${{ matrix.netremote || '0' }} tests/e2e/ci/build-on-host
+        run: sudo E2E_SQLITE_READER="$E2E_SQLITE_READER" E2E_FAKE_SENDMAIL=1 E2E_NO_CANLOCK=${{ matrix.no_canlock }} E2E_NETREMOTE=${{ matrix.netremote || '0' }} tests/e2e/ci/build-on-host
 
       - name: Build log
         if: always()
@@ -120,6 +123,7 @@ jobs:
         working-directory: tests/e2e
         env:
           DIABLO_BIN: ${{ github.workspace }}/dbin
+          DIABLO_OVERVIEW_TOOL: ${{ matrix.sqlite == '1' && format('{0}/util/doverstore.py', github.workspace) || '' }}
           NNTP_TEST_DEADLINE: 30s
           E2E_STARTUP_DIAGNOSTICS: ${{ matrix.os == 'ubuntu-24.04-arm' && '1' || '0' }}
           E2E_STARTUP_DIAGNOSTICS_DIR: ${{ github.workspace }}/startup-diagnostics

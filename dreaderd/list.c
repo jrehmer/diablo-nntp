@@ -10,6 +10,7 @@
  */
 
 #include "defs.h"
+#include "overstore.h"
 
 Prototype void NNTPList(Connection *conn, char **pptr);
 Prototype void NNTPListActive(Connection *conn, char **pptr);
@@ -867,9 +868,58 @@ NNTPListGroup(Connection *conn, char **pptr)
     NNListGroup(conn);
 }
 
+#ifdef SQLITE_READER_ENABLED
+typedef struct {
+    Connection *conn;
+    int steps;
+} NumberPass;
+
+static int
+ListNumberReady(void *arg)
+{
+    NumberPass *pass = arg;
+    Connection *conn = pass->conn;
+
+    if (++pass->steps > 10000) {
+	FD_SET(conn->co_Desc->d_Fd, &WFds);
+	return 0;
+    }
+    return conn->co_TMBuf.mh_Bytes < MBUF_HIWAT;
+}
+
+static void
+ListNumber(void *arg, artno_t number, const char *header, int len, int size, int lines)
+{
+    Connection *conn = ((NumberPass *)arg)->conn;
+
+    MBPrintf(&conn->co_TMBuf, "%lld\r\n",
+	artno_art(conn->co_ArtBeg, conn->co_ArtEnd, number, conn->co_Numbering));
+}
+#endif
+
 void
 NNListGroup(Connection *conn)
 {
+#ifdef SQLITE_READER_ENABLED
+    if (DOpts.ReaderOverSqlite) {
+	NumberPass pass = { conn, 0 };
+	OverStoreRange range = {
+	    .group = conn->co_GroupName, .next = conn->co_ListBegNo,
+	    .last = conn->co_ListEndNo, .context = &pass,
+	    .canContinue = ListNumberReady, .emit = ListNumber
+	};
+
+	conn->co_Func = NNListGroup;
+	conn->co_State = "listgr";
+	if (!OverStoreReadRange(&range) || range.done) {
+	    MBPrintf(&conn->co_TMBuf, ".\r\n");
+	    NNCommand(conn);
+	} else {
+	    conn->co_ListBegNo = range.next;
+	}
+	return;
+    }
+#endif
     OverInfo *ov = (conn->co_GroupName) ? GetOverInfo(conn->co_GroupName) : NULL;
     /* no overview yet: nothing to list */
     int done = (ov == NULL || conn->co_ListBegNo > conn->co_ListEndNo);

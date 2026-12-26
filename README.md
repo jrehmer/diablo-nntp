@@ -154,6 +154,7 @@ All of these options are `#undef` in `lib/vendor.h` as shipped, and `make` stops
 | `PAM_ENABLED` | `pam` | `security/pam_appl.h`, `-lpam` | PAM authentication |
 | `PERL_ENABLED` | `perl` | an embeddable perl (`perl.h`, `libperl`; Debian `libperl-dev`) | Perl authentication (an authdef `perl <script>`) |
 | `RADIUS_ENABLED`, `RADIUS_RADCLI` | `radius` | the BSD `radlib.h` with `libradius` (FreeBSD base; the one in pkgsrc is too old), or radcli 1.5.0 or later (`radcli/radcli.h`; Fedora `radcli-devel`, Arch `radcli`; the packages of Debian 13, Ubuntu 22.04 to 26.04, openSUSE Leap 16 and Alpine 3.24 are older) | RADIUS authentication |
+| `SQLITE_READER_ENABLED` | `sqlite` | SQLite 3.24 or newer | Read-only overview snapshots for dreaderd. Off by default. See [conversion and reader setup](util/doverstore.md). |
 
 `./configure --without-NAME` leaves an option off without looking, `./configure --with-NAME` stops with an error if the host cannot build it, `./configure --with-radcli` uses radcli even where libradius is found, and `./configure -n` only reports. For example `./configure --without-perl --without-pam`.
 

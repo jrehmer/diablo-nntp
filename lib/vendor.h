@@ -112,6 +112,9 @@
 
 #undef	CANLOCK_ENABLED
 
+/* Optional read-only DOVS snapshot reader (./configure --with-sqlite). */
+#undef	SQLITE_READER_ENABLED
+
 /*
  * Enable CDB authentication. Needs a cdb library with cdb_seek() (-lcdb).
  * D. J. Bernstein's original had it (http://cr.yp.to/cdb.html); the cdb
