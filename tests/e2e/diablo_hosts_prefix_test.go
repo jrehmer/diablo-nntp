@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	testkit "github.com/go-while/nntp-testkit"
 )
 
 // TestHostsPrefix (D-680): in front of a host in diablo.hosts, "IP:" means that the entry is
@@ -15,8 +17,11 @@ import (
 // control, on an inhost line of dnewsfeeds: the same peers get 200, the others 502. Entries without
 // a prefix are compared as before: by address when they look like one ("*" too), else by name.
 //
+// Two lines that both fit ("two-lines"): the one that is compared with the address gives its label,
+// also when the "FQDN:*" line stands before it.
+//
 // **Fails** on main 2d462d72 for diablo.hosts and the entries marked "main": the prefix was taken
-// off there, but had no effect.
+// off there, but had no effect. There the first of the two lines gives the label.
 func TestHostsPrefix(t *testing.T) {
 	if !preloadHost(false) {
 		t.Skip("the DNS shim uses LD_PRELOAD")
@@ -74,5 +79,34 @@ func TestHostsPrefix(t *testing.T) {
 				}
 			})
 		}
+	}
+
+	const names, addrs = "FQDN:*", "127.0.0.0/8"
+	labels := GlobalLabel + "label names\n    addgroup *\n%NAMES%end\nlabel addrs\n    addgroup *\n%ADDRS%end\n"
+	for _, c := range []struct{ name, namesHost, addrsHost, hosts string }{
+		{"diablo.hosts", "", "", names + "\tnames\n" + addrs + "\taddrs\n"}, // main: names
+		{"diablo.hosts-turned", "", "", addrs + "\taddrs\n" + names + "\tnames\n"},
+		{"dnewsfeeds", "    inhost " + names + "\n", "    inhost " + addrs + "\n", ""},
+	} {
+		t.Run("two-lines/"+c.name, func(t *testing.T) {
+			d := &dnsOrderSite{Site: NewSite(t, SiteOptions{
+				Newsfeeds: strings.NewReplacer("%NAMES%", c.namesHost, "%ADDRS%", c.addrsHost).Replace(labels),
+				Files:     map[string]string{"diablo.hosts": "# no host\n" + c.hosts}, Env: env})}
+			if g, _ := d.greet(t, "127.0.0.3", 10*time.Second); !strings.HasPrefix(g, "200 ") {
+				t.Fatalf("127.0.0.3 gets %q, want 200", g)
+			}
+			line := ""
+			testkit.WaitFor(t, 10*time.Second, "the log line with the label", func() bool {
+				for l := range strings.Lines(generalLog(d.Site)) {
+					if strings.Contains(l, "Connection ") && strings.Contains(l, " 127.0.0.3 [") {
+						line = strings.TrimSpace(l)
+					}
+				}
+				return line != ""
+			})
+			if !strings.HasSuffix(line, " [addrs]") {
+				t.Errorf("%q, want the label addrs", line)
+			}
+		})
 	}
 }
