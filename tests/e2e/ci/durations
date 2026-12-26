@@ -783,6 +783,7 @@ TestDsyncgroupsNextAddressHighDescriptor 1.00
 TestDsyncgroupsOversizedActiveKeepsNumberGuard 0.03
 TestDsyncgroupsPeerClosesAtQuit 0.01
 TestDsyncgroupsShortActiveLine 0.01
+TestEarlyCancelNewsgroupsSpace 1.50
 TestFeederAgeRefusalReleasesArticle 4.51
 TestFeederArticleKeepsSpoolLock 0.04
 TestFeederBareLFDotIsData 0.06
