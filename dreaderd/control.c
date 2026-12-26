@@ -1902,8 +1902,10 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
 		;
 	    if (l < bodyLen)
 		++l;
-	    if (strncmp(body + i, "For your newsgroups file:", 25) == 0) 
+	    if (strncmp(body + i, "For your newsgroups file:", 25) == 0) {
 		lookFor = 5;
+		alone = 0;
+	    }
 	    if (moderator == NULL && strncmp(body + i, "Group submission address:", 25) == 0)
 		moderator = zallocStrTrim(&conn->co_MemPool, body + i + 25, l - i - 25);
 	    if (lookFor && description == NULL) {

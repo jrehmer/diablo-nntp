@@ -17,9 +17,10 @@ import "testing"
 //	desc.h      the name alone, an empty line, then a text that begins with the name: no
 //	            description, as the empty line ends the list
 //	desc.i      an empty line before its own line: gets the text of that line
+//	desc.j      the name alone, an empty line, then a second list like that of desc.i: the same
 //
 // Fails on 7.0-REL: desc.a gets "bc Another group.", desc.b "cd Another group.", and
-// desc.d to desc.h an empty description.
+// desc.d to desc.h and desc.j an empty description.
 func TestNewgroupDescriptionWholeName(t *testing.T) {
 	st, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test"},
@@ -41,6 +42,7 @@ func TestNewgroupDescriptionWholeName(t *testing.T) {
 		newgroup("desc.g", "desc.g\t", "x\tx", "x\tx", "x\tx", "desc.g\tToo late."),
 		newgroup("desc.h", "desc.h", "", "desc.h is a group about tests."),
 		newgroup("desc.i", "", "desc.i\tBehind an empty line."),
+		newgroup("desc.j", "desc.j", "", "For your newsgroups file:", "", "desc.j\tIn the second list."),
 	)
 	got := iscDescriptions(iscList(t, s, "NEWSGROUPS"))
 	for group, want := range map[string]string{
@@ -53,6 +55,7 @@ func TestNewgroupDescriptionWholeName(t *testing.T) {
 		"desc.g": "?",
 		"desc.h": "?",
 		"desc.i": "Behind an empty line.",
+		"desc.j": "In the second list.",
 	} {
 		if got[group] != want {
 			t.Errorf("%s: description %q, want %q", group, got[group], want)
