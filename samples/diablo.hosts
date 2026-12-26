@@ -2,6 +2,8 @@
 #
 # file contains hostname/ip + label pairs, tab or space delimited, one 
 # host per line.  '*' and '?' Wildcarding for the hostname/ip is allowed.
+# The prefix IP: compares a wildcard with the address only (IP:192.0.2.*),
+# FQDN: with the name only (FQDN:*.example.com).
 #
 # The second field is a label which matches an appropriate entry in
 # the dnewsfeeds file.  The label is NO LONGER OPTIONAL.   It is now a

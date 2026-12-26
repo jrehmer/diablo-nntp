@@ -368,6 +368,18 @@ identifying which feed in dnewsfeeds the incoming connection is
 associated with.  THE LABEL IS NO LONGER OPTIONAL.  You must supply
 a label.
 .PP
+A host can have the prefix IP: or FQDN:, here and on an inhost line in
+dnewsfeeds.  IP: compares a wildcard with the address of the connecting
+host only.  FQDN: compares a wildcard with its name only.  The name counts
+only if its forward lookup gives the same address.  So "FQDN:*" matches
+every host with such a name, and "IP:*" matches every host.  Without a
+prefix, a wildcard that looks like an address is compared with the address
+("*" too), and any other with the name.
+.PP
+Entries that are compared with the address are tried first, wherever they
+stand.  Names are looked up only if none of them matches.  A host that both
+kinds match gets the label of the address entry.
+.PP
 Diablo normally requires that the reverse lookup match the forward
 lookup for security purposes, but many sites set up their reverse
 to point to a CNAME or set up their reverse to point to an unassociated
