@@ -18,9 +18,10 @@ import (
 // ctlFixture runs the real script with isolated stand-in control clients and
 // daemon launchers. No command here opens a service socket or discovers a host
 // daemon. Only the named-master case starts a process with a daemon's name.
-// The script ends its wait for a stop when the stand-in for the exit request is
-// done, which can take more than a second on a busy machine: DIABLO_STOP_WAIT is
-// short only in the tests that wait it out.
+// The script does not wait for the exit client but until the daemon is gone:
+// DIABLO_STOP_WAIT gives the stand-in for the exit request time to remove the
+// marker of its daemon, which can take more than a second on a busy machine. It
+// is short only in the tests that wait it out.
 type ctlFixture struct{ dir, script, conf string }
 
 func newCtlFixture(t *testing.T) *ctlFixture {

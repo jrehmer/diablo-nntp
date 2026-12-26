@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	testkit "github.com/go-while/nntp-testkit"
+	"github.com/go-while/nntp-testkit/client"
 )
 
 // TestCancelNewsgroupsSpace: a cancel and an article with Supersedes: take their target out of
@@ -65,5 +66,48 @@ func TestCancelNewsgroupsSpace(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestEarlyCancelNewsgroupsSpace: a cancel, or an article with Supersedes:, that comes before its
+// target and has only a space or a fold between the names of two known groups in Newsgroups:.
+// With the mode all it is remembered, as one with a comma is, and the target is refused with 437;
+// with require-auth it is dropped and the target is taken. The mode of a supersede is
+// readersupersedelock, or readercanlock when that is not set. Fails before the fix of D-621: with
+// the mode all the target is taken (235), as no known group was seen in the list.
+func TestEarlyCancelNewsgroupsSpace(t *testing.T) {
+	for _, m := range []struct {
+		name              string
+		config            map[string]string
+		cancel, supersede int
+	}{
+		{"all", map[string]string{"readercanlock": "all"}, 437, 437},
+		{"require-auth", map[string]string{"readercanlock": "require-auth"}, 235, 235},
+		{"supersede all", map[string]string{"readercanlock": "require-auth", "readersupersedelock": "all"}, 235, 437},
+		{"supersede require-auth", map[string]string{"readercanlock": "all", "readersupersedelock": "require-auth"}, 437, 235},
+	} {
+		t.Run(m.name, func(t *testing.T) {
+			st, spool := spoolStore(t)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: m.config,
+				Files: map[string]string{"dcontrol.ctl": "cancel:*:*:doit,break\n"}})
+			c := s.Reader(t)
+			defer c.ExpectCmd(205, "QUIT")
+			for _, sep := range []struct{ name, text string }{
+				{"comma", ","}, // control
+				{"space", " "},
+				{"fold", "\r\n\t"},
+			} {
+				list := "e2e.test" + sep.text + "e2e.other"
+				for kind, want := range map[string]int{"Control: cancel ": m.cancel, "Supersedes: ": m.supersede} {
+					target := msgID(t)
+					feedAndSettle(t, s, st, c, withHeaders(newArticle(msgID(t), list, "by", "body"), kind+target))
+					p := s.dialFrom(t, PeerIP)
+					p.ExpectCmd(335, "IHAVE %s", target)
+					p.MustSend(client.Stuff(newArticle(target, list, "late", "body")))
+					p.ExpectStatus(want, "IHAVE of the target after an early "+kind+"with a "+sep.name)
+					p.ExpectCmd(205, "QUIT")
+				}
+			}
+		})
 	}
 }
