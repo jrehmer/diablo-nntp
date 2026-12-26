@@ -404,6 +404,8 @@ func TestReaderFullSlotsRefusedLog(t *testing.T) {
 		return strings.HasPrefix(line, "20")
 	})
 	fmt.Fprint(idle, "DATE\r\n")
+	// A try above can have been refused because of the start-up check, with a line of its own.
+	before := logLines(s, "all 1 reader slots are taken")
 	for range 50 {
 		expectRefusal(t, s, "127.0.0.3", "400 "+PathHost+": Global connection limit reached")
 	}
@@ -411,8 +413,8 @@ func TestReaderFullSlotsRefusedLog(t *testing.T) {
 	idle.Close()
 	free := regexp.MustCompile(`reader slots are free again: 0 readers had to wait for one, 5[0-9] got a 400`)
 	testkit.WaitFor(t, 40*time.Second, "log line "+free.String(), func() bool { return free.MatchString(generalLog(s)) })
-	if n := logLines(s, "all 1 reader slots are taken"); n != 1 {
-		t.Errorf("%d log lines that the slots are taken, want 1", n)
+	if n := logLines(s, "all 1 reader slots are taken"); n < 1 || n > before+1 {
+		t.Errorf("%d log lines that the slots are taken, %d of them before the 50 readers, want one more at most", n, before)
 	}
 	if n := logLines(s, "rejected: ServerMaxedOut") + logLines(s, "All reader slots are taken"); n < 1 || n > 5 {
 		t.Errorf("%d log lines about refused readers, want 1 to 5", n)
