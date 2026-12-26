@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bytes"
 	"github.com/go-while/nntp-testkit/fakeserver"
 	"os"
 	"path/filepath"
@@ -10,18 +11,24 @@ import (
 )
 
 // dnlSpool creates the spool file D.00000001/B.0001 that the hand-written queue lines of
-// the dnewslink tests name: 1 MB of NUL bytes, so that an "off,100" entry maps (a spool
-// file has a NUL after each article). dnewslink drops an entry whose spool file is gone
-// without offering it.
+// the dnewslink tests name. dnewslink drops an entry whose spool file is gone without
+// offering it.
 func dnlSpool(t *testing.T, s *Site) {
 	t.Helper()
 	dir := filepath.Join(s.Dir, "spool", "news", "D.00000001")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "B.0001"), make([]byte, 1<<20), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "B.0001"), dnlArticles(), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// dnlArticles is a spool file of 1 MB with an article of 99 octets at each multiple of 100, so
+// that an "off,99" entry maps (a spool file has a NUL after each article).
+func dnlArticles() []byte {
+	art := "Path: e2e.test\nNewsgroups: e2e.test\n\n" + strings.Repeat("x", 61) + "\n\x00"
+	return bytes.Repeat([]byte(art), 1<<20/len(art))
 }
 
 func dnlQueue(t *testing.T, s *Site, name string) string {
@@ -51,7 +58,7 @@ func TestDnewslinkDeferredKeptOnExit(t *testing.T) {
 		return nil, false
 	})})
 	port := srv.Port()
-	q := "D.00000001/B.0001 <a1@e2e.test> 0,100\nD.00000001/B.0001 <a2@e2e.test> 100,100\nD.00000001/B.0001 <a3@e2e.test> 200,100\n"
+	q := "D.00000001/B.0001 <a1@e2e.test> 0,99\nD.00000001/B.0001 <a2@e2e.test> 100,99\nD.00000001/B.0001 <a3@e2e.test> 200,99\n"
 	if err := os.WriteFile(s.Dir+"/dqueue/out.S00000", []byte(q), 0o644); err != nil {
 		t.Fatal(err)
 	}

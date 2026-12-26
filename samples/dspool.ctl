@@ -76,9 +76,10 @@
 #	       specify days, hours or minutes.
 #	       Must be a whole number.
 #   compresslvl: Set a compression level for
-#		 this spool object. This option cannot be changed without
-#		 losing the contents of the spool object, although the
-#		 level can be adjusted once enabled (except to set it to 0)
+#		 this spool object. 1 to 9 stores new articles compressed
+#		 at that level. 0 stores them as they are. You can change
+#		 it at any time. Articles that are already stored stay as
+#		 they are and can still be read.
 #		 NOTE: The recovery tools (dcancel, dreadart, diloadfromspool,
 #		 dspoolrefeed) support compressed spools.
 #		 Default: 0 (disabled)

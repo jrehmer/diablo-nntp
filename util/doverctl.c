@@ -53,6 +53,7 @@ int IterInProgress(char *Hash, int iter);
 int ScanActive(int convert, int newOnly);
 int RescanActive(void);
 static void ScanInterrupted(int convert, int done, int handled, int early);
+static void CleanInterrupted(void);
 void CleanSpool(char *cleanDir);
 /*
  * DirFrame - one directory of the path from the group home down to the
@@ -134,7 +135,7 @@ sigInt(int sigNo)
 {
     ++MustExit;
     if (MustExit > 3)
-	exit(1);
+	_exit(1);	/* exit() would flush stdout: it can block (D-357) */
 }
 
 void
@@ -1864,6 +1865,21 @@ ScanInterrupted(int convert, int done, int handled, int early)
 }
 
 /*
+ * CleanInterrupted() - as ScanInterrupted(), between two files of clean's
+ * directory scan (D-357).
+ */
+static void
+CleanInterrupted(void)
+{
+    if (MustExit == 0)
+	return;
+    fprintf(stderr, "Interrupted while scanning the directories: stopped, no further file removed\n");
+    if (Failures)
+	printf("%d file operations failed\n", Failures);
+    exit(1);
+}
+
+/*
  * RescanActive() - a file whose group is not in the table may belong to a
  * group created since the scan at the start (a newgroup control, the
  * admin): its overview must not be deleted.  A file name holds only a hash
@@ -2609,8 +2625,7 @@ CleanTop(void)
 		DeleteTemp(home, den->d_name, 1);
 	    else
 		ProcessFile(home, den->d_name, 1);
-	    if (MustExit)
-		exit(1);
+	    CleanInterrupted();
 	}
     }
     closedir(dir);
@@ -2829,8 +2844,7 @@ scanDirectory(const char *dirpath, char *dirname, int *level, int noLinks,
 		continue;
 	    if (S_ISREG(st.st_mode))
 		ProcessFile(path, den2->d_name, 0);
-	    if (MustExit)
-		exit(1);
+	    CleanInterrupted();
 	}
 	rewinddir(dir2);
 	while ((den2 = readdir(dir2)) != NULL) {
@@ -2883,8 +2897,7 @@ scanDirectory(const char *dirpath, char *dirname, int *level, int noLinks,
 		    printf("Removing unknown file: %s/%s\n", path, den2->d_name);
 		DeleteFile(path, den2->d_name);
 	    }
-	    if (MustExit)
-		exit(1);
+	    CleanInterrupted();
 	}
 	closedir(dir2);
     }

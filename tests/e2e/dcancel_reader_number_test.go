@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -160,13 +161,16 @@ func TestDcancelInputReadError(t *testing.T) {
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	must(err)
+	defer ln.Close()
 	peer, err := net.Dial("tcp", ln.Addr().String())
 	must(err)
+	defer peer.Close()
 	c, err := ln.Accept()
 	must(err)
+	defer c.Close()
 	in, err := c.(*net.TCPConn).File()
 	must(err)
-	defer func() { ln.Close(); in.Close() }()
+	defer in.Close()
 	// All is there before dcancel starts, so its first read gets the whole line and the part.
 	const text = "e2e.other:1\ne2e.test:1"
 	_, err = peer.Write([]byte(text))
@@ -175,10 +179,12 @@ func TestDcancelInputReadError(t *testing.T) {
 		n, _, err = syscall.Recvfrom(int(in.Fd()), make([]byte, 64), syscall.MSG_PEEK)
 	}
 	var out bytes.Buffer
-	cmd := exec.Command(filepath.Join(s.Bin, "dcancel"), "-r")
+	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dcancel"), "-r")
 	cmd.Dir, cmd.Env = s.Dir, append(os.Environ(), s.Env...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, &out, &out
 	must(cmd.Start())
+	defer func() { stop(); _ = cmd.Wait() }() // also when the test ends early
 	testkit.WaitFor(t, 30*time.Second, "the first line to be done", func() bool { return mustRead(t, other) != beforeOther })
 	must(errors.Join(peer.(*net.TCPConn).SetLinger(0), peer.Close()))
 	var ee *exec.ExitError

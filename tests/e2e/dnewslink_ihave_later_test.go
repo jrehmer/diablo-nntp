@@ -127,7 +127,7 @@ func laterSite(t *testing.T, name string, total int) (*Site, []string) {
 	dnlSpool(t, s)
 	var q []string
 	for i := 1; i <= total; i++ {
-		q = append(q, fmt.Sprintf("D.00000001/B.0001 %s %d,100\n", laterID(i), i*100))
+		q = append(q, fmt.Sprintf("D.00000001/B.0001 %s %d,99\n", laterID(i), i*100))
 	}
 	if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", name), []byte(strings.Join(q, "")), 0o644); err != nil {
 		t.Fatal(err)

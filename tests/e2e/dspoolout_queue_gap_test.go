@@ -232,7 +232,7 @@ func TestDspooloutQueueGapRealtime(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = f.WriteString("D.00000001/B.0001 <gap@e2e.test> 100,100\n")
+			_, err = f.WriteString("D.00000001/B.0001 <gap@e2e.test> 100,99\n")
 			f.Close()
 			if err != nil {
 				t.Fatal(err)

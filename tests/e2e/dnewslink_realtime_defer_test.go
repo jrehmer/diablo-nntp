@@ -160,7 +160,7 @@ func testDnewslinkRealtimeDeferRotation(t *testing.T, mode string) {
 
 	var q strings.Builder
 	for i := 1; i <= total; i++ {
-		fmt.Fprintf(&q, "D.00000001/B.0001 %s %d,100\n", d257ID(i), i*100)
+		fmt.Fprintf(&q, "D.00000001/B.0001 %s %d,99\n", d257ID(i), i*100)
 	}
 	if err := os.WriteFile(filepath.Join(dq, "rt"), []byte(q.String()), 0o644); err != nil {
 		t.Fatal(err)

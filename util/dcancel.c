@@ -510,6 +510,27 @@ HistoryStoreQueue(HistoryList *pl, int installed)
     }
 }
 
+/*
+ * Does path still name the open file fd?  dexpire can remove the directory
+ * while we copy, and diablo can then make it again, with a new file of the
+ * same name.  That one is not ours to replace.
+ */
+static int
+StillOurs(int fd, const char *path)
+{
+    struct stat a, b;
+
+    if (fstat(fd, &a) < 0 || stat(path, &b) < 0) {
+	fprintf(stderr, "Cannot check %s : %s\n", path, strerror(errno));
+	return(0);
+    }
+    if (a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
+	fprintf(stderr, "Cannot rewrite %s: another file has this name now\n", path);
+	return(0);
+    }
+    return(1);
+}
+
 void
 rewriteFile(HistoryList *hl_file)
 {
@@ -532,6 +553,7 @@ rewriteFile(HistoryList *hl_file)
     off_t recLen;
     off_t newpos;
     int removed = 0;
+    int empty;			/* every article was cancelled */
     int refused = 0;		/* this file only */
     hash_t hv;
     HistoryList *pend = NULL;	/* history entries to store after the rename */
@@ -772,12 +794,18 @@ again:
 	eof = 0;
 	SpoolFailed = 1;
     }
+    empty = (stat(npath, &sb) == 0 && sb.st_size == 0);
+    if (eof == 1 && ForReal && !StillOurs(oldf, opath))
+	eof = 0;
     if (eof == 1) {
 	if (ForReal) {
-	    if (stat(npath, &sb) == 0 && sb.st_size == 0) {
+	    if (empty) {
 		/* every article was cancelled: the old file goes */
 		if (remove(npath) < 0) {
 		    fprintf(stderr, "Cannot remove %s : %s\n", npath, strerror(errno));
+		    HistoryStoreQueue(pend, 0);
+		    SpoolFailed = 1;
+		} else if (!StillOurs(oldf, opath)) {	/* right before it goes */
 		    HistoryStoreQueue(pend, 0);
 		    SpoolFailed = 1;
 		} else if (remove(opath) == 0) {

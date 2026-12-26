@@ -10,6 +10,7 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"testing"
 
+	testkit "github.com/go-while/nntp-testkit"
 	"github.com/go-while/nntp-testkit/client"
 	"github.com/go-while/nntp-testkit/fakeserver"
 )
@@ -315,6 +317,60 @@ func TestLocalspoolDiabloWhereis(t *testing.T) {
 		t.Errorf("WHEREIS %q names %q", line, got)
 	}
 	p.ExpectCmd(205, "QUIT")
+}
+
+// TestLocalspoolDiabloLostGzipBit (D-662): the spool header of the last one of three compressed articles
+// has lost its bit for gzip, and there happens to be a NUL where a text of its size would end. The feeder
+// must neither name a place for it nor send the gzip data: a reader with localspool= took them for the
+// article, and a client that asked by article number got the right header and an empty body.
+func TestLocalspoolDiabloLostGzipBit(t *testing.T) {
+	f, dir := lsFeeder(t, SiteOptions{SpoolCtl: compressedSpoolCtl})
+	arts := lsArticles(t)
+	ids := lsStore(t, f, arts[2], arts[1], arts[0])
+	files, err := filepath.Glob(filepath.Join(dir, "D.*", "B.*"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the spool files are %q, %v, want one", files, err)
+	}
+	b, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := []byte("\xff\x99\x01\x18\x03") // magic, version, length, text and gzip
+	last := bytes.LastIndex(b, head)
+	if last < 0 || bytes.Count(b, head) != len(ids) {
+		t.Fatalf("%s: %d records, want %d", files[0], bytes.Count(b, head), len(ids))
+	}
+	end := last + 24 + int(binary.NativeEndian.Uint32(b[last+12:])) // ArtLen
+	if end <= len(b) {
+		t.Fatalf("%s: the last one ends at %d, behind the end of its text at %d", files[0], len(b), end)
+	}
+	b[last+4] = 1 // text
+	b = append(b, strings.Repeat("x", end-len(b))+"\x00"...)
+	if err := os.WriteFile(files[0], b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := f.dialFrom(t, "127.0.0.1")
+	for i, why := range []string{"is compressed", "is compressed", "is corrupt"} {
+		if code, line := p.Cmd("WHEREIS %s REL", ids[i]); code != 503 || !strings.Contains(line, why) {
+			t.Errorf("WHEREIS, article %d: %q, want 503 and %s", i+1, line, why)
+		}
+	}
+	if code, line := p.Cmd("ARTICLE %s", ids[2]); code != 430 {
+		t.Errorf("ARTICLE: %q, want 430", line)
+	}
+	p.Close()
+	s, _ := lsReader(t, f, dir, nil, lheAccess)
+	lsStore(t, s, arts...)
+	testkit.WaitFor(t, testkit.Deadline(), "three articles", func() bool {
+		return strings.HasPrefix(lheAsk(t, s, lheAll, "GROUP e2e.test")[0], "211 3 1 3 ")
+	})
+	cmds := []string{"ARTICLE 1", "BODY 1", "ARTICLE " + ids[0], "ARTICLE " + ids[1]}
+	want := []string{"423 ", "423 ", "220 ", "220 "}
+	for i, got := range lheAsk(t, s, lheAll, cmds...) {
+		if !strings.HasPrefix(got, want[i]) {
+			t.Errorf("%s: %q, want %s", cmds[i], lheShort(got), want[i])
+		}
+	}
 }
 
 // lsSpoolFile runs a reader whose whereis server (localSpoolServer) names the file <id>.art

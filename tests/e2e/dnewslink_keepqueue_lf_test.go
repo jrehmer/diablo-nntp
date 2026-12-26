@@ -35,9 +35,9 @@ func TestDnewslinkKeptLongLineKeepsNewline(t *testing.T) {
 		return nil, false
 	})})
 	// 1024 bytes with the newline: the longest line readline() takes whole minus one.
-	first := "D.00000001/B.0001 <keeplf-1@e2e.test> 100,100"
+	first := "D.00000001/B.0001 <keeplf-1@e2e.test> 100,99"
 	first += strings.Repeat(" ", 1023-len(first))
-	second := "D.00000001/B.0001 <keeplf-2@e2e.test> 200,100"
+	second := "D.00000001/B.0001 <keeplf-2@e2e.test> 200,99"
 	if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"), []byte(first+"\n"+second+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestDnewslinkLongLineKeptInQueueRest(t *testing.T) {
 	})})
 	var q strings.Builder
 	for i := 1; i <= 5; i++ {
-		l := fmt.Sprintf("D.00000001/B.0001 <kl%d@e2e.test> %d,100", i, (i-1)*100)
+		l := fmt.Sprintf("D.00000001/B.0001 <kl%d@e2e.test> %d,99", i, (i-1)*100)
 		if i == 4 {
 			l += strings.Repeat(" ", 1023-len(l))
 		}

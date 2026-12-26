@@ -70,11 +70,11 @@ func TestDeepRevDnewslinkRetryBeforeDefer(t *testing.T) {
 
 	var ids []string
 	var q strings.Builder
-	q.WriteString("D.00000001/B.0001 <y-first@e2e.test> 0,100\n")
+	q.WriteString("D.00000001/B.0001 <y-first@e2e.test> 0,99\n")
 	for i := 0; i < total; i++ {
 		id := fmt.Sprintf("<y%02d@e2e.test>", i)
 		ids = append(ids, id)
-		fmt.Fprintf(&q, "D.00000001/B.0001 %s %d,100\n", id, i*100)
+		fmt.Fprintf(&q, "D.00000001/B.0001 %s %d,99\n", id, i*100)
 	}
 	if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"), []byte(q.String()), 0o644); err != nil {
 		t.Fatal(err)

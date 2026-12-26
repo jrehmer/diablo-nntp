@@ -265,7 +265,7 @@ func addrQueue(t *testing.T, s *Site, id string) {
 	t.Helper()
 	dnlSpool(t, s)
 	if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"),
-		[]byte("D.00000001/B.0001 "+id+" 0,100\n"), 0o644); err != nil {
+		[]byte("D.00000001/B.0001 "+id+" 0,99\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -450,7 +450,7 @@ func TestDnewslinkLookupFailsAfterConnect(t *testing.T) {
 			dnlSpool(t, s)
 			ids := []string{"<lookup-" + tc + "-1@e2e.test>", "<lookup-" + tc + "-2@e2e.test>"}
 			for i, id := range ids {
-				s.WriteFile(t, fmt.Sprintf("dqueue/out.S%05d", i), "D.00000001/B.0001 "+id+" 0,100\n")
+				s.WriteFile(t, fmt.Sprintf("dqueue/out.S%05d", i), "D.00000001/B.0001 "+id+" 0,99\n")
 			}
 			args := []string{"-d", "-N", "2", "-S", "0", "-b", "out.S%05d", "-P", strconv.Itoa(srv.Port()), "-t", "5"}
 			want, tail := fmt.Sprintf("hostname lookup failure: %s:%d: ", dualName, srv.Port()),
@@ -774,7 +774,7 @@ func TestDnewslinkRealtimeReconnectLookupFails(t *testing.T) {
 	env = append(env, "SHIM_GAI_FAIL_AFTER=1")
 	s := NewSite(t, SiteOptions{NoStart: true})
 	dnlSpool(t, s)
-	s.WriteFile(t, "dqueue/out.S00000", "D.00000001/B.0001 "+first+" 0,100\nD.00000001/B.0001 "+second+" 100,100\n")
+	s.WriteFile(t, "dqueue/out.S00000", "D.00000001/B.0001 "+first+" 0,99\nD.00000001/B.0001 "+second+" 100,99\n")
 
 	cmd, out, done := startDnewslink(t, s, env, "-d", "-r1", "-S", "0", "-b", "out.S%05d",
 		"-h", dualName, "-P", strconv.Itoa(srv.Port()), "-t", "5", "-w", "1")

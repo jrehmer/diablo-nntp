@@ -28,7 +28,7 @@ func TestDnewslinkRefileKeepsFlags(t *testing.T) {
 		return nil, false
 	})})
 	port := srv.Port()
-	q := "D.00000001/B.0001 <a1@e2e.test> 0,100 H L7 C50\nD.00000001/B.0001 <a2@e2e.test> 100,100 H L7 C50\n"
+	q := "D.00000001/B.0001 <a1@e2e.test> 0,99 H L7 C50\nD.00000001/B.0001 <a2@e2e.test> 100,99 H L7 C50\n"
 	if err := os.WriteFile(s.Dir+"/dqueue/out.S00000", []byte(q), 0o644); err != nil {
 		t.Fatal(err)
 	}

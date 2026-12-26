@@ -75,7 +75,7 @@ func TestDeepRevDnewslinkReconnectFullWindow(t *testing.T) {
 	for i := 0; i < total; i++ {
 		id := fmt.Sprintf("<z%02d@e2e.test>", i)
 		ids = append(ids, id)
-		fmt.Fprintf(&q, "D.00000001/B.0001 %s %d,100\n", id, i*100)
+		fmt.Fprintf(&q, "D.00000001/B.0001 %s %d,99\n", id, i*100)
 	}
 	if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"), []byte(q.String()), 0o644); err != nil {
 		t.Fatal(err)

@@ -229,7 +229,7 @@ main(int ac, char **av)
 		    exit(1);
 		OutLines = 0;
 	    }
-	    if (SpoolCompressed(H_SPOOL(h.exp)))
+	    if (storeLen >= 0)
 		fprintf(OutFo, "%s %s %lld,%ld L%ld C%ld\n", rel, msgid,
 		    (long long)h.boffset, (long)h.bsize, lines, storeLen);
 	    else
@@ -295,7 +295,9 @@ NextOutput(void)
  *		     compressed, with or without the spool article header.
  *		     *storeLen is the size of the article on disk from the
  *		     spool article header (the C<size> of a compressed
- *		     article's queue line), or h->bsize without one.
+ *		     article's queue line), or h->bsize without one; -1 when
+ *		     neither the spool object nor the article is compressed.
+ *		     Its spool header knows: compresslvl can have changed.
  *		     *lines is the number of body lines, counted as diablo
  *		     counts them for its queue line's L<lines> (D-174): the
  *		     final "." of a wire format article is not one.
@@ -379,13 +381,14 @@ ArticleHeader(const char *path, const History *h, char *buf, int bufSize, long *
     } else {
 	wire = (ah.StoreType & STORETYPE_WIRE) != 0;
     }
-    *storeLen = (long)ah.StoreLen;
-    if (SpoolCompressed(H_SPOOL(h->exp))) {
+    *storeLen = -1;
+    if (SpoolCompressed(H_SPOOL(h->exp)) || (ah.StoreType & STORETYPE_GZIP)) {
 	int bad = (ah.ArtLen > (1U << 30));	/* a damaged spool header */
 	char *art = bad ? NULL : (char *)malloc(ah.ArtLen + 1);
 	const char *zmsg = bad ? "bad article length" : "no memory for it";
 	int r = bad ? -2 : -1;
 
+	*storeLen = (long)ah.StoreLen;
 	/*
 	 * An article that cannot be read or is damaged cannot be counted,
 	 * so it is left out.

@@ -29,8 +29,8 @@ func TestDnewslinkPipePreservesPreviousQueue(t *testing.T) {
 		return nil, false
 	})})
 	port := srv.Port()
-	old := "D.00000001/B.0001 <old@e2e.test> 0,100\n"
-	newEntry := "D.00000001/B.0001 <new@e2e.test> 100,100\n"
+	old := "D.00000001/B.0001 <old@e2e.test> 0,99\n"
+	newEntry := "D.00000001/B.0001 <new@e2e.test> 100,99\n"
 	path := filepath.Join(s.Dir, "dqueue", "out.S00000")
 	if err := os.WriteFile(path, []byte(old), 0o640); err != nil {
 		t.Fatal(err)
@@ -95,7 +95,7 @@ func TestDnewslinkPipeQueueReplacedWhileWaiting(t *testing.T) {
 	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dnewslink"), "-p", "-N", "1", "-S", "0", "-b", "out.S%05d", "-h", "127.0.0.1", "-P", strconv.Itoa(port), "-t", "5")
 	cmd.Dir = s.Dir
 	cmd.Env = append(os.Environ(), s.Env...)
-	cmd.Stdin = strings.NewReader("D.00000001/B.0001 <new@e2e.test> 100,100\n")
+	cmd.Stdin = strings.NewReader("D.00000001/B.0001 <new@e2e.test> 100,99\n")
 	var out strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {

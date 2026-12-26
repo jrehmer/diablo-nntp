@@ -69,14 +69,14 @@ func testDnewslinkFresh431DuringReplay(t *testing.T, size int) {
 		}
 		return nil, false
 	})})
-	targetLine := "D.00000001/B.0001 " + target + " 100,100"
+	targetLine := "D.00000001/B.0001 " + target + " 100,99"
 	targetLine += strings.Repeat(" ", size-len(targetLine)-1) + "\n"
 	var q strings.Builder
 	for i := 1; i <= 120; i++ {
 		if i == 1 {
 			q.WriteString(targetLine)
 		} else {
-			fmt.Fprintf(&q, "D.00000001/B.0001 <replay-%d@e2e.test> %d,100\n", i, i*100)
+			fmt.Fprintf(&q, "D.00000001/B.0001 <replay-%d@e2e.test> %d,99\n", i, i*100)
 		}
 	}
 	if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"), []byte(q.String()), 0o644); err != nil {
@@ -128,7 +128,7 @@ func hasDnewslinkStatsField(out, want string) bool {
 // keeping its queue file (TestDnewslinkRealtimeDeferRotation). Before, the realtime feed took
 // it as a reject, which counted the article's bytes (D-216, #468).
 //
-// Input: a realtime dnewslink and 85 articles of 100 bytes; the first 82 get 431 to their first
+// Input: a realtime dnewslink and 85 articles of 99 octets; the first 82 get 431 to their first
 // CHECK (the replay of the deferred ones starts after 80 defers, MAXDEFER less 20, without a
 // rotation), every TAKETHIS of those 82 gets 431. Expected: the replayed ones are logged "kept",
 // none "rejected", and the statistics read after dnewslink has ended (SIGTERM) say rej=0 and
@@ -178,7 +178,7 @@ func TestDnewslinkTakethis431RejectedBytes(t *testing.T) {
 	})})
 	var q strings.Builder
 	for i := 1; i <= total; i++ {
-		fmt.Fprintf(&q, "D.00000001/B.0001 <rb-%d@e2e.test> %d,100\n", i, i*100)
+		fmt.Fprintf(&q, "D.00000001/B.0001 <rb-%d@e2e.test> %d,99\n", i, i*100)
 	}
 	if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"), []byte(q.String()), 0o644); err != nil {
 		t.Fatal(err)

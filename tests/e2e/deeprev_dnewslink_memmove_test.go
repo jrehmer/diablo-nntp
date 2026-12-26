@@ -139,7 +139,7 @@ func TestDeepRevDnewslinkResponseMemmove(t *testing.T) {
 			return nil, false
 		})})
 	if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"),
-		[]byte("D.00000001/B.0001 <m@e2e.test> 0,100\n"), 0o644); err != nil {
+		[]byte("D.00000001/B.0001 <m@e2e.test> 0,99\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out, err := s.TryRun("dnewslink", "-N", "1", "-S", "0", "-b", "out.S%05d", "-h", "127.0.0.1",

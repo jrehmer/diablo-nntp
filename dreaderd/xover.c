@@ -32,7 +32,7 @@ void NNStartListOverviewRange(Connection *conn);
 static void StartListOverviewMsgId(Connection *conn);
 void NNListOverviewRange(Connection *conn);
 static int StartListOverviewRangeRun(Connection *conn);
-static int rangeTooBig(const char *ran);
+static int badRange(Connection *conn, const char *ran);
 static int ListOverviewRangeRun(Connection *conn);
 
 Prototype char *OverViewFmt;
@@ -275,18 +275,27 @@ FinishOverviewDotNewline(Connection *conn)
 
 
 /*
- * rangeTooBig() - a range "n", "n-" or "n-m" has a number that does not fit
- *		   in an artno_t (artno_parse()).
+ * badRange() - a range that is no "n", "n-" or "n-m" of numbers that fit in
+ *		an artno_t (artno_parse()) and are not above the RFC 3977
+ *		limit in that numbering.  strtoll() takes a sign, so "+2" and
+ *		"-0" are numbers here, as in OVER.
  */
 static int
-rangeTooBig(const char *ran)
+badRange(Connection *conn, const char *ran)
 {
+    artno_t max = (conn->co_Numbering == CON_RFC3977) ? 0x7FFFFFFFLL : LL_MAX;
     char *p;
+    char *q;
     artno_t v;
 
-    if (artno_parse(ran, &p, &v) < 0)
+    if (artno_parse(ran, &p, &v) < 0 || p == ran || v < 0 || v > max)
 	return(1);
-    return(*p == '-' && p[1] != 0 && artno_parse(p + 1, NULL, &v) < 0);
+    if (*p == '-' && *++p != 0) {
+	q = p;
+	if (artno_parse(q, &p, &v) < 0 || p == q || v < 0 || v > max)
+	    return(1);
+    }
+    return(*p != 0);
 }
 
 /*
@@ -304,12 +313,12 @@ NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const ch
     conn->co_ListHdrs = zallocStr(&conn->co_MemPool, hdr);
 
     /*
-     * A number above 9223372036854775807 is no number, not that one: 501,
-     * for every form of the command (RFC 3977 section 3.2.1, D-344), also
-     * with no group selected.  The strtoll() calls below see only numbers
-     * that fit.
+     * No range (D-381), and a number above 9223372036854775807 is no number,
+     * not that one: 501, for every form of the command (RFC 3977 section
+     * 3.2.1, D-344), also with no group selected.  The strtoll() calls below
+     * see only numbers that fit.
      */
-    if (ran != NULL && ran[0] != '<' && rangeTooBig(ran)) {
+    if (ran != NULL && ran[0] != '<' && badRange(conn, ran)) {
 	MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", ReplyEcho(ran));
 	NNCommand(conn);
 	return;
@@ -472,7 +481,15 @@ NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const ch
 	}
 
 	/* Protect against some overflow modes around 2^31 with RFC3977... */
-	{
+	if (conn->co_Numbering == CON_RFC3977) {
+	    /* 2^31-1 is one article, in a group above it the low mark: nothing below that */
+	    artno_t top = artno_input(conn->co_ArtBeg, conn->co_ArtEnd, 0x7FFFFFFFLL, CON_RFC3977);
+
+	    if (conn->co_ListEndNo > top)
+		conn->co_ListEndNo = top;
+	    if (top > 0x7FFFFFFFLL && conn->co_ListBegNo < top)
+		conn->co_ListBegNo = top;
+	} else {
 	    artno_t xlb = artno_art(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_ListBegNo, conn->co_Numbering);
 	    artno_t xle = artno_art(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_ListEndNo, conn->co_Numbering);
 
@@ -715,6 +732,11 @@ OutputOverview(Connection *conn, const char *res, int resLen, int artSize, int l
 {
     const char *hdr = conn->co_ListHdrs;
     int didIndex = 0;
+    /* HDR :bytes is the Bytes field of OVER (RFC 3977 8.1.1, D-383) */
+    int bytes = (conn->co_ArtMode == COM_XHDR && strcasecmp(hdr, ":bytes") == 0);
+
+    if (bytes)
+	hdr = "Bytes";
 
     while (*hdr) {
 	int hlen;
@@ -966,7 +988,7 @@ OutputOverview(Connection *conn, const char *res, int resLen, int artSize, int l
 	    rline += rlen;
 	} /* while */
 	if (printHdr == 0 && (conn->co_ArtMode == COM_XOVER ||
-			      conn->co_ArtMode == COM_XZVER)) {
+			      conn->co_ArtMode == COM_XZVER || bytes)) {
 	    if (didIndex == 0) {
 		OutputListIndex(conn);
 		didIndex = 1;
@@ -975,7 +997,7 @@ OutputOverview(Connection *conn, const char *res, int resLen, int artSize, int l
 		if (conn->co_ArtMode == COM_XZVER) {
 		    MZPrintf(conn, "\t%d", artSize + 1);
 		} else {
-		    MBPrintf(&conn->co_TMBuf, "\t%d", artSize + 1);
+		    MBPrintf(&conn->co_TMBuf, "%c%d", bytes ? ' ' : '\t', artSize + 1);
 		}
 	    } else {
 		if (conn->co_ArtMode == COM_XZVER) {

@@ -36,7 +36,7 @@ func TestDnewslinkSmallMaxstream(t *testing.T) {
 	port := srv.Port()
 	var q string
 	for i := 1; i <= 6; i++ {
-		q += "D.00000001/B.0001 <m" + strconv.Itoa(i) + "@e2e.test> " + strconv.Itoa(i*100) + ",100\n"
+		q += "D.00000001/B.0001 <m" + strconv.Itoa(i) + "@e2e.test> " + strconv.Itoa(i*100) + ",99\n"
 	}
 	if err := os.WriteFile(s.Dir+"/dqueue/out.S00000", []byte(q), 0o644); err != nil {
 		t.Fatal(err)

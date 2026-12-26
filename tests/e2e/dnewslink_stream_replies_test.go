@@ -88,7 +88,7 @@ func TestDnewslinkStreamReplyOutOfStep(t *testing.T) {
 					}
 					return nil, false
 				})})
-			q := "D.00000001/B.0001 " + warm + " 0,100\nD.00000001/B.0001 " + id + " 100,100\n"
+			q := "D.00000001/B.0001 " + warm + " 0,99\nD.00000001/B.0001 " + id + " 100,99\n"
 			if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"), []byte(q), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -160,7 +160,7 @@ func TestDnewslinkTakethis431KeptDuringReplay(t *testing.T) {
 		})})
 	var q strings.Builder
 	for i, id := range ids {
-		q.WriteString("D.00000001/B.0001 " + id + " " + strconv.Itoa(i*100) + ",100\n")
+		q.WriteString("D.00000001/B.0001 " + id + " " + strconv.Itoa(i*100) + ",99\n")
 	}
 	if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"), []byte(q.String()), 0o644); err != nil {
 		t.Fatal(err)
@@ -253,7 +253,7 @@ func TestDnewslinkDeferMarkSurvivesReconnect(t *testing.T) {
 			}
 			return nil, false
 		})})
-	q := "D.00000001/B.0001 " + warm + " 0,100\nD.00000001/B.0001 " + id + " 100,100\n"
+	q := "D.00000001/B.0001 " + warm + " 0,99\nD.00000001/B.0001 " + id + " 100,99\n"
 	if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"), []byte(q), 0o644); err != nil {
 		t.Fatal(err)
 	}

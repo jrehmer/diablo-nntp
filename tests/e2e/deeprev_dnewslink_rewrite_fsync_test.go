@@ -90,7 +90,7 @@ func TestDeepRevDnewslinkRewriteFsync(t *testing.T) {
 			})})
 		var b strings.Builder
 		for i := 0; i < n; i++ {
-			fmt.Fprintf(&b, "D.00000001/B.0001 <q%d@e2e.test> %d,100\n", i, i*100)
+			fmt.Fprintf(&b, "D.00000001/B.0001 <q%d@e2e.test> %d,99\n", i, i*100)
 		}
 		if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"), []byte(b.String()), 0o644); err != nil {
 			t.Fatal(err)

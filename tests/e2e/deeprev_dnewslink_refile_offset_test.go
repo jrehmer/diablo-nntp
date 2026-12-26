@@ -33,7 +33,7 @@ func TestDeepRevDnewslinkRefileOffset(t *testing.T) {
 			return nil, false
 		})})
 
-	const id, at = "<far@e2e.test>", "3000000000,100"
+	const id, at = "<far@e2e.test>", "3000000000,99"
 	queue := filepath.Join(s.Dir, "dqueue", "out.S00000")
 	if err := os.WriteFile(queue, []byte("D.00000001/B.0001 "+id+" "+at+"\n"), 0o644); err != nil {
 		t.Fatal(err)

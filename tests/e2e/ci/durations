@@ -149,6 +149,7 @@ TestCheckgroupsVerifyDgpBlocks 0.38
 TestCheckgroupsVerifySkipped 0.06
 TestCheckgroupsVerifyTakesGroups 1.86
 TestChecksumListNotRejectedAsBinary 0.05
+TestCompressLevelZero 0.20
 TestCompressedArticleBeforeBadBlock 0.05
 TestCompressedOverviewFullTempKeepsReader 10.06
 TestConfigLongLine 0.00
@@ -191,6 +192,7 @@ TestDcancelHistoryRemember 0.10
 TestDcancelInputReadError 1
 TestDcancelKeepsNewerCopy 0.07
 TestDcancelOffsetStatus 0.22
+TestDcancelOtherFile 0.50
 TestDcancelOverviewLockFailure 0.28
 TestDcancelPreservesQueuedOffsets 1.24
 TestDcancelPrivateRewriteCopy 0.24
@@ -681,6 +683,8 @@ TestDoverctlCleanRestoreNameReused 0.06
 TestDoverctlCleanShortResizeName 0.01
 TestDoverctlCleanSignalBeforeRescan 0.40
 TestDoverctlCleanSignalDuringActiveScan 1.30
+TestDoverctlCleanSignalDuringDirectoryScan 0.16
+TestDoverctlFourthSignalStdoutStalled 0.25
 TestDoverctlCleanSkipsNewNameSymlink 0.30
 TestDoverctlConversionActionOrder 1.49
 TestDoverctlConversionEmptyWithoutIndex 0.15
@@ -1337,6 +1341,7 @@ TestReaderHAProxyFromRejectedEntry 2.61
 TestReaderHashHierLongGroupName 0.05
 TestReaderHtpasswdAuth 0.46
 TestReaderHtpasswdNoFile 0.12
+TestReaderHdrBytes 0.03
 TestReaderIdleSessionTimeoutOneReply 3.56
 TestReaderIdleTimeoutMidArticle 5.57
 TestReaderIdleTimeoutNocemFetch 42.01
@@ -1406,6 +1411,7 @@ TestReaderOverviewLockFailure 0.49
 TestReaderOverviewPointAndMessageIDBound 0.11
 TestReaderOverviewRangeContinuation 0.10
 TestReaderOverviewRecordGone 14.00
+TestReaderOverviewRfc3977Range 0.09
 TestReaderPathXrefBareLF 1.00
 TestReaderPathXrefSeveralMegabytes 3.00
 TestReaderPathXrefWhole 4.00
@@ -1604,6 +1610,8 @@ TestReaderXPatMaxLen 0.03
 TestReaderXPatMaxLenOption 0.06
 TestReaderXPatFoldedHeader 0.03
 TestReaderXPatLongHeadersYield 2
+TestReaderXoverBadRange 0.03
+TestReaderXoverRanges 0.03
 TestReaderListDeletedRowsYield 10
 TestReaderListDeletedRowsMixed 4
 TestSpoolReadNotMapped 1

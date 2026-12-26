@@ -286,7 +286,7 @@ func TestDnewsfeedsGreetTimeoutFallback(t *testing.T) {
 	linkBin(t, s)
 	dnlSpool(t, s)
 	id := "<greettimeout@e2e.test>"
-	s.WriteFile(t, "dqueue/out", "D.00000001/B.0001 "+id+" 0,100\n")
+	s.WriteFile(t, "dqueue/out", "D.00000001/B.0001 "+id+" 0,99\n")
 	t.Cleanup(func() {
 		for _, pid := range sitePids(t, s, "dnewslink") {
 			if p, err := os.FindProcess(pid); err == nil {
@@ -359,7 +359,7 @@ func TestDnewsfeedsConnTimersExec(t *testing.T) {
 	s := NewSite(t, SiteOptions{Newsfeeds: feeds, NoStart: true})
 	linkBin(t, s)
 	dnlSpool(t, s)
-	s.WriteFile(t, "dqueue/out", "D.00000001/B.0001 <exec@e2e.test> 0,100\n")
+	s.WriteFile(t, "dqueue/out", "D.00000001/B.0001 <exec@e2e.test> 0,99\n")
 	t.Cleanup(func() {
 		for _, pid := range sitePids(t, s, "dnewslink") {
 			if p, err := os.FindProcess(pid); err == nil {

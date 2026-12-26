@@ -21,7 +21,7 @@ import (
 // output.
 func rcuDnewslink(t *testing.T, s *Site, srv *fakeserver.Server, id string, args ...string) string {
 	t.Helper()
-	q := "D.00000001/B.0001 " + id + " 0,100\n"
+	q := "D.00000001/B.0001 " + id + " 0,99\n"
 	if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"), []byte(q), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestDnewslinkCheck431DuringReplay(t *testing.T) {
 	})})
 	var q strings.Builder
 	for i := 1; i <= n; i++ {
-		q.WriteString("D.00000001/B.0001 <rcu-replay" + strconv.Itoa(i) + "@e2e.test> " + strconv.Itoa(i*100) + ",100\n")
+		q.WriteString("D.00000001/B.0001 <rcu-replay" + strconv.Itoa(i) + "@e2e.test> " + strconv.Itoa(i*100) + ",99\n")
 	}
 	if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"), []byte(q.String()), 0o644); err != nil {
 		t.Fatal(err)

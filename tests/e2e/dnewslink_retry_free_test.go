@@ -124,7 +124,7 @@ func TestDnewslinkRetryEntriesFreed(t *testing.T) {
 
 	var q strings.Builder
 	for i := 0; i < total; i++ {
-		fmt.Fprintf(&q, "D.00000001/B.0001 <q%05d@e2e.test> %d,100\n", i, i*100)
+		fmt.Fprintf(&q, "D.00000001/B.0001 <q%05d@e2e.test> %d,99\n", i, i*100)
 	}
 	if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"), []byte(q.String()), 0o644); err != nil {
 		t.Fatal(err)

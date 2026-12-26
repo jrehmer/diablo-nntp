@@ -525,7 +525,7 @@ func TestDnewslinkClosesOldSpoolFiles(t *testing.T) {
 	s := NewSite(t, SiteOptions{NoStart: true})
 	q := newRtQueue(t, s)
 	old := filepath.Join(s.Dir, "spool", "news", "D.00000001", "B.0001")
-	if err := os.WriteFile(filepath.Join(filepath.Dir(old), "B.0002"), make([]byte, 1<<20), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(filepath.Dir(old), "B.0002"), dnlArticles(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cmd, out, _ := startDnewslink(t, s, []string{lockFaultEnv(so)}, "-d", "-h", "127.0.0.1", "-b", "rt",

@@ -49,8 +49,8 @@ func TestDeepRevDnewslinkTrailingBlank(t *testing.T) {
 		})})
 
 	const plain = "<blank@e2e.test>"
-	q := "D.00000001/B.0001 <" + strings.Repeat("h", 60) + "@e2e.test> 0,100 H\n" +
-		"D.00000001/B.0001 " + plain + " 100,100 \n"
+	q := "D.00000001/B.0001 <" + strings.Repeat("h", 60) + "@e2e.test> 0,99 H\n" +
+		"D.00000001/B.0001 " + plain + " 100,99 \n"
 	if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"), []byte(q), 0o644); err != nil {
 		t.Fatal(err)
 	}

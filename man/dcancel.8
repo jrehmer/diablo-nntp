@@ -137,9 +137,10 @@ not be entered, and when a spool file could not be rewritten: it could
 not be opened, locked or checked, the new file could not be created, an article in it could
 not be read, uncompressed or written, or had no Message-ID, or the
 rewritten file could not be renamed into place
-(or the emptied one removed).  If a selected article cannot be
+(or the emptied one removed), or another file had its name by then.
+If a selected article cannot be
 found in history when its spool record is read, dcancel also exits 1.
-The old file then stays as it was, and
+The file that has the name then stays as it was, and
 its articles are not removed.  These spool failures do not undo history
 cancellation already done by \fB\-a\fP.
 .PP

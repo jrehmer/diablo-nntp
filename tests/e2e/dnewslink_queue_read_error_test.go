@@ -111,7 +111,7 @@ func queueReadLines(t *testing.T, file string, from, to int) []string {
 	for i := from; i <= to; i++ {
 		id := fmt.Sprintf("<qre%d@e2e.test>", i)
 		ids = append(ids, id)
-		fmt.Fprintf(&b, "D.00000001/B.0001 %s %d,100\n", id, i*100)
+		fmt.Fprintf(&b, "D.00000001/B.0001 %s %d,99\n", id, i*100)
 	}
 	if err := os.WriteFile(file, []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)
@@ -393,7 +393,7 @@ func TestDnewslinkRealtimeQueueReadError(t *testing.T) {
 				t.Fatal("the read error was not raised")
 			}
 			queueReadKept(t, filepath.Join(q.dir, "rt.S00000"), old)
-			if want := "D.00000001/B.0001 " + later + " 300,100\n"; dnlQueue(t, s, "rt") != want {
+			if want := "D.00000001/B.0001 " + later + " 300,99\n"; dnlQueue(t, s, "rt") != want {
 				t.Errorf("the new active file has %q, want %q", dnlQueue(t, s, "rt"), want)
 			}
 			// the line begins with the name of the new active file, so it has to tell the file by its inode

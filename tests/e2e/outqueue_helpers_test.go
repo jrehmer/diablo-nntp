@@ -163,7 +163,7 @@ func (q *rtQueue) add(file string) string {
 		q.t.Fatal(err)
 	}
 	defer f.Close()
-	if _, err := fmt.Fprintf(f, "D.00000001/%s %s %d,100\n", file, id, q.n*100); err != nil {
+	if _, err := fmt.Fprintf(f, "D.00000001/%s %s %d,99\n", file, id, q.n*100); err != nil {
 		q.t.Fatal(err)
 	}
 	return id

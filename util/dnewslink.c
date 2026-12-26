@@ -5154,7 +5154,6 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int lines, int *multiA
     char *ptr = NULL;
     int oldText = 0;
     int headOnly = 0;	/* the end was not read */
-    static const SpoolArtHdr zeros = { 0 };
 
     *multiArtFile = 0;
     if (*psize || off) {
@@ -5314,9 +5313,7 @@ cdmap(const char *path, off_t off, int *psize, int cSize, int lines, int *multiA
 	    ptr = NULL;
 	}
     }
-    /* an entry of zeros still goes out, unlike in diablo and dreadart */
-    if (ptr != NULL && !SpoolFormatOk(ptr, *psize, headOnly) &&
-		memcmp(ptr, &zeros, sizeof(zeros)) != 0) {
+    if (ptr != NULL && !SpoolFormatOk(ptr, *psize, headOnly)) {
 	logit(LOG_CRIT, "damaged article: %s @ %lld,%d", path, (long long)off, *psize);
 	free(ptr);
 	cdfault(SPOOL_BAD, 0);

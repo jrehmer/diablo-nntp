@@ -37,7 +37,7 @@ func TestDnewslinkOverlongQueueLine(t *testing.T) {
 	})})
 	port := srv.Port()
 	q := strings.Repeat("x", 9000) + "\n" +
-		"D.00000001/B.0001 <b1@e2e.test> 0,100\nD.00000001/B.0001 <b2@e2e.test> 100,100\n"
+		"D.00000001/B.0001 <b1@e2e.test> 0,99\nD.00000001/B.0001 <b2@e2e.test> 100,99\n"
 	if err := os.WriteFile(s.Dir+"/dqueue/out.S00000", []byte(q), 0o644); err != nil {
 		t.Fatal(err)
 	}

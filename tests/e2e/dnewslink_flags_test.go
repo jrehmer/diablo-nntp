@@ -27,9 +27,9 @@ func TestDnewslinkQueueFieldsPerLine(t *testing.T) {
 		return nil, false
 	})})
 	port := srv.Port()
-	q := "D.00000001/B.0001 <z0@e2e.test> 0,100\n" +
-		"D.00000001/B.0001 <z1@e2e.test> 100,100 C50\n" +
-		"D.00000001/B.0001 <z2@e2e.test> 200,100\n"
+	q := "D.00000001/B.0001 <z0@e2e.test> 0,99\n" +
+		"D.00000001/B.0001 <z1@e2e.test> 100,99 C50\n" +
+		"D.00000001/B.0001 <z2@e2e.test> 200,99\n"
 	if err := os.WriteFile(s.Dir+"/dqueue/out.S00000", []byte(q), 0o644); err != nil {
 		t.Fatal(err)
 	}
