@@ -428,7 +428,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-415](#d-415-with-useproxied-a-malformed-client-address-becomes-255255255255) | Low | With `useproxied` a malformed client address becomes 255.255.255.255 | open |
 | [D-416](#d-416-an-executed-cancel-withdraws-the-overview-entry-only-and-the-article-can-still-be-retrieved-by-message-id) | Low | An executed cancel withdraws the overview entry only; the article can still be retrieved by Message-ID | open |
 | [D-621](#d-621-a-cancel-misses-groups-with-white-space-before-the-comma-in-newsgroups) | Low | A cancel misses groups with white space before the comma in Newsgroups | fixed (this PR) |
-| [D-637](#d-637-diloadfromspool--q-a-tab-or-only-a-space-in-the-newsgroups-list-hides-groups-from-drequeue) | Low | diloadfromspool -Q: a TAB or only a space in the Newsgroups list hides groups from drequeue | fixed (this PR) |
+| [D-637](#d-637-diloadfromspool--q-a-tab-or-only-a-space-in-the-newsgroups-list-hides-groups-from-drequeue) | Low | diloadfromspool -Q: a TAB or only a space in the Newsgroups list hides groups from drequeue | fixed (#702) |
 | [D-638](#d-638-dcanlock-joins-two-group-names-that-have-only-white-space-between-them) | Low | dcanlock joins two group names that have only white space between them | open |
 | [D-417](#d-417-a-build-without-libcanlock-logs-a-correct-cancel-key-as-not-matching) | Low | A build without libcanlock logs a correct Cancel-Key as not matching | fixed (this PR) |
 | [D-418](#d-418-the-disk-full-back-off-ignores-write-failures-on-an-already-open-spool-file) | Medium | The disk-full back-off ignores write failures on an already open spool file | fixed (this PR) |
@@ -2766,7 +2766,7 @@ Fixed (this PR): `cancelGroups()` ends a name at a space or a TAB as well as at 
 
 ### D-637 diloadfromspool -Q: a TAB or only a space in the Newsgroups list hides groups from drequeue
 `util/diloadfromspool.c:936` and `:1051` (lines at main 9ba175c8): `diloadfromspool -Q` copies the value of `Newsgroups:` with its white space into the output line, where a TAB separates the fields. A TAB inside the list (`a.x,<TAB>a.y`, or a fold that begins with a TAB) splits the field, so `drequeue` sees only the first names, and the later fields move by one. With only a space between two names it does not look at the names after the first. Who: an admin who requeues articles that way; the list can come from any poster. Effect: such an article can miss feeds that should get it. Crash: none, exploit: none. By reading, not run. Effort: S.
-Fixed (this PR) with case 1 of D-657 (#702), which is the same fault: `-Q` gives the list out as a plain comma list (`NormalizeNewsgroups()`). Test: `TestDrequeueHeaderOnly`.
+Fixed in #702 with case 1 of D-657, which is the same fault: `-Q` gives the list out as a plain comma list (`NormalizeNewsgroups()`). Test: `TestDrequeueHeaderOnly`.
 
 ### D-638 dcanlock joins two group names that have only white space between them
 `util/dcanlock.c`, `articleGroups()` (`:371-399` at main 9ba175c8) drops all white space of the `Newsgroups:` value. That is right beside a comma, but `a.x a.y`, which dreaderd files in both groups since D-206, becomes `a.xa.y`. Who: an admin who makes a cancel with `dcanlock` without `-n` for such an article. Effect: the cancel names a group that does not exist and removes nothing. Crash: none, exploit: none. By reading, not run. Effort: S.
