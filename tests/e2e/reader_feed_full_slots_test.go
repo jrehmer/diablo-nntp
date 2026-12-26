@@ -300,15 +300,33 @@ func TestReaderWaitingSentAndClosed(t *testing.T) {
 			if runtime.GOOS == "linux" || runtime.GOOS == "freebsd" {
 				wait = 3 * time.Second
 			}
+			// The new reader has a place when the oldest one is let go. No answer within a short
+			// time does not show it: a 400 can be late.
+			answered := func(w *waitingReader) (string, bool) {
+				w.nc.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+				line, err := w.br.ReadString('\n')
+				return line, line != "" || !isTimeout(err)
+			}
 			var w *waitingReader
 			testkit.WaitFor(t, wait, "a place for a reader after three that waited have closed", func() bool {
-				nc, br, line, err := rawDialFrom(t, s.Addr, c.next, 500*time.Millisecond)
-				w = &waitingReader{c.next, nc, br}
-				return err != nil && line == ""
+				w = dialWaiting(t, s.Addr, c.next)
+				for end := time.Now().Add(10 * time.Second); time.Now().Before(end); {
+					if line, ok := answered(ws[0]); ok {
+						if line != "" && !strings.HasPrefix(line, "400 ") {
+							t.Fatalf("the oldest reader that has closed: %q, want a 400 or the close", line)
+						}
+						return true
+					}
+					if line, ok := answered(w); ok {
+						if line != "" && !strings.HasPrefix(line, "400 ") {
+							t.Fatalf("a reader with all slots taken: %q, want a 400 or no answer yet", line)
+						}
+						return false
+					}
+				}
+				t.Fatal("a new reader has no answer for 10 s, and the oldest one that has closed is still connected")
+				return false
 			})
-			if lines, closed := readToClose(ws[0].nc, ws[0].br, 5*time.Second); !closed && len(lines) == 0 {
-				t.Errorf("the oldest reader that has closed: still connected without an answer")
-			}
 			ws[2].stillWaiting(t, 100*time.Millisecond)
 			idle.ExpectCmd(205, "QUIT")
 			for i, o := range ws[1:] {
