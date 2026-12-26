@@ -15,6 +15,9 @@
 /* articles a reader command by message-id looks at, newest first (D-193) */
 #define READER_MSGID_SCAN	100000
 
+/* Bound each pass even when a range of holes produces no output. */
+#define OVERVIEW_PASS_RECORDS	10000
+
 Prototype void NNTPNewNews(Connection *conn, char **pptr);
 Prototype void NNTPXHdr(Connection *conn, char **pptr);
 Prototype void NNTPXOver(Connection *conn, char **pptr);
@@ -301,6 +304,40 @@ badRange(Connection *conn, const char *ran)
 }
 
 /*
+ * emptyRange() - whether the list of the numbers beg to end of group is
+ *		  empty: the scan that makes the list looks for its first
+ *		  article, but no further than one pass of a list goes.
+ */
+static int
+emptyRangeCanContinue(void *context)
+{
+    return((*(int *)context)-- > 0);
+}
+
+static void
+emptyRangeEmit(void *context, artno_t number, const char *header,
+	       int headerLen, int articleSize, int lines)
+{
+    *(int *)context = -1;
+}
+
+static int
+emptyRange(const char *group, artno_t beg, artno_t end)
+{
+    int steps = OVERVIEW_PASS_RECORDS;	/* that are left, -1: an article */
+    OverStoreRange range = {
+	.group = group,
+	.next = beg,
+	.last = end,
+	.canContinue = emptyRangeCanContinue,
+	.emit = emptyRangeEmit,
+	.context = &steps
+    };
+
+    return(OverStoreReadRange(&range) && range.done && steps >= 0);
+}
+
+/*
  * NNStartListOverview() - list selected overview for specified article range
  *			   or message-id
  */
@@ -334,62 +371,76 @@ NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const ch
 	}
     }
 
+    /* the numbers to list: without a range the current article */
+    if (ran == NULL) {
+	conn->co_ListBegNo = conn->co_ArtNo;
+	conn->co_ListEndNo = conn->co_ArtNo;
+    } else if (ran[0] != '<') {
+	char *p;
+
+	conn->co_ListBegNo = artno_input(conn->co_ArtBeg, conn->co_ArtEnd, strtoll(ran, &p, 10), conn->co_Numbering);
+	if (*p == '-') {
+	    if (p[1] == 0)
+		conn->co_ListEndNo = LL_MAX;
+	    else
+		conn->co_ListEndNo = artno_input(conn->co_ArtBeg, conn->co_ArtEnd, strtoll(p + 1, NULL, 10), conn->co_Numbering);
+	} else {
+	    conn->co_ListEndNo = conn->co_ListBegNo;
+	}
+
+	/* Protect against some overflow modes around 2^31 with RFC3977... */
+	if (conn->co_Numbering == CON_RFC3977) {
+	    /* 2^31-1 is one article, in a group above it the low mark: nothing below that */
+	    artno_t top = artno_input(conn->co_ArtBeg, conn->co_ArtEnd, 0x7FFFFFFFLL, CON_RFC3977);
+
+	    if (conn->co_ListEndNo > top)
+		conn->co_ListEndNo = top;
+	    if (top > 0x7FFFFFFFLL && conn->co_ListBegNo < top)
+		conn->co_ListBegNo = top;
+	} else if (conn->co_Numbering == CON_WINDOW) {
+	    /* artno_art() has one number for all articles below the low mark of GROUP */
+	    artno_t low = artno_low(conn->co_ArtBeg, conn->co_ArtEnd, CON_WINDOW);
+
+	    if (conn->co_ListBegNo < low)
+		conn->co_ListBegNo = low;
+	}
+    }
+
     /*
-     * HDR and OVER answer an error instead of an empty list: 420 without a
-     * current article, 423 when the range holds no article, 501 for a range
-     * that isn't one.  The message-id form is handled below.
+     * HDR and OVER answer an error instead of an empty list when none of
+     * these numbers is in the group now (ArtNoWindow(), D-344, D-669): 423,
+     * or 420 for the current article.  The message-id form is handled below.
      */
-    if (conn->co_ListStrict) {
-	if (ran == NULL) {
-	    if (NoCurrentArticle(conn)) {
-		MBLogPrintf(conn, &conn->co_TMBuf, "420 No current article selected\r\n");
-		NNCommand(conn);
-		return;
-	    }
-	} else if (ran[0] != '<') {
-	    char *p;
-	    char *q;
-	    artno_t lo = strtoll(ran, &p, 10);
-	    artno_t hi;
-	    int bad = (p == ran || lo < 0);
-	    artno_t lbeg = conn->co_ArtBeg;
-	    artno_t lend = conn->co_ArtEnd;
+    if (conn->co_ListStrict && (ran == NULL || ran[0] != '<')) {
+	artno_t lbeg = conn->co_ArtBeg;
+	artno_t lend = conn->co_ArtEnd;
+	artno_t high;
+	OverInfo *ov;
+	int none;
 
-	    /* the group's range now, not as of GROUP (ArtNoWindow(), D-344) */
-	    ArtNoWindow(conn->co_GroupName, &lbeg, &lend);
+	ArtNoWindow(conn->co_GroupName, &lbeg, &lend);
+	high = lend;
+	if (lbeg < conn->co_ListBegNo)
+	    lbeg = conn->co_ListBegNo;
+	if (lend > conn->co_ListEndNo)
+	    lend = conn->co_ListEndNo;
+	none = (lbeg > lend || (ran == NULL && NoCurrentArticle(conn)));
+	/*
+	 * In a full group a later number has the slot of each one up to
+	 * high - oh_MaxArts: look whether the list has an article there.
+	 */
+	if (!none && (ov = GetOverInfo(conn->co_GroupName)) != NULL) {
+	    int full = (lend <= high - ov->ov_Head->oh_MaxArts);
 
-	    if (!bad) {
-		lo = artno_input(conn->co_ArtBeg, conn->co_ArtEnd, lo, conn->co_Numbering);
-		if (lo < 0)		/* above the RFC 3977 limit */
-		    bad = 1;
-	    }
-	    hi = lo;
-	    if (!bad && *p == '-') {
-		q = p + 1;
-		if (*q == 0) {
-		    hi = lend;		/* n-: to the end */
-		    p = q;
-		} else {
-		    hi = strtoll(q, &p, 10);
-		    if (p == q || hi < 0)
-			bad = 1;
-		    else {
-			hi = artno_input(conn->co_ArtBeg, conn->co_ArtEnd, hi, conn->co_Numbering);
-			if (hi < 0)
-			    bad = 1;
-		    }
-		}
-	    }
-	    if (bad || *p != 0) {
-		MBLogPrintf(conn, &conn->co_TMBuf, "501 Bad range %s\r\n", ReplyEcho(ran));
-		NNCommand(conn);
-		return;
-	    }
-	    if (lo > hi || lo > lend || hi < lbeg) {
-		MBLogPrintf(conn, &conn->co_TMBuf, "423 No articles in that range\r\n");
-		NNCommand(conn);
-		return;
-	    }
+	    PutOverInfo(ov);
+	    none = full && emptyRange(conn->co_GroupName, lbeg, lend);
+	}
+	if (none) {
+	    MBLogPrintf(conn, &conn->co_TMBuf, (ran != NULL) ?
+		"423 No articles in that range\r\n" :
+		"420 No current article selected\r\n");
+	    NNCommand(conn);
+	    return;
 	}
     }
 
@@ -466,43 +517,10 @@ NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const ch
 	NNCommand(conn);
 	return;
     }
-    if (ran == NULL) {
-	conn->co_ListBegNo = conn->co_ArtNo;
-	conn->co_ListEndNo = conn->co_ArtNo;
+    if (ran == NULL || ran[0] != '<')
 	NNStartListOverviewRange(conn);
-    } else if (ran[0] != '<') {
-	char *p;
-	conn->co_ListBegNo = artno_input(conn->co_ArtBeg, conn->co_ArtEnd, strtoll(ran, &p, 10), conn->co_Numbering);
-	if (*p == '-') {
-	    if (p[1] == 0)
-		conn->co_ListEndNo = LL_MAX;
-	    else
-		conn->co_ListEndNo = artno_input(conn->co_ArtBeg, conn->co_ArtEnd, strtoll(p + 1, NULL, 10), conn->co_Numbering);
-	} else {
-	    conn->co_ListEndNo = conn->co_ListBegNo;
-	}
-
-	/* Protect against some overflow modes around 2^31 with RFC3977... */
-	if (conn->co_Numbering == CON_RFC3977) {
-	    /* 2^31-1 is one article, in a group above it the low mark: nothing below that */
-	    artno_t top = artno_input(conn->co_ArtBeg, conn->co_ArtEnd, 0x7FFFFFFFLL, CON_RFC3977);
-
-	    if (conn->co_ListEndNo > top)
-		conn->co_ListEndNo = top;
-	    if (top > 0x7FFFFFFFLL && conn->co_ListBegNo < top)
-		conn->co_ListBegNo = top;
-	} else if (conn->co_Numbering == CON_WINDOW) {
-	    /* artno_art() has one number for all articles below the low mark of GROUP */
-	    artno_t low = artno_low(conn->co_ArtBeg, conn->co_ArtEnd, CON_WINDOW);
-
-	    if (conn->co_ListBegNo < low)
-		conn->co_ListBegNo = low;
-	}
-
-	NNStartListOverviewRange(conn);
-    } else {
+    else
 	StartListOverviewMsgId(conn);
-    }
 }
 
 void
@@ -574,11 +592,8 @@ NNListOverviewRange(Connection *conn)
 	NNListNewNews(conn);
 }
 
-/* Bound each pass even when a range of holes produces no output. */
-#define OVERVIEW_PASS_RECORDS	10000
-
 /*
- * And end a pass of XPAT when the header bytes it looked at, times the
+ * End a pass of XPAT when the header bytes it looked at, times the
  * length of the pattern (the most a match can cost), are more than this:
  * 50 articles with headers of 60 KB kept the other clients waiting (D-645).
  */

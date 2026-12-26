@@ -1498,7 +1498,11 @@ main(int ac, char **av)
 	     */
 
 	    if (RealTimeOpt == 0) {
-		if (StreamPend) {
+		/*
+		 * Entries kept for a retry after a reconnect are not
+		 * pending: a stop between two of them leaves StreamPend 0.
+		 */
+		if (StreamPend || StreamRetry) {
 		    if (fo == NULL)
 			fo = rewriteBatchFile(path, PipeOpt);
 		    if (fo) {

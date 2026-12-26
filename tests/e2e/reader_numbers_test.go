@@ -329,11 +329,16 @@ func TestReaderHdrTab(t *testing.T) {
 // stays in the slot of both; and once more with the third article cancelled before that.
 // Input: GROUP, LISTGROUP, OVER 1- and STAT without a number, of the low mark and of the number
 // below it; STAT of the low mark with XNUMBERING window; in the groups above 2147483647 OVER 1- with
-// XNUMBERING rfc3977 too, where the low mark is the only article that the client can read.
+// XNUMBERING rfc3977 too, where the low mark is the only article that the client can read. Then
+// OVER, HDR and XOVER below the low mark, and up to it and without a range once one more article
+// has come, which takes the slot of the current one, or with only the refused article that of the
+// one after it.
 // Expected: the articles that are there, and the low mark is the first of them. doverstore-export
-// writes the same one (wantExportedLow).
+// writes the same one (wantExportedLow). OVER and HDR answer 423, or 420 without a range, where no
+// article is left, XOVER an empty list (D-669). An article that is still in its slot is listed.
 // **Fails** without the fix: without the refused article GROUP counts from the second article on,
-// and STAT and OVER of that number find nothing.
+// and STAT and OVER of that number find nothing. Without the one of D-669 OVER and HDR give an empty
+// list too.
 func TestReaderFullGroupLowMark(t *testing.T) {
 	const slots, n = 8, 10
 	for _, tc := range []struct {
@@ -410,8 +415,31 @@ func TestReaderFullGroupLowMark(t *testing.T) {
 					t.Errorf("OVER 1- with XNUMBERING rfc3977: %d with %q, want %q", code, got, want)
 				}
 			}
-			c.ExpectCmd(205, "QUIT")
 			wantExportedLow(t, s, ls.no(low))
+			none := func(strict int, ran string) {
+				t.Helper()
+				for cmd, want := range map[string]int{"OVER": strict, "HDR Message-ID": strict, "XOVER": 224} {
+					if code, got := overviewList(t, c, strings.TrimSpace(cmd+" "+ran)); code != want || len(got) != 0 {
+						t.Errorf("%s %s: %d with %q, want %d and no article", cmd, ran, code, got, want)
+					}
+				}
+			}
+			c.ExpectCmd(203, "XNUMBERING rfc977")
+			none(423, fmt.Sprintf("1-%d", ls.no(low-1)))
+			c.ExpectCmd(211, "GROUP e2e.test")
+			feedReader(t, s, st, "e2e.test", newArticle(msgID(t), "e2e.test", subjectOf(n), "body"))
+			largeGroupHigh(t, s, ls.no(n+refused))
+			upto := fmt.Sprintf("1-%d", ls.no(low))
+			if tc.cancelled == refused {
+				none(423, upto)
+				none(420, "")
+			} else {
+				for _, cmd := range []string{"OVER " + upto, "OVER"} {
+					c.ExpectCmd(224, "%s", cmd)
+					ls.wantOver(t, cmd, c.ReadDotLines(), low)
+				}
+			}
+			c.ExpectCmd(205, "QUIT")
 		})
 	}
 }
@@ -436,39 +464,79 @@ func wantExportedLow(t *testing.T, s *Site, want int64) {
 	t.Errorf("no e2e.test in the output of doverstore-export: %.200q", out)
 }
 
-// TestReaderFullGroupLowMarkRecord (D-635): the newest number of a full group has no article, and
-// the record in its slot, which carries the number of the low mark, is one without a header
-// (readerxover trackonly), or that of the article 1 where the low mark is 2147483649, a number
-// never given (newStaleSite).
-// Input: GROUP, and doverstore-export on the same files (wantExportedLow).
-// Expected: both keep that number as the low mark: both look at the number in the record alone.
-// Passes on da8a12b2 too.
+// TestReaderFullGroupLowMarkRecord (D-635, D-669): the newest number of a full group has no article,
+// and the record in its slot, which carries the number of the low mark, is no article to list: one
+// without a header (readerxover trackonly), with the low mark 1 and 2147483649; that of the article 1
+// where the low mark is 2147483649, a number never given (newStaleSite); or that of an article older
+// than the group shows (l1 in dexpire.ctl).
+// Input: GROUP, and doverstore-export on the same files (wantExportedLow); then XOVER, OVER and HDR of
+// the low mark and without a number.
+// Expected: GROUP and the export keep that number as the low mark: both look at the number in the
+// record alone. XOVER lists nothing, and OVER and HDR answer 423, or 420 without a number. A build
+// with USE_OVER_MADVISE lists the old article, then all three have it.
+// GROUP passes on da8a12b2 too; OVER and HDR **fail** without the fix of D-669: an empty list.
 func TestReaderFullGroupLowMarkRecord(t *testing.T) {
+	one := func(t *testing.T, no int64, o ReaderOptions) *Site {
+		st, spool := spoolStore(t)
+		o.Spool = spool
+		s := NewReaderSite(t, o)
+		s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", fmt.Sprintf("=%d", no-1))
+		s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", fmt.Sprintf("=%d", no))
+		feedReader(t, s, st, "e2e.test", newArticle(msgID(t), "e2e.test", "one article", "body"))
+		largeGroupHigh(t, s, no)
+		return s
+	}
+	trackonly := func(t *testing.T, low int64) *Site {
+		return one(t, low, ReaderOptions{Config: trackonlyConfig(t)})
+	}
 	for _, tc := range []struct {
 		name string
 		low  int64
-		site func(t *testing.T) *Site
+		site func(t *testing.T, low int64) *Site
 	}{
-		{"trackonly", 1, func(t *testing.T) *Site {
-			st, spool := spoolStore(t)
-			s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: trackonlyConfig(t)})
-			feedReader(t, s, st, "e2e.test", newArticle(msgID(t), "e2e.test", "trackonly", "body"))
-			largeGroupHigh(t, s, 1)
+		{"trackonly", 1, trackonly},
+		{"trackonly above 2147483647", staleS, trackonly},
+		{"stale", staleS, func(t *testing.T, _ int64) *Site {
+			s, _, _, _ := newStaleSite(t, staleOpts{})
 			return s
 		}},
-		{"stale", staleS, func(t *testing.T) *Site {
-			s, _, _, _ := newStaleSite(t, staleOpts{})
+		{"old", 1, func(t *testing.T, low int64) *Site {
+			s := one(t, low, ReaderOptions{Files: map[string]string{"dexpire.ctl": "*:x30:l1\n"}})
+			s.Proc.Stop()
+			hfxAge(t, overIndexPath(t, s, "e2e.test"), []int{1}, time.Now().Add(-48*time.Hour))
+			restartReader(t, s)
 			return s
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := tc.site(t)
+			s := tc.site(t, tc.low)
 			s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", fmt.Sprintf("=%d", tc.low+512)) // 512 slots
 			s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", fmt.Sprintf("=%d", tc.low))
 			if got, want := groupLine(t, s), fmt.Sprintf("211 513 %d %d e2e.test", tc.low, tc.low+512); got != want {
 				t.Errorf("GROUP e2e.test: %q, want %q", got, want)
 			}
 			wantExportedLow(t, s, tc.low)
+
+			c := s.Reader(t)
+			defer c.Close()
+			c.ExpectCmd(203, "XNUMBERING rfc977")
+			c.ExpectCmd(211, "GROUP e2e.test")
+			for _, q := range []struct {
+				ran  string
+				none int
+			}{{fmt.Sprintf(" %d", tc.low), 423}, {"", 420}} {
+				code, want := overviewList(t, c, "XOVER"+q.ran)
+				if code != 224 || len(want) != 0 && tc.name != "old" {
+					t.Errorf("XOVER%s: %d with %q, want 224 and no article", q.ran, code, want)
+				}
+				for _, cmd := range []string{"OVER", "HDR Message-ID"} {
+					code, got := overviewList(t, c, cmd+q.ran)
+					if !slices.Equal(got, want) || (code == q.none) != (len(want) == 0) {
+						t.Errorf("%s%s: %d with %q, want %q as XOVER, %d when that is nothing", cmd, q.ran, code, got, want, q.none)
+					}
+				}
+			}
+			c.ExpectCmd(205, "QUIT")
 		})
 	}
 }

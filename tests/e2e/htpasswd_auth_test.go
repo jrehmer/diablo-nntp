@@ -236,12 +236,23 @@ access ` + PeerIP + ` feed
 }
 
 // htCacheDriver loads the script as a dreaderd worker does and runs the steps on standard input
-// in one interpreter, with a clock that the steps set: "edit MTIME LINE" writes LINE into the
-// file in place (same inode) and sets its mtime, "login NOW USER PASS" prints the answer.
+// in one interpreter, with a clock and a ctime of the file that the steps set (nothing else can
+// set a ctime). "edit CTIME LINE" writes LINE into the file in place (same inode), "chmod CTIME
+// MODE" changes its mode, "login NOW USER PASS" prints the answer. "fail" puts a directory in the
+// place of the file, which opens but cannot be read, and "heal" puts the file back; stat() gives
+// the numbers of the file all the time. The mtime is always the same, as after cp -p.
 const htCacheDriver = `
 use strict; use warnings;
-our $now = 0;
-BEGIN { no warnings 'once'; *CORE::GLOBAL::time = sub () { $now } }
+our ($now, $ctime, @failing) = (0, 0);
+BEGIN {
+    no warnings 'once';
+    *CORE::GLOBAL::time = sub () { $now };
+    *CORE::GLOBAL::stat = sub (;*) {
+	my @st = @failing ? @failing : CORE::stat($_[0]);
+	$st[10] = $ctime if @st;
+	return @st;
+    };
+}
 my ($script, $file) = @ARGV;
 @ARGV = ('-f', $file);
 do $script or die "$script: ", $@ || $!;
@@ -252,7 +263,17 @@ while (<STDIN>) {
 	open(my $fh, '>', $file) or die "$file: $!";
 	print $fh "$w[0]\n";
 	close($fh) or die "$file: $!";
-	utime($t, $t, $file) or die "$file: $!";
+	utime(1500000000, 1500000000, $file) or die "$file: $!";
+	$ctime = $t;
+    } elsif ($op eq 'chmod') {
+	chmod(oct($w[0]), $file) or die "$file: $!";
+	$ctime = $t;
+    } elsif ($op eq 'fail') {
+	@failing = CORE::stat($file);
+	rename($file, "$file.ok") && mkdir($file) or die "$file: $!";
+    } elsif ($op eq 'heal') {
+	rmdir($file) && rename("$file.ok", $file) or die "$file: $!";
+	@failing = ();
     } else {
 	$now = $t;
 	print checkuser(@w), "\n";
@@ -262,11 +283,14 @@ while (<STDIN>) {
 
 // TestHtpasswdAuthCache: when contrib/htpasswd-auth.pl may use its copy of the password file.
 // Setup: the script in one perl, a file with one user that is rewritten in place with the same
-// size, and times that the test sets (mtime with utime, the clock of the script), so nothing
-// depends on the speed of the host. Input: logins before and after a second edit in the same
-// second, with the clock right, with an mtime in the future and with a clock that was set back.
-// Expected: a login never gets the contents before the last edit (D-370); a file that was at
-// least 2 seconds old when it was loaded is not read again. Skipped without perl.
+// size and the same mtime, and times that the test sets (ctime, the clock of the script), so
+// nothing depends on the speed of the host. Input: logins before and after a second edit, later
+// or in the same second, with the clock right, with a ctime in the future and with a clock that
+// was set back; after chmod 0; and while the file cannot be read. Expected: a login never gets
+// the contents before the last edit (D-370, D-672) and none is let in while the file cannot be
+// opened or read, with a warning for each; the first login after that is right again. A file that
+// was at least 2 seconds old when it was loaded is not read again. Skipped without perl, the part
+// with chmod for root, and the one with a read error where a directory can be read.
 func TestHtpasswdAuthCache(t *testing.T) {
 	if _, err := exec.LookPath("perl"); err != nil {
 		t.Skip("no perl")
@@ -277,43 +301,73 @@ func TestHtpasswdAuthCache(t *testing.T) {
 	}
 	const m = 1700000000 // the second of the edits
 	const yes, no = "100 Success", "0"
-	edit := func(mtime int, user string) string {
-		return fmt.Sprintf("edit %d %s:%s", mtime, user, htVectors[1].hash)
+	edit := func(ctime int, user string) string {
+		return fmt.Sprintf("edit %d %s:%s", ctime, user, htVectors[1].hash)
 	}
 	login := func(now int, user string) string { return fmt.Sprintf("login %d %s %s", now, user, htPass) }
 	for _, tc := range []struct {
 		name  string
 		steps []string
 		want  []string // the answers of the logins
+		warns []string // the start of each line on standard error
 	}{
+		{"same size and mtime", []string{
+			edit(m, "old"), login(m+9, "old"), edit(m+20, "new"), login(m+30, "old"), login(m+30, "new"),
+		}, []string{yes, no, yes}, nil},
 		{"two edits in one second", []string{
 			edit(m, "old"), login(m, "old"), edit(m, "new"), login(m+5, "old"), login(m+5, "new"),
-		}, []string{yes, no, yes}},
-		{"mtime in the future", []string{
+		}, []string{yes, no, yes}, nil},
+		{"ctime in the future", []string{
 			edit(m+3600, "old"), login(m, "old"), edit(m+3600, "new"), login(m+1, "old"), login(m+1, "new"),
 			edit(m+3600, "old"), login(m+3700, "new"), login(m+3700, "old"),
-		}, []string{yes, no, yes, no, yes}},
-		{"clock set back to the second of the mtime", []string{
+		}, []string{yes, no, yes, no, yes}, nil},
+		{"clock set back to the second of the ctime", []string{
 			edit(m, "old"), login(m+9, "old"), edit(m, "new"), login(m, "old"), login(m, "new"),
 			edit(m, "old"), login(m+9, "new"), login(m+9, "old"),
-		}, []string{yes, no, yes, no, yes}},
+		}, []string{yes, no, yes, no, yes}, nil},
 		// the last edit cannot happen with a right clock: it shows that the file was not read
 		{"stable file stays cached", []string{
 			edit(m, "old"), login(m+1, "old"), login(m+2, "old"), edit(m, "new"), login(m+9, "old"), login(m+9, "new"),
-		}, []string{yes, yes, yes, no}},
+		}, []string{yes, yes, yes, no}, nil},
+		{"chmod 0", []string{
+			edit(m, "old"), login(m+9, "old"), fmt.Sprintf("chmod %d 0", m+20), login(m+30, "old"), login(m+31, "old"),
+			fmt.Sprintf("chmod %d 600", m+40), login(m+50, "old"),
+		}, []string{yes, no, no, yes}, []string{"cannot open", "cannot open"}},
+		{"read error", []string{
+			edit(m, "old"), "fail", login(m+9, "old"), login(m+10, "old"), "heal", login(m+11, "old"),
+		}, []string{no, no, yes}, []string{"cannot read", "cannot read"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command("perl", "-e", htCacheDriver, script, filepath.Join(t.TempDir(), "htpasswd"))
+			if tc.name == "chmod 0" && os.Getuid() == 0 {
+				t.Skip("root can open a file of mode 0")
+			}
+			if tc.name == "read error" {
+				if _, err := os.ReadFile(t.TempDir()); err == nil {
+					t.Skip("a directory can be read here, as on NetBSD with FFS: no read error")
+				}
+			}
+			file := filepath.Join(t.TempDir(), "htpasswd")
+			cmd := exec.Command("perl", "-e", htCacheDriver, script, file)
 			cmd.Env = append(os.Environ(), "LC_ALL=C") // no warning about a missing locale
 			cmd.Stdin = strings.NewReader(strings.Join(tc.steps, "\n") + "\n")
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
 			out, err := cmd.Output()
-			if err != nil || stderr.Len() > 0 {
+			if err != nil {
 				t.Fatalf("perl: %v\n%s", err, stderr.String())
 			}
 			if got := strings.Split(strings.TrimSpace(string(out)), "\n"); !slices.Equal(got, tc.want) {
 				t.Errorf("steps:\n%s\nanswers %q, want %q", strings.Join(tc.steps, "\n"), got, tc.want)
+			}
+			warns := strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n")
+			if stderr.Len() == 0 {
+				warns = nil
+			}
+			if !slices.EqualFunc(warns, tc.warns, func(got, want string) bool {
+				reason, ok := strings.CutPrefix(got, "htpasswd-auth: "+want+" "+file+": ")
+				return ok && reason != ""
+			}) {
+				t.Errorf("standard error:\n%s\nwant %d lines: %q", stderr.String(), len(tc.warns), tc.warns)
 			}
 		})
 	}

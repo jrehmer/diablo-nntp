@@ -1,0 +1,1 @@
+- diablo: an article with a TAB after a comma in its `Newsgroups:` header is taken (RFC 5536 allows it there). A TAB in the list now counts as a space does. Before, the article was refused as `NewsgroupsTab`; this reason no longer exists. In the `rejstats` line of the log, `ngtab` now counts only articles refused as `DistributionTab`, which it already counted before (D-676).

@@ -27,11 +27,14 @@
 # The file is cached per worker and reloaded only when it changes, so a new
 # user, a changed password or a removed user still counts at once without
 # restarting dreaderd: every login stat()s the file and rebuilds the cache
-# when (mtime, size, inode) differ from the cached copy, or when that copy was
-# loaded less than 2 seconds after the mtime (to catch a same-second,
-# same-size edit).  For that, the clock of a file server must not be more than
-# 1 second behind the one of this host.  A file with an mtime in the future
-# works, but every login reads it again until 2 seconds after that time.
+# when (ctime, size, inode) differ from the cached copy, or when that copy was
+# loaded less than 2 seconds after the ctime (to catch a same-second,
+# same-size edit).  The ctime is the time of the last change of the file, its
+# owner or its mode; unlike the mtime, cp -p and tar do not set it back.  The
+# clock of a file server must not be more than 1 second behind the one of this
+# host, or a second edit within the same second can be missed.  A file with a
+# ctime in the future, for example after the clock was set back, works, but
+# every login reads it again until 2 seconds after that time.
 # htpasswd rewrites the file in place: a login at that moment can find only a
 # part of it and be refused, and the next one reads it again.  Because
 # the lookup is cached, an unauthenticated client looping AUTHINFO with an
@@ -73,7 +76,7 @@ our $SUCCESS = '100 Success';
 # single-threaded processes, so no locking is needed)
 our %USERS;			# user => stored hash, from the last load
 our $LOADED = 0;		# time of the load of %USERS from a real file, 0: none
-our ($MTIME, $SIZE, $INO) = (-1, -1, -1);	# stat of the cached copy
+our ($CTIME, $SIZE, $INO) = (-1, -1, -1);	# stat of the cached copy
 
 # the arguments of the script (dreaderd gives it those of the authdef)
 GetOptions('f=s' => \$HTPASSWD, 'plaintext' => \$ALLOW_PLAINTEXT)
@@ -158,42 +161,46 @@ sub password_ok {
     return $ALLOW_PLAINTEXT ? same($pw, $hash) : 0;
 }
 
+# The file cannot be used: say so and drop the cache, so that this login is
+# refused and the next one tries again.
+sub drop_htpasswd {
+    my ($what) = @_;
+    warn "htpasswd-auth: cannot $what $HTPASSWD: $!\n";
+    %USERS = ();
+    $LOADED = 0;
+    ($CTIME, $SIZE, $INO) = (-1, -1, -1);
+    return 0;
+}
+
 # Load the htpasswd file into %USERS, but only when it has changed since the
 # last load.  Returns 1 if %USERS is usable, 0 if the file is gone/unreadable
 # (in which case the cache is dropped and every login is refused).
 sub load_htpasswd {
     my @st = stat($HTPASSWD);
-    unless (@st) {
-	warn "htpasswd-auth: cannot stat $HTPASSWD: $!\n";
-	%USERS = ();
-	$LOADED = 0;
-	($MTIME, $SIZE, $INO) = (-1, -1, -1);
-	return 0;
-    }
-    my ($ino, $size, $mtime) = @st[1, 7, 9];
+    return drop_htpasswd("stat") unless @st;
+    my ($ino, $size, $ctime) = @st[1, 7, 10];
     my $now = time;
     # Trust the cache only when identity is unchanged AND the file had been
     # stable for a couple of seconds when it was loaded: a same-second,
-    # same-size edit after an earlier load is invisible to (mtime,size,ino),
+    # same-size edit after an earlier load is invisible to (ctime,size,ino),
     # so reload.  The test of $now is for a clock that was set back.
     return 1 if $LOADED
-	     && $ino == $INO && $size == $SIZE && $mtime == $MTIME
-	     && ($LOADED - $mtime) >= 2 && ($now - $mtime) >= 2;
+	     && $ino == $INO && $size == $SIZE && $ctime == $CTIME
+	     && ($LOADED - $ctime) >= 2 && ($now - $ctime) >= 2;
 
     my $fh;
-    unless (open($fh, '<', $HTPASSWD)) {
-	warn "htpasswd-auth: cannot open $HTPASSWD: $!\n";
-	%USERS = ();
-	$LOADED = 0;
-	($MTIME, $SIZE, $INO) = (-1, -1, -1);
-	return 0;
-    }
-    # Slurp the whole file and parse from memory.
-    my $data = do { local $/; <$fh> };
+    open($fh, '<:raw', $HTPASSWD) or return drop_htpasswd("open");
+    # Read the whole file and parse from memory.  sysread() tells a read error,
+    # after which $data can be a part of the file.  The perls before 5.36 lose
+    # the error after <$fh>, also for close().
+    my $data = '';
+    my $n;
+    1 while $n = sysread($fh, $data, 65536, length $data);
+    return drop_htpasswd("read") unless defined $n;
     close($fh);
 
     my %u;
-    for my $line (split(/\n/, defined $data ? $data : '')) {
+    for my $line (split(/\n/, $data)) {
 	$line =~ s/\r\z//;
 	next if $line eq '' || $line =~ /^\s*#/;
 	my ($usr, $hash) = split(/:/, $line, 3);	# user:hash[:comment]
@@ -202,7 +209,7 @@ sub load_htpasswd {
 	$u{$usr} = $hash unless exists $u{$usr};
     }
     %USERS = %u;
-    ($MTIME, $SIZE, $INO) = ($mtime, $size, $ino);
+    ($CTIME, $SIZE, $INO) = ($ctime, $size, $ino);
     $LOADED = $now;
     return 1;
 }
