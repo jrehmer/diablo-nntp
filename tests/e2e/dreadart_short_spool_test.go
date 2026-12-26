@@ -57,7 +57,8 @@ func TestDreadartShortSpoolCloses(t *testing.T) {
 // reports it and prints no article, a short article without such a header prints just its own
 // octets, 24 zeros next to it are reported (D-659), and an article header whose ArtHdrLen does not
 // fit the article is reported. Before, dreadart read behind its buffer. D-665: without an article
-// it ends with status 1, also when the argument or the file of -f is wrong.
+// it ends with status 1, also when the argument or the file of -f is wrong, and with 0 when -f
+// finds no article to check.
 func TestDreadartShortSize(t *testing.T) {
 	s := NewSite(t, SiteOptions{})
 	id := s.Inject(t, "e2e.test", 1)[0]
@@ -115,6 +116,9 @@ func TestDreadartShortSize(t *testing.T) {
 		if out, err := s.TryRun("dreadart", args...); fmt.Sprint(err) != "exit status 1" || !strings.Contains(out, want) {
 			t.Errorf("dreadart %q: %v, want exit status 1 and %q:\n%.600s", args, err, want, out)
 		}
+	}
+	if out, err := s.TryRun("dreadart", "-f", "-"); err != nil || out != "" {
+		t.Errorf("dreadart -f - without input: %v, want exit status 0 and no output:\n%.600s", err, out)
 	}
 	f, err := os.OpenFile(file, os.O_RDWR, 0)
 	if err != nil {

@@ -98,7 +98,8 @@ Print the version and exit.
 .SH "EXIT STATUS"
 For each article dreadart prints OK or a reason.
 The exit status is 0 after OK and 1 after a reason.
-With \-f it is the status of the last article.
+With \-f, the status is that of the last article checked.
+It is 1 if the file cannot be opened and 0 if it opens but no article is checked.
 
 .SH "SEE ALSO"
 dcancel(8),
