@@ -1,0 +1,1 @@
+- dreaderd: a login whose password file, database or backend names a readerdef that `dreader.access` does not define is now refused, and the general log names the user and the readerdef. Before, the user got the rights of the readerdef `DEFAULT` (D-681). After an upgrade, look in the log for `the authentication backend names the readerdef` and correct the name.

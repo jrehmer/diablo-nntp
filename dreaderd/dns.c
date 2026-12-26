@@ -288,6 +288,8 @@ AppendDefaultRealm(DnsReq *dreq, DnsRes *dres, const char *realm)
     return 1;
 }
 
+static int isReaderDef(const char *name);
+
 /*
  * DnsDenies() - why the readerdef in dres refuses a client for its DNS
  *	entries (denynodns, denymismatcheddns), for the log, or NULL.
@@ -1960,6 +1962,8 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
     const char *MatchedDenied = NULL;	/* the same of matchedalp */
     char *AuthReader;			/* a backend's answer for the line */
     char MatchedReader[DEFNAMELEN] = "";	/* readerdef of matchedalp */
+    /* 1: a backend named MatchedReader; -1: with a name too long for it */
+    int MatchedByBackend = 0;
     Vserver *vsp = NULL;
     AccessDef *alp;
     AccessDef *matchedalp = NULL;
@@ -2666,6 +2670,10 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	     * one of the line.  Copied now: the backend of a later line that
 	     * does not match may answer in the same static buffer.
 	     */
+	    MatchedByBackend = (AuthReader != NULL &&
+				strncmp(AuthReader, "110 ", 4) == 0 && AuthReader[4]);
+	    if (MatchedByBackend && strlen(AuthReader + 4) >= sizeof(MatchedReader))
+		MatchedByBackend = -1;
 	    snprintf(MatchedReader, sizeof(MatchedReader), "%s",
 		    (AuthReader != NULL && strncmp(AuthReader, "110 ", 4) == 0) ?
 				AuthReader + 4 : matchedalp->ad_Reader);
@@ -2706,6 +2714,22 @@ authtimeout:
 	return;
     }
 
+    /*
+     * SetAuthDetails() takes the first readerdef, DEFAULT, for a name
+     * that is not one: a backend that names such a readerdef gets the
+     * login refused.  A name that starts with three digits can be a
+     * refusal of the backend, which the main process handles.
+     */
+    if (MatchedByBackend &&
+		!(isdigit((unsigned char)MatchedReader[0]) &&
+		isdigit((unsigned char)MatchedReader[1]) &&
+		isdigit((unsigned char)MatchedReader[2])) &&
+		(MatchedByBackend < 0 || !isReaderDef(MatchedReader))) {
+	logit(LOG_ERR, "login of %s refused: the authentication backend names the readerdef \"%s\", which dreader.access does not define",
+		dreq->dr_AuthUser, MatchedReader);
+	dres->dr_Code = 0;
+	return;
+    }
 
     snprintf(dres->dr_ReaderName, sizeof(dres->dr_ReaderName), "%s", MatchedReader);
 
