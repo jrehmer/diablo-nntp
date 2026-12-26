@@ -1906,12 +1906,12 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
 	    if (moderator == NULL && strncmp(body + i, "Group submission address:", 25) == 0)
 		moderator = zallocStrTrim(&conn->co_MemPool, body + i + 25, l - i - 25);
 	    if (lookFor && description == NULL) {
+		--lookFor;
 		if (strncmp(body + i, cmd[1], cmd1Len) == 0 && l - i > cmd1Len &&
 		    (body[i + cmd1Len] == ' ' || body[i + cmd1Len] == '\t')) {
 		    description = zallocStrTrim(&conn->co_MemPool, body + i + cmd1Len, l - i - cmd1Len);
-		    lookFor = 0;
-		} else {
-		    --lookFor;
+		    if (description[0] == 0)	/* the name alone: look on */
+			zfreeStr(&conn->co_MemPool, &description);
 		}
 	    }
 	}
@@ -1924,7 +1924,7 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
     }
     if (description) {
 	SanitizeDescString(description);
-	if (description[0])		/* blanks only: the name alone */
+	if (description[0])
 	    KPDBWriteEncode(KDBActive, cmd[1], "GD", description, KP_LOCK_CONTINUE);
 	zfreeStr(&conn->co_MemPool, &description);
     }

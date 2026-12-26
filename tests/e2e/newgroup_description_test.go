@@ -11,9 +11,12 @@ import "testing"
 //	desc.c      its own line with spaces after the name
 //	desc.d      described; a second newgroup with the name alone leaves the description
 //	desc.e      the same with the name and a TAB, and nothing after it
+//	desc.f      the name and a TAB, then its own line: gets the text of that line
+//	desc.g      the same, with its own line only as the fifth of the list: no description,
+//	            as only four lines are looked at
 //
 // Fails on 7.0-REL: desc.a gets "bc Another group.", desc.b "cd Another group.", and
-// desc.d and desc.e an empty description.
+// desc.d, desc.e, desc.f and desc.g an empty description.
 func TestNewgroupDescriptionWholeName(t *testing.T) {
 	st, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test"},
@@ -31,6 +34,8 @@ func TestNewgroupDescriptionWholeName(t *testing.T) {
 		newgroup("desc.d", "desc.d"),
 		newgroup("desc.e", "desc.e\tThe first text."),
 		newgroup("desc.e", "desc.e\t"),
+		newgroup("desc.f", "desc.f\t", "desc.f\tBehind the name alone."),
+		newgroup("desc.g", "desc.g\t", "x\tx", "x\tx", "x\tx", "desc.g\tToo late."),
 	)
 	got := iscDescriptions(iscList(t, s, "NEWSGROUPS"))
 	for group, want := range map[string]string{
@@ -39,6 +44,8 @@ func TestNewgroupDescriptionWholeName(t *testing.T) {
 		"desc.c": "With spaces.",
 		"desc.d": "The first text.",
 		"desc.e": "The first text.",
+		"desc.f": "Behind the name alone.",
+		"desc.g": "?",
 	} {
 		if got[group] != want {
 			t.Errorf("%s: description %q, want %q", group, got[group], want)
