@@ -215,16 +215,26 @@ access 127.0.0.6 rpall
 access ` + PeerIP + ` feed
 `
 
-// openSessions opens n sessions from ip; each gets 200 and answers DATE.
+// openSessions opens n sessions from ip; each gets 200 and answers DATE within 5 s. A failure
+// says how long each step took: until the greeting was read, until DATE was written, and until
+// the answer was read. Only the last one is dreaderd's time for the command.
 func openSessions(t *testing.T, s *Site, ip string, n int) []*client.Conn {
 	t.Helper()
 	cs := make([]*client.Conn, n)
 	for i := range cs {
+		start := time.Now()
 		cs[i] = s.dialFrom(t, ip)
 		if !strings.HasPrefix(cs[i].Greeting, "20") {
 			t.Fatalf("session %d from %s: greeting %q", i+1, ip, cs[i].Greeting)
 		}
-		cs[i].ExpectCmd(111, "DATE")
+		greeted := time.Now()
+		cs[i].MustSend("DATE\r\n")
+		sent := time.Now()
+		code, line, err := cs[i].ReadStatus()
+		if d := time.Since(sent); err != nil || code != 111 || d > 5*time.Second {
+			t.Fatalf("session %d from %s: DATE: %q (%v), want 111 within 5s; greeting read after %v, DATE written %v later, answer read %v later",
+				i+1, ip, line, err, greeted.Sub(start), sent.Sub(greeted), d)
+		}
 	}
 	return cs
 }

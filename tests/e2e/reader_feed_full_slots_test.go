@@ -23,9 +23,11 @@ import (
 	"github.com/go-while/nntp-testkit/proc"
 )
 
-// oneSlot is a reader site with one reader slot and a feed-only process.
+// oneSlot is a reader site with one reader slot and a feed-only process. It has no limit for
+// the first command (10 s by default): the tests are not about it, and a test program that is
+// held up between the greeting and its command would get a 400.
 func oneSlot(more map[string]string) map[string]string {
-	m := map[string]string{"readerforks": "1", "readerthreads": "1", "readerfeedforks": "1"}
+	m := map[string]string{"readerforks": "1", "readerthreads": "1", "readerfeedforks": "1", "readerinitialtimeout": "0"}
 	for k, v := range more {
 		m[k] = v
 	}
@@ -57,7 +59,7 @@ func (w *waitingReader) greeted(t *testing.T) {
 	if line, err := w.br.ReadString('\n'); err != nil || !strings.HasPrefix(line, "20") {
 		t.Fatalf("waiting reader from %s after a slot was free: %q (%v), want its greeting", w.ip, line, err)
 	}
-	fmt.Fprint(w.nc, "DATE\r\n") // stops readerinitialtimeout
+	fmt.Fprint(w.nc, "DATE\r\n")
 	if line, err := w.br.ReadString('\n'); err != nil || !strings.HasPrefix(line, "111") {
 		t.Fatalf("DATE from %s: %q (%v)", w.ip, line, err)
 	}
