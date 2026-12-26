@@ -112,6 +112,12 @@ option (read the old format) is ignored, with an error of the same kind.
 Start realtime workers for every realtime feed, also when its queue is
 long (normally only when two or fewer queue files are waiting, or for a
 feed with nobatch, see REALTIME FEEDS).
+No realtime worker is started while the batch workers of the feed use all
+connections that maxparallel allows.
+With maxparallel 1 this is so while two of them run.
+No second realtime worker is started while the first one still sends an
+older queue file.
+New articles then wait until it is done, or until a batch worker takes them.
 .PP
 .B \-Q tos
 No longer used: set the IP type-of-service value for the dnewslink
