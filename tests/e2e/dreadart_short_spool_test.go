@@ -55,8 +55,8 @@ func TestDreadartShortSpoolCloses(t *testing.T) {
 
 // TestDreadartShortSize: dreadart -h with a place and a size that cut the spool's article header
 // reports it and prints no article, a short article without such a header prints just its own
-// octets, 24 zeros next to it are reported (D-659), and an article header whose ArtHdrLen does not
-// fit the article is reported. Before, dreadart read behind its buffer. D-665: without an article
+// octets, but not with the zero behind them (D-670), 24 zeros next to it are reported (D-659), and an
+// article header whose ArtHdrLen does not fit the article is reported. Before, dreadart read behind its buffer. D-665: without an article
 // it ends with status 1, also when the argument or the file of -f is wrong, and with 0 when -f
 // finds no article to check.
 func TestDreadartShortSize(t *testing.T) {
@@ -105,7 +105,11 @@ func TestDreadartShortSize(t *testing.T) {
 	if stdout, stderr := place(old+":1,5", 0); stdout != "abcde" || !strings.Contains(stderr, "(old spool) OK") {
 		t.Errorf("a 5-octet article without a spool header: stdout %q, stderr %q", stdout, stderr)
 	}
-	// 24 zeros behind it, as long as a spool header: SpoolFormatOk() does not look at an entry that short
+	// the same with the zero behind it
+	if stdout, stderr := place(old+":1,6", 1); stdout != "" || !strings.Contains(stderr, "badArtHeader") {
+		t.Errorf("a text that ends in a zero: stdout %q, stderr %q, want badArtHeader and no article", stdout, stderr)
+	}
+	// 24 zeros behind it, as long as a spool header
 	if stdout, stderr := place(old+":7,24", 1); stdout != "" || !strings.Contains(stderr, "nullArtBody") {
 		t.Errorf("an entry of 24 zeros: stdout %q, stderr %q, want nullArtBody and no article", stdout, stderr)
 	}
