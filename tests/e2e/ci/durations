@@ -1260,6 +1260,8 @@ TestReaderFullGroupLowMark 0.15
 TestReaderFullGroupLowMarkRecord 0.05
 TestReaderGeneralLogOwner 0.00
 TestReaderPipedLogKept 1.20
+TestReaderUnreadableDenyList 0.20
+TestReaderUnreadableRejectDb 0.20
 TestStartWithoutUserChange 7.00
 TestLogProgramStderr 1.00
 TestReaderGroupsHeaderDotLine 2.25

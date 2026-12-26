@@ -290,6 +290,20 @@ AppendDefaultRealm(DnsReq *dreq, DnsRes *dres, const char *realm)
 
 static int isReaderDef(const char *name);
 
+#if defined(CDB_ENABLED) || defined(REJECT_DB)
+/*
+ * emptyFile() - whether path is a file of no bytes: as a list of refused
+ * users it names nobody, though no database library opens it.
+ */
+static int
+emptyFile(const char *path)
+{
+    struct stat st;
+
+    return(stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 0);
+}
+#endif
+
 /*
  * DnsDenies() - why the readerdef in dres refuses a client for its DNS
  *	entries (denynodns, denymismatcheddns), for the log, or NULL.
@@ -738,6 +752,13 @@ fileAuthenticate(char *user, char *pass, char *conf)
 	    break;
 	}
     }
+    /* a list of refused users that was not read to its end names nobody */
+    if (negate && ferror(fp)) {
+	logit(LOG_ERR, "cannot read auth file %s: %s, login of %s refused",
+					conf, strerror(errno), user);
+	fclose(fp);
+	return(NULL);
+    }
     fclose(fp);
     if (r == NULL && negate) {
 	strcpy(result, "100 Success");
@@ -1106,6 +1127,7 @@ cdbAuthenticate(char *user, char *pass, char *conf)
     unsigned int pwlen = 0;
     int fd;
     int negate = 0;
+    int found;
 
     if (*conf == '!') {
 	negate = 1;
@@ -1116,7 +1138,15 @@ cdbAuthenticate(char *user, char *pass, char *conf)
 	logit(LOG_ERR, "unable to open auth cdb %s", conf);
 	return(NULL);
     }
-    if (cdb_seek(fd, user, strlen(user), &pwlen) > 0) {
+    found = cdb_seek(fd, user, strlen(user), &pwlen);
+    /* -1 is a read error, not "not in the list of refused users" */
+    if (found < 0 && negate && !emptyFile(conf)) {
+	logit(LOG_ERR, "cannot read auth cdb %s: %s, login of %s refused",
+					conf, strerror(errno), user);
+	close(fd);
+	return(NULL);
+    }
+    if (found > 0) {
 	if (negate) {
 	    close(fd);
 	    return(NULL);
@@ -1166,6 +1196,7 @@ dbAuthenticate(char *user, char *pass, char *conf)
     DBT data;
     int negate = 0;
     int dbtype = DB_BTREE;
+    int found;
 
     if (*conf == '!') {
 	negate = 1;
@@ -1188,7 +1219,15 @@ dbAuthenticate(char *user, char *pass, char *conf)
     }
     key.data = user;
     key.size = strlen(user);
-    if (db->get(db, &key, &data, 0) == 0) {
+    found = db->get(db, &key, &data, 0);
+    /* -1 is a read error, not "not in the list of refused users" (1) */
+    if (found < 0 && negate) {
+	logit(LOG_ERR, "cannot read auth db %s: %s, login of %s refused",
+					conf, strerror(errno), user);
+	db->close(db);
+	return(NULL);
+    }
+    if (found == 0) {
 	char *p = data.data;
 	int i = 0;
 
@@ -2354,18 +2393,39 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 		const char *rejectdb = (REJECT_DB[0] == '/') ?
 					REJECT_DB : PatExpand(REJECT_DB);
 
-		if((db = dbopen(rejectdb, O_RDONLY , 0, DB_BTREE, NULL)) != NULL) {
+		/* rejectdb can be PatExpand()'s static buffer: logit() uses it */
+		char rejectpath[PATH_MAX];
+		int unread = 0;		/* errno: the database cannot be read */
+
+		snprintf(rejectpath, sizeof(rejectpath), "%s", rejectdb);
+		if((db = dbopen(rejectpath, O_RDONLY , 0, DB_BTREE, NULL)) != NULL) {
+		    int found;
+
 		    key.data = user;
 		    key.size = strlen(user);
 
-		    if((db->get(db, &key, &data, 0) == 0)) {
+		    found = db->get(db, &key, &data, 0);	/* 1: not in it */
+		    if (found == 0) {
 			logit(LOG_NOTICE, "User %s found in reject db, denying access",user);
 			if(DebugOpt) 
 				printf("User %s found in reject db, denying access\n",user);
 			Authenticated = -1;
 			authok = 0;
+		    } else if (found < 0) {
+			unread = errno;
 		    }
 		    db->close(db);
+		} else if (errno != ENOENT) {
+		    unread = errno;	/* without the file nobody is rejected */
+		    if (emptyFile(rejectpath))
+			unread = 0;	/* an empty one lists nobody */
+		}
+		/* a database that cannot be read may list the user: refuse */
+		if (unread && *user) {
+		    logit(LOG_ERR, "cannot read the reject database %s: %s, denying access to user %s",
+				rejectpath, strerror(unread), user);
+		    Authenticated = -1;
+		    authok = 0;
 		}
 	    }
 #endif	/* REJECT_DB */
