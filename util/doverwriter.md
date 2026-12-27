@@ -24,7 +24,7 @@ The paths below are examples. Run the conversion and `doverwriter` as the user t
 
 2. **Convert the overview** with `doverstore.py convert` and check it with `doverstore.py verify`, as in [doverstore.md](doverstore.md). When a missing index is reported, find out why before you go on.
 
-3. **Make a directory** for the database that only this user can read (mode 0700). Use a short path: a socket is made beside the database, and `init` refuses a path that is too long for it (about 100 characters). The disk needs room for the converted file, for the live files made from it, and for growth. On ZFS set `recordsize=64K` for the directory first.
+3. **Make a directory** for the database that only this user can read (mode 0700). Use a short path: a socket is made beside the database, and `init` refuses a path that is too long for it (about 100 characters). The disk needs room for the converted file, for the live files made from it, and for growth. On ZFS set `recordsize=64K` for the dataset containing the directory.
 
 4. **Make the live database.** This leaves the converted file as it is.
 
@@ -67,7 +67,7 @@ For two days after the conversion (counted from its `--as-of` time) the writer r
 
 | Where | What |
 |---|---|
-| Standard output of the writer, once a minute | a line `DOVS {...}` with counts since the start: `offers`, `batches` (offers that were handled together), `accepted`, `refused`, `retries` and `expired` |
+| Standard output of the writer, once a minute | a line `DOVS {...}` with the offers, batches, accepted, refused and retried articles since the start |
 | Standard error of the writer | `slow overview commit`: saving took a second or more |
 | Standard error of the writer | `DOVS WAL paused` and `packing headers failed`: see "When something goes wrong" |
 | General log of dreaderd | `cannot use doverwriter`, with the reason, at most once a minute for each feed process |
@@ -78,7 +78,7 @@ For two days after the conversion (counted from its `--as-of` time) the writer r
 
 **Feeds.** The writer gives out the article numbers. For each article it saves the header, the numbers in all groups and the cancels in one step and waits until they are on disk. Only then the feeder gets 235 or 239. If the writer is away or needs more than four seconds, the feeder gets 431 for CHECK or 436 for IHAVE, and a TAKETHIS connection ends with 400. The feeder then has to offer the article again. That is safe: the same article gets the same answer and no second number. Readers go on with what is saved.
 
-**The same Message-ID.** The writer keeps one article for each Message-ID. The same ID with another header, for example another Path, is refused with 439 or 437. It knows the newest 15 million articles, about a day of a full 1 Gbit/s feed. An older one would be stored again with a new number, so the history of the feeder has to keep it away. When a crosspost was cancelled in one of its groups, the writer refuses it if it is offered again, as long as it knows the article. Converted articles can be there more than once, when the native overview had different headers for one Message-ID.
+**The same Message-ID.** The writer keeps one article for each Message-ID. The same ID with another header, for example another Path, is refused with 439 or 437. It knows the newest 15 million articles, about a day of a full 1 Gbit/s feed. An older one would be stored again with a new number, so the history of the feeder has to keep it away. If a crosspost was cancelled in one group, the writer refuses a repeat while it remembers the article. Converted articles can be there more than once, when the native overview had different headers for one Message-ID.
 
 **Numbers.** The first and last article numbers that readers see come from the database. `NB` and `NE` in `dactive.kp` stay as they were at the conversion. A long OVER reply can include changes that are saved while it is being sent.
 
@@ -148,10 +148,10 @@ Up to about 24,576 is normal. If it is far above that and grows, make room on th
 
 ## Backup and restore
 
-**Backup.** Stop the feeds, then dreaderd, then the writer. Copy `live.db` and `live.db.blocks` together, with their `-wal` and `-shm` files if there are any. Keep `dactive.kp`, `dexpire.ctl` and `diablo.config` with them. Never mix files of two backups: the writer notices only some of the mismatches.
+**Backup.** Stop the feeds, then dreaderd, then the writer. Copy `live.db` and `live.db.blocks` together, with their `-wal` and `-shm` files if there are any. Keep `dactive.kp`, `dexpire.ctl` and `diablo.config` with them. Always restore both files from the same backup. The writer notices only some files that do not match.
 
-**Restore.** Put both files back, from the same backup, while the writer and dreaderd are stopped. If you doubt the files, run `PRAGMA integrity_check` on both with `sqlite3` first.
+**Restore.** Put both files back while the writer and dreaderd are stopped. If you doubt the files, run `PRAGMA integrity_check` on both with `sqlite3` first.
 
-All articles and cancels since the backup are missing then, and articles that were cancelled or expired since then are back. The queue of the feeder does not have the missing ones any more, as they were answered. To get them back you need another record of them and the articles in the spool, and have to feed them again in the same order. Keep the normal feeds off until that is done: new articles would take the numbers. What you feed again gets a new time, so it expires later, and can get other numbers. Test this on a reader without users, and compare groups, numbers and crossposts before you open it.
+All articles and cancels since the backup are missing then, and articles that were cancelled or expired since then are back. The queue of the feeder does not have them any more, as they were answered. To get them back you need another record of them and the articles in the spool, and have to feed them again in the same order. Keep the normal feeds off until that is done: new articles would take the numbers. They get a new time, so they expire later, and can get other numbers. Test this on a reader without users, and compare groups, numbers and crossposts before you open it.
 
-**Back to the native overview.** Stop everything, put back the native backup from step 1, `diablo.config` too, so that `readernocem` is on again if it was, and start dreaderd. `readeroverstore` must not be set, or be `legacy`. What came in since the conversion is missing and would have to be fed again in the same way. Articles that were cancelled since then are back. Offer each article only once: native mode gives an article that comes twice two numbers.
+**Back to the native overview.** Stop everything, put back the native backup from step 1, `diablo.config` too, and check that it has `readeroverstore legacy` or no such line. What came in since the conversion is missing and would have to be fed again in the same way. Articles that were cancelled since then are back. Offer each article only once: native mode gives an article that comes twice two numbers.
