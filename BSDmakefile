@@ -21,7 +21,7 @@ LDLIBS += -lfilter -ldiablo -lm -lmd -lcrypto
 .sinclude "config.mk"
 LIB_SRCS = lib/global.c lib/node.c lib/xopen.c lib/buffer.c lib/wildcmp.c lib/history.c lib/expire.c lib/newsfeed.c lib/parsedate.c lib/sigs.c lib/lock.c lib/alloc.c lib/subs.c lib/xmap.c lib/precommit.c lib/spamfilter.c lib/strerror.c lib/memcpy.c lib/zalloc.c lib/config.c lib/kpdb.c lib/active.c lib/msgid.c lib/hash.c lib/psstat.c lib/runprog.c lib/snprintf.c lib/fatal.c lib/log.c lib/logtime.c lib/iplist.c lib/dgp.c lib/pgp.c lib/hostauth.c lib/strsep.c lib/groupfind.c lib/spool.c lib/arttype.c lib/stats.c lib/dmd5.c lib/notify.c lib/wildmat.c lib/include.c lib/hashfeed.c lib/dgzip.c lib/canlock.c lib/nocem.c
 FILTER_SRCS = filter/diab-filter.c filter/diab-read.c filter/socket.c
-DR_SRCS = dreaderd/main.c dreaderd/thread.c dreaderd/reader.c dreaderd/dns.c dreaderd/mbuf.c dreaderd/subs.c dreaderd/list.c dreaderd/feed.c dreaderd/xover.c dreaderd/nntp.c dreaderd/misc.c dreaderd/post.c dreaderd/server.c dreaderd/group.c dreaderd/spool.c dreaderd/cache.c dreaderd/rtstatus.c dreaderd/control.c dreaderd/wildorcmp.c dreaderd/cancel.c dreaderd/post-addr-ck.c dreaderd/cleanfrom.c dreaderd/msg.c dreaderd/dfa.c dreaderd/filealloc.c dreaderd/crypto.c dreaderd/dnscache.c dreaderd/ovsqlite.c
+DR_SRCS = dreaderd/main.c dreaderd/thread.c dreaderd/reader.c dreaderd/dns.c dreaderd/mbuf.c dreaderd/subs.c dreaderd/list.c dreaderd/feed.c dreaderd/xover.c dreaderd/nntp.c dreaderd/misc.c dreaderd/post.c dreaderd/server.c dreaderd/group.c dreaderd/spool.c dreaderd/cache.c dreaderd/rtstatus.c dreaderd/control.c dreaderd/wildorcmp.c dreaderd/cancel.c dreaderd/post-addr-ck.c dreaderd/cleanfrom.c dreaderd/msg.c dreaderd/dfa.c dreaderd/filealloc.c dreaderd/crypto.c dreaderd/dnscache.c dreaderd/ovsqlite.c dreaderd/ovwriter.c
 UTIL_PROGS = dicmd drcmd didump dilookup dexpire didate diload doutq dspaminfo dspoolout diloadfromspool dreadart dkp pgpverify dsyncgroups dexpireover dreadover dpath dprimehostcache dstart dclient dfeedinfo dlockhistory dfeedtest doverctl drequeue dhisbench dhisexpire dhisctl dexpirecache dcancel dexpirescoring diablo dnewslink dgrpctl djoblog dspoolrefeed dnocem
 UTIL_PROGS += ${OPTIONAL_PROGS}
 SUP_PROGS = plock showlocks
@@ -38,6 +38,15 @@ ${LIB_OBJS} ${FILTER_OBJS} ${DR_OBJS} ${UTIL_OBJS} ${SUP_OBJS}: build-version.mk
 .MAIN: all
 .PHONY: all clean distclean install bininstall uninstall show-owners set-owners help
 all: ${BINS} obj/libdreader.a
+.if defined(SQLITE_READER_LIBS)
+all: dbin/doverwriter
+dbin/doverwriter: util/doverwriter.c obj/libfilter.a obj/libdiablo.a ${PROTOS}
+	@mkdir -p dbin
+	${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} -o ${.TARGET} util/doverwriter.c ${LDLIBS} ${SQLITE_READER_LIBS} -lz
+obj/writer-test: tests/overview/writer_driver.c util/doverwriter.c obj/libfilter.a obj/libdiablo.a ${PROTOS}
+	@mkdir -p obj
+	${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} -o ${.TARGET} tests/overview/writer_driver.c ${LDLIBS} ${SQLITE_READER_LIBS} -lz
+.endif
 obj/lib-protos.h: ${LIB_SRCS}
 	@mkdir -p obj
 	@grep -h 'Prototype' ${LIB_SRCS} > ${.TARGET}.tmp || test $$? -eq 1

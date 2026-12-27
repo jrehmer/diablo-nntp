@@ -20,6 +20,7 @@ Prototype int SetGroupHashMethod(const char *opt, GroupHashType *pmethod);
 Prototype int SetReaderForks(const char *opt, int *pforks);
 Prototype int confRange(const char *opt, long lo, long hi, int *out);
 Prototype int SetCommand(FILE *fo, char *cmd, char *opt, int *cmdErr);
+Prototype void RequireNativeOverview(void);
 Prototype int CheckConfigOptions(int which);
 Prototype void DumpConfigOptions(FILE *fo, char *cmd, int which);
 
@@ -135,6 +136,7 @@ initDOpts(void)
     DOpts.ReaderFeedForks = 2;
     DOpts.ReaderOvCache = 8;
     DOpts.ReaderOverSqlite = 0;
+    DOpts.ReaderOverLive = 0;
     DOpts.ReaderOverDb = NULL;
     DOpts.ReaderDns = 5;
     DOpts.ReaderDnsCacheTTL = 300;
@@ -415,12 +417,14 @@ LoadDiabloConfig(int ac, char **av)
 		    DOpts.ReaderControlAgeCheck = enabled(opt);
 		    optErr = 0;
 		} else if (strcasecmp(cmd, "readeroverstore") == 0) {
-		    if (!strcasecmp(opt, "legacy") || !strcasecmp(opt, "sqlite")) {
-			DOpts.ReaderOverSqlite = !strcasecmp(opt, "sqlite");
+		    if (!strcasecmp(opt, "legacy") || !strcasecmp(opt, "sqlite") ||
+			!strcasecmp(opt, "sqlite-live")) {
+			DOpts.ReaderOverLive = !strcasecmp(opt, "sqlite-live");
+			DOpts.ReaderOverSqlite = strcasecmp(opt, "legacy") != 0;
 			optErr = 0;
 		    } else {
-			fprintf(stderr, "readeroverstore must be legacy or sqlite: %s\n", opt);
-			logit(LOG_CRIT, "readeroverstore must be legacy or sqlite: %s", opt);
+			fprintf(stderr, "readeroverstore must be legacy, sqlite or sqlite-live: %s\n", opt);
+			logit(LOG_CRIT, "readeroverstore must be legacy, sqlite or sqlite-live: %s", opt);
 		    }
 		} else if (strcasecmp(cmd, "readeroverdb") == 0) {
 		    if (*opt == '/') {
@@ -1193,7 +1197,7 @@ dumpConfigReader(FILE *fo, char *cmd)
     if (cmd == NULL || strcasecmp(cmd, "readerfeedforks") == 0)
 	fprintf(fo, "*readerfeedforks: %d\n", DOpts.ReaderFeedForks);
     if (cmd == NULL || strcasecmp(cmd, "readeroverstore") == 0)
-	fprintf(fo, "*readeroverstore: %s\n", DOpts.ReaderOverSqlite ? "sqlite" : "legacy");
+	fprintf(fo, "*readeroverstore: %s\n", DOpts.ReaderOverLive ? "sqlite-live" : DOpts.ReaderOverSqlite ? "sqlite" : "legacy");
     if (cmd == NULL || strcasecmp(cmd, "readeroverdb") == 0)
 	fprintf(fo, "*readeroverdb: %s\n", safestr(DOpts.ReaderOverDb, NULL));
     if (cmd == NULL || strcasecmp(cmd, "readerovcache") == 0)
@@ -1519,3 +1523,12 @@ SetCacheDirs(const char *opt, CacheDirType *cachedir)
     return(0);
 }
 
+/* These tools operate on the native overview or its active watermarks. */
+void
+RequireNativeOverview(void)
+{
+    if (DOpts.ReaderOverLive) {
+	fprintf(stderr, "sqlite-live: native overview tools cannot operate on this store\n");
+	exit(1);
+    }
+}

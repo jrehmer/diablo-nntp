@@ -291,6 +291,7 @@ main(int ac, char **av)
     int readerActive = 1;
 
     LoadDiabloConfig(ac, av);
+    RequireNativeOverview();
 
     for (i = 1; i < ac; ++i) {
 	char *p;

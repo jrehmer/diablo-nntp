@@ -47,6 +47,12 @@ MBFlush(Connection *conn, MBufHead *mh)
     MBuf *mbuf;
     ForkDesc *desc = conn->co_Desc;
 
+#ifdef SQLITE_READER_ENABLED
+    /* A local reply during overview collection is held in memory until
+     * the preceding offers have committed, even if a command ends the session. */
+    if (conn->co_OvBatch && mh->mh_Fd < 0)
+	return;
+#endif
     mh->mh_LineTail = NULL;
 
     /*

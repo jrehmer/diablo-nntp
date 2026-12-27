@@ -1,34 +1,88 @@
 /*
- * Read-only DOVS v1 snapshots made by util/doverstore.py.
- * Each reader process owns one connection. No statement is left active
+ * Read-only DOVS v1 snapshots made by util/doverstore.py, and the live v4
+ * store of util/doverwriter.c (main database plus paired 64 KiB blocks file).
+ * Each reader process owns one connection per file. No statement is left active
  * while formatting output, or across a return to the event loop.
  */
 #include "defs.h"
 #include "overstore.h"
 
 #ifdef SQLITE_READER_ENABLED
+#include <openssl/sha.h>
 #include <sqlite3.h>
+#include <zlib.h>
 
 #define PAGE_ROWS 64
 #define PAGE_BYTES (256 * 1024)
 
-static sqlite3 *db;
-static sqlite3_stmt *bounds, *lookup, *findId, *scanId, *adjacent[2];
+/* Live: the article with Message-ID ?2, whose hash is ?5, in group ?1. Its
+ * key is in one of the runs. Most look-ups are for a new one. */
+#define BY_ID "FROM newsgroup g CROSS JOIN run " \
+    "CROSS JOIN lookup l ON l.run=run.id AND l.hash=?5 " \
+    "CROSS JOIN article a ON a.id=l.article AND a.message_id=?2 " \
+    "CROSS JOIN membership m INDEXED BY membership_by_article " \
+    "ON m.article_id=a.id AND m.group_id=g.id WHERE g.name=?1 "
+#define NEWEST_FIRST "ORDER BY run.id DESC,l.article DESC,m.number DESC LIMIT 1"
+
+static sqlite3 *db, *bdb;
+static sqlite3_stmt *bounds, *lookup, *findId, *scanId, *adjacent[2], *blkStmt, *stagedHdr;
 static char *pointHeader;
+static sqlite3_stmt *numbers;
+static dev_t device, bdevice;
+static ino_t inode, binode;
+static sqlite3_int64 blkGroup = -1, blkFirst, blkLast;
+static unsigned char *blkRaw;
+static size_t blkCap, blkLen, blkOff;
 static int storeFailed;		/* see OvSqliteFailed() */
 static char catalogWhy[PATH_MAX + 64];	/* set when catalogMatches() returns 0 */
 
 static int
-scalar(const char *sql, const char *want)
+scalarOn(sqlite3 *conn, const char *sql, const char *want)
 {
     sqlite3_stmt *s = NULL;
     const unsigned char *v;
-    int ok = sqlite3_prepare_v2(db, sql, -1, &s, NULL) == SQLITE_OK &&
+    int ok = sqlite3_prepare_v2(conn, sql, -1, &s, NULL) == SQLITE_OK &&
 	sqlite3_step(s) == SQLITE_ROW && (v = sqlite3_column_text(s, 0)) != NULL &&
 	strcmp((const char *)v, want) == 0 && sqlite3_step(s) == SQLITE_DONE;
 
     sqlite3_finalize(s);
     return ok;
+}
+
+static int
+scalar(const char *sql, const char *want)
+{
+    return scalarOn(db, sql, want);
+}
+
+static int
+readMeta(sqlite3 *conn, const char *sql, unsigned char tok[16],
+	 sqlite3_int64 *pg, sqlite3_int64 *eg)
+{
+    sqlite3_stmt *s = NULL;
+    const void *b;
+    int ok = sqlite3_prepare_v2(conn, sql, -1, &s, NULL) == SQLITE_OK &&
+	sqlite3_step(s) == SQLITE_ROW && (b = sqlite3_column_blob(s, 0)) != NULL &&
+	sqlite3_column_bytes(s, 0) == 16;
+
+    if (ok) {
+	memcpy(tok, b, 16);
+	*pg = sqlite3_column_int64(s, 1);
+	*eg = sqlite3_column_int64(s, 2);
+	ok = sqlite3_step(s) == SQLITE_DONE;
+    }
+    sqlite3_finalize(s);
+    return ok;
+}
+
+static uint64_t
+readU(const unsigned char *p, int n)
+{
+    uint64_t v = 0;
+
+    while (n--)
+	v = (v << 8) | *p++;
+    return v;
 }
 
 static int
@@ -113,8 +167,21 @@ out:
 static int
 openStatements(void)
 {
-    return prepare(&bounds, "SELECT first FROM newsgroup WHERE name=? AND low=? AND high=?") &&
-	prepare(&lookup,
+    return prepare(&bounds, DOpts.ReaderOverLive ?
+	    "SELECT low FROM origin WHERE name=? AND low=? AND high=?" :
+	    "SELECT first FROM newsgroup WHERE name=? AND low=? AND high=?") &&
+	(!DOpts.ReaderOverLive ||
+	 (prepare(&stagedHdr, "SELECT header FROM staging WHERE article_id=?") &&
+	  prepare(&numbers, "SELECT low,high,first,CASE "
+	    "WHEN first=high AND high=9223372036854775807 THEN "
+	    "NOT EXISTS (SELECT 1 FROM membership WHERE group_id=g.id AND number=g.high) "
+	    "ELSE low>high OR first>high END FROM newsgroup g WHERE name=?"))) &&
+	prepare(&lookup, DOpts.ReaderOverLive ?
+	    "SELECT m.number,m.received,m.article_size,m.lines,"
+	    "CASE WHEN m.received>=?4 AND m.number>g.packed THEN (SELECT header FROM staging WHERE article_id=m.article_id) END,"
+	    "g.iteration,g.high,g.id,m.article_id FROM newsgroup g CROSS JOIN membership m "
+	    "WHERE g.name=?1 AND m.group_id=g.id AND m.number BETWEEN ?2 AND ?3 "
+	    "ORDER BY m.number LIMIT 64" :
 	    "SELECT m.number,m.received,m.article_size,m.lines,"
 	    "CASE WHEN m.received>=?4 THEN (SELECT header FROM article WHERE id=m.article_id) END,"
 	    "g.iteration,g.high FROM newsgroup g CROSS JOIN membership m "
@@ -126,7 +193,9 @@ openStatements(void)
 	prepare(&adjacent[1], "SELECT number,received FROM membership WHERE group_id="
 	    "(SELECT id FROM newsgroup WHERE name=?) AND number BETWEEN ? AND ? "
 	    "ORDER BY number LIMIT 256") &&
-	prepare(&findId,	/* a row for each header with this Message-ID, in the group or not */
+	prepare(&findId, DOpts.ReaderOverLive ? "SELECT m.number,1 " BY_ID
+	    "AND m.number>=g.first AND g.high-m.number<?3 AND m.received>=?4 " NEWEST_FIRST :
+	    /* a row for each header with this Message-ID, in the group or not */
 	    "SELECT m.number,min(?3,g.high-g.first+1) "
 	    "FROM newsgroup g CROSS JOIN article a INDEXED BY article_by_message_id "
 	    "LEFT JOIN membership m INDEXED BY membership_by_article "
@@ -151,7 +220,23 @@ OvSqliteOpen(int checkOnly)
 
     if (!path || *path != '/')
 	goto out;
-    for (i = 0; suffix[i]; ++i) {
+    if (stat(path, &st)) {
+	why = strerror(errno);
+	goto out;
+    }
+    if (!S_ISREG(st.st_mode)) {
+	why = "expected a regular file";
+	goto out;
+    }
+    /* A worker retry must still open the file validated by the parent. */
+    if (DOpts.ReaderOverLive && !checkOnly &&
+	(st.st_dev != device || st.st_ino != inode)) {
+	why = "live database replaced since startup";
+	goto out;
+    }
+    device = st.st_dev;
+    inode = st.st_ino;
+    for (i = 0; !DOpts.ReaderOverLive && suffix[i]; ++i) {
 	char side[PATH_MAX];
 	int n = snprintf(side, sizeof(side), "%s%s", path, suffix[i]);
 
@@ -168,17 +253,70 @@ OvSqliteOpen(int checkOnly)
 	why = error ? strerror(error) : sqlite3_errmsg(db);
 	goto out;
     }
+    /* Concurrent first opens after a writer exit can contend for WAL
+     * recovery. Wait only at startup, never in the request loop. */
+    if (DOpts.ReaderOverLive && sqlite3_busy_timeout(db, 1000) != SQLITE_OK) {
+	why = sqlite3_errmsg(db);
+	goto out;
+    }
     if (!scalar("SELECT application_id=0x444f5653 FROM pragma_application_id", "1") ||
-	!scalar("PRAGMA user_version", "1") ||
-	!scalar("PRAGMA journal_mode", "delete") ||
+	!scalar("PRAGMA user_version", DOpts.ReaderOverLive ? "4" : "1") ||
+	!scalar("PRAGMA journal_mode", DOpts.ReaderOverLive ? "wal" : "delete") ||
 	!scalar("SELECT id=1 AND as_of>=0 FROM snapshot", "1") ||
 	!openStatements()) {
 	why = sqlite3_errcode(db) == SQLITE_OK ?
-	    "expected a complete DOVS v1 SQLite snapshot" : sqlite3_errmsg(db);
+	        (DOpts.ReaderOverLive ? "expected a DOVS v4 live database" :
+	     "expected a complete DOVS v1 SQLite snapshot") : sqlite3_errmsg(db);
+	goto out;
+    }
+    if (DOpts.ReaderOverLive) {
+	char bpath[PATH_MAX];
+	struct stat bst;
+	unsigned char t1[16], t2[16], bt[16];
+	sqlite3_int64 lp1, le1, lp2, le2, bp, be;
+
+	if (snprintf(bpath, sizeof(bpath), "%s.blocks", path) >= (int)sizeof(bpath) ||
+	    stat(bpath, &bst) || !S_ISREG(bst.st_mode)) {
+	    why = "missing or invalid blocks database";
+	    goto out;
+	}
+	if (!checkOnly && (bst.st_dev != bdevice || bst.st_ino != binode)) {
+	    why = "blocks database replaced since startup";
+	    goto out;
+	}
+	bdevice = bst.st_dev;
+	binode = bst.st_ino;
+	if (sqlite3_open_v2(bpath, &bdb, SQLITE_OPEN_READONLY | SQLITE_OPEN_PRIVATECACHE, NULL) != SQLITE_OK ||
+	    sqlite3_busy_timeout(bdb, 1000) != SQLITE_OK ||
+	    !scalarOn(bdb, "SELECT application_id=0x444f5653 FROM pragma_application_id", "1") ||
+	    !scalarOn(bdb, "PRAGMA user_version", "4") || !scalarOn(bdb, "PRAGMA journal_mode", "wal") ||
+	    !scalarOn(bdb, "PRAGMA page_size", "65536") ||
+	    sqlite3_prepare_v2(bdb, "SELECT first_num,last_num,data FROM block "
+		"WHERE group_id=? AND first_num<=? ORDER BY first_num DESC LIMIT 1",
+		-1, &blkStmt, NULL) != SQLITE_OK) {
+	    why = bdb && sqlite3_errcode(bdb) ? sqlite3_errmsg(bdb) : "expected a DOVS v4 blocks database";
+	    goto out;
+	}
+	if (!readMeta(db, "SELECT token,pack_gen,exp_gen FROM snapshot", t1, &lp1, &le1) ||
+	    !readMeta(bdb, "SELECT token,pack_gen,exp_gen FROM meta", bt, &bp, &be) ||
+	    !readMeta(db, "SELECT token,pack_gen,exp_gen FROM snapshot", t2, &lp2, &le2) ||
+	    memcmp(t1, bt, 16) != 0 || bp < lp1 || bp > lp2 + 1 || be > le2 || be + 1 < le1 ||
+	    stat(bpath, &bst) || bst.st_dev != bdevice || bst.st_ino != binode) {
+	    why = "database and blocks file do not match";
+	    goto out;
+	}
+    }
+    if (DOpts.ReaderOverLive && (stat(path, &st) || st.st_dev != device || st.st_ino != inode)) {
+	why = "live database changed during open";
 	goto out;
     }
     if (checkOnly && !catalogMatches()) {
 	why = catalogWhy;
+	goto out;
+    }
+    if (DOpts.ReaderOverLive && (sqlite3_busy_timeout(db, 0) != SQLITE_OK ||
+	sqlite3_busy_timeout(bdb, 0) != SQLITE_OK)) {
+	why = sqlite3_errmsg(db);
 	goto out;
     }
     ok = 1;
@@ -189,14 +327,17 @@ out:
 	    fprintf(stderr, "readeroverdb: %s\n", why);
     }
     if (!ok || checkOnly) {
-	sqlite3_finalize(adjacent[0]);
-	sqlite3_finalize(adjacent[1]);
-	adjacent[0] = adjacent[1] = NULL;
-	sqlite3_finalize(bounds);
-	sqlite3_finalize(lookup);
-	sqlite3_finalize(findId);
-	sqlite3_finalize(scanId);
-	bounds = lookup = findId = scanId = NULL;
+	sqlite3_stmt **all[] = {
+	    &adjacent[0], &adjacent[1], &numbers, &bounds, &lookup,
+	    &findId, &scanId, &blkStmt, &stagedHdr, NULL
+	};
+	for (i = 0; all[i]; ++i) {
+	    sqlite3_finalize(*all[i]);
+	    *all[i] = NULL;
+	}
+	blkGroup = -1;
+	sqlite3_close(bdb);
+	bdb = NULL;
 	sqlite3_close(db);
 	db = NULL;
     }
@@ -222,6 +363,124 @@ finish(sqlite3_stmt *s, const char *group, int bound)
     sqlite3_clear_bindings(s);
 }
 
+/* As hashOf() in util/doverwriter.c: the first 47 bits. */
+static int
+bindHash(sqlite3_stmt *s, const char *msgid)
+{
+    unsigned char sum[SHA256_DIGEST_LENGTH];
+    uint64_t v = 0;
+    int i;
+
+    SHA256((const unsigned char *)msgid, strlen(msgid), sum);
+    for (i = 0; i < 8; ++i)
+	v = v << 8 | sum[i];
+    return sqlite3_bind_int64(s, 5, (sqlite3_int64)(v >> 17)) == SQLITE_OK;
+}
+
+static int
+findBlockHeader(sqlite3_int64 gid, artno_t num, const unsigned char **out, int *outLen)
+{
+    size_t off;
+
+    if (gid != blkGroup || num < blkFirst || num > blkLast) {
+	int ok = 0;
+
+	if (sqlite3_bind_int64(blkStmt, 1, gid) == SQLITE_OK &&
+	    sqlite3_bind_int64(blkStmt, 2, num) == SQLITE_OK &&
+	    sqlite3_step(blkStmt) == SQLITE_ROW) {
+	    sqlite3_int64 first = sqlite3_column_int64(blkStmt, 0);
+	    sqlite3_int64 last = sqlite3_column_int64(blkStmt, 1);
+	    const unsigned char *blob = sqlite3_column_blob(blkStmt, 2);
+	    int blen = sqlite3_column_bytes(blkStmt, 2);
+	    uLongf rawLen = (blob && blen > 4) ? (uLongf)readU(blob, 4) : 0;
+
+	    if (last >= num && rawLen >= 12 && rawLen <= 4 * 1024 * 1024) {
+		if (rawLen > blkCap) {
+		    unsigned char *nb = realloc(blkRaw, rawLen);
+		    if (nb) { blkRaw = nb; blkCap = rawLen; }
+		}
+		if (blkRaw && rawLen <= blkCap &&
+		    uncompress(blkRaw, &rawLen, blob + 4, (uLong)(blen - 4)) == Z_OK) {
+		    blkGroup = gid; blkFirst = first; blkLast = last;
+		    blkLen = (size_t)rawLen; blkOff = 0; ok = 1;
+		}
+	    }
+	}
+	if (sqlite3_reset(blkStmt) != SQLITE_OK)
+	    logit(LOG_ERR, "readeroverdb blocks: %s", sqlite3_errmsg(bdb));
+	sqlite3_clear_bindings(blkStmt);
+	if (!ok) { blkGroup = -1; return 0; }
+    }
+    off = (blkOff + 12 <= blkLen && (artno_t)readU(blkRaw + blkOff, 8) <= num) ? blkOff : 0;
+    while (off + 12 <= blkLen) {
+	artno_t n = (artno_t)readU(blkRaw + off, 8);
+	uint32_t l = (uint32_t)readU(blkRaw + off + 8, 4);
+
+	if (!l || off + 12 + l > blkLen)
+	    break;
+	if (n == num) { blkOff = off + 12 + l; *out = blkRaw + off + 12; *outLen = (int)l; return 1; }
+	if (n > num) { blkOff = off; return 0; }
+	off += 12 + l;
+    }
+    return 0;
+}
+
+/* Fetch the exact target and its identity in a single snapshot. The writer
+ * checks that identity again before applying the authorization decision. */
+int
+OvSqliteCancelTarget(const char *group, const char *target, artno_t *number,
+		     char *digest, OverStorePoint *p)
+{
+    int tries = 0, result;
+    artno_t low, high;
+
+    if (!OvSqliteNumbers(group, &low, &high, NULL))
+	return OvSqliteFailed() ? -1 : 0;
+again:
+    result = -1;
+    sqlite3_stmt *s = NULL;
+    const unsigned char *data = NULL;
+    const char *hex;
+    int miss = 0;
+
+    if (prepare(&s, "SELECT m.number,hex(a.digest),"
+	    "(SELECT header FROM staging WHERE article_id=a.id),g.id " BY_ID NEWEST_FIRST) &&
+	key(s, 1, group) && key(s, 2, target) && bindHash(s, target)) {
+	switch (sqlite3_step(s)) {
+	case SQLITE_DONE:
+	    result = 1;
+	    break;
+	case SQLITE_ROW:
+	    *number = sqlite3_column_int64(s, 0);
+	    hex = (const char *)sqlite3_column_text(s, 1);
+	    if (sqlite3_column_type(s, 2) != SQLITE_NULL) {
+		data = sqlite3_column_blob(s, 2);
+		p->headerLen = sqlite3_column_bytes(s, 2);
+	    } else if (!findBlockHeader(sqlite3_column_int64(s, 3), *number, &data, &p->headerLen))
+		miss = 1;
+	    if (!miss && hex && strlen(hex) == 64 && data && p->headerLen > 0 &&
+		p->headerLen <= OVER_HMAPSIZE / 2) {
+		free(pointHeader);
+		pointHeader = malloc(p->headerLen + 1);
+		if (pointHeader) {
+		    memcpy(digest, hex, 65);
+		    memcpy(pointHeader, data, p->headerLen);
+		    pointHeader[p->headerLen] = 0;
+		    p->header = pointHeader;
+		    result = 2;
+		}
+	    }
+	    break;
+	}
+    }
+    sqlite3_finalize(s);
+    if (miss && ++tries < 2) {
+	blkGroup = -1;
+	goto again;
+    }
+    return result;
+}
+
 /* Whether a call failed since the last time this was asked. */
 int
 OvSqliteFailed(void)
@@ -244,6 +503,34 @@ OvSqliteBounds(const char *group, artno_t *low, artno_t high)
 	*low = sqlite3_column_int64(bounds, 0);
     finish(bounds, group, bound);
     return found;
+}
+
+/* In live mode dactive.kp owns policy only. Read both watermarks from
+ * one committed SQLite row, including on an established NNTP connection.
+ * A group selection also needs the first visible number and empty state.
+ * At LLONG_MAX there is no high + 1 to distinguish an empty group from
+ * one last article. Resolve that tie in the same statement. */
+int
+OvSqliteNumbers(const char *group, artno_t *low, artno_t *high, int *empty)
+{
+    int bound = key(numbers, 1, group);
+    int found = bound && sqlite3_step(numbers) == SQLITE_ROW;
+
+    if (found) {
+	*low = sqlite3_column_int64(numbers, empty ? 2 : 0);
+	if (empty)
+	    *empty = sqlite3_column_int(numbers, 3);
+	*high = sqlite3_column_int64(numbers, 1);
+    }
+    finish(numbers, group, bound);
+    return found;
+}
+
+void
+OvSqliteIdentity(uint64_t *dev, uint64_t *ino)
+{
+    *dev = device;
+    *ino = inode;
 }
 
 /* Rows already hidden at conversion stay absent. Apply the reader's
@@ -310,7 +597,8 @@ again:
      * maxScan counts numbers (holes included), not matching rows. */
     bound = key(s, 1, group) && key(s, 2, msgid) &&
 	sqlite3_bind_int64(s, 3, maxScan) == SQLITE_OK &&
-	sqlite3_bind_int64(s, 4, cutoff(group, NULL)) == SQLITE_OK;
+	sqlite3_bind_int64(s, 4, cutoff(group, NULL)) == SQLITE_OK &&
+	(!DOpts.ReaderOverLive || bindHash(s, msgid));
     if (bound) {
 	while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
 	    if (sqlite3_column_type(s, 0) != SQLITE_NULL &&
@@ -342,6 +630,9 @@ static int
 readPage(const char *group, artno_t first, artno_t last, const TimeRestrict *tr,
 	 Row *rows, int limit)
 {
+    sqlite3_int64 since = group ? cutoff(group, tr) : 0;
+    int tries = 0;
+again:;
     int count = 0, bytes = 0, rc = SQLITE_DONE;
 
     if (!group)
@@ -349,35 +640,63 @@ readPage(const char *group, artno_t first, artno_t last, const TimeRestrict *tr,
     if (!key(lookup, 1, group) ||
 	sqlite3_bind_int64(lookup, 2, first) != SQLITE_OK ||
 	sqlite3_bind_int64(lookup, 3, last) != SQLITE_OK ||
-	sqlite3_bind_int64(lookup, 4, cutoff(group, tr)) != SQLITE_OK) {
+	sqlite3_bind_int64(lookup, 4, since) != SQLITE_OK) {
 	finish(lookup, group, 0);
 	return -1;
     }
     while (count < limit && bytes < PAGE_BYTES &&
 	   (rc = sqlite3_step(lookup)) == SQLITE_ROW) {
 	OverStorePoint *p = &rows[count].point;
-	const void *data = sqlite3_column_blob(lookup, 4);
-	int len = sqlite3_column_bytes(lookup, 4);
+	sqlite3_int64 rcvd = sqlite3_column_int64(lookup, 1);
+	const unsigned char *data = NULL;
+	int len = 0;
 	char *copy;
 
 	rows[count].number = sqlite3_column_int64(lookup, 0);
-	if (sqlite3_column_type(lookup, 4) == SQLITE_NULL) {
+	if (rcvd < since || (!DOpts.ReaderOverLive && sqlite3_column_type(lookup, 4) == SQLITE_NULL)) {
 	    p->header = NULL;
 	    ++count;
 	    continue;
 	}
+	int fromStaged = 0;
+	if (sqlite3_column_type(lookup, 4) != SQLITE_NULL) {
+	    data = sqlite3_column_blob(lookup, 4);
+	    len = sqlite3_column_bytes(lookup, 4);
+	} else if (!findBlockHeader(sqlite3_column_int64(lookup, 7), rows[count].number, &data, &len)) {
+	    if (sqlite3_bind_int64(stagedHdr, 1, sqlite3_column_int64(lookup, 8)) == SQLITE_OK &&
+		sqlite3_step(stagedHdr) == SQLITE_ROW) {
+		data = sqlite3_column_blob(stagedHdr, 0);
+		len = sqlite3_column_bytes(stagedHdr, 0);
+		fromStaged = 1;
+	    } else {
+		finish(stagedHdr, group, 1);
+		if (!storeFailed && ++tries < 3) {	/* packed since the look-up */
+		    finish(lookup, group, 1);
+		    while (count) free((void *)rows[--count].point.header);
+		    blkGroup = -1;
+		    goto again;
+		}
+		if (!storeFailed)
+		    logit(LOG_ERR, "readeroverdb: %s: no header for article %lld",
+			group, rows[count].number);
+		storeFailed = 1;
+		rc = SQLITE_ERROR; break;
+	    }
+	}
 	if (!data || len <= 0 || len > OVER_HMAPSIZE / 2 ||
 	    !(copy = malloc((size_t)len + 1))) {
+	    if (fromStaged) finish(stagedHdr, group, 1);
 	    logit(LOG_ERR, "readeroverdb: cannot copy header in %s", group);
 	    storeFailed = 1;
 	    rc = SQLITE_ERROR;
 	    break;
 	}
 	memcpy(copy, data, len);
+	if (fromStaged) finish(stagedHdr, group, 1);
 	copy[len] = 0;
 	p->header = copy;
 	p->headerLen = len;
-	p->timeRcvd = sqlite3_column_int(lookup, 1);
+	p->timeRcvd = (int)rcvd;
 	p->articleSize = sqlite3_column_int(lookup, 2);
 	p->lines = sqlite3_column_int(lookup, 3);
 	p->groupIteration = sqlite3_column_int(lookup, 5);

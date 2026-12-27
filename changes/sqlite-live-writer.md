@@ -1,0 +1,1 @@
+- The optional SQLite reader can receive feeds on a fixed catalog with `readeroverstore sqlite-live` and a supervised local writer. The live v2 copy owns the article numbers, overview rows and expiry. See [the operating instructions](../util/doverwriter.md) before migration. Native group administration, native expiry and posting are unavailable in this mode.

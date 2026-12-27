@@ -362,7 +362,7 @@ Usage(void)
     fprintf(stderr, "   -r rtstatusfile  Set the filename to store realtime status data\n");
     fprintf(stderr, "   -S[T:R]#         Set TCP rx/tx buffer sizes\n");
     fprintf(stderr, "   -s statusline    Use this area of process space to write status data\n");
-    fprintf(stderr, "   -t               Check dreader.access and any SQLite snapshot, start nothing\n");
+    fprintf(stderr, "   -t               Check dreader.access and any SQLite overview, start nothing\n");
     fprintf(stderr, "   -V               Print version\n");
     fprintf(stderr, "   -X               Set the default Xref: hostname shown to clients\n");
     fprintf(stderr, "   -x               Set the Xref: hostname that must match incoming\n");
@@ -686,7 +686,15 @@ main(int ac, char **av)
 	    fprintf(stderr, "readeroverstore sqlite requires at least one reader fork\n");
 	    exit(1);
 	}
-	DOpts.ReaderFeedForks = 0;
+	if (!DOpts.ReaderOverLive)
+	    DOpts.ReaderFeedForks = 0;
+	else if (DOpts.ReaderNocem) {
+	    fprintf(stderr, "sqlite-live does not support readernocem\n");
+	    exit(1);
+	} else if (!DOpts.ReaderFeedForks || DOpts.ReaderAutoAddToActive || DOpts.ReaderXOverMode != 1) {
+	    fprintf(stderr, "sqlite-live requires separate feed forks, a fixed active catalog and full overview\n");
+	    exit(1);
+	}
     }
     MaxConnects = DOpts.ReaderThreads * DOpts.ReaderForks;
 
@@ -950,7 +958,7 @@ main(int ac, char **av)
     }
 
     /*
-     * Check the snapshot as the reader user, before signalling readiness.
+     * Check the overview as the reader user, before signalling readiness.
      * Each worker opens its own handle after fork.
      */
     if (DOpts.ReaderOverSqlite) {
@@ -1999,7 +2007,9 @@ DoCommand(int ufd)
 			int cmdErr = 0;
 			if ((cmd = strtok(s2, " \t\n")) != NULL &&
 			    (opt = strtok(NULL, " \t\n")) != NULL) {
-			    if (SetCommand(fo, cmd, opt, &cmdErr) == 0 && cmdErr == 0) {
+			    if (DOpts.ReaderOverLive) {
+				fprintf(fo, "sqlite-live: restart to change configuration\n");
+			    } else if (SetCommand(fo, cmd, opt, &cmdErr) == 0 && cmdErr == 0) {
 				CheckConfigOptions(1);
 				/* readerthreads may have changed */
 				MaxConnects = DOpts.ReaderThreads * DOpts.ReaderForks;

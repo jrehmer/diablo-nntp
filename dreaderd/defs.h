@@ -639,6 +639,10 @@ typedef struct Connection {
     DnsRes	co_Auth;
     char	*co_GroupName;	/* current group or NULL	*/
     char	*co_SavedGroupName;	/* the client's group during NEWNEWS */
+    struct OvRequest *co_OvRequest;	/* live offer or CHECK awaiting its writer */
+#ifdef SQLITE_READER_ENABLED
+    struct OvRequest *co_OvBatch;	/* only while consuming a buffered burst */
+#endif
     char	*co_IHaveMsgId;
     char	*co_DiscardReply;	/* answer once a dropped article is read */
     Control	*co_Ctl;	/* control lookup cache		*/

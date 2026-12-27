@@ -339,6 +339,7 @@ main(int ac, char **av)
     char *dbfile = NULL;
 
     LoadDiabloConfig(ac, av);
+    RequireNativeOverview();
 
     for (i = 1; i < ac; ++i) {
 	char *ptr = av[i];

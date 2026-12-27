@@ -11,6 +11,8 @@
 
 Prototype int GetOverExpire(const char *groupName, OverExpire *oe);
 Prototype void LoadExpireCtl(int force);
+Prototype void loadExpireCtl(FILE *fi);
+Prototype OverExpire *OvExBase;
 
 OverExpire *OvExBase = NULL;
 MemPool *EXMemPool = NULL;

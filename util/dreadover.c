@@ -86,6 +86,7 @@ main(int ac, char **av)
     int Doneone = 0;
 
     LoadDiabloConfig(ac, av);
+    RequireNativeOverview();
 
     if (ac < 2)
 	Usage();

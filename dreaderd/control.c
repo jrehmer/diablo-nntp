@@ -27,6 +27,7 @@
  */
 
 #include "defs.h"
+#include "overstore.h"
 
 #define MAXCMDARGS	8
 
@@ -948,7 +949,8 @@ canLockMode(const char **opt)
  * refuse, and sets *why for the log.
  */
 static int
-canLockDecide(OverInfo *ov, artno_t artNo, const char *ckey, const char **why)
+canLockDecide(OverInfo *ov, artno_t artNo, const char *ckey, const char **why,
+	      const OverStorePoint *point)
 {
     const char *data;
     int hlen = 0;
@@ -968,7 +970,10 @@ canLockDecide(OverInfo *ov, artno_t artNo, const char *ckey, const char **why)
 	*why = whyBuf;
 	return(-1);
     }
-    if ((data = GetOverRecord(ov, artNo, &hlen, NULL, NULL, NULL, NULL)) == NULL) {
+    if (point) {
+	data = point->header;
+	hlen = point->headerLen;
+    } else if ((data = GetOverRecord(ov, artNo, &hlen, NULL, NULL, NULL, NULL)) == NULL) {
 	*why = "refused, headers of the target not available";
 	return(-1);
     }
@@ -1531,7 +1536,7 @@ cancelCopy(OverInfo *ov, artno_t artNo, const char *ckey, int *pcount,
      * canLockDecide()'s own buffer, which w may point to, gets the
      * same text for every copy of one request (the mode is the same).
      */
-    if (canLockDecide(ov, artNo, ckey, &w) > 0) {
+    if (canLockDecide(ov, artNo, ckey, &w, NULL) > 0) {
 	CancelOverArt(ov, artNo);
 	if ((*pexec)++ == 0)
 	    *pwhyExec = w;
@@ -1569,6 +1574,24 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
     int partly = 0;	/* groups searched in part */
     const char *firstPart = NULL;
     size_t glen;
+
+#ifdef SQLITE_READER_ENABLED
+    /*
+     * A live cancel is applied after its own article is inserted. Recording
+     * that same ID as absent would make every retry conflict with itself.
+     * Ignore just this action, leaving any other Supersedes intact.
+     */
+    if (DOpts.ReaderOverLive && conn->co_IHaveMsgId &&
+	strcmp(cmd[1], conn->co_IHaveMsgId) == 0) {
+	char logbuf[1024];
+
+	snprintf(logbuf, sizeof(logbuf), "%s cancels itself, not run", cmd[1]);
+	LogCmd(conn, '-', logbuf);
+	if (DRIncomingLogPat != NULL)
+	    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
+	return(NULL);
+    }
+#endif
 
     /*
      * readercanlock none (readersupersedelock none for a supersede) executes no cancel or supersede (as INN's docancels
@@ -1626,6 +1649,38 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
     glen = (groups != NULL) ? strlen(groups) : 0;
     bzero(&xs, sizeof(xs));
     cg = cancelGroups(conn, groups, &nAlloc, &ng);
+#ifdef SQLITE_READER_ENABLED
+    if (DOpts.ReaderOverLive) {
+	for (i = 0; i < ng; ++i) {
+	    OverStorePoint point;
+	    char digest[65];
+	    artno_t number;
+	    const char *w;
+	    const char *name = cg[i].cg_Name;
+	    int status = OvSqliteCancelTarget(name, cmd[1], &number, digest, &point);
+
+	    if (status < 0) {
+		OvWriterCancel(conn, -1, NULL, NULL, NULL);
+		break;
+	    }
+	    if (status)
+		++validGroups;
+	    if (status == 1)
+		OvWriterCancel(conn, 0, name, NULL, cmd[1]);
+	    if (status != 2)
+		continue;
+	    ++count;
+	    if (canLockDecide(NULL, number, ckey, &w, &point) > 0) {
+		OvWriterCancel(conn, number, name, digest, cmd[1]);
+		if (!executed++)
+		    whyExec = w;
+	    } else if (!refused++) {
+		whyRefused = w;
+	    }
+	}
+	goto scanned;
+    }
+#endif
     for (i = 0; i < ng; ++i) {
 	if ((cg[i].cg_Need = CancelScanSize(cg[i].cg_Name, &cg[i].cg_Beg, &cg[i].cg_End)) >= 0)
 	    ++validGroups;
@@ -1723,6 +1778,9 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
     }
     if (partly > 0)
 	cancelLookupStopped(ctl, cmd[1], partly, firstPart);
+#ifdef SQLITE_READER_ENABLED
+scanned:
+#endif
     cancelXrefFree(conn, &xs);
     if (cg != NULL)
 	zfree(&conn->co_MemPool, cg, nAlloc * sizeof(CancelGroup));
@@ -1751,7 +1809,12 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 	    "lookup limit reached" : "target not here yet";
 
 	if (validGroups && mode == CANLOCK_ALL) {
-	    EnterCancelCache(cmd[1]);
+#ifdef SQLITE_READER_ENABLED
+	    if (DOpts.ReaderOverLive)
+		OvWriterCancel(conn, 0, NULL, NULL, cmd[1]);
+	    else
+#endif
+		EnterCancelCache(cmd[1]);
 	    snprintf(whyBuf, sizeof(whyBuf), "%s, pre-cancel cached",
 		notFound);
 	    why = whyBuf;

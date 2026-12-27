@@ -418,11 +418,13 @@ NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const ch
     if (conn->co_ListStrict && (ran == NULL || ran[0] != '<')) {
 	artno_t lbeg = conn->co_ArtBeg;
 	artno_t lend = conn->co_ArtEnd;
+	artno_t low;
 	artno_t high;
 	OverInfo *ov;
 	int none;
 
 	ArtNoWindow(conn->co_GroupName, &lbeg, &lend);
+	low = lbeg;
 	high = lend;
 	if (lbeg < conn->co_ListBegNo)
 	    lbeg = conn->co_ListBegNo;
@@ -435,10 +437,11 @@ NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const ch
 	 * The SQLite store has no slots: look up to GROUP's low mark.  An
 	 * old article whose slot was not used again can be below it, and the
 	 * mark itself can be without one.  The slots tell why; here an empty
-	 * list is 423 or 420 each time.
+	 * list is 423 or 420 each time.  In a live store the low mark can
+	 * have moved up since GROUP (low).
 	 */
 	if (!none && DOpts.ReaderOverSqlite) {
-	    none = (lend <= conn->co_ArtBeg) && emptyRange(conn->co_GroupName, lbeg, lend);
+	    none = (lend <= conn->co_ArtBeg || lend <= low) && emptyRange(conn->co_GroupName, lbeg, lend);
 	} else if (!none && (ov = GetOverInfo(conn->co_GroupName)) != NULL) {
 	    int full = (lend <= high - ov->ov_Head->oh_MaxArts);
 
@@ -572,6 +575,10 @@ StartListOverviewRangeRun(Connection *conn)
      * dexpireover moves it (ArtNoWindow(), D-344).
      */
     if (ArtNoWindow(conn->co_GroupName, &lbeg, &lend) < 0) {
+	if (OverStoreFailed()) {
+	    NNTerminate(conn);
+	    return(0);
+	}
 	if (conn->co_ArtMode == COM_NEWNEWS)
 	    return(1);			/* no such group: the next one */
 	FinishOverviewDotNewline(conn);

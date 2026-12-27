@@ -20,7 +20,7 @@
 #                               FreeBSD and SmartOS, or with radcli (RADIUS_RADCLI) elsewhere
 #
 #   ./configure                  auto-detect the options above
-#   ./configure --with-sqlite    enable read-only overview snapshots (off by default)
+#   ./configure --with-sqlite    enable the SQLite overview reader and writer (off by default)
 #   ./configure --with-pam       as above, and stop with an error if PAM cannot be built
 #   ./configure --without-perl   leave the option off, without looking (any of the names above)
 #   ./configure --with-radcli    RADIUS with radcli even where libradius is found
@@ -389,7 +389,7 @@ if [ "$mode_sqlite" = on ]; then
 int main(void) { return sqlite3_libversion_number() < 3024000; }
 EOF
     if try_link sqlite "$tmp/sqlite.c" "-lsqlite3"; then
-        note "sqlite: read-only overview snapshots"
+        note "sqlite: overview reader and writer"
         set_option SQLITE_READER_ENABLED on
         echo "SQLITE_READER_LIBS = $sqlite_ld $sqlite_libs" >> "$tmp/mk"
         echo "CPPFLAGS += $sqlite_cpp" >> "$tmp/mk"

@@ -26,7 +26,7 @@ Prototype void NNTPStat(Connection *conn, char **pptr);
 Prototype int SelectGroup(Connection *conn, const char *group);
 Prototype int StoreErrorReply(Connection *conn);
 Prototype int GroupBounds(Connection *conn, const char *group, artno_t *pbeg, artno_t *pend);
-Prototype void SetGroup(Connection *conn, const char *group, artno_t artBeg, artno_t artEnd);
+Prototype void SetGroup(Connection *conn, const char *group, artno_t artBeg, artno_t artEnd, int empty);
 Prototype int ArtNoWindow(const char *group, artno_t *pbeg, artno_t *pend);
 Prototype const char *ArtDeniedReply(const Connection *conn);
 Prototype int ArtAccessCheckNeeded(const Connection *conn);
@@ -201,6 +201,7 @@ NNTPGroup(Connection *conn, char **pptr)
     char *group = parseword(pptr, " \t");
     artno_t dispArtBeg;
     artno_t dispArtEnd;
+    int empty;
 
     ++conn->co_Auth.dr_GrpCount;
 
@@ -211,7 +212,7 @@ NNTPGroup(Connection *conn, char **pptr)
 	NNCommand(conn);
 	return;
     }
-    if (SelectGroup(conn, group) < 0) {
+    if ((empty = SelectGroup(conn, group)) < 0) {
 	if (StoreErrorReply(conn))
 	    return;
 	MBLogPrintf(conn, &conn->co_TMBuf, "411 No such group %s\r\n", ReplyEcho(group));
@@ -222,7 +223,7 @@ NNTPGroup(Connection *conn, char **pptr)
     dispArtEnd = artno_ne(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_Numbering);
 
     MBLogPrintf(conn, &conn->co_TMBuf, "211 %lld %lld %lld %s\r\n",
-	dispArtEnd - dispArtBeg + 1, dispArtBeg, dispArtEnd, group
+	empty ? 0LL : dispArtEnd - dispArtBeg + 1, dispArtBeg, dispArtEnd, group
     );
     NNCommand(conn);
 }
@@ -399,9 +400,20 @@ ArtNoWindow(const char *group, artno_t *pbeg, artno_t *pend)
 
     if ((rec = KPDBReadRecord(KDBActive, group, KP_LOCK_RO, &recLen)) == NULL)
 	return(-1);
+#ifdef SQLITE_READER_ENABLED
+    if (DOpts.ReaderOverLive) {
+	KPDBUnlock(KDBActive, rec);
+	if (!OvSqliteNumbers(group, &artBeg, &artEnd, NULL))
+	    return -1;
+	goto clamp;
+    }
+#endif
     artBeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "0"), NULL, 10);
     artEnd = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "0"), NULL, 10);
     KPDBUnlock(KDBActive, rec);
+#ifdef SQLITE_READER_ENABLED
+clamp:
+#endif
     if (artEnd > LLONG_MIN + 0x7FFFFFFFLL && artBeg < artEnd - 0x7FFFFFFFLL)
 	artBeg = artEnd - 0x7FFFFFFFLL;
     *pbeg = artBeg;
@@ -412,8 +424,9 @@ ArtNoWindow(const char *group, artno_t *pbeg, artno_t *pend)
 /*
  * GroupBounds() - the numbers of group for GROUP and LISTGROUP: check the
  *		   reader's group access, read the active record, fix up the
- *		   range.  Returns 0, or -1 if there is no such group (for
- *		   this reader).
+ *		   range. Return -1 for no such group, 1 for a known empty
+ *		   live group and 0 otherwise. At LLONG_MAX the watermarks
+ *		   alone cannot distinguish an empty group from one article.
  */
 int
 GroupBounds(Connection *conn, const char *group, artno_t *pbeg, artno_t *pend)
@@ -439,6 +452,11 @@ GroupBounds(Connection *conn, const char *group, artno_t *pbeg, artno_t *pend)
 
 #ifdef SQLITE_READER_ENABLED
     if (DOpts.ReaderOverSqlite) {
+	if (DOpts.ReaderOverLive) {
+	    int empty;
+
+	    return(OvSqliteNumbers(group, pbeg, pend, &empty) ? empty : -1);
+	}
 	*pbeg = artBeg;
 	*pend = artEnd;
 	return(OvSqliteBounds(group, pbeg, artEnd) ? 0 : -1);
@@ -481,7 +499,7 @@ GroupBounds(Connection *conn, const char *group, artno_t *pbeg, artno_t *pend)
  *		GroupBounds() gave, and the first one the current article.
  */
 void
-SetGroup(Connection *conn, const char *group, artno_t artBeg, artno_t artEnd)
+SetGroup(Connection *conn, const char *group, artno_t artBeg, artno_t artEnd, int empty)
 {
     GroupStats(conn);
     conn->co_ClientGroupCount++;
@@ -494,7 +512,7 @@ SetGroup(Connection *conn, const char *group, artno_t artBeg, artno_t artEnd)
     conn->co_ArtNo = artno_low(artBeg, artEnd, conn->co_Numbering);
     conn->co_ArtBeg = artBeg;
     conn->co_ArtEnd = artEnd;
-    if (artEnd < artBeg)
+    if (empty || artEnd < artBeg)
 	conn->co_ArtNo = 0;	/* empty: no current article */
 }
 
@@ -512,17 +530,18 @@ StoreErrorReply(Connection *conn)
     return(1);
 }
 
-/* SelectGroup() - both, as GROUP does.  Returns 0, or -1 as GroupBounds() */
+/* SelectGroup() - both, as GROUP does. Returns the result of GroupBounds(). */
 int
 SelectGroup(Connection *conn, const char *group)
 {
     artno_t artBeg;
     artno_t artEnd;
+    int empty;
 
-    if (GroupBounds(conn, group, &artBeg, &artEnd) < 0)
+    if ((empty = GroupBounds(conn, group, &artBeg, &artEnd)) < 0)
 	return(-1);
-    SetGroup(conn, group, artBeg, artEnd);
-    return(0);
+    SetGroup(conn, group, artBeg, artEnd, empty);
+    return(empty);
 }
 
 /*
@@ -615,9 +634,12 @@ SqliteStartMove(Connection *conn, int forward, int window, artno_t low, artno_t 
 	end = 0x7FFFFFFFLL;
     if (low < beg)
 	low = beg;
-    if (high > end)
+    /* LAST from an article that came after GROUP looks at all that came since */
+    if (high > end && (forward || cur <= end))
 	high = end;
     if (window || low > high || (forward ? cur >= high : cur <= low)) {
+	if (StoreErrorReply(conn))
+	    return;
 	MBLogPrintf(conn, &conn->co_TMBuf, "%s", forward ?
 	    "421 No next to retrieve.\r\n" : "422 No previous to retrieve.\r\n");
 	NNCommand(conn);
@@ -652,6 +674,8 @@ NNTPLast(Connection *conn, char **pptr)
 	return;
     }
     if (NoCurrentArticle(conn)) {
+	if (StoreErrorReply(conn))
+	    return;
 	MBLogPrintf(conn, &conn->co_TMBuf, "420 No current article selected\r\n");
 	NNCommand(conn);
 	return;
@@ -725,6 +749,8 @@ NNTPNext(Connection *conn, char **pptr)
 	return;
     }
     if (NoCurrentArticle(conn)) {
+	if (StoreErrorReply(conn))
+	    return;
 	MBLogPrintf(conn, &conn->co_TMBuf, "420 No current article selected\r\n");
 	NNCommand(conn);
 	return;
@@ -805,6 +831,8 @@ NNArticleRetrieve(Connection *conn, const char *artid, const char *artopts, int 
 	    return;
 	}
 	if (NoCurrentArticle(conn)) {
+	    if (StoreErrorReply(conn))
+		return;
 	    MBLogPrintf(conn, &conn->co_TMBuf, "420 No current article selected\r\n");
 	    NNCommand(conn);
 	    return;

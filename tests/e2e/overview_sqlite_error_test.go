@@ -145,3 +145,78 @@ func TestSQLiteReaderError(t *testing.T) {
 		})
 	}
 }
+
+// TestSQLiteLiveError: the same with the live store, whose numbers and headers come from statements of
+// their own. LIST ACTIVE does not leave out a group it could not read, and a failed command leaves
+// nothing behind for the next one.
+func TestSQLiteLiveError(t *testing.T) {
+	if os.Getenv("E2E_SQLITE_READER") != "1" {
+		t.Skip("requires SQLite reader and converter")
+	}
+	st, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"path_generallog": "%s/general.log",
+		"readerfeedforks": "1", "readerautoaddtoactive": "off"}})
+	var arts [][]string
+	for i := 1; i <= 3; i++ {
+		arts = append(arts, newArticle(msgID(t), "e2e.test", fmt.Sprintf("item %d", i), "body"))
+	}
+	feedReader(t, s, st, "e2e.test", arts...)
+	largeGroupHigh(t, s, 3)
+	s.Proc.Stop()
+	useSnapshot(t, s)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(dir, "live")
+	s.Run(t, "doverwriter", "init", filepath.Join(s.Dir, "reader.sqlite"), db)
+	appendConfig(t, s, "\nreaderoverstore sqlite-live\nreaderoverdb "+db+"\n")
+	fail := filepath.Join(t.TempDir(), "fail")
+	s.Env = append(s.Env, lockFaultEnv(preloadShim(t, "sqlitefault", sqliteFault)), "SQL_FAIL="+fail)
+	startReader(t, s, s.Addr)
+
+	const numbers, row, block = "SELECT low,high,first", "m.article_size", "SELECT first_num"
+	for _, tc := range []struct {
+		cmd, sql string
+		code     int
+	}{
+		// first: the reader keeps the last block it read
+		{"OVER 1-", block, 224},
+		{"STAT 3", block, 403},
+		{"GROUP e2e.test", numbers, 403},
+		{"LISTGROUP e2e.test", numbers, 403},
+		{"STAT 3", numbers, 403},
+		{"NEXT", numbers, 403},
+		{"LAST", numbers, 403},
+		{"OVER 1-", numbers, 403},
+		{"STAT 3", row, 403},
+		{"LIST ACTIVE", numbers, 215},
+		{"OVER 1-", row, 224},
+	} {
+		t.Run(tc.cmd+" "+tc.sql, func(t *testing.T) {
+			c := s.Reader(t)
+			defer c.Close()
+			c.ExpectCmd(211, "GROUP e2e.test")
+			var current string
+			if tc.sql != block {
+				current = c.ExpectCmd(223, "STAT 2")
+			}
+			writeOver(t, fail, fmt.Appendf(nil, "0 %s\n", tc.sql))
+			defer os.Remove(fail)
+			c.ExpectCmd(tc.code, "%s", tc.cmd)
+			if tc.code != 403 {
+				if lines, err := c.TryReadDotLines(); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) || len(lines) > 0 {
+					t.Errorf("%q, then %v, want a closed connection", lines, err)
+				}
+				return
+			}
+			if err := os.Remove(fail); err != nil {
+				t.Fatal(err)
+			}
+			if got := c.ExpectCmd(223, "STAT"); current != "" && got != current {
+				t.Errorf("STAT: %q, want still %q", got, current)
+			}
+			c.ExpectCmd(423, "STAT 9")
+		})
+	}
+}

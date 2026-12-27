@@ -117,6 +117,9 @@ jobs:
         if: always()
         run: cat build.log
 
+      - name: Live overview writer transactions and recovery
+        if: matrix.sqlite == '1'
+        run: python3 tests/overview/live_writer_test.py -v
       # As the runner user, not root: diablo's switch to news fails and it keeps
       # running as the runner, which owns the test sites in the temp directory.
       - name: Test

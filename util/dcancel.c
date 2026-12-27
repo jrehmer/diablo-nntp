@@ -134,6 +134,9 @@ main(int ac, char **av)
 	}
     }
 
+    if (ReaderCancel)
+	RequireNativeOverview();
+
     /*
      * this isn't an error, but a request to list 
      * valid arguments, then exit.

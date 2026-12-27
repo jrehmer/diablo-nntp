@@ -309,6 +309,8 @@ main(int ac, char **av)
 	    }
 	}
     }
+    if (ReaderOpt)
+	RequireNativeOverview();
     ncmDebug("built with zlib %s (header %s)", zlibVersion(), ZLIB_VERSION);
     if (!ReaderOpt && !HistoryOpt && !RefuseOpt && !SpoolOpt) {
 	fprintf(stderr, "dnocem: no action given (-r, -h, -p or -s)\n");

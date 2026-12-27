@@ -1,0 +1,811 @@
+package e2e
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/binary"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	testkit "github.com/go-while/nntp-testkit"
+	"github.com/go-while/nntp-testkit/client"
+)
+
+func TestSQLiteLiveOverview(t *testing.T) {
+	tool := os.Getenv("DIABLO_OVERVIEW_TOOL")
+	if os.Getenv("E2E_SQLITE_READER") != "1" || tool == "" {
+		t.Skip("requires SQLite and offline converter")
+	}
+	st, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", "e2e.other", "e2e.wide", "e2e.limit", "e2e.old", "control.cancel"}, Config: map[string]string{"readercanlock": "all", "readerfeedforks": "2", "readergrouphash": "crc", "hash": "crc", "readerautoaddtoactive": "off"}, Files: map[string]string{"dcontrol.ctl": "cancel:*:*:doit,break\n"}})
+	writer := filepath.Join(s.Bin, "doverwriter")
+	seed, old := msgID(t), msgID(t)
+	feedReader(t, s, st, "e2e.test", newArticle(seed, "e2e.test", "seed", "hello"))
+	feedReader(t, s, st, "e2e.old", newArticle(old, "e2e.old", "old", "hello"))
+	s.Proc.Stop()
+	dir := t.TempDir()
+	// Go's per-test subdirectory can inherit group or other permissions.
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	snap, db := filepath.Join(dir, "snapshot"), filepath.Join(dir, "live")
+	active := filepath.Join(s.Dir, "dactive.kp")
+	read := func(path string) []byte {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	before := read(active)
+	py := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("python3", args...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	py(tool, "convert", "--layout", "crc", "--hash", "crc", "--active", active, "--group-root", filepath.Join(s.Dir, "spool", "group"), "--expire-ctl", filepath.Join(s.Dir, "dexpire.ctl"), "--exporter", filepath.Join(s.Bin, "doverstore-export"), snap)
+	if out, err := exec.Command(writer, "init", snap, db).CombinedOutput(); err != nil {
+		t.Fatalf("init: %v %s", err, out)
+	}
+	config := string(read(filepath.Join(s.Dir, "diablo.config")))
+	snapshotConfig(t, s, db)
+	rejectSnapshot(t, s, "readeroverdb")
+	live := config + "\nreaderoverstore sqlite-live\nreaderoverdb "
+	s.WriteFile(t, "diablo.config", live+snap+"\n")
+	rejectSnapshot(t, s, "readeroverdb")
+	s.WriteFile(t, "diablo.config", live+db+"\n")
+	t.Run("missing-blocks", func(t *testing.T) {
+		if err := os.Rename(db+".blocks", db+".blocks.away"); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Rename(db+".blocks.away", db+".blocks")
+		rejectSnapshot(t, s, "readeroverdb")
+	})
+	t.Run("readernocem", func(t *testing.T) {
+		s.WriteFile(t, "diablo.config", live+db+"\nreadernocem on\n")
+		defer s.WriteFile(t, "diablo.config", live+db+"\n")
+		rejectSnapshot(t, s, "sqlite-live does not support readernocem")
+	})
+	t.Run("dnocem", func(t *testing.T) {
+		// No notices, signatures or keys are needed to open an empty queue.
+		queue := t.TempDir()
+		run := func(opts string) (string, error) {
+			return runWith(t, s, "", nil, "dnocem", opts, "-Q", queue,
+				"-c", "/dev/null", "-k", "/dev/null", "-G", filepath.Join(s.Bin, "dnocem"))
+		}
+		if out, err := run("-hr"); err == nil || !strings.Contains(out, "sqlite-live") {
+			t.Fatalf("dnocem reader mode: %v %s", err, out)
+		}
+		if _, err := os.Stat(filepath.Join(queue, ".lock")); !os.IsNotExist(err) {
+			t.Fatalf("dnocem reached reader queue: %v", err)
+		}
+		if out, err := run("-hp"); err != nil {
+			t.Fatalf("dnocem feeder mode: %v %s", err, out)
+		}
+	})
+	t.Run("dcancel", func(t *testing.T) {
+		// Feeder NoCeM uses dcancel -s with the same live reader settings.
+		feed := NewSite(t, SiteOptions{Config: map[string]string{
+			"readeroverstore": "sqlite-live", "readeroverdb": db,
+		}})
+		ids := feed.Inject(t, "e2e.test", 2)
+		if out, err := runWith(t, feed, ids[1]+"\n", nil, "dcancel", "-r"); err == nil || !strings.Contains(out, "sqlite-live") {
+			t.Fatalf("dcancel -r not guarded: %v %s", err, out)
+		}
+		dcancelRun(t, feed, ids[1]+"\n", "-s")
+		peer := feed.Peer(t)
+		peer.ExpectCmd(430, "STAT %s", ids[1])
+		peer.ExpectCmd(220, "ARTICLE %s", ids[0])
+		if !strings.Contains(strings.Join(peer.ReadDotLines(), "\n"), ids[0]) {
+			t.Fatal("wrong surviving spool article")
+		}
+		peer.ExpectCmd(205, "QUIT")
+	})
+	for _, name := range []string{"dgrpctl", "dexpireover", "doverctl", "dsyncgroups", "dreadover"} {
+		if out, err := runWith(t, s, "", nil, name, "-h"); err == nil || !strings.Contains(out, "sqlite-live") {
+			t.Fatalf("%s not guarded: %v %s", name, err, out)
+		}
+	}
+	start := func() func() { return startOverviewWriter(t, writer, db) }
+	s.WriteFile(t, "dreader.access", strings.Replace(DefaultReaderAccess, "readerdef rp\n", "readerdef rp\n    allownewnews yes\n", 1))
+	stop := start()
+	startReader(t, s, s.Addr)
+	c := s.Reader(t)
+	c.ExpectCmd(440, "POST")
+	over := func(group string, ids ...string) {
+		t.Helper()
+		c.ExpectCmd(211, "GROUP %s", group)
+		c.ExpectCmd(224, "OVER 1-100")
+		rows := c.ReadDotLines()
+		if len(rows) != len(ids) {
+			t.Fatalf("%s OVER %q want %q", group, rows, ids)
+		}
+		for i, id := range ids {
+			if !strings.Contains(rows[i], "\t"+id+"\t") {
+				t.Fatalf("row %q missing %s", rows[i], id)
+			}
+		}
+	}
+	over("e2e.test", seed)
+	// The cancel is filed in its own target group. The next article must
+	// work on that same connection, and both must be visible to a reader.
+	const ctl = "control.cancel"
+	var stored []string
+	for _, method := range []string{"TAKETHIS", "IHAVE"} {
+		if len(stored) == 2 {
+			// Leave this reader's GROUP high mark at 2 as articles 3 and 4 arrive.
+			over(ctl, stored...)
+		}
+		t.Run(method, func(t *testing.T) {
+			peer := s.dialFrom(t, PeerIP)
+			defer peer.Close()
+			send := func(mid string, article []string) {
+				t.Helper()
+				if method == "IHAVE" {
+					peer.ExpectCmd(335, "IHAVE %s", mid)
+					peer.MustSend(client.Stuff(article))
+					peer.ExpectStatus(235, mid)
+				} else {
+					peer.MustSend("TAKETHIS " + mid + "\r\n" + client.Stuff(article))
+					peer.ExpectStatus(239, mid)
+				}
+			}
+			self, next := msgID(t), msgID(t)
+			send(self, withHeaders(newArticle(self, ctl, "self", "body"), "Control: cancel "+self))
+			send(next, newArticle(next, ctl, "after", "body"))
+			peer.ExpectCmd(205, "QUIT")
+			stored = append(stored, self, next)
+		})
+	}
+	if t.Failed() {
+		return
+	}
+	if len(stored) == 4 {
+		c.ExpectCmd(223, "STAT 4")
+		for _, want := range []string{"3 " + stored[2], "2 " + stored[1]} {
+			if got := c.ExpectCmd(223, "LAST"); !strings.HasPrefix(got, "223 "+want) {
+				t.Fatalf("LAST after new arrivals: got %q, want %q", got, want)
+			}
+		}
+	}
+	if len(stored) > 0 {
+		over(ctl, stored...)
+		// Ignoring the self-cancel must leave an independent Supersedes in force.
+		both := msgID(t)
+		feedReader(t, s, st, ctl, withHeaders(newArticle(both, ctl, "both", "body"),
+			"Control: cancel "+both, "Supersedes: "+stored[0]))
+		over(ctl, append(stored[1:], both)...)
+	}
+	id := msgID(t)
+	a := newArticle(id, "e2e.test,e2e.other", "crosspost", "first", "last")
+	p := s.dialFrom(t, PeerIP)
+	p.ExpectCmd(238, "CHECK %s", id)
+	p.MustSend("TAKETHIS " + id + "\r\n" + client.Stuff(a))
+	p.ExpectStatus(239, "committed")
+	over("e2e.test", seed, id)
+	over("e2e.other", id)
+	// A look-up finds a converted article and a new one, in their groups only.
+	byID := func(code int, group, id string) {
+		t.Helper()
+		c.ExpectCmd(211, "GROUP %s", group)
+		c.ExpectCmd(code, "OVER %s", id)
+		if code != 224 {
+			return
+		}
+		if rows := c.ReadDotLines(); len(rows) != 1 || !strings.Contains(rows[0], "\t"+id+"\t") {
+			t.Fatalf("OVER %s: %q", id, rows)
+		}
+	}
+	byID(224, "e2e.old", old)
+	byID(430, "e2e.old", id)
+	byID(430, "e2e.old", msgID(t))
+	feedReader(t, s, st, "e2e.old", cancelArticle(t, old, "e2e.old"))
+	byID(430, "e2e.old", old)
+	byID(224, "e2e.test", id)
+	byID(224, "e2e.other", id)
+	// LISTGROUP must validate the range against the requested group's
+	// bounds without replacing the current group on a rejected range.
+	c.ExpectCmd(203, "XNUMBERING rfc3977")
+	c.ExpectCmd(501, "LISTGROUP e2e.test 2147483648")
+	if got := c.ExpectCmd(223, "STAT"); !strings.Contains(got, id) {
+		t.Fatalf("rejected LISTGROUP changed the current article: %q", got)
+	}
+	c.ExpectCmd(203, "XNUMBERING rfc977")
+	c.ExpectCmd(224, "OVER 1")
+	if rows := c.ReadDotLines(); len(rows) != 1 || !strings.Contains(rows[0], "e2e.test:2") || !strings.Contains(rows[0], "e2e.other:1") {
+		t.Fatalf("Xref %q", rows)
+	}
+	stop()
+	over("e2e.test", seed, id)
+	p.ExpectCmd(431, "CHECK %s", id)
+	offer := func(code int, art []string) {
+		t.Helper()
+		p.ExpectCmd(335, "IHAVE %s", id)
+		p.MustSend(client.Stuff(art))
+		p.ExpectStatus(code, "offer")
+	}
+	offer(436, a)
+	q := s.dialFrom(t, PeerIP)
+	q.MustSend("TAKETHIS " + id + "\r\n" + client.Stuff(a) + "CHECK " + id + "\r\n")
+	q.ExpectStatus(400, "TAKETHIS while writer down")
+	q.Close()
+	stop = start()
+	offer(235, a)
+	offer(437, newArticle(id, "e2e.test", "conflicting retry", "other"))
+	over("e2e.test", seed, id)
+	p.ExpectCmd(205, "QUIT")
+	c.ExpectCmd(215, "LIST ACTIVE e2e.test")
+	if rows := c.ReadDotLines(); len(rows) != 1 || rows[0] != "e2e.test 0000000002 0000000001 y" {
+		t.Fatalf("LIST ACTIVE %q", rows)
+	}
+	c.ExpectCmd(230, "NEWNEWS e2e.test 000101 000000 GMT")
+	if rows := c.ReadDotLines(); len(rows) != 2 || !strings.Contains(strings.Join(rows, " "), id) {
+		t.Errorf("NEWNEWS %q", rows)
+	}
+	feedReader(t, s, st, "e2e.test", cancelArticle(t, id, "e2e.test"))
+	over("e2e.test", seed)
+	over("e2e.other", id)
+	h := s.dialFrom(t, PeerIP)
+	h.ExpectCmd(250, "MODE HEADFEED")
+	hid := msgID(t)
+	head, _ := splitArticle(newArticle(hid, "e2e.test", "head only", "body"))
+	h.ExpectCmd(335, "IHAVE %s", hid)
+	h.MustSend(client.Stuff(append(head, "Bytes: 12345 87")))
+	h.ExpectStatus(235, "header-only")
+	over("e2e.test", seed, hid)
+	c.ExpectCmd(224, "OVER 3")
+	if rows := c.ReadDotLines(); len(rows) != 1 || !strings.Contains(rows[0], "\t12346\t87\t") {
+		t.Fatalf("header metadata %q", rows)
+	}
+	h.ExpectCmd(205, "QUIT")
+	replacement := msgID(t)
+	feedReader(t, s, st, "e2e.test", withHeaders(newArticle(replacement, "e2e.test", "revision", "body"), "Supersedes: "+hid))
+	over("e2e.test", seed, replacement)
+	c.ExpectCmd(223, "STAT 4")
+	c.ExpectCmd(423, "STAT 3")
+	c.ExpectCmd(205, "QUIT")
+	s.Proc.Stop()
+	s.WriteFile(t, "diablo.config", live+db+"\nreadercanlock require-auth\n")
+	startReader(t, s, s.Addr)
+	c = s.Reader(t)
+	over("e2e.test", seed, replacement)
+	feedReader(t, s, st, "e2e.test", cancelArticle(t, replacement, "e2e.test"))
+	over("e2e.test", seed, replacement)
+	// Pipeline the same offer from two independent peers. Both must see
+	// the result of one allocation, even across separate feed workers.
+	left, right := s.dialFrom(t, PeerIP), s.dialFrom(t, PeerIP)
+	race := msgID(t)
+	packet := "TAKETHIS " + race + "\r\n" + client.Stuff(newArticle(race, "e2e.test,e2e.other", "simultaneous", "body"))
+	left.MustSend(packet)
+	right.MustSend(packet)
+	left.ExpectStatus(239, "first delivery")
+	right.ExpectStatus(239, "same delivery")
+	left.ExpectCmd(205, "QUIT")
+	right.ExpectCmd(205, "QUIT")
+	over("e2e.test", seed, replacement, race)
+	over("e2e.other", id, race)
+	c.ExpectCmd(205, "QUIT")
+	s.Proc.Stop()
+	s.WriteFile(t, "diablo.config", live+db+"\nreaderxrefslavehost "+PathHost+"\n")
+	startReader(t, s, s.Addr)
+	c = s.Reader(t)
+	slave := func(group, n string) {
+		t.Helper()
+		wid := msgID(t)
+		feedReader(t, s, st, group, withHeaders(newArticle(wid, group, "slave", "body"), "Xref: "+PathHost+" "+group+":"+n))
+		if got := c.ExpectCmd(211, "GROUP %s", group); strings.TrimSpace(got) != "211 1 "+n+" "+n+" "+group {
+			t.Errorf("first slave delivery GROUP %q", got)
+		}
+		c.ExpectCmd(215, "LIST ACTIVE %s", group)
+		if rows := c.ReadDotLines(); len(rows) != 1 || rows[0] != group+" "+n+" "+n+" y" {
+			t.Errorf("first slave delivery LIST %q", rows)
+		}
+		c.ExpectCmd(224, "OVER %s", n)
+		if rows := c.ReadDotLines(); len(rows) != 1 || !strings.Contains(rows[0], wid) {
+			t.Fatalf("slave OVER %q", rows)
+		}
+	}
+	const largest = "9223372036854775807"
+	slave("e2e.wide", "2199023255784")
+	slave("e2e.limit", largest)
+	c.ExpectCmd(205, "QUIT")
+	s.Proc.Stop()
+	stop()
+	// Age only the isolated fixture's articles while both processes
+	// are stopped. Let the normal writer retire the last row on restart.
+	py("-c", `import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db:
+    assert db.execute("UPDATE membership SET received=1 WHERE number IN (2199023255784,9223372036854775807)").rowcount==2
+    assert db.execute("UPDATE article SET received=1 WHERE id IN (SELECT article_id FROM membership WHERE number IN (2199023255784,9223372036854775807))").rowcount==2`, db)
+	stop = start()
+	startReader(t, s, s.Addr)
+	c = s.Reader(t)
+	testkit.WaitFor(t, testkit.Deadline(), "expiry of the last slave membership", func() bool {
+		_, got := c.Cmd("GROUP e2e.wide")
+		return strings.TrimSpace(got) == "211 0 2199023255785 2199023255784 e2e.wide"
+	})
+	c.ExpectCmd(215, "LIST ACTIVE e2e.wide")
+	if rows := c.ReadDotLines(); len(rows) != 1 || rows[0] != "e2e.wide 2199023255784 2199023255785 y" {
+		t.Fatalf("empty LIST %q", rows)
+	}
+	// Saturating a watermark must not turn zero remaining rows into
+	// one current article. Exercise the storage and display limits.
+	empty := func(group, limit string) {
+		t.Helper()
+		want := "211 0 " + limit + " " + limit + " " + group
+		if got := c.ExpectCmd(211, "GROUP %s", group); strings.TrimSpace(got) != want {
+			t.Errorf("empty GROUP %q, want %q", got, want)
+		}
+		if got := c.ExpectCmd(211, "LISTGROUP"); strings.TrimSpace(got) != want+" list follows" {
+			t.Errorf("empty LISTGROUP %q", got)
+		}
+		if got := c.ReadDotLines(); len(got) != 0 {
+			t.Fatalf("unexpected article numbers %q", got)
+		}
+		if code, line := c.Cmd("STAT"); code != 420 {
+			t.Errorf("empty STAT %q", line)
+		}
+	}
+	empty("e2e.limit", largest)
+	c.ExpectCmd(203, "XNUMBERING rfc3977")
+	empty("e2e.wide", "2147483647")
+	c.ExpectCmd(203, "XNUMBERING rfc977")
+	slave("e2e.wide", "3199023255784")
+	if !bytes.Equal(before, read(active)) {
+		t.Fatal("feed changed the active catalog")
+	}
+	c.ExpectCmd(205, "QUIT")
+	s.Proc.Stop()
+	stop()
+	// Hold individual DOW2 replies to control ordering within one process.
+	s.WriteFile(t, "diablo.config", live+db+"\nreaderfeedforks 1\nreaderthreads 48\nreadermaxartsize 1m\n")
+	startReader(t, s, s.Addr)
+	writerPressure(t, s, db)
+	s.Proc.Stop()
+	t.Run("locked-open", func(t *testing.T) { writerLockedOpen(t, s, db) })
+}
+
+// The real writer tests above establish commit visibility. Here the local
+// socket withholds replies, refuses articles and drops or delays probes.
+func writerPressure(t *testing.T, s *Site, db string) {
+	path := db + ".sock"
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err = os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	readFrame := func(magic, id string) *net.UnixConn {
+		t.Helper()
+		l.SetDeadline(time.Now().Add(2 * time.Second))
+		w, err := l.AcceptUnix()
+		if err != nil {
+			t.Fatalf("missing frame for %q: %v", id, err)
+		}
+		t.Cleanup(func() { w.Close() })
+		w.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var hdr [24]byte
+		if _, err = io.ReadFull(w, hdr[:]); err != nil {
+			t.Fatal(err)
+		}
+		n := binary.BigEndian.Uint32(hdr[20:])
+		if string(hdr[:4]) != magic || n > 1<<20 || (n == 0) != (id == "") {
+			t.Fatalf("expected %s header, got %x", magic, hdr)
+		}
+		b := make([]byte, n)
+		if _, err = io.ReadFull(w, b); err != nil || (id != "" && !bytes.Contains(b, []byte("\x00"+id+"\x00"))) {
+			t.Fatalf("wrong frame for %q (%d bytes): %v", id, n, err)
+		}
+		return w
+	}
+	reply := func(w *net.UnixConn, r string) {
+		t.Helper()
+		if _, err := io.WriteString(w, r); err != nil {
+			t.Fatal(err)
+		}
+		w.Close()
+	}
+	frame := func(id string) *net.UnixConn { return readFrame("DOW2", id) }
+	// A partial vector response must release neither an acceptance nor
+	// a following local refusal. The next CHECK is a barrier.
+	burst := s.Peer(t)
+	burst.ExpectCmd(250, "MODE HEADFEED")
+	a, b, bad := msgID(t), msgID(t), msgID(t)
+	take := func(id, headerID string) string {
+		head, _ := splitArticle(newArticle(headerID, "e2e.test", "batch", "body"))
+		return "TAKETHIS " + id + "\r\n" + client.Stuff(append(head, "Bytes: 12345 87"))
+	}
+	// Park the reader on a probe until the burst is in the socket.
+	burst.MustSend("CHECK " + a + "\r\n")
+	gate := frame("")
+	burst.MustSend(take(a, a) + take(b, b) + take(bad, a) + "CHECK " + a + "\r\n")
+	reply(gate, "O")
+	burst.ExpectStatus(238, "before vector")
+	vec := readFrame("DOW3", b)
+	if _, err := vec.Write([]byte("O")); err != nil {
+		t.Fatal(err)
+	}
+	if err := burst.ExpectNoPending(50 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	reply(vec, "R")
+	for i, mid := range []string{a, b, bad} {
+		code := []int{239, 439, 439}[i]
+		if line := burst.ExpectStatus(code, "ordered vector"); !strings.Contains(line, mid) {
+			t.Fatal(line)
+		}
+	}
+	gate = frame("")
+	// A partial next article must not hold up the complete one.
+	next := take(b, b)
+	burst.MustSend(take(a, a) + next[:len(next)-1])
+	reply(gate, "O")
+	burst.ExpectStatus(238, "after vector")
+	reply(frame(a), "O")
+	burst.ExpectStatus(239, "before fragment")
+	burst.MustSend(next[len(next)-1:])
+	gate = frame(b)
+	burst.MustSend(take(a, a) + take(b, b))
+	reply(gate, "O")
+	burst.ExpectStatus(239, "completed fragment")
+	reply(readFrame("DOW3", b), "O")
+	burst.ExpectStatus(400, "incomplete vector reply")
+	burst.Close()
+	first, second := s.Peer(t), s.Peer(t)
+	id := msgID(t)
+	first.MustSend("TAKETHIS " + id + "\r\n" + client.Stuff(newArticle(id, "e2e.test", "paused", "body")) + "CHECK " + id + "\r\n")
+	one := frame(id)
+	second.MustSend("CHECK " + id + "\r\n")
+	reply(frame(""), "O")
+	second.ExpectStatus(238, "probe while first offer waits")
+	if err := first.ExpectNoPending(50 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	reply(one, "R")
+	if line := first.ExpectStatus(439, "held offer"); !strings.Contains(line, id) {
+		t.Fatal(line)
+	}
+	reply(frame(""), "O")
+	first.ExpectStatus(238, "pipelined probe after refusal")
+	first.ExpectCmd(205, "QUIT")
+
+	// Establish all peers before starting the four-second deadlines.
+	peers := make([]*client.Conn, 32)
+	waits := make([]*net.UnixConn, len(peers))
+	for i := range peers {
+		peers[i] = s.Peer(t)
+	}
+	for i, p := range peers {
+		p.MustSend("CHECK " + id + "\r\n")
+		waits[i] = frame("")
+	}
+	second.ExpectCmd(431, "CHECK %s", id)
+	second.ExpectCmd(436, "IHAVE %s", id)
+	second.MustSend("TAKETHIS " + id + "\r\n" + client.Stuff(newArticle(id, "e2e.test", "busy", "body")))
+	second.ExpectStatus(400, "full queue closes streaming connection")
+	second.Close()
+	for i := len(peers) - 1; i >= 0; i-- {
+		if i%2 == 0 {
+			reply(waits[i], "O")
+			peers[i].ExpectStatus(238, "probe released")
+		} else {
+			waits[i].Close()
+			peers[i].ExpectStatus(431, "lost reply")
+		}
+	}
+
+	// Large frames require multiple writes on small Unix socket buffers.
+	// Sixteen of them leave less than a whole offer's admission budget,
+	// with half of the slot table still empty.
+	for i, p := range peers[:16] {
+		mid := msgID(t)
+		art := withHeaders(newArticle(mid, "e2e.test", "large", "body"), "X-Large: "+strings.Repeat("x", 470000))
+		p.MustSend("TAKETHIS " + mid + "\r\n" + client.Stuff(art))
+		waits[i] = frame(mid)
+	}
+	peers[16].ExpectCmd(436, "IHAVE %s", id)
+	for i, p := range peers[:16] {
+		reply(waits[i], "R")
+		p.ExpectStatus(439, "large frame")
+	}
+	for _, p := range peers[2:] {
+		p.ExpectCmd(205, "QUIT")
+	}
+
+	// A timeout releases the slot. A late reply to it must never complete
+	// the next offer even when the descriptor number was recycled.
+	p, q := peers[0], peers[1]
+	p.ExpectCmd(335, "IHAVE %s", id)
+	p.MustSend(client.Stuff(newArticle(id, "e2e.test", "timeout", "body")))
+	stale := frame(id)
+	q.MustSend("CHECK " + id + "\r\n")
+	reply(frame(""), "O")
+	q.ExpectStatus(238, "other client during deadline")
+	p.ExpectStatus(436, "unconfirmed commit")
+	q.MustSend("CHECK " + id + "\r\n")
+	now := frame("")
+	_, _ = io.WriteString(stale, "O")
+	stale.Close()
+	reply(now, "?")
+	q.ExpectStatus(431, "invalid answer after slot reuse")
+	q.ExpectCmd(205, "QUIT")
+	p.ExpectCmd(205, "QUIT")
+}
+
+func startOverviewWriter(t *testing.T, writer, db string) func() {
+	t.Helper()
+	cmd := exec.Command(writer, "serve", db, "--retention-days", "30")
+	cmd.Stderr = os.Stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	}
+	t.Cleanup(stop)
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || line != "READY DOVS 4 WAL FULL\n" {
+		t.Fatalf("writer: %q %v", line, err)
+	}
+	return stop
+}
+
+// Gate child opens after the parent's configuration check. The shim only
+// coordinates startup. SQLite itself provides the exclusive lock and error.
+func writerLockedOpen(t *testing.T, s *Site, db string) {
+	const gate = `
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <unistd.h>
+typedef struct sqlite3 sqlite3;
+int sqlite3_open_v2(const char *path,sqlite3 **db,int flags,const char *vfs)
+{
+    static pid_t parent;
+    int (*next)(const char *,sqlite3 **,int,const char *) = dlsym(RTLD_NEXT,"sqlite3_open_v2");
+    if (!parent)
+        parent=getpid();
+    if (getpid()!=parent) {
+        int fd=open(getenv("OV_WAITING"),O_CREAT|O_WRONLY,0600);
+        if (fd>=0) close(fd);
+        for (int i=0;i<1000 && access(getenv("OV_GO"),F_OK);++i)
+            usleep(10000);
+    }
+    return next(path,db,flags,vfs);
+}
+`
+	waiting, goFile := db+".waiting", db+".go"
+	s.Env = append(s.Env, lockFaultEnv(preloadShim(t, "ovgate", gate)), "OV_WAITING="+waiting, "OV_GO="+goFile)
+	startReaderNoWait(t, s)
+	testkit.WaitFor(t, 5*time.Second, "workers ready to open SQLite", func() bool { _, err := os.Stat(waiting); return err == nil })
+	hold := exec.Command("python3", "-c", `import sqlite3,sys
+d=sqlite3.connect(sys.argv[1])
+d.execute("PRAGMA locking_mode=EXCLUSIVE")
+d.execute("BEGIN EXCLUSIVE")
+print("locked",flush=True)
+sys.stdin.read()
+d.close()`, db)
+	hold.Stderr = os.Stderr
+	release, err := hold.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := hold.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = hold.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		release.Close()
+		if hold.ProcessState == nil {
+			hold.Wait()
+		}
+	}()
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || line != "locked\n" {
+		t.Fatalf("holding lock: %q %v", line, err)
+	}
+	if err = os.WriteFile(goFile, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	greeting := func() string {
+		t.Helper()
+		d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(PeerIP)}, Timeout: 3 * time.Second}
+		c, err := d.Dial("tcp4", s.Addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		c.SetReadDeadline(time.Now().Add(4 * time.Second))
+		line, err := bufio.NewReader(c).ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		return line
+	}
+	if line := greeting(); line != "400 Overview unavailable\r\n" {
+		t.Fatalf("locked: %q", line)
+	}
+	if !strings.Contains(generalLog(s), "readeroverdb "+db+": database is locked") {
+		t.Fatal("missing lock diagnostic")
+	}
+	release.Close()
+	if err = hold.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WaitFor(t, 10*time.Second, "same live file reopened", func() bool {
+		line := greeting()
+		if strings.HasPrefix(line, "200 ") || strings.HasPrefix(line, "201 ") {
+			return true
+		}
+		if line != "400 Overview unavailable\r\n" {
+			t.Fatalf("retry: %q", line)
+		}
+		return false
+	})
+}
+
+func TestSQLitePerGroupExpireMatchesReader(t *testing.T) {
+	tool := os.Getenv("DIABLO_OVERVIEW_TOOL")
+	if os.Getenv("E2E_SQLITE_READER") != "1" || tool == "" {
+		t.Skip("requires SQLite and offline converter")
+	}
+	_, spool := spoolStore(t)
+	groups := []string{"e2e.short.one", "e2e.short.keep", "e2e.long.one", "e2e.frac", "e2e.default"}
+	ctl := "*:x30:lx\ne2e.short.*:x3:lx\ne2e.short.keep:x10:lx\ne2e.long.*:x3650:lx\ne2e.frac:x0.5:lx\n"
+	s := NewReaderSite(t, ReaderOptions{
+		Spool:  spool,
+		Groups: groups,
+		Config: map[string]string{
+			"readerfeedforks": "1", "readergrouphash": "crc", "hash": "crc", "readerautoaddtoactive": "off",
+		},
+		Files: map[string]string{"dexpire.ctl": ctl},
+	})
+	s.Proc.Stop()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	snap, db := filepath.Join(dir, "snapshot"), filepath.Join(dir, "live")
+	py := func(code string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("python3", append([]string{"-c", code}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if out, err := exec.Command("python3", tool, "convert", "--layout", "crc", "--hash", "crc",
+		"--active", filepath.Join(s.Dir, "dactive.kp"),
+		"--group-root", filepath.Join(s.Dir, "spool", "group"),
+		"--expire-ctl", filepath.Join(s.Dir, "dexpire.ctl"),
+		"--exporter", filepath.Join(s.Bin, "doverstore-export"), snap).CombinedOutput(); err != nil {
+		t.Fatalf("convert: %v %s", err, out)
+	}
+	writer := filepath.Join(s.Bin, "doverwriter")
+	if out, err := exec.Command(writer, "init", snap, db).CombinedOutput(); err != nil {
+		t.Fatalf("init: %v %s", err, out)
+	}
+	// Seed live db (leaving origin matching dactive.kp) with one row 60s past each
+	// group's dexpire.ctl 'x' boundary and one 60s inside, plus a 4-day-old crosspost
+	// across e2e.short.one (3d) and e2e.long.one (10y) in chronological order.
+	py(`import hashlib, sqlite3, sys, time
+db = sqlite3.connect(sys.argv[1])
+now = int(time.time())
+spec = [("e2e.short.one", 3*86400), ("e2e.short.keep", 10*86400),
+        ("e2e.long.one", 3650*86400), ("e2e.frac", 43200), ("e2e.default", 30*86400)]
+gids = dict(db.execute("SELECT CAST(name AS TEXT), id FROM newsgroup").fetchall())
+aid = 1
+def put(mid, rcvd, grps):
+    global aid
+    m = mid.encode()
+    hdr = b"Message-ID: " + m + b"\r\nSubject: s\r\nFrom: a@b\r\nDate: Mon, 01 Jan 2026 00:00:00 +0000\r\n\r\n"
+    db.execute("INSERT INTO article VALUES (?,?,?,X'',?)", (aid, m, rcvd, hashlib.sha256(hdr).digest()))
+    db.execute("INSERT INTO staging VALUES (?,0,?)", (aid, hdr))
+    for g in grps:
+        gid = gids[g]
+        hi = db.execute("SELECT high FROM newsgroup WHERE id=?", (gid,)).fetchone()[0] + 1
+        db.execute("INSERT INTO membership VALUES (?,?,?,?,120,4)", (gid, hi, aid, rcvd))
+        db.execute("UPDATE newsgroup SET high=? WHERE id=?", (hi, gid))
+    aid += 1
+rows = []
+for g, sec in spec:
+    rows.append((now - sec - 60, f"<old-{g}@t.invalid>", [g]))
+    rows.append((now - sec + 60, f"<keep-{g}@t.invalid>", [g]))
+rows.append((now - 4*86400, "<cross-3d-10y@t.invalid>", ["e2e.short.one", "e2e.long.one"]))
+for rcvd, mid, grps in sorted(rows, key=lambda r: r[0]):
+    put(mid, rcvd, grps)
+db.commit()`, db)
+	cfg, err := os.ReadFile(filepath.Join(s.Dir, "diablo.config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WriteFile(t, "diablo.config", string(cfg)+"\nreaderoverstore sqlite-live\nreaderoverdb "+db+"\n")
+	startReader(t, s, s.Addr)
+	overIDs := func() map[string][]string {
+		c := s.Reader(t)
+		defer c.ExpectCmd(205, "QUIT")
+		res := make(map[string][]string, len(groups))
+		for _, g := range groups {
+			c.ExpectCmd(211, "GROUP %s", g)
+			c.ExpectCmd(224, "OVER 1-100")
+			for _, line := range c.ReadDotLines() {
+				fields := strings.Split(line, "\t")
+				if len(fields) > 4 {
+					res[g] = append(res[g], fields[4])
+				}
+			}
+		}
+		return res
+	}
+	// First check what dreaderd shows before doverwriter runs.
+	readerBefore := overIDs()
+	// Now start doverwriter with the exact same dexpire.ctl and wait for physical expiry.
+	cmd := exec.Command(writer, "serve", db, "--retention-days", "3650", "--expire-ctl", filepath.Join(s.Dir, "dexpire.ctl"))
+	cmd.Stderr = os.Stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	})
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || line != "READY DOVS 4 WAL FULL\n" {
+		t.Fatalf("writer: %q %v", line, err)
+	}
+	testkit.WaitFor(t, 10*time.Second, "per-group physical expiry", func() bool {
+		return py(`import sqlite3, sys
+d = sqlite3.connect(sys.argv[1])
+print(d.execute("SELECT count(*) FROM membership").fetchone()[0])`, db) == "6"
+	})
+	// Every surviving membership in SQLite must match dreaderd's own dexpire.ctl view.
+	got := py(`import json, sqlite3, sys
+d = sqlite3.connect(sys.argv[1])
+out = {}
+for g, mid in d.execute("SELECT CAST(g.name AS TEXT), CAST(a.message_id AS TEXT) FROM membership m JOIN newsgroup g ON g.id=m.group_id JOIN article a ON a.id=m.article_id ORDER BY g.name, m.number"):
+    out.setdefault(g, []).append(mid)
+print(json.dumps(out, sort_keys=True))`, db)
+	readerAfter := overIDs()
+	for _, g := range groups {
+		want := []string{"<keep-" + g + "@t.invalid>"}
+		if g == "e2e.long.one" {
+			want = append(want, "<cross-3d-10y@t.invalid>")
+		}
+		if strings.Join(readerBefore[g], ",") != strings.Join(want, ",") {
+			t.Fatalf("reader before %s: got %v want %v", g, readerBefore[g], want)
+		}
+		if strings.Join(readerAfter[g], ",") != strings.Join(want, ",") {
+			t.Fatalf("reader after %s: got %v want %v", g, readerAfter[g], want)
+		}
+	}
+	if !strings.Contains(got, `"e2e.long.one": ["<keep-e2e.long.one@t.invalid>", "<cross-3d-10y@t.invalid>"]`) ||
+		strings.Contains(got, "<old-") {
+		t.Fatalf("writer physical rows mismatch: %s", got)
+	}
+}

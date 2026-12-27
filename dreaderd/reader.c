@@ -53,6 +53,9 @@ int   *ReaderSlotAry;
 int   TerminatePending = 0;
 int   CanTerminate = 0;
 time_t   TerminateTime = 0;
+#ifdef SQLITE_READER_ENABLED
+static double LiveRetryAt;	/* failed worker startup, no clients admitted */
+#endif
 static int InitialPending;	/* clients that may still get the
 				 * readerinitialtimeout 400 (counted by
 				 * the last check, plus those added since) */
@@ -243,8 +246,11 @@ ReaderTask(int fd, const char *id)
     LoadExpireCtl(1);
 #ifdef SQLITE_READER_ENABLED
     if (DOpts.ReaderOverSqlite && !OvSqliteOpen(0)) {
-	sleep(60);
-	exit(1);
+	if (!DOpts.ReaderOverLive) {
+	    sleep(60);
+	    exit(1);
+	}
+	LiveRetryAt = MonoMs() + 5000;
     }
 #endif
 
@@ -273,7 +279,7 @@ ReaderTask(int fd, const char *id)
 
 	if (TerminatePending) {
 	    if (TerminateTime == 0)
-		TerminateTime = time(NULL) + 2;
+		TerminateTime = time(NULL) + (DOpts.ReaderOverLive ? 4 : 2);
 	    if (TerminateTime < time(NULL) || !NumReaders)
 		CanTerminate = 1;
 	}
@@ -321,12 +327,26 @@ ReaderTask(int fd, const char *id)
 	    check_disconn_counter = 0;
 	}
 
-	sel_r = select(MaxFds, &rfds, &wfds, NULL, &tv);
+	int nfds = MaxFds;
+#ifdef SQLITE_READER_ENABLED
+	if (DOpts.ReaderOverLive)
+	    nfds = OvWriterSelect(nfds, &rfds, &wfds, &tv);
+#endif
+	sel_r = select(nfds, &rfds, &wfds, NULL, &tv);
 
 	gettimeofday(&CurTime, NULL);
 
 	if(sel_r < 0 && errno != EINTR)
 	    logit(LOG_CRIT, "select error: %s", strerror(errno));
+#ifdef SQLITE_READER_ENABLED
+	if (DOpts.ReaderOverLive) {
+	    if (sel_r < 0) {
+		FD_ZERO(&rfds);
+		FD_ZERO(&wfds);
+	    }
+	    OvWriterDispatch(&rfds, &wfds);
+	}
+#endif
 
 	/*
 	 * select is critical, don't make unnecessary system calls.  Only
@@ -627,7 +647,7 @@ ReaderTask(int fd, const char *id)
 			    (conn->co_RMBuf.mh_REof && 
 			    conn->co_TMBuf.mh_WEof &&
 			    conn->co_TMBuf.mh_MBuf == NULL) ||
-			    (TerminatePending &&
+			    (TerminatePending && !conn->co_OvRequest &&
 					!(conn->co_Flags & COF_MAYNOTCLOSE))
 			) {
 			    /*
@@ -872,6 +892,21 @@ HandleReaderMsg(ForkDesc *desc)
 	    RTStatusBase(conn->co_Desc->d_Slot, "ACTV %-10s %-30s", vsbuf, hsbuf);
 
 	    StatusUpdate(conn, "(startup)");
+#ifdef SQLITE_READER_ENABLED
+	    /* An initial open failure is logged by OvSqliteOpen. While
+	     * unavailable refuse connections explicitly, without running
+	     * commands on an uninitialized overview handle. */
+	    if (LiveRetryAt) {
+		if (MonoMs() >= LiveRetryAt)
+		    LiveRetryAt = OvSqliteOpen(0) ? 0 : MonoMs() + 5000;
+		if (LiveRetryAt) {
+		    conn->co_Auth.dr_ResultFlags &= ~DR_REQUIRE_DNS;
+		    MBLogPrintf(conn, &conn->co_TMBuf, "400 Overview unavailable\r\n");
+		    NNTerminate(conn);
+		    continue;
+		}
+	    }
+#endif
 	    if (conn->co_Auth.dr_ResultFlags & DR_REQUIRE_DNS) {
 		NNAuthDone(conn);
 	    } else {
@@ -1000,6 +1035,10 @@ DeleteConnection(Connection *conn)
 {
     MemPool *mpool = conn->co_MemPool;
 
+#ifdef SQLITE_READER_ENABLED
+    if (conn->co_OvRequest)
+	OvWriterDetach(conn);
+#endif
     NocemFeedEnd(conn, 0, NULL);	/* a NoCeM copy of an article cut off */
 
     if (conn->co_Desc->d_Type == THREAD_SPOOL) {
@@ -1077,6 +1116,10 @@ DeleteConnection(Connection *conn)
 void
 NNTerminate(Connection *conn)
 {
+#ifdef SQLITE_READER_ENABLED
+    if (conn->co_OvRequest)
+	OvWriterDetach(conn);
+#endif
     conn->co_Func = NNTerminate;
     conn->co_State = "term";
     conn->co_RMBuf.mh_REof = 1;
@@ -1542,6 +1585,12 @@ Command Cmds[] = {
 void 
 NNCommand(Connection *conn)
 {
+#ifdef SQLITE_READER_ENABLED
+    /* A locally rejected member ends collection. Keep its reply behind
+     * the unconfirmed articles, and leave the next command untouched. */
+    if (conn->co_OvBatch && conn->co_FCounter)
+	return;
+#endif
 
     /*
      * Check for changes to the access cache before every command

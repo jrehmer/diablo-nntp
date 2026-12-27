@@ -461,7 +461,7 @@ echo "cc: $($CCBIN --version 2>/dev/null | head -1)"
 status=0
 $MAKE -k -j"$jobs" $MAKEARGS > build.log 2>&1 || status=$?
 if [ "${E2E_SQLITE_READER:-}" = 1 ]; then
-    $MAKE -j"$jobs" $MAKEARGS dbin/doverstore-export dbin/ovlegacy-test >> build.log 2>&1 || status=$?
+    $MAKE -j"$jobs" $MAKEARGS dbin/doverstore-export dbin/ovlegacy-test obj/writer-test >> build.log 2>&1 || status=$?
 fi
 echo "warnings: $(grep -c 'warning:' build.log || true)"
 echo "errors: $(grep -c 'error:' build.log || true)"

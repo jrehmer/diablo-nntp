@@ -56,7 +56,7 @@ func TestSQLiteReaderDisabled(t *testing.T) {
 // TestSQLiteReaderConfig: a wrong value of the two settings is named, in every build.
 func TestSQLiteReaderConfig(t *testing.T) {
 	for _, tc := range []struct{ line, want string }{
-		{"readeroverstore sqllite", "readeroverstore must be legacy or sqlite: sqllite"},
+		{"readeroverstore sqllite", "readeroverstore must be legacy, sqlite or sqlite-live: sqllite"},
 		{"readeroverdb db/overview.sqlite", "readeroverdb must be an absolute path: db/overview.sqlite"},
 	} {
 		_, spool := spoolStore(t)

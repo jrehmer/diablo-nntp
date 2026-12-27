@@ -112,6 +112,7 @@ main(int ac, char **av)
 	    ++cmd;
     }
     LoadDiabloConfig(cmd, av);
+    RequireNativeOverview();
 
     activefile = PatDbExpand(ReaderDActivePat);
 

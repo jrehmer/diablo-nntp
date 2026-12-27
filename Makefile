@@ -70,7 +70,8 @@ CPPFLAGS += -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64
 CPPFLAGS += -D_XOPEN_SOURCE=600 -D__EXTENSIONS__
 
 # illumos networking libraries.
-LDLIBS += -lnsl -lsocket -lposix4 -lmd
+ILLUMOS_NET_LIBS = -lnsl -lsocket -lposix4
+LDLIBS += $(ILLUMOS_NET_LIBS) -lmd
 
 # Compatibility implementation for libradius srandomdev().
 ILLUMOS_COMPAT_OBJS = obj/compat_srandomdev.o
@@ -106,7 +107,7 @@ DR_SRCS = \
     dreaderd/wildorcmp.c dreaderd/cancel.c \
     dreaderd/post-addr-ck.c dreaderd/cleanfrom.c \
     dreaderd/msg.c dreaderd/dfa.c dreaderd/filealloc.c \
-    dreaderd/crypto.c dreaderd/dnscache.c dreaderd/ovsqlite.c
+    dreaderd/crypto.c dreaderd/dnscache.c dreaderd/ovsqlite.c dreaderd/ovwriter.c
 
 UTIL_PROGS = \
     dicmd drcmd didump dilookup dexpire didate \
@@ -213,6 +214,15 @@ dbin/$(1): obj/util_$(1).o obj/libfilter.a obj/libdiablo.a | dbin
 endef
 
 $(foreach prog,$(UTIL_PROGS),$(eval $(call util_rule,$(prog))))
+
+ifneq ($(strip $(SQLITE_READER_LIBS)),)
+all: dbin/doverwriter
+dbin/doverwriter: util/doverwriter.c obj/libfilter.a obj/libdiablo.a $(PROTOS) | dbin
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(LDLIBS) $(SQLITE_READER_LIBS) -lz
+
+obj/writer-test: tests/overview/writer_driver.c util/doverwriter.c obj/libfilter.a obj/libdiablo.a $(PROTOS) | obj
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(LDLIBS) $(SQLITE_READER_LIBS) -lz
+endif
 
 # Native source reader for the opt-in offline SQLite tool.
 $(eval $(call util_rule,doverstore-export))

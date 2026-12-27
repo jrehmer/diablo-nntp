@@ -100,6 +100,18 @@ int OvSqliteFailed(void);
 
 #ifdef SQLITE_READER_ENABLED
 int OvSqliteOpen(int checkOnly);
+int OvWriterCheck(Connection *, const char *);
+int OvWriterAvailable(void);
+void OvWriterDetach(Connection *);
+int OvWriterSelect(int, fd_set *, fd_set *, struct timeval *);
+void OvWriterDispatch(fd_set *, fd_set *);
+void OvArticleDone(Connection *, char *, int);
+void OvWriterBegin(Connection *, ArtNumAss *, const char *, const char *);
+int OvWriterFinish(Connection *, const char *, int, char *, int);
+void OvWriterCancel(Connection *, artno_t, const char *, const char *, const char *);
+int OvSqliteCancelTarget(const char *, const char *, artno_t *, char *, OverStorePoint *);
+void OvSqliteIdentity(uint64_t *dev, uint64_t *ino);
+int OvSqliteNumbers(const char *group, artno_t *low, artno_t *high, int *empty);
 int OvSqliteSeek(const char *group, artno_t *cursor, artno_t limit, int forward);
 int OvSqliteBounds(const char *group, artno_t *low, artno_t high);
 int OvSqlitePoint(const char *group, artno_t number, OverStorePoint *point);

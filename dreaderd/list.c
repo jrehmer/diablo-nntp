@@ -438,6 +438,17 @@ NNListActiveScan(Connection *conn)
 		    artno_t ne = strtoll(KPDBGetField(rec, conn->co_ListRecLen, "NE", NULL, "0"), NULL, 10);
 		    artno_t nb = strtoll(KPDBGetField(rec, conn->co_ListRecLen, "NB", NULL, "0"), NULL, 10);
 
+#ifdef SQLITE_READER_ENABLED
+		    if (DOpts.ReaderOverLive && !OvSqliteNumbers(grpbuf, &nb, &ne, NULL)) {
+			if (lockrec)
+			    KPDBUnlock(KDBActive, rec);
+			if (OverStoreFailed()) {
+			    NNTerminate(conn);
+			    return;
+			}
+			goto next;
+		    }
+#endif
 		    /*
 		     * NOTE: we cannot use *.*s because it's broken on most
 		     * platforms... it will strlen() the string, and the string
@@ -468,6 +479,17 @@ NNListActiveScan(Connection *conn)
 			    const char *flags = KPDBGetField(rec, conn->co_ListRecLen, "S", &flen, "n");
 			    artno_t ne = strtoll(KPDBGetField(rec, conn->co_ListRecLen, "NE", NULL, "0"), NULL, 10);
 			    artno_t nb = strtoll(KPDBGetField(rec, conn->co_ListRecLen, "NB", NULL, "0"), NULL, 10);
+#ifdef SQLITE_READER_ENABLED
+			    if (DOpts.ReaderOverLive && !OvSqliteNumbers(grpbuf, &nb, &ne, NULL)) {
+				if (lockrec)
+				    KPDBUnlock(KDBActive, rec);
+				if (OverStoreFailed()) {
+				    NNTerminate(conn);
+				    return;
+				}
+				goto next;
+			    }
+#endif
 			    MBPrintf(&conn->co_TMBuf, "%s %lld %lld ",
 				grpbuf,
 				artno_ne(nb, ne, conn->co_Numbering),
@@ -781,6 +803,7 @@ NNTPListGroup(Connection *conn, char **pptr)
     artno_t artEnd;
     artno_t beg;
     artno_t end;
+    int empty;
 
     if (group != NULL) {
 	if (strlen(group) >= MAXGNAME || parseword(pptr, " \t") != NULL) {
@@ -798,7 +821,7 @@ NNTPListGroup(Connection *conn, char **pptr)
 	NNCommand(conn);
 	return;
     }
-    if (GroupBounds(conn, group, &artBeg, &artEnd) < 0) {
+    if ((empty = GroupBounds(conn, group, &artBeg, &artEnd)) < 0) {
 	if (StoreErrorReply(conn))
 	    return;
 	MBLogPrintf(conn, &conn->co_TMBuf, "411 No such group %s\r\n", ReplyEcho(group));
@@ -853,13 +876,13 @@ NNTPListGroup(Connection *conn, char **pptr)
     }
 
     /* only now: a refused range leaves the client's group alone (D-615) */
-    SetGroup(conn, group, artBeg, artEnd);
+    SetGroup(conn, group, artBeg, artEnd, empty);
     {
 	artno_t nb = artno_nb(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_Numbering);
 	artno_t ne = artno_ne(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_Numbering);
 
 	MBLogPrintf(conn, &conn->co_TMBuf, "211 %lld %lld %lld %s list follows\r\n",
-	    ne - nb + 1, nb, ne, conn->co_GroupName);
+	    empty ? 0LL : ne - nb + 1, nb, ne, conn->co_GroupName);
     }
     /*
      * The end is inclusive: "end + 1" wrapped negative for an end of

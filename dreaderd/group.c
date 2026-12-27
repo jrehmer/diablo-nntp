@@ -542,7 +542,14 @@ NNFeedOverview(Connection *conn)
 	    MBLogPrintf(conn, &conn->co_TMBuf, "439 %s too big\r\n",  conn->co_IHaveMsgId);
 	}
 	conn->co_Flags &= ~COF_POSTTOOBIG;
-    } else if (newsgroups == NULL || msgid == NULL || subject == NULL || 
+    } else if (DOpts.ReaderOverLive && control != NULL &&
+	(strncasecmp(control, "cancel", 6) || (control[6] != ' ' && control[6] != '\t'))) {
+	conn->co_Auth.dr_PostFailCount++;
+	if (conn->co_Flags & COF_IHAVE)
+	    MBLogPrintf(conn, &conn->co_TMBuf, "437 Fixed active catalog\r\n");
+	else
+	    MBLogPrintf(conn, &conn->co_TMBuf, "439 %s Fixed active catalog\r\n", conn->co_IHaveMsgId);
+    } else if (newsgroups == NULL || msgid == NULL || subject == NULL ||
 	date == NULL || strcmp(msgid, "<>") == 0
     ) {
 	/*
@@ -751,7 +758,11 @@ NNFeedOverview(Connection *conn)
 	 */
 
 	err = 0;
-	for (group = newsgroups; *group && !large; group = ngroup) {
+#ifdef SQLITE_READER_ENABLED
+	if (DOpts.ReaderOverLive && !large)
+	    OvWriterBegin(conn, ANABase, xref, msgid);
+#endif
+	for (group = newsgroups; *group && !large && !DOpts.ReaderOverLive; group = ngroup) {
 	    char c;
 	    char whspc = 0;
 	    char *whspptr;
@@ -847,6 +858,22 @@ NNFeedOverview(Connection *conn)
 	    ExecuteControl(conn, control, art, artLen);
 	}
 
+#ifdef SQLITE_READER_ENABLED
+	if (DOpts.ReaderOverLive && !large) {
+	    int result = OvWriterFinish(conn, art,
+		(conn->co_Flags & COF_WASCONTROL) ? (int)(line - art) : artLen,
+		msgid, !control && !supers);
+
+	    zfreeStr(&conn->co_MemPool, &newsgroups);
+	    zfreeStr(&conn->co_MemPool, &xref);
+	    zfreeStr(&conn->co_MemPool, &control);
+	    zfreeStr(&conn->co_MemPool, &supers);
+	    MBFree(&conn->co_ArtBuf);
+	    if (result)
+		OvArticleDone(conn, msgid, result);
+	    return;
+	}
+#endif
 	if (large || (!err && skipped > 0 && skipped == numbered)) {
 	    /*
 	     * D-334: every group that numbered the article has a name too
@@ -905,9 +932,56 @@ NNFeedOverview(Connection *conn)
      */
     ncmFetching = NocemFeedEnd(conn, ncmAccepted, msgid);
     zfreeStr(&conn->co_MemPool, &msgid);
-    if (!ncmFetching)
+    if (!ncmFetching && !(DOpts.ReaderOverLive && conn->co_Func == NNTerminate))
 	NNCommand(conn);
 }
+
+#ifdef SQLITE_READER_ENABLED
+/* The article buffer is gone. Keep only the two IDs and any NoCeM copy
+ * on the paused connection until the writer confirms or fails. */
+void
+OvArticleDone(Connection *conn, char *msgid, int result)
+{
+    char logbuf[1024];
+
+    snprintf(logbuf, sizeof(logbuf), "%s sqlite-live %s", msgid,
+	result == 'O' ? "committed" : result == 'R' ? "refused" : "commit unconfirmed");
+    LogCmd(conn, result == 'O' ? '+' : '-', logbuf);
+    if (DRIncomingLogPat)
+	LogIncoming("%s %s %s", conn->co_Auth.dr_Host, result == 'O' ? "+" : "-", logbuf);
+    if (result != 'O') {
+
+	conn->co_Auth.dr_PostFailCount++;
+	if (result == 'R') {
+	    if (conn->co_Flags & COF_IHAVE)
+		MBLogPrintf(conn, &conn->co_TMBuf, "437 Overview refused\r\n");
+	    else
+		MBLogPrintf(conn, &conn->co_TMBuf, "439 %s Overview refused\r\n", conn->co_IHaveMsgId);
+	} else if (conn->co_Flags & COF_IHAVE) {
+	    MBLogPrintf(conn, &conn->co_TMBuf, "436 Overview unavailable\r\n");
+	} else {
+	    /* A 439 would permanently discard this TAKETHIS. */
+	    MBLogPrintf(conn, &conn->co_TMBuf, "400 Overview unavailable\r\n");
+	    NNTerminate(conn);
+	}
+    } else {
+	conn->co_Auth.dr_PostCount++;
+	if (conn->co_Flags & COF_IHAVE)
+	    MBLogPrintf(conn, &conn->co_TMBuf, "235\r\n");
+	else
+	    MBLogPrintf(conn, &conn->co_TMBuf, "239 %s\r\n", conn->co_IHaveMsgId);
+    }
+    zfreeStr(&conn->co_MemPool, &conn->co_IHaveMsgId);
+    int fetching = NocemFeedEnd(conn, result == 'O', msgid);
+    zfreeStr(&conn->co_MemPool, &msgid);
+    if (conn->co_OvBatch)
+	return;
+    if (TerminatePending)
+	MBFlush(conn, &conn->co_TMBuf);
+    else if (!fetching && conn->co_Func != NNTerminate)
+	NNCommand(conn);
+}
+#endif
 
 /* group already has a number in the list (an earlier name in Newsgroups) */
 static int
@@ -1069,7 +1143,7 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
      */
 
     if (foundXRef == 0 &&
-	(DOpts.ReaderXRefSlaveHost != NULL || activeArtEnd == LLONG_MAX)) {
+	(DOpts.ReaderXRefSlaveHost != NULL || (!DOpts.ReaderOverLive && activeArtEnd == LLONG_MAX))) {
 	const char *reason = (DOpts.ReaderXRefSlaveHost != NULL) ?
 	    "missing or invalid Xref locator in slave mode" :
 	    "local article numbering exhausted";
@@ -1082,6 +1156,12 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
 	return(0);
     }
 
+    /* Zero asks the writer to allocate inside the same transaction as
+     * the membership. Never publish SQLite watermarks in dactive.kp. */
+    if (DOpts.ReaderOverLive) {
+	KPDBUnlock(KDBActive, rec);
+	goto assigned;
+    }
     if (foundXRef == 0)
 	artNo = activeArtEnd + 1;
 
@@ -1132,6 +1212,7 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
 	KPDBWrite(KDBActive, group, "NB", aabegbuf, KP_LOCK_CONTINUE);	/* continuing lock */
     KPDBWrite(KDBActive, group, "NE", aaendbuf, KP_UNLOCK);		/* and unlock 	   */
 
+assigned:
     {
 	ArtNumAss *an = zalloc(&conn->co_MemPool, sizeof(ArtNumAss));
 	an->an_Next = *pan;

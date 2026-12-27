@@ -10,6 +10,7 @@
  */
 
 #include "defs.h"
+#include "overstore.h"
 
 Prototype void NNTPMode(Connection *conn, char **pptr);
 Prototype void NNTPIHave(Connection *conn, char **pptr);
@@ -119,6 +120,13 @@ NNTPIHave(Connection *conn, char **pptr)
 	}
 
 	conn->co_Flags &= ~(COF_IHAVE|COF_POST|COF_POSTTOOBIG|COF_POSTXREF);
+#ifdef SQLITE_READER_ENABLED
+	if (DOpts.ReaderOverLive && !OvWriterAvailable()) {
+	    MBLogPrintf(conn, &conn->co_TMBuf, "436 Overview unavailable\r\n");
+	    NNCommand(conn);
+	    return;
+	}
+#endif
 	conn->co_Flags |= COF_IHAVE;
 	MBLogPrintf(conn, &conn->co_TMBuf, "335\r\n");
 	NNAcceptArticleStart(conn, msgid);
@@ -137,6 +145,13 @@ NNTPCheck(Connection *conn, char **pptr)
     if (conn->co_Flags & COF_SERVER) {
 	if (strcmp(msgid, "<>") == 0)
 	    MBLogPrintf(conn, &conn->co_TMBuf, "438 %s\r\n", ReplyEcho(origmsgid));
+#ifdef SQLITE_READER_ENABLED
+	else if (DOpts.ReaderOverLive) {
+	    if (OvWriterAvailable() && OvWriterCheck(conn, msgid))
+		return;
+	    MBLogPrintf(conn, &conn->co_TMBuf, "431 %s\r\n", msgid);
+	}
+#endif
 	else
 	    MBLogPrintf(conn, &conn->co_TMBuf, "238 %s\r\n", msgid);
     } else {
@@ -183,6 +198,12 @@ NNTPTakeThis(Connection *conn, char **pptr)
 	    }
 	    snprintf(reply, sizeof(reply), "439 %.*s", (int)n, origmsgid);
 	    NNDiscardArticleStart(conn, reply);
+#ifdef SQLITE_READER_ENABLED
+	} else if (DOpts.ReaderOverLive && !OvWriterAvailable()) {
+	    /* Stop here. No following octet can be parsed as a command. */
+	    MBLogPrintf(conn, &conn->co_TMBuf, "400 Overview unavailable\r\n");
+	    NNTerminate(conn);
+#endif
 	} else
 	    NNAcceptArticleStart(conn, msgid);
     } else {
