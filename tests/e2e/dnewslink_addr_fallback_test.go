@@ -1075,9 +1075,9 @@ func TestDnewslinkSocketModeFailure(t *testing.T) {
 }
 
 // TestDnewslinkManyAddresses: every address the resolver returns is tried, however many.
-// "peer": the peer's name resolves to 127.0.0.2 ... 127.0.0.65 (64 addresses where nothing
-// listens: connection refused; Linux only, where all of 127/8 is loopback) and then 127.0.0.1,
-// where the peer listens. "bind": the bindaddress (-B) resolves to ::1 16 times and then
+// "peer": the peer's name resolves to ::1 64 times (nothing listens there: connection refused)
+// and then 127.0.0.1, where the peer listens; the order of the families is kept, so 127.0.0.1
+// is always tried last. "bind": the bindaddress (-B) resolves to ::1 16 times and then
 // 127.0.0.1, the peer is 127.0.0.1. Input: one queued entry, -t 5. Expected: the entry is
 // offered over 127.0.0.1 ("connected after 64 failed addresses"; with -B no "no local bind
 // address of family inet" line). Fails on 1266964b: the lists were cut at 64 peer and 16 bind
@@ -1090,11 +1090,8 @@ func TestDnewslinkManyAddresses(t *testing.T) {
 			var addrs []string
 			args := []string{"-d", "-N", "1", "-S", "0", "-b", "out.S%05d", "-P", strconv.Itoa(srv.Port()), "-t", "5"}
 			if tc == "peer" {
-				if runtime.GOOS != "linux" {
-					t.Skip("127.0.0.2 and up are loopback addresses on Linux only")
-				}
-				for i := 2; i <= 65; i++ {
-					addrs = append(addrs, fmt.Sprintf("127.0.0.%d", i))
+				for i := 0; i < 64; i++ {
+					addrs = append(addrs, "::1")
 				}
 				args = append(args, "-h", dualName)
 			} else {
