@@ -12,13 +12,15 @@ Try it on a test reader first. There is no way back that keeps the articles that
 
 ## Cutover
 
-The paths below are examples. Run all commands as the user that dreaderd runs as (news).
+The paths below are examples. Run the conversion and `doverwriter` as the user that dreaderd runs as (news). Start dreaderd as you always do.
 
-1. **Stop everything that changes the overview:** the feeds to this reader and the expiry jobs. The feeders must keep their queues.
+1. **Stop everything that changes the overview:** the feeds to this reader, the expiry jobs and group changes (`dgrpctl`, `dsyncgroups`). The feeders must keep their queues.
 
-   If `readernocem` is on, empty the NoCeM queue now. dreaderd cannot do it later. "Serve a verified snapshot" in [doverstore.md](doverstore.md) has the command (`dnocem -Q ... -r`). Then stop dreaderd.
+   If `readernocem` is on, empty the NoCeM queue now. dreaderd cannot do it later. "Serve a verified snapshot" in [doverstore.md](doverstore.md) has the command (`dnocem -Q ... -r`).
 
-   Make a backup of `dactive.kp`, `dexpire.ctl` and the group tree (`path_group`).
+   Then stop dreaderd, with or without NoCeM.
+
+   Make a backup of `dactive.kp`, `dexpire.ctl`, `diablo.config` and the group tree (`path_group`).
 
 2. **Convert the overview** with `doverstore.py convert` and check it with `doverstore.py verify`, as in [doverstore.md](doverstore.md). When a missing index is reported, find out why before you go on.
 
@@ -34,7 +36,9 @@ The paths below are examples. Run all commands as the user that dreaderd runs as
 
    If `init` was interrupted, remove the files in the directory that begin with `.dovs-` or `.dovb-`. If both `live.db` and `live.db.blocks` are there, they are complete: go on. If only one of them is there, remove it and run `init` again.
 
-5. **Start the writer** from your service manager, in the foreground. Keep its output, and let it restart on failure after a pause. "Retention" below explains the number of days.
+5. **Start the writer** from your service manager, in the foreground. Keep its output, and let it restart on failure after a pause.
+
+   **Read "Retention" below before the first start.** The writer deletes articles that are older than the number of days at once, also converted ones, and this cannot be undone.
 
    ```
    dbin/doverwriter serve /var/lib/news/private/live.db --retention-days 30
@@ -63,10 +67,10 @@ For two days after the conversion (counted from its `--as-of` time) the writer r
 
 | Where | What |
 |---|---|
-| Standard output of the writer, once a minute | a line `DOVS {...}` with the offers, commits (`batches`), accepted, refused and retried articles since the start |
+| Standard output of the writer, once a minute | a line `DOVS {...}` with counts since the start: `offers`, `batches` (offers that were handled together), `accepted`, `refused`, `retries` and `expired` |
 | Standard error of the writer | `slow overview commit`: saving took a second or more |
 | Standard error of the writer | `DOVS WAL paused` and `packing headers failed`: see "When something goes wrong" |
-| General log of dreaderd | `cannot use doverwriter`, with the reason, at most once a minute |
+| General log of dreaderd | `cannot use doverwriter`, with the reason, at most once a minute for each feed process |
 | Queue of `dnewslink` on the feeder | articles that wait. `dnewslink` can end with exit status 0 and still have some in its queue |
 | Disk | free space where the database is |
 
@@ -74,7 +78,7 @@ For two days after the conversion (counted from its `--as-of` time) the writer r
 
 **Feeds.** The writer gives out the article numbers. For each article it saves the header, the numbers in all groups and the cancels in one step and waits until they are on disk. Only then the feeder gets 235 or 239. If the writer is away or needs more than four seconds, the feeder gets 431 for CHECK or 436 for IHAVE, and a TAKETHIS connection ends with 400. The feeder then has to offer the article again. That is safe: the same article gets the same answer and no second number. Readers go on with what is saved.
 
-**The same Message-ID.** The writer keeps one article for each Message-ID. The same ID with another header, for example another Path, is refused with 439 or 437. It knows the newest 15 million articles, about a day of a full 1 Gbit/s feed. An older one would be stored again with a new number, so the history of the feeder has to keep it away. Converted articles can be there more than once, when the native overview had different headers for one Message-ID.
+**The same Message-ID.** The writer keeps one article for each Message-ID. The same ID with another header, for example another Path, is refused with 439 or 437. It knows the newest 15 million articles, about a day of a full 1 Gbit/s feed. An older one would be stored again with a new number, so the history of the feeder has to keep it away. When a crosspost was cancelled in one of its groups, the writer refuses it if it is offered again, as long as it knows the article. Converted articles can be there more than once, when the native overview had different headers for one Message-ID.
 
 **Numbers.** The first and last article numbers that readers see come from the database. `NB` and `NE` in `dactive.kp` stay as they were at the conversion. A long OVER reply can include changes that are saved while it is being sent.
 
@@ -82,7 +86,7 @@ For two days after the conversion (counted from its `--as-of` time) the writer r
 
 **Settings.** A change in `diablo.config` needs a restart of dreaderd. `drcmd status` and `drcmd shutdown` work.
 
-Use one writer for a database, on the same host as dreaderd. Update dreaderd and doverwriter together.
+Use one writer for a database, on the same host as dreaderd. There is no second copy and no failover. Update dreaderd and doverwriter together.
 
 ## Load and memory
 
@@ -99,7 +103,7 @@ The writer deletes old articles by itself, by the time they came in.
 
 ```
 dbin/doverwriter serve /var/lib/news/private/live.db --retention-days 30
-dbin/doverwriter serve /var/lib/news/private/live.db --retention-days 3650 --expire-ctl /etc/news/dexpire.ctl
+dbin/doverwriter serve /var/lib/news/private/live.db --retention-days 3650 --expire-ctl /news/dexpire.ctl
 dbin/doverwriter serve /var/lib/news/private/live.db --keep-all
 ```
 
@@ -115,7 +119,7 @@ A group is expired from its lowest number on. An article waits while a newer one
 
 The values `l` and `lx` in `dexpire.ctl` still hide articles from readers, as with the native overview.
 
-**Disk space.** Readers stop seeing a cancelled or expired article at once. Its place in the files is used again later, but the files do not get smaller. New headers wait in `live.db` and are packed into `live.db.blocks`, up to 128 of one group in a block. A quiet group is packed after about four hours. An old header can stay in its block until half of the block is old. When dreaderd takes its numbers from a master (xref slave mode), an article that comes late, with a number below the last packed one of a group, is not packed. Its header stays in `live.db`, for a crosspost in all its groups, until it expires or is cancelled.
+**Disk space.** Readers stop seeing a cancelled or expired article at once. Its place in the files is used again later, but the files do not get smaller. New headers wait in `live.db` and are packed into `live.db.blocks`, up to 128 of one group in a block. A quiet group is packed after about four hours. An old header can stay in its block until half of the block is old. The header of a cancelled article can also stay on the disk for a long time, and freed space is not wiped. When dreaderd takes its numbers from a master (xref slave mode), an article that comes late, with a number at or below the last packed one of a group, is not packed. Its header stays in `live.db`, for a crosspost in all its groups, until it expires or is cancelled.
 
 ## When something goes wrong
 
@@ -135,7 +139,7 @@ Up to about 24,576 is normal. If it is far above that and grows, make room on th
 
 **`the packed block of GROUP with the numbers ... is damaged`.** The writer finds this when it removes old or cancelled articles. It stops, and stops again at each start.
 
-1. Stop the feeds and dreaderd.
+1. Stop the feeds, dreaderd and the service of the writer, so that it does not start again by itself.
 2. Move `live.db`, `live.db.blocks` and their `-wal` and `-shm` files away. Keep them.
 3. Put back your last backup of both files. Without a backup convert the native overview again: `doverstore.py convert`, `verify`, then `doverwriter init`.
 4. Start the writer, then dreaderd, then the feeds. What came in since the backup or the conversion is missing, see below.
@@ -144,10 +148,10 @@ Up to about 24,576 is normal. If it is far above that and grows, make room on th
 
 ## Backup and restore
 
-**Backup.** Stop the feeds, then dreaderd, then the writer. Copy `live.db` and `live.db.blocks` together, with their `-wal` and `-shm` files if there are any. Keep `dactive.kp`, `dexpire.ctl` and `diablo.config` with them. The writer does not start with two files from different times.
+**Backup.** Stop the feeds, then dreaderd, then the writer. Copy `live.db` and `live.db.blocks` together, with their `-wal` and `-shm` files if there are any. Keep `dactive.kp`, `dexpire.ctl` and `diablo.config` with them. Never mix files of two backups: the writer notices only some of the mismatches.
 
-**Restore.** Put both files back while the writer and dreaderd are stopped. If you doubt the files, run `PRAGMA integrity_check` on both with `sqlite3` first.
+**Restore.** Put both files back, from the same backup, while the writer and dreaderd are stopped. If you doubt the files, run `PRAGMA integrity_check` on both with `sqlite3` first.
 
-All articles and cancels since the backup are missing then. The queue of the feeder does not have them any more, as they were answered. To get them back you need another record of them and the articles in the spool, and have to feed them again in the same order. They get a new time, so they expire later, and can get other numbers. Test this on a reader without users, and compare groups, numbers and crossposts before you open it.
+All articles and cancels since the backup are missing then, and articles that were cancelled or expired since then are back. The queue of the feeder does not have the missing ones any more, as they were answered. To get them back you need another record of them and the articles in the spool, and have to feed them again in the same order. Keep the normal feeds off until that is done: new articles would take the numbers. What you feed again gets a new time, so it expires later, and can get other numbers. Test this on a reader without users, and compare groups, numbers and crossposts before you open it.
 
-**Back to the native overview.** Stop everything, put back the native backup from step 1 and set `readeroverstore legacy`. What came in since the conversion is missing and would have to be fed again in the same way. Offer each article only once: native mode gives an article that comes twice two numbers.
+**Back to the native overview.** Stop everything, put back the native backup from step 1, `diablo.config` too, so that `readernocem` is on again if it was, and start dreaderd. `readeroverstore` must not be set, or be `legacy`. What came in since the conversion is missing and would have to be fed again in the same way. Articles that were cancelled since then are back. Offer each article only once: native mode gives an article that comes twice two numbers.

@@ -1,6 +1,9 @@
 /* Test-only entry points to the exact transaction and maintenance code.
  * The installed executable has no fault injection commands. */
 #define WRITER_TEST
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE	/* before the first include, as in doverwriter.c */
+#endif
 static int runBits = 12;	/* RUN_BITS=0: a new run for each article */
 #define RUN runBits
 static int stagingCap = 24576;
@@ -15,7 +18,7 @@ testRealloc(void *p, size_t n)
 #define realloc testRealloc
 #include "../../util/doverwriter.c"
 
-static int releases, deny, denyRead;
+static int releases, deny, denyRead, denyDates;
 static const char *crashAt;
 
 static void
@@ -111,6 +114,8 @@ gate(void *arg, int op, const char *name, const char *detail,
     (void)database;
     (void)trigger;
     if (denyRead && op == SQLITE_READ && !strcmp(name, "newsgroup"))
+	return SQLITE_DENY;
+    if (denyDates && op == SQLITE_UPDATE && !strcmp(name, "gret"))
 	return SQLITE_DENY;
     if (op == SQLITE_SAVEPOINT && !strcmp(name, "RELEASE") && !strcmp(detail, "offer"))
 	++releases;
@@ -265,8 +270,10 @@ main(int argc, char **argv)
 	}
     } else if (!strcmp(mode, "in-turn")) {
 	/* One process: each offer in a commit of its own, argv[4] seconds apart,
-	 * or at the times in TIMES. */
+	 * or at the times in TIMES. The clock check of offer FAIL_CHECK fails. */
 	char *times = getenv("TIMES");
+	int failCheck = getenv("FAIL_CHECK") ? atoi(getenv("FAIL_CHECK")) : -1;
+	if (failCheck >= 0 && sqlite3_set_authorizer(db, gate, argv[2]) != SQLITE_OK) return 1;
 	while (fread(prefix, 1, 4, stdin) == 4) {
 	    size_t n = unpack(prefix, 4);
 	    Offer o = { .len = n, .body = n ? malloc(n) : NULL };
@@ -274,7 +281,9 @@ main(int argc, char **argv)
 	    int steps = 0;
 	    if (times)
 		now = strtoll(times, &times, 10);
+	    denyDates = failCheck-- == 0;
 	    clockCheck(now);
+	    denyDates = 0;
 	    for (size_t i = 0; i < sizeof(cache)/sizeof(cache[0]) && cache[i].stmt; ++i)
 		sqlite3_stmt_status(cache[i].stmt, SQLITE_STMTSTATUS_VM_STEP, 1);
 	    try(&o, 1, now, now);

@@ -1880,6 +1880,8 @@ clockCheck(Number now)
 	failed = 0;
 	SQL("UPDATE gret SET next_due=min(next_due,?)", INT(now+86400));
 	resetRow();
+	if (failed)	/* again at the next check */
+	    return;
     }
     last = now;
 }

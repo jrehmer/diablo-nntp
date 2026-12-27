@@ -953,6 +953,17 @@ class Live(unittest.TestCase):
         res = self.invoke("in-turn", 0, 0, [article(b"<o%d@test.invalid>" % i, (b"G0 b",)) for i in range(3)], env=env)
         self.assertEqual((res.stdout, self.numbers()), (b"OOO", []))
 
+    def test_clock_set_back_when_the_update_fails_once(self):
+        # As above, but the first check after the change fails. The clock runs on, and the next check does it.
+        t, day = 2_000_000_000, 86400
+        env = self.days("*:x3\n")
+        for n, at in (1, t), (2, t - 20*day):
+            self.assertEqual(self.commit([article(b"<b%d@test.invalid>" % n, (b"G%d a" % n,))], at, env=env), [b"O"])
+        env.update(TIMES="%d %d %d %d" % (t, t - 10*day, t - 10*day + 3600, t - 9*day + 7200), FAIL_CHECK="1")
+        res = self.invoke("in-turn", 0, 0, [article(b"<o%d@test.invalid>" % i, (b"G0 b",)) for i in range(4)], env=env)
+        self.assertEqual(res.stderr.count(b"not authorized"), 1, res.stderr)
+        self.assertEqual((res.stdout, self.numbers()), (b"OOOO", []))
+
     def test_cancel_after_the_clock_was_set_back(self):
         # 1 came with the clock almost a day ahead and holds 2 back. 3 is newer and has the earlier date.
         # After the cancel of 1 number 2 is due at once.
