@@ -27,8 +27,9 @@ def span(jobs):
 
 
 def results(repo, job, worker=None):
+    """The result of each test in the log, and whether the job passed."""
     if (job['status'] != 'completed' or job['conclusion'] in ('cancelled', 'timed_out', 'skipped')
-            or (worker is None and job['conclusion'] != 'success')):
+            or (worker is None and job['conclusion'] not in ('success', 'failure'))):
         sys.exit(f"{job['name']}: {job['status']} / {job['conclusion']}")
     # GitHub can concatenate log chunks with a BOM before another timestamp.
     log = api(repo, f"jobs/{job['id']}/logs").replace('\ufeff', '')
@@ -37,7 +38,7 @@ def results(repo, job, worker=None):
     # decides the comparison, including failures before the test binary ran.
     if worker is None:
         passed = 'run-shards: all parts passed' in lines
-        failed = False
+        failed = job['conclusion'] == 'failure'
     else:
         prefix = f'quick trial: {worker} '
         passed = any(line.startswith(prefix + 'PASS, parallel ') for line in lines)
@@ -57,11 +58,11 @@ def results(repo, job, worker=None):
         print(f"{job['name']}: FAIL", file=sys.stderr)
         for name in failures:
             print(f"  {name}", file=sys.stderr)
-        return None
+        return found, False
     if not passed or not found:
         sys.exit(f"{job['name']}: missing successful completion marker or results")
     print(f"{job['name']}: {len(found)} results in {span([job])}s")
-    return found
+    return found, True
 
 
 def main():
@@ -94,26 +95,30 @@ def main():
     n = len(workers)
     if len(controls) != 1 or not n or set(workers) != {(i+1, n) for i in range(n)}:
         sys.exit('need one control and all workers from this attempt')
-    original = results(args.repo, controls[0])
+    original, good = results(args.repo, controls[0])
     trial = {}
-    failed = False
     for (i, total), job in sorted(workers.items()):
-        part = results(args.repo, job, f'{i}/{total}')
-        if part is None:
-            failed = True
-            continue
+        part, passed = results(args.repo, job, f'{i}/{total}')
+        good &= passed
         duplicate = trial.keys() & part.keys()
         if duplicate:
             sys.exit('multiple workers ran ' + ', '.join(sorted(duplicate)))
         trial.update(part)
-    if failed or original is None:
-        sys.exit(1)
+    if not good:
+        # A job that failed can lack tests: compare those that both ran.
+        both = original.keys() & trial.keys()
+        print(f'Not a pair: {len(both)} results on both sides, '
+              f'{len(original.keys() ^ trial.keys())} on one side only')
+        original = {name: original[name] for name in both}
+        trial = {name: trial[name] for name in both}
     different = [name for name in sorted(original.keys() | trial.keys())
                  if original.get(name) != trial.get(name)]
     for name in different:
         print(f"{name}: {original.get(name, 'missing')} -> {trial.get(name, 'missing')}")
     if different:
         sys.exit(f'{len(different)} differences')
+    if not good:
+        sys.exit(1)
     counts = Counter(original.values())
     top = sum('/' not in name for name in original)
     print(f"Match: {top} top-level, {len(original)-top} nested, "
@@ -121,6 +126,9 @@ def main():
     print(f"Start to finish including builds: control {span(controls)}s, "
           f"trial {span(workers.values())}s, "
           f"extra runner time {sum(span([w]) for w in workers.values())}s")
+    begin = {'started_at': run['run_started_at'], 'completed_at': run['run_started_at']}
+    print(f"From the start of the run, with the wait for a runner: "
+          f"control {span([begin, *controls])}s, trial {span([begin, *workers.values()])}s")
 
 
 if __name__ == '__main__':

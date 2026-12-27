@@ -150,7 +150,9 @@ jobs:
     needs: mode
     if: needs.mode.outputs.full == 'false' && (github.event_name == 'pull_request' || github.event_name == 'push')
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # More than the limits of all steps together: the limit of the job would
+    # end it red and without a report.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -161,12 +163,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
         continue-on-error: true
+        timeout-minutes: 3
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         id: go
         if: steps.checkout.outcome == 'success'
         continue-on-error: true
+        timeout-minutes: 4
         with:
           go-version-file: tests/e2e/go.mod
           cache-dependency-path: tests/e2e/go.sum
@@ -174,6 +178,7 @@ jobs:
         id: peers
         if: steps.go.outcome == 'success'
         continue-on-error: true
+        timeout-minutes: 1
         run: |
           printf '%s\n' \
             '127.0.0.2 peer.e2e.test' '127.0.0.3 peer3.e2e.test' \
@@ -184,16 +189,17 @@ jobs:
         id: build
         if: steps.peers.outcome == 'success'
         continue-on-error: true
+        timeout-minutes: 8
         run: sudo E2E_SQLITE_READER="$E2E_SQLITE_READER" E2E_FAKE_SENDMAIL=1 E2E_NO_CANLOCK=0 E2E_NETREMOTE=0 tests/e2e/ci/build-on-host
       - name: Build log
         if: steps.build.outcome != 'skipped'
         continue-on-error: true
+        timeout-minutes: 1
         run: if [ -f build.log ]; then cat build.log; fi
       - name: Test
         id: test
         if: steps.build.outcome == 'success'
         continue-on-error: true
-        # below the limit of the job, which would end it red
         timeout-minutes: 20
         working-directory: tests/e2e
         env:
@@ -215,10 +221,11 @@ jobs:
           fi
           # Seven independent reload checks can wait for the same minute
           # boundary even on a runner with fewer CPUs.
-          ./ci/run-shards ./e2e.test --worker "$WORKER/$TOTAL" 20 -test.parallel=8 -test.v -test.count=1 -test.timeout=1200s
+          ./ci/run-shards ./e2e.test --worker "$WORKER/$TOTAL" 20 -test.parallel=8 -test.v -test.count=1
       - name: Report trial failure
         if: ${{ !cancelled() && steps.test.outcome != 'success' }}
         continue-on-error: true
+        timeout-minutes: 1
         env:
           STAGE: ${{ steps.build.outcome == 'success' && 'test' || steps.build.outcome == 'failure' && 'build' || 'setup' }}
         run: |

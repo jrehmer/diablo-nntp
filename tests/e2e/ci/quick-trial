@@ -8,9 +8,13 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 import time
 
 HERE = Path(__file__).resolve().parent
+# Seconds for the parallel parts, and again for the serial one. Both, the build of
+# the test binary and the report fit in the limit of the Test step (20 minutes).
+LIMIT = 480
 RESULT = re.compile(r'^--- (PASS|SKIP|FAIL): (Test\S+) \(([\d.]+)s\)$')
 
 
@@ -65,8 +69,10 @@ def run(binary, flags, names):
     start = time.monotonic()
     opened, results, log = {}, {}, []
     selector = '^(' + '|'.join(names) + ')$'
-    with subprocess.Popen([binary, '-test.run', selector, *flags], stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True, errors='replace') as proc:
+    proc = subprocess.Popen([binary, '-test.run', selector, *flags, f'-test.timeout={LIMIT}s'],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+
+    def read():
         for line in proc.stdout:
             log.append(line)
             if line.startswith('=== RUN   Test') and '/' not in line:
@@ -79,12 +85,25 @@ def run(binary, flags, names):
                     results[None] = None
                 else:
                     results[name] = (outcome, time.monotonic() - opened[name], seconds)
+
+    # At its limit the test binary names the tests that still run, and ends. If it
+    # does not, or a program it started keeps the pipe open, go on with what is there.
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    try:
+        proc.wait(LIMIT + 30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    reader.join(10)
+    if reader.is_alive():
+        log.append('quick trial: the output did not end with the test binary\n')
+        results[None] = None
     ok = (proc.returncode == 0 and set(results) == set(names)
           and all(row[0] != 'FAIL' for row in results.values()))
     if not ok:
         log.append(f'quick trial: exit {proc.returncode}, missing {sorted(set(names)-set(results))}\n')
-    results.pop(None, None)
-    return ok, time.monotonic() - start, results, ''.join(log)
+    return ok, time.monotonic() - start, {n: r for n, r in list(results.items()) if n}, ''.join(list(log))
 
 
 def main(binary, pair, count, flags):
