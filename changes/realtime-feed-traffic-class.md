@@ -1,1 +1,0 @@
-- `dspoolout` now passes a feed's IP Type of Service (`settos`) to the realtime `dnewslink` as well as to batch runs. The `-n -v` preview shows the same `-Q` option (D-349).
