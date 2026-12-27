@@ -735,6 +735,15 @@ main(int ac, char **av)
 
     cdinit();
 
+    /* for shuffleAddrs(): dnewslinks started together need other seeds */
+    {
+	struct timeval tv;
+
+	gettimeofday(&tv, NULL);
+	srandom((unsigned int)tv.tv_sec ^ ((unsigned int)tv.tv_usec << 10) ^
+					((unsigned int)getpid() * 100));
+    }
+
     Stats = (FeedStats *)malloc(sizeof(FeedStats));
     if (Stats == NULL) {
 	logit(LOG_CRIT, "Unable to malloc stats memory");
@@ -1981,8 +1990,9 @@ setSocketOptions(int fd)
  * Connecting to the peer (D-341).
  *
  * Every connectTo() looks the peer's name up again and tries each of its
- * addresses once, in the resolver's order, the address of the last
- * connection that worked first while it is still listed; when the lookup
+ * addresses once, in random order within each family (shuffleAddrs()), the
+ * address of the last connection that worked first while it is still
+ * listed; when the lookup
  * fails after such a connection, that address alone (and the bindaddress's
  * addresses of then).  One connect()
  * may take ConnectWait() seconds, so an address that does not answer at all
@@ -2136,6 +2146,39 @@ lookupAddrs(const char *name, int port, int passive, PeerAddr **list, const char
     }
     *list = pa;
     return(n);
+}
+
+/*
+ * shuffleAddrs() - put the n addresses of pa in random order within each
+ * family, so that the dnewslinks of a peer with several addresses spread
+ * over them: a resolver may return them in the same order every time.
+ * An address only changes places with one of its own family, so IPv6 or
+ * IPv4 comes first as the resolver says (RFC 6724).
+ */
+static void
+shuffleAddrs(PeerAddr *pa, int n)
+{
+    int i;
+
+    for (i = n - 1; i > 0; --i) {
+	PeerAddr tmp;
+	int same = 0;	/* addresses of pa[i]'s family in pa[0..i] */
+	int pick;
+	int j;
+
+	for (j = 0; j <= i; ++j) {
+	    if (pa[j].pa_Family == pa[i].pa_Family)
+		++same;
+	}
+	pick = random() % same;
+	for (j = 0; j < i; ++j) {
+	    if (pa[j].pa_Family == pa[i].pa_Family && pick-- == 0)
+		break;
+	}
+	tmp = pa[i];	/* j is i when the last of them was picked */
+	pa[i] = pa[j];
+	pa[j] = tmp;
+    }
 }
 
 static int
@@ -2445,6 +2488,7 @@ connectTo(const char *hostName, const char *serviceName, int defPort)
 	    dl_logit("hostname lookup failure: %s:%d: %s", hostName, defPort, why);
 	    continue;
 	}
+	shuffleAddrs(pa, n);
 	if (OutboundIpName != NULL) {
 	    nba = lookupAddrs(OutboundIpName, 0, 1, &ba, &why);
 	    if (nba < 0 && HaveSaved && SavedNba > 0 &&
