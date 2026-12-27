@@ -3,6 +3,8 @@
 #define WRITER_TEST
 static int runBits = 12;	/* RUN_BITS=0: a new run for each article */
 #define RUN runBits
+static int stagingCap = 24576;
+#define STAGING_CAP stagingCap
 #include "../../util/doverwriter.c"
 
 static int releases, deny, denyRead;
@@ -162,7 +164,23 @@ main(int argc, char **argv)
     stepHook = onStep;
     if (!owner(argv[1]))
 	return 1;
-    if (!strcmp(mode, "policy")) {
+    if (!strcmp(mode, "staged-cap")) {
+	/* All articles but the last one expire. With one header left, staging
+	 * is far below the cap of argv[4]: a pack of a busy feed takes none. */
+	stagingCap = atoi(argv[4]);
+	while (fread(prefix, 1, 4, stdin) == 4) {
+	    size_t n = unpack(prefix, 4);
+	    if (!n || n > MAX_BODY || count >= COMMIT) return 1;
+	    offers[count].len = n;
+	    if (!(offers[count].body = malloc(n)) || fread(offers[count].body, 1, n, stdin) != n) return 1;
+	    ++count;
+	}
+	if (count < 2) return 1;
+	try(offers, count-1, now, 0);
+	if (expireBatch(now+1, RETIRE, &more) != count-1) return 1;
+	try(offers+count-1, 1, now+2, 0);
+	printf("%d %lld\n", packPass(0, now+2), (long long)staged);
+    } else if (!strcmp(mode, "policy")) {
 	if (!scalar(db, "PRAGMA synchronous", "2") ||
 	    !scalar(db, "PRAGMA journal_mode", "wal") ||
 	    !scalar(db, "PRAGMA page_size", "4096") ||

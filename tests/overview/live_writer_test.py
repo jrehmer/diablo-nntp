@@ -726,6 +726,12 @@ class Live(unittest.TestCase):
                 self.assertIsNotNone(hdr, f"missing header for #{n}")
                 self.assertIn(b"<f2-%d@test.invalid>" % n, hdr)
 
+    def test_expired_headers_do_not_count_as_staged(self):
+        offers = [article(b"<sc%d@test.invalid>" % i, (b"G0 a",)) for i in range(41)]
+        result = self.invoke("staged-cap", 1000, 20, offers)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split(), [b"0", b"1"])
+
     def test_wide_commits_pack_by_article_count(self):
         # 25 commits of 1,024 articles (25,600 total) must trigger packing
         # during the feed rather than waiting 32 commits and leaving staging unbounded.

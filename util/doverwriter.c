@@ -37,7 +37,9 @@
 #define PACK_MIN 32		/* minimum staged headers per group to pack when idle */
 #define PACK_AGE (4 * 3600)	/* pack a quiet group once its oldest staged row is this old */
 #define TRIM_PASS 16		/* max partially expired blocks rewritten in one purge pass */
+#ifndef STAGING_CAP
 #define STAGING_CAP 24576	/* keep staging (~24 MB) well inside live.db's 128 MB cache */
+#endif
 #ifndef RUN
 #define RUN 12			/* 2^12 articles have their keys in a new run */
 #endif
@@ -841,6 +843,10 @@ packPass(int mode, Number now)
     while (more && addTodo(todo, &ntodo, &est, capG, 2048, col(0), col(1)))
 	more = sqlite3_step(row) == SQLITE_ROW;
     resetRow();
+    /* staged has not heard of headers that a cancel or expiry took away */
+    if (mode != 1 && staged > STAGING_CAP &&
+	SQL("SELECT count(*) FROM staging WHERE keep=0"))
+	staged = col(0);
     if (mode != 1 && staged > STAGING_CAP) {
 	/* Advance min(first_aid) so prefix deletion frees whole staging pages. */
 	more = SQL("SELECT id,n FROM unp ORDER BY first_aid ASC LIMIT 64");
