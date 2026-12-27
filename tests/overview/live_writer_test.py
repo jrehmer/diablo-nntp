@@ -937,6 +937,39 @@ class Live(unittest.TestCase):
         self.expire(t + 40*day, env=env)
         self.assertEqual(self.numbers(), [3])
 
+    def cancel(self, name, mid, number, group=b"a"):
+        with closing(sqlite3.connect(self.path)) as db:
+            digest = db.execute("SELECT hex(digest) FROM article WHERE message_id=?", (mid,)).fetchone()[0].encode()
+        return article(name, (b"C%d " % number + group + b" " + digest + b" " + mid,))
+
+    def test_cancel_after_the_clock_was_set_back(self):
+        # 1 came with the clock almost a day ahead and holds 2 back. 3 is newer and has the earlier date.
+        # After the cancel of 1 number 2 is due at once.
+        env = self.days("*:x3\n")
+        t, day = 2_000_000_000, 86400
+        for n, at in (1, t + 9*day//10), (2, t - 2*day):
+            self.assertEqual(self.commit([article(b"<s%d@test.invalid>" % n, (b"G%d a" % n,))], at, env=env), [b"O"])
+        res = self.invoke("in-turn", t, 55*day//100, [
+            article(b"<sweep@test.invalid>", (b"G0 b",)), article(b"<s3@test.invalid>", (b"G3 a",)),
+            self.cancel(b"<cancel@test.invalid>", b"<s1@test.invalid>", 1)], env=env)
+        self.assertEqual((res.stdout, self.numbers()), (b"OOO", [3]))
+
+    def test_cancel_does_not_read_a_group_ahead_of_the_clock(self):
+        # One look at the whole group, then not again for each cancel, but on the next day.
+        env = self.days("*:x3\n")
+        t, day = 2_000_000_000, 86400
+        self.assertEqual(self.commit([article(b"<g%d@test.invalid>" % i, (b"G0 a",)) for i in range(1, 1001)],
+                                     t + 365*day, env=env), [b"O"] * 1000)
+        cancels = [self.cancel(b"<c%d@test.invalid>" % n, b"<g%d@test.invalid>" % n, n) for n in range(1, 5)]
+        res = self.invoke("in-turn", t, 60, [article(b"<sweep@test.invalid>", (b"G0 b",)), *cancels], env=env)
+        steps = [int(n) for n in res.stderr.split()]
+        self.assertEqual(res.stdout, b"OOOOO")
+        self.assertGreater(steps[0], 2500)
+        self.assertLess(max(steps[1:]), 1500)
+        res = self.invoke("in-turn", t, day + 60, [article(b"<day%d@test.invalid>" % i, (b"G0 b",)) for i in range(2)], env=env)
+        self.assertGreater(min(int(n) for n in res.stderr.split()), 2500)
+        self.assertEqual(self.numbers(), list(range(5, 1001)))
+
     def test_article_that_was_ahead_too_at_the_first_look(self):
         # 2 is two days ahead of the first sweep and due at the second one, in the same process.
         env = self.days("*:x3\n")

@@ -746,13 +746,15 @@ mergeRuns(Number before)
 }
 
 static void
-removeMembership(Number group, Number number, Number article)
+removeMembership(Number group, Number number, Number article, Number now)
 {
-    /* the article that the next expiry of the group waits for: look again */
-    if (useExpireCtl)
-	SQL("UPDATE gret SET next_due=0 WHERE id=?1 AND next_due-ret="
-	    "(SELECT received FROM membership WHERE group_id=?1 AND number=?2)", INT(group), INT(number));
     SQL("DELETE FROM membership WHERE group_id=? AND number=?", INT(group), INT(number));
+    /* The article can have held others back: look again now. When the first
+     * one is ahead of the clock that could read the whole group for each
+     * cancel: then within the day, as retireGroups() does. */
+    if (useExpireCtl)
+	SQL("UPDATE gret SET next_due=CASE WHEN (SELECT received FROM membership WHERE group_id=?1 "
+	    "ORDER BY number LIMIT 1)>?2 THEN min(next_due,?2) ELSE 0 END WHERE id=?1", INT(group), INT(now+86400));
     SQL("UPDATE article SET request=x'',digest=CASE WHEN EXISTS (SELECT 1 FROM membership "
 	"WHERE article_id=?1) THEN digest ELSE x'' END WHERE id=?1", INT(article));
     SQL("DELETE FROM staging WHERE article_id=?1 AND NOT EXISTS (SELECT 1 FROM membership WHERE article_id=?1)", INT(article));
@@ -1476,7 +1478,7 @@ cancel(const Cancel *c, Number now)
 	Number group = col(1), article = col(2);
 	if (!equalColumn(c->digest, 64))
 	    return 'T';
-	removeMembership(group, c->number, article);
+	removeMembership(group, c->number, article, now);
     }
     return failed ? 'T' : 'O';
 }

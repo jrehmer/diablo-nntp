@@ -260,7 +260,13 @@ main(int argc, char **argv)
 	    size_t n = unpack(prefix, 4);
 	    Offer o = { .len = n, .body = n ? malloc(n) : NULL };
 	    if (!n || !o.body || fread(o.body, 1, n, stdin) != n) return 1;
+	    int steps = 0;
+	    for (size_t i = 0; i < sizeof(cache)/sizeof(cache[0]) && cache[i].stmt; ++i)
+		sqlite3_stmt_status(cache[i].stmt, SQLITE_STMTSTATUS_VM_STEP, 1);
 	    try(&o, 1, now, now);
+	    for (size_t i = 0; i < sizeof(cache)/sizeof(cache[0]) && cache[i].stmt; ++i)
+		steps += sqlite3_stmt_status(cache[i].stmt, SQLITE_STMTSTATUS_VM_STEP, 0);
+	    fprintf(stderr, "%d\n", steps);
 	    putchar(o.result);
 	    free(o.body);
 	    now += atoll(argv[4]);
