@@ -54,11 +54,13 @@ func logWithin(s *Site, d time.Duration, text string) bool {
 
 // filterShimSource is an LD_PRELOAD shim for diablo. While the file exists, $FILTERSHIM.wall puts
 // the wall clock (time()) ahead by the seconds in it, $FILTERSHIM.mono does the same with
-// CLOCK_MONOTONIC (-100: it stands at 100), and $FILTERSHIM.nonblock makes fcntl(F_SETFL, O_NONBLOCK) fail.
+// CLOCK_MONOTONIC (-100: it stands at 100), $FILTERSHIM.nonblock makes fcntl(F_SETFL, O_NONBLOCK) fail,
+// and $FILTERSHIM.intr interrupts each poll() for input on one descriptor after a second without any.
 const filterShimSource = `#define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -74,6 +76,7 @@ const filterShimSource = `#define _GNU_SOURCE
 
 typedef int (*fcntl_fn)(int, int, ...);
 typedef int (*gettime_fn)(clockid_t, struct timespec *);
+typedef int (*poll_fn)(struct pollfd *, nfds_t, int);
 #define gettime(id, ts) ((gettime_fn)dlsym(RTLD_NEXT, GETTIME_NAME))(id, ts)
 
 /* the number in $FILTERSHIM<ext>, 0 when there is no such file */
@@ -116,6 +119,21 @@ time(time_t *p)
 	*p = now.tv_sec;
     errno = e;
     return(now.tv_sec);
+}
+
+int
+poll(struct pollfd *p, nfds_t n, int ms)
+{
+    poll_fn real = (poll_fn)dlsym(RTLD_NEXT, "poll");
+    int r;
+
+    if (n != 1 || p->events != POLLIN || ms <= 1000 || shim(".intr") == 0)
+	return(real(p, n, ms));
+    if ((r = real(p, n, 1000)) == 0) {
+	errno = EINTR;
+	r = -1;
+    }
+    return(r);
 }
 
 static int
@@ -490,6 +508,78 @@ done
 			if d := time.Since(start); d > 12*time.Second {
 				t.Errorf("four articles took %.1f s, want about 5 s: the master waits for the end of each answer", d.Seconds())
 			}
+		})
+	}
+}
+
+// TestFilterRestWait (D-663): an external filter does not end the line of its first answer, and diablo waits for
+// the rest before it sends the next article: 5 s in all.
+//   - "one more part": one more byte comes after 3 s, and no line end. The second article must reach the
+//     filter within 7.5 s. With 5 s for each part it took 8 s.
+//   - "interrupted": nothing comes, and a preloaded library interrupts the wait each second. Within 7.5 s too.
+//     When each interrupt began the 5 s again, the wait went on until the 60 s for the article were over.
+//   - "one read": nothing comes in the 5 s. The rest comes with the second article, together with the first
+//     part of the next answer, "5 tail\n33", and the end of that one a second later. The second article goes to
+//     both feeds. The third one, a spam, must get its own verdict: diablo has to wait for a rest again, as
+//     the line feed in the middle shows that the filter ends its lines. It took "5 ham" for the verdict.
+//   - "two reads": the same, with a pause after the line feed.
+func TestFilterRestWait(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second string
+		tail                bool // the second answer has the rest of the first one in it
+	}{
+		{"one more part", `printf 43; sleep 3; printf 5`, `echo "$ans"`, false},
+		{"interrupted", `printf 435`, `echo "$ans"`, false},
+		{"one read", `printf 43`, `printf '5 tail\n33'; : > @home@/filter.part; sleep 1; echo "5 ham"`, true},
+		{"two reads", `printf 43`, `printf '5 tail\n'; sleep 0.5; printf 33; : > @home@/filter.part; sleep 1; echo "5 ham"`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, set := filterShim(t)
+			s := filterSite(t, `#!/bin/sh
+cr=$(printf '\r')
+ans=335 n=0
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> @home@/filter.log
+    case "$line" in
+    "Subject: spam$cr") ans=435 ;;
+    ".$cr") n=$((n+1))
+        case $n in 1) `+tc.first+` ;; 2) `+tc.second+` ;; *) echo "$ans" ;; esac
+        ans=335 ;;
+    esac
+done
+`, "", nil, env...)
+			if tc.name == "interrupted" {
+				set("intr", 1)
+			}
+			sent := func(n int) func() bool {
+				return func() bool {
+					b, _ := os.ReadFile(filepath.Join(s.Dir, "filter.log"))
+					return strings.Count(string(b), "\n.\r\n") >= n
+				}
+			}
+			p := s.Peer(t)
+			ids := []string{msgID(t), msgID(t), msgID(t)}
+			injectOnConn(p, ids[0], newArticle(ids[0], "e2e.test", "spam", "body"))
+			injectOnConn(p, ids[1], newArticle(ids[1], "e2e.test", "ham", "body"))
+			if !outqWithin(10*time.Second, sent(1)) {
+				t.Fatal("the filter did not get the first article")
+			}
+			start := time.Now()
+			if !outqWithin(20*time.Second, sent(2)) {
+				t.Fatalf("the filter did not get the second article within 20 s\n%s", generalLog(s))
+			}
+			if d := time.Since(start); d > 7500*time.Millisecond {
+				t.Errorf("the second article reached the filter %.1f s after the first, want about 5 s", d.Seconds())
+			}
+			if tc.tail && !outqWithin(10*time.Second, func() bool {
+				_, err := os.Stat(filepath.Join(s.Dir, "filter.part"))
+				return err == nil
+			}) {
+				t.Fatal("the filter did not answer the second article")
+			}
+			injectOnConn(p, ids[2], newArticle(ids[2], "e2e.test", "spam", "body"))
+			filterJudged(t, s, ids, []bool{false, true, false}, []bool{true, tc.tail, true}, 3)
 		})
 	}
 }

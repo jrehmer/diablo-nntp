@@ -156,7 +156,7 @@ readAnswer(void)
 
     if (n > 0 && filter_abuf[n - 1] == '\n')
 	filter_open_line = 0;
-    else if (n > 0 && filter_open_line == 0)
+    else if (n > 0 && (filter_open_line == 0 || memchr(filter_abuf, '\n', n) != NULL))
 	filter_open_line = 1;
     return(n);
 }
@@ -165,27 +165,29 @@ readAnswer(void)
  * What the filter has sent before an article goes out is no answer to it, but
  * the rest of an earlier one that came in parts, or a second line (D-663).
  * If the last answer did not end its line (filter_open_line 1), wait for the
- * rest.  If none comes, the filter may send no line ends: -1, wait no more
- * until one comes.
+ * rest, FILTER_REST_WAIT seconds in all.  If the line has no end then, the
+ * filter may send no line ends: -1, wait no more until one comes.
  */
 static void
 dropOldAnswer(time_t end)
 {
     struct pollfd pfd;
+    time_t rest = filterNow() + FILTER_REST_WAIT;
     time_t left;
     int r;
 
+    if (rest > end)
+	rest = end;
     pfd.fd = filter_fd_stdout;
     pfd.events = POLLIN;
-    while ((left = end - filterNow()) > 0) {
-	if (left > FILTER_REST_WAIT)
-	    left = FILTER_REST_WAIT;
-	r = poll(&pfd, 1, (filter_open_line > 0) ? (int)left * 1000 : 0);
-	if (r == 0 && filter_open_line > 0)
-	    filter_open_line = -1;
+    do {
+	left = (filter_open_line > 0) ? rest - filterNow() : 0;
+	r = poll(&pfd, 1, (left > 0) ? (int)left * 1000 : 0);
 	if (r == 0 || (r < 0 && errno != EINTR) || (r > 0 && readAnswer() <= 0))
-	    return;
-    }
+	    break;
+    } while (filterNow() <= rest);
+    if (filter_open_line > 0)
+	filter_open_line = -1;
 }
 
 void

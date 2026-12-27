@@ -878,6 +878,7 @@ TestFilterLabelsGrouprefLimits 0.05
 TestFilterUnreadArticlesJudged 5.52
 TestFilterHangs 63.24
 TestFilterNotNonblocking 1
+TestFilterRestWait 9
 TestFilterAnswerInParts 6.5
 TestGeneralLogNotWritable 0.03
 TestGroupCreateCheckgroupsMeanwhileControl 0.28
