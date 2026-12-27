@@ -478,22 +478,26 @@ func TestFilterNotNonblocking(t *testing.T) {
 //   - sends an answer in two parts, "43" and 0.3 s later "5 text", while the next article waits already;
 //   - sends a second line after the answer (the next article comes after that);
 //   - sends no line end, or a NUL behind the line end, in the same write or 0.3 s later in one of its
-//     own. diablo waits 5 s for the rest of the first answer, and not again: all four are judged
+//     own. diablo waits 5 s for the rest of the first answer, and not again: the filter has all four
 //     within 12 s;
+//   - sends the NUL only when the next article comes. It counts as the answer to that article, so only the
+//     time is checked: again 12 s;
 //   - sends the rest of the first answer only when the next article comes, after those 5 s. It counts for
 //     that article, which goes to both feeds. The third one comes when all is sent, and for the rest of
 //     its answer diablo must wait again.
 //
-// All but "no line end" and "NUL behind it" fail before the fix: the rest is taken for the answer to the next article, which
-// goes to both feeds then, and later articles get the verdict of an earlier one.
+// All but "no line end", "NUL behind it" and "late NUL" fail before the fix: the rest is taken for the answer to
+// the next article, which goes to both feeds then, and later articles get the verdict of an earlier one.
 func TestFilterAnswerInParts(t *testing.T) {
 	// whole: the articles that wait until the answers before them are there
 	for _, tc := range []struct{ name, answer, whole string }{
 		{"two parts", `printf %s "${ans%?}"; sleep 0.3; echo "5 text"`, ""},
 		{"second line", `echo "$ans"; sleep 0.3; echo "a second line"`, "123"},
 		{"no line end", `printf %s "$ans"`, ""},
-		{"NUL behind it", `printf '%s\n\000' "$ans"`, ""},
+		// one write: the printf of bash makes two of it, and the NUL can miss the wait then
+		{"NUL behind it", `printf '%s\n\000' "$ans" > @home@/answer; cat @home@/answer`, ""},
 		{"NUL in its own write", `echo "$ans"; sleep 0.3; printf '\000'`, "123"},
+		{"late NUL", `echo "$ans"; read -r line; printf '\000'`, ""},
 		{"late part", `printf %s "${ans%?}"; [ -s @home@/filter.done ] && sleep 0.3 || read -r line; echo "5 text"`, "2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -522,9 +526,15 @@ done
 				ids = append(ids, msgID(t))
 				injectOnConn(p, ids[i], newArticle(ids[i], "e2e.test", subj, "body"))
 			}
-			filterJudged(t, s, ids, []bool{false, true, false, true}, []bool{true, tc.name == "late part", true, false}, 4)
-			if d := time.Since(start); d > 12*time.Second {
-				t.Errorf("four articles took %.1f s, want about 5 s: the master waits for the end of each answer", d.Seconds())
+			// without filterJudged(): with a wrong verdict that takes 15 s itself
+			if !outqWithin(12*time.Second-time.Since(start), func() bool {
+				b, _ := os.ReadFile(filepath.Join(s.Dir, "filter.log"))
+				return strings.Count(string(b), "\n.\r\n") == 4
+			}) {
+				t.Errorf("the filter did not get four articles within 12 s, want about 5 s: the master waits for the end of each answer")
+			}
+			if tc.name != "late NUL" {
+				filterJudged(t, s, ids, []bool{false, true, false, true}, []bool{true, tc.name == "late part", true, false}, 4)
 			}
 		})
 	}
