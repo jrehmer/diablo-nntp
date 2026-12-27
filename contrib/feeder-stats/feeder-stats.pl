@@ -1056,6 +1056,8 @@ sub ParseDiabloLogFile
 					$Feeds{$InHost}->{InAdded} += $InAdded;
 					$Feeds{$InHost}->{InBytes} += $InBytes;
 					$Feeds{$InHost}->{InRejBytes} += $InRejBytes;
+					# no size to estimate the rejected volume from
+					$PeerIn{$InName}->{RejUnknown} = 1 if ($InRej > 0 && $InAdded == 0);
 					&AddToPeerIn ($InName, $InHost, $InAdded, $InBytes, $InRejBytes);
 
 					&AddToInTimeList (
@@ -2205,7 +2207,7 @@ sub PrintOutgoingFeeds
 	my ($Field1, $Field2, $Field3, $Field4, $Field5, $Field6);
 	my ($Total1, $Total2, $Total4, $Total5, $Total6);
 	my ($Format, $SubFormat, $FilePNG, $RowColor, $SubColor, $Ratio);
-	my ($InArts, $InBytes, $InRejBytes);
+	my ($InArts, $InBytes, $InRejBytes, $InRejUnknown);
 
 	&PrintTableHeader ($Title);
 
@@ -2359,15 +2361,16 @@ sub PrintOutgoingFeeds
 			}
 			$SubTotal7 = &GetAvgArtSize ($Feeds{$Host}->{OutBytes}, $Feeds{$Host}->{OutAccepted});
 
-			($InArts, $InBytes, $InRejBytes) = &PeerIn ($Host);
+			($InArts, $InBytes, $InRejBytes, $InRejUnknown) = &PeerIn ($Host);
 			if ($ListByVolume == 1) {
 				$Ratio = &GetRatio ($InBytes, $Feeds{$Host}->{OutBytes});
 			} elsif ($ListByVolume == 0) {
 				$Ratio = &GetRatio ($InArts, $Feeds{$Host}->{OutAccepted});
 			} else {
 				$Ratio = &GetRatio ($InRejBytes, $Feeds{$Host}->{OutRejBytes});
-				# no estimate when the peer rejected everything
+				# no estimate when everything was rejected
 				$Ratio = '' if ($Feeds{$Host}->{OutRej} && ! $Feeds{$Host}->{OutRejBytes});
+				$Ratio = '' if ($InRejUnknown && ! $InRejBytes);
 			}
 			if ($TextFormat) {
 				printf FILE "%-30s $AscFormat %8d %8d",
@@ -2444,7 +2447,8 @@ sub PrintOutgoingFeeds
 	# $InAdded has the unit of the table: articles, bytes or rejected bytes
 	$Ratio = &GetRatio ($InAdded, $ListByVolume == 1 ? $OutBytes :
 		$ListByVolume == 0 ? $OutAccepted : $OutRejBytes);
-	$Ratio = '' if ($ListByVolume == 2 && $OutRej && ! $OutRejBytes);
+	$Ratio = '' if ($ListByVolume == 2 && (($OutRej && ! $OutRejBytes) ||
+		(! $InAdded && grep ($_->{RejUnknown}, values %PeerIn))));
 
 	if ($TextFormat) {
 		printf FILE "\n%s $AscFormat %8d %8d",
@@ -4268,26 +4272,29 @@ sub AddToPeerIn
 
 #
 # What came in from the peer of the outgoing feed FEED: articles, bytes and
-# rejected bytes. An incoming host belongs to the outgoing feeds of its
-# dnewsfeeds label. When it has no label, or nothing went out for that label,
-# it belongs to the feed with the same name.
+# rejected bytes, and whether the volume of some rejected ones is not known.
+# An incoming host belongs to the outgoing feeds of its dnewsfeeds label. When
+# it has no label, or nothing went out for that label, it belongs to the feed
+# with the same host name. With -L the feeds are labels, not host names.
 #
 sub PeerIn
 {
 	my ($feed) = @_;
-	my ($in, $arts, $bytes, $rejbytes) = ('', 0, 0, 0);
+	my ($in, $arts, $bytes, $rejbytes, $unknown) = ('', 0, 0, 0, 0);
 
 	foreach $in (values %PeerIn) {
 		if ($in->{Label} ne '' && $OutLabels{$in->{Label}}) {
 			next unless $PeerLabels{$feed}->{$in->{Label}};
 		} else {
+			next if $ByLabel && $in->{Label} ne '';
 			next unless lc $in->{Feed} eq lc $feed;
 		}
 		$arts += $in->{Arts};
 		$bytes += $in->{Bytes};
 		$rejbytes += $in->{RejBytes};
+		$unknown = 1 if $in->{RejUnknown};
 	}
-	return ($arts, $bytes, $rejbytes);
+	return ($arts, $bytes, $rejbytes, $unknown);
 }
 
 

@@ -50,6 +50,12 @@ end
 label refuses
     host	refuses.example
 end
+label Case
+    inhost	from.case.example
+end
+label case
+    hostname	to.case.example
+end
 label same-in
     inhost	same.example
 end
@@ -81,6 +87,8 @@ went() {	# went HOST LABEL ARTICLES KB-PER-ARTICLE REJECTED
 	came takes.example 20 1 0;	went takes.example takes 1000 1 0
 	came silent.example 0 1 0;	went silent.example silent 7 1 0
 	came refuses.example 5 1 50;	went refuses.example refuses 0 1 500
+	came from.case.example 100 1 0;	went to.case.example case 50 1 0
+	came Upper.example 10 1 0;	went upper.example gone 30 1 0
 	came same.example 10 1 0;		went same.example same-out 10 1 0
 	came nolabel.example 30 1 0;	went nolabel.example gone 45 1 0
 } > "$T/news.notice"
@@ -93,7 +101,8 @@ run() {	# run OUTFILE [options]
 want() {	# want FILE TABLE ROW RATIO
 	got=$(awk -v t="^$2\\\\. " -v r="$3" '
 		/^[0-9]+\. Summary/ { on = ($0 ~ t) }
-		on && (r == "total" ? /^        +[0-9]/ : $1 == r) { print substr($0, length($0) - 13) }' "$1" | sed 's/^ *//')
+		on && (r == "total" ? /^        +[0-9]/ : $1 == r) { n++; v = substr($0, length($0) - 13) }
+		END { print (n == 1 ? v : (n + 0) " rows") }' "$1" | sed 's/^ *//')
 	[ "$got" = "$4" ] || { echo "FAIL: $(basename "$1") table $2, $3: '$got', wanted '$4'"; fail=1; }
 }
 
@@ -112,8 +121,8 @@ for f in plain label; do
 	want "$T/$f" 5 $takes '1 : 50'
 	want "$T/$f" 5 $silent 'out only'
 	want "$T/$f" 7 $gives ''		# nothing rejected on both sides
-	want "$T/$f" 5 total '1 : 1'		# 1905 in, 1982 out
-	want "$T/$f" 6 total '1 : 1.2'		# 1905 in, 2252 out
+	want "$T/$f" 5 total '1 : 1'		# 2015 in, 2062 out
+	want "$T/$f" 6 total '1 : 1.2'		# 2015 in, 2332 out
 	want "$T/$f" 7 total '1.8 : 1'		# 70 in, 40 out, all from two peers
 done
 for f in plain:refuses.example label:refuses; do
@@ -121,11 +130,31 @@ for f in plain:refuses.example label:refuses; do
 done
 want "$T/plain" 5 same.example '1 : 1'		# two labels, one host name
 want "$T/plain" 5 nolabel.example '1 : 1.5'	# in no label at all
+want "$T/plain" 5 upper.example '1 : 3'		# host names: any case
+want "$T/plain" 5 to.case.example 'out only'	# labels: Case is not case
+want "$T/label" 5 case 'out only'
+want "$T/label" 5 same-out 'out only'
+want "$T/label" 5 nosuchfeed '0 rows'
 
 run "$T/html"
 for r in '1&nbsp;:&nbsp;2.7</td>' '<b>1&nbsp;:&nbsp;1</b>' '&hellip;</td>' '>Ratio (In:Out)</th>'; do
 	grep -q -- "$r" "$T/html" || { echo "FAIL: html has no $r"; fail=1; }
 done
 grep -q '#1</td>' "$T/html" || { echo "FAIL: the Top1000 rank is gone"; fail=1; }
+
+# An old log line without a size for the rejected articles: no estimate, which
+# is not the same as nothing rejected.
+rejlog() {	# rejlog REJECTED
+	echo "$TS news diablo[100]: gives.example secs=60 ihave=0 chk=20 rec=20 rej=$1 predup=0 posdup=0 pcoll=0 spam=0 err=0 added=0 bytes=0 (1/sec)"
+	went gives.example gives 1 1 2
+}
+rejlog 20 > "$T/news.notice"
+run "$T/unknown" -t
+want "$T/unknown" 7 gives.example ''
+want "$T/unknown" 7 total ''
+rejlog 0 > "$T/news.notice"
+run "$T/zero" -t
+want "$T/zero" 7 gives.example 'out only'
+want "$T/zero" 7 total 'out only'
 
 if [ $fail = 0 ]; then echo "ok: feeder-stats ratio"; else exit 1; fi

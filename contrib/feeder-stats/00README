@@ -62,8 +62,8 @@ Ratio (In:Out) in the tables of the outgoing feeds (Diablo log files only):
    and "in only" mean that there was nothing in the other direction.  The
    tables count accepted articles, their volume, and the estimated volume
    of rejected articles.  The ratio is empty when there was nothing in both
-   directions, or when a peer rejected everything, as there is no estimate
-   of the volume then.
+   directions, and in the table of the rejected volume also when there is
+   no estimate, because everything was rejected.
    A peer is found by its label in dnewsfeeds, with or without -L: a label
    whose hostname line has the host you feed and whose inhost lines have
    the hosts that feed you gives one peer, also when these names differ.
@@ -72,8 +72,9 @@ Ratio (In:Out) in the tables of the outgoing feeds (Diablo log files only):
    label, or with a label that has no outgoing feed in the log, is compared
    with the outgoing feed of the same name.  So when a peer has one label
    for incoming and another for outgoing articles, it has a ratio only if
-   both use the same host name, and none with -L.  Run 'sh test-ratio.sh'
-   in this directory to check this on made-up log lines.
+   both use the same host name, and none with -L.  In these cases the
+   column can say "out only" although the peer sends articles.  Run
+   'sh test-ratio.sh' in this directory to check this on made-up log lines.
 
 Log formats (Diablo log files only):
 
