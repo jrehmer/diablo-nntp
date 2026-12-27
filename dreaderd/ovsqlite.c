@@ -25,7 +25,7 @@
 #define NEWEST_FIRST "ORDER BY run.id DESC,l.article DESC,m.number DESC LIMIT 1"
 
 static sqlite3 *db, *bdb;
-static sqlite3_stmt *bounds, *lookup, *findId, *scanId, *adjacent[2], *blkStmt, *stagedHdr;
+static sqlite3_stmt *bounds, *lookup, *findId, *scanId, *adjacent[2], *blkStmt;
 static char *pointHeader;
 static sqlite3_stmt *numbers;
 static dev_t device, bdevice;
@@ -171,15 +171,14 @@ openStatements(void)
 	    "SELECT low FROM origin WHERE name=? AND low=? AND high=?" :
 	    "SELECT first FROM newsgroup WHERE name=? AND low=? AND high=?") &&
 	(!DOpts.ReaderOverLive ||
-	 (prepare(&stagedHdr, "SELECT header FROM staging WHERE article_id=?") &&
-	  prepare(&numbers, "SELECT low,high,first,CASE "
+	 prepare(&numbers, "SELECT low,high,first,CASE "
 	    "WHEN first=high AND high=9223372036854775807 THEN "
 	    "NOT EXISTS (SELECT 1 FROM membership WHERE group_id=g.id AND number=g.high) "
-	    "ELSE low>high OR first>high END FROM newsgroup g WHERE name=?"))) &&
+	    "ELSE low>high OR first>high END FROM newsgroup g WHERE name=?")) &&
 	prepare(&lookup, DOpts.ReaderOverLive ?
 	    "SELECT m.number,m.received,m.article_size,m.lines,"
-	    "CASE WHEN m.received>=?4 AND m.number>g.packed THEN (SELECT header FROM staging WHERE article_id=m.article_id) END,"
-	    "g.iteration,g.high,g.id,m.article_id FROM newsgroup g CROSS JOIN membership m "
+	    "CASE WHEN m.received>=?4 THEN (SELECT header FROM staging WHERE article_id=m.article_id) END,"
+	    "g.iteration,g.high,g.id FROM newsgroup g CROSS JOIN membership m "
 	    "WHERE g.name=?1 AND m.group_id=g.id AND m.number BETWEEN ?2 AND ?3 "
 	    "ORDER BY m.number LIMIT 64" :
 	    "SELECT m.number,m.received,m.article_size,m.lines,"
@@ -329,7 +328,7 @@ out:
     if (!ok || checkOnly) {
 	sqlite3_stmt **all[] = {
 	    &adjacent[0], &adjacent[1], &numbers, &bounds, &lookup,
-	    &findId, &scanId, &blkStmt, &stagedHdr, NULL
+	    &findId, &scanId, &blkStmt, NULL
 	};
 	for (i = 0; all[i]; ++i) {
 	    sqlite3_finalize(*all[i]);
@@ -661,41 +660,32 @@ again:;
 	    ++count;
 	    continue;
 	}
-	int fromStaged = 0;
+	/* Staging first: in xref slave mode a number can come again for
+	 * another article while a block still has the header of the first. */
 	if (sqlite3_column_type(lookup, 4) != SQLITE_NULL) {
 	    data = sqlite3_column_blob(lookup, 4);
 	    len = sqlite3_column_bytes(lookup, 4);
 	} else if (!findBlockHeader(sqlite3_column_int64(lookup, 7), rows[count].number, &data, &len)) {
-	    if (sqlite3_bind_int64(stagedHdr, 1, sqlite3_column_int64(lookup, 8)) == SQLITE_OK &&
-		sqlite3_step(stagedHdr) == SQLITE_ROW) {
-		data = sqlite3_column_blob(stagedHdr, 0);
-		len = sqlite3_column_bytes(stagedHdr, 0);
-		fromStaged = 1;
-	    } else {
-		finish(stagedHdr, group, 1);
-		if (!storeFailed && ++tries < 3) {	/* packed since the look-up */
-		    finish(lookup, group, 1);
-		    while (count) free((void *)rows[--count].point.header);
-		    blkGroup = -1;
-		    goto again;
-		}
-		if (!storeFailed)
-		    logit(LOG_ERR, "readeroverdb: %s: no header for article %lld",
-			group, rows[count].number);
-		storeFailed = 1;
-		rc = SQLITE_ERROR; break;
+	    if (++tries < 3) {	/* the block was rewritten since the look-up */
+		finish(lookup, group, 1);
+		while (count) free((void *)rows[--count].point.header);
+		blkGroup = -1;
+		goto again;
 	    }
+	    logit(LOG_ERR, "readeroverdb: %s: no header for article %lld",
+		group, rows[count].number);
+	    storeFailed = 1;
+	    rc = SQLITE_ERROR;
+	    break;
 	}
 	if (!data || len <= 0 || len > OVER_HMAPSIZE / 2 ||
 	    !(copy = malloc((size_t)len + 1))) {
-	    if (fromStaged) finish(stagedHdr, group, 1);
 	    logit(LOG_ERR, "readeroverdb: cannot copy header in %s", group);
 	    storeFailed = 1;
 	    rc = SQLITE_ERROR;
 	    break;
 	}
 	memcpy(copy, data, len);
-	if (fromStaged) finish(stagedHdr, group, 1);
 	copy[len] = 0;
 	p->header = copy;
 	p->headerLen = len;

@@ -665,6 +665,64 @@ d.close()`, db)
 	})
 }
 
+// TestSQLiteLiveReusedNumber: a number from the Xref of a master comes again for another article after the
+// first one was cancelled. The header of the first is still in a packed block, which this reader process
+// has read. OVER, HEAD and STAT show the second article.
+func TestSQLiteLiveReusedNumber(t *testing.T) {
+	if os.Getenv("E2E_SQLITE_READER") != "1" {
+		t.Skip("requires SQLite reader and converter")
+	}
+	st, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readerforks": "1", "readerfeedforks": "1", "readerautoaddtoactive": "off"}})
+	first, second := msgID(t), msgID(t)
+	feedReader(t, s, st, "e2e.test", newArticle(msgID(t), "e2e.test", "one", "body"),
+		newArticle(first, "e2e.test", "first", "body"), newArticle(msgID(t), "e2e.test", "three", "body"))
+	largeGroupHigh(t, s, 3)
+	s.Proc.Stop()
+	useSnapshot(t, s)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(dir, "live")
+	s.Run(t, "doverwriter", "init", filepath.Join(s.Dir, "reader.sqlite"), db) // packs all three
+	appendConfig(t, s, "\nreaderoverstore sqlite-live\nreaderoverdb "+db+"\n")
+	defer startOverviewWriter(t, filepath.Join(s.Bin, "doverwriter"), db)()
+	startReader(t, s, s.Addr)
+	c := s.Reader(t)
+	defer c.Close()
+	c.ExpectCmd(211, "GROUP e2e.test")
+	if _, got := overviewList(t, c, "OVER 2"); len(got) != 1 || !strings.Contains(got[0], first) {
+		t.Fatalf("OVER 2: %q, want %s", got, first)
+	}
+	// a cancel of number 2, then the other article with this number
+	if out, err := exec.Command("python3", "-c", `import os, socket, sqlite3, struct, sys
+db, first, second = sys.argv[1:]
+digest = sqlite3.connect(db).execute("SELECT hex(digest) FROM article WHERE message_id=?", (first.encode(),)).fetchone()[0]
+def send(mid, host, line):
+    body = "\0".join(["F", "120", "4", mid, host, line]) + "\0\0Message-ID: " + mid + "\r\nSubject: second\r\nXref: news e2e.test:2\r\n"
+    st = os.stat(db)
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(db + ".sock")
+    s.sendall(struct.pack("!4sQQI", b"DOW2", st.st_dev, st.st_ino, len(body)) + body.encode())
+    assert s.recv(1) == b"O", line
+send("<cancel@e2e.test>", "+news", "C2 e2e.test %s %s" % (digest, first))
+send(second, "=", "G2 e2e.test")
+`, db, first, second).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if _, got := overviewList(t, c, "OVER 1-3"); len(got) != 3 || !strings.Contains(got[1], second) {
+		t.Errorf("OVER 1-3: %q, want %s as number 2", got, second)
+	}
+	if line := c.ExpectCmd(223, "STAT 2"); !strings.Contains(line, second) {
+		t.Errorf("STAT 2: %q, want %s", line, second)
+	}
+	c.ExpectCmd(221, "HEAD 2")
+	if head := strings.Join(c.ReadDotLines(), "\n"); !strings.Contains(head, "Subject: second") {
+		t.Errorf("HEAD 2: %q", head)
+	}
+}
+
 func TestSQLitePerGroupExpireMatchesReader(t *testing.T) {
 	tool := os.Getenv("DIABLO_OVERVIEW_TOOL")
 	if os.Getenv("E2E_SQLITE_READER") != "1" || tool == "" {
