@@ -65,31 +65,41 @@ func accepted(srvs []*fakeserver.Server) []int {
 	return n
 }
 
-// TestDnewslinkSpreadsOverAddresses: the peer's name resolves to 127.0.0.1, 127.0.0.2 and
-// 127.0.0.3, always in this order, and the peer listens on all three. Input: 40 dnewslinks, one
-// after the other, each with one queue file. Expected: 40 connections, and each address got
-// some of them (by chance one gets none in fewer than one of a million runs). Fails before the
-// change: all 40 go to 127.0.0.1.
+// TestDnewslinkSpreadsOverAddresses: the peer's name resolves to 127.0.0.1 and 127.0.0.2
+// ("two"), or to 127.0.0.1, 127.0.0.2 and 127.0.0.3 ("three"), always in this order, and the
+// peer listens on all of them. Input: 40 dnewslinks, one after the other, each with one queue
+// file. Expected: 40 connections, and each address got some of them (by chance one gets none in
+// fewer than one of a million runs). Fails before the change: all 40 go to 127.0.0.1. With the
+// low bits of random() it fails on illumos too: there they follow from the second of the start.
 func TestDnewslinkSpreadsOverAddresses(t *testing.T) {
-	addrs := []string{"127.0.0.1", "127.0.0.2", "127.0.0.3"}
-	srvs, port := orderPeers(t, addrs...)
-	env, _ := gaiShimEnv(t, addrs...)
-	s := NewSite(t, SiteOptions{NoStart: true})
-	dnlSpool(t, s)
-	const runs = 40
-	for i := 0; i < runs; i++ {
-		orderRun(t, s, env, port, i, 1)
-	}
-	got, sum := accepted(srvs), 0
-	t.Logf("connections to %v: %v", addrs, got)
-	for i, n := range got {
-		sum += n
-		if n == 0 {
-			t.Errorf("no connection to %s in %d runs: %v", addrs[i], runs, got)
-		}
-	}
-	if sum != runs {
-		t.Errorf("%d connections in %d runs, want one each", sum, runs)
+	for _, tc := range []struct {
+		name  string
+		addrs []string
+	}{
+		{"two", []string{"127.0.0.1", "127.0.0.2"}},
+		{"three", []string{"127.0.0.1", "127.0.0.2", "127.0.0.3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srvs, port := orderPeers(t, tc.addrs...)
+			env, _ := gaiShimEnv(t, tc.addrs...)
+			s := NewSite(t, SiteOptions{NoStart: true})
+			dnlSpool(t, s)
+			const runs = 40
+			for i := 0; i < runs; i++ {
+				orderRun(t, s, env, port, i, 1)
+			}
+			got, sum := accepted(srvs), 0
+			t.Logf("connections to %v: %v", tc.addrs, got)
+			for i, n := range got {
+				sum += n
+				if n == 0 {
+					t.Errorf("no connection to %s in %d runs: %v", tc.addrs[i], runs, got)
+				}
+			}
+			if sum != runs {
+				t.Errorf("%d connections in %d runs, want one each", sum, runs)
+			}
+		})
 	}
 }
 

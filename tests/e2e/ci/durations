@@ -624,7 +624,7 @@ TestDnewslinkSkippedInFailedPass 0.20
 TestDnewslinkSmallMaxstream 5.02
 TestDnewslinkSocketModeFailure 1.71
 TestDnewslinkSpoolErrorKept 0.08
-TestDnewslinkSpreadsOverAddresses 0.27
+TestDnewslinkSpreadsOverAddresses 0.54
 TestDnewslinkStopKeepsRetries 3.28
 TestDnewslinkStreaming 0.04
 TestDnewslinkStreamReplyOutOfStep 0.06
