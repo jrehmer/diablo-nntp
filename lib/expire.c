@@ -13,8 +13,10 @@ Prototype int GetOverExpire(const char *groupName, OverExpire *oe);
 Prototype void LoadExpireCtl(int force);
 Prototype void loadExpireCtl(FILE *fi);
 Prototype OverExpire *OvExBase;
+Prototype int OvExIgnored;
 
 OverExpire *OvExBase = NULL;
+int OvExIgnored = 0;	/* lines that the last loadExpireCtl() could not use */
 MemPool *EXMemPool = NULL;
 
 uint32 ExGmtMin = (uint32)-1;
@@ -81,6 +83,7 @@ loadExpireCtl(FILE *fi)
     if (DebugOpt)
 	printf("Loading dexpire.ctl\n");
 
+    OvExIgnored = 0;
     freePool(&EXMemPool);
     while (fi && ConfigGets(buf, sizeof(buf), fi, &tooLong) != NULL) {
 	char *p = buf;
@@ -95,6 +98,7 @@ loadExpireCtl(FILE *fi)
 	if (tooLong && strchr(p, '#') == NULL) {
 	    logit(LOG_ERR, "dexpire.ctl line %d too long (at most %d characters) - ignoring",
 					line, (int)sizeof(buf) - 1);
+	    ++OvExIgnored;
 	    continue;
 	}
 	if (!*p)
@@ -108,6 +112,7 @@ loadExpireCtl(FILE *fi)
 	    if (q - p >= (int)sizeof(ov->oe_Wild)) {
 		logit(LOG_ERR, "dexpire.ctl pattern in line %d longer than %d characters - ignoring",
 					line, (int)sizeof(ov->oe_Wild) - 1);
+		++OvExIgnored;
 		continue;
 	    }
 	    ov = zalloc(&EXMemPool, sizeof(OverExpire));

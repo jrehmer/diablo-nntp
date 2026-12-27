@@ -63,6 +63,7 @@ static int lockfd = -1;
 static struct stat identity;
 static volatile sig_atomic_t stopping;
 static int broken;		/* stop, and exit with 1 */
+static int told;		/* the log has a reason */
 static Number packGen, expGen, bExpGen, staged, stagedSincePack, cleanAid;
 static int packDirty;
 static void (*stepHook)(const char *);
@@ -70,6 +71,27 @@ static Byte *compBuf, *rawBuf;
 static size_t compCap, rawCap;
 static int useExpireCtl;
 static Number defaultRetention;
+
+/* The reason why something is not done. */
+static int
+refuse(const char *fmt, ...)
+{
+    va_list ap;
+    fputs("doverwriter: ", stderr);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    told = 1;
+    return 0;
+}
+
+static const char *
+sqlError(sqlite3 *c)
+{
+    int rc = c ? sqlite3_errcode(c) : SQLITE_OK;
+    return rc == SQLITE_OK || rc == SQLITE_ROW || rc == SQLITE_DONE ? NULL : sqlite3_errmsg(c);
+}
 
 static Number
 dueAt(Number rcvd, Number ret)
@@ -104,11 +126,12 @@ loadExpirePolicy(const char *path, Number days)
     LogCopyFd = STDERR_FILENO;
     loadExpireCtl(fi);
     if (ferror(fi)) {	/* the rules that are missing could keep articles longer */
-	fprintf(stderr, "doverwriter: cannot read %s\n", path);
 	fclose(fi);
-	return 0;
+	return refuse("cannot read %s", path);
     }
     fclose(fi);
+    if (OvExIgnored)
+	return refuse("%s: %d of its lines cannot be used, see above", path, OvExIgnored);
     defaultRetention = days * 86400;
     for (OverExpire *ov = OvExBase; ov; ov = ov->oe_Next) {
 	if (ov->oe_InitArts != -2)
@@ -172,8 +195,7 @@ execOn(sqlite3 *c, const char *text)
 {
     if (sqlite3_exec(c, text, NULL, NULL, NULL) == SQLITE_OK)
 	return 1;
-    fprintf(stderr, "doverwriter: %s\n", sqlite3_errmsg(c));
-    return 0;
+    return refuse("%s", sqlite3_errmsg(c));
 }
 
 static int
@@ -217,10 +239,10 @@ clearPath(const char *path, int source)
     for (int i = source; i < 4; ++i) {
 	if (snprintf(file, sizeof(file), "%s%s", path, suffix[i]) >= (int)sizeof(file))
 	    return 0;
-	if (lstat(file, &st) == 0 || errno != ENOENT) {
-	    fprintf(stderr, "doverwriter: %s must not exist\n", file);
-	    return 0;
-	}
+	if (lstat(file, &st) == 0)
+	    return refuse("%s must not exist", file);
+	if (errno != ENOENT)
+	    return refuse("cannot use %s: %s", file, strerror(errno));
     }
     return 1;
 }
@@ -321,20 +343,30 @@ initialize(const char *source, const char *path, const char *dir)
     sqlite3_stmt *insS = NULL, *insM = NULL;
     char tmp[PATH_MAX], btmp[PATH_MAX], bpath[PATH_MAX], *attach = NULL;
     Byte tok[16];
+    const char *err;
     int fd, bfd, ok = 0;
     if (snprintf(bpath, sizeof(bpath), "%s.blocks", path) >= (int)sizeof(bpath) ||
 	!clearPath(source, 1) || !clearPath(path, 0) || !clearPath(bpath, 0) ||
 	RAND_bytes(tok, sizeof(tok)) != 1 ||
 	snprintf(tmp, sizeof(tmp), "%s/.dovs-XXXXXX", dir) >= (int)sizeof(tmp) ||
-	snprintf(btmp, sizeof(btmp), "%s/.dovb-XXXXXX", dir) >= (int)sizeof(btmp) ||
-	(fd = mkstemp(tmp)) < 0)
+	snprintf(btmp, sizeof(btmp), "%s/.dovb-XXXXXX", dir) >= (int)sizeof(btmp))
 	return 0;
-    close(fd);
-    if ((bfd = mkstemp(btmp)) < 0) { unlink(tmp); return 0; }
-    close(bfd);
     if (sqlite3_open_v2(source, &src, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK ||
-	!formatOK(src, "1") || !scalar(src, "PRAGMA journal_mode", "delete") ||
-	sqlite3_open_v2(tmp, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK ||
+	!formatOK(src, "1") || !scalar(src, "PRAGMA journal_mode", "delete")) {
+	err = sqlError(src);
+	refuse("%s is no snapshot of doverstore.py: %s", source, err ? err : "another format");
+	sqlite3_close(src);
+	return 0;
+    }
+    if ((fd = mkstemp(tmp)) < 0 || (bfd = mkstemp(btmp)) < 0) {
+	refuse("cannot make a file in %s: %s", dir, strerror(errno));
+	if (fd >= 0) { close(fd); unlink(tmp); }
+	sqlite3_close(src);
+	return 0;
+    }
+    close(fd);
+    close(bfd);
+    if (sqlite3_open_v2(tmp, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK ||
 	sqlite3_open_v2(btmp, &bdb, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK ||
 	sqlite3_create_function(db, "hash", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
 	    NULL, hashSQL, NULL, NULL) != SQLITE_OK ||
@@ -379,17 +411,28 @@ out:
     resetCache();
     sqlite3_finalize(insS); sqlite3_finalize(insM);
     sqlite3_free(attach); sqlite3_close(src);
+    if (!ok && !told) {
+	if (!(err = sqlError(db)) && !(err = sqlError(bdb)))
+	    err = "a check of the new files failed";
+	refuse("%s", err);
+    }
     if (sqlite3_close(bdb) != SQLITE_OK) ok = 0;
     if (sqlite3_close(db) != SQLITE_OK) ok = 0;
     bdb = db = NULL;
     if (ok) {
-	ok = clearPath(path, 0) && clearPath(bpath, 0) && link(btmp, bpath) == 0;
-	if (ok && link(tmp, path) != 0) { unlink(bpath); ok = 0; }
+	ok = clearPath(path, 0) && clearPath(bpath, 0);
+	if (ok && link(btmp, bpath) != 0)
+	    ok = refuse("cannot make %s: %s", bpath, strerror(errno));
+	if (ok && link(tmp, path) != 0) {
+	    ok = refuse("cannot make %s: %s", path, strerror(errno));
+	    unlink(bpath);
+	}
     }
     if ((unlink(tmp) | unlink(btmp)) < 0) ok = 0;
     if (ok) {
 	fd = open(dir, O_RDONLY | O_DIRECTORY);
 	ok = fd >= 0 && fsync(fd) == 0;
+	if (!ok) refuse("cannot sync %s: %s", dir, strerror(errno));
 	if (fd >= 0) close(fd);
     }
     return ok;
@@ -407,6 +450,18 @@ setSize(int fd, off_t size)
 }
 
 static int
+ownFile(const char *file, struct stat *st)
+{
+    if (lstat(file, st))
+	return refuse("cannot use %s: %s", file, strerror(errno));
+    if (!S_ISREG(st->st_mode) || st->st_uid != geteuid())
+	return refuse("%s is not a regular file of the user that runs doverwriter", file);
+    if (st->st_nlink != 1)
+	return refuse("%s has a second hard link, remove the other name first", file);
+    return 1;
+}
+
+static int
 owner(const char *path)
 {
     char lock[PATH_MAX], bpath[PATH_MAX];
@@ -416,17 +471,15 @@ owner(const char *path)
     sqlite3_vfs *vfs = sqlite3_vfs_find(NULL);
     if (vfs && vfs->iVersion >= 3)
 	vfs->xSetSystemCall(vfs, "ftruncate", (sqlite3_syscall_ptr)setSize);
-    if (lstat(path, &identity) || !S_ISREG(identity.st_mode) ||
-	identity.st_nlink != 1 || identity.st_uid != geteuid() ||
-	snprintf(bpath, sizeof(bpath), "%s.blocks", path) >= (int)sizeof(bpath) ||
-	lstat(bpath, &bst) || !S_ISREG(bst.st_mode) || bst.st_nlink != 1 || bst.st_uid != geteuid() ||
+    if (!ownFile(path, &identity) ||
+	snprintf(bpath, sizeof(bpath), "%s.blocks", path) >= (int)sizeof(bpath) || !ownFile(bpath, &bst) ||
 	snprintf(lock, sizeof(lock), "%s.lock", path) >= (int)sizeof(lock))
 	return 0;
     lockfd = open(lock, O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
-    if (lockfd < 0 || flock(lockfd, LOCK_EX | LOCK_NB)) {
-	fprintf(stderr, "doverwriter: cannot lock %s, is another writer running?\n", lock);
-	return 0;
-    }
+    if (lockfd < 0)
+	return refuse("cannot open %s: %s", lock, strerror(errno));
+    if (flock(lockfd, LOCK_EX | LOCK_NB))
+	return refuse("cannot lock %s, is another writer running?", lock);
     if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK ||
 	sqlite3_open_v2(bpath, &bdb, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK ||
 	sqlite3_busy_timeout(db, 1000) != SQLITE_OK || sqlite3_busy_timeout(bdb, 1000) != SQLITE_OK ||
@@ -435,12 +488,10 @@ owner(const char *path)
 	!scalar(bdb, "PRAGMA journal_mode", "wal") || !scalar(bdb, "PRAGMA page_size", "65536") ||
 	!readMeta(db, "SELECT token,pack_gen,exp_gen FROM snapshot", tok, &packGen, &expGen) ||
 	!readMeta(bdb, "SELECT token,pack_gen,exp_gen FROM meta", btok, &bpg, &beg)) {
-	fprintf(stderr, "doverwriter: no complete DOVS 4 store, convert the overview again with init\n");
-	return 0;
+	return refuse("no complete DOVS 4 store, convert the overview again with init");
     }
     if (memcmp(tok, btok, 16) != 0 || bpg < packGen || bpg > packGen + 1 || beg > expGen || beg + 1 < expGen) {
-	fprintf(stderr, "doverwriter: database and blocks file do not match or are from different times\n");
-	return 0;
+	return refuse("database and blocks file do not match or are from different times");
     }
     bExpGen = beg; packDirty = 0; stagedSincePack = 0; cleanAid = INT64_MIN;
     if (!execSQL("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;"
@@ -751,6 +802,21 @@ reconcilePack(void)
     return 0;
 }
 
+/* A pass that a feed starts comes again soon: one line for each block. */
+static void
+damaged(Number group, Number first, Number last)
+{
+    static Number lastGroup = -1, lastFirst;
+    if (group == lastGroup && first == lastFirst)
+	return;
+    lastGroup = group;
+    lastFirst = first;
+    if (SQL("SELECT name FROM newsgroup WHERE id=?", INT(group)))
+	refuse("the packed block of %.*s with the numbers %lld to %lld is damaged",
+	    sqlite3_column_bytes(row, 0), (const char *)sqlite3_column_blob(row, 0), (long long)first, (long long)last);
+    resetRow();
+}
+
 static int
 purgeBlocks(void)
 {
@@ -805,7 +871,10 @@ purgeBlocks(void)
 				    ++trims;
 				} else failed = 1;
 			    }
-			} else failed = 1;
+			} else {
+			    damaged(gids[i], ef, eln);
+			    failed = 1;
+			}
 		    } else done = 0;
 		}
 		if (done) {
@@ -1731,7 +1800,7 @@ admit(int listener)
 	int fd = accept(listener, NULL, NULL);
 	if (fd < 0)
 	    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ||
-		errno == ECONNABORTED;
+		errno == ECONNABORTED || refuse("cannot accept a connection: %s", strerror(errno));
 	if (!nonblock(fd) || !sameUser(fd)) {
 	    close(fd);
 	    continue;
@@ -1827,7 +1896,7 @@ run(int listener, Number retention)
 	if (poll(pollset, CLIENTS+1, timeout) < 0) {
 	    if (errno == EINTR)
 		continue;
-	    return 0;
+	    return refuse("poll: %s", strerror(errno));
 	}
 	if (pollset[CLIENTS].revents && !admit(listener))
 	    return 0;
@@ -1906,14 +1975,18 @@ serve(const char *path, Number days)
 	|| !owner(path))
 	return 0;
     if (lstat(addr.sun_path, &st) == 0 && (!S_ISSOCK(st.st_mode) || unlink(addr.sun_path)))
-	return 0;
+	return refuse("%s is in the way of the socket, remove it", addr.sun_path);
     signal(SIGPIPE, SIG_IGN);
     signal(SIGINT, stop);
     signal(SIGTERM, stop);
     if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) < 0)
-	return 0;
-    if (nonblock(fd) && bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
-	if (!chmod(addr.sun_path, 0600) && !listen(fd, CLIENTS)) {
+	return refuse("socket: %s", strerror(errno));
+    if (!nonblock(fd) || bind(fd, (struct sockaddr *)&addr, sizeof(addr)))
+	refuse("cannot make the socket %s: %s", addr.sun_path, strerror(errno));
+    else {
+	if (chmod(addr.sun_path, 0600) || listen(fd, CLIENTS))
+	    refuse("cannot use the socket %s: %s", addr.sun_path, strerror(errno));
+	else {
 	    ok = run(fd, days*86400);
 	    for (int i = 0; i < CLIENTS; ++i)
 		if (pollset[i].fd >= 0)
@@ -1952,20 +2025,23 @@ main(int argc, char **argv)
 	return 1;
     }
     path = argv[init ? 3 : 2];
-    if (*path != '/' || strlen(path) >= sizeof(dir))
-	return 1;
+    if (*path != '/')
+	return !refuse("%s is not a full path, it must begin with /", path);
+    if (strlen(path)+sizeof(".sock") > sizeof(((struct sockaddr_un *)0)->sun_path))
+	return !refuse("%s is too long for the path of a socket, use at most %d characters", path,
+	    (int)(sizeof(((struct sockaddr_un *)0)->sun_path)-sizeof(".sock")));
     memcpy(dir, path, strlen(path)+1);
     *strrchr(dir, '/') = 0;
     if (stat(dir, &st) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077)) {
-	fprintf(stderr, "doverwriter: use a private directory owned by the writer\n");
-	return 1;
+	return !refuse("use a private directory owned by the writer, %s is not", *dir ? dir : "/");
     }
     if (expireCtl && !loadExpirePolicy(expireCtl, days))
 	return 1;
     int ok = init ? initialize(argv[2], path, dir) : serve(path, days);
-    if (!ok)
-	fprintf(stderr, "doverwriter: %s failed for %s (%s)\n", argv[1], path,
-	    db ? sqlite3_errmsg(db) : strerror(errno));
+    if (!ok) {
+	const char *err = told ? NULL : sqlError(db) ? sqlError(db) : sqlError(bdb);
+	refuse("%s failed for %s%s%s", argv[1], path, err ? ": " : "", err ? err : "");
+    }
     shutdownDB();
     return ok ? 0 : 1;
 }

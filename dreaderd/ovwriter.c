@@ -43,6 +43,7 @@ static struct OvSlot slots[NSLOTS];
 static uint64_t sequence;
 static size_t queued;
 static int occupied;
+static int away;		/* the log has that the writer cannot be used */
 
 static long long
 millis(void)
@@ -51,6 +52,20 @@ millis(void)
     if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
 	return -1;
     return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/* The peer only gets "try again". One line a minute says why. */
+static void
+unreachable(const char *why)
+{
+    static long long next;
+    long long now = millis();
+
+    if (now >= next) {
+	logit(LOG_ERR, "readeroverdb: cannot use doverwriter at %s.sock: %s", DOpts.ReaderOverDb, why);
+	next = now + 60000;
+	away = 1;
+    }
 }
 
 int
@@ -166,9 +181,14 @@ submit(Connection *conn, struct OvRequest *r, char *id)
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s.sock", DOpts.ReaderOverDb);
-    if (lstat(addr.sun_path, &st) || !S_ISSOCK(st.st_mode) ||
-	st.st_uid != geteuid() || (st.st_mode & 077))
+    if (lstat(addr.sun_path, &st)) {
+	unreachable(strerror(errno));
 	return 'T';
+    }
+    if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077)) {
+	unreachable("not a private socket of this user");
+	return 'T';
+    }
     buf = realloc(r->buf, FRAME + r->used);
     if (!buf)
 	return 'T';
@@ -179,8 +199,10 @@ submit(Connection *conn, struct OvRequest *r, char *id)
 	fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
 	goto fail;
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-	if (errno != EINPROGRESS)
+	if (errno != EINPROGRESS) {
+	    unreachable(strerror(errno));
 	    goto fail;
+	}
 	r->connecting = 1;
     }
     OvSqliteIdentity(&dev, &ino);
@@ -262,8 +284,10 @@ advance(struct OvRequest *r)
     if (r->connecting) {
 	int error = 0;
 	socklen_t len = sizeof(error);
-	if (getsockopt(r->fd, SOL_SOCKET, SO_ERROR, &error, &len) || error)
+	if (getsockopt(r->fd, SOL_SOCKET, SO_ERROR, &error, &len) || error) {
+	    unreachable(strerror(error ? error : errno));
 	    return 'T';
+	}
 	r->connecting = 0;
     }
     if (r->sent < r->used) {
@@ -282,6 +306,10 @@ advance(struct OvRequest *r)
 	    for (int i = 0; i < want; ++i)
 		if (r->replies[i] != 'O' && r->replies[i] != 'R' && r->replies[i] != 'T')
 		    return 'T';
+	    if (away) {
+		logit(LOG_NOTICE, "readeroverdb: doverwriter answers again");
+		away = 0;
+	    }
 	    return want == 1 ? r->replies[0] : 'O';
 	}
     }

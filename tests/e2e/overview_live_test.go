@@ -738,6 +738,52 @@ print(sqlite3.connect(sys.argv[1]).execute("SELECT hex(digest) FROM article WHER
 	return strings.TrimSpace(string(out))
 }
 
+// TestSQLiteLiveWriterAway: while doverwriter does not run, or its socket is open to others, CHECK gets
+// 431 and dreaderd logs why, one line a minute. When the writer is there CHECK gets 238, and the log says so.
+func TestSQLiteLiveWriterAway(t *testing.T) {
+	if os.Getenv("E2E_SQLITE_READER") != "1" {
+		t.Skip("requires SQLite reader and converter")
+	}
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true, Config: map[string]string{"readerfeedforks": "1", "readerautoaddtoactive": "off"}})
+	useSnapshot(t, s)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(dir, "live")
+	s.Run(t, "doverwriter", "init", filepath.Join(s.Dir, "reader.sqlite"), db)
+	appendConfig(t, s, "\nreaderoverstore sqlite-live\nreaderoverdb "+db+"\n")
+	startReader(t, s, s.Addr)
+	p := s.Peer(t)
+	defer p.Close()
+	p.ExpectCmd(203, "MODE STREAM")
+	for range 3 {
+		p.ExpectCmd(431, "CHECK %s", msgID(t))
+	}
+	const why, again = "cannot use doverwriter at ", "doverwriter answers again"
+	testkit.WaitFor(t, 5*time.Second, "the reason in the log", func() bool {
+		return strings.Contains(s.logOutput(), why+db+".sock: No such file or directory")
+	})
+	defer startOverviewWriter(t, filepath.Join(s.Bin, "doverwriter"), db)()
+	p.ExpectCmd(238, "CHECK %s", msgID(t))
+	testkit.WaitFor(t, 5*time.Second, "the end in the log", func() bool {
+		return strings.Contains(s.logOutput(), again)
+	})
+	// Within the minute there is no second line.
+	if err := os.Chmod(db+".sock", 0666); err != nil {
+		t.Fatal(err)
+	}
+	p.ExpectCmd(431, "CHECK %s", msgID(t))
+	if err := os.Chmod(db+".sock", 0600); err != nil {
+		t.Fatal(err)
+	}
+	p.ExpectCmd(238, "CHECK %s", msgID(t))
+	if log := s.logOutput(); strings.Count(log, why) != 1 || strings.Count(log, again) != 1 {
+		t.Errorf("want one line for each:\n%s", log)
+	}
+}
+
 // TestSQLiteLiveSlaveNumbers: numbers from the Xref of a master in a converted group. An article that came
 // a second time, days after the conversion and with a lower number, is found by its Message-ID at the
 // highest number, as overstore.h says. Numbers more than 2^31 apart stay readable: LISTGROUP, OVER, HDR and

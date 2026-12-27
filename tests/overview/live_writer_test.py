@@ -995,6 +995,60 @@ class Live(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn(b"packing headers failed, 2048 wait", res.stderr)
 
+    def test_damaged_block_is_named(self):
+        for at, n in (1000, 40), (2000, 24):
+            self.commit([article(b"<db%d-%d@test.invalid>" % (at, i), (b"G0 a",)) for i in range(n)], at)
+        self.assertEqual(self.invoke("pack", 2000).stdout, b"64\n")
+        with closing(sqlite3.connect(str(self.path) + ".blocks")) as bdb:
+            bdb.execute("UPDATE block SET data=x'0000100001020304'")
+            bdb.commit()
+        line = b"doverwriter: the packed block of a with the numbers 1 to 64 is damaged\n"
+        self.assertEqual(self.invoke("expire", 1500).stderr, line)
+        res = subprocess.run([writer, "serve", self.path, "--keep-all"], capture_output=True, timeout=6)
+        self.assertEqual((res.returncode, res.stdout), (1, b""))
+        self.assertEqual(res.stderr, line + b"doverwriter: serve failed for %s\n" % str(self.path).encode())
+
+    def test_refusals_have_a_reason(self):
+        def refused(why, *args, cwd=None):
+            res = subprocess.run([writer, *args], capture_output=True, text=True, timeout=6, cwd=cwd)
+            self.assertEqual(res.returncode, 1)
+            self.assertIn(why, res.stderr)
+            for word in "Success", "No error", "not an error", "Bad file":
+                self.assertNotIn(word, res.stderr)
+        away = self.path.with_name("other")
+        refused("live is not a full path", "serve", "live", "--keep-all", cwd=self.path.parent)
+        refused("other is not a full path", "init", self.snapshot, "other", cwd=self.path.parent)
+        long = self.path.with_name("l" * 100)
+        refused("is too long for the path of a socket", "init", self.snapshot, long)
+        refused("is too long for the path of a socket", "serve", long, "--keep-all")
+        text = self.path.with_name("text")
+        text.write_text("no database\n" * 100)
+        refused("text is no snapshot of doverstore.py: file is not a database", "init", text, away)
+        refused("live is no snapshot of doverstore.py: another format", "init", self.path, away)
+        refused("gone is no snapshot of doverstore.py: unable to open", "init", self.path.with_name("gone"), away)
+        refused("other: No such file", "serve", away, "--keep-all")
+        self.assertEqual([p.name for p in self.path.parent.iterdir() if p.name.startswith((".dov", "other", "lll"))], [])
+        for name in "live", "live.blocks":
+            link = self.path.with_name("link")
+            link.hardlink_to(self.path.with_name(name))
+            refused(name + " has a second hard link", "serve", self.path, "--keep-all")
+            link.unlink()
+        self.path.with_name("live.sock").write_text("")
+        refused("live.sock is in the way", "serve", self.path, "--keep-all")
+
+    def test_expire_ctl_with_a_line_too_long_refused(self):
+        ctl = self.path.parent / "dexpire.ctl"
+        for line in "g" * 300 + ":x30", "quiet.*:x30" + ":x30" * 200:
+            ctl.write_text("*:x1\n" + line + "\n")
+            try:
+                bad = subprocess.run([writer, "serve", self.path, "--retention-days", "30", "--expire-ctl", ctl],
+                                     capture_output=True, text=True, timeout=3)
+            except subprocess.TimeoutExpired:
+                self.fail("writer started without the rule")
+            self.assertEqual(bad.returncode, 1)
+            self.assertIn("line 2", bad.stderr)
+            self.assertIn("1 of its lines cannot be used", bad.stderr)
+
     def test_unreadable_expire_ctl_refused(self):
         # fopen() opens a directory, a read of it fails.
         ctl = self.path.parent / "dexpire.d"
