@@ -1,5 +1,5 @@
 /*
- * DOVS v4. One local owner, one transaction per ready set. The only
+ * DOVS 4. One local owner, one transaction per ready set. The only
  * positive feed reply is sent after the enclosing FULL commit.
  * Headers land in staging and pack per group into <db>.blocks (64 KiB pages).
  * Per-group expiry uses dexpire.ctl 'x' via lib/expire.c (--expire-ctl).
@@ -207,9 +207,12 @@ clearPath(const char *path, int source)
     char file[PATH_MAX];
     struct stat st;
     for (int i = source; i < 4; ++i) {
-	if (snprintf(file, sizeof(file), "%s%s", path, suffix[i]) >= (int)sizeof(file) ||
-	    lstat(file, &st) == 0 || errno != ENOENT)
+	if (snprintf(file, sizeof(file), "%s%s", path, suffix[i]) >= (int)sizeof(file))
 	    return 0;
+	if (lstat(file, &st) == 0 || errno != ENOENT) {
+	    fprintf(stderr, "doverwriter: %s must not exist\n", file);
+	    return 0;
+	}
     }
     return 1;
 }
@@ -412,16 +415,21 @@ owner(const char *path)
 	snprintf(lock, sizeof(lock), "%s.lock", path) >= (int)sizeof(lock))
 	return 0;
     lockfd = open(lock, O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
-    if (lockfd < 0 || flock(lockfd, LOCK_EX | LOCK_NB) ||
-	sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK ||
+    if (lockfd < 0 || flock(lockfd, LOCK_EX | LOCK_NB)) {
+	fprintf(stderr, "doverwriter: cannot lock %s, is another writer running?\n", lock);
+	return 0;
+    }
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK ||
 	sqlite3_open_v2(bpath, &bdb, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK ||
 	sqlite3_busy_timeout(db, 1000) != SQLITE_OK || sqlite3_busy_timeout(bdb, 1000) != SQLITE_OK ||
 	!formatOK(db, "4") || !scalar(db, "PRAGMA journal_mode", "wal") ||
 	!scalar(bdb, "PRAGMA application_id", "1146050131") || !scalar(bdb, "PRAGMA user_version", "4") ||
 	!scalar(bdb, "PRAGMA journal_mode", "wal") || !scalar(bdb, "PRAGMA page_size", "65536") ||
 	!readMeta(db, "SELECT token,pack_gen,exp_gen FROM snapshot", tok, &packGen, &expGen) ||
-	!readMeta(bdb, "SELECT token,pack_gen,exp_gen FROM meta", btok, &bpg, &beg))
+	!readMeta(bdb, "SELECT token,pack_gen,exp_gen FROM meta", btok, &bpg, &beg)) {
+	fprintf(stderr, "doverwriter: no complete DOVS 4 store, convert the overview again with init\n");
 	return 0;
+    }
     if (memcmp(tok, btok, 16) != 0 || bpg < packGen || bpg > packGen + 1 || beg > expGen || beg + 1 < expGen) {
 	fprintf(stderr, "doverwriter: database and blocks file do not match or are from different times\n");
 	return 0;
@@ -706,7 +714,8 @@ reconcilePack(void)
     Number gids[64], pks[64];
     failed = !execOn(bdb, "BEGIN IMMEDIATE");
     sqlite3_stmt *s = NULL;
-    if (!failed && sqlite3_prepare_v2(db, "SELECT id,packed FROM newsgroup", -1, &s, NULL) == SQLITE_OK) {
+    failed = failed || sqlite3_prepare_v2(db, "SELECT id,packed FROM newsgroup", -1, &s, NULL) != SQLITE_OK;
+    if (!failed) {
 	int n = 0;
 	int rc;
 	while (!failed && ((rc = sqlite3_step(s)) == SQLITE_ROW || rc == SQLITE_DONE)) {

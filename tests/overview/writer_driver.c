@@ -5,7 +5,7 @@ static int runBits = 12;	/* RUN_BITS=0: a new run for each article */
 #define RUN runBits
 #include "../../util/doverwriter.c"
 
-static int releases, deny;
+static int releases, deny, denyRead;
 static const char *crashAt;
 
 static void
@@ -100,6 +100,8 @@ gate(void *arg, int op, const char *name, const char *detail,
 {
     (void)database;
     (void)trigger;
+    if (denyRead && op == SQLITE_READ && !strcmp(name, "newsgroup"))
+	return SQLITE_DENY;
     if (op == SQLITE_SAVEPOINT && !strcmp(name, "RELEASE") && !strcmp(detail, "offer"))
 	++releases;
     if (op == SQLITE_TRANSACTION && !strcmp(name, "COMMIT")) {
@@ -202,7 +204,8 @@ main(int argc, char **argv)
 	    free(o.body);
 	}
     } else if (!strcmp(mode, "pack-fail2")) {
-	/* Batch 1 -> packPass fails on db COMMIT -> Batch 2 (late numbers) -> packPass succeeds. */
+	/* Batch 1 -> packPass fails on db COMMIT -> Batch 2 (late numbers) -> packPass succeeds.
+	 * With argv[4] 1 the next pass cannot read the groups before that. */
 	int phase = 0;
 	while (fread(prefix, 1, 4, stdin) == 4) {
 	    size_t n = unpack(prefix, 4);
@@ -215,6 +218,9 @@ main(int argc, char **argv)
 		    deny = 1;
 		    if (packPass(1, now) != -1) return 1;
 		    deny = 0;
+		    denyRead = atoi(argv[4]);
+		    if (denyRead && packPass(1, now) != -1) return 1;
+		    denyRead = 0;
 		}
 		continue;
 	    }

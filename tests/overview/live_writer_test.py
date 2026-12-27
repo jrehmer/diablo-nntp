@@ -97,13 +97,20 @@ class Live(unittest.TestCase):
         return bool(int(result.stdout))
 
     def test_owner_and_version(self):
-        def refused(*args):
+        def refused(why, *args):
             result = subprocess.run([writer, *args], capture_output=True, timeout=6)
             self.assertNotEqual(result.returncode, 0)
-        refused("init", self.snapshot, self.path)
-        refused("serve", self.snapshot, "--keep-all")
+            self.assertIn(why, result.stderr)
+        refused(b"live must not exist", "init", self.snapshot, self.path)
+        # a snapshot is no live store, and init that was killed leaves the blocks file alone
+        old = self.path.with_name("old")
+        for path in (old, Path(str(old) + ".blocks")):
+            path.write_bytes(self.snapshot.read_bytes())
+        refused(b"no complete DOVS 4 store", "serve", old, "--keep-all")
+        old.unlink()
+        refused(b"old.blocks must not exist", "init", self.snapshot, old)
         with self.server():
-            refused("serve", self.path, "--keep-all")
+            refused(b"another writer", "serve", self.path, "--keep-all")
             self.assertEqual(self.request(b""), b"O")
 
     def test_atomic_batch(self):
@@ -585,8 +592,8 @@ class Live(unittest.TestCase):
 
     def test_old_range_read_count(self):
         # Interleave 100 articles of group a with 900 articles of group b (10x scatter).
-        # On v3 (arrival order) reading 100 headers of group a needs ~100+ page reads;
-        # on v4 packed blocks it reads 1-2 blocks (<= 15 VFS reads total).
+        # Headers in the order they came need more than 100 page reads for 100 of group a,
+        # packed blocks 1-2 blocks (<= 15 VFS reads total).
         pad = b"Subject: " + b"x" * 1000 + b"\r\n"
         for batch in range(10):
             offers = []
@@ -679,7 +686,7 @@ class Live(unittest.TestCase):
             self.assertEqual(bdb.execute("PRAGMA integrity_check").fetchone(), ("ok",))
 
     def test_failed_purge_keeps_exp_gen_within_one(self):
-        # Finding 1: two failed purgeBlocks() calls must not push snapshot.exp_gen > meta.exp_gen + 1.
+        # Two failed purgeBlocks() calls must not push snapshot.exp_gen > meta.exp_gen + 1.
         self.assertEqual(self.commit([article(b"<pfa%d@test.invalid>" % i, (b"G0 a",)) for i in range(64)], 1000), [b"O"] * 64)
         self.assertEqual(self.commit([article(b"<pfb%d@test.invalid>" % i, (b"G0 b",)) for i in range(64)], 1050), [b"O"] * 64)
         self.assertEqual(self.invoke("pack", 1050).returncode, 0)
@@ -699,7 +706,7 @@ class Live(unittest.TestCase):
                              bdb.execute("SELECT exp_gen FROM meta").fetchone())
 
     def test_failed_second_pack_commit_reconciles_before_next_pack(self):
-        # Finding 2: failed db COMMIT in packPass() leaves orphan block (11..40);
+        # Failed db COMMIT in packPass() leaves orphan block (11..40);
         # reconcilePack() must remove it before packing late numbers (5, 12, 25).
         first = [article(b"<f2-%d@test.invalid>" % n, (b"G%d a" % n,))
                  for n in range(11, 41) if n not in (12, 25)]
@@ -707,16 +714,20 @@ class Live(unittest.TestCase):
         payload = (b"".join(struct.pack("!I", len(o)) + o for o in first) +
                    struct.pack("!I", 0) +
                    b"".join(struct.pack("!I", len(o)) + o for o in late))
-        res = subprocess.run([driver, self.path, "pack-fail2", "1000", "0"],
-                             input=payload, capture_output=True, timeout=15)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        for n in (5, 11, 12, 25, 40):
-            hdr = read_header(self.path, 1, n)
-            self.assertIsNotNone(hdr, f"missing header for #{n}")
-            self.assertIn(b"<f2-%d@test.invalid>" % n, hdr)
+        # "1": the pass after the failed one cannot read the groups. It must not go on.
+        for unread in ("0", "1"):
+            path = self.path.with_name("live" + unread)
+            subprocess.run([writer, "init", self.snapshot, path], check=True, timeout=8)
+            res = subprocess.run([driver, path, "pack-fail2", "1000", unread],
+                                 input=payload, capture_output=True, timeout=15)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            for n in (5, 11, 12, 25, 40):
+                hdr = read_header(path, 1, n)
+                self.assertIsNotNone(hdr, f"missing header for #{n}")
+                self.assertIn(b"<f2-%d@test.invalid>" % n, hdr)
 
     def test_wide_commits_pack_by_article_count(self):
-        # Finding 3: 25 commits of 1,024 articles (25,600 total) must trigger packing
+        # 25 commits of 1,024 articles (25,600 total) must trigger packing
         # during the feed rather than waiting 32 commits and leaving staging unbounded.
         offers = [article(b"<wp%d@test.invalid>" % i, (b"G0 a" if i % 2 == 0 else b"G0 b",))
                   for i in range(25 * 1024)]
@@ -788,7 +799,7 @@ class Live(unittest.TestCase):
             self.assertEqual(bdb.execute("SELECT count(*) FROM block").fetchone(), (0,))
 
     def test_trim_after_pack_crash_keeps_next_block(self):
-        # Round 2 Finding 1: pack 1-10, lengthen to 1-20 with crash before db COMMIT,
+        # Pack 1-10, lengthen to 1-20 with crash before db COMMIT,
         # pack 11-220 (creates 11.. block behind 1-20), then expire 1-10 so 1-20 trims.
         # Trimming 1-20 must not overwrite or hide the next block.
         self.assertEqual(self.commit([article(b"<tr%d@test.invalid>" % i, (b"G0 a",)) for i in range(1, 11)], 1000), [b"O"] * 10)
@@ -806,7 +817,7 @@ class Live(unittest.TestCase):
             self.assertIn(b"<tr%d@test.invalid>" % n, hdr)
 
     def test_future_clock_article_does_not_block_per_group_expiry(self):
-        # Round 2 Finding 2 / ASK-61 (b): one article a year ahead must not block 27,000+
+        # One article a year ahead must not block 27,000+
         # expired articles behind it under --expire-ctl, and must not expire on its own.
         ctl = self.path.parent / "future-dexpire.ctl"
         ctl.write_text("*:x3\n")
@@ -904,7 +915,7 @@ class Live(unittest.TestCase):
         self.assertLessEqual(left_b, 4096, f"70% busy group staging grew: {left_b}")
 
     def test_late_articles_not_rescanned_on_pack(self):
-        # Round 2 Finding 4: after cleanAid passes late (keep=1) rows in staging,
+        # After cleanAid passes late (keep=1) rows in staging,
         # subsequent pack passes must not re-scan them.
         b1 = [article(b"<lt-hi%d@test.invalid>" % n, (b"G%d a" % n,)) for n in range(50001, 50011)]
         b2 = [article(b"<lt-lo%d@test.invalid>" % n, (b"G%d a" % n,)) for n in range(1, 1001)]
@@ -920,7 +931,7 @@ class Live(unittest.TestCase):
         self.assertLess(steps, 4000, f"pack re-scanned late rows: {steps} VM steps")
 
     def test_expire_ctl_x0_refused(self):
-        # Round 2 Finding 5: x0 means never expire in dexpireover; refuse startup with pattern name.
+        # X0 means never expire in dexpireover; refuse startup with pattern name.
         ctl = self.path.parent / "x0-dexpire.ctl"
         ctl.write_text("archive.*:x0\n*:x30\n")
         try:

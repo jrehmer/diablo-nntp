@@ -1,5 +1,5 @@
 /*
- * Read-only DOVS v1 snapshots made by util/doverstore.py, and the live v4
+ * Read-only DOVS v1 snapshots made by util/doverstore.py, and the live DOVS 4
  * store of util/doverwriter.c (main database plus paired 64 KiB blocks file).
  * Each reader process owns one connection per file. No statement is left active
  * while formatting output, or across a return to the event loop.
@@ -265,7 +265,7 @@ OvSqliteOpen(int checkOnly)
 	!scalar("SELECT id=1 AND as_of>=0 FROM snapshot", "1") ||
 	!openStatements()) {
 	why = sqlite3_errcode(db) == SQLITE_OK ?
-	        (DOpts.ReaderOverLive ? "expected a DOVS v4 live database" :
+	    (DOpts.ReaderOverLive ? "expected a DOVS 4 live database" :
 	     "expected a complete DOVS v1 SQLite snapshot") : sqlite3_errmsg(db);
 	goto out;
     }
@@ -294,7 +294,7 @@ OvSqliteOpen(int checkOnly)
 	    sqlite3_prepare_v2(bdb, "SELECT first_num,last_num,data FROM block "
 		"WHERE group_id=? AND first_num<=? ORDER BY first_num DESC LIMIT 1",
 		-1, &blkStmt, NULL) != SQLITE_OK) {
-	    why = bdb && sqlite3_errcode(bdb) ? sqlite3_errmsg(bdb) : "expected a DOVS v4 blocks database";
+	    why = bdb && sqlite3_errcode(bdb) ? sqlite3_errmsg(bdb) : "expected a DOVS 4 blocks database";
 	    goto out;
 	}
 	if (!readMeta(db, "SELECT token,pack_gen,exp_gen FROM snapshot", t1, &lp1, &le1) ||
@@ -473,6 +473,9 @@ again:
 	    break;
 	}
     }
+    if (result < 0 && (!miss || tries))
+	logit(LOG_ERR, "readeroverdb: %s: cannot read the target of a cancel, %s: %s",
+	    group, target, miss ? "no header" : sqlite3_errmsg(db));
     sqlite3_finalize(s);
     if (miss && ++tries < 2) {
 	blkGroup = -1;

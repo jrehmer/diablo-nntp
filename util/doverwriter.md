@@ -1,12 +1,12 @@
-# Operating the DOVS v4 online writer
+# Operating the live overview writer (DOVS 4)
 
 This is an opt-in staging configuration. It requires local storage with SQLite locking, Unix sockets and WAL support, Python 3.9 or later with sqlite3 for offline conversion, and the reader and writer built with `./configure --with-sqlite`. Standard builds continue to use the native overview.
 
 ## Cutover
 
-1. Stop the feeds, reader, group administration and native expiry on this site. Freeze and back up the matching active file, expire policy and group tree. Retain the upstream feed queue for replay. For two days after the conversion the writer refuses any offer of an imported Message-ID with 439 (TAKETHIS) or 437 (IHAVE), an identical one too. The imported article remains in place. Follow doverstore.md to convert and verify a closed v1 snapshot. Do not ignore missing indexes.
+1. Stop the feeds, reader, group administration and native expiry on this site. Freeze and back up the matching active file, expire policy and group tree. Retain the upstream feed queue for replay. For two days after the conversion the writer refuses any offer of an imported Message-ID with 439 (TAKETHIS) or 437 (IHAVE), an identical one too. The imported article remains in place. Follow doverstore.md to convert and verify a closed snapshot. Do not ignore missing indexes.
 2. As the account running the reader, create a private 0700 directory on local storage. Budget for the converted database, the live copy (`live.db` and its paired `live.db.blocks`), the additional indexes, both WALs and free space for recovery. Use an absolute short path with room for `.sock` in a Unix socket address. No shared writable path, aliases, hard links or live replacements.
-3. Run `dbin/doverwriter init /snapshot/overview.sqlite /var/lib/news/private/live.db` once. The original snapshot stays unchanged. `init` creates both `live.db` (4 KiB pages, metadata, runs and staging) and `live.db.blocks` (64 KiB pages, zlib-compressed per-group header blocks) using `user_version` 4 and a shared pairing token. A snapshot reader rejects these files. A live reader rejects v1 snapshots, v2/v3 stores, or a missing/mismatched `.blocks` file. Convert again to replace an earlier version.
+3. Run `dbin/doverwriter init /snapshot/overview.sqlite /var/lib/news/private/live.db` once. The original snapshot stays unchanged. `init` creates both `live.db` (4 KiB pages, metadata, runs and staging) and `live.db.blocks` (64 KiB pages, zlib-compressed per-group header blocks) using `user_version` 4 and a shared pairing token. A snapshot reader rejects these files. A live reader rejects snapshots, stores of another layout, or a missing/mismatched `.blocks` file. If `init` was killed, remove `live.db.blocks` and the `.dovs-` and `.dovb-` files it left in the directory, then run it again.
 4. Configure the service manager to run the writer in the foreground as news, with a restrictive umask, standard output and error captured, and restart on failure with backoff. Wait for `READY DOVS 4 WAL FULL` before starting dreaderd. The service owns both database files (`live.db` and `live.db.blocks`), its adjacent `.lock` file and the `.sock` endpoint. A second writer must fail to acquire the lock. Never unlink the lock. Always back up, move and restore `live.db` and `live.db.blocks` (and their WAL sidecars) together; starting with one file missing or from a different point in time is refused.
 5. Give dreaderd a private working copy of the exact corresponding dactive.kp and dexpire.ctl. The active file supplies the frozen group names, moderation and access policy. Startup compares original bounds with the migration catalog. Use the same news account and set
 
@@ -55,7 +55,7 @@ transaction, up to 1,024 articles or 16 MiB. While several connections
 send, a commit waits up to two milliseconds for the others.
 
 On a pipelined MODE HEADFEED connection, dreaderd can submit up to 64
-consecutive TAKETHIS headers together (DOW3). It only looks at data
+consecutive TAKETHIS headers together. It only looks at data
 already available, up to 64 KiB, and never waits to fill a batch. It
 stops before an incomplete article, a control or Supersedes, or another
 command such as CHECK. NoCeM and sessions with byte limits use single
