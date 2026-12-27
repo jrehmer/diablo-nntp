@@ -22,7 +22,7 @@ Build the new version, but do not install it yet. Run the commands that begin wi
 
 - **dspool.ctl, `maxsize` together with `spooldirs`:** `maxsize` is now the limit of the whole spool object, not of each `N.xx` directory. **With `spooldirs` 2 or more, multiply it by `spooldirs`, or the first run of dexpire deletes the articles above the limit for good.** For `spooldirs 5` and `maxsize 100g` write `maxsize 500g`. Do this only in step 3 below, when the cron jobs are stopped. `N.xx` directories that are left from an earlier `spooldirs` setting count too, so look at the total size of the spool object. If the `N.xx` directories are separate partitions, set `minfree` too.
 - **dspool.ctl, `maxsize`, `minfree` and `keeptime`:** write whole numbers with the unit directly behind them: `2560g` and not `2.5t`, `14d` and not `2w`. For no limit write `0`. Values such as `2.5t`, `10%`, `2w` or `unlimited` are errors now. 7.0-REL took them but read them wrong: `maxsize 2.5t` was 2 KB. With the right value the spool can grow, so make sure that the disk has room. The file also needs an `end` for every `spool` and `metaspool`, and at least one `expire` line or one `addgroup` in a metaspool. With an error in the file diablo does not start, and dexpire deletes nothing, so the spool can fill up.
-- **Check dspool.ctl with the new dexpire**, as the news user, each time after you have changed it. With `-n` it deletes no article. If `path_dspoolctl` in diablo.config is a relative path, write an absolute one first, because diablo and dexpire can otherwise read two different files:
+- **Check dspool.ctl with the new dexpire**, as the news user, each time after you have changed it. With `-n` it deletes no article. If `path_dspoolctl` in diablo.config is a relative path, write an absolute one first, because diablo and dexpire can otherwise read two different files. Take the one that diablo reads, counted from `path_spool`:
 
   ```sh
   cd /news && /path/to/the/new/source/dbin/dexpire -C /news/diablo.config -n -h0 -q
@@ -113,7 +113,8 @@ If `diablo.config` is not in its default place, give `-C FILE` to `dpath` and `d
 
 1. Make a copy of the file. No program may use it.
 2. Keep the line with more fields, or, when they have the same fields, the one furthest down. In the other lines change the `+` at the start to `-` with an editor. Do not use `dkp -x` or `dgrpctl rmgroup`.
-3. Set the last article number to the highest one that the group has had: `dgrpctl adjust 'GROUP' NE =number`, and `NX` in the same way if the line has it. For a file that only diablo uses, write `dgrpctl -s adjust`. Look for the number in `NE` and `NX` of all lines of the group and in the log of dreaderd. A little more does no harm.
+3. Set the last article number to the highest one that the group has had: `dgrpctl adjust 'GROUP' NE =number`, and `NX` in the same way if the line has it. For a file that only diablo uses, write `dgrpctl -s adjust`. Look for the number in `NE` and `NX` of all lines of the group and in the log of dreaderd. Use the highest number you can establish for each field from the records and logs. Do not round it up. Check the result with `dgrpctl groupinfo 'GROUP'` using the same options.
+4. Make sure that `news` still owns the file and can write to it, as many editors write a new file.
 
 #### After the upgrade
 
@@ -124,7 +125,7 @@ Take only the points that fit your site.
   ```sh
   find /news/spool/cache -type f ! -name '*.tmp' -exec rm -f {} +
   ```
-- **History made with diloadfromspool:** an earlier version could leave out articles or make wrong entries. If diablo was running at that time, run `/news/dbin/diloadfromspool -a -q` once, as the news user and not beside dhisexpire. Make the history again in a new file (`-a -f -F` and a new file name) if you named directories without `-S`, or if it was made after a crash and the general log has `corrupt spool entry`. With a header-only feed you can do the same, or wait until the wrong entries expire. If you used `-tb` with a time, run it once more with the same time. Look for lines with `Failed` on standard error, also when the exit status is 0. A new history no longer knows the articles that `dcancel -h` has hidden, nor Message-IDs whose articles are gone from the spool.
+- **History made with diloadfromspool:** an earlier version could leave out articles or make wrong entries. If diablo was running at that time, run `/news/dbin/diloadfromspool -a -q` once, as the news user and not beside dhisexpire. Make the history again in a new file (`-a -f -F` and a new file name) if you named directories without `-S`, or if it was made after a crash and the general log has `corrupt spool entry`. With a header-only feed you can do the same, or wait until the wrong entries expire. If you used `-tb` with a time, run it once more with the same time. Look for lines with `Failed` on standard error, also when the exit status is 0. If diablo ran during the rebuild, stop it and the expiry jobs and run `diloadfromspool -a -f -u -F FILE` on the new file before switching. Keep the old history until you have checked the new one. Articles hidden with `dcancel -h` can be served again if they are still on the spool. The new history forgets Message-IDs whose articles are gone.
 - **`htpasswd-auth.pl`:** copy the new `contrib/htpasswd-auth.pl` over yours and restart dreaderd.
 - **Overview that you have converted to a database:** run `doverstore.py verify` with the new programs, and convert again if it reports a difference.
 - **systemd units and SMF manifests** in `samples/init` now start the daemons as the news user. We recommend them. `samples/init/README` has the steps.
@@ -139,7 +140,7 @@ Take only the points that fit your site.
 5. In an accessfile give each host pattern a line of its own.
 6. Start the daemons, and put in the crontab last.
 
-If you compress the overview (`dexpireover -z`): 7.0-REL does not show the articles of a compressed data file that holds less than 256 bytes.
+If you compress the overview (`dexpireover -z`), 7.0-REL does not show the articles of a file that expands to less than 256 bytes.
 
 #### If you come from 5.1-REL or 6-CUR
 
@@ -174,7 +175,7 @@ The points above are for you too. There is no `diablo-ctl` yet at your site: sto
 
 #### Reader (dreaderd)
 
-- A line of an article can be as long as the largest article. 7.0-REL refused lines over 1 MiB. The headers of an article from a feed must still fit in 512 KiB.
+- A line of an article can be as long as the largest article. 7.0-REL refused lines over 1 MiB. When dreaderd stores headers, the overview record must fit in 512 KiB, including any Xref line that dreaderd adds.
 - When all reader slots are taken, a header feed can still connect. New readers wait in a queue of `readerdnsqueue` places; one more gets a 400. Give a feed an access line of its own, with a readerdef that has only `feed yes` (and `auth`, if it logs in), and use `readerdns 2` or more.
 - With `localspool=`, the age limit `maxagepolicy` holds. This can mean more traffic to the spool server.
 - A post server that does not answer is closed after the time of the `T` flag, and the post is offered once more. After that another post server gets it, or the client gets a 441.
