@@ -1,1 +1,0 @@
-- `dreaderd`: with `readercache on` (the default) `BODY` with an article number, or with no argument for the current article, now answers with that number also when the article comes from the reader cache. Before, the reply was `222 <number> <message-id>` from the spool server, but `222 0 <message-id>` from the cache (D-606).
