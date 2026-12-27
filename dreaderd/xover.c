@@ -306,7 +306,9 @@ badRange(Connection *conn, const char *ran)
 /*
  * emptyRange() - whether the list of the numbers beg to end of group is
  *		  empty: the scan that makes the list looks for its first
- *		  article, but no further than one pass of a list goes.
+ *		  article.  0 without a look for more numbers than one pass
+ *		  of a list goes through: with USE_OVER_MADVISE a step is a
+ *		  window of the data file, not one number (D-684).
  */
 static int
 emptyRangeCanContinue(void *context)
@@ -334,6 +336,8 @@ emptyRange(const char *group, artno_t beg, artno_t end)
 	.context = &steps
     };
 
+    if (end - beg >= OVERVIEW_PASS_RECORDS)
+	return(0);
     return(OverStoreReadRange(&range) && range.done && steps >= 0);
 }
 

@@ -1,0 +1,1 @@
+- `dreaderd`: in a build with `USE_OVER_MADVISE` (off by default) `OVER` and `HDR` also give an empty list, not 423, for a range of more than 10000 numbers below the low mark of a full group (D-684).

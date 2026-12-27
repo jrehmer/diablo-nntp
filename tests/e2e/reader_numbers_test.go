@@ -464,6 +464,33 @@ func wantExportedLow(t *testing.T, s *Site, want int64) {
 	t.Errorf("no e2e.test in the output of doverstore-export: %.200q", out)
 }
 
+// TestReaderFullGroupLongRange asks a full group for 10000 numbers and for 10001 below its low mark,
+// none of which has an article: dreaderd looks for one before the reply only up to 10000 numbers, in
+// every build (D-684).
+func TestReaderFullGroupLongRange(t *testing.T) {
+	st, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Files: map[string]string{"dexpire.ctl": "*:x30:a512\n"}})
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "=10999")
+	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "=1")
+	feedReader(t, s, st, "e2e.test", newArticle(msgID(t), "e2e.test", "the only one", "body"))
+	largeGroupHigh(t, s, 11000)
+	c := s.Reader(t)
+	defer c.Close()
+	c.ExpectCmd(211, "GROUP e2e.test")
+	for _, tc := range []struct {
+		cmd  string
+		want int
+	}{
+		{"OVER 1-10000", 423}, {"HDR Message-ID 1-10000", 423}, {"XOVER 1-10000", 224},
+		{"OVER 1-10001", 224}, {"HDR Message-ID 1-10001", 225}, {"XOVER 1-10001", 224},
+		{"OVER 2-10001", 423}, {"HDR Message-ID 2-10001", 423},
+	} {
+		if code, got := overviewList(t, c, tc.cmd); code != tc.want || len(got) != 0 {
+			t.Errorf("%s: %d with %q, want %d and no article", tc.cmd, code, got, tc.want)
+		}
+	}
+}
+
 // TestReaderFullGroupLowMarkRecord (D-635, D-669): the newest number of a full group has no article,
 // and the record in its slot, which carries the number of the low mark, is no article to list: one
 // without a header (readerxover trackonly), with the low mark 1 and 2147483649; that of the article 1
