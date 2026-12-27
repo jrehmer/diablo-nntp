@@ -264,12 +264,17 @@ main(int argc, char **argv)
 	    printf("%d\n", steps);
 	}
     } else if (!strcmp(mode, "in-turn")) {
-	/* One process: each offer in a commit of its own, argv[4] seconds apart. */
+	/* One process: each offer in a commit of its own, argv[4] seconds apart,
+	 * or at the times in TIMES. */
+	char *times = getenv("TIMES");
 	while (fread(prefix, 1, 4, stdin) == 4) {
 	    size_t n = unpack(prefix, 4);
 	    Offer o = { .len = n, .body = n ? malloc(n) : NULL };
 	    if (!n || !o.body || fread(o.body, 1, n, stdin) != n) return 1;
 	    int steps = 0;
+	    if (times)
+		now = strtoll(times, &times, 10);
+	    clockCheck(now);
 	    for (size_t i = 0; i < sizeof(cache)/sizeof(cache[0]) && cache[i].stmt; ++i)
 		sqlite3_stmt_status(cache[i].stmt, SQLITE_STMTSTATUS_VM_STEP, 1);
 	    try(&o, 1, now, now);

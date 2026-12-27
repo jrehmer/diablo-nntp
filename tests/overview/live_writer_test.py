@@ -942,6 +942,17 @@ class Live(unittest.TestCase):
             digest = db.execute("SELECT hex(digest) FROM article WHERE message_id=?", (mid,)).fetchone()[0].encode()
         return article(name, (b"C%d " % number + group + b" " + digest + b" " + mid,))
 
+    def test_clock_set_back_while_the_writer_runs(self):
+        # The first look sets the date of the group to t + 3 days. Then the clock goes back ten days, and
+        # only another group gets articles. A day later 2, which is 20 days old at t, has to go, and 1 with it.
+        t, day = 2_000_000_000, 86400
+        env = self.days("*:x3\n")
+        for n, at in (1, t), (2, t - 20*day):
+            self.assertEqual(self.commit([article(b"<b%d@test.invalid>" % n, (b"G%d a" % n,))], at, env=env), [b"O"])
+        env["TIMES"] = "%d %d %d" % (t, t - 10*day, t - 9*day + 60)
+        res = self.invoke("in-turn", 0, 0, [article(b"<o%d@test.invalid>" % i, (b"G0 b",)) for i in range(3)], env=env)
+        self.assertEqual((res.stdout, self.numbers()), (b"OOO", []))
+
     def test_cancel_after_the_clock_was_set_back(self):
         # 1 came with the clock almost a day ahead and holds 2 back. 3 is newer and has the earlier date.
         # After the cancel of 1 number 2 is due at once.

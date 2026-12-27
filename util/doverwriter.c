@@ -1871,6 +1871,19 @@ flush(const int *slots, int n, int blocked, Number retention)
 	fprintf(stderr, "slow overview commit %d offers, %lld ms\n", total, (long long)(millis()-start));
 }
 
+/* The clock was set back: a date for expiry from before can be far away. */
+static void
+clockCheck(Number now)
+{
+    static Number last;
+    if (useExpireCtl && now < last) {
+	failed = 0;
+	SQL("UPDATE gret SET next_due=min(next_due,?)", INT(now+86400));
+	resetRow();
+    }
+    last = now;
+}
+
 static int
 run(int listener, Number retention)
 {
@@ -1882,6 +1895,7 @@ run(int listener, Number retention)
     fflush(stdout);
     while (!stopping && !broken) {
 	Number now = millis();
+	clockCheck((Number)time(NULL));
 	if (now >= nextWal) {
 	    int stalled, pressure = walBlocked(WAL_LIMIT, &stalled);
 	    if (pressure != blocked)
