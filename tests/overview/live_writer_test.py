@@ -874,12 +874,12 @@ class Live(unittest.TestCase):
         self.assertEqual(self.commit([article(b"<cb-a%d@test.invalid>" % i, (b"G0 a",)) for i in range(20)], t_real, env=env), [b"O"] * 20)
         self.assertEqual(self.commit([article(b"<cb-b%d@test.invalid>" % i, (b"G0 b",)) for i in range(20)], t_real, env=env), [b"O"] * 20)
         # Boot with clock 1 year behind: expiry pass + incoming offers with expiry enabled delete nothing.
-        self.assertEqual(self.expire(t_wrong, env=env), (0, False))
+        self.assertEqual(self.expire(t_wrong, env=env), (0, True))     # looks at one group in a commit
         self.assertEqual(self.commit([article(b"<cb-wa%d@test.invalid>" % i, (b"G0 a",)) for i in range(5)],
                                      t_wrong, cutoff=t_wrong, env=env), [b"O"] * 5)
         self.assertEqual(self.commit([article(b"<cb-wb%d@test.invalid>" % i, (b"G0 b",)) for i in range(5)],
                                      t_wrong + 3600, cutoff=t_wrong + 3600, env=env), [b"O"] * 5)
-        self.assertEqual(self.expire(t_wrong + 7200, env=env), (0, True))      # looks at one group in a commit
+        self.assertEqual(self.expire(t_wrong + 7200, env=env), (0, True))
         self.assertEqual(self.invoke("retire-steps", t_wrong + 7200, 0, [article(b"<cb-wb0@test.invalid>", (b"G0 b",))],
                                      env=env).stdout.count(b"\n"), 2)
         with closing(sqlite3.connect(self.path)) as db:
@@ -937,6 +937,47 @@ class Live(unittest.TestCase):
         self.expire(t + 40*day, env=env)
         self.assertEqual(self.numbers(), [3])
 
+    def test_article_that_was_ahead_too_at_the_first_look(self):
+        # 2 is two days ahead of the first sweep and due at the second one, in the same process.
+        env = self.days("*:x3\n")
+        t, day = 2_000_000_000, 86400
+        for n, at in (1, t + 365*day), (3, t + 365*day), (2, t + 2*day):
+            self.assertEqual(self.commit([article(b"<w%d@test.invalid>" % n, (b"G%d a" % n,))], at, env=env), [b"O"])
+        self.assertEqual(self.expire(t, env=env), (0, False))
+        res = self.invoke("in-turn", t, 6*day, [article(b"<o%d@test.invalid>" % i, (b"G0 b",)) for i in range(2)], env=env)
+        self.assertEqual((res.stdout, self.numbers()), (b"OO", [3]))
+
+    def test_converted_crosspost_with_two_times(self):
+        # The article of a:2 and b:1 has the later time of the two. a:2 is due by its own.
+        env = self.days("*:x3\n")
+        t, day = 2_000_000_000, 86400
+        with closing(sqlite3.connect(self.snapshot)) as db:
+            for i, m in (1, b"<ahead@test.invalid>"), (2, b"<both@test.invalid>"):
+                db.execute("INSERT INTO article VALUES (?,?,?,?)", (i, hashlib.sha256(m).digest(), m, b"Message-ID: " + m + b"\r\n"))
+            db.executemany("INSERT INTO membership VALUES (?,?,?,?,120,4)", [
+                (1, 1, 1, t + 365*day), (1, 2, 2, t - 4*day), (2, 1, 2, t + 365*day)])
+            db.execute("UPDATE newsgroup SET high=3-id")
+            db.commit()
+        self.path = self.path.with_name("two-times")
+        subprocess.run([writer, "init", self.snapshot, self.path], check=True, timeout=8)
+        for _ in range(3):
+            self.expire(t, env=env)
+        self.assertEqual((self.numbers(1), self.numbers(2)), ([], [1]))
+        self.assertIn(b"<both@test.invalid>", read_header(self.path, 2, 1))
+
+    def test_imported_article_is_known_for_two_days_of_the_snapshot(self):
+        m = b"<import@test.invalid>"
+        with closing(sqlite3.connect(self.snapshot)) as db:
+            db.execute("INSERT INTO article VALUES (1,?,?,?)", (hashlib.sha256(m).digest(), m, b"Message-ID: " + m + b"\r\n"))
+            db.execute("INSERT INTO membership VALUES (1,1,1,5000,120,4)")
+            db.execute("UPDATE newsgroup SET high=1 WHERE id=1")
+            db.execute("UPDATE snapshot SET as_of=1000")
+            db.commit()
+        self.path = self.path.with_name("as-of")
+        subprocess.run([writer, "init", self.snapshot, self.path], check=True, timeout=8)
+        self.assertEqual(self.commit([article(m, (b"G0 a",))], 1000 + 2*86400 - 1), [b"R"])
+        self.assertEqual(self.commit([article(m, (b"G0 a",))], 1000 + 2*86400), [b"O"])
+
     def test_cancel_of_the_article_that_holds_others_back(self):
         # 1 came two days after 2 and holds it back. When 1 is cancelled 2 is due at once.
         env = self.days("*:x3\n")
@@ -993,7 +1034,18 @@ class Live(unittest.TestCase):
         offers = [article(b"<pl%d@test.invalid>" % i, (b"G0 a",)) for i in range(2048)]
         res = self.invoke("wide-pack-fail", 1000, 1024, offers)
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn(b"packing headers failed, 2048 wait", res.stderr)
+        self.assertIn(b"packing headers failed, up to 2048 wait", res.stderr)
+        # Late numbers are not packed, and the count can have them.
+        self.path = self.path.with_name("mixed")
+        subprocess.run([writer, "init", self.snapshot, self.path], check=True, timeout=8)
+        self.assertEqual(self.commit([article(b"<top@test.invalid>", (b"G2000 a",))], 1000), [b"O"])
+        self.assertEqual(self.invoke("pack", 1000).stdout, b"1\n")
+        res = self.invoke("wide-pack-fail", 1000, 1024, [article(b"<mix%d@test.invalid>" % n, (b"G%d a" % n,))
+                                                       for n in [*range(1, 1025), *range(2001, 3025)]])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(b"packing headers failed, up to 2048 wait", res.stderr)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM staging WHERE keep=0").fetchone(), (1024,))
 
     def test_damaged_block_is_named(self):
         for at, n in (1000, 40), (2000, 24):
@@ -1007,6 +1059,39 @@ class Live(unittest.TestCase):
         res = subprocess.run([writer, "serve", self.path, "--keep-all"], capture_output=True, timeout=6)
         self.assertEqual((res.returncode, res.stdout), (1, b""))
         self.assertEqual(res.stderr, line + b"doverwriter: serve failed for %s\n" % str(self.path).encode())
+
+    def test_damaged_block_during_a_feed(self):
+        # The 32nd commit of a feed rewrites the block. Its answer comes, then the writer stops.
+        self.assertEqual(self.commit([article(b"<df%d@test.invalid>" % i, (b"G0 a",)) for i in range(64)]), [b"O"] * 64)
+        self.assertEqual(self.invoke("pack", int(time.time())).stdout, b"64\n")
+        proc = subprocess.Popen([writer, "serve", self.path, "--retention-days", "30"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(proc.kill)
+        self.assertEqual(proc.stdout.readline(), b"READY DOVS 4 WAL FULL\n")
+        self.assertEqual(self.request(b""), b"O")
+        time.sleep(0.5)         # the first idle expiry is over, the next one comes in 30 seconds
+        with closing(sqlite3.connect(str(self.path) + ".blocks", timeout=8)) as bdb:
+            bdb.execute("UPDATE block SET data=x'0000100001020304'")
+            bdb.commit()
+        with closing(sqlite3.connect(self.path, timeout=8)) as db:
+            db.execute("UPDATE article SET received=received-40*86400 WHERE id<40")
+            db.execute("UPDATE membership SET received=received-40*86400 WHERE article_id<40")
+            db.commit()
+        answers = 0
+        for i in range(64):
+            try:
+                answer = self.request(article(b"<df-new%d@test.invalid>" % i, (b"G0 b",)))
+            except OSError:
+                break
+            if not answer:
+                break
+            self.assertEqual(answer, b"O")
+            answers += 1
+        err = proc.communicate(timeout=8)[1]
+        self.assertEqual(proc.returncode, 1, err)
+        self.assertIn(b"the packed block of a with the numbers 1 to 64 is damaged", err)
+        self.assertEqual(answers, 32)
+        self.assertEqual(self.numbers(2), list(range(1, answers + 1)))
 
     def test_refusals_have_a_reason(self):
         def refused(why, *args, cwd=None):
@@ -1030,7 +1115,7 @@ class Live(unittest.TestCase):
         self.assertEqual([p.name for p in self.path.parent.iterdir() if p.name.startswith((".dov", "other", "lll"))], [])
         for name in "live", "live.blocks":
             link = self.path.with_name("link")
-            link.hardlink_to(self.path.with_name(name))
+            os.link(self.path.with_name(name), link)
             refused(name + " has a second hard link", "serve", self.path, "--keep-all")
             link.unlink()
         self.path.with_name("live.sock").write_text("")

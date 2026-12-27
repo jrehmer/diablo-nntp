@@ -802,15 +802,11 @@ reconcilePack(void)
     return 0;
 }
 
-/* A pass that a feed starts comes again soon: one line for each block. */
+/* Each pass would end here, and no block of any group would go: stop. */
 static void
 damaged(Number group, Number first, Number last)
 {
-    static Number lastGroup = -1, lastFirst;
-    if (group == lastGroup && first == lastFirst)
-	return;
-    lastGroup = group;
-    lastFirst = first;
+    broken = 1;
     if (SQL("SELECT name FROM newsgroup WHERE id=?", INT(group)))
 	refuse("the packed block of %.*s with the numbers %lld to %lld is damaged",
 	    sqlite3_column_bytes(row, 0), (const char *)sqlite3_column_blob(row, 0), (long long)first, (long long)last);
@@ -1078,14 +1074,14 @@ packPass(int mode, Number now)
 static void
 packFailed(void)
 {
-    fprintf(stderr, "doverwriter: packing headers failed, %lld wait, will try again\n", (long long)staged);
+    fprintf(stderr, "doverwriter: packing headers failed, up to %lld wait, will try again\n", (long long)staged);
 }
 
 static int
 retireGroups(Number now, int limit, int *more)
 {
     Number gids[64], rets[64], fcut = now > INT64_MAX - 86400 ? INT64_MAX : now + 86400;
-    int ng = 0, mdel = 0, moreOrph = 0, old = -1, looked = 0, i;
+    int ng = 0, mdel = 0, moreOrph = 0, looked = 0, i;
     int got = SQL("SELECT id,ret FROM gret WHERE next_due<? ORDER BY next_due LIMIT 64", INT(now));
     while (got && ng < 64) {
 	gids[ng] = col(0); rets[ng++] = col(1);
@@ -1103,17 +1099,11 @@ retireGroups(Number now, int limit, int *more)
 		"ORDER BY number LIMIT ?", INT(gids[i]), INT(want + 1));
 	    int rc = r ? SQLITE_ROW : (failed ? SQLITE_ERROR : SQLITE_DONE);
 	    if (rc == SQLITE_ROW && col(1) > fcut) {
-		Number headRcvd = col(1), lr = -1, anum = -1, arcvd = -1;
-		resetRow();
-		if (SQL("SELECT received FROM membership WHERE group_id=? ORDER BY number DESC LIMIT 1", INT(gids[i])))
-		    lr = col(0);
-		if (!failed && old < 0)
-		    old = SQL("SELECT 1 FROM article INDEXED BY article_time WHERE received<=? LIMIT 1", INT(fcut));
+		Number anum = -1, arcvd = -1;
 		/* This can read the whole group. With a clock that is far
 		 * behind it is so for all of them: one in a transaction. */
-		looked = old > 0;
-		if (!failed && old > 0 &&
-		    SQL("SELECT number,received FROM membership WHERE group_id=? AND received<=? ORDER BY number LIMIT 1",
+		looked = 1;
+		if (SQL("SELECT number,received FROM membership WHERE group_id=? AND received<=? ORDER BY number LIMIT 1",
 			INT(gids[i]), INT(fcut))) {
 		    anum = col(0); arcvd = col(1);
 		}
@@ -1125,8 +1115,10 @@ retireGroups(Number now, int limit, int *more)
 			"ORDER BY number LIMIT ?", INT(gids[i]), INT(want + 1));
 		    rc = r ? SQLITE_ROW : (failed ? SQLITE_ERROR : SQLITE_DONE);
 		} else {
-		    nextDue = anum >= 0 ? dueAt(arcvd, rets[i])
-			: dueAt(lr >= 0 && lr < headRcvd ? lr : headRcvd, rets[i]);
+		    /* others can come within the day by then */
+		    nextDue = fcut;
+		    if (anum >= 0 && dueAt(arcvd, rets[i]) < fcut)
+			nextDue = dueAt(arcvd, rets[i]);
 		    doneGrp = 1;
 		    break;
 		}
