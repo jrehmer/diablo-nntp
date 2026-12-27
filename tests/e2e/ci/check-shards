@@ -14,13 +14,18 @@ grep -Ef "$tmp/pats" "$tmp/want" > "$tmp/alone"
 grep -vEf "$tmp/pats" "$tmp/want" > "$tmp/parallel"
 cat > "$tmp/probe" <<'EOF'
 #!/bin/sh
+bad_args() { echo "probe: unexpected arguments: $*" >&2; exit 2; }
 case $1 in
     -test.list) cat "$LIST" ;;
     -test.run)
         # the selector, the caller's flags and the time limit of quick-trial
-        case "$#:$3:$4" in
-            "4:one argument:-test.timeout="[1-9]*s) ;;
-            *) echo "probe: unexpected arguments: $*"; exit 2 ;;
+        [ "$#" = 4 ] && [ "$3" = "one argument" ] || bad_args "$@"
+        case "$4" in
+            -test.timeout=*s) value=${4#-test.timeout=} ;;
+            *) bad_args "$@" ;;
+        esac
+        case "${value%s}" in
+            ''|0*|*[!0-9]*) bad_args "$@" ;;
         esac
         grep -E "$2" "$LIST" | awk -v drop="$DROP" '
             $0 != drop {print "=== RUN   " $0; print "--- PASS: " $0 " (0.01s)"}'
@@ -32,17 +37,26 @@ esac
 EOF
 chmod +x "$tmp/probe"
 export LIST="$tmp/names"
+# The shell pattern [1-9]*s also matches 4oops.
+"$tmp/probe" -test.run '^Test' "one argument" -test.timeout=480s >/dev/null
+if "$tmp/probe" -test.run '^Test' "one argument" -test.timeout=4oops >/dev/null 2>&1 ||
+   "$tmp/probe" -test.run '^Test' "one argument:-test.timeout=" 480s >/dev/null 2>&1; then
+    echo "probe accepted an invalid timeout argument" >&2
+    exit 1
+fi
 for mode in uniform mixed; do
     : > "$tmp/log"
     i=1
     while [ "$i" -le "$2" ]; do
         parts=$3
         [ "$mode" = uniform ] || parts=$i
-        "$here/run-shards" "$tmp/probe" --worker "$i/$2" "$parts" "one argument" >> "$tmp/log" 2>&1 || {
+        "$here/run-shards" "$tmp/probe" --worker "$i/$2" "$parts" "one argument" > "$tmp/worker" 2>&1 || {
             echo "check-shards: worker $i/$2 with $parts parts failed:" >&2
-            tail -n 30 "$tmp/log" >&2
+            # Keep even the first error when later parts print hundreds of passes.
+            sed '/^=== RUN   Test/d; /^--- PASS: Test/d' "$tmp/worker" >&2
             exit 1
         }
+        cat "$tmp/worker" >> "$tmp/log"
         i=$((i + 1))
     done
     awk '/^--- PASS: Test/ {print $3}' "$tmp/log" |sort > "$tmp/actual"
