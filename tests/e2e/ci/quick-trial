@@ -12,8 +12,8 @@ import threading
 import time
 
 HERE = Path(__file__).resolve().parent
-# Seconds for the parallel parts, and again for the serial one. Both, the build of
-# the test binary and the report fit in the limit of the Test step (20 minutes).
+# Seconds for the parallel parts, and again for the serial one. The limit of the
+# Test step in ci-matrix.yml counts with it.
 LIMIT = 480
 RESULT = re.compile(r'^--- (PASS|SKIP|FAIL): (Test\S+) \(([\d.]+)s\)$')
 

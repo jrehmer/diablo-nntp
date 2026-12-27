@@ -152,7 +152,7 @@ jobs:
     runs-on: ubuntu-24.04
     # More than the limits of all steps together: the limit of the job would
     # end it red and without a report.
-    timeout-minutes: 45
+    timeout-minutes: 48
     strategy:
       fail-fast: false
       matrix:
@@ -200,7 +200,9 @@ jobs:
         id: test
         if: steps.build.outcome == 'success'
         continue-on-error: true
-        timeout-minutes: 20
+        # 4 minutes to prepare, twice at most 520 seconds in quick-trial (LIMIT
+        # and its waits), and the rest to print
+        timeout-minutes: 23
         working-directory: tests/e2e
         env:
           DIABLO_BIN: ${{ github.workspace }}/dbin
@@ -209,7 +211,7 @@ jobs:
           E2E_STARTUP_DIAGNOSTICS: '0'
           E2E_STARTUP_DIAGNOSTICS_DIR: ${{ github.workspace }}/startup-diagnostics
         run: |
-          go test -c -o e2e.test .
+          timeout 180 go test -c -o e2e.test .
           for feature in CANLOCK DB CDB PAM PERL; do
             grep -Eq "^#define[[:space:]]+${feature}_ENABLED([[:space:]]|$)" ../../lib/vendor.h || {
               echo "Trial requires $feature on every worker" >&2
@@ -217,7 +219,7 @@ jobs:
             }
           done
           if [ "$WORKER" = 1 ]; then
-            ./ci/check-shards ./e2e.test "$TOTAL" 20
+            timeout 60 ./ci/check-shards ./e2e.test "$TOTAL" 20
           fi
           # Seven independent reload checks can wait for the same minute
           # boundary even on a runner with fewer CPUs.

@@ -17,7 +17,11 @@ cat > "$tmp/probe" <<'EOF'
 case $1 in
     -test.list) cat "$LIST" ;;
     -test.run)
-        [ "$#" = 3 ] && [ "$3" = "one argument" ] || exit 2
+        # the selector, the caller's flags and the time limit of quick-trial
+        case "$#:$3:$4" in
+            "4:one argument:-test.timeout="[1-9]*s) ;;
+            *) echo "probe: unexpected arguments: $*"; exit 2 ;;
+        esac
         grep -E "$2" "$LIST" | awk -v drop="$DROP" '
             $0 != drop {print "=== RUN   " $0; print "--- PASS: " $0 " (0.01s)"}'
         if [ -n "$REJECT" ] && echo "$REJECT" | grep -Eq "$2"; then
@@ -34,7 +38,11 @@ for mode in uniform mixed; do
     while [ "$i" -le "$2" ]; do
         parts=$3
         [ "$mode" = uniform ] || parts=$i
-        "$here/run-shards" "$tmp/probe" --worker "$i/$2" "$parts" "one argument" >> "$tmp/log"
+        "$here/run-shards" "$tmp/probe" --worker "$i/$2" "$parts" "one argument" >> "$tmp/log" 2>&1 || {
+            echo "check-shards: worker $i/$2 with $parts parts failed:" >&2
+            tail -n 30 "$tmp/log" >&2
+            exit 1
+        }
         i=$((i + 1))
     done
     awk '/^--- PASS: Test/ {print $3}' "$tmp/log" |sort > "$tmp/actual"
