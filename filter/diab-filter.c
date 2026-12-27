@@ -46,6 +46,9 @@
 #define FILTER_HUNG_PAUSE	300
 #define FILTER_ALIVE_PAUSE	10
 
+/* seconds to wait for the rest of an answer that did not end its line */
+#define FILTER_REST_WAIT	5
+
 Prototype int DiabFilter(char *fpath, char *loc, int wireformat);
 Prototype void DiabFilter_freeMem(void);
 Prototype void DiabFilterClose(int dowait);
@@ -54,6 +57,8 @@ Prototype void DiabFilterReaped(pid_t pid);
 static time_t filterNow(void);
 static int filterWait(int fd, int events, time_t end);
 static ssize_t writeAll(int fd, char *buf, ssize_t len, time_t end);
+static ssize_t readAnswer(void);
+static void dropOldAnswer(time_t end);
 void filter_failed(char *reason, char *fpath);
 void open_filter_program(char *fpath);
 int sizeit(int len);
@@ -66,6 +71,7 @@ time_t filter_last_fail = -300;	/* none yet: filterNow() can begin at 0 */
 pid_t filter_pid = 0;
 static int filter_timed_out = 0;	/* for filter_failed() */
 static char *filter_loc = NULL;		/* the article, for the log */
+static int filter_open_line = 0;	/* see dropOldAnswer() */
 
 int filter_abufsiz = 0;
 int filter_nbufsiz = 0;
@@ -142,6 +148,46 @@ writeAll(int fd, char *buf, ssize_t len, time_t end)
     return off;
 }
 
+static ssize_t
+readAnswer(void)
+{
+    /* one byte short of the buffer: DiabFilter() ends the answer with a NUL */
+    ssize_t n = read(filter_fd_stdout, filter_abuf, filter_abufsiz - 1);
+
+    if (n > 0 && filter_abuf[n - 1] == '\n')
+	filter_open_line = 0;
+    else if (n > 0 && filter_open_line == 0)
+	filter_open_line = 1;
+    return(n);
+}
+
+/*
+ * What the filter has sent before an article goes out is no answer to it, but
+ * the rest of an earlier one that came in parts, or a second line (D-663).
+ * If the last answer did not end its line (filter_open_line 1), wait for the
+ * rest.  If none comes, the filter may send no line ends: -1, wait no more
+ * until one comes.
+ */
+static void
+dropOldAnswer(time_t end)
+{
+    struct pollfd pfd;
+    time_t left;
+    int r;
+
+    pfd.fd = filter_fd_stdout;
+    pfd.events = POLLIN;
+    while ((left = end - filterNow()) > 0) {
+	if (left > FILTER_REST_WAIT)
+	    left = FILTER_REST_WAIT;
+	r = poll(&pfd, 1, (filter_open_line > 0) ? (int)left * 1000 : 0);
+	if (r == 0 && filter_open_line > 0)
+	    filter_open_line = -1;
+	if (r == 0 || (r < 0 && errno != EINTR) || (r > 0 && readAnswer() <= 0))
+	    return;
+    }
+}
+
 void
 DiabFilter_freeMem(void)
 {
@@ -171,7 +217,7 @@ filter_failed(char *reason, char *fpath)
 		/* Yeah, yeah, it's hokey. */
 		if (now - filter_last_fail < 300) {
 			filter_fail_count++;
-		} else {
+		} else if (filter_fail_count > 0) {
 			filter_fail_count--;
 		}
 		filter_last_fail = now;
@@ -208,6 +254,7 @@ DiabFilterClose(int dowait)
 	if (! (filter_fd_stdout < 0)) {
 		close(filter_fd_stdout);
 		filter_fd_stdout = -1;
+		filter_open_line = 0;
 	}
 	if (dowait && filter_pid) {
 		for (loop = 0; loop <= 10; loop++) {
@@ -536,6 +583,7 @@ DiabFilter(char *fpath, char *loc, int wireformat)
 	/* Send the article to the filter ... */
 	filter_loc = loc;
 	end = filterNow() + FILTER_TIMEOUT;
+	dropOldAnswer(end);
 	if ((rval = writeAll(filter_fd_stdin, filter_nbuf, nbytes, end)) != nbytes) {
 		logit(LOG_ERR, "filter write failure: wanted to write %d, wrote %d: %m", nbytes, rval);
 		filter_failed("write", fpath);
@@ -543,14 +591,11 @@ DiabFilter(char *fpath, char *loc, int wireformat)
 		return(-1);
 	}
 
-	/* Get the response of the filter ... */
-	/* XXX this is Pure Evil(tm) because the response isn't going to 
-	 * have to be atomic */
+	/* Get the response of the filter: only its first octet counts */
 	filter_abuf[0] = '\0';
-	/* one byte short of the buffer: the reply is NUL-terminated below */
 	do {
 		if ((rval = filterWait(filter_fd_stdout, POLLIN, end)) == 0)
-			rval = read(filter_fd_stdout, filter_abuf, filter_abufsiz - 1);
+			rval = readAnswer();
 	} while (rval < 0 && errno == EAGAIN);
 	if (rval <= 0) {
 		logit(LOG_ERR, "filter read failure: got %d: %m", rval);

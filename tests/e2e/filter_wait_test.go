@@ -398,9 +398,11 @@ func TestFilterHangs(t *testing.T) {
 // TestFilterNotNonblocking (D-220): diablo cannot make its end of the pipe or the connection to the
 // filter nonblocking (a preloaded library refuses it). A write could then block without a limit, so
 // that filter must not be used: the article, too big for the pipe of a filter that never reads,
-// goes to both feeds, not judged, and so do the next two. Fails without the check: the master
-// waits in write() or for the answer. The pauses after these failures must be 1, 0 and 1 s, also
-// when the monotonic clock is still under 300 s, as on a host that has just started.
+// goes to both feeds, not judged, and so do the next five. Fails without the check: the master
+// waits in write() or for the answer. The pauses after the first three failures must be 0, 1 and 4 s,
+// also when the monotonic clock is still under 300 s, as on a host that has just started. The other
+// three come 400 s apart: 1, 0 and 0 s (D-618: the count of the failures went below 0, and the pause
+// is its square: 0, 1 and 4 s, and longer with each further one).
 func TestFilterNotNonblocking(t *testing.T) {
 	for name, clock := range map[string]int{"program": 100, "remote": 1000} {
 		t.Run(name, func(t *testing.T) {
@@ -413,9 +415,13 @@ func TestFilterNotNonblocking(t *testing.T) {
 			p := s.Peer(t)
 			s.Dicmd(t, "status") // answered only after diablo made its pipe from the peer's process nonblocking
 			set("nonblock", 1)   // now: the connection of the peer is there
-			for i, body := range [][]string{hexLines(1, 5000), {"body"}, {"body"}} {
-				id := msgID(t)
-				set("mono", -clock-i*i) // the pause of the failure before is over
+			// seconds after the first one, when the pause of the one before is over
+			for i, at := range []int{0, 1, 4, 404, 804, 1204} {
+				id, body := msgID(t), []string{"body"}
+				if i == 0 {
+					body = hexLines(1, 5000)
+				}
+				set("mono", -clock-at)
 				injectOnConn(p, id, newArticle(id, "e2e.test", "ham", body...))
 				for _, label := range []string{OutLabel, "spamonly"} {
 					if !outqWithin(10*time.Second, func() bool { return queued(t, s, label, id)[0] }) {
@@ -423,9 +429,66 @@ func TestFilterNotNonblocking(t *testing.T) {
 					}
 				}
 			}
-			pauses := regexp.MustCompile(`(?s)failed, cant set nonblocking, sleeping for 1 .*for 0 seconds.*for 1 seconds`)
-			if log := generalLog(s); !pauses.MatchString(log) {
-				t.Errorf("the general log does not say why there is no filter, or has other pauses than 1, 0 and 1 s:\n%s", log)
+			var pauses []string
+			for _, m := range regexp.MustCompile(`failed, cant set nonblocking, sleeping for (\d+) seconds`).FindAllStringSubmatch(generalLog(s), -1) {
+				pauses = append(pauses, m[1])
+			}
+			if want := []string{"0", "1", "4", "1", "0", "0"}; !slices.Equal(pauses, want) {
+				t.Errorf("pauses of %q seconds after \"cant set nonblocking\" in the general log, want %q", pauses, want)
+			}
+		})
+	}
+}
+
+// TestFilterAnswerInParts (D-663): what an external filter sends beside the first part of an answer belongs
+// to that article. Four articles, spam, ham, spam and ham, must get their own verdicts when the filter
+//   - sends an answer in two parts, "43" and 0.3 s later "5 text", while the next article waits already;
+//   - sends a second line after the answer (the next article comes after that);
+//   - sends no line end. diablo waits 5 s for the rest of the first answer, and not again: all four
+//     are judged within 12 s;
+//   - sends the rest of the first answer only when the next article comes, after those 5 s. It counts for
+//     that article, which goes to both feeds. The third one comes when all is sent, and for the rest of
+//     its answer diablo must wait again.
+//
+// All but "no line end" fail before the fix: the rest is taken for the answer to the next article, which
+// goes to both feeds then, and later articles get the verdict of an earlier one.
+func TestFilterAnswerInParts(t *testing.T) {
+	// whole: the articles that wait until the answers before them are there
+	for _, tc := range []struct{ name, answer, whole string }{
+		{"two parts", `printf %s "${ans%?}"; sleep 0.3; echo "5 text"`, ""},
+		{"second line", `echo "$ans"; sleep 0.3; echo "a second line"`, "123"},
+		{"no line end", `printf %s "$ans"`, ""},
+		{"late part", `printf %s "${ans%?}"; [ -s @home@/filter.done ] && sleep 0.3 || read -r line; echo "5 text"`, "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := filterSite(t, `#!/bin/sh
+cr=$(printf '\r')
+ans=335
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> @home@/filter.log
+    case "$line" in
+    "Subject: spam$cr") ans=435 ;;
+    ".$cr") `+tc.answer+`; ans=335; echo >> @home@/filter.done ;;
+    esac
+done
+`, "", nil)
+			p := s.Peer(t)
+			start := time.Now()
+			var ids []string
+			for i, subj := range []string{"spam", "ham", "spam", "ham"} {
+				if strings.Contains(tc.whole, strconv.Itoa(i)) && !outqWithin(20*time.Second, func() bool {
+					b, _ := os.ReadFile(filepath.Join(s.Dir, "filter.done"))
+					return len(b) == i
+				}) {
+					t.Fatalf("the filter has not answered %d articles", i)
+				}
+				ids = append(ids, msgID(t))
+				injectOnConn(p, ids[i], newArticle(ids[i], "e2e.test", subj, "body"))
+			}
+			filterJudged(t, s, ids, []bool{false, true, false, true}, []bool{true, tc.name == "late part", true, false}, 4)
+			if d := time.Since(start); d > 12*time.Second {
+				t.Errorf("four articles took %.1f s, want about 5 s: the master waits for the end of each answer", d.Seconds())
 			}
 		})
 	}

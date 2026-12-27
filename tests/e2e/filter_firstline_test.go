@@ -97,7 +97,7 @@ done
 // TestFilterFirstLineDotStuffed (D-240): DiabFilter() dot-stuffed a line
 // starting with "." only after a line end it had seen, and it started with none, so an article
 // whose first line is "." (sent as "..", unstuffed and stored by the feeder) reached the filter
-// as ".\r\n": the filter ended that article at once and answered twice for it. diablo takes the
+// as ".\r\n": the filter ended that article at once and answered twice for it. diablo took the
 // reply to each article from one read(), so with the answers in separate reads the following
 // articles got the verdict meant for the article before them. With wireformat
 // the article is stored stuffed and must reach the filter stuffed once, not twice. A body line
