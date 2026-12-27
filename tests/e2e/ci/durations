@@ -589,6 +589,7 @@ TestDnewslinkIHAVERefusedNotRead 0.04
 TestDnewslinkIhaveTryAgainLater 10.16
 TestDnewslinkIhaveTryAgainLaterRealtime 0.20
 TestDnewslinkIncludeMissing 64.00
+TestDnewslinkKeepsFamilyOrder 0.37
 TestDnewslinkKeptLongLineKeepsNewline 0.01
 TestDnewslinkLiteralPercentLabel 0.04
 TestDnewslinkLogAfterMarks 0.08
@@ -614,6 +615,7 @@ TestDnewslinkRealtimeDeferRotation 33.88
 TestDnewslinkRealtimeQueueReadError 28.00
 TestDnewslinkRealtimeReconnectLookupFails 1.20
 TestDnewslinkReconnectAfterAllAddressesFailed 2.07
+TestDnewslinkReconnectKeepsAddress 0.12
 TestDnewslinkRefileKeepsFlags 0.01
 TestDnewslinkRejectsExcessiveBatchTemplateWidth 0.00
 TestDnewslinkRejectsInvalidBatchTemplate 0.00
@@ -622,6 +624,7 @@ TestDnewslinkSkippedInFailedPass 0.20
 TestDnewslinkSmallMaxstream 5.02
 TestDnewslinkSocketModeFailure 1.71
 TestDnewslinkSpoolErrorKept 0.08
+TestDnewslinkSpreadsOverAddresses 0.27
 TestDnewslinkStopKeepsRetries 3.28
 TestDnewslinkStreaming 0.04
 TestDnewslinkStreamReplyOutOfStep 0.06
