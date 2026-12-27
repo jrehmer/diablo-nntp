@@ -387,8 +387,9 @@ ArtAccessDenied(const Connection *conn, const char *hdr, int len, int complete)
  *		   so it also matches the numbers k * 2^31 away on its slot;
  *		   no two numbers in this window are that far apart (D-344).
  *		   Articles below the window GROUP reports (SelectGroup()) that
- *		   the index still holds stay readable, as before.  Returns 0,
- *		   or -1 if the group has no active record.
+ *		   the index still holds stay readable, as before.  A live
+ *		   SQLite store keeps the whole number: no limit there.
+ *		   Returns 0, or -1 if the group has no active record.
  */
 int
 ArtNoWindow(const char *group, artno_t *pbeg, artno_t *pend)
@@ -403,17 +404,12 @@ ArtNoWindow(const char *group, artno_t *pbeg, artno_t *pend)
 #ifdef SQLITE_READER_ENABLED
     if (DOpts.ReaderOverLive) {
 	KPDBUnlock(KDBActive, rec);
-	if (!OvSqliteNumbers(group, &artBeg, &artEnd, NULL))
-	    return -1;
-	goto clamp;
+	return(OvSqliteNumbers(group, pbeg, pend, NULL) ? 0 : -1);
     }
 #endif
     artBeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "0"), NULL, 10);
     artEnd = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "0"), NULL, 10);
     KPDBUnlock(KDBActive, rec);
-#ifdef SQLITE_READER_ENABLED
-clamp:
-#endif
     if (artEnd > LLONG_MIN + 0x7FFFFFFFLL && artBeg < artEnd - 0x7FFFFFFFLL)
 	artBeg = artEnd - 0x7FFFFFFFLL;
     *pbeg = artBeg;

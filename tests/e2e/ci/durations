@@ -1099,6 +1099,7 @@ TestOfflineOverviewSQLite 8.00
 TestSQLiteLiveOverview 11.17
 TestSQLiteLiveRetry 0.85
 TestSQLiteLiveReusedNumber 2.00
+TestSQLiteLiveSlaveNumbers 2.00
 TestSQLitePerGroupExpireMatchesReader 2.00
 TestOfflineOverviewSQLiteStaleRecord 2.40
 TestSQLiteReaderAgeLimit 2.00

@@ -103,6 +103,11 @@ loadExpirePolicy(const char *path, Number days)
     LogSyslogOnly = 1;
     LogCopyFd = STDERR_FILENO;
     loadExpireCtl(fi);
+    if (ferror(fi)) {	/* the rules that are missing could keep articles longer */
+	fprintf(stderr, "doverwriter: cannot read %s: %s\n", path, strerror(errno));
+	fclose(fi);
+	return 0;
+    }
     fclose(fi);
     defaultRetention = days * 86400;
     for (OverExpire *ov = OvExBase; ov; ov = ov->oe_Next) {
@@ -692,6 +697,10 @@ mergeRuns(Number before)
 static void
 removeMembership(Number group, Number number, Number article)
 {
+    /* the article that the next expiry of the group waits for: look again */
+    if (useExpireCtl)
+	SQL("UPDATE gret SET next_due=0 WHERE id=?1 AND next_due-ret="
+	    "(SELECT received FROM membership WHERE group_id=?1 AND number=?2)", INT(group), INT(number));
     SQL("DELETE FROM membership WHERE group_id=? AND number=?", INT(group), INT(number));
     SQL("UPDATE article SET request=x'',digest=CASE WHEN EXISTS (SELECT 1 FROM membership "
 	"WHERE article_id=?1) THEN digest ELSE x'' END WHERE id=?1", INT(article));
@@ -769,13 +778,14 @@ purgeBlocks(void)
 			int ok = decompressBlock(sqlite3_column_blob(row, 3), (size_t)sqlite3_column_bytes(row, 3), &eraw, &erlen);
 			resetRow();
 			if (ok) {
-			    Number nf = BSQL("SELECT first_num FROM block WHERE group_id=? AND first_num>? ORDER BY first_num LIMIT 1",
-				INT(gids[i]), INT(ef)) ? col(0) : INT64_MAX;
+			    int next = BSQL("SELECT first_num FROM block WHERE group_id=? AND first_num>? ORDER BY first_num LIMIT 1",
+				INT(gids[i]), INT(ef));
+			    Number nf = next ? col(0) : 0;
 			    size_t off = 0, ko = 0, ke = 0; Number kf = 0, kl = 0; int kept = 0;
 			    while (off + 12 <= erlen) {
 				Number en = (Number)unpack(eraw + off, 8); uint32_t el = (uint32_t)unpack(eraw + off + 8, 4);
 				if (!el || off + 12 + el > erlen) break;
-				if (en >= lows[i] && en <= pks[i] && en < nf) { if (!kept) { kf = en; ko = off; } kl = en; ke = off + 12 + el; ++kept; }
+				if (en >= lows[i] && en <= pks[i] && (!next || en < nf)) { if (!kept) { kf = en; ko = off; } kl = en; ke = off + 12 + el; ++kept; }
 				off += 12 + el;
 			    }
 			    if (!kept) {
@@ -949,7 +959,7 @@ packPass(int mode, Number now)
     resetRow();
     if (failed || !ndone || !execOn(bdb, "COMMIT")) {
 	if (!sqlite3_get_autocommit(bdb)) execOn(bdb, "ROLLBACK");
-	return failed ? -1 : 0;
+	return failed || ndone ? -1 : 0;
     }
     if (stepHook) stepHook("pack-mid");
     failed = !execSQL("BEGIN IMMEDIATE");
@@ -992,6 +1002,12 @@ packPass(int mode, Number now)
     return -1;
 }
 
+static void
+packFailed(void)
+{
+    fprintf(stderr, "doverwriter: packing headers failed, %lld wait, will try again\n", (long long)staged);
+}
+
 static int
 retireGroups(Number now, int limit, int *more)
 {
@@ -1018,7 +1034,7 @@ retireGroups(Number now, int limit, int *more)
 		resetRow();
 		if (SQL("SELECT received FROM membership WHERE group_id=? ORDER BY number DESC LIMIT 1", INT(gids[i])))
 		    lr = col(0);
-		if (!failed && lr <= fcut &&
+		if (!failed &&
 		    SQL("SELECT number,received FROM membership WHERE group_id=? AND received<=? ORDER BY number LIMIT 1",
 			INT(gids[i]), INT(fcut))) {
 		    anum = col(0); arcvd = col(1);
@@ -1519,9 +1535,11 @@ commitBatch(Offer **offers, int count, Number now, Number cutoff)
 	}
 	if (stagedSincePack >= (staged > STAGING_CAP ? 1024 : 2048)) {
 	    Number want = staged > STAGING_CAP ? stagedSincePack * 2 : stagedSincePack;
-	    int packed = 0, r;
+	    int packed = 0, r = 0;
 	    for (int p = 0; p < 8 && packed < want && (r = packPass(0, now)) > 0; ++p)
 		packed += r;
+	    if (r < 0)
+		packFailed();
 	    stagedSincePack = 0;
 	}
 	return gone;
@@ -1849,6 +1867,8 @@ run(int listener, Number retention)
 	    nextExpiry = more ? millis()+3*(millis()-now) : now+30000;
 	} else if (!count && !blocked && staged > 0 && now >= nextPack) {
 	    int p = packPass(2, (Number)time(NULL));
+	    if (p < 0)
+		packFailed();
 	    nextPack = p > 0 ? millis()+200 : now+30000;
 	}
 	if (now >= nextReport) {

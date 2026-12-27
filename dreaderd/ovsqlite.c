@@ -194,7 +194,7 @@ openStatements(void)
 	    "(SELECT id FROM newsgroup WHERE name=?) AND number BETWEEN ? AND ? "
 	    "ORDER BY number LIMIT 256") &&
 	prepare(&findId, DOpts.ReaderOverLive ? "SELECT m.number,1 " BY_ID
-	    "AND m.number>=g.first AND g.high-m.number<?3 AND m.received>=?4 " NEWEST_FIRST :
+	    "AND m.number>=g.first AND g.high-m.number<?3 AND m.received>=?4 ORDER BY m.number DESC LIMIT 1" :
 	    /* a row for each header with this Message-ID, in the group or not */
 	    "SELECT m.number,min(?3,g.high-g.first+1) "
 	    "FROM newsgroup g CROSS JOIN article a INDEXED BY article_by_message_id "

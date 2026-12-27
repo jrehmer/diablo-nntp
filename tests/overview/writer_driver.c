@@ -237,6 +237,17 @@ main(int argc, char **argv)
 	if (n < 0)
 	    return 1;
 	printf("%d %d\n", n, more);
+    } else if (!strcmp(mode, "in-turn")) {
+	/* One process: each offer in a commit of its own, argv[4] seconds apart. */
+	while (fread(prefix, 1, 4, stdin) == 4) {
+	    size_t n = unpack(prefix, 4);
+	    Offer o = { .len = n, .body = n ? malloc(n) : NULL };
+	    if (!n || !o.body || fread(o.body, 1, n, stdin) != n) return 1;
+	    try(&o, 1, now, now);
+	    putchar(o.result);
+	    free(o.body);
+	    now += atoll(argv[4]);
+	}
     } else if (!strcmp(mode, "purge-fail")) {
 	/* Deny bdb COMMIT across 64 commits with expiry so purgeBlocks() fails twice. */
 	if (sqlite3_set_authorizer(bdb, gate, "deny") != SQLITE_OK) return 1;
@@ -280,8 +291,12 @@ main(int argc, char **argv)
 	    for (int i = 0; i < count; ++i) free(offers[i].body);
 	}
 	if (packPass(1, now) < 0) return 1;
-    } else if (!strcmp(mode, "wide-pack")) {
+    } else if (!strcmp(mode, "wide-pack") || !strcmp(mode, "wide-pack-fail")) {
 	/* Commit batches of argv[4] articles without idle packPass(). */
+	if (!strcmp(mode, "wide-pack-fail")) {
+	    if (sqlite3_set_authorizer(bdb, gate, "deny") != SQLITE_OK) return 1;
+	    deny = 1;
+	}
 	int bsz = atoi(argv[4]);
 	if (bsz < 1 || bsz > COMMIT) return 1;
 	while (fread(prefix, 1, 4, stdin) == 4) {

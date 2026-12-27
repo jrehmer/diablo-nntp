@@ -695,22 +695,8 @@ func TestSQLiteLiveReusedNumber(t *testing.T) {
 	if _, got := overviewList(t, c, "OVER 2"); len(got) != 1 || !strings.Contains(got[0], first) {
 		t.Fatalf("OVER 2: %q, want %s", got, first)
 	}
-	// a cancel of number 2, then the other article with this number
-	if out, err := exec.Command("python3", "-c", `import os, socket, sqlite3, struct, sys
-db, first, second = sys.argv[1:]
-digest = sqlite3.connect(db).execute("SELECT hex(digest) FROM article WHERE message_id=?", (first.encode(),)).fetchone()[0]
-def send(mid, host, line):
-    body = "\0".join(["F", "120", "4", mid, host, line]) + "\0\0Message-ID: " + mid + "\r\nSubject: second\r\nXref: news e2e.test:2\r\n"
-    st = os.stat(db)
-    s = socket.socket(socket.AF_UNIX)
-    s.connect(db + ".sock")
-    s.sendall(struct.pack("!4sQQI", b"DOW2", st.st_dev, st.st_ino, len(body)) + body.encode())
-    assert s.recv(1) == b"O", line
-send("<cancel@e2e.test>", "+news", "C2 e2e.test %s %s" % (digest, first))
-send(second, "=", "G2 e2e.test")
-`, db, first, second).CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	liveSend(t, db, "<cancel@e2e.test>", "+news", "C2 e2e.test "+liveDigest(t, db, first)+" "+first)
+	liveSend(t, db, second, "=", "G2 e2e.test")
 	if _, got := overviewList(t, c, "OVER 1-3"); len(got) != 3 || !strings.Contains(got[1], second) {
 		t.Errorf("OVER 1-3: %q, want %s as number 2", got, second)
 	}
@@ -720,6 +706,100 @@ send(second, "=", "G2 e2e.test")
 	c.ExpectCmd(221, "HEAD 2")
 	if head := strings.Join(c.ReadDotLines(), "\n"); !strings.Contains(head, "Subject: second") {
 		t.Errorf("HEAD 2: %q", head)
+	}
+}
+
+// liveSend offers an article with the Subject "second" to the writer of db, as a feed worker does: host
+// "=" for the numbers of a master's Xref, and one line for a group or a cancel. It must take the article.
+func liveSend(t *testing.T, db, mid, host, line string) {
+	t.Helper()
+	if out, err := exec.Command("python3", "-c", `import os, socket, struct, sys
+db, mid, host, line = sys.argv[1:]
+body = "\0".join(["F", "120", "4", mid, host, line]) + "\0\0Message-ID: " + mid + "\r\nSubject: second\r\nXref: news e2e.test:2\r\n"
+st = os.stat(db)
+s = socket.socket(socket.AF_UNIX)
+s.connect(db + ".sock")
+s.sendall(struct.pack("!4sQQI", b"DOW2", st.st_dev, st.st_ino, len(body)) + body.encode())
+assert s.recv(1) == b"O", line
+`, db, mid, host, line).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+}
+
+// liveDigest is what a cancel of mid has to name.
+func liveDigest(t *testing.T, db, mid string) string {
+	t.Helper()
+	out, err := exec.Command("python3", "-c", `import sqlite3, sys
+print(sqlite3.connect(sys.argv[1]).execute("SELECT hex(digest) FROM article WHERE message_id=?", (sys.argv[2].encode(),)).fetchone()[0])`,
+		db, mid).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// TestSQLiteLiveSlaveNumbers: numbers from the Xref of a master in a converted group. An article that came
+// a second time, days after the conversion and with a lower number, is found by its Message-ID at the
+// highest number, as overstore.h says. Numbers more than 2^31 apart stay readable: LISTGROUP, OVER, HDR and
+// STAT all have both, as the live store has no 31-bit records.
+func TestSQLiteLiveSlaveNumbers(t *testing.T) {
+	if os.Getenv("E2E_SQLITE_READER") != "1" {
+		t.Skip("requires SQLite reader and converter")
+	}
+	st, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readerforks": "1", "readerfeedforks": "1", "readerautoaddtoactive": "off"}})
+	first, again := msgID(t), msgID(t)
+	feedReader(t, s, st, "e2e.test", newArticle(first, "e2e.test", "one", "body"),
+		newArticle(msgID(t), "e2e.test", "two", "body"), newArticle(again, "e2e.test", "imported", "body"))
+	largeGroupHigh(t, s, 3)
+	s.Proc.Stop()
+	useSnapshot(t, s)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(dir, "live")
+	s.Run(t, "doverwriter", "init", filepath.Join(s.Dir, "reader.sqlite"), db)
+	// the two days in which the writer knows the imported articles are over
+	if out, err := exec.Command("python3", "-c", `import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("UPDATE snapshot SET as_of=as_of-3*86400")
+db.commit()`, db).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	appendConfig(t, s, "\nreaderoverstore sqlite-live\nreaderoverdb "+db+"\n")
+	defer startOverviewWriter(t, filepath.Join(s.Bin, "doverwriter"), db)()
+	startReader(t, s, s.Addr)
+	c := s.Reader(t)
+	defer c.Close()
+	liveSend(t, db, "<cancel@e2e.test>", "+news", "C1 e2e.test "+liveDigest(t, db, first)+" "+first)
+	liveSend(t, db, again, "=", "G1 e2e.test")
+	c.ExpectCmd(211, "GROUP e2e.test")
+	for n, subject := range map[string]string{"1": "second", "3": "imported", again: "imported"} {
+		if _, got := overviewList(t, c, "HDR Subject "+n); len(got) != 1 || !strings.HasSuffix(got[0], " "+subject) {
+			t.Errorf("HDR Subject %s: %q, want %s", n, got, subject)
+		}
+	}
+
+	const far = "2147483652" // 1 + 2^31 + 3
+	liveSend(t, db, msgID(t), "=", "G"+far+" e2e.test")
+	c.ExpectCmd(211, "LISTGROUP e2e.test")
+	if got := strings.Join(c.ReadDotLines(), " "); got != "1 2 3 "+far {
+		t.Errorf("LISTGROUP: %s", got)
+	}
+	for _, n := range []string{"1", far} {
+		if code, got := overviewList(t, c, "OVER "+n); code != 224 || len(got) != 1 {
+			t.Errorf("OVER %s: %d %q", n, code, got)
+		}
+		if code, got := overviewList(t, c, "HDR Subject "+n); code != 225 || len(got) != 1 {
+			t.Errorf("HDR Subject %s: %d %q", n, code, got)
+		}
+		if code, line := c.Cmd("STAT %s", n); code != 223 {
+			t.Errorf("STAT %s: %q", n, line)
+		}
+	}
+	if _, got := overviewList(t, c, "OVER 1-"); len(got) != 4 {
+		t.Errorf("OVER 1-: %d lines, want 4", len(got))
 	}
 }
 

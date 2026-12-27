@@ -914,6 +914,75 @@ class Live(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM membership WHERE group_id=1").fetchone()[0], 10)
 
+    def days(self, rule):
+        ctl = self.path.parent / "dexpire.ctl"
+        ctl.write_text(rule)
+        return {**os.environ, "EXPIRE_CTL": str(ctl), "DEFAULT_DAYS": "30"}
+
+    def numbers(self, group=1):
+        with closing(sqlite3.connect(self.path)) as db:
+            return [n for n, in db.execute("SELECT number FROM membership WHERE group_id=? ORDER BY number", (group,))]
+
+    def test_due_article_between_two_ahead_expires(self):
+        # Numbers 1 and 3 came with the clock a year ahead, 2 with the right one.
+        env = self.days("*:x3\n")
+        t, day = 2_000_000_000, 86400
+        for n, at in (1, t + 365*day), (3, t + 365*day), (2, t):
+            self.assertEqual(self.commit([article(b"<a%d@test.invalid>" % n, (b"G%d a" % n,))], at, env=env), [b"O"])
+        self.assertEqual(self.expire(t + 2*day, env=env), (0, False))
+        self.expire(t + 4*day, env=env)
+        self.assertEqual(self.numbers(), [3])
+        self.expire(t + 40*day, env=env)
+        self.assertEqual(self.numbers(), [3])
+
+    def test_cancel_of_the_article_that_holds_others_back(self):
+        # 1 came two days after 2 and holds it back. When 1 is cancelled 2 is due at once.
+        env = self.days("*:x3\n")
+        t, day = 2_000_000_000, 86400
+        for n, at in (2, t), (1, t + 2*day):
+            self.assertEqual(self.commit([article(b"<h%d@test.invalid>" % n, (b"G%d a" % n,))], at, env=env), [b"O"])
+        with closing(sqlite3.connect(self.path)) as db:
+            digest = db.execute("SELECT hex(digest) FROM article WHERE message_id=?", (b"<h1@test.invalid>",)).fetchone()[0].encode()
+        res = self.invoke("in-turn", t + 3*day + 1, 60, [article(b"<other@test.invalid>", (b"G0 b",))], env=env)
+        self.assertEqual((res.stdout, self.numbers()), (b"O", [1, 2]))
+        res = self.invoke("in-turn", t + 3*day + 1, 60, [
+            article(b"<other2@test.invalid>", (b"G0 b",)),
+            article(b"<cancel@test.invalid>", (b"C1 a " + digest + b" <h1@test.invalid>",))], env=env)
+        self.assertEqual((res.stdout, self.numbers()), (b"OO", []))
+
+    def test_trim_keeps_the_largest_number(self):
+        top = 2**63 - 1
+        for n, at in (top - 1, 1000), (top, 2000):
+            self.assertEqual(self.commit([article(b"<%d@test.invalid>" % n, (b"G%d a" % n,))], at), [b"O"])
+        self.assertEqual(self.invoke("pack", 2000).stdout, b"2\n")
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM staging").fetchone(), (0,))
+        self.expire(1500)
+        self.assertEqual(self.numbers(), [top])
+        for _ in range(2):      # and after a restart
+            self.assertIn(b"<%d@test.invalid>" % top, read_header(self.path, 1, top) or b"")
+            self.assertEqual(self.invoke("policy", 2000).returncode, 0)
+
+    def test_failed_pack_is_logged(self):
+        # No commit in the blocks file: the feed goes on, its headers stay in staging.
+        offers = [article(b"<pl%d@test.invalid>" % i, (b"G0 a",)) for i in range(2048)]
+        res = self.invoke("wide-pack-fail", 1000, 1024, offers)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(b"packing headers failed, 2048 wait", res.stderr)
+
+    def test_unreadable_expire_ctl_refused(self):
+        # fopen() opens a directory, a read of it fails.
+        ctl = self.path.parent / "dexpire.d"
+        ctl.mkdir()
+        try:
+            bad = subprocess.run([writer, "serve", self.path, "--retention-days", "30", "--expire-ctl", ctl],
+                                 capture_output=True, text=True, timeout=3)
+        except subprocess.TimeoutExpired:
+            self.fail("writer started without the rules")
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("dexpire.d", bad.stderr)
+        self.assertNotIn("READY", bad.stdout)
+
     def test_busy_single_group_staging_stays_level(self):
         # Round 2 Finding 3: (a) 100% in one group with 1,100-byte headers and commits of 64;
         # (b) 70% in one group with 1,100-byte headers and commits of 1,000. Staging stays level.
