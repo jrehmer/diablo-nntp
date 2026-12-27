@@ -56,7 +56,7 @@ millis(void)
 
 /* The peer only gets "try again". One line a minute says why. */
 static void
-unreachable(const char *why)
+writerAway(const char *why)
 {
     static long long next;
     long long now = millis();
@@ -182,11 +182,11 @@ submit(Connection *conn, struct OvRequest *r, char *id)
     addr.sun_family = AF_UNIX;
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s.sock", DOpts.ReaderOverDb);
     if (lstat(addr.sun_path, &st)) {
-	unreachable(strerror(errno));
+	writerAway(strerror(errno));
 	return 'T';
     }
     if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077)) {
-	unreachable("not a private socket of this user");
+	writerAway("not a private socket of this user");
 	return 'T';
     }
     buf = realloc(r->buf, FRAME + r->used);
@@ -200,7 +200,7 @@ submit(Connection *conn, struct OvRequest *r, char *id)
 	goto fail;
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
 	if (errno != EINPROGRESS) {
-	    unreachable(strerror(errno));
+	    writerAway(strerror(errno));
 	    goto fail;
 	}
 	r->connecting = 1;
@@ -285,7 +285,7 @@ advance(struct OvRequest *r)
 	int error = 0;
 	socklen_t len = sizeof(error);
 	if (getsockopt(r->fd, SOL_SOCKET, SO_ERROR, &error, &len) || error) {
-	    unreachable(strerror(error ? error : errno));
+	    writerAway(strerror(error ? error : errno));
 	    return 'T';
 	}
 	r->connecting = 0;
