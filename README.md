@@ -11,9 +11,11 @@ Matthew Dillon wrote Diablo. This repository continues it from 6-CUR of 2017, fo
 
 ## Current Release
 
-The current release is **[7.0-REL](https://github.com/jrehmer/diablo-nntp/releases/tag/7.0-REL)** of 23 December 2026. It fixes the problems of [36 security advisories](https://github.com/jrehmer/diablo-nntp/security/advisories), so please upgrade if you run an older version.
+The current release is **[7.0.1-REL](https://github.com/jrehmer/diablo-nntp/releases/tag/7.0.1-REL)** of XX December 2026. It corrects faults of 7.0-REL and fixes the problems of [37 security advisories](https://github.com/jrehmer/diablo-nntp/security/advisories), so please upgrade if you run an older version.
 
-**Upgrading from 5.1-REL or 6-CUR:** read the [upgrade notes](CHANGELOG.md#upgrade-notes) first. Your history, active file, spool and overview are used as they are, but some lines in the configuration files that older versions accepted now keep a daemon from starting.
+**Upgrading from 7.0-REL:** read the [upgrade notes](CHANGELOG.md#upgrade-notes-from-70-rel) first. Some lines in the configuration files work in another way now.
+
+**Upgrading from 5.1-REL or 6-CUR:** read the [upgrade notes of 7.0-REL](CHANGELOG.md#upgrade-notes) first, and then those above. Your history, active file, spool and overview are used as they are, but some lines in the configuration files that older versions accepted now keep a daemon from starting.
 
 Some of what is new since 6-CUR:
 
@@ -32,7 +34,7 @@ Some of what is new since 6-CUR:
 | File | What it is for |
 |---|---|
 | [INSTALL](INSTALL) | Installing Diablo step by step, logging, starting at boot |
-| [CHANGELOG.md](CHANGELOG.md) | What changed, with the [upgrade notes](CHANGELOG.md#upgrade-notes) |
+| [CHANGELOG.md](CHANGELOG.md) | What changed, with the [upgrade notes](CHANGELOG.md#upgrade-notes-from-70-rel) |
 | [README.SERVER](README.SERVER) | How the feeder works and how to set it up |
 | [README.READER](README.READER) | How the reader works and how to set it up |
 | [README.PGP](README.PGP) | Verifying signed control messages |
@@ -231,11 +233,11 @@ Both build systems read the shared `build-version.mk` file.
 In this release the file has:
 
 ```makefile
-VERS ?= 7.0
+VERS ?= 7.0.1
 SUBREV ?= REL
 ```
 
-These values produce the version identifier **`7.0-REL`**. The same definitions are used by GNU `Makefile` and FreeBSD `BSDmakefile`.
+These values produce the version identifier **`7.0.1-REL`**. The same definitions are used by GNU `Makefile` and FreeBSD `BSDmakefile`.
 
 The identifier is `VERS`, a hyphen, then `SUBREV`. A site that wants its own mark in the reported version adds it at build time with a `SUBREV` override, as shown below.
 
@@ -243,17 +245,17 @@ To override the version without editing the file:
 
 ```sh
 # GNU Make (SmartOS, OmniOS, Linux, or optional FreeBSD GNU Make)
-gmake VERS=7.0 SUBREV=REL-MYSITE -j4
+gmake VERS=7.0.1 SUBREV=REL-MYSITE -j4
 
 # Native FreeBSD BSD Make
-make VERS=7.0 SUBREV=REL-MYSITE -j4
+make VERS=7.0.1 SUBREV=REL-MYSITE -j4
 ```
 
 On Linux, substitute `make` for `gmake` where appropriate. Editing `build-version.mk` causes object files to rebuild because both Makefiles declare it as a prerequisite. **When changing `VERS` or `SUBREV` only via command-line overrides, perform a clean build first**, since a variable-value change alone does not trigger recompilation:
 
 ```sh
 gmake clean
-gmake VERS=7.0 SUBREV=REL-MYSITE -j4
+gmake VERS=7.0.1 SUBREV=REL-MYSITE -j4
 ```
 
 ## Build Output

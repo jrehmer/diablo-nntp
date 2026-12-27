@@ -277,7 +277,7 @@ is no longer valid as the configuration has changed significantly and
 is now read from the dreader.access file instead.
 
 Read the Upgrade notes in CHANGELOG.md first; they are written for
-5.1-REL and the original 6-CUR.
+7.0-REL, 5.1-REL and the original 6-CUR.
 
 			LOGGING AND SYSLOG
 
