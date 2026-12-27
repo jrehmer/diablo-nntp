@@ -125,9 +125,9 @@ While Diablo waits for the filter, it queues no article for the outgoing
 feeds.  New connections and dicmd get no answer in that time.  The filter has
 60 seconds to read an article and to answer.  If its answer to the article
 before did not end with a line feed, Diablo first waits up to 5 of these
-seconds for the rest of that answer.  If no line feed comes in that time,
-Diablo does not wait for one again until one comes or the filter is started
-again.  After the 60 seconds Diablo logs an error
+seconds for the rest of that answer.  A filter that sends no line feeds, or
+text without one behind the last line feed of its answers, costs this wait
+only once after each start.  After the 60 seconds Diablo logs an error
 and goes on.  It kills the filter program and all processes in its process
 group (SIGKILL).  If the filter program has already ended, a program that
 it started may go on running.  If the filter is on a TCP port, Diablo closes the

@@ -72,7 +72,10 @@ time_t filter_last_fail = -300;	/* none yet: filterNow() can begin at 0 */
 pid_t filter_pid = 0;
 static int filter_timed_out = 0;	/* for filter_failed() */
 static char *filter_loc = NULL;		/* the article, for the log */
-static int filter_open_line = 0;	/* see dropOldAnswer() */
+/* see dropOldAnswer() */
+static int filter_open_line = 0;	/* the last read did not end with a LF */
+static int filter_line_feed = 0;	/* a LF came since the last article */
+static int filter_no_rest[2];		/* no rest came, without and behind a LF */
 
 int filter_abufsiz = 0;
 int filter_nbufsiz = 0;
@@ -161,19 +164,22 @@ readAnswer(void)
     /* one byte short of the buffer: DiabFilter() ends the answer with a NUL */
     ssize_t n = read(filter_fd_stdout, filter_abuf, filter_abufsiz - 1);
 
-    if (n > 0 && filter_abuf[n - 1] == '\n')
-	filter_open_line = 0;
-    else if (n > 0 && (filter_open_line == 0 || memchr(filter_abuf, '\n', n) != NULL))
-	filter_open_line = 1;
+    if (n > 0) {
+	filter_open_line = (filter_abuf[n - 1] != '\n');
+	if (memchr(filter_abuf, '\n', n) != NULL) {
+	    filter_line_feed = 1;
+	    filter_no_rest[0] = 0;
+	}
+    }
     return(n);
 }
 
 /*
  * What the filter has sent before an article goes out is no answer to it, but
  * the rest of an earlier one that came in parts, or a second line (D-663).
- * If the last answer did not end its line (filter_open_line 1), wait for the
- * rest, FILTER_REST_WAIT in all, but not past end.  If the line has no end
- * then, the filter may send no line ends: -1, wait no more until one comes.
+ * If the last answer did not end its line, wait for the rest, FILTER_REST_WAIT
+ * in all, but not past end.  If the line has no end then, the filter may send
+ * no line ends, or something behind the last one: do not wait each time.
  */
 static void
 dropOldAnswer(time_t end)
@@ -188,13 +194,17 @@ dropOldAnswer(time_t end)
     pfd.fd = filter_fd_stdout;
     pfd.events = POLLIN;
     do {
-	left = (filter_open_line > 0) ? rest - filterNowMs() : 0;
+	left = 0;
+	if (filter_open_line && !filter_no_rest[filter_line_feed])
+	    left = rest - filterNowMs();
 	r = poll(&pfd, 1, (left > 0) ? (int)left : 0);
 	if (r == 0 || (r < 0 && errno != EINTR) || (r > 0 && readAnswer() <= 0))
 	    break;
-    } while (r < 0 || filterNowMs() < rest);
-    if (filter_open_line > 0)
-	filter_open_line = -1;
+	/* go on until nothing is there, but not for ever */
+    } while (filterNowMs() < rest + 1000);
+    if (filter_open_line)
+	filter_no_rest[filter_line_feed] = 1;
+    filter_line_feed = 0;
 }
 
 void
@@ -263,7 +273,8 @@ DiabFilterClose(int dowait)
 	if (! (filter_fd_stdout < 0)) {
 		close(filter_fd_stdout);
 		filter_fd_stdout = -1;
-		filter_open_line = 0;
+		filter_open_line = filter_line_feed = 0;
+		filter_no_rest[0] = filter_no_rest[1] = 0;
 	}
 	if (dowait && filter_pid) {
 		for (loop = 0; loop <= 10; loop++) {

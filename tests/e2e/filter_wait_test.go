@@ -477,13 +477,14 @@ func TestFilterNotNonblocking(t *testing.T) {
 // to that article. Four articles, spam, ham, spam and ham, must get their own verdicts when the filter
 //   - sends an answer in two parts, "43" and 0.3 s later "5 text", while the next article waits already;
 //   - sends a second line after the answer (the next article comes after that);
-//   - sends no line end. diablo waits 5 s for the rest of the first answer, and not again: all four
-//     are judged within 12 s;
+//   - sends no line end, or a NUL behind the line end, in the same write or 0.3 s later in one of its
+//     own. diablo waits 5 s for the rest of the first answer, and not again: all four are judged
+//     within 12 s;
 //   - sends the rest of the first answer only when the next article comes, after those 5 s. It counts for
 //     that article, which goes to both feeds. The third one comes when all is sent, and for the rest of
 //     its answer diablo must wait again.
 //
-// All but "no line end" fail before the fix: the rest is taken for the answer to the next article, which
+// All but "no line end" and "NUL behind it" fail before the fix: the rest is taken for the answer to the next article, which
 // goes to both feeds then, and later articles get the verdict of an earlier one.
 func TestFilterAnswerInParts(t *testing.T) {
 	// whole: the articles that wait until the answers before them are there
@@ -491,6 +492,8 @@ func TestFilterAnswerInParts(t *testing.T) {
 		{"two parts", `printf %s "${ans%?}"; sleep 0.3; echo "5 text"`, ""},
 		{"second line", `echo "$ans"; sleep 0.3; echo "a second line"`, "123"},
 		{"no line end", `printf %s "$ans"`, ""},
+		{"NUL behind it", `printf '%s\n\000' "$ans"`, ""},
+		{"NUL in its own write", `echo "$ans"; sleep 0.3; printf '\000'`, "123"},
 		{"late part", `printf %s "${ans%?}"; [ -s @home@/filter.done ] && sleep 0.3 || read -r line; echo "5 text"`, "2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
