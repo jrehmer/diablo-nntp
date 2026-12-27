@@ -78,8 +78,8 @@ func TestReaderFeedNulHeaderMemory(t *testing.T) {
 }
 
 // TestReaderPostNulHeaderMemory: over one reader connection, posts with 40 Newsgroups:
-// lines each whose value goes on after a NUL byte with 500 more bytes (refused: "441 More
-// than one Newsgroups header"; dreaderd copies each value twice while it checks the post).
+// lines each whose value goes on after a NUL byte with 500 more bytes (refused: "441 Header
+// contains a NUL"; dreaderd still copies each value twice while it checks the post).
 // After posts to settle, 400 more must not grow the private memory of dreaderd and its
 // forks by more than 4 MiB; without the fix they keep about 40 x 2 x 500 bytes per post
 // (about 16 MB). Nothing reaches the outgoing server.
@@ -113,10 +113,10 @@ func TestReaderPostNulHeaderMemory(t *testing.T) {
 			if err != nil {
 				t.Fatalf("POST reply: %v", err)
 			}
-			// the refusal of the second Newsgroups: line: the header loop that copies the
-			// values ran over them (dreaderd/post.c)
-			if code != 441 || !strings.Contains(line, "More than one Newsgroups header") {
-				t.Fatalf("POST with %d Newsgroups: lines: %q, want 441 More than one Newsgroups header", lines, line)
+			// refused at the first NUL, but the header loop goes on and copies the value of
+			// each line (dreaderd/post.c)
+			if code != 441 || !strings.Contains(line, "Header contains a NUL") {
+				t.Fatalf("POST with %d Newsgroups: lines: %q, want 441 Header contains a NUL", lines, line)
 			}
 		}
 	}

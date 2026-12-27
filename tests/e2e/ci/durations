@@ -1183,6 +1183,7 @@ TestPostClientTimeoutWholeArticle 31.29
 TestPostControlCancelWord 1.13
 TestPostHeaderDotLine 4.10
 TestPostHeaderDotLineModerated 2.42
+TestPostHeaderNulOrFold 1.23
 TestPostLineEndsToPostServer 0.06
 TestPostPipelinedCommandWhileQueued 48.07
 TestPostQueuedClientGoneNotOffered 51.06

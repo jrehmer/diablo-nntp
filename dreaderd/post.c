@@ -874,6 +874,22 @@ NNPostBuffer(Connection *conn)
 	    errMsg = "441 Header line starts with a dot\r\n";
 
 	/*
+	 * The copies of the values that the checks below go by end at a NUL,
+	 * but the header is passed on whole, and the post server reads the
+	 * lines after the NUL too.  No header may have one (RFC 5536 2.2).
+	 */
+	if (errMsg == NULL && memchr(base, 0, l) != NULL)
+	    errMsg = "441 Header contains a NUL\r\n";
+
+	/*
+	 * Only the first line of the post can start with a space or TAB here
+	 * (a later one is a part of the header before it).  It would go
+	 * behind our Path line and continue that.
+	 */
+	if ((*base == ' ' || *base == '\t') && errMsg == NULL)
+	    errMsg = "441 First header line starts with a space or TAB\r\n";
+
+	/*
 	 * check against specials
 	 */
 	if (HeaderCmp(base, "Subject", &errMsg) == 0) {
