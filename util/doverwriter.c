@@ -719,7 +719,7 @@ reconcilePack(void)
     failed = failed || sqlite3_prepare_v2(db, "SELECT id,packed FROM newsgroup", -1, &s, NULL) != SQLITE_OK;
     if (!failed) {
 	int n = 0;
-	int rc;
+	int rc = SQLITE_ERROR;
 	while (!failed && ((rc = sqlite3_step(s)) == SQLITE_ROW || rc == SQLITE_DONE)) {
 	    if (rc == SQLITE_ROW) { gids[n] = sqlite3_column_int64(s, 0); pks[n++] = sqlite3_column_int64(s, 1); }
 	    if (n == 64 || (rc == SQLITE_DONE && n)) {

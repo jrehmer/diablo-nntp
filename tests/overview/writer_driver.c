@@ -179,7 +179,8 @@ main(int argc, char **argv)
 	try(offers, count-1, now, 0);
 	if (expireBatch(now+1, RETIRE, &more) != count-1) return 1;
 	try(offers+count-1, 1, now+2, 0);
-	printf("%d %lld\n", packPass(0, now+2), (long long)staged);
+	int packed = packPass(0, now+2);
+	printf("%d %lld\n", packed, (long long)staged);
     } else if (!strcmp(mode, "policy")) {
 	if (!scalar(db, "PRAGMA synchronous", "2") ||
 	    !scalar(db, "PRAGMA journal_mode", "wal") ||
