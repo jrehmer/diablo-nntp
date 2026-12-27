@@ -5,6 +5,14 @@ static int runBits = 12;	/* RUN_BITS=0: a new run for each article */
 #define RUN runBits
 static int stagingCap = 24576;
 #define STAGING_CAP stagingCap
+#include <stdlib.h>
+static int noAlloc;		/* realloc() fails, as without memory */
+static void *
+testRealloc(void *p, size_t n)
+{
+    return noAlloc ? NULL : realloc(p, n);
+}
+#define realloc testRealloc
 #include "../../util/doverwriter.c"
 
 static int releases, deny, denyRead;
@@ -84,7 +92,7 @@ countRangeReads(const char *path, int want)
 	    cFirst = sqlite3_column_int64(bs, 0);
 	    cLast = sqlite3_column_int64(bs, 1);
 	    Byte *raw; size_t rlen;
-	    if (!decompressBlock(sqlite3_column_blob(bs, 2), (size_t)sqlite3_column_bytes(bs, 2), &raw, &rlen)) { got = -1; break; }
+	    if (decompressBlock(sqlite3_column_blob(bs, 2), (size_t)sqlite3_column_bytes(bs, 2), &raw, &rlen) <= 0) { got = -1; break; }
 	    sqlite3_reset(bs);
 	}
 	++got;
@@ -231,9 +239,10 @@ main(int argc, char **argv)
 	}
 	int n = packPass(!strcmp(mode, "pack-live") ? 2 : 1, now);
 	printf("%d\n", n);
-    } else if (!strcmp(mode, "expire") || !strcmp(mode, "exp-crash")) {
+    } else if (!strcmp(mode, "expire") || !strcmp(mode, "exp-crash") || !strcmp(mode, "exp-nomem")) {
 	if (!strcmp(mode, "exp-crash"))
 	    crashAt = "exp-mid";
+	noAlloc = !strcmp(mode, "exp-nomem");
 	int n = expireBatch(now, atoi(argv[4]), &more);
 	if (n < 0)
 	    return 1;

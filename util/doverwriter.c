@@ -284,13 +284,18 @@ compressBlock(const Byte *raw, size_t rawLen, Byte **out, size_t *outLen)
     return 1;
 }
 
+/* 0: the block is damaged, -1: no memory. */
 static int
 decompressBlock(const Byte *blob, size_t blen, Byte **out, size_t *outLen)
 {
     uLongf rawLen = (blob && blen > 4) ? (uLongf)unpack(blob, 4) : 0;
-    if (rawLen < 12 || rawLen > 4 * 1024 * 1024 || !growBuf(&rawBuf, &rawCap, (size_t)rawLen) ||
-	uncompress(rawBuf, &rawLen, blob + 4, (uLong)(blen - 4)) != Z_OK)
+    if (rawLen < 12 || rawLen > 4 * 1024 * 1024)
 	return 0;
+    if (!growBuf(&rawBuf, &rawCap, (size_t)rawLen))
+	return -1;
+    int rc = uncompress(rawBuf, &rawLen, blob + 4, (uLong)(blen - 4));
+    if (rc != Z_OK)
+	return rc == Z_MEM_ERROR ? -1 : 0;
     *out = rawBuf; *outLen = (size_t)rawLen;
     return 1;
 }
@@ -815,6 +820,13 @@ damaged(Number group, Number first, Number last)
     resetRow();
 }
 
+static void
+noMemory(void)
+{
+    broken = 1;
+    refuse("not enough memory to rewrite a packed block");
+}
+
 static int
 purgeBlocks(void)
 {
@@ -842,7 +854,7 @@ purgeBlocks(void)
 			Byte *eraw; size_t erlen;
 			int ok = decompressBlock(sqlite3_column_blob(row, 3), (size_t)sqlite3_column_bytes(row, 3), &eraw, &erlen);
 			resetRow();
-			if (ok) {
+			if (ok > 0) {
 			    int next = BSQL("SELECT first_num FROM block WHERE group_id=? AND first_num>? ORDER BY first_num LIMIT 1",
 				INT(gids[i]), INT(ef));
 			    Number nf = next ? col(0) : 0;
@@ -867,10 +879,16 @@ purgeBlocks(void)
 				    if (kf != ef) BSQL("DELETE FROM block WHERE group_id=? AND first_num=?", INT(gids[i]), INT(ef));
 				    trimAt = kl > kf ? kf + (kl - kf) / 2 + 1 : (kl < INT64_MAX ? kl + 1 : INT64_MAX);
 				    ++trims;
-				} else failed = 1;
+				} else {
+				    noMemory();
+				    failed = 1;
+				}
 			    }
 			} else {
-			    damaged(gids[i], ef, eln);
+			    if (ok < 0)
+				noMemory();
+			    else
+				damaged(gids[i], ef, eln);
 			    failed = 1;
 			}
 		    } else done = 0;
@@ -979,7 +997,7 @@ packPass(int mode, Number now)
 	    if (!gcnt && n < BLOCK_ARTS && BSQL("SELECT first_num,last_num,first_rcvd,data FROM block WHERE group_id=? ORDER BY first_num DESC LIMIT 1", INT(gid))) {
 		Number ef = col(0), eln = col(1), er = col(2); Byte *eraw; size_t erlen;
 		int ok = ef <= pk && (eln - ef + 1 < BLOCK_ARTS || sqlite3_column_bytes(row, 3) < 16384) &&
-		    decompressBlock(sqlite3_column_blob(row, 3), (size_t)sqlite3_column_bytes(row, 3), &eraw, &erlen);
+		    decompressBlock(sqlite3_column_blob(row, 3), (size_t)sqlite3_column_bytes(row, 3), &eraw, &erlen) > 0;
 		resetRow();
 		if (ok) {
 		    size_t off = 0, ko = 0, ke = 0; Number kf = 0;
@@ -1247,7 +1265,7 @@ loadState(void)
 	    "(SELECT coalesce(max(id),-1) AS n FROM article)", INT(RUN)))
 	newest = col(0);
     if (SQL("SELECT as_of FROM snapshot WHERE EXISTS (SELECT 1 FROM run WHERE id=-1)"))
-	convertedUntil = col(0)+2*86400;
+	convertedUntil = dueAt(col(0), 2*86400);
     seenPart = PART(newest+1);
     Number first = seenPart < PARTS ? 0 : seenPart-PARTS+1;
     int more = SQL("SELECT l.hash,l.article FROM run CROSS JOIN lookup l ON l.run=run.id "
@@ -1605,7 +1623,7 @@ commitBatch(Offer **offers, int count, Number now, Number cutoff)
 	    if (stepHook) stepHook("exp-mid");
 	    if (purgeBlocks()) bExpGen = expGen;
 	}
-	if (stagedSincePack >= (staged > STAGING_CAP ? 1024 : 2048)) {
+	if (!broken && stagedSincePack >= (staged > STAGING_CAP ? 1024 : 2048)) {
 	    Number want = staged > STAGING_CAP ? stagedSincePack * 2 : stagedSincePack;
 	    int packed = 0, r = 0;
 	    for (int p = 0; p < 8 && packed < want && (r = packPass(0, now)) > 0; ++p)
@@ -1915,6 +1933,8 @@ run(int listener, Number retention)
 	    size_t len = clients[i].offer.len;
 	    if (count && (total+clients[i].count > COMMIT || bytes+len > COMMIT_BYTES)) {
 		flush(slots, count, blocked, retention);
+		if (broken)	/* no commit after it: the others get no answer */
+		    return 0;
 		count = total = 0;
 		bytes = 0;
 	    }

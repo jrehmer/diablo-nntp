@@ -999,17 +999,35 @@ class Live(unittest.TestCase):
         self.assertIn(b"<both@test.invalid>", read_header(self.path, 2, 1))
 
     def test_imported_article_is_known_for_two_days_of_the_snapshot(self):
+        offer = self.imported("as-of", 1000)
+        self.assertEqual(self.commit([offer], 1000 + 2*86400 - 1), [b"R"])
+        self.assertEqual(self.commit([offer], 1000 + 2*86400), [b"O"])
+
+    def imported(self, name, as_of):
         m = b"<import@test.invalid>"
-        with closing(sqlite3.connect(self.snapshot)) as db:
+        path = self.path.with_name(name)
+        snapshot = self.path.with_name(name + "-snapshot")
+        snapshot.write_bytes(self.snapshot.read_bytes())
+        with closing(sqlite3.connect(snapshot)) as db:
             db.execute("INSERT INTO article VALUES (1,?,?,?)", (hashlib.sha256(m).digest(), m, b"Message-ID: " + m + b"\r\n"))
             db.execute("INSERT INTO membership VALUES (1,1,1,5000,120,4)")
             db.execute("UPDATE newsgroup SET high=1 WHERE id=1")
-            db.execute("UPDATE snapshot SET as_of=1000")
+            db.execute("UPDATE snapshot SET as_of=?", (as_of,))
             db.commit()
-        self.path = self.path.with_name("as-of")
-        subprocess.run([writer, "init", self.snapshot, self.path], check=True, timeout=8)
-        self.assertEqual(self.commit([article(m, (b"G0 a",))], 1000 + 2*86400 - 1), [b"R"])
-        self.assertEqual(self.commit([article(m, (b"G0 a",))], 1000 + 2*86400), [b"O"])
+        subprocess.run([writer, "init", snapshot, path], check=True, timeout=8)
+        self.path = path
+        return article(m, (b"G0 a",))
+
+    def test_imported_article_that_expired_is_new(self):
+        offer = self.imported("expired", 10000)
+        self.assertEqual(self.commit([offer], 10000), [b"R"])
+        self.expire(6000)
+        self.assertEqual(self.commit([offer], 10000 + 86400), [b"O"])
+        self.assertEqual(self.numbers(), [2])
+
+    def test_largest_time_of_a_snapshot(self):
+        offer = self.imported("largest", 2**63 - 1)
+        self.assertEqual(self.commit([offer], 10000), [b"R"])
 
     def test_cancel_of_the_article_that_holds_others_back(self):
         # 1 came two days after 2 and holds it back. When 1 is cancelled 2 is due at once.
@@ -1093,8 +1111,21 @@ class Live(unittest.TestCase):
         self.assertEqual((res.returncode, res.stdout), (1, b""))
         self.assertEqual(res.stderr, line + b"doverwriter: serve failed for %s\n" % str(self.path).encode())
 
-    def test_damaged_block_during_a_feed(self):
-        # The 32nd commit of a feed rewrites the block. Its answer comes, then the writer stops.
+    def test_no_memory_is_no_damage(self):
+        for at, n in (1000, 40), (2000, 24):
+            self.commit([article(b"<nm%d-%d@test.invalid>" % (at, i), (b"G0 a",)) for i in range(n)], at)
+        self.assertEqual(self.invoke("pack", 2000).stdout, b"64\n")
+        res = self.invoke("exp-nomem", 1500)
+        self.assertEqual((res.returncode, res.stderr), (1, b"doverwriter: not enough memory to rewrite a packed block\n"))
+        # The same files are good when there is memory again.
+        self.assertEqual(self.expire(1500), (0, False))
+        for n in range(41, 65):
+            self.assertIn(b"<nm2000-%d@test.invalid>" % (n - 41), read_header(self.path, 1, n))
+        with closing(sqlite3.connect(str(self.path) + ".blocks")) as bdb:
+            self.assertEqual(bdb.execute("SELECT first_num,last_num FROM block").fetchall(), [(41, 64)])
+
+    def damaged_server(self):
+        """A writer that runs, with 40 old articles in a damaged block. Its first idle expiry is over."""
         self.assertEqual(self.commit([article(b"<df%d@test.invalid>" % i, (b"G0 a",)) for i in range(64)]), [b"O"] * 64)
         self.assertEqual(self.invoke("pack", int(time.time())).stdout, b"64\n")
         proc = subprocess.Popen([writer, "serve", self.path, "--retention-days", "30"],
@@ -1110,6 +1141,51 @@ class Live(unittest.TestCase):
             db.execute("UPDATE article SET received=received-40*86400 WHERE id<40")
             db.execute("UPDATE membership SET received=received-40*86400 WHERE article_id<40")
             db.commit()
+        return proc
+
+    def test_damaged_block_stops_before_another_commit(self):
+        # 31 commits, then 17 clients with 64 articles each at the same time: 16 of them fill the commit
+        # that meets the damaged block. The last one gets no answer, and nothing of it is stored.
+        proc = self.damaged_server()
+        st = self.path.stat()
+
+        def offer(k):
+            body = b"".join(struct.pack("!I", len(o)) + o for o in (
+                article(b"<v%d.%d@test.invalid>" % (k, i), (b"G0 b",)) for i in range(64)))
+            client = socket.socket(socket.AF_UNIX)
+            self.addCleanup(client.close)
+            client.settimeout(8)
+            client.connect(str(self.path) + ".sock")
+            client.sendall(frame.pack(b"DOW3", st.st_dev, st.st_ino, len(body)) + body)
+            return client
+
+        def answer(client):
+            got = b""
+            while len(got) < 64:
+                try:
+                    more = client.recv(64)
+                except ConnectionResetError:
+                    break
+                if not more:
+                    break
+                got += more
+            return got
+        for k in range(31):
+            self.assertEqual(answer(offer(k)), b"O" * 64)
+        proc.send_signal(signal.SIGSTOP)
+        clients = [offer(k) for k in range(31, 48)]
+        proc.send_signal(signal.SIGCONT)
+        self.assertEqual([answer(c) for c in clients], [b"O" * 64] * 16 + [b""])
+        err = proc.communicate(timeout=8)[1]
+        self.assertEqual(proc.returncode, 1, err)
+        self.assertIn(b"the packed block of a with the numbers 1 to 64 is damaged", err)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM membership WHERE group_id=2").fetchone(), (47 * 64,))
+            self.assertEqual(db.execute("SELECT packed FROM newsgroup WHERE id=2").fetchone(), (0,))    # and no pack
+
+    def test_damaged_block_during_a_feed(self):
+        # The 32nd commit of a feed rewrites the block. Its answer comes, then the writer stops.
+        proc = self.damaged_server()
         answers = 0
         for i in range(64):
             try:
