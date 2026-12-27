@@ -227,11 +227,18 @@ func gaiShimEnvSource(t *testing.T, name, src string, addrs ...string) ([]string
 // the queue; it records the Message-IDs it was offered.
 func refusingPeer(t *testing.T, addr string) (*fakeserver.Server, func() []string) {
 	t.Helper()
+	o, offered := refusingPeerOptions(addr)
+	return fakeserver.New(t, o), offered
+}
+
+// refusingPeerOptions returns the options of a refusingPeer on addr, for a caller that starts
+// it itself, and the function that returns the Message-IDs it was offered.
+func refusingPeerOptions(addr string) (fakeserver.Options, func() []string) {
 	var (
 		mu  sync.Mutex
 		ids []string
 	)
-	srv := fakeserver.New(t, fakeserver.Options{Addr: addr, Greeting: "200 fake",
+	o := fakeserver.Options{Addr: addr, Greeting: "200 fake",
 		Handler: fakeserver.LineHandler(func(c *fakeserver.Conn, line string) ([]string, bool) {
 			f := strings.Fields(line)
 			if len(f) == 0 {
@@ -252,8 +259,8 @@ func refusingPeer(t *testing.T, addr string) (*fakeserver.Server, func() []strin
 				return []string{"438 " + f[1]}, false
 			}
 			return nil, false
-		})})
-	return srv, func() []string {
+		})}
+	return o, func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]string(nil), ids...)

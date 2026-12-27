@@ -4,10 +4,12 @@ package e2e
 // dnewslinks of a peer with several addresses spread over them.
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -16,11 +18,11 @@ import (
 
 // orderPeers starts a refusingPeer on each of addrs, all on one port, and returns them with
 // the port. It skips the test where one of the addresses is not there (127.0.0.2 and up are
-// loopback addresses on Linux, elsewhere only when somebody added them).
+// loopback addresses on Linux, elsewhere only when somebody added them). The first peer gets a
+// port that is free on its address; a parallel test can have the same port in use on one of the
+// others, and then all peers move to another port.
 func orderPeers(t *testing.T, addrs ...string) ([]*fakeserver.Server, int) {
 	t.Helper()
-	var srvs []*fakeserver.Server
-	port := 0
 	for _, a := range addrs {
 		l, err := net.Listen("tcp", net.JoinHostPort(a, "0"))
 		if err != nil {
@@ -28,12 +30,38 @@ func orderPeers(t *testing.T, addrs ...string) ([]*fakeserver.Server, int) {
 		}
 		l.Close()
 	}
-	for _, a := range addrs {
-		srv, _ := refusingPeer(t, net.JoinHostPort(a, strconv.Itoa(port)))
-		port = srv.Port()
-		srvs = append(srvs, srv)
+	const tries = 100
+	for range tries {
+		var (
+			srvs []*fakeserver.Server
+			port int
+			err  error
+		)
+		for _, a := range addrs {
+			o, _ := refusingPeerOptions(net.JoinHostPort(a, strconv.Itoa(port)))
+			var srv *fakeserver.Server
+			if srv, err = fakeserver.Start(o); err != nil {
+				break
+			}
+			port = srv.Port()
+			srvs = append(srvs, srv)
+		}
+		if err == nil {
+			for _, srv := range srvs {
+				t.Cleanup(srv.Close)
+			}
+			return srvs, port
+		}
+		for _, srv := range srvs {
+			srv.Close()
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(err)
+		}
+		t.Logf("port %d is taken, trying another one: %v", port, err)
 	}
-	return srvs, port
+	t.Fatalf("no port that is free on all of %v in %d tries", addrs, tries)
+	return nil, 0
 }
 
 // orderRun runs one dnewslink in s with the queue files out.S<first> and up (files of them,
