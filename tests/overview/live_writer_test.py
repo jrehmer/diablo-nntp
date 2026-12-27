@@ -283,6 +283,20 @@ class Live(unittest.TestCase):
             if not lost:
                 return client.recv(1)
 
+    def test_failed_rollback_is_a_failure(self):
+        # The service manager starts the writer again only after a failure.
+        proc = subprocess.Popen([driver, self.path, "serve-stuck", "0", "0"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(proc.kill)
+        self.assertEqual(proc.stdout.readline(), b"READY DOVS 4 WAL FULL\n")
+        self.assertEqual(self.request(article()), b"T")
+        err = proc.communicate(timeout=8)[1]
+        self.assertEqual(proc.returncode, 1, err)
+        self.assertIn(b"a rollback failed: not authorized", err)
+        with self.server() as proc:
+            self.assertEqual(self.request(article()), b"O")
+        self.assertEqual(proc.returncode, 0)    # SIGTERM
+
     def test_protocol_limits(self):
         st = self.path.stat()
         with self.server():

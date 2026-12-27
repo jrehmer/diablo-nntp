@@ -115,6 +115,28 @@ gate(void *arg, int op, const char *name, const char *detail,
     return SQLITE_OK;
 }
 
+/* From the first offer on no transaction can end. */
+static int
+stuck(void *arg, int op, const char *name, const char *detail,
+      const char *database, const char *trigger)
+{
+    static int offered;
+    (void)arg;
+    (void)database;
+    (void)trigger;
+    if (op == SQLITE_SAVEPOINT && !strcmp(detail, "offer"))
+	offered = 1;
+    return offered && op == SQLITE_TRANSACTION && strcmp(name, "BEGIN") ? SQLITE_DENY : SQLITE_OK;
+}
+
+static int
+onOpen(sqlite3 *conn, char **error, const void *api)
+{
+    (void)error;
+    (void)api;
+    return sqlite3_set_authorizer(conn, stuck, NULL);
+}
+
 /* parse() writes into the body, so each try has a copy. */
 static void
 try(Offer *offers, int count, Number now, Number cutoff)
@@ -138,7 +160,6 @@ main(int argc, char **argv)
     static Offer offers[COMMIT];
     int count = 0, more;
     Byte prefix[4];
-    (void)serve;
     (void)initialize;
     if (getenv("RUN_BITS"))
 	runBits = atoi(getenv("RUN_BITS"));
@@ -160,6 +181,12 @@ main(int argc, char **argv)
 	if (r < 0) return 1;
 	printf("%d\n", r);
 	return 0;
+    }
+    if (!strcmp(mode, "serve-stuck")) {	/* serve() opens the files itself */
+	if (sqlite3_auto_extension((void (*)(void))onOpen) != SQLITE_OK) return 2;
+	int ok = serve(argv[1], 0);
+	shutdownDB();
+	return ok ? 0 : 1;
     }
     stepHook = onStep;
     if (!owner(argv[1]))

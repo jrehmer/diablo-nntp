@@ -62,6 +62,7 @@ static sqlite3 *db, *bdb;
 static int lockfd = -1;
 static struct stat identity;
 static volatile sig_atomic_t stopping;
+static int broken;		/* stop, and exit with 1 */
 static Number packGen, expGen, bExpGen, staged, stagedSincePack, cleanAid;
 static int packDirty;
 static void (*stepHook)(const char *);
@@ -705,8 +706,10 @@ finishTransaction(void)
     resetRow();
     if (!failed && execSQL("COMMIT"))
 	return 1;
-    if (!sqlite3_get_autocommit(db) && !execSQL("ROLLBACK"))
-	stopping = 1;
+    if (!sqlite3_get_autocommit(db) && sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL) != SQLITE_OK) {
+	fprintf(stderr, "doverwriter: stops, a rollback failed: %s\n", sqlite3_errmsg(db));
+	broken = 1;
+    }
     return 0;
 }
 
@@ -1769,7 +1772,7 @@ run(int listener, Number retention)
 	pollset[i].fd = -1;
     puts("READY DOVS 4 WAL FULL");
     fflush(stdout);
-    while (!stopping) {
+    while (!stopping && !broken) {
 	Number now = millis();
 	if (now >= nextWal) {
 	    int stalled, pressure = walBlocked(WAL_LIMIT, &stalled);
@@ -1853,7 +1856,7 @@ run(int listener, Number retention)
 	    nextReport = now+60000;
 	}
     }
-    return 1;
+    return !broken;
 }
 
 static void
