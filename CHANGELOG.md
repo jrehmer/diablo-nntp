@@ -20,24 +20,24 @@ Build the new version, but do not install it yet. Run the commands that begin wi
 
 #### These can delete articles, or keep a daemon from starting
 
-- **dspool.ctl, `maxsize` together with `spooldirs`:** `maxsize` is now the limit of the whole spool object, not of each `N.xx` directory. **Multiply it by `spooldirs`, or the first run of dexpire deletes the articles above the limit for good.** For `spooldirs 5` and `maxsize 100g` write `maxsize 500g`. Do this only in step 3 below, when the cron jobs are stopped. If the `N.xx` directories are separate partitions, set `minfree` too.
-- **dspool.ctl, `maxsize`, `minfree` and `keeptime`:** write whole numbers with the unit directly behind them: `2560g` and not `2.5t`, `14d` and not `2w`. For no limit write `0`. Values such as `2.5t`, `10%`, `2w` or `unlimited` are errors now. 7.0-REL took them but read them wrong: `maxsize 2.5t` was 2 KB. With the right value the spool can grow, so make sure that the disk has room. The file also needs an `expire` line, an `end` for every `spool` and `metaspool`, and an `addgroup` in every metaspool. With an error in the file diablo does not start, and dexpire deletes nothing, so the spool can fill up.
-- **Check dspool.ctl with the new dexpire**, as the news user, each time after you have changed it. With `-n` it deletes no article:
+- **dspool.ctl, `maxsize` together with `spooldirs`:** `maxsize` is now the limit of the whole spool object, not of each `N.xx` directory. **With `spooldirs` 2 or more, multiply it by `spooldirs`, or the first run of dexpire deletes the articles above the limit for good.** For `spooldirs 5` and `maxsize 100g` write `maxsize 500g`. Do this only in step 3 below, when the cron jobs are stopped. `N.xx` directories that are left from an earlier `spooldirs` setting count too, so look at the total size of the spool object. If the `N.xx` directories are separate partitions, set `minfree` too.
+- **dspool.ctl, `maxsize`, `minfree` and `keeptime`:** write whole numbers with the unit directly behind them: `2560g` and not `2.5t`, `14d` and not `2w`. For no limit write `0`. Values such as `2.5t`, `10%`, `2w` or `unlimited` are errors now. 7.0-REL took them but read them wrong: `maxsize 2.5t` was 2 KB. With the right value the spool can grow, so make sure that the disk has room. The file also needs an `end` for every `spool` and `metaspool`, and at least one `expire` line or one `addgroup` in a metaspool. With an error in the file diablo does not start, and dexpire deletes nothing, so the spool can fill up.
+- **Check dspool.ctl with the new dexpire**, as the news user, each time after you have changed it. With `-n` it deletes no article. If `path_dspoolctl` in diablo.config is a relative path, write an absolute one first, because diablo and dexpire can otherwise read two different files:
 
   ```sh
   cd /news && /path/to/the/new/source/dbin/dexpire -C /news/diablo.config -n -h0 -q
   ```
 
   The line `... files ... removed` says what the first real run would delete. If the exit status is not 0, the reason is on the screen or in the general log. If it says that it could not read a spool directory, the first real run can delete more than it says here.
-- **dnewsfeeds, `%include`:** diablo does not start when dnewsfeeds or a file that it includes cannot be read. An `%include` line that 7.0-REL complains about in the general log also keeps it from starting.
-- **dreader.access:** a file without an access line is an error, and so is an access line with nothing but commas or with an `@` without a user name. dreaderd does not start then. To refuse everyone, use `access * nobody` with an empty `readerdef nobody`. The new dreaderd checks the file and changes nothing. Add the `-p` and `-h` of your start command:
+- **dnewsfeeds, `%include` and `feeds/<label>`:** diablo does not start when dnewsfeeds, a file that it includes, or the file of a label in `feeds/` is there but the news user cannot read it. 7.0-REL said nothing about such a file in `feeds/`. An `%include` line that 7.0-REL complains about in the general log also keeps it from starting.
+- **dreader.access:** a file without an access line is an error, unless a vserverdef with an `interface` has an `accessfile`. So is an access line with nothing but commas or with an `@` without a user name. dreaderd does not start then. To refuse everyone, use `access * nobody` with an empty `readerdef nobody`. The new dreaderd checks the file and changes nothing. Add the `-p` and `-h` of your start command:
 
   ```sh
   dbin/dreaderd -t -C /news/diablo.config
   ```
 - **Logins that name a readerdef:** when the password file, database or login backend names a readerdef that dreader.access does not define, the login is refused now. 7.0-REL gave the user the rights of `DEFAULT`. Compare the names with dreader.access: the third field of the password file, the names in the database, the `110 <readerdef>` answers of a Perl script or a netremote server, and the Filter-Id of a RADIUS server. A blank, a CR or a line end behind the name is part of it. The general log says `the authentication backend names the readerdef`.
 - **`db/reject.db`**, if you have one and dreaderd is built with `REJECT_DB`: the news user must be able to read it, and it must be a Berkeley DB btree file or empty. Otherwise every login is refused now. 7.0-REL ignored such a file without a word.
-- **diablo-ctl:** it does not start a daemon when it cannot set the limit of open files, `DIABLO_NOFILE`. The news user cannot set it above the limit of the service.
+- **diablo-ctl:** it does not start a daemon when it cannot set the limit of open files, `DIABLO_NOFILE`. The news user cannot set it above the limit of the service. If the news user runs diablo-ctl, it must be able to read diablo-ctl.conf: `chown root:news /news/diablo-ctl.conf; chmod 640 /news/diablo-ctl.conf`. 7.0-REL ignored a file that it could not read.
 
 #### These can change who gets what
 
@@ -78,7 +78,7 @@ Build the new version, but do not install it yet. Run the commands that begin wi
 #### The upgrade, step by step
 
 1. Go through the points above and correct the files.
-2. Take out the crontab of the news user, and stop the daemons with `adm/diablo-ctl stop`, as root. Look with `ps` that no program of Diablo is left, and end a dnewslink with `kill -TERM`. Programs of both versions must not run at the same time.
+2. Take out the crontab of the news user, wait until its jobs have ended, and stop the daemons with `adm/diablo-ctl stop`, as root. Look with `ps` that no program of Diablo is left, and end a dnewslink with `kill -TERM`. Programs of both versions must not run at the same time.
 3. Make a copy of the programs, `adm`, the configuration files, `dhistory`, `dactive.kp` and `dqueue`, and on a reader of `spool/group`. Then change `maxsize` if you have `spooldirs`, and check with the new dexpire again.
 4. Run `make install` as root (`gmake install` on illumos). It asks whether the programs, the scripts in `adm` and `/news` itself should be owned by root. We recommend it, so that root starts only files that nobody else can change. The default is no. `make show-owners` shows what would change, and `make set-owners` does it later. After the change:
    - only root can edit the scripts in `adm`, and cron jobs of the news user can no longer write into `adm` and `dbin`;
@@ -95,31 +95,36 @@ Build the new version, but do not install it yet. Run the commands that begin wi
 
    The new diablo-ctl waits up to 90 seconds for each daemon to end; it was 30. Set the timeout of your service manager longer than the whole stop.
 6. If `/news/log/general.log` is owned by root, run `chown news:news /news/log/general.log`. The new diablo does not change the owner any more.
-7. Run `adm/diablo-ctl check`, start the daemons, and put in the crontab last.
+7. Look for groups that are in the active file twice, and repair them. The next part has the command.
+8. Run `adm/diablo-ctl check`, start the daemons, and put in the crontab last.
 
 Always upgrade `dreaderd`, `doverctl` and `dexpireover` together, because they share locks. Run `doverctl` and `dexpireover` as the news user.
+
+#### Groups that are in the active file twice
+
+A program of 7.0-REL that was killed while it sorted `dactive.kp` could leave a group there twice. This prints all lines of such groups, and nothing when all is well:
+
+```sh
+FILE=$(/news/dbin/dpath reader_dactive)      # and once more with server_dactive
+awk '/^[+][^:]*:/ { k = $1; sub(/^[^:]*:/, "", k); l = NR ": " $0; if (k in a) { print a[k] l; a[k] = "" } else a[k] = l "\n" }' "$FILE"
+```
+
+If `diablo.config` is not in its default place, give `-C FILE` to `dpath` and `dgrpctl` first. Repair such a group before you start the daemons and before the crontab is back, as the next dexpireover can delete its overview:
+
+1. Make a copy of the file. No program may use it.
+2. Keep the line with more fields, or, when they have the same fields, the one furthest down. In the other lines change the `+` at the start to `-` with an editor. Do not use `dkp -x` or `dgrpctl rmgroup`.
+3. Set the last article number to the highest one that the group has had: `dgrpctl adjust 'GROUP' NE =number`, and `NX` in the same way if the line has it. For a file that only diablo uses, write `dgrpctl -s adjust`. Look for the number in `NE` and `NX` of all lines of the group and in the log of dreaderd. A little more does no harm.
 
 #### After the upgrade
 
 Take only the points that fit your site.
 
-- **Groups that are in the active file twice.** A program of 7.0-REL that was killed while it sorted `dactive.kp` could leave a group there twice. This prints all lines of such groups, and nothing when all is well:
-
-  ```sh
-  FILE=$(/news/dbin/dpath reader_dactive)      # and once more with server_dactive
-  awk '/^[+][^:]*:/ { k = $1; sub(/^[^:]*:/, "", k); l = NR ": " $0; if (k in a) { print a[k] l; a[k] = "" } else a[k] = l "\n" }' "$FILE"
-  ```
-
-  Repair such a group before the next dexpireover, which can delete its overview:
-  1. Stop diablo, dreaderd and every job that uses the file, and make a copy of the file.
-  2. Keep the line with more fields, or, when they have the same fields, the one furthest down. In the other lines change the `+` at the start to `-` with an editor. Do not use `dkp -x` or `dgrpctl rmgroup`.
-  3. Set the last article number to the highest one that the group has had: `dgrpctl adjust 'GROUP' NE =number`, and `NX` in the same way if the line has it. For a file that only diablo uses, write `dgrpctl -s adjust`. Look for the number in `NE` and `NX` of all lines of the group and in the log of dreaderd. A little more does no harm.
 - **Reader cache:** with `readercache on` (the default), empty the cache once, as 7.0-REL could keep damaged articles there. Put in your `path_cache`; dreaderd can go on meanwhile:
 
   ```sh
   find /news/spool/cache -type f ! -name '*.tmp' -exec rm -f {} +
   ```
-- **History made with diloadfromspool:** an earlier version could leave out articles or make wrong entries. If diablo was running at that time, run `/news/dbin/diloadfromspool -a -q` once, as the news user and not beside dhisexpire. Make the history again in a new file (`-a -f -F`) if you named directories without `-S`, or if it was made after a crash and the general log has `corrupt spool entry`. With a header-only feed you can do the same, or wait until the wrong entries expire. If you used `-tb` with a time, run it once more with the same time.
+- **History made with diloadfromspool:** an earlier version could leave out articles or make wrong entries. If diablo was running at that time, run `/news/dbin/diloadfromspool -a -q` once, as the news user and not beside dhisexpire. Make the history again in a new file (`-a -f -F` and a new file name) if you named directories without `-S`, or if it was made after a crash and the general log has `corrupt spool entry`. With a header-only feed you can do the same, or wait until the wrong entries expire. If you used `-tb` with a time, run it once more with the same time. Look for lines with `Failed` on standard error, also when the exit status is 0. A new history no longer knows the articles that `dcancel -h` has hidden, nor Message-IDs whose articles are gone from the spool.
 - **`htpasswd-auth.pl`:** copy the new `contrib/htpasswd-auth.pl` over yours and restart dreaderd.
 - **Overview that you have converted to a database:** run `doverstore.py verify` with the new programs, and convert again if it reports a difference.
 - **systemd units and SMF manifests** in `samples/init` now start the daemons as the news user. We recommend them. `samples/init/README` has the steps.
@@ -127,11 +132,18 @@ Take only the points that fit your site.
 
 #### Going back to 7.0-REL
 
-Stop every program first. **Divide `maxsize` by `spooldirs` again**, or the spool can fill the disk. Put back the old `diablo-ctl` together with the programs, as the new one does not start the dreaderd of 7.0-REL. In an accessfile give each host pattern a line of its own.
+1. Take out the crontab of the news user first, wait until its jobs have ended, and stop the daemons as in step 2 above.
+2. Put back the old programs together with the old `diablo-ctl`, as the new one does not start the dreaderd of 7.0-REL.
+3. **Only then put back the old `maxsize`** of the spool objects with `spooldirs`. The dexpire of 7.0.1 would delete the articles above the smaller limit, and with the larger one 7.0-REL can fill the disk.
+4. Take `readercontrolagecheck` out of diablo.config if you have set it. No program of 7.0-REL starts with it.
+5. In an accessfile give each host pattern a line of its own.
+6. Start the daemons, and put in the crontab last.
+
+If you compress the overview (`dexpireover -z`): 7.0-REL does not show the articles of a compressed data file that holds less than 256 bytes.
 
 #### If you come from 5.1-REL or 6-CUR
 
-The points above are for you too. These points of the upgrade notes of 7.0-REL no longer hold:
+The points above are for you too. There is no `diablo-ctl` yet at your site: stop the daemons with `dbin/dicmd exit` and `dbin/drcmd exit`, and set up `diablo-ctl.conf` and the new crontab as the notes of 7.0-REL say. These points of the upgrade notes of 7.0-REL no longer hold:
 
 - *Names in dserver.hosts:* dreaderd now tries all addresses of a name.
 - *dnewsfeeds:* the limits of a groupdef count in `IFILTER`, `ISPAM` and `ESPAM`.
@@ -162,7 +174,7 @@ The points above are for you too. These points of the upgrade notes of 7.0-REL n
 
 #### Reader (dreaderd)
 
-- A line of an article can be as long as the largest article. 7.0-REL refused lines over 1 MiB.
+- A line of an article can be as long as the largest article. 7.0-REL refused lines over 1 MiB. The headers of an article from a feed must still fit in 512 KiB.
 - When all reader slots are taken, a header feed can still connect. New readers wait in a queue of `readerdnsqueue` places; one more gets a 400. Give a feed an access line of its own, with a readerdef that has only `feed yes` (and `auth`, if it logs in), and use `readerdns 2` or more.
 - With `localspool=`, the age limit `maxagepolicy` holds. This can mean more traffic to the spool server.
 - A post server that does not answer is closed after the time of the `T` flag, and the post is offered once more. After that another post server gets it, or the client gets a 441.
@@ -198,7 +210,7 @@ The points above are for you too. These points of the upgrade notes of 7.0-REL n
 
 - When the name of a server in dserver.hosts has several addresses, dreaderd tries them one after the other. dsyncgroups does the same.
 - Logins: an unknown readerdef and an unreadable list of refused users no longer let a user in. See the upgrade notes.
-- `OVER` and `HDR` answer 423, or 420 without a range, when the group no longer has the articles. Before, the list was empty.
+- `OVER` and `HDR` answer 423, or 420 without a range, when the group no longer has the article numbers. Before, the list was empty. It still is for gaps between the low and the high mark, in a group that was removed after `GROUP`, and for more than 10000 numbers below the low mark (423 in a build with `USE_OVER_MADVISE`).
 - An article that gets a 423 no longer changes the current article number.
 - `XNUMBERING window` lists every article of a range that starts below the low mark. `XNUMBERING rfc3977` works in groups whose article numbers are all above 2147483647.
 - A client gets a proper answer when its article is cancelled, expires or is cut on the way, also with `localspool=`. A cut article no longer stays in the reader cache.
