@@ -246,8 +246,11 @@ This option specifies the remote system to connect to.  See also: -P option.
 If the name has several addresses (IPv6 and IPv4), dnewslink tries each
 until one works. Addresses of the same family (IPv6 or IPv4) are tried in
 random order, so that the connections of several dnewslinks spread over
-them; which family comes first is the order of the resolver. After a
-connection that worked,
+them; which family comes first is the order of the resolver.
+The order of the addresses inside one family does not count, also not the
+order in /etc/hosts.  If a peer should be reached at one address only, give
+that address, or a name that has only that address.
+After a connection that worked,
 the next connection of the same dnewslink tries that address first if the resolver still
 returns it. It looks the name up
 again for every connection; if that lookup fails after a connection that
