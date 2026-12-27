@@ -611,6 +611,8 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-684](#d-684-over-and-hdr-can-answer-423-for-a-range-of-more-than-10000-numbers-with-use_over_madvise) | Low | OVER and HDR can answer 423 for a range of more than 10000 numbers with USE_OVER_MADVISE | open |
 | [D-685](#d-685-the-reservation-of-a-refused-article-is-released-twice) | Low | The reservation of a refused article is released twice | open |
 | [D-686](#d-686-a-comment-in-forkpipe-names-an-old-default-of-freebsd) | Low | A comment in ForkPipe() names an old default of FreeBSD | open |
+| [D-687](#d-687-diablo-asks-for-a-queue-of-only-10-new-connections) | Low | diablo asks for a queue of only 10 new connections | open |
+| [D-688](#d-688-the-sample-and-a-man-page-name-old-values-for-hsize-and-hiscachesize) | Low | The sample and a man page name old values for hsize and hiscachesize | open |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3570,6 +3572,21 @@ Plan: release the ID once. Test: hold the first connection after its first relea
 `ForkPipe()` (`dreaderd/main.c:3065` at main 55c74b8a) sets the buffers of the socket pair between dreaderd and each of its child processes to 256 KiB, or to 64 KiB when the system refuses that (#183). The comment there gives the reason: the default for such local sockets on FreeBSD is 8 KiB. That is right up to FreeBSD 14.5. Since FreeBSD 15.0 the default is 64 KiB (FreeBSD commit 72ddb6de1028; also in the branch stable/14 since 2026-12-04, but in no 14.x release yet).
 Triggering input: none, only the comment is out of date. Who: nobody but a reader of the code. Crash: none. Effect: none, as 256 KiB is more than either default. From the FreeBSD source, not checked on a running system. Effort: S.
 Plan: the code stays as it is. Correct the comment together with another change to `dreaderd/main.c`: 8 KiB up to 14.5, 64 KiB since 15.0. No test, as nothing changes in the program.
+
+### D-687 diablo asks for a queue of only 10 new connections
+diablo calls `listen()` for its NNTP port with 10 (`util/diablo.c:939`; lines at main 55c74b8a). This is the number of new connections that the kernel is asked to keep until diablo accepts them. dreaderd asks for 65535 since #276 (`READER_LISTEN_BACKLOG`, `dreaderd/main.c:97`), and the kernel cuts that to its own limit.
+Triggering input: clearly more than 10 connections that arrive before diablo accepts them, for example when many peers connect again after a restart. Who: the peers of a feeder with many connections. Effect: some connections start late. On Linux the kernel drops the first packet, and the peer sends it again after 1 s, then after 3 s. What other systems do was not checked. No article is lost. Crash: none. 7.0-REL has the same line. By reading, not run for diablo; for dreaderd the wait of 1 s was seen in the tests on Alpine Linux before #276. Noted by go-while/cc-1 beside #276. Effort: S.
+Plan: ask for the same number as dreaderd. Test: as `TestReaderListenBacklog`, with diablo in place of dreaderd.
+
+### D-688 The sample and a man page name old values for hsize and hiscachesize
+Three places are out of date (lines at main 55c74b8a):
+
+- `samples/diablo.config:231` says that the default of `hsize` is 4 million entries (16MB). The program has 16 million (`initDOpts()`, `lib/config.c:125`), which is 64 MB. The sample itself sets `hsize 4m`, so a site that starts from it has 4 million.
+- diloadfromspool(8) says that `-h` is 4m when `diablo.config` has no `hsize`. It is 16m then too.
+- `samples/diablo.config:425` gives 16 bytes for a slot of `hiscachesize`. On a 64-bit system it is 24 (`pchash_t`, `lib/precommit.c`).
+
+Triggering input: none, only the texts are wrong. Who: an admin who plans the memory with them. Crash: none. Effect: a site without an `hsize` line has a hash table of 64 MB, not 16 MB, and the message-id cache needs half as much again as the sample says. 7.0-REL has the same lines in the sample and in the program. By reading. Effort: S.
+Plan: correct the three places and leave the other lines as they are. To be decided by Jesse: whether the sample should also set a larger `hsize`, and name larger values for `hiscachesize`, for a server with a full feed.
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
