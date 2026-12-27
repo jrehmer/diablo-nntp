@@ -26,23 +26,23 @@ def span(jobs):
     return int((last - first).total_seconds())
 
 
-def results(repo, job, worker=None):
+def results(repo, job, worker=None, phase=None):
     """The result of each test in the log, and whether the job passed."""
-    if (job['status'] != 'completed' or job['conclusion'] in ('cancelled', 'timed_out', 'skipped')
-            or (worker is None and job['conclusion'] not in ('success', 'failure'))):
+    if job['status'] != 'completed' or job['conclusion'] not in ('success', 'failure'):
         sys.exit(f"{job['name']}: {job['status']} / {job['conclusion']}")
     # GitHub can concatenate log chunks with a BOM before another timestamp.
     log = api(repo, f"jobs/{job['id']}/logs").replace('\ufeff', '')
     lines = re.sub(r'(?m)^\d{4}-\d\d-\d\dT\S+ ', '', log).splitlines()
     # Failed trial steps are advisory in Actions. The worker's own marker
     # decides the comparison, including failures before the test binary ran.
+    failed = job['conclusion'] == 'failure'
     if worker is None:
         passed = 'run-shards: all parts passed' in lines
-        failed = job['conclusion'] == 'failure'
     else:
         prefix = f'quick trial: {worker} '
-        passed = any(line.startswith(prefix + 'PASS, parallel ') for line in lines)
-        failed = any(line.startswith(prefix + 'FAIL') for line in lines)
+        passed = any(line.startswith(prefix + 'PASS, parallel ')
+                     and (not phase or line.endswith(f' ({phase})')) for line in lines)
+        failed |= any(line.startswith(prefix + 'FAIL') for line in lines)
     found = {}
     for line in lines:
         match = re.fullmatch(r'\s*--- (PASS|SKIP|FAIL): (Test\S+) \([\d.]+s\)', line)
@@ -86,19 +86,23 @@ def main():
             sys.exit('jobs have different runs, attempts or revisions')
         if job['name'] == 'hosted (ubuntu-24.04)':
             controls.append(job)
-        match = re.fullmatch(r'quick trial \(([1-9]\d*)/([1-9]\d*)\)', job['name'])
-        if match:
-            key = tuple(map(int, match.groups()))
+        if job['name'].startswith('quick trial'):
+            match = re.fullmatch(r'quick trial \((?:(parallel|serial) )?([1-3]/3)\)', job['name'])
+            if not match:
+                sys.exit(f"unexpected worker: {job['name']}")
+            key = match.groups()
             if key in workers:
                 sys.exit('duplicate worker')
             workers[key] = job
-    n = len(workers)
-    if len(controls) != 1 or not n or set(workers) != {(i+1, n) for i in range(n)}:
+    # Earlier attempts ran both phases on the same three workers.
+    combined = {(None, f'{i}/3') for i in range(1, 4)}
+    split = {(p, f'{i}/3') for p in ('parallel', 'serial') for i in range(1, 4)}
+    if len(controls) != 1 or set(workers) not in (combined, split):
         sys.exit('need one control and all workers from this attempt')
     original, good = results(args.repo, controls[0])
     trial = {}
-    for (i, total), job in sorted(workers.items()):
-        part, passed = results(args.repo, job, f'{i}/{total}')
+    for (phase, worker), job in sorted(workers.items()):
+        part, passed = results(args.repo, job, worker, phase)
         good &= passed
         duplicate = trial.keys() & part.keys()
         if duplicate:

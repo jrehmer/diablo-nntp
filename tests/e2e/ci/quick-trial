@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""run-shards TESTBIN --worker I/K N [test flags...]. Only used in quick CI's trial."""
+"""run-shards TESTBIN --worker I/K N [--phase parallel|serial] [test flags...]."""
 
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
@@ -12,8 +12,7 @@ import threading
 import time
 
 HERE = Path(__file__).resolve().parent
-# Seconds for the parallel parts, and again for the serial one. The limit of the
-# Test step in ci-matrix.yml counts with it.
+# Seconds per phase. The Test step in ci-matrix.yml runs one phase per job.
 LIMIT = 480
 RESULT = re.compile(r'^--- (PASS|SKIP|FAIL): (Test\S+) \(([\d.]+)s\)$')
 
@@ -30,7 +29,7 @@ def distribute(names, slots, costs):
 
 
 def plan(binary, index, workers, slots):
-    names = subprocess.check_output([binary, '-test.list', '^Test'], text=True).splitlines()
+    names = subprocess.check_output([binary, '-test.list', '^Test'], text=True, timeout=30).splitlines()
     if (len(names) < workers or len(names) != len(set(names))
             or not all(re.fullmatch(r'Test\w*', n) for n in names)):
         sys.exit('bad test inventory or more workers than tests')
@@ -93,6 +92,7 @@ def run(binary, flags, names):
     try:
         proc.wait(LIMIT + 30)
     except subprocess.TimeoutExpired:
+        log.append('quick trial: test binary timed out\n')
         proc.kill()
         proc.wait()
     reader.join(10)
@@ -102,6 +102,9 @@ def run(binary, flags, names):
     ok = (proc.returncode == 0 and set(results) == set(names)
           and all(row[0] != 'FAIL' for row in results.values()))
     if not ok:
+        unfinished = sorted(opened.keys() - results.keys())
+        if unfinished:
+            log.append('quick trial: started but did not finish: ' + ', '.join(unfinished) + '\n')
         log.append(f'quick trial: exit {proc.returncode}, missing {sorted(set(names)-set(results))}\n')
     return ok, time.monotonic() - start, {n: r for n, r in list(results.items()) if n}, ''.join(list(log))
 
@@ -112,9 +115,22 @@ def main(binary, pair, count, flags):
     index, workers = map(int, pair.split('/'))
     if index > workers:
         sys.exit('worker outside range')
+    phase = None
+    if flags[:1] == ['--phase']:
+        if len(flags) < 2 or flags[1] not in ('parallel', 'serial'):
+            sys.exit('expected --phase parallel|serial')
+        phase, flags = flags[1], flags[2:]
+    # Keep the original three-way assignments. Only split where they run.
     lanes, serial = plan(binary, index-1, workers, int(count))
+    if phase == 'parallel':
+        serial = []
+    elif phase == 'serial':
+        lanes = []
+    if not lanes and not serial:
+        sys.exit('empty trial worker')
+    label = f'{phase} {pair}' if phase else pair
     start = time.monotonic()
-    print(f'quick trial: worker {pair}, {len(lanes)} parts, {len(serial)} serial', flush=True)
+    print(f'quick trial: worker {label}, {len(lanes)} parts, {len(serial)} serial', flush=True)
     records = []
     ok = True
 
@@ -138,10 +154,11 @@ def main(binary, pair, count, flags):
     end = time.monotonic()
     state = 'PASS' if ok else 'FAIL'
     timing = f'parallel {split-start:.2f}s, serial {end-split:.2f}s, total {end-start:.2f}s'
-    print(f'quick trial: {pair} {state}, {timing}')
+    suffix = f' ({phase})' if phase else ''
+    print(f'quick trial: {pair} {state}, {timing}{suffix}')
     if 'GITHUB_STEP_SUMMARY' in os.environ:
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as report:
-            print(f'### Quick trial {pair} · {state}\n\n{timing}\n', file=report)
+            print(f'### Quick trial {label} · {state}\n\n{timing}\n', file=report)
             print('<details><summary>Top-level results, longest first</summary>\n', file=report)
             print('    Wall s    Go s  Result  Part              Test', file=report)
             for wall, go, status, kind, name in sorted(records, reverse=True):
