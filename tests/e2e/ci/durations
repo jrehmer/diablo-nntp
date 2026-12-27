@@ -1207,6 +1207,7 @@ TestReaderAuthinfoAfterLogin 0.06
 TestReaderAuthinfoCodes 0.06
 TestReaderAuthinfoNotLogged 0.10
 TestReaderAuthRejectKeepsMaster 4.50
+TestReaderBackendLongReaderdef 0.10
 TestReaderBackendUnknownReaderdef 0.10
 TestReaderBindHostPort 0.05
 TestReaderBodyByMessageIdNumber 0.07

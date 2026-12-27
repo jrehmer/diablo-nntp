@@ -2398,6 +2398,8 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 		int unread = 0;		/* errno: the database cannot be read */
 
 		snprintf(rejectpath, sizeof(rejectpath), "%s", rejectdb);
+		/* a dbopen() or get() can fail and leave errno alone */
+		errno = 0;
 		if((db = dbopen(rejectpath, O_RDONLY , 0, DB_BTREE, NULL)) != NULL) {
 		    int found;
 
@@ -2412,11 +2414,12 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 			Authenticated = -1;
 			authok = 0;
 		    } else if (found < 0) {
-			unread = errno;
+			unread = errno ? errno : EINVAL;
 		    }
 		    db->close(db);
 		} else if (errno != ENOENT) {
-		    unread = errno;	/* without the file nobody is rejected */
+		    /* without the file nobody is rejected */
+		    unread = errno ? errno : EINVAL;
 		    if (emptyFile(rejectpath))
 			unread = 0;	/* an empty one lists nobody */
 		}
@@ -2778,17 +2781,29 @@ authtimeout:
      * SetAuthDetails() takes the first readerdef, DEFAULT, for a name
      * that is not one: a backend that names such a readerdef gets the
      * login refused.  A name that starts with three digits can be a
-     * refusal of the backend, which the main process handles.
+     * refusal of the backend ("NNN text"), which the main process
+     * handles.  A name that was cut to fit can be a defined one, so it
+     * is refused unless it is such a refusal, with white space behind
+     * the digits.
      */
-    if (MatchedByBackend &&
-		!(isdigit((unsigned char)MatchedReader[0]) &&
+    if (MatchedByBackend) {
+	int digits = isdigit((unsigned char)MatchedReader[0]) &&
 		isdigit((unsigned char)MatchedReader[1]) &&
-		isdigit((unsigned char)MatchedReader[2])) &&
-		(MatchedByBackend < 0 || !isReaderDef(MatchedReader))) {
-	logit(LOG_ERR, "login of %s refused: the authentication backend names the readerdef \"%s\", which dreader.access does not define",
-		dreq->dr_AuthUser, MatchedReader);
-	dres->dr_Code = 0;
-	return;
+		isdigit((unsigned char)MatchedReader[2]);
+
+	if (MatchedByBackend < 0 &&
+		!(digits && isspace((unsigned char)MatchedReader[3]))) {
+	    logit(LOG_ERR, "login of %s refused: the authentication backend names a readerdef that is longer than %d characters",
+		    dreq->dr_AuthUser, (int)sizeof(MatchedReader) - 1);
+	    dres->dr_Code = 0;
+	    return;
+	}
+	if (MatchedByBackend > 0 && !digits && !isReaderDef(MatchedReader)) {
+	    logit(LOG_ERR, "login of %s refused: the authentication backend names the readerdef \"%s\", which dreader.access does not define",
+		    dreq->dr_AuthUser, MatchedReader);
+	    dres->dr_Code = 0;
+	    return;
+	}
     }
 
     snprintf(dres->dr_ReaderName, sizeof(dres->dr_ReaderName), "%s", MatchedReader);
