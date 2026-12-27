@@ -177,7 +177,8 @@ openStatements(void)
 	    "ELSE low>high OR first>high END FROM newsgroup g WHERE name=?")) &&
 	prepare(&lookup, DOpts.ReaderOverLive ?
 	    "SELECT m.number,m.received,m.article_size,m.lines,"
-	    "CASE WHEN m.received>=?4 THEN (SELECT header FROM staging WHERE article_id=m.article_id) END,"
+	    "CASE WHEN m.received>=?4 AND m.article_id>=(SELECT min(article_id) FROM staging) "
+	    "THEN (SELECT header FROM staging WHERE article_id=m.article_id) END,"
 	    "g.iteration,g.high,g.id FROM newsgroup g CROSS JOIN membership m "
 	    "WHERE g.name=?1 AND m.group_id=g.id AND m.number BETWEEN ?2 AND ?3 "
 	    "ORDER BY m.number LIMIT 64" :
@@ -661,7 +662,8 @@ again:;
 	    continue;
 	}
 	/* Staging first: in xref slave mode a number can come again for
-	 * another article while a block still has the header of the first. */
+	 * another article while a block still has the header of the first.
+	 * An article older than all staged ones can only be in a block. */
 	if (sqlite3_column_type(lookup, 4) != SQLITE_NULL) {
 	    data = sqlite3_column_blob(lookup, 4);
 	    len = sqlite3_column_bytes(lookup, 4);
