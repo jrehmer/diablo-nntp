@@ -33,7 +33,7 @@ TS=$(date '+%b %e %H:%M:%S')
 	echo "$TS news diablo[100]: Maintenance note: compare DIABLO uptime=9:00 against the previous report"
 	echo "$TS news diablo[100]: Audit copied a log record: diablo[101]: archive.example.com secs=60 ihave=0 chk=20 rec=8 rej=0 predup=0 posdup=0 pcoll=0 spam=0 err=0 added=8 bytes=800 (1/sec)"
 	printf '%s news diablo[100]: Config line "Header & notes" expects <value>\n' "$TS"
-	# an outgoing feed that never fed us: its out/in ratio cannot be computed
+	# an outgoing feed that never fed us: its ratio column says so
 	echo "$TS news newslink[200]: out.example.org:/news/queue dir/outonly.S00001 final secs=60 acc=7 dup=1 rej=1 tot=9 bytes=7000 (1/min) avpend=1.0 x"
 	echo "$TS news newslink[201]: relay.example.org:/news/dqueue/relay connect: 203 example /news/dqueue/example final secs=60 acc=8 dup=1 rej=1 tot=10 bytes=8000 (streaming)"
 	echo "$TS news diablo[100]: SpamFilter/by-post-rate copy #1: <first@example.org> 15 client.example.org (example)"
@@ -57,8 +57,8 @@ fi
 if grep -q '&#13[0-9];' "$T/out.html"; then
 	echo "FAIL: Windows-1252 character reference in the HTML"; fail=1
 fi
-if ! grep -q '&hellip;' "$T/out.html"; then
-	echo "FAIL: no ellipsis cell found (the fixture should produce one)"; fail=1
+if ! grep -q 'out&nbsp;only</td>' "$T/out.html"; then
+	echo "FAIL: no 'out only' cell found (the fixture should produce one)"; fail=1
 fi
 check() {
 	if ! grep -Fq -- "$2" "$1"; then

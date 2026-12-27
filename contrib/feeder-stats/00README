@@ -54,6 +54,23 @@ Grouping by label (Diablo log files only):
    label in the name of the queue file.  Run 'sh test-label.sh' in this
    directory to check the option on made-up log lines.
 
+Ratio (In:Out) in the tables of the outgoing feeds (Diablo log files only):
+
+   What came in from the peer to what went out to it, with 1 for the
+   smaller side: "1 : 2.7" means that the peer took 2.7 times as much as
+   it gave, "6.4 : 1" that it gave 6.4 times as much as it took.  "out only"
+   and "in only" mean that there was nothing in the other direction.  The
+   tables count accepted articles, their volume, and the estimated volume
+   of rejected articles.
+   A peer is found by its label in dnewsfeeds, with or without -L: a label
+   whose hostname line has the host you feed and whose inhost lines have
+   the hosts that feed you gives one peer, also when these names differ.
+   The label of an incoming host is found as described above.  A host
+   without a label is compared with the outgoing feed of the same name.
+   When one peer has a label for incoming and another for outgoing
+   articles, feeder-stats cannot know that they belong together.  Run
+   'sh test-ratio.sh' in this directory to check this on made-up log lines.
+
 Log formats (Diablo log files only):
 
    The log file given with -l may have any of three kinds of time stamp:

@@ -89,6 +89,11 @@
 # ChangeLog:
 # ----------
 # v4.006+ Diablo Project
+# - changed: the ratio column of the outgoing feeds is a ratio in : out, such
+#   as "1 : 2.7", not a percentage. A peer is found by its dnewsfeeds label,
+#   also without -L, so a peer that sends from one host and receives on
+#   another has a ratio too. The Top1000 rank no longer has a part in it: two
+#   feeds of one site have the same rank and could get each other's numbers.
 # - added: -L option: report incoming and outgoing feeds per dnewsfeeds label
 #   instead of per host name (or bare IP address when there is no PTR). The
 #   label of an incoming host is read from the inhost/host/hostname lines of
@@ -1002,6 +1007,7 @@ sub ParseDiabloLogFile
 				}
 				# ... diablo[230]: news.foo.org secs=15 ihave=0 chk=19 rec=3 rej=0 predup=0 posdup=0 pcoll=101 spam=0 err=0 added=3 bytes=2137 (1/sec)
 				elsif ($Message =~ /^(\S+)\s+secs=(\d+)\s+ihave=(\d+)\s+chk=(\d+)\s+rec=(\d+)\s+rej=(\d+)\s+.*\s+err=(\d+)\s+added=(\d+)/o) {
+					$InName = $1;
 					$InHost = &FeedName ($1);
 					$InSecs = $2;
 					$InIhave = $3;
@@ -1050,6 +1056,7 @@ sub ParseDiabloLogFile
 					$Feeds{$InHost}->{InAdded} += $InAdded;
 					$Feeds{$InHost}->{InBytes} += $InBytes;
 					$Feeds{$InHost}->{InRejBytes} += $InRejBytes;
+					&AddToPeerIn ($InName, $InHost, $InAdded, $InBytes, $InRejBytes);
 
 					&AddToInTimeList (
 						$FullDate, $InHost, $InSecs, $InAdded, $InBytes,
@@ -1062,6 +1069,7 @@ sub ParseDiabloLogFile
 				}
 				# diablo[57520]: news.foo.org  secs=62 ihave=0 chk=503 takethis=496 rec=496 acc=355 ref=0 precom=0 postcom=0 his=0 badmsgid=0 rej=141 ctl=8 spam=0 err=0 recbytes=789201 accbytes=537433 rejbytes=251768 (8/sec)
                                 elsif ($Message =~ /^(\S+)\s+secs=(\d+)\s+ihave=(\d+)\s+chk=(\d+)\s+.*\s+rec=(\d+)\s+acc=(\d+)\s+.*\s+rej=(\d+)\s+.*\s+spam=(\d+)\s+err=(\d+)\s+.*\s+accbytes=(\d+)\s+rejbytes=(\d+)/o) {
+					$InName = $1;
 					$InHost = &FeedName ($1);
 					$InSecs = $2;
 					$InIhave = $3;
@@ -1086,6 +1094,7 @@ sub ParseDiabloLogFile
 					$Feeds{$InHost}->{InAdded} += $InAdded;
 					$Feeds{$InHost}->{InBytes} += $InBytes;
 					$Feeds{$InHost}->{InRejBytes} += $InRejBytes;
+					&AddToPeerIn ($InName, $InHost, $InAdded, $InBytes, $InRejBytes);
 
 					&AddToInTimeList (
 						$FullDate, $InHost, $InSecs, $InAdded, $InBytes,
@@ -1246,6 +1255,8 @@ sub ParseDiabloLogFile
 						$OutRejBytes = int ($OutRejBytes + 0.5);
 					}
 
+					$OutLabels{$OutLabel} = 1;
+					$PeerLabels{$OutHost}->{$OutLabel} = 1;
 					$Feeds{$OutHost}->{OutCons} += 1;
 					$Feeds{$OutLabel}->{OutCons} += 1 if $OutLabel ne $OutHost;
 					$Feeds{$OutHost}->{OutAccepted} += $OutAccepted;
@@ -1498,7 +1509,7 @@ sub GenerateOutputFile
 	&PrintOutgoingFeeds ("6. Summary of Outgoing Feeds by Volume", 1, $VolAdded);
 
 	&PrintSeparator ("07") if !$TextFormat;
-	&PrintOutgoingFeeds ("7. Summary of Outgoing Feeds by Estimated Rejected Volume", 2, $VolAdded);
+	&PrintOutgoingFeeds ("7. Summary of Outgoing Feeds by Estimated Rejected Volume", 2, $RejVolAdded);
 
 	&PrintSeparator ("08") if !$TextFormat;
 	&PrintOutgoingTimes ("8. Summary of Outgoing Feeds by Time");
@@ -2193,8 +2204,8 @@ sub PrintOutgoingFeeds
 	my ($SubTotal1, $SubTotal2, $SubTotal3, $SubTotal4, $SubTotal5, $SubTotal6);
 	my ($Field1, $Field2, $Field3, $Field4, $Field5, $Field6);
 	my ($Total1, $Total2, $Total4, $Total5, $Total6);
-	my ($Format, $SubFormat, $FilePNG, $RowColor, $SubColor, $Freenix, $InHost);
-	my ($OutFreenix, $InBytes);
+	my ($Format, $SubFormat, $FilePNG, $RowColor, $SubColor, $Ratio);
+	my ($InArts, $InBytes, $InRejBytes);
 
 	&PrintTableHeader ($Title);
 
@@ -2213,8 +2224,6 @@ sub PrintOutgoingFeeds
 		$SubFormat = "%s%s%s %s%3.2f%s %s%3.2f%s %s%d%s %s%3.2f%s %s%3.2f%s %s%3.2f%s";
 		$Format = "%s%s%s%s %s%s%3.2f%s %s%s%3.2f%s %s%s%d%s %s%s%3.2f%s %s%s%3.2f%s %s%s%3.2f%s";
 		$FilePNG = "$FileDate-out-vol.png";
-		$InBytes = $InAdded;	# What we were passed is really number
-					# of bytes, not number of articles
 	} elsif ($ListByVolume == 0) {
 		$Total3 = new Math::BigFloat 0;
 		%OrderedList = %OrderByOutAccepted;
@@ -2245,15 +2254,13 @@ sub PrintOutgoingFeeds
 		$SubFormat = "%s%s%s %s%3.2f%s %s%3.2f%s %s%d%s %s%3.2f%s %s%3.2f%s %s%3.2f%s";
 		$Format = "%s%s%s%s %s%s%3.2f%s %s%s%3.2f%s %s%s%d%s %s%s%3.2f%s %s%s%3.2f%s %s%s%3.2f%s";
 		$FilePNG = "$FileDate-out-rejvol.png";
-		$InBytes = $InAdded;	# What we were passed is really number
-					# of bytes, not number of articles
 	}
 
 	if ($TextFormat) {
 		printf FILE "\n%-30s %8s %8s %8s %8s %8s %8s %8s %8s %8s %14s\n\n",
-			"Outgoing Feed", $Field1, $Field2, $Field3, $Field4, $Field5, $Field6, $Field7, "Dups", "Rejs", "% Ratio (Out/In)";
+			"Outgoing Feed", $Field1, $Field2, $Field3, $Field4, $Field5, $Field6, $Field7, "Dups", "Rejs", "Ratio (In:Out)";
 	} else {
-		print FILE "<tr><th $TableColor colspan=3>Outgoing&nbsp;Feed&nbsp;(+&nbsp;<a href=\"$Top1000Url\">Top1000&nbsp;#</a>)</th><th $TableColor>$Field1</th><th $TableColor>$Field2</th><th $TableColor>$Field3</th><th $TableColor>$Field4</th><th $TableColor>$Field5</th><th $TableColor>$Field6</th><th $TableColor>$Field7</th><th $TableColor>Dups</th><th $TableColor>Rejs</th><th $TableColor>% Ratio (Out/In)</th></tr>\n";
+		print FILE "<tr><th $TableColor colspan=3>Outgoing&nbsp;Feed&nbsp;(+&nbsp;<a href=\"$Top1000Url\">Top1000&nbsp;#</a>)</th><th $TableColor>$Field1</th><th $TableColor>$Field2</th><th $TableColor>$Field3</th><th $TableColor>$Field4</th><th $TableColor>$Field5</th><th $TableColor>$Field6</th><th $TableColor>$Field7</th><th $TableColor>Dups</th><th $TableColor>Rejs</th><th $TableColor>Ratio (In:Out)</th></tr>\n";
 	}
 
 	$OutAccepted = $OutBytes = $OutRej = $OutRejBytes = $OutDup = 0;
@@ -2273,10 +2280,6 @@ sub PrintOutgoingFeeds
 			$OutAccepted += $Feeds{$Host}->{OutAccepted};
 			$OutBytes += $Feeds{$Host}->{OutBytes};
 			$OutRejBytes += $Feeds{$Host}->{OutRejBytes};
-		}
-		if ($Feeds{$Host}->{Freenix})
-		{
-			$Freenix{$Feeds{$Host}->{Freenix}} = $Host;
 		}
 	}
 
@@ -2356,11 +2359,13 @@ sub PrintOutgoingFeeds
 			}
 			$SubTotal7 = &GetAvgArtSize ($Feeds{$Host}->{OutBytes}, $Feeds{$Host}->{OutAccepted});
 
-			$OutFreenix = &GetTop1000($Host);
-			if ((length $OutFreenix) > 0) {
-				$InHost = $Freenix{$OutFreenix};
+			($InArts, $InBytes, $InRejBytes) = &PeerIn ($Host);
+			if ($ListByVolume == 1) {
+				$Ratio = &GetRatio ($InBytes, $Feeds{$Host}->{OutBytes});
+			} elsif ($ListByVolume == 0) {
+				$Ratio = &GetRatio ($InArts, $Feeds{$Host}->{OutAccepted});
 			} else {
-				$InHost = $Host;
+				$Ratio = &GetRatio ($InRejBytes, $Feeds{$Host}->{OutRejBytes});
 			}
 			if ($TextFormat) {
 				printf FILE "%-30s $AscFormat %8d %8d",
@@ -2374,25 +2379,7 @@ sub PrintOutgoingFeeds
 					$SubTotal7,
 					$Feeds{$Host}->{OutDup},
 					$Feeds{$Host}->{OutRej};
-				if ($Feeds{$InHost}->{InAdded} > 0)
-				{
-					if ($ListByVolume == 1)
-					{
-						printf FILE " %8.2f\n", 100 * $Feeds{$Host}->{OutBytes} / $Feeds{$InHost}->{InBytes};
-					}
-					elsif ($ListByVolume == 0)
-					{
-						printf FILE " %8.2f\n", 100 * $Feeds{$Host}->{OutAccepted} / $Feeds{$InHost}->{InAdded};
-					}
-					else
-					{
-						printf FILE " %8.2f\n", 100 * $Feeds{$Host}->{OutRejBytes} / $Feeds{$InHost}->{InBytes};
-					}
-				}
-				else
-				{
-					printf FILE "\n";
-				}
+				printf FILE " %14s\n", $Ratio;
 			} else {
 				$RowColor = &GetRowColor ($RowColor);
 				printf FILE "<tr bgcolor=\"$RowColor\">%s%s%d%s %s%s%s %s&nbsp;%s%s $SubFormat %s%d%s %s%d%s",
@@ -2408,25 +2395,9 @@ sub PrintOutgoingFeeds
 					$TDR, $SubTotal7, "</td>",
 					$TDR, $Feeds{$Host}->{OutDup}, "</td>",
 					$TDR, $Feeds{$Host}->{OutRej}, "</td>";
-				if ($Feeds{$InHost}->{InAdded} != 0)
-				{
-					if ($ListByVolume == 1)
-					{
-						printf FILE "%s%8.2f%s", $TDR, 100 * $Feeds{$Host}->{OutBytes} / $Feeds{$InHost}->{InBytes},  "</td>";
-					}
-					elsif ($ListByVolume == 0)
-					{
-						printf FILE "%s%8.2f%s", $TDR, 100 * $Feeds{$Host}->{OutAccepted} / $Feeds{$InHost}->{InAdded},  "</td>";
-					}
-					else
-					{
-						printf FILE "%s%8.2f%s", $TDR, 100 * $Feeds{$Host}->{OutRejBytes} / $Feeds{$InHost}->{InBytes},  "</td>";
-					}
-				}
-				else
-				{
-					printf FILE "%s&hellip;%s", $TDR, "</td>";
-				}
+				$Ratio = "&hellip;" if ($Ratio eq '');
+				$Ratio =~ s/ /&nbsp;/g;
+				printf FILE "%s%s%s", $TDR, $Ratio, "</td>";
 				printf FILE "%s\n", "</tr>";
 			}
 		}
@@ -2468,42 +2439,15 @@ sub PrintOutgoingFeeds
 		$Total6 = $OutPercentTot;
 	}
 	$Total7 = &GetAvgArtSize ($OutBytes, $OutAccepted);
+	# $InAdded has the unit of the table: articles, bytes or rejected bytes
+	$Ratio = &GetRatio ($InAdded, $ListByVolume == 1 ? $OutBytes :
+		$ListByVolume == 0 ? $OutAccepted : $OutRejBytes);
 
 	if ($TextFormat) {
 		printf FILE "\n%s $AscFormat %8d %8d",
 			"                              ", $Total1, $Total2,
 			$Total3, $Total4, $Total5, $Total6, $Total7, $OutDup, $OutRej;
-		if (($InAdded > 0) && ($OutAccepted > 0))
-		{
-			if ($ListByVolume == 1)
-			{
-				if ($InBytes > 0) {
-					printf FILE " %8.2f\n\n", $OutBytes / $InBytes;
-				} else {
-					printf FILE " %8.2f\n\n", $OutBytes;
-				}
-			}
-			elsif ($ListByVolume == 0)
-			{
-				if ($InAdded > 0) {
-					printf FILE " %8.2f\n\n", $OutAccepted / $InAdded;
-				} else {
-					printf FILE " %8.2f\n\n", $OutAccepted;
-				}
-			}
-			else
-			{
-				if ($InBytes > 0) {
-					printf FILE " %8.2f\n\n", $OutRejBytes / $InBytes;
-				} else {
-					printf FILE " %8.2f\n\n", $OutRejBytes;
-				}
-			}
-		}
-		else
-		{
-			printf FILE " \n\n";
-		}
+		printf FILE " %14s\n\n", $Ratio;
 	} else {
 		$RowColor = &GetRowColor ($RowColor);
 		printf FILE "<tr bgcolor=\"$RowColor\">%s%s $Format %s%s%d%s %s%s%d%s",
@@ -2517,37 +2461,9 @@ sub PrintOutgoingFeeds
 			$TDR, "<b>", $Total7, "</b></td>",
 			$TDR, "<b>", $OutDup, "</b></td>",
 			$TDR, "<b>", $OutRej, "</b></td>";
-		if (($InAdded > 0) && ($OutAccepted > 0))
-		{
-			if ($ListByVolume == 1)
-			{
-				if ($InBytes > 0) {
-					printf FILE "%s%s%8.2f%s\n", $TDR, "<b>", 100 * $OutBytes / $InBytes, "</b></td></tr>";
-				} else {
-					printf FILE "%s%s%8.2f%s\n", $TDR, "<b>", $OutBytes, "</b></td></tr>";
-				}
-			}
-			elsif ($ListByVolume == 0)
-			{
-				if ($InAdded > 0) {
-					printf FILE "%s%s%8.2f%s\n", $TDR, "<b>", 100 * $OutAccepted / $InAdded, "</b></td></tr>";
-				} else {
-					printf FILE "%s%s%8.2f%s\n", $TDR, "<b>", $OutAccepted, "</b></td></tr>";
-				}
-			}
-			else
-			{
-				if ($InBytes > 0) {
-					printf FILE "%s%s%8.2f%s\n", $TDR, "<b>", 100 * $OutRejBytes / $InBytes, "</b></td></tr>";
-				} else {
-					printf FILE "%s%s%8.2f%s\n", $TDR, "<b>", $OutRejBytes, "</b></td></tr>";
-				}
-			}
-		}
-		else
-		{
-			printf FILE "%s&nbsp%s\n", $TDR, "</td></tr>";
-		}
+		$Ratio = "&nbsp;" if ($Ratio eq '');
+		$Ratio =~ s/ /&nbsp;/g;
+		printf FILE "%s%s%s%s\n", $TDR, "<b>", $Ratio, "</b></td></tr>";
 	}
 
 	$Comment = "OUTGOING DUP=$OutDup REJ=$OutRej ACC=$OutAccepted VOL=$OutBytes REJ VOL=$OutRejBytes";
@@ -4328,6 +4244,67 @@ sub FeedName
 		return $label if $label;
 	}
 	return $Aliases{lc $name} ? $Aliases{lc $name} : $name;
+}
+
+
+#
+# Count what came in from NAME, the host as it is written in the log. FEED is
+# the row it has in the tables of the incoming feeds.
+#
+sub AddToPeerIn
+{
+	my ($name, $feed, $arts, $bytes, $rejbytes) = @_;
+
+	$PeerIn{$name}->{Feed} = $feed;
+	$PeerIn{$name}->{Label} = &LabelOf ($name);
+	$PeerIn{$name}->{Arts} += $arts;
+	$PeerIn{$name}->{Bytes} += $bytes;
+	$PeerIn{$name}->{RejBytes} += $rejbytes;
+}
+
+
+#
+# What came in from the peer of the outgoing feed FEED: articles, bytes and
+# rejected bytes. An incoming host belongs to the outgoing feeds of its
+# dnewsfeeds label. When it has no label, or nothing went out for that label,
+# it belongs to the feed with the same name.
+#
+sub PeerIn
+{
+	my ($feed) = @_;
+	my ($in, $arts, $bytes, $rejbytes) = ('', 0, 0, 0);
+
+	foreach $in (values %PeerIn) {
+		if ($in->{Label} ne '' && $OutLabels{$in->{Label}}) {
+			next unless $PeerLabels{$feed}->{$in->{Label}};
+		} else {
+			next unless lc $in->{Feed} eq lc $feed;
+		}
+		$arts += $in->{Arts};
+		$bytes += $in->{Bytes};
+		$rejbytes += $in->{RejBytes};
+	}
+	return ($arts, $bytes, $rejbytes);
+}
+
+
+#
+# Ratio in : out, with 1 for the smaller side: "6.4 : 1", "1 : 2.7". Empty if
+# there is nothing on both sides, and for Cyclone logs, where the accepted
+# incoming articles are not counted in this way.
+#
+sub GetRatio
+{
+	my ($in, $out) = @_;
+	my ($r);
+
+	return '' if (defined($opt_c) || ($in <= 0 && $out <= 0));
+	return 'out only' if ($in <= 0);
+	return 'in only' if ($out <= 0);
+	$r = $in > $out ? $in / $out : $out / $in;
+	$r = sprintf ($r < 9.95 ? '%.1f' : '%.0f', $r);
+	$r =~ s/\.0$//;
+	return $in > $out ? "$r : 1" : "1 : $r";
 }
 
 

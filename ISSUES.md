@@ -613,6 +613,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-686](#d-686-a-comment-in-forkpipe-names-an-old-default-of-freebsd) | Low | A comment in ForkPipe() names an old default of FreeBSD | open |
 | [D-687](#d-687-diablo-asks-for-a-queue-of-only-10-new-connections) | Low | diablo asks for a queue of only 10 new connections | open |
 | [D-688](#d-688-the-sample-and-a-man-page-name-old-values-for-hsize-and-hiscachesize) | Low | The sample and a man page name old values for hsize and hiscachesize | open |
+| [D-689](#d-689-the-ratio-column-of-feeder-stats-is-empty-or-wrong-for-many-peers) | Low | The ratio column of feeder-stats is empty or wrong for many peers | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3591,6 +3592,18 @@ Three places are out of date (lines at main 55c74b8a):
 
 Triggering input: none, only the texts are wrong. Who: an admin who plans the memory with them. Crash: none. Effect: a site without an `hsize` line has a hash table of 64 MB, not 16 MB, and the message-id cache needs half as much again as the sample says. 7.0-REL has the same lines in the sample and in the program. By reading. Effort: S.
 Plan: correct the three places and leave the other lines as they are. To be decided by Jesse: whether the sample should also set a larger `hsize`, and name larger values for `hiscachesize`, for a server with a full feed.
+
+### D-689 The ratio column of feeder-stats is empty or wrong for many peers
+The tables of the outgoing feeds in `contrib/feeder-stats/feeder-stats.pl` have a column "% Ratio (Out/In)" (`PrintOutgoingFeeds()`; at main 30c0b03d). Four things were wrong with it:
+
+- A peer that sends from one host and receives on another has no ratio in a report by host name, although its label in dnewsfeeds has both names. Only the same rank in the Top1000 list could link the two.
+- That rank also counted when the feed had incoming articles of its own. Two feeds of one site have the same rank, so one feed got the incoming numbers of the other: 500 % where 50 % is right.
+- In the text report the total line was not multiplied by 100, so it had 0.50 where the web page has 50.00.
+- The table of the rejected volume compared what the peer rejected with what this server accepted from it.
+
+A "percentage" of out to in also says little: for a peer that sends almost nothing it can be 4,886. Triggering input: a peer with `hostname` and `inhost` lines for different hosts, or two labels with the same `alias` and a Top1000 list. Who: an admin who reads the report. Crash: none. Effect: empty or wrong numbers in the report only. Reported by Jesse. Effort: S.
+Fixed: the column is a ratio in : out such as `1 : 2.7`, with 1 for the smaller side, or `out only` and `in only`. A peer is found by its dnewsfeeds label, with and without `-L`, and a host without a label by its name. The Top1000 rank is only shown. The table of the rejected volume compares rejected with rejected. For Cyclone logs the column stays empty, as before.
+Test: `contrib/feeder-stats/test-ratio.sh`; `test-html.sh` now looks for `out only` where it looked for an ellipsis.
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
