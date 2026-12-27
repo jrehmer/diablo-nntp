@@ -55,7 +55,9 @@ func logWithin(s *Site, d time.Duration, text string) bool {
 // filterShimSource is an LD_PRELOAD shim for diablo. While the file exists, $FILTERSHIM.wall puts
 // the wall clock (time()) ahead by the seconds in it, $FILTERSHIM.mono does the same with
 // CLOCK_MONOTONIC (-100: it stands at 100), $FILTERSHIM.nonblock makes fcntl(F_SETFL, O_NONBLOCK) fail,
-// and $FILTERSHIM.intr interrupts each poll() for input on one descriptor after a second without any.
+// $FILTERSHIM.intr interrupts each poll() for input on one descriptor after that many milliseconds
+// without any, and $FILTERSHIM.frac moves CLOCK_MONOTONIC so that a process that finds the file reads
+// a second with that many milliseconds; from then on the clock goes on as usual.
 const filterShimSource = `#define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -101,7 +103,19 @@ clock_gettime(clockid_t id, struct timespec *ts)
 {
     int r = gettime(id, ts), e = errno;
     long n = id == CLOCK_MONOTONIC ? shim(".mono") : 0;
+    long f = id == CLOCK_MONOTONIC ? shim(".frac") : 0;
+    static long frac, add;
 
+    if (f != frac) {
+	frac = f;
+	add = f * 1000000 - ts->tv_nsec;
+	if (add < 0)
+	    add += 1000000000;
+    }
+    if (f != 0 && (ts->tv_nsec += add) >= 1000000000) {
+	ts->tv_nsec -= 1000000000;
+	ts->tv_sec++;
+    }
     ts->tv_sec = n < 0 ? -n : ts->tv_sec + n;
     errno = e;
     return(r);
@@ -125,11 +139,12 @@ int
 poll(struct pollfd *p, nfds_t n, int ms)
 {
     poll_fn real = (poll_fn)dlsym(RTLD_NEXT, "poll");
+    long intr = n == 1 && p->events == POLLIN ? shim(".intr") : 0;
     int r;
 
-    if (n != 1 || p->events != POLLIN || ms <= 1000 || shim(".intr") == 0)
+    if (intr == 0 || ms <= intr)
 	return(real(p, n, ms));
-    if ((r = real(p, n, 1000)) == 0) {
+    if ((r = real(p, n, (int)intr)) == 0) {
 	errno = EINTR;
 	r = -1;
     }
@@ -550,7 +565,7 @@ while IFS= read -r line; do
 done
 `, "", nil, env...)
 			if tc.name == "interrupted" {
-				set("intr", 1)
+				set("intr", 1000)
 			}
 			sent := func(n int) func() bool {
 				return func() bool {
@@ -580,6 +595,125 @@ done
 			}
 			injectOnConn(p, ids[2], newArticle(ids[2], "e2e.test", "spam", "body"))
 			filterJudged(t, s, ids, []bool{false, true, false}, []bool{true, tc.tail, true}, 3)
+		})
+	}
+}
+
+// TestFilterRestFraction (D-663): the 5 s that diablo waits for the rest of an answer are 5 s, wherever in a
+// second of the clock the wait begins. The filter is on a TCP port, and the test is that filter. A preloaded
+// library sets the fraction of the second when the second article ("ham") comes:
+//   - "part": the wait begins at .900, one more byte comes after 0.2 s and the rest, with a line feed, after
+//     4.5 s. Counted in whole seconds the wait ended after 4.2 s.
+//   - "interrupted": the same without the byte, but the library interrupts the wait every 200 ms.
+//   - "no rest": the wait begins at .100, and one more byte comes after 0.8 s. The article must reach the
+//     filter after 5 s. In whole seconds it was 5.8 s.
+//
+// In the first two the article must reach the filter after the rest. In all of them it must get its own
+// verdict: only the nospam feed gets it. A slow machine gets three tries.
+func TestFilterRestFraction(t *testing.T) {
+	type part struct {
+		at   time.Duration
+		text string
+	}
+	for _, tc := range []struct {
+		name, first string
+		frac, intr  int
+		parts       []part
+		from, to    time.Duration // when the article may reach the filter
+	}{
+		{"part", "4", 900, 0, []part{{200 * time.Millisecond, "3"}, {4500 * time.Millisecond, "5 text\n"}}, 4500 * time.Millisecond, 5500 * time.Millisecond},
+		{"interrupted", "43", 900, 200, []part{{4500 * time.Millisecond, "5 text\n"}}, 4500 * time.Millisecond, 5500 * time.Millisecond},
+		{"no rest", "4", 100, 0, []part{{800 * time.Millisecond, "3"}}, 4800 * time.Millisecond, 5600 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			try := func() error {
+				l, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer l.Close()
+				conn, got := make(chan net.Conn, 1), make(chan time.Time, 3)
+				go func() {
+					c, err := l.Accept()
+					if err != nil {
+						return
+					}
+					conn <- c
+					for r := bufio.NewScanner(c); r.Scan(); {
+						if r.Text() == "." {
+							got <- time.Now()
+						}
+					}
+				}()
+				env, set := filterShim(t)
+				s := filterSite(t, "", "", map[string]string{"feederfilter": strings.Replace(l.Addr().String(), ":", ".", 1)}, env...)
+				p := s.Peer(t)
+				defer p.Close()
+				inject := func(subj string) string {
+					id := msgID(t)
+					injectOnConn(p, id, newArticle(id, "e2e.test", subj, "body"))
+					return id
+				}
+				inSpam := func(id string) func() bool {
+					return func() bool { return queued(t, s, "spamonly", id)[0] }
+				}
+				reached := func(n int) time.Time {
+					select {
+					case at := <-got:
+						return at
+					case <-time.After(20 * time.Second):
+						t.Fatalf("article %d did not reach the filter within 20 s\n%s", n, generalLog(s))
+						return time.Time{}
+					}
+				}
+				first := inject("spam")
+				reached(1)
+				c := <-conn
+				defer c.Close()
+				answer := func(text string) {
+					if _, err := c.Write([]byte(text)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				answer(tc.first)
+				if !outqWithin(10*time.Second, inSpam(first)) {
+					t.Fatal("the first article is not in the queue of spamonly")
+				}
+				set("frac", tc.frac)
+				set("intr", tc.intr)
+				ham := inject("ham")
+				start := time.Now()
+				for _, part := range tc.parts {
+					time.Sleep(time.Until(start.Add(part.at)))
+					answer(part.text)
+				}
+				d := reached(2).Sub(start)
+				answer("335\n")
+				spam := inject("spam")
+				reached(3)
+				answer("435\n")
+				if !outqWithin(10*time.Second, inSpam(spam)) {
+					t.Fatal("the third article is not in the queue of spamonly")
+				}
+				if d < tc.from || d > tc.to {
+					return fmt.Errorf("the second article reached the filter after %.2f s, want %.1f to %.1f s", d.Seconds(), tc.from.Seconds(), tc.to.Seconds())
+				}
+				if !queued(t, s, OutLabel, ham)[0] || inSpam(ham)() {
+					return fmt.Errorf("the second article reached the filter after %.2f s and did not get its own verdict", d.Seconds())
+				}
+				return nil
+			}
+			for n := 1; ; n++ {
+				err := try()
+				if err == nil {
+					return
+				}
+				if n == 3 {
+					t.Fatal(err)
+				}
+				t.Logf("try %d: %v", n, err)
+			}
 		})
 	}
 }

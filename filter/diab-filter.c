@@ -46,14 +46,15 @@
 #define FILTER_HUNG_PAUSE	300
 #define FILTER_ALIVE_PAUSE	10
 
-/* seconds to wait for the rest of an answer that did not end its line */
-#define FILTER_REST_WAIT	5
+/* milliseconds to wait for the rest of an answer that did not end its line */
+#define FILTER_REST_WAIT	5000
 
 Prototype int DiabFilter(char *fpath, char *loc, int wireformat);
 Prototype void DiabFilter_freeMem(void);
 Prototype void DiabFilterClose(int dowait);
 Prototype void DiabFilterReaped(pid_t pid);
 
+static long long filterNowMs(void);
 static time_t filterNow(void);
 static int filterWait(int fd, int events, time_t end);
 static ssize_t writeAll(int fd, char *buf, ssize_t len, time_t end);
@@ -80,17 +81,23 @@ char *filter_nbuf = NULL;
 MemPool *filter_abufPool = NULL;
 MemPool *filter_nbufPool = NULL;
 
-/* seconds of a clock that a step of the wall clock does not move */
-static time_t
-filterNow(void)
+/* milliseconds of a clock that a step of the wall clock does not move */
+static long long
+filterNowMs(void)
 {
 #ifdef CLOCK_MONOTONIC
     struct timespec ts;
 
     if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
-	return(ts.tv_sec);
+	return(ts.tv_sec * 1000LL + ts.tv_nsec / 1000000);
 #endif
-    return(time(NULL));
+    return(time(NULL) * 1000LL);
+}
+
+static time_t
+filterNow(void)
+{
+    return(filterNowMs() / 1000);
 }
 
 /*
@@ -165,27 +172,27 @@ readAnswer(void)
  * What the filter has sent before an article goes out is no answer to it, but
  * the rest of an earlier one that came in parts, or a second line (D-663).
  * If the last answer did not end its line (filter_open_line 1), wait for the
- * rest, FILTER_REST_WAIT seconds in all.  If the line has no end then, the
- * filter may send no line ends: -1, wait no more until one comes.
+ * rest, FILTER_REST_WAIT in all, but not past end.  If the line has no end
+ * then, the filter may send no line ends: -1, wait no more until one comes.
  */
 static void
 dropOldAnswer(time_t end)
 {
     struct pollfd pfd;
-    time_t rest = filterNow() + FILTER_REST_WAIT;
-    time_t left;
+    long long rest = filterNowMs() + FILTER_REST_WAIT;
+    long long left;
     int r;
 
-    if (rest > end)
-	rest = end;
+    if (rest > end * 1000LL)
+	rest = end * 1000LL;
     pfd.fd = filter_fd_stdout;
     pfd.events = POLLIN;
     do {
-	left = (filter_open_line > 0) ? rest - filterNow() : 0;
-	r = poll(&pfd, 1, (left > 0) ? (int)left * 1000 : 0);
+	left = (filter_open_line > 0) ? rest - filterNowMs() : 0;
+	r = poll(&pfd, 1, (left > 0) ? (int)left : 0);
 	if (r == 0 || (r < 0 && errno != EINTR) || (r > 0 && readAnswer() <= 0))
 	    break;
-    } while (filterNow() <= rest);
+    } while (r < 0 || filterNowMs() < rest);
     if (filter_open_line > 0)
 	filter_open_line = -1;
 }
