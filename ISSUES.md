@@ -3596,7 +3596,7 @@ Plan: correct the three places and leave the other lines as they are. To be deci
 ### D-689 The ratio column of feeder-stats is empty or wrong for many peers
 The tables of the outgoing feeds in `contrib/feeder-stats/feeder-stats.pl` have a column "% Ratio (Out/In)" (`PrintOutgoingFeeds()`; at main 30c0b03d). Four things were wrong with it:
 
-- A peer that sends from one host and receives on another has no ratio in a report by host name, although its label in dnewsfeeds has both names. Only the same rank in the Top1000 list could link the two.
+- A peer that sends from one host and receives on another has no ratio in a report by host name, although its label in dnewsfeeds has both names. Only the same rank in the Top1000 list, or an `alias` line in feeder-stats.conf, could link the two.
 - That rank also counted when the feed had incoming articles of its own. Two feeds of one site have the same rank, so one feed got the incoming numbers of the other: 500 % where 50 % is right.
 - In the text report the total line was not multiplied by 100, so it had 0.50 where the web page has 50.00.
 - The table of the rejected volume compared what the peer rejected with what this server accepted from it.

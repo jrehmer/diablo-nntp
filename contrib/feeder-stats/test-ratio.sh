@@ -47,6 +47,9 @@ end
 label silent
     host	silent.example
 end
+label refuses
+    host	refuses.example
+end
 label same-in
     inhost	same.example
 end
@@ -77,6 +80,7 @@ went() {	# went HOST LABEL ARTICLES KB-PER-ARTICLE REJECTED
 	came gives.example 640 1 0;	went gives.example gives 100 1 0
 	came takes.example 20 1 0;	went takes.example takes 1000 1 0
 	came silent.example 0 1 0;	went silent.example silent 7 1 0
+	came refuses.example 5 1 50;	went refuses.example refuses 0 1 500
 	came same.example 10 1 0;		went same.example same-out 10 1 0
 	came nolabel.example 30 1 0;	went nolabel.example gone 45 1 0
 } > "$T/news.notice"
@@ -108,7 +112,12 @@ for f in plain label; do
 	want "$T/$f" 5 $takes '1 : 50'
 	want "$T/$f" 5 $silent 'out only'
 	want "$T/$f" 7 $gives ''		# nothing rejected on both sides
-	want "$T/$f" 5 total '1 : 1'		# 1900 in, 1982 out
+	want "$T/$f" 5 total '1 : 1'		# 1905 in, 1982 out
+	want "$T/$f" 6 total '1 : 1.2'		# 1905 in, 2252 out
+	want "$T/$f" 7 total '1.8 : 1'		# 70 in, 40 out, all from two peers
+done
+for f in plain:refuses.example label:refuses; do
+	want "$T/${f%%:*}" 7 "${f#*:}" ''	# it rejected all: no estimate
 done
 want "$T/plain" 5 same.example '1 : 1'		# two labels, one host name
 want "$T/plain" 5 nolabel.example '1 : 1.5'	# in no label at all

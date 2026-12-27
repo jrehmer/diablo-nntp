@@ -2366,6 +2366,8 @@ sub PrintOutgoingFeeds
 				$Ratio = &GetRatio ($InArts, $Feeds{$Host}->{OutAccepted});
 			} else {
 				$Ratio = &GetRatio ($InRejBytes, $Feeds{$Host}->{OutRejBytes});
+				# no estimate when the peer rejected everything
+				$Ratio = '' if ($Feeds{$Host}->{OutRej} && ! $Feeds{$Host}->{OutRejBytes});
 			}
 			if ($TextFormat) {
 				printf FILE "%-30s $AscFormat %8d %8d",
@@ -2442,6 +2444,7 @@ sub PrintOutgoingFeeds
 	# $InAdded has the unit of the table: articles, bytes or rejected bytes
 	$Ratio = &GetRatio ($InAdded, $ListByVolume == 1 ? $OutBytes :
 		$ListByVolume == 0 ? $OutAccepted : $OutRejBytes);
+	$Ratio = '' if ($ListByVolume == 2 && $OutRej && ! $OutRejBytes);
 
 	if ($TextFormat) {
 		printf FILE "\n%s $AscFormat %8d %8d",
