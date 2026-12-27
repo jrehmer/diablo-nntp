@@ -104,7 +104,7 @@ loadExpirePolicy(const char *path, Number days)
     LogCopyFd = STDERR_FILENO;
     loadExpireCtl(fi);
     if (ferror(fi)) {	/* the rules that are missing could keep articles longer */
-	fprintf(stderr, "doverwriter: cannot read %s: %s\n", path, strerror(errno));
+	fprintf(stderr, "doverwriter: cannot read %s\n", path);
 	fclose(fi);
 	return 0;
     }
@@ -771,6 +771,7 @@ purgeBlocks(void)
 	    int done = 1;
 	    if (BSQL("SELECT first_num,last_num,first_rcvd,data FROM block WHERE group_id=? ORDER BY first_num LIMIT 1", INT(gids[i]))) {
 		Number ef = col(0), eln = col(1), er = col(2);
+		/* a last header at INT64_MAX stays when it expires, hidden: no low mark is above it */
 		Number trimAt = eln > ef ? ef + (eln - ef) / 2 + 1 : (eln < INT64_MAX ? eln + 1 : INT64_MAX);
 		if (lows[i] >= trimAt) {
 		    if (trims < TRIM_PASS) {
@@ -856,10 +857,13 @@ packPass(int mode, Number now)
     while (more && addTodo(todo, &ntodo, &est, capG, 2048, col(0), col(1)))
 	more = sqlite3_step(row) == SQLITE_ROW;
     resetRow();
-    /* staged has not heard of headers that a cancel or expiry took away */
-    if (mode != 1 && staged > STAGING_CAP &&
-	SQL("SELECT count(*) FROM staging WHERE keep=0"))
-	staged = col(0);
+    /* staged has not heard of headers that a cancel or expiry took away, and
+     * it counts late numbers (keep=1). Up to cleanAid only those are left. */
+    if (mode != 1 && staged > STAGING_CAP) {
+	if (SQL("SELECT count(*) FROM staging WHERE keep=0 AND article_id>?", INT(cleanAid)))
+	    staged = col(0);
+	resetRow();
+    }
     if (mode != 1 && staged > STAGING_CAP) {
 	/* Advance min(first_aid) so prefix deletion frees whole staging pages. */
 	more = SQL("SELECT id,n FROM unp ORDER BY first_aid ASC LIMIT 64");
@@ -1012,14 +1016,14 @@ static int
 retireGroups(Number now, int limit, int *more)
 {
     Number gids[64], rets[64], fcut = now > INT64_MAX - 86400 ? INT64_MAX : now + 86400;
-    int ng = 0, mdel = 0, moreOrph = 0;
+    int ng = 0, mdel = 0, moreOrph = 0, old = -1, looked = 0, i;
     int got = SQL("SELECT id,ret FROM gret WHERE next_due<? ORDER BY next_due LIMIT 64", INT(now));
     while (got && ng < 64) {
 	gids[ng] = col(0); rets[ng++] = col(1);
 	got = sqlite3_step(row) == SQLITE_ROW;
     }
     resetRow();
-    for (int i = 0; i < ng && mdel < limit && !failed; ++i) {
+    for (i = 0; i < ng && mdel < limit && !failed && !looked; ++i) {
 	Number gcut = now - rets[i], nextDue = INT64_MAX;
 	int doneGrp = 0;
 	while (mdel < limit && !doneGrp && !failed) {
@@ -1034,7 +1038,12 @@ retireGroups(Number now, int limit, int *more)
 		resetRow();
 		if (SQL("SELECT received FROM membership WHERE group_id=? ORDER BY number DESC LIMIT 1", INT(gids[i])))
 		    lr = col(0);
-		if (!failed &&
+		if (!failed && old < 0)
+		    old = SQL("SELECT 1 FROM article INDEXED BY article_time WHERE received<=? LIMIT 1", INT(fcut));
+		/* This can read the whole group. With a clock that is far
+		 * behind it is so for all of them: one in a transaction. */
+		looked = old > 0;
+		if (!failed && old > 0 &&
 		    SQL("SELECT number,received FROM membership WHERE group_id=? AND received<=? ORDER BY number LIMIT 1",
 			INT(gids[i]), INT(fcut))) {
 		    anum = col(0); arcvd = col(1);
@@ -1099,7 +1108,7 @@ retireGroups(Number now, int limit, int *more)
     SQL("DELETE FROM gone");
     if (mdel)
 	refresh();
-    *more = mdel == limit || ng == 64 || moreOrph;
+    *more = mdel == limit || ng == 64 || moreOrph || i < ng;
     return n;
 }
 

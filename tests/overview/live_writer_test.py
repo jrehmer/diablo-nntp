@@ -864,7 +864,7 @@ class Live(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM membership WHERE group_id=2").fetchone()[0], 1)
 
     def test_clock_behind_at_start_does_not_wipe_store(self):
-        # ASK-61 (a): clock 1 year behind at start across multiple groups with expiry on and
+        # Clock 1 year behind at start across multiple groups with expiry on and
         # new articles arriving at the wrong time must delete nothing; when clock recovers, expiry resumes.
         ctl = self.path.parent / "behind-dexpire.ctl"
         ctl.write_text("*:x3\n")
@@ -879,7 +879,9 @@ class Live(unittest.TestCase):
                                      t_wrong, cutoff=t_wrong, env=env), [b"O"] * 5)
         self.assertEqual(self.commit([article(b"<cb-wb%d@test.invalid>" % i, (b"G0 b",)) for i in range(5)],
                                      t_wrong + 3600, cutoff=t_wrong + 3600, env=env), [b"O"] * 5)
-        self.assertEqual(self.expire(t_wrong + 7200, env=env), (0, False))
+        self.assertEqual(self.expire(t_wrong + 7200, env=env), (0, True))      # looks at one group in a commit
+        self.assertEqual(self.invoke("retire-steps", t_wrong + 7200, 0, [article(b"<cb-wb0@test.invalid>", (b"G0 b",))],
+                                     env=env).stdout.count(b"\n"), 2)
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM membership").fetchone()[0], 50)
         # Clock recovers to t_real + 4 days: fresh articles stay, old and wrong-clock articles expire normally.
@@ -893,7 +895,7 @@ class Live(unittest.TestCase):
                              [(1, 3), (2, 3)])
 
     def test_long_future_prefix_expires_with_due_tail(self):
-        # ASK-61 (c): 2,000 consecutive ahead-of-clock articles followed by normal ones must wait
+        # 2,000 consecutive ahead-of-clock articles followed by normal ones must wait
         # until the first normal article is due, then drain cleanly across multiple batches.
         ctl = self.path.parent / "prefix-dexpire.ctl"
         ctl.write_text("*:x3\n")
@@ -950,6 +952,29 @@ class Live(unittest.TestCase):
             article(b"<cancel@test.invalid>", (b"C1 a " + digest + b" <h1@test.invalid>",))], env=env)
         self.assertEqual((res.stdout, self.numbers()), (b"OO", []))
 
+    def test_clock_far_behind_looks_at_one_group_in_a_commit(self):
+        # Ten groups, all articles two years ahead of the clock. A new article brings the look at a whole
+        # group for articles behind them, but not at all ten in one commit.
+        self.path = self.path.with_name("ten")
+        snapshot = self.path.with_name("ten-snapshot")
+        with closing(sqlite3.connect(snapshot)) as db:
+            db.executescript(store.SCHEMA)
+            db.execute("INSERT INTO snapshot VALUES (1,0)")
+            db.executemany("INSERT INTO newsgroup VALUES (?,?,1,0,1,0)", [(i, b"g%d" % i) for i in range(1, 11)])
+            db.commit()
+        subprocess.run([writer, "init", snapshot, self.path], check=True, timeout=8)
+        env = self.days("*:x3\n")
+        t = 2_000_000_000
+        for g in range(1, 11):
+            self.assertEqual(self.commit([article(b"<%d.%d@test.invalid>" % (g, i), (b"G0 g%d" % g,)) for i in range(500)],
+                                         t + 730*86400, env=env), [b"O"] * 500)
+        res = self.invoke("retire-steps", t, 0, [article(b"<now@test.invalid>", (b"G0 g1",))], env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        steps = [int(n) for n in res.stdout.split()]
+        self.assertEqual(len(steps), 10)        # one group each, then there is nothing more to do
+        self.assertLess(max(steps), 6000)
+        self.assertEqual(self.numbers(2), list(range(1, 501)))
+
     def test_trim_keeps_the_largest_number(self):
         top = 2**63 - 1
         for n, at in (top - 1, 1000), (top, 2000):
@@ -984,7 +1009,7 @@ class Live(unittest.TestCase):
         self.assertNotIn("READY", bad.stdout)
 
     def test_busy_single_group_staging_stays_level(self):
-        # Round 2 Finding 3: (a) 100% in one group with 1,100-byte headers and commits of 64;
+        # (a) 100% in one group with 1,100-byte headers and commits of 64;
         # (b) 70% in one group with 1,100-byte headers and commits of 1,000. Staging stays level.
         pad = b"Subject: " + b"x" * 1060 + b"\r\n"
         # Case A: 100% in group a, 40,000 articles (625 commits of 64).
@@ -1013,11 +1038,15 @@ class Live(unittest.TestCase):
         def pack_frames(items):
             return b"".join(struct.pack("!I", len(o)) + o for o in items) + struct.pack("!I", 0)
         payload = pack_frames(b1) + pack_frames(b2) + pack_frames(b3) + pack_frames(b4)
-        res = subprocess.run([driver, self.path, "late-steps", "1000", "0"],
-                             input=payload, capture_output=True, timeout=20)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        steps = int(res.stdout.strip())
-        self.assertLess(steps, 4000, f"pack re-scanned late rows: {steps} VM steps")
+        for cap in "0", "5":    # also not to count the headers when staging is above its cap
+            with self.subTest(cap=cap):
+                path = self.path.with_name("late" + cap)
+                subprocess.run([writer, "init", self.snapshot, path], check=True, timeout=8)
+                res = subprocess.run([driver, path, "late-steps", "1000", cap],
+                                     input=payload, capture_output=True, timeout=20)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                steps = int(res.stdout.strip())
+                self.assertLess(steps, 2000, f"pack re-scanned late rows: {steps} VM steps")
 
     def test_expire_ctl_x0_refused(self):
         # X0 means never expire in dexpireover; refuse startup with pattern name.

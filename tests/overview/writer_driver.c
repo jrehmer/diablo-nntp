@@ -207,6 +207,7 @@ main(int argc, char **argv)
 	if (expireBatch(now+1, RETIRE, &more) != count-1) return 1;
 	try(offers+count-1, 1, now+2, 0);
 	int packed = packPass(0, now+2);
+	if (row) return 1;	/* an open statement holds the WAL */
 	printf("%d %lld\n", packed, (long long)staged);
     } else if (!strcmp(mode, "policy")) {
 	if (!scalar(db, "PRAGMA synchronous", "2") ||
@@ -237,6 +238,22 @@ main(int argc, char **argv)
 	if (n < 0)
 	    return 1;
 	printf("%d %d\n", n, more);
+    } else if (!strcmp(mode, "retire-steps")) {
+	/* An offer, then expiry until it is through: the VM steps of each expiry. */
+	Offer o = {0};
+	if (fread(prefix, 1, 4, stdin) != 4 || !(o.len = unpack(prefix, 4)) || o.len > MAX_BODY ||
+	    !(o.body = malloc(o.len)) || fread(o.body, 1, o.len, stdin) != o.len) return 1;
+	try(&o, 1, now, 0);
+	free(o.body);
+	for (more = 1; more; ) {
+	    int steps = 0;
+	    for (size_t i = 0; i < sizeof(cache)/sizeof(cache[0]) && cache[i].stmt; ++i)
+		sqlite3_stmt_status(cache[i].stmt, SQLITE_STMTSTATUS_VM_STEP, 1);
+	    if (o.result != 'O' || expireBatch(now, RETIRE, &more) < 0) return 1;
+	    for (size_t i = 0; i < sizeof(cache)/sizeof(cache[0]) && cache[i].stmt; ++i)
+		steps += sqlite3_stmt_status(cache[i].stmt, SQLITE_STMTSTATUS_VM_STEP, 0);
+	    printf("%d\n", steps);
+	}
     } else if (!strcmp(mode, "in-turn")) {
 	/* One process: each offer in a commit of its own, argv[4] seconds apart. */
 	while (fread(prefix, 1, 4, stdin) == 4) {
@@ -322,8 +339,9 @@ main(int argc, char **argv)
 	}
     } else if (!strcmp(mode, "late-steps")) {
 	/* Commit batch 1 (normal) + pack -> batch 2 (late keep=1) -> batch 3 (normal) + pack
-	 * -> batch 4 (normal) + pack, printing SQLite VM steps of the final packPass(). */
-	int phase = 0;
+	 * -> batch 4 (normal) + pack, printing SQLite VM steps of the final packPass().
+	 * With argv[4] above 0 as the cap of staging the last pass is one of a feed above it. */
+	int phase = 0, cap = atoi(argv[4]);
 	while (fread(prefix, 1, 4, stdin) == 4) {
 	    size_t n = unpack(prefix, 4);
 	    if (!n) {
@@ -340,7 +358,8 @@ main(int argc, char **argv)
 		} else if (phase == 3) {
 		    for (size_t i = 0; i < sizeof(cache)/sizeof(cache[0]) && cache[i].stmt; ++i)
 			sqlite3_stmt_status(cache[i].stmt, SQLITE_STMTSTATUS_VM_STEP, 1);
-		    if (packPass(1, now) <= 0) return 1;
+		    if (cap) stagingCap = cap;
+		    if (packPass(cap ? 0 : 1, now) <= 0) return 1;
 		    int steps = 0;
 		    for (size_t i = 0; i < sizeof(cache)/sizeof(cache[0]) && cache[i].stmt; ++i)
 			steps += sqlite3_stmt_status(cache[i].stmt, SQLITE_STMTSTATUS_VM_STEP, 0);
