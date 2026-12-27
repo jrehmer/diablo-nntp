@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	testkit "github.com/go-while/nntp-testkit"
 	"io/fs"
@@ -294,7 +295,10 @@ func TestFeederFullSpoolFileKeepsLock(t *testing.T) {
 	if err := os.WriteFile(full, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Truncate(full, maxFile-20000); err != nil {
+	if err := os.Truncate(full, maxFile-20000); errors.Is(err, syscall.ENOSPC) {
+		// the tmpfs of NetBSD counts the whole size of a sparse file
+		t.Skipf("no room for a sparse file of 1 GB in TMPDIR: %v", err)
+	} else if err != nil {
 		t.Fatal(err)
 	}
 

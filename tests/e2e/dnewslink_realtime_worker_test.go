@@ -473,7 +473,11 @@ func TestDnewslinkReplacementOptions(t *testing.T) {
 				testkit.WaitFor(t, 15*time.Second, "the next article", p.has(id))
 				time.Sleep(1100 * time.Millisecond) // connlife
 				if i == 1 {
-					s.WriteFile(t, "other.feeds", feeds("8\n    startdelay 60"))
+					// Renamed: in a file written in place a dnewslink can find no label, and ends.
+					s.WriteFile(t, "other.feeds.new", feeds("8\n    startdelay 60"))
+					if err := os.Rename(filepath.Join(s.Dir, "other.feeds.new"), filepath.Join(s.Dir, "other.feeds")); err != nil {
+						t.Fatal(err)
+					}
 					s.WriteFile(t, "dnewsfeeds", GlobalLabel)
 					time.Sleep(1100 * time.Millisecond) // dnewslink looks once a second
 				}

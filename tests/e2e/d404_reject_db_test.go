@@ -2,17 +2,21 @@ package e2e
 
 import (
 	"bytes"
+	"debug/elf"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // writeRejectDB writes a Berkeley DB btree file at path with each user as a key, as the reject
 // database of REJECT_DB is read (dbopen(..., DB_BTREE), the user name without a NUL as the
-// key). Go has no writer for the format, so perl's DB_File writes it; it uses the host's
-// Berkeley DB, as dreaderd does. The test is skipped where perl has no DB_File.
+// key). Go has no writer for the format, so perl's DB_File writes it, mostly with the Berkeley DB
+// that dreaderd has too. On NetBSD perl can have the one of libc (1.85) and dreaderd a later one,
+// which does not read that format: then db_load of the later one writes the file. The test is
+// skipped where perl has no DB_File, or where there is no such db_load.
 func writeRejectDB(t *testing.T, path string, users ...string) {
 	t.Helper()
 	perl, err := exec.LookPath("perl")
@@ -28,6 +32,52 @@ func writeRejectDB(t *testing.T, path string, users ...string) {
 		}
 		t.Fatalf("writing %s: %v\n%s", path, err, out)
 	}
+	if !db185(t, path) || !linkedWithLibdb(t) {
+		return
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"db5_load", "db_load"} {
+		load, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		cmd := exec.Command(load, "-T", "-t", "btree", path)
+		cmd.Stdin = strings.NewReader(strings.Join(users, "\nx\n") + "\nx\n")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s %s: %v\n%s", load, path, err, out)
+		}
+		return
+	}
+	t.Skip("perl writes the Berkeley DB 1.85 format, which the library of dreaderd does not read, and there is no db5_load or db_load")
+}
+
+// db185 is whether the file at path is a btree of Berkeley DB 1.85: that has its magic number in
+// the first four bytes, a later version has it at offset 12.
+func db185(t *testing.T, path string) bool {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bytes.HasPrefix(b, []byte{0x62, 0x31, 0x05, 0x00}) || bytes.HasPrefix(b, []byte{0x00, 0x05, 0x31, 0x62})
+}
+
+// linkedWithLibdb is whether dreaderd has its Berkeley DB from a library of its own (libdb), and
+// not from libc.
+func linkedWithLibdb(t *testing.T) bool {
+	t.Helper()
+	f, err := elf.Open(filepath.Join(bin(t), "dreaderd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	libs, err := f.ImportedLibraries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(libs, func(l string) bool { return strings.HasPrefix(l, "libdb") })
 }
 
 // TestD404RejectDbInPathHome (D-404): with REJECT_DB (./configure, option db), dreaderd reads the
