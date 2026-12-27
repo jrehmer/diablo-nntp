@@ -2170,7 +2170,12 @@ shuffleAddrs(PeerAddr *pa, int n)
 	    if (pa[j].pa_Family == pa[i].pa_Family)
 		++same;
 	}
-	pick = random() % same;
+	/*
+	 * Not the low bits of random(): on illumos they follow from the
+	 * low bits of the seed alone, so all the dnewslinks started in
+	 * one second would make the same choice.
+	 */
+	pick = (random() >> 16) % same;
 	for (j = 0; j < i; ++j) {
 	    if (pa[j].pa_Family == pa[i].pa_Family && pick-- == 0)
 		break;
