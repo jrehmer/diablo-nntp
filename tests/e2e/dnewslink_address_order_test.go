@@ -70,7 +70,7 @@ func accepted(srvs []*fakeserver.Server) []int {
 // peer listens on all of them. Input: 40 dnewslinks, one after the other, each with one queue
 // file. Expected: 40 connections, and each address got some of them (by chance one gets none in
 // fewer than one of a million runs). Fails before the change: all 40 go to 127.0.0.1. With the
-// low bits of random() it fails on illumos too: there they follow from the second of the start.
+// low bits of random() "two" can fail on illumos: there they follow from the second of the start.
 func TestDnewslinkSpreadsOverAddresses(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
