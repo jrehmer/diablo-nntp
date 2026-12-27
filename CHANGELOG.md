@@ -6,7 +6,7 @@ This changelog uses the categories **Added**, **Changed**, **Fixed**, and **Veri
 
 For installation instructions, see [`INSTALL`](INSTALL) and [`README.md`](README.md).
 
-## [7.0.1-REL] - 2026-12-XX
+## [7.0.1-REL] - 2026-12-26
 
 This release corrects faults of 7.0-REL. Some lines in your configuration files work in another way than before, so read the upgrade notes before you install. `ISSUES.md` has the details of the faults.
 

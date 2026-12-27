@@ -11,7 +11,7 @@ Matthew Dillon wrote Diablo. This repository continues it from 6-CUR of 2017, fo
 
 ## Current Release
 
-The current release is **[7.0.1-REL](https://github.com/jrehmer/diablo-nntp/releases/tag/7.0.1-REL)** of XX December 2026. It corrects faults of 7.0-REL and fixes the problems of [37 security advisories](https://github.com/jrehmer/diablo-nntp/security/advisories), so please upgrade if you run an older version.
+The current release is **[7.0.1-REL](https://github.com/jrehmer/diablo-nntp/releases/tag/7.0.1-REL)** of 26 December 2026. It corrects faults of 7.0-REL and fixes the problems of [37 security advisories](https://github.com/jrehmer/diablo-nntp/security/advisories), so please upgrade if you run an older version.
 
 **Upgrading from 7.0-REL:** read the [upgrade notes](CHANGELOG.md#upgrade-notes-from-70-rel) first. Some lines in the configuration files work in another way now.
 
