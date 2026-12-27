@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Compare the control and quick trial in one completed ci-matrix attempt."""
+
+import argparse
+from collections import Counter
+from datetime import datetime
+import json
+import re
+import subprocess
+import sys
+
+
+def api(repo, path):
+    command = ['gh', 'api', f'repos/{repo}/actions/{path}']
+    if path.endswith('/logs'):
+        # Capture the log for parsing. Never stream raw terminal codes to stdout.
+        command.append('--allow-escape-sequences')
+    return subprocess.check_output(command).decode('utf-8-sig', errors='replace')
+
+
+def span(jobs):
+    def stamp(job, field):
+        return datetime.fromisoformat(job[field].replace('Z', '+00:00'))
+    first = min(stamp(job, 'started_at') for job in jobs)
+    last = max(stamp(job, 'completed_at') for job in jobs)
+    return int((last - first).total_seconds())
+
+
+def results(repo, job, worker=None):
+    if (job['status'] != 'completed' or job['conclusion'] in ('cancelled', 'timed_out', 'skipped')
+            or (worker is None and job['conclusion'] != 'success')):
+        sys.exit(f"{job['name']}: {job['status']} / {job['conclusion']}")
+    # GitHub can concatenate log chunks with a BOM before another timestamp.
+    log = api(repo, f"jobs/{job['id']}/logs").replace('\ufeff', '')
+    lines = re.sub(r'(?m)^\d{4}-\d\d-\d\dT\S+ ', '', log).splitlines()
+    # Failed trial steps are advisory in Actions. The worker's own marker
+    # decides the comparison, including failures before the test binary ran.
+    if worker is None:
+        passed = 'run-shards: all parts passed' in lines
+        failed = False
+    else:
+        prefix = f'quick trial: {worker} '
+        passed = any(line.startswith(prefix + 'PASS, parallel ') for line in lines)
+        failed = any(line.startswith(prefix + 'FAIL') for line in lines)
+    found = {}
+    for line in lines:
+        match = re.fullmatch(r'\s*--- (PASS|SKIP|FAIL): (Test\S+) \([\d.]+s\)', line)
+        if match:
+            state, name = match.groups()
+            if not name.isprintable():
+                sys.exit(f"{job['name']}: invalid test name")
+            if name in found:
+                sys.exit(f"{job['name']}: duplicate {name}")
+            found[name] = state
+    failures = sorted(name for name, state in found.items() if state == 'FAIL')
+    if failed or failures:
+        print(f"{job['name']}: FAIL", file=sys.stderr)
+        for name in failures:
+            print(f"  {name}", file=sys.stderr)
+        return None
+    if not passed or not found:
+        sys.exit(f"{job['name']}: missing successful completion marker or results")
+    print(f"{job['name']}: {len(found)} results in {span([job])}s")
+    return found
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('run', type=int, help='GitHub Actions run ID')
+    parser.add_argument('-R', '--repo', default='jrehmer/diablo-nntp', help='OWNER/REPO')
+    args = parser.parse_args()
+    run = json.loads(api(args.repo, f'runs/{args.run}'))
+    attempt = run['run_attempt']
+    if (run['status'] != 'completed' or run.get('conclusion') == 'cancelled'
+            or run['event'] not in ('push', 'pull_request')):
+        sys.exit('choose a completed quick push or pull request run')
+    print(f"Run {args.run}, attempt {attempt}, head {run['head_sha']}")
+    page = json.loads(api(args.repo, f'runs/{args.run}/attempts/{attempt}/jobs?per_page=100'))
+    if len(page['jobs']) != page['total_count']:
+        sys.exit('incomplete job list')
+    controls, workers = [], {}
+    for job in page['jobs']:
+        if (job['run_id'] != args.run or job['head_sha'] != run['head_sha']
+                or job.get('run_attempt', attempt) != attempt):
+            sys.exit('jobs have different runs, attempts or revisions')
+        if job['name'] == 'hosted (ubuntu-24.04)':
+            controls.append(job)
+        match = re.fullmatch(r'quick trial \(([1-9]\d*)/([1-9]\d*)\)', job['name'])
+        if match:
+            key = tuple(map(int, match.groups()))
+            if key in workers:
+                sys.exit('duplicate worker')
+            workers[key] = job
+    n = len(workers)
+    if len(controls) != 1 or not n or set(workers) != {(i+1, n) for i in range(n)}:
+        sys.exit('need one control and all workers from this attempt')
+    original = results(args.repo, controls[0])
+    trial = {}
+    failed = False
+    for (i, total), job in sorted(workers.items()):
+        part = results(args.repo, job, f'{i}/{total}')
+        if part is None:
+            failed = True
+            continue
+        duplicate = trial.keys() & part.keys()
+        if duplicate:
+            sys.exit('multiple workers ran ' + ', '.join(sorted(duplicate)))
+        trial.update(part)
+    if failed or original is None:
+        sys.exit(1)
+    different = [name for name in sorted(original.keys() | trial.keys())
+                 if original.get(name) != trial.get(name)]
+    for name in different:
+        print(f"{name}: {original.get(name, 'missing')} -> {trial.get(name, 'missing')}")
+    if different:
+        sys.exit(f'{len(different)} differences')
+    counts = Counter(original.values())
+    top = sum('/' not in name for name in original)
+    print(f"Match: {top} top-level, {len(original)-top} nested, "
+          f"{counts['PASS']} passed, {counts['SKIP']} skipped")
+    print(f"Start to finish including builds: control {span(controls)}s, "
+          f"trial {span(workers.values())}s, "
+          f"extra runner time {sum(span([w]) for w in workers.values())}s")
+
+
+if __name__ == '__main__':
+    main()

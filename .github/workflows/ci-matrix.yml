@@ -139,6 +139,93 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+  # Observe real quick runs alongside the unchanged hosted job. Removing
+  # this job ends the trial. It is never a required check.
+  quick-trial:
+    name: quick trial (${{ matrix.worker }}/3)
+    env:
+      E2E_SQLITE_READER: ''
+      WORKER: ${{ matrix.worker }}
+      TOTAL: ${{ strategy.job-total }}
+    needs: mode
+    if: needs.mode.outputs.full == 'false' && (github.event_name == 'pull_request' || github.event_name == 'push')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        worker: [1, 2, 3]
+    # A job-level continue-on-error still leaves a red check. Use the
+    # original step outcomes to skip dependent work and report the failure.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
+        with:
+          go-version-file: tests/e2e/go.mod
+          cache-dependency-path: tests/e2e/go.sum
+      - name: Map loopback peer names as in hosted
+        id: peers
+        if: steps.go.outcome == 'success'
+        continue-on-error: true
+        run: |
+          printf '%s\n' \
+            '127.0.0.2 peer.e2e.test' '127.0.0.3 peer3.e2e.test' \
+            '127.0.0.4 peer4.e2e.test' '127.0.0.5 peer5.e2e.test' \
+            '127.0.0.6 peer6.e2e.test' '127.0.0.9 peer9.e2e.test' \
+            '127.0.0.10 peer10.e2e.test' | sudo tee -a /etc/hosts >/dev/null
+      - name: Build
+        id: build
+        if: steps.peers.outcome == 'success'
+        continue-on-error: true
+        run: sudo E2E_SQLITE_READER="$E2E_SQLITE_READER" E2E_FAKE_SENDMAIL=1 E2E_NO_CANLOCK=0 E2E_NETREMOTE=0 tests/e2e/ci/build-on-host
+      - name: Build log
+        if: steps.build.outcome != 'skipped'
+        continue-on-error: true
+        run: if [ -f build.log ]; then cat build.log; fi
+      - name: Test
+        id: test
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        # below the limit of the job, which would end it red
+        timeout-minutes: 20
+        working-directory: tests/e2e
+        env:
+          DIABLO_BIN: ${{ github.workspace }}/dbin
+          NNTP_TEST_DEADLINE: 30s
+          DIABLO_OVERVIEW_TOOL: ''
+          E2E_STARTUP_DIAGNOSTICS: '0'
+          E2E_STARTUP_DIAGNOSTICS_DIR: ${{ github.workspace }}/startup-diagnostics
+        run: |
+          go test -c -o e2e.test .
+          for feature in CANLOCK DB CDB PAM PERL; do
+            grep -Eq "^#define[[:space:]]+${feature}_ENABLED([[:space:]]|$)" ../../lib/vendor.h || {
+              echo "Trial requires $feature on every worker" >&2
+              exit 1
+            }
+          done
+          if [ "$WORKER" = 1 ]; then
+            ./ci/check-shards ./e2e.test "$TOTAL" 20
+          fi
+          # Seven independent reload checks can wait for the same minute
+          # boundary even on a runner with fewer CPUs.
+          ./ci/run-shards ./e2e.test --worker "$WORKER/$TOTAL" 20 -test.parallel=8 -test.v -test.count=1 -test.timeout=1200s
+      - name: Report trial failure
+        if: ${{ !cancelled() && steps.test.outcome != 'success' }}
+        continue-on-error: true
+        env:
+          STAGE: ${{ steps.build.outcome == 'success' && 'test' || steps.build.outcome == 'failure' && 'build' || 'setup' }}
+        run: |
+          echo "quick trial: $WORKER/$TOTAL FAIL, $STAGE step"
+          echo "::warning::Quick trial $WORKER/$TOTAL failed during $STAGE. See the worker log."
+          echo "### Quick trial $WORKER/$TOTAL · FAIL during $STAGE" >> "$GITHUB_STEP_SUMMARY"
+
   # Compile the e2e test binary once, with CGO disabled so it is portable (runs
   # on glibc and musl alike), for every OS the VM/container jobs need. The test
   # binary only execs the C binaries via DIABLO_BIN, so it is pure Go and cross

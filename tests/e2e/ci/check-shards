@@ -1,0 +1,61 @@
+#!/bin/sh
+# check-shards TESTBIN K N. Exercise the selectors on the real inventory.
+set -eu
+export LC_ALL=C
+unset GITHUB_STEP_SUMMARY
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+"$1" -test.list '^Test' > "$tmp/list"
+grep '^Test' "$tmp/list" > "$tmp/names"
+sort "$tmp/names" > "$tmp/want"
+grep -Ev '^[[:space:]]*(#|$)' "$here/serial-tests" > "$tmp/pats"
+grep -Ef "$tmp/pats" "$tmp/want" > "$tmp/alone"
+grep -vEf "$tmp/pats" "$tmp/want" > "$tmp/parallel"
+cat > "$tmp/probe" <<'EOF'
+#!/bin/sh
+case $1 in
+    -test.list) cat "$LIST" ;;
+    -test.run)
+        [ "$#" = 3 ] && [ "$3" = "one argument" ] || exit 2
+        grep -E "$2" "$LIST" | awk -v drop="$DROP" '
+            $0 != drop {print "=== RUN   " $0; print "--- PASS: " $0 " (0.01s)"}'
+        if [ -n "$REJECT" ] && echo "$REJECT" | grep -Eq "$2"; then
+            exit 1
+        fi ;;
+    *) exit 2 ;;
+esac
+EOF
+chmod +x "$tmp/probe"
+export LIST="$tmp/names"
+for mode in uniform mixed; do
+    : > "$tmp/log"
+    i=1
+    while [ "$i" -le "$2" ]; do
+        parts=$3
+        [ "$mode" = uniform ] || parts=$i
+        "$here/run-shards" "$tmp/probe" --worker "$i/$2" "$parts" "one argument" >> "$tmp/log"
+        i=$((i + 1))
+    done
+    awk '/^--- PASS: Test/ {print $3}' "$tmp/log" |sort > "$tmp/actual"
+    diff -u "$tmp/want" "$tmp/actual"
+    awk '/^=== run-shards:/ { alone = ($3 == "serial") }
+         alone && /^--- PASS: Test/ { print $3 }' "$tmp/log" |sort > "$tmp/actual"
+    diff -u "$tmp/alone" "$tmp/actual"
+done
+for bad in 0/2 3/2 1/0 1/02 1/2/3 1 x/y; do
+    if "$here/run-shards" "$tmp/probe" --worker "$bad" 1 "one argument" > /dev/null 2>&1; then
+        echo "accepted invalid worker $bad" >&2
+        exit 1
+    fi
+done
+# Catch both an explicit error and an incomplete run that exits successfully.
+for phase in parallel alone; do
+    for how in REJECT DROP; do
+        if env "$how=$(head -1 "$tmp/$phase")" "$here/run-shards" "$tmp/probe" --worker 1/1 3 "one argument" > /dev/null; then
+            echo "ignored $how in $phase" >&2
+            exit 1
+        fi
+    done
+done
+echo "check-shards: $(wc -l < "$tmp/want") tests, $(wc -l < "$tmp/alone") serial, checked once each on $2 workers"
