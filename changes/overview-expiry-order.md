@@ -1,1 +1,1 @@
-- The live overview writer (`readeroverstore sqlite-live`) removes old articles from the group that is the latest first. A group with more old articles than one pass removes, or with many cancels, went first in every pass, so a quiet group could wait for minutes (D-690).
+- The live overview writer (`readeroverstore sqlite-live`) removes old articles from the group that is the latest first. A group with more old articles than one pass removes went first in every pass, so a quiet group could wait for minutes (D-690).
