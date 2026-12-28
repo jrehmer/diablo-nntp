@@ -111,9 +111,11 @@ dbin/doverwriter serve /var/lib/news/private/live.db --keep-all
 
 **`--retention-days` alone** is for all groups. A crosspost leaves all its groups at the same time.
 
-**With `--expire-ctl`** each group has the days of its `x` value. The file must be the `dexpire.ctl` that dreaderd uses. `--retention-days` is for the groups without an `x` value, and must be at least as long as the longest `x`. The writer does not start with `x0` (never expire), with a line that is too long or with a file that it cannot read. It says which line or group it is. It ignores the article limit `a` and says so. After a change of the file restart the writer.
+**With `--expire-ctl`** each group has the days of its `x` value. The file must be the `dexpire.ctl` that dreaderd uses. `--retention-days` is for the groups without an `x` value, and must be at least as long as the longest `x`. The writer does not start with `x0` (never expire), with a line that is too long or with a file that it cannot read. It says which line or group it is. A value can be a part of a day: `x0.25` is 6 hours. It ignores the article limit `a` and says so. After a change of the file restart the writer.
 
 A group is expired from its lowest number on. An article waits while a newer one has a lower number. Articles with a time more than a day ahead of the clock are not deleted, unless a later number in the group is due. A group that begins with such an article is looked at once a day.
+
+The spool servers must keep the articles longer than the overview keeps their headers, also when their size limit removes the oldest ones: a reader sees an article in the list otherwise and cannot get it.
 
 **`--keep-all`** lets nothing expire. The database grows without end, and it also keeps for ever the notes of cancels that came before their article.
 

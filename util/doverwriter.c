@@ -754,12 +754,13 @@ static void
 removeMembership(Number group, Number number, Number article, Number now)
 {
     SQL("DELETE FROM membership WHERE group_id=? AND number=?", INT(group), INT(number));
-    /* The article can have held others back: look again now. When the first
-     * one is ahead of the clock that could read the whole group for each
-     * cancel: then within the day, as retireGroups() does. */
+    /* The article can have held others back: look again when the first one is
+     * due. When that is ahead of the clock it could read the whole group for
+     * each cancel: then within the day, as retireGroups() does. */
     if (useExpireCtl)
-	SQL("UPDATE gret SET next_due=CASE WHEN (SELECT received FROM membership WHERE group_id=?1 "
-	    "ORDER BY number LIMIT 1)>?2 THEN min(next_due,?2) ELSE 0 END WHERE id=?1", INT(group), INT(now+86400));
+	SQL("UPDATE gret SET next_due=min(next_due,ifnull((SELECT CASE WHEN received>?2 THEN ?2 "
+	    "ELSE received+gret.ret END FROM membership WHERE group_id=?1 ORDER BY number LIMIT 1),next_due)) "
+	    "WHERE id=?1", INT(group), INT(now+86400));
     SQL("UPDATE article SET request=x'',digest=CASE WHEN EXISTS (SELECT 1 FROM membership "
 	"WHERE article_id=?1) THEN digest ELSE x'' END WHERE id=?1", INT(article));
     SQL("DELETE FROM staging WHERE article_id=?1 AND NOT EXISTS (SELECT 1 FROM membership WHERE article_id=?1)", INT(article));
@@ -1115,6 +1116,7 @@ retireGroups(Number now, int limit, int *more)
 	    Number aids[256], firstNum = -1, lastNum = -1, aheadUntil = -1;
 	    int cnt = 0, want = limit - mdel;
 	    if (want > 256) want = 256;
+	    nextDue = INT64_MAX;
 	    int r = SQL("SELECT number,received,article_id FROM membership WHERE group_id=? "
 		"ORDER BY number LIMIT ?", INT(gids[i]), INT(want + 1));
 	    int rc = r ? SQLITE_ROW : (failed ? SQLITE_ERROR : SQLITE_DONE);
@@ -1131,6 +1133,7 @@ retireGroups(Number now, int limit, int *more)
 		if (failed) break;
 		if (anum >= 0 && arcvd < gcut) {
 		    aheadUntil = anum;
+		    nextDue = dueAt(arcvd, rets[i]);
 		    r = SQL("SELECT number,received,article_id FROM membership WHERE group_id=? "
 			"ORDER BY number LIMIT ?", INT(gids[i]), INT(want + 1));
 		    rc = r ? SQLITE_ROW : (failed ? SQLITE_ERROR : SQLITE_DONE);
@@ -1150,17 +1153,18 @@ retireGroups(Number now, int limit, int *more)
 		    lastNum = num;
 		    aids[cnt++] = aid;
 		} else {
-		    if (rcvd >= gcut && rcvd <= fcut && num > aheadUntil) {
+		    if (rcvd <= fcut && num > aheadUntil) {
 			nextDue = dueAt(rcvd, rets[i]);
-			doneGrp = 1;
+			doneGrp = rcvd >= gcut;
 		    }
 		    break;
 		}
 		rc = sqlite3_step(row);
 	    }
-	    if (rc == SQLITE_DONE)
+	    if (rc == SQLITE_DONE) {
+		nextDue = INT64_MAX;
 		doneGrp = 1;
-	    else if (rc != SQLITE_ROW)
+	    } else if (rc != SQLITE_ROW)
 		failed = 1;
 	    resetRow();
 	    if (cnt && !failed) {
@@ -1172,7 +1176,8 @@ retireGroups(Number now, int limit, int *more)
 		mdel += cnt;
 	    }
 	}
-	if (doneGrp)
+	/* also when the limit ends within the group: the latest one is next */
+	if (doneGrp || nextDue != INT64_MAX)
 	    SQL("UPDATE gret SET next_due=? WHERE id=?", INT(nextDue), INT(gids[i]));
     }
     if (ng < 64 && mdel < limit && !failed) {
