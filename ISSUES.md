@@ -617,6 +617,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-690](#d-690-the-overview-writer-expires-a-quiet-group-late-while-other-groups-have-a-backlog) | Low | The overview writer expires a quiet group late while other groups have a backlog | fixed (this PR) |
 | [D-691](#d-691-dnewslink-has-at-most-16-offers-open-at-once) | Low | dnewslink has at most 16 offers open at once | fixed (this PR) |
 | [D-692](#d-692-dnewslink-stopped-in-the-middle-of-an-article-can-send-more-behind-the-part) | Medium | dnewslink stopped in the middle of an article can send more behind the part | fixed (this PR) |
+| [D-693](#d-693-dnewslink-sends-an-article-after-a-431-to-its-check-while-deferred-ones-are-sent-again) | Low | dnewslink sends an article after a 431 to its CHECK while deferred ones are sent again | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3625,6 +3626,12 @@ After a signal to terminate, `flushCommandBuffer()` and `writeLarge()` in `util/
 Triggering input: SIGTERM, as at a stop or an upgrade, while a slow peer has only a part of an article. Who: the admin, with any peer. Effect: a damaged article at the peer. Crash: none. Effort: S.
 Fixed: nothing more goes out on that connection, as after a write timeout. It closes, and the peer gets an article without its end, which it does not take.
 Test: `TestDnewslinkTermInArticle`.
+
+### D-693 dnewslink sends an article after a 431 to its CHECK while deferred ones are sent again
+When 80 articles are deferred with 431, dnewslink sends them again while the last offers from before still wait for an answer (`StreamTransact()` in `util/dnewslink.c`, line 3408 at main 1557c001). A 431 to one of those offers counted as 238, and the article went out with TAKETHIS at once. A peer that answers this TAKETHIS with 439 does not get the article: dnewslink takes 439 as a final no and drops it.
+Triggering input: more than 80 answers 431 on one connection, and a peer that answers 439 to a TAKETHIS for which it gave no 238, for example because it gets the article from another connection. Diablo and INN take the article or have it already. Who: a peer. Effect: the article is lost for that peer when the other transfer fails, and otherwise sent for nothing. Crash: none. Effort: S.
+Fixed: such an article is deferred too, behind the others, and offered again with CHECK. An article is still deferred only once: a second 431 to its CHECK counts as 238, as before.
+Test: `TestDnewslinkCheck431DuringReplay`.
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
