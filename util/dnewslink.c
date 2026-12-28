@@ -960,7 +960,7 @@ main(int ac, char **av)
 	    time_t queuedTime = 0;
 	    FILE *fo = NULL;
 	    int bufInval = 1;
-	    int bufAgain = 0;	/* buf is a deferred entry kept for a retry */
+	    int bufAgain = 0;	/* buf is a deferred entry, sent again */
 	    int loggedMark = 0;
 	    int more = 0;
 	    int deferbegin = 0;
@@ -1029,6 +1029,7 @@ main(int ac, char **av)
 			buf[sizeof(buf) - 1] = '\0';
 			zfreeStr(&SysMemPool, &deferbuf[deferbegin++]);
 			bufInval = 0;
+			bufAgain = 1;
 		    } else {
 			/* There are no defers to be processed, so try to get
 			 * something from the input file.
@@ -1068,6 +1069,7 @@ main(int ac, char **av)
 		    buf[sizeof(buf) - 1] = '\0';
 		    zfreeStr(&SysMemPool, &deferbuf[deferbegin++]);
 		    bufInval = 0;
+		    bufAgain = 1;
 		}
 
 		/*
@@ -3436,9 +3438,10 @@ StreamTransact(int cfd, const char *relPath, char *msgId, off_t off, int size, i
 	/*
 	 * The reply comes later, when deferbegin may be reset already:
 	 * the entry keeps whether it is a defer sent again.  It stays
-	 * one when a lost connection made it a retry (again).
+	 * one when a lost connection made it a retry.  Not from defers: a
+	 * retry sent during the replay may never have been deferred.
 	 */
-	s->st_Defers = defers || again;
+	s->st_Defers = again;
 	if (NoCheckOpt) {
 	    ArtMap am;
 
