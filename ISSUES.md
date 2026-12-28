@@ -3630,7 +3630,7 @@ Test: `TestDnewslinkTermInArticle`.
 ### D-693 dnewslink sends an article after a 431 to its CHECK while deferred ones are sent again
 When 80 articles are deferred with 431, dnewslink sends them again while the last offers from before still wait for an answer (`StreamTransact()` in `util/dnewslink.c`, line 3408 at main 1557c001). A 431 to one of those offers counted as 238, and the article went out with TAKETHIS at once. A peer that answers this TAKETHIS with 439 does not get the article: dnewslink takes 439 as a final no and drops it.
 Triggering input: more than 80 answers 431 on one connection, and a peer that answers 439 to a TAKETHIS for which it gave no 238, for example because it gets the article from another connection. Diablo and INN take the article or have it already. Who: a peer. Effect: the article is lost for that peer when the other transfer fails, and otherwise sent for nothing. Crash: none. Effort: S.
-Fixed: such an article is deferred too, behind the others, and offered again with CHECK. An article is still deferred only once: a second 431 to its CHECK counts as 238, as before.
+Fixed: such an article is deferred too, behind the others, and offered again with CHECK, also when the connection was lost before the 431 came and the offer was repeated. An article is still deferred only once: a second 431 to its CHECK counts as 238, as before.
 Test: `TestDnewslinkCheck431DuringReplay`.
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes

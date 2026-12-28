@@ -1,1 +1,1 @@
-- dnewslink: a 431 to CHECK that comes while deferred articles are sent again defers that article too. Before, dnewslink sent it at once, and it was lost if the peer answered 439 (D-693).
+- dnewslink: a 431 to CHECK that comes while deferred articles are sent again defers that article too, if it was not deferred before. Before this change dnewslink sent it at once, and it was lost if the peer answered 439 (D-693).
