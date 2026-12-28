@@ -1060,8 +1060,7 @@ main(int ac, char **av)
 			 * have happened just before. Alo, we don't need to
 			 * wait if the defer queue already has a certain size.
 			 * Note that infinite defer cycles cannot happen since 
-			 * we do not add anything to the defer queue in case it 
-			 * is being processed.
+			 * an article is put into the defer queue only once.
 			 */
 			sleep(5);
 		    }
@@ -1238,11 +1237,12 @@ main(int ac, char **av)
 			doArtLog("refuse", msgId, "refused", stage, reason);
 			break;
 		    case T_DEFERIT:
-			/* We need to store the entry for later
+			/* We need to store the entry for later, also behind
+			 * those that are being sent again (a 431 to an offer
+			 * from before).
 			 * Drop it if the buffer is full (treat like reject)
-			 * or we are already handling defers
 			 */
-			if (deferbegin == 0 && deferend < MAXDEFER) {
+			if (deferend < MAXDEFER) {
 			    /*
 			     * The peer has answered.  An entry is deferred
 			     * only once, so this cannot go on for ever.
@@ -1262,8 +1262,7 @@ main(int ac, char **av)
 			    }
 			    break;
 			} else {
-			    doArtLog("error", msgId, deferbegin? "error-doubledefer": 
-				"error-deferqueuefull", stage, reason);
+			    doArtLog("error", msgId, "error-deferqueuefull", stage, reason);
 			    ++Stats->SentStats.DeferredFailCnt;
 			    ++Stats->SentStats.DeferredFailTotal;
 			    if (HostStats != NULL) {
@@ -3535,7 +3534,7 @@ StreamTransact(int cfd, const char *relPath, char *msgId, off_t off, int size, i
 		}
 		break;
 	    }
-	    if (!defers && (s = LocateStream(ptr, STATE_CHECK)) != NULL && !s->st_Defers) {
+	    if ((s = LocateStream(ptr, STATE_CHECK)) != NULL && !s->st_Defers) {
 		char cst[32];
 		delMe = 1;
 		StrnCpyNull(msgId, s->st_MsgId, 1024);
@@ -3552,9 +3551,9 @@ StreamTransact(int cfd, const char *relPath, char *msgId, off_t off, int size, i
 	    }
 	    /*
 	     * Consider a resend-later response to a check, which is really a
-	     * completely illegal response, to be the same as OK_STRMCHECK if we
-	     * are already processing the defers and let the 'takethis'
-	     * statemachine deal with it.
+	     * completely illegal response, to be the same as OK_STRMCHECK if the
+	     * article was deferred before and let the 'takethis' statemachine
+	     * deal with it.
 	     */
 	    /* fall through */
 	case OK_STRMCHECK:
