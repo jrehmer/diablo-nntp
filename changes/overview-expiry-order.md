@@ -1,1 +1,1 @@
-- The live overview writer (`readeroverstore sqlite-live`) removes old articles from the group that is the latest first. A group with more old articles than one pass removes went first in every pass, so a quiet group could wait for minutes (D-690).
+- The live overview writer (`readeroverstore sqlite-live`): with `--expire-ctl`, a busy group no longer keeps its place at the front of the expiry queue just because it has a backlog. Quiet groups could previously wait for minutes (D-690).
