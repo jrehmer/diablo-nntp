@@ -563,7 +563,8 @@ typedef struct SpoolArtHdr {
  * Newsfeed stuff
  */
 
-#define	MAXSTREAM	16	/* Minimum is 2 */
+#define	MAXSTREAM	128	/* most articles offered at once */
+#define	DEFSTREAM	16	/* without maxstream in dnewsfeeds */
 
 typedef struct NewslinkInfo {
     char		*li_HostName;

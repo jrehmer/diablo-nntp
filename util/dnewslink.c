@@ -226,14 +226,20 @@ rewriteBatchFile(const char *path, int pipeMode)
 #define STATE_POSTED	2	/* takethis + article transmitted	*/
 #define STATE_RETRY	3	/* retry after connection failure	*/
 
-#define STREAMDRAIN	5	/* when we hit MAXSTREAM, allow it to drop */
+#define STREAMDRAIN	5	/* when we hit NumStream, allow it to drop */
 				/* by this amount before we push again     */
 #define STREAMFRAC	10	/* number of check responses before 	*/
 				/* MaxStream is incremented		*/
-#define MAXPENDBYTES	(1024 - (MAXSTREAM * 8)) /* maximum pending bytes*/
-#define MAXDEFER	100	/* Don't defer more than this many entries
-				 * This MUST be larger that 20 due to assumptions
-				 * in the code. */
+				/* a window of at least the default size  */
+#define STREAMROOM	(MaxStream > DEFSTREAM ? MaxStream : DEFSTREAM)
+				/* maximum pending bytes of Message-IDs: with
+				 * 8 more for each, all answers fit into 64
+				 * bytes a slot.  The peer can send them while
+				 * we write an article and do not read. */
+#define MAXPENDBYTES	(STREAMROOM * (64 - 8))
+				/* Don't defer more than this many entries: 80,
+				 * and then each pending one can be deferred. */
+#define MAXDEFER	(80 + MAXSTREAM)
 
 #define MAXREASON       100     /* maximal length of a peer response logged */
 
@@ -331,8 +337,8 @@ FILE *Logfd = NULL;
 struct stat CurSt;
 
 Stream StreamAry[MAXSTREAM];
-int MaxStream = MAXSTREAM;	/* Maximum number of streaming slots */
-int NumStream = MAXSTREAM;	/* Current number of streaming slots */
+int MaxStream = DEFSTREAM;	/* Maximum number of streaming slots */
+int NumStream = DEFSTREAM;	/* Current number of streaming slots */
 int HiWaterMark =  0;
 int StreamMode = 0;		/* set by stream negotiation	*/
 int StreamPend = 0;		/* pending streaming requests	*/
@@ -661,13 +667,7 @@ main(int ac, char **av)
 	    IPTOS = strtol(((*ptr) ? ptr : av[++i]), NULL, 0);
 	    break;
 	case 'R':
-	    /*
-	     * note: must be large enough to hold check responses that
-	     * may become pending while we are transmitting an article.
-	     */
 	    RxBufSize = strtol(((*ptr) ? ptr : av[++i]), NULL, 0);
-	    if (RxBufSize < MAXSTREAM * (MAXMSGIDLEN + 64) && RxBufSize != 0)
-	        RxBufSize = MAXSTREAM * (MAXMSGIDLEN + 64);
 	    break;
 	case 'r':
 	    RealTimeOpt = (*ptr) ? strtol(ptr, NULL, 0) : -1;
@@ -705,6 +705,13 @@ main(int ac, char **av)
 	    break;
 	}
     }
+
+    /*
+     * note: must be large enough to hold check responses that
+     * may become pending while we are transmitting an article.
+     */
+    if (RxBufSize != 0 && RxBufSize < STREAMROOM * (MAXMSGIDLEN + 64))
+	RxBufSize = STREAMROOM * (MAXMSGIDLEN + 64);
 
     CloseReopenCount += CloseReopenAfter;
 
@@ -1010,7 +1017,7 @@ main(int ac, char **av)
 			 */
 			bufInval = 0;
 		    } else if (deferbegin < deferend &&
-			(deferbegin || (deferend >= (MAXDEFER - 20)))) {
+			(deferbegin || (deferend >= (MAXDEFER - MAXSTREAM)))) {
 			/* We are at this moment clearing the defer backlog,
 			 * or the defer buffer is full and it has to be
 			 * cleared.

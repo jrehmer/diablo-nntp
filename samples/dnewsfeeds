@@ -664,7 +664,8 @@
 #
 # maxstream		N
 #	The most articles to offer at once when streaming.
-#	Default is 16, which is also the maximum.
+#	Default is 16, and the maximum is 128. A larger number helps
+#	with small articles to a peer that is far away.
 #
 # notify		on/off
 #	If this option and 'realtime' are enabled, dnewslink will contact

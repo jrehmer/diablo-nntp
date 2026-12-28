@@ -598,6 +598,7 @@ TestDnewslinkLongLineKeptInQueueRest 0.01
 TestDnewslinkLookAheadBeforeFlush 4.64
 TestDnewslinkLookupFailsAfterConnect 0.24
 TestDnewslinkManyAddresses 0.19
+TestDnewslinkMaxstream 40.00
 TestDnewslinkModeReplyOutOfStep 0.03
 TestDnewslinkOverlongQueueLine 5.01
 TestDnewslinkPassesNoTimeout 5.70

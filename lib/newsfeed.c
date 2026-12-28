@@ -2497,7 +2497,7 @@ setLinkGLOBAL(NewslinkInfo *nf)
     nf->li_Compress = 0;
     nf->li_QueueSkip = 0;
     nf->li_NoBatch = 0;
-    nf->li_MaxStream = MAXSTREAM;
+    nf->li_MaxStream = DEFSTREAM;
     nf->li_Priority = 0;
     nf->li_LogArts = NULL;
     nf->li_Hours = NULL;
