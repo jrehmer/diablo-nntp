@@ -3609,7 +3609,7 @@ Test: `contrib/feeder-stats/test-ratio.sh`; `test-html.sh` now looks for `out on
 ### D-691 dnewslink has at most 16 offers open at once
 `MAXSTREAM` in `lib/defs.h` (line 566 at main 1557c001) was both the default and the largest value of `maxstream`. A larger value in dnewsfeeds or with `-M` was cut to 16 without a message. The number of articles a second on one connection is then at most 16 for each round trip, whatever the bandwidth is.
 Triggering input: a feed of small articles, or one with many offers that the peer refuses, to a peer some 10 ms away or more. Who: the admin of such a feed. Effect: the feed is slow and its queue can grow. Large articles gain little from more. No article is lost. Crash: none. Effort: S.
-Fixed: up to 128, the default stays 16. The limit for the Message-IDs of all open offers (56 bytes for each) and the smallest receive buffer with `-R` grow with `maxstream`. The room for deferred articles is 208 for every site, before it was 100; they are still sent again when there are 80.
+Fixed: up to 128, the default stays 16. The limit for the Message-IDs of all open offers (56 bytes for each) and the smallest receive buffer with `-R` grow with `maxstream`. The room for deferred articles is 208 for every site, before it was 100; they are still sent again when there are 80. While dnewslink waits to write it now reads the answers that come in. Before, a peer that sends its answer before it reads on could wait for dnewslink while dnewslink waited for it, until the timeout, once the answers were more than the buffers between the two hold. With 16 offers that needs very small buffers, with 128 not.
 Test: `TestDnewslinkMaxstream`.
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes

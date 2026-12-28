@@ -232,12 +232,9 @@ rewriteBatchFile(const char *path, int pipeMode)
 				/* MaxStream is incremented		*/
 				/* a window of at least the default size  */
 #define STREAMROOM	(MaxStream > DEFSTREAM ? MaxStream : DEFSTREAM)
-				/* maximum pending bytes of Message-IDs.  The
-				 * peer must be able to send all answers while
-				 * we write an article and do not read.  With 8
-				 * more for each they take 64 bytes a slot, if
-				 * no text follows the Message-ID.  For such
-				 * text there is room in the socket buffers. */
+				/* maximum pending bytes of Message-IDs: with
+				 * 8 more for each, all answers without text
+				 * fit into 64 bytes a slot */
 #define MAXPENDBYTES	(STREAMROOM * (64 - 8))
 				/* Don't defer more than this many entries: 80,
 				 * and then each pending one can be deferred. */
@@ -3969,7 +3966,12 @@ logStats(const char *description)
  * commandResponse() optionally send command, optionally read a response
  */
 
-static char Buf[16384];
+/*
+ * Room for an answer of 512 octets (RFC 3977 3.1) to each open offer, and as
+ * much again: what is used up stays until the next commandResponse(), as the
+ * last answer is still in use while an article is sent.
+ */
+static char Buf[2 * MAXSTREAM * 512 + 1];
 static int Bufb;
 static int Bufe;
 static char Cmd[CMDBUFFSIZE];
@@ -4020,6 +4022,38 @@ flushCompressBuffer(int cfd)
     }   
 }
 
+#if USE_POLL
+/*
+ * waitWrite() - poll() until the peer takes more.  The answers that come in
+ * the meantime are read into Buf: a peer that waits until we take them would
+ * not read on, and both sides would wait for each other.
+ */
+static int
+waitWrite(int cfd)
+{
+    struct pollfd pfd = { 0 };
+    int r;
+
+    pfd.fd = cfd;
+    pfd.events = POLLOUT | POLLIN;
+    do {
+	int n;
+
+	if (Bufe == sizeof(Buf) - 1)
+	    pfd.events = POLLOUT;
+	r = poll(&pfd, 1, PeerWait());
+	if (r <= 0 || (pfd.revents & POLLIN) == 0)
+	    break;
+	n = read(cfd, Buf + Bufe, sizeof(Buf) - Bufe - 1);
+	if (n > 0)
+	    Bufe += n;
+	else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
+	    pfd.events = POLLOUT;	/* closed: the write shows it */
+    } while ((pfd.revents & POLLOUT) == 0);
+    return(r);
+}
+#endif
+
 int
 flushCommandBuffer(int cfd)
 {
@@ -4063,7 +4097,7 @@ flushCommandBuffer(int cfd)
 		Cmde = 0;
 		return(-1);
 	    }
-	    if (poll(&pfd, 1, PeerWait()) == 0) {
+	    if (waitWrite(cfd) == 0) {
 		dl_logit("write timeout");
 		WritesLosing = 1;
 		l.l_onoff = 1;
@@ -4137,7 +4171,7 @@ writeLarge(int cfd, char *buffer, size_t size)
 		/* terminating: don't wait for a stalled peer */
 		return(-1);
 	    }
-	    if (poll(&pfd, 1, PeerWait()) == 0) {
+	    if (waitWrite(cfd) == 0) {
 		dl_logit("write timeout");
 		WritesLosing = 1;
 		l.l_onoff = 1;
@@ -4238,6 +4272,16 @@ commandResponse(int cfd, char **rptr, const char *ctl, ...)
 #if USE_POLL == 0
 	int alarmSet = 0;
 #endif
+
+	/*
+	 * the last answer is not needed any more: make room, so that
+	 * waitWrite() can take all answers from here on
+	 */
+	if (Bufb > (int)sizeof(Buf) / 2) {
+	    memmove(Buf, Buf + Bufb, Bufe - Bufb);
+	    Bufe -= Bufb;
+	    Bufb = 0;
+	}
 
 	/*
 	 * flush output that has built up.  It's important to try to

@@ -21,11 +21,14 @@ type streamPeer struct {
 	later bool // 431 to the first offer of each article
 	lose  bool // the first connection ends with all offers open but ten
 	stall bool // small buffers, and it stops reading for two seconds with nearly all answers unsent
+	now   bool // small buffers, and it sends each answer before it reads on
+	text  int  // length of the text after the Message-ID in each answer
 
 	mu     sync.Mutex
 	conns  int
 	most   int            // the most offers open at once
 	offers map[string]int // CHECK and TAKETHIS lines
+	sent   map[string]int // TAKETHIS lines
 	taken  map[string]int // articles stored
 	failed string
 }
@@ -34,6 +37,9 @@ func (p *streamPeer) answer(cmd, id string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.offers[id]++
+	if cmd == "TAKETHIS" {
+		p.sent[id]++
+	}
 	later, have := p.later && p.offers[id] == 1, p.taken[id] > 0
 	switch {
 	case later:
@@ -49,20 +55,32 @@ func (p *streamPeer) answer(cmd, id string) string {
 	return "239 " + id
 }
 
+// send sends one answer. dnewslink has to take it, also while it sends an article.
+func (p *streamPeer) send(c net.Conn, a string) bool {
+	_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	_, err := fmt.Fprint(c, a)
+	if err != nil {
+		p.mu.Lock()
+		p.failed = "deadlock: dnewslink sends and does not take the answers: " + err.Error()
+		p.mu.Unlock()
+	}
+	return err == nil
+}
+
 func (p *streamPeer) serve(c net.Conn) {
 	defer c.Close()
 	p.mu.Lock()
 	p.conns++
 	first := p.conns == 1
 	p.mu.Unlock()
-	if p.stall {
+	if p.stall || p.now {
 		_ = c.(*net.TCPConn).SetWriteBuffer(4096)
 		_ = c.(*net.TCPConn).SetReadBuffer(65536)
 	}
 	r := bufio.NewReaderSize(c, 4096)
 	fmt.Fprintf(c, "200 peer\r\n")
 	var open []string // answers not sent yet
-	hold, pauses := true, 0
+	hold, pauses := !p.now, 0
 	for {
 		if hold && len(open) > 0 {
 			_ = c.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
@@ -85,16 +103,11 @@ func (p *streamPeer) serve(c net.Conn) {
 				hold = p.lose && first
 				if p.stall {
 					time.Sleep(2 * time.Second) // dnewslink is in the middle of an article now
-					_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 					for _, a := range open {
-						if _, err := fmt.Fprint(c, a); err != nil {
-							p.mu.Lock()
-							p.failed = "deadlock: dnewslink sends and does not take the answers: " + err.Error()
-							p.mu.Unlock()
+						if !p.send(c, a) {
 							return
 						}
 					}
-					_ = c.SetWriteDeadline(time.Time{})
 					open = nil
 				}
 				continue
@@ -121,8 +134,14 @@ func (p *streamPeer) serve(c net.Conn) {
 			}
 			fallthrough
 		case "CHECK":
-			if open = append(open, p.answer(cmd, f[1])+"\r\n"); !hold {
-				fmt.Fprint(c, open[0])
+			a := p.answer(cmd, f[1])
+			if p.text > 0 {
+				a += " " + strings.Repeat("t", p.text)
+			}
+			if open = append(open, a+"\r\n"); !hold {
+				if !p.send(c, open[0]) {
+					return
+				}
 				open = nil
 			}
 		default:
@@ -130,6 +149,27 @@ func (p *streamPeer) serve(c net.Conn) {
 		}
 	}
 }
+
+// smallBufferSource is an LD_PRELOAD shim: SO_RCVBUF is always 4096, and stderr gets what the system made of it.
+const smallBufferSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#include <dlfcn.h>
+#include <stdio.h>
+#include <sys/socket.h>
+int setsockopt(int fd, int level, int name, const void *val, socklen_t len)
+{
+	int (*real)(int, int, int, const void *, socklen_t) =
+	    (int (*)(int, int, int, const void *, socklen_t))dlsym(RTLD_NEXT, "setsockopt");
+	int n = 4096, r;
+	socklen_t l = sizeof(n);
+	if (level != SOL_SOCKET || name != SO_RCVBUF)
+		return real(fd, level, name, val, len);
+	r = real(fd, level, name, &n, sizeof(n));
+	if (getsockopt(fd, level, name, &n, &l) == 0)
+		fprintf(stderr, "shim: receive buffer %d\n", n);
+	return r;
+}
+`
 
 // TestDnewslinkMaxstream (D-691): dnewslink has as many offers open as -M says, up to 128, and loses no
 // article with a full window: the peer defers all, the connection ends, or the peer stops reading while
@@ -142,7 +182,7 @@ func TestDnewslinkMaxstream(t *testing.T) {
 		peer  *streamPeer
 		idLen int // length of the Message-IDs
 		size  int // of the article body
-		open  int // offers open at once
+		open  int // offers open at once, 0: not known
 	}{
 		{name: "default", open: 16},
 		{name: "1", args: "-M 1", open: 1},
@@ -159,6 +199,10 @@ func TestDnewslinkMaxstream(t *testing.T) {
 		{name: "connection lost, takethis only", args: "-M 128 -I", peer: &streamPeer{lose: true}, open: 128},
 		{name: "peer stops reading", args: "-M 128 -R 1 -T 65536", peer: &streamPeer{stall: true}, size: 200000, open: 128},
 		{name: "peer stops reading, takethis only", args: "-M 128 -R 1 -T 65536 -I", peer: &streamPeer{stall: true}, size: 200000, open: 128},
+		// answers of about 500 octets, the largest are 512 (RFC 3977 3.1): together more than the
+		// buffers hold, as dnewslink gets a receive buffer of 4096
+		{name: "answers with text", args: "-M 128 -R 1 -T 65536", peer: &streamPeer{stall: true, text: 480}, size: 200000, open: 128},
+		{name: "answers with text, takethis only", args: "-M 128 -R 1 -T 65536 -I", peer: &streamPeer{now: true, text: 480}, size: 200000},
 		// the Message-IDs of all open offers together have a limit too, 56 bytes for each place
 		{name: "long Message-IDs", args: "-M 128", idLen: 249, open: 29},
 		{name: "long Message-IDs, peer stops reading", args: "-M 128 -R 1 -T 65536", peer: &streamPeer{stall: true}, idLen: 249, size: 200000, open: 29},
@@ -186,7 +230,7 @@ func TestDnewslinkMaxstream(t *testing.T) {
 			if p == nil {
 				p = &streamPeer{}
 			}
-			p.offers, p.taken = map[string]int{}, map[string]int{}
+			p.offers, p.sent, p.taken = map[string]int{}, map[string]int{}, map[string]int{}
 			if p.lose { // it has these: answered offers, so dnewslink connects again
 				for _, id := range ids[:5] {
 					p.taken[id] = 1
@@ -219,6 +263,9 @@ func TestDnewslinkMaxstream(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if p.text > 0 {
+				s.Env = append(s.Env, lockFaultEnv(preloadShim(t, "smallbuffer", smallBufferSource)))
+			}
 			log := ""
 			if tc.name == "realtime" {
 				write("out", q.String())
@@ -248,7 +295,22 @@ func TestDnewslinkMaxstream(t *testing.T) {
 			if p.failed != "" {
 				t.Error(p.failed)
 			}
-			if p.most != tc.open {
+			if !p.lose && p.conns != 1 {
+				t.Errorf("%d connections, want 1", p.conns)
+			}
+			if p.text > 0 {
+				got := 0
+				if _, a, ok := strings.Cut(log, "shim: receive buffer "); ok {
+					_, _ = fmt.Sscan(a, &got)
+				}
+				if t.Logf("receive buffer of dnewslink: %d", got); got == 0 || got > 16384 {
+					t.Errorf("no small receive buffer: the case shows nothing")
+				}
+			}
+			if strings.Contains(log, "timeout") {
+				t.Error("dnewslink reports a timeout")
+			}
+			if tc.open > 0 && p.most != tc.open {
 				t.Errorf("%d offers open at once, want %d", p.most, tc.open)
 			}
 			// 431 to TAKETHIS while dnewslink sends the deferred articles again: it stays in the queue
@@ -264,6 +326,10 @@ func TestDnewslinkMaxstream(t *testing.T) {
 				queued += n
 				if p.taken[id]+n != 1 {
 					t.Errorf("article %.20s taken %d times in %d offers, %d times in the queue: want 1 in all", id, p.taken[id], p.offers[id], n)
+				}
+				// a retry is right only after a 431 to TAKETHIS or a lost connection
+				if n := p.sent[id]; n != 1 && !p.lose && tc.name != "later, takethis only" {
+					t.Errorf("article %.20s sent %d times, want 1", id, n)
 				}
 			}
 			if queued > 0 && tc.name != "later, takethis only" {

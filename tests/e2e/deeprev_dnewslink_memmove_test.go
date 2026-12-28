@@ -113,8 +113,8 @@ __memmove_chk(void *d, const void *s, size_t n, size_t dlen)
 // With a C library that copies from the end, the start of the response is overwritten:
 // here the "203" of the reply to MODE STREAM, and dnewslink goes on without streaming.
 //
-// A greeting of 6000 bytes uses up the first part of the 16 KB buffer, then a reply to MODE
-// STREAM of 12000 bytes fills it before its end of line.
+// A greeting of 48000 bytes uses up the first part of the 128 KB buffer, then a reply to MODE
+// STREAM of 96000 bytes fills it before its end of line.
 func TestDeepRevDnewslinkResponseMemmove(t *testing.T) {
 	so := preloadShim(t, "backcopy", backCopySource)
 	mark := filepath.Join(t.TempDir(), "overlap")
@@ -122,12 +122,12 @@ func TestDeepRevDnewslinkResponseMemmove(t *testing.T) {
 	s.Env = append(s.Env, lockFaultEnv(so), "MEMCPY_OVERLAP_FILE="+mark)
 	dnlSpool(t, s)
 	var stream atomic.Bool
-	srv := fakeserver.New(t, fakeserver.Options{Greeting: "200 " + strings.Repeat("g", 6000),
+	srv := fakeserver.New(t, fakeserver.Options{Greeting: "200 " + strings.Repeat("g", 48000),
 		Handler: fakeserver.LineHandler(func(_ *fakeserver.Conn, line string) ([]string, bool) {
 			l := strings.ToLower(strings.TrimSpace(line))
 			switch {
 			case strings.HasPrefix(l, "mode stream"):
-				return []string{"203 " + strings.Repeat("s", 12000)}, false
+				return []string{"203 " + strings.Repeat("s", 96000)}, false
 			case strings.HasPrefix(l, "check "):
 				stream.Store(true)
 				return []string{"438 " + strings.Fields(line)[1]}, false
