@@ -66,6 +66,8 @@ Please report bugs as [GitHub issues](https://github.com/jrehmer/diablo-nntp/iss
 
 **Tested** means that the [automatic checks on GitHub](.github/workflows/ci-matrix.yml) build Diablo there and run the test suite once a day; that file also has the versions, except for OmniOS. **Validated** means that it was built and run there by hand.
 
+On NetBSD, a reader's connection is sometimes closed right after the greeting. This is a fault in the NetBSD kernel ([kern/61243](https://gnats.netbsd.org/61243)).
+
 On NetBSD, `./configure` does not look in `/usr/pkg`, where pkgsrc installs its packages. If there is no `/opt/local` yet, make it a link to that directory first (`mkdir -p /opt && ln -s /usr/pkg /opt/local`), as the automatic checks do, and look that `./configure` then says `canlock: on`. Without Cancel-Lock the default setting refuses every cancel.
 
 Traditional Solaris Make is not supported. On illumos systems, use GNU Make (`gmake`) rather than the system's native `make` when it is Solaris Make.

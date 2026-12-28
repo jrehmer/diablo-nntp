@@ -1608,7 +1608,9 @@ GitHub's runners (Ubuntu x64 and arm64, a libcanlock-less build, eight distro
 containers, FreeBSD, and best effort illumos and NetBSD; OpenBSD is built but
 not tested, see ISSUES.md D-171). That full matrix runs once a day on main, on
 a manual run, and on a pull request labelled `full-ci`; other pull requests and
-pushes to main run only the hosted ubuntu-24.04 job.
+pushes to main run only the hosted ubuntu-24.04 job. With `full-ci` a pull
+request builds NetBSD but does not test it: a fault in the NetBSD kernel
+(ISSUES.md D-304) made the job fail now and then.
 
 ### Sanitizer builds
 
