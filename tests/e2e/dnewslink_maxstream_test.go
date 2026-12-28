@@ -344,9 +344,53 @@ func TestDnewslinkMaxstream(t *testing.T) {
 	}
 }
 
+// waitSignalSource is an LD_PRELOAD shim: the first read() that gives the single byte "2" raises SIGTERM
+// before it returns. So the signal does not end a poll(): it comes while dnewslink reads what came in.
+const waitSignalSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#include <dlfcn.h>
+#include <signal.h>
+#include <stdio.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+ssize_t
+read(int fd, void *buf, size_t len)
+{
+    static ssize_t (*real)(int, void *, size_t);
+    static int done;
+    ssize_t n;
+
+    if (real == NULL)
+	real = (ssize_t (*)(int, void *, size_t))dlsym(RTLD_NEXT, "read");
+    n = real(fd, buf, len);
+    if (n == 1 && *(char *)buf == '2' && !done) {
+	done = 1;
+	fprintf(stderr, "shim: SIGTERM\n");
+	raise(SIGTERM);
+    }
+    return n;
+}
+
+#ifdef __GLIBC__
+ssize_t
+__read_chk(int fd, void *buf, size_t len, size_t buflen)
+{
+    (void)buflen;
+    return read(fd, buf, len);
+}
+#endif
+`
+
 // TestDnewslinkWriteTimeoutWithAnswers (D-691): dnewslink reads what the peer sends while it waits to
-// write. A peer that takes nothing and sends a byte each second must not keep it waiting: -t 3 counts.
+// write. A peer that takes nothing and sends a byte each second must not keep it waiting: -t 3 counts, and
+// with -t 600 a SIGTERM that comes just when it reads such a byte ends it.
 func TestDnewslinkWriteTimeoutWithAnswers(t *testing.T) {
+	t.Run("timeout", func(t *testing.T) { testWriteWithAnswers(t, "3", "write timeout", 2*time.Second, 10*time.Second) })
+	t.Run("SIGTERM", func(t *testing.T) { testWriteWithAnswers(t, "600", "Terminated with signal", 0, 5*time.Second) })
+}
+
+func testWriteWithAnswers(t *testing.T, wait, want string, least, most time.Duration) {
 	s := NewSite(t, SiteOptions{NoStart: true})
 	dir := filepath.Join(s.Dir, "spool", "news", "D.00000001")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -382,14 +426,20 @@ func TestDnewslinkWriteTimeoutWithAnswers(t *testing.T) {
 			c.Close()
 		}
 	}()
+	if least == 0 {
+		s.Env = append(s.Env, lockFaultEnv(preloadShim(t, "waitsignal", waitSignalSource)))
+	}
 	start := time.Now()
 	out, err := s.TryRun("dnewslink", "-N", "1", "-S", "0", "-b", "out.S%05d", "-h", "127.0.0.1", "-P",
-		strconv.Itoa(ln.Addr().(*net.TCPAddr).Port), "-t", "3", "-w", "1", "-I", "-T", "65536")
+		strconv.Itoa(ln.Addr().(*net.TCPAddr).Port), "-t", wait, "-w", "1", "-I", "-T", "65536")
 	took := time.Since(start)
 	t.Logf("%v, err %v\n%s", took, err, out)
 	log, _ := os.ReadFile(filepath.Join(s.Dir, "log", "general.log"))
-	if !strings.Contains(string(log), "write timeout") || took < 2*time.Second || took > 10*time.Second {
-		t.Errorf("want a write timeout after about 3 s")
+	if least == 0 && !strings.Contains(out, "shim: SIGTERM") {
+		t.Errorf("the scenario did not develop: no signal at a byte of the peer")
+	}
+	if !strings.Contains(string(log), want) || took < least || took > most {
+		t.Errorf("want %q in general.log and an end after %v to %v:\n%s", want, least, most, log)
 	}
 	left := dnlQueue(t, s, "out.S00000")
 	for _, id := range []string{"<w1@e2e.test>", "<w2@e2e.test>"} {

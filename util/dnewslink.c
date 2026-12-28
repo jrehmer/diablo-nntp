@@ -4027,7 +4027,8 @@ flushCompressBuffer(int cfd)
  * waitWrite() - poll() until the peer takes more.  The answers that come in
  * the meantime are read into Buf: a peer that waits until we take them would
  * not read on, and both sides would wait for each other.  They do not make
- * the wait longer.  Returns 0 when it is over.
+ * the wait longer.  Returns 0 when it is over.  After a signal to terminate
+ * the caller looks once more and gives up.
  */
 static int
 waitWrite(int cfd)
@@ -4056,7 +4057,7 @@ waitWrite(int cfd)
 	    pfd.events = POLLOUT;	/* closed: the write shows it */
 	if (left == 0 && (pfd.revents & POLLOUT) == 0)
 	    return(0);
-    } while ((pfd.revents & POLLOUT) == 0);
+    } while ((pfd.revents & POLLOUT) == 0 && !TermFlag);
     return(r);
 }
 #endif
@@ -4247,6 +4248,9 @@ commandResponse(int cfd, char **rptr, const char *ctl, ...)
     va_list va;
     int r = ERR_UNKNOWN;
     int n;
+#if USE_POLL
+    long long end = 0;		/* of the wait after a signal to terminate */
+#endif
 
     if (ctl) {
 	char tmp[4096];
@@ -4357,11 +4361,19 @@ commandResponse(int cfd, char **rptr, const char *ctl, ...)
 #if USE_POLL
 		    struct pollfd pfd = { 0 };
 
-		    int pr;
+		    int pr, left = PeerWait();
 
+		    /* once for the whole answer, not again for each byte */
+		    if (TermFlag) {
+			long long now = monotonicMs();
+
+			if (end == 0)
+			    end = now + PeerWait();
+			left = (end > now) ? (int)(end - now) : 0;
+		    }
 		    pfd.fd = cfd;
 		    pfd.events = POLLIN;
-		    pr = poll(&pfd, 1, PeerWait());
+		    pr = poll(&pfd, 1, left);
 		    if (pr == 0) {
 			TimeCounter = 100000;
 			break;
