@@ -4101,7 +4101,12 @@ flushCommandBuffer(int cfd)
 	    pfd.fd = cfd;
 	    pfd.events = POLLOUT;
 	    if (TermFlag && b != Cmde && poll(&pfd, 1, 0) == 0) {
-		/* terminating: don't wait for a stalled peer */
+		/*
+		 * terminating: don't wait for a stalled peer.  Nothing may
+		 * follow the part that is out: with another article behind
+		 * it the peer could store the two as one.
+		 */
+		WritesLosing = 1;
 		Cmde = 0;
 		return(-1);
 	    }
@@ -4176,7 +4181,8 @@ writeLarge(int cfd, char *buffer, size_t size)
 	    pfd.fd = cfd;
 	    pfd.events = POLLOUT;
 	    if (TermFlag && poll(&pfd, 1, 0) == 0) {
-		/* terminating: don't wait for a stalled peer */
+		/* terminating, as in flushCommandBuffer() */
+		WritesLosing = 1;
 		return(-1);
 	    }
 	    if (waitWrite(cfd) == 0) {

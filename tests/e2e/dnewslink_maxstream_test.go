@@ -434,6 +434,9 @@ func testWriteWithAnswers(t *testing.T, wait, want string, least, most time.Dura
 		strconv.Itoa(ln.Addr().(*net.TCPAddr).Port), "-t", wait, "-w", "1", "-I", "-T", "65536")
 	took := time.Since(start)
 	t.Logf("%v, err %v\n%s", took, err, out)
+	if err != nil {
+		t.Errorf("dnewslink: %v", err)
+	}
 	log, _ := os.ReadFile(filepath.Join(s.Dir, "log", "general.log"))
 	if least == 0 && !strings.Contains(out, "shim: SIGTERM") {
 		t.Errorf("the scenario did not develop: no signal at a byte of the peer")

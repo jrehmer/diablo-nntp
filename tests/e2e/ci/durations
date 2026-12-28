@@ -633,6 +633,7 @@ TestDnewslinkTakethis431Defers 10.02
 TestDnewslinkTakethis431KeptDuringReplay 5.02
 TestDnewslinkTakethis431RejectedBytes 0.30
 TestDnewslinkTermDuringConnectNoDelay 4.75
+TestDnewslinkTermInArticle 13.00
 TestDnewslinkTermStalledPeer 6.12
 TestDnewslinkUnreadableAfterCheck 0.04
 TestDnewslinkUnreadableIHAVE 0.04
