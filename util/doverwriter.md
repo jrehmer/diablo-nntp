@@ -115,7 +115,7 @@ dbin/doverwriter serve /var/lib/news/private/live.db --keep-all
 
 A group is expired from its lowest number on. An article waits while a newer one has a lower number. Articles with a time more than a day ahead of the clock are not deleted, unless a later number in the group is due. A group that begins with such an article is looked at once a day.
 
-The spool servers must keep the articles longer than the overview keeps their headers, also when their size limit removes the oldest ones: a reader sees an article in the list otherwise and cannot get it.
+The spool servers must keep articles longer than the overview keeps their headers. This also applies when a spool reaches its size limit and removes its oldest articles. Otherwise a reader sees an article in the list but cannot get it.
 
 **`--keep-all`** lets nothing expire. The database grows without end, and it also keeps for ever the notes of cancels that came before their article.
 
