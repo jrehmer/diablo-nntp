@@ -1,0 +1,1 @@
+- dnewslink: when it is stopped while a slow peer has only a part of an article, nothing follows that part any more. Before, another article could follow, and the peer stored a damaged article (D-692).
