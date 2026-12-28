@@ -618,6 +618,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-691](#d-691-dnewslink-has-at-most-16-offers-open-at-once) | Low | dnewslink has at most 16 offers open at once | fixed (this PR) |
 | [D-692](#d-692-dnewslink-stopped-in-the-middle-of-an-article-can-send-more-behind-the-part) | Medium | dnewslink stopped in the middle of an article can send more behind the part | fixed (this PR) |
 | [D-693](#d-693-dnewslink-sends-an-article-after-a-431-to-its-check-while-deferred-ones-are-sent-again) | Low | dnewslink sends an article after a 431 to its CHECK while deferred ones are sent again | fixed (this PR) |
+| [D-694](#d-694-a-slow-overview-commit-ends-the-feed-connection) | Low | A slow overview commit ends the feed connection | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3632,6 +3633,12 @@ When 80 articles are deferred with 431, dnewslink sends them again while the las
 Triggering input: more than 80 answers 431 on one connection, and a peer that answers 439 to a TAKETHIS for which it gave no 238, for example because it gets the article from another connection. Diablo and INN take the article or have it already. Who: a peer. Effect: the article is lost for that peer when the other transfer fails, and otherwise sent for nothing. Crash: none. Effort: S.
 Fixed: such an article is deferred too, behind the others, and offered again with CHECK, also when the connection was lost before the 431 came and the offer was repeated. An article is still deferred only once: a second 431 to its CHECK counts as 238, as before.
 Test: `TestDnewslinkCheck431DuringReplay`.
+
+### D-694 A slow overview commit ends the feed connection
+With `readeroverstore sqlite-live`, dreaderd gave the writer four seconds to answer. The writer also counted time spent committing against the four seconds it gave other clients to send their requests.
+Triggering input: a commit taking over four seconds. Who: a feed on a busy disk. Effect: a 400 to TAKETHIS ends dnewslink and leaves the feed waiting for the next run. Crash: none. Effort: S.
+Fixed: wait up to 15 seconds for an answer, still four at shutdown. Exclude the writer's own database work from the input timeout.
+Test: `TestSQLiteLiveSlowCommit`.
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.

@@ -76,7 +76,7 @@ For two days after the conversion (counted from its `--as-of` time) the writer r
 
 ## What is different
 
-**Feeds.** The writer gives out the article numbers. For each article it saves the header, the numbers in all groups and the cancels in one step and waits until they are on disk. Only then the feeder gets 235 or 239. If the writer is away or needs more than four seconds, the feeder gets 431 for CHECK or 436 for IHAVE, and a TAKETHIS connection ends with 400. The feeder then has to offer the article again. That is safe: the same article gets the same answer and no second number. Readers go on with what is saved.
+**Feeds.** The writer gives out the article numbers. For each article it saves the header, the numbers in all groups and the cancels in one step and waits until they are on disk. Only then the feeder gets 235 or 239. If the writer is away or does not reply within 15 seconds (four seconds at shutdown), the feeder gets 431 for CHECK or 436 for IHAVE, and a TAKETHIS connection ends with 400. The feeder then has to offer the article again. That is safe: the same article gets the same answer and no second number. Readers go on with what is saved.
 
 **The same Message-ID.** The writer keeps one article for each Message-ID. The same ID with another header, for example another Path, is refused with 439 or 437. It knows the newest 15 million articles, about a day of a full 1 Gbit/s feed. An older one would be stored again with a new number, so the history of the feeder has to keep it away. If a crosspost was cancelled in one group, the writer refuses a repeat while it remembers the article. Converted articles can be there more than once, when the native overview had different headers for one Message-ID.
 

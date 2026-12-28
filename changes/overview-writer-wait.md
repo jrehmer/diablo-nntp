@@ -1,0 +1,1 @@
+- A slow disk could interrupt the live overview feed. dreaderd now waits up to 15 seconds for the writer, which no longer counts time spent on disk work against clients sending their requests (D-694).

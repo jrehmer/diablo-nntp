@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -481,7 +482,7 @@ func writerPressure(t *testing.T, s *Site, db string) {
 	first.ExpectStatus(238, "pipelined probe after refusal")
 	first.ExpectCmd(205, "QUIT")
 
-	// Establish all peers before starting the four-second deadlines.
+	// Establish all peers before starting the deadlines.
 	peers := make([]*client.Conn, 32)
 	waits := make([]*net.UnixConn, len(peers))
 	for i := range peers {
@@ -544,9 +545,10 @@ func writerPressure(t *testing.T, s *Site, db string) {
 	p.ExpectCmd(205, "QUIT")
 }
 
-func startOverviewWriter(t *testing.T, writer, db string) func() {
+func startOverviewWriter(t *testing.T, writer, db string, env ...string) func() {
 	t.Helper()
 	cmd := exec.Command(writer, "serve", db, "--retention-days", "30")
+	cmd.Env = append(os.Environ(), env...)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -738,9 +740,8 @@ print(sqlite3.connect(sys.argv[1]).execute("SELECT hex(digest) FROM article WHER
 	return strings.TrimSpace(string(out))
 }
 
-// TestSQLiteLiveWriterAway: while doverwriter does not run, or its socket is open to others, CHECK gets
-// 431 and dreaderd logs why, one line a minute. When the writer is there CHECK gets 238, and the log says so.
-func TestSQLiteLiveWriterAway(t *testing.T) {
+func liveWriterSite(t *testing.T) (*Site, string) {
+	t.Helper()
 	if os.Getenv("E2E_SQLITE_READER") != "1" {
 		t.Skip("requires SQLite reader and converter")
 	}
@@ -755,6 +756,98 @@ func TestSQLiteLiveWriterAway(t *testing.T) {
 	s.Run(t, "doverwriter", "init", filepath.Join(s.Dir, "reader.sqlite"), db)
 	appendConfig(t, s, "\nreaderoverstore sqlite-live\nreaderoverdb "+db+"\n")
 	startReader(t, s, s.Addr)
+	return s, db
+}
+
+func TestSQLiteLiveSlowCommit(t *testing.T) {
+	s, db := liveWriterSite(t)
+	const gate = `
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+typedef struct sqlite3 sqlite3;
+typedef int (*callback)(void *, int, char **, char **);
+int sqlite3_exec(sqlite3 *db, const char *sql, callback cb, void *arg, char **err)
+{
+    int (*next)(sqlite3 *, const char *, callback, void *, char **) = dlsym(RTLD_NEXT, "sqlite3_exec");
+    if (!strcmp(sql, "COMMIT") && !rename(getenv("OV_ARM"), getenv("OV_HELD")))
+        sleep(5);
+    return next(db, sql, cb, arg, err);
+}
+`
+	arm, held := db+".arm", db+".held"
+	stop := startOverviewWriter(t, filepath.Join(s.Bin, "doverwriter"), db,
+		lockFaultEnv(preloadShim(t, "ovcommit", gate)), "OV_ARM="+arm, "OV_HELD="+held)
+	p, q, reader := s.Peer(t), s.Peer(t), s.Reader(t)
+	defer p.Close()
+	defer q.Close()
+	defer reader.Close()
+	offer := func(c *client.Conn) {
+		id := msgID(t)
+		c.MustSend("TAKETHIS " + id + "\r\n" + client.Stuff(newArticle(id, "e2e.test", "slow", "body")))
+	}
+	hold := func() {
+		if err := os.WriteFile(arm, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		offer(p)
+		testkit.WaitFor(t, 3*time.Second, "writer in COMMIT", func() bool { _, err := os.Stat(held); return err == nil })
+		if err := os.Remove(held); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The CHECK is a barrier: the writer has already admitted this
+	// socket when the commit starts. Finish its probe during the wait.
+	probe, err := net.DialTimeout("unix", db+".sock", 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	info, err := os.Stat(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	hdr := [24]byte{'D', 'O', 'W', '2'}
+	binary.BigEndian.PutUint64(hdr[4:], uint64(st.Dev))
+	binary.BigEndian.PutUint64(hdr[12:], uint64(st.Ino))
+	q.ExpectCmd(238, "CHECK %s", msgID(t))
+	start := time.Now()
+	hold()
+	if _, err := probe.Write(hdr[:]); err != nil {
+		t.Fatal(err)
+	}
+	offer(q)
+	reader.ExpectCmd(211, "GROUP e2e.test")
+	if time.Since(start) > 4*time.Second {
+		t.Fatal("reader stalled on the commit")
+	}
+	p.ExpectStatus(239, "first feed")
+	if time.Since(start) < 4*time.Second {
+		t.Fatal("accepted before the commit")
+	}
+	q.ExpectStatus(239, "second feed")
+	probe.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(probe, hdr[:1]); err != nil || hdr[0] != 'O' {
+		t.Fatalf("probe admitted before commit: %q, %v", hdr[0], err)
+	}
+	hold()
+	start = time.Now()
+	stop()
+	p.ExpectStatus(400, "writer killed during commit")
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("did not notice writer exit promptly")
+	}
+}
+
+// TestSQLiteLiveWriterAway: while doverwriter does not run, or its socket is open to others, CHECK gets
+// 431 and dreaderd logs why, one line a minute. When the writer is there CHECK gets 238, and the log says so.
+func TestSQLiteLiveWriterAway(t *testing.T) {
+	s, db := liveWriterSite(t)
 	p := s.Peer(t)
 	defer p.Close()
 	p.ExpectCmd(203, "MODE STREAM")
