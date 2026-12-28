@@ -14,7 +14,8 @@ name: ci-matrix
 #   containers  - Linux distro containers via `docker run` on an ubuntu host,
 #                 mirroring the VM runner (build as root, test as the news user)
 #   freebsd / illumos / netbsd - BSD/illumos via vmactions VMs
-#                 (illumos and netbsd best effort)
+#                 (illumos and netbsd best effort; netbsd runs the tests only
+#                 in the daily and manual runs, a pull request builds it)
 #   openbsd     - build only, on a vmactions VM (OpenBSD builds but is not
 #                 supported; see ISSUES.md D-171)
 #
@@ -514,6 +515,9 @@ jobs:
   # perl, gnupg2 and tinycdb from pkgsrc where available). The
   # release is pinned so an action update cannot change the OS under test.
   # Does not fail the workflow until it is green; reported either way.
+  # A pull request only builds: a fault in the NetBSD kernel ends a new
+  # connection now and then (ISSUES.md D-304, kern/61243), and each time the
+  # run had to be repeated.  The daily and manual runs have the tests.
   netbsd:
     name: netbsd
     needs: [mode, build-test-binary]
@@ -565,6 +569,10 @@ jobs:
             E2E_FAKE_SENDMAIL=1 tests/e2e/ci/build-on-host
             echo "=== build.log (last 20 lines) ==="; tail -20 build.log
             ls dbin
+            if [ "${{ github.event_name }}" = pull_request ]; then
+              echo "netbsd: build only in a pull request (D-304)"
+              exit 0
+            fi
             chmod -R a+rX .
             cd tests/e2e
             # dbin is at the repo root ($root/dbin), two levels up from here.
