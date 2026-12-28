@@ -1066,6 +1066,34 @@ class Live(unittest.TestCase):
             article(b"<cancel@test.invalid>", (b"C1 a " + digest + b" <h1@test.invalid>",))], env=env)
         self.assertEqual((res.stdout, self.numbers()), (b"OO", []))
 
+    def test_group_with_a_backlog_lets_a_later_one_go_first(self):
+        # A commit of one offer removes two old articles, and four come due each second in group a. The one
+        # article of group b goes when it is the latest: after about 20 of the 30 commits, not after all of a.
+        # The same when each commit cancels an article of a, and when a begins with articles ahead of the clock.
+        t, day = 2_000_000_000, 86400
+        for name in ("plain", "cancels", "ahead"):
+            with self.subTest(name):
+                self.path = self.path.with_name(name)
+                subprocess.run([writer, "init", self.snapshot, self.path], check=True, timeout=8)
+                env = self.days("*:x3\n")
+                old = [article(b"<a%d@test.invalid>" % n, (b"G%d a" % n,)) for n in range(1, 121)]
+                if name == "ahead":
+                    self.commit(old, t + 365*day, env=env)
+                    self.commit([article(b"<last@test.invalid>", (b"G121 a",))], t + 12, env=env)
+                else:
+                    env["TIMES"] = " ".join(str(t + n//4) for n in range(120))
+                    self.assertEqual(self.invoke("in-turn", 0, 0, old, env=env).stdout, b"O" * 120)
+                    del env["TIMES"]
+                self.commit([article(b"<b@test.invalid>", (b"G1 b",))], t + 10, env=env)
+                offers = [article(b"<n%d@test.invalid>" % i, (b"G0 a",)) for i in range(30)]
+                if name == "cancels":
+                    offers = [self.cancel(b"<c%d@test.invalid>" % i, b"<a%d@test.invalid>" % (120-i), 120-i) for i in range(30)]
+                start = t + 3*day + (13 if name == "ahead" else 0)
+                res = self.invoke("in-turn", start, 1, offers, env=env)
+                self.assertEqual((res.returncode, res.stdout), (0, b"O" * 30), res.stderr)
+                self.assertEqual(self.numbers(2), [])
+                self.assertEqual(self.numbers()[0], 60 if name == "ahead" else 58)
+
     def test_clock_far_behind_looks_at_one_group_in_a_commit(self):
         # Ten groups, all articles two years ahead of the clock. A new article brings the look at a whole
         # group for articles behind them, but not at all ten in one commit.
