@@ -252,10 +252,15 @@ func TestDnewslinkMaxstream(t *testing.T) {
 				t.Errorf("%d offers open at once, want %d", p.most, tc.open)
 			}
 			// 431 to TAKETHIS while dnewslink sends the deferred articles again: it stays in the queue
-			left := dnlQueue(t, s, "out.S00000")
+			left := map[string]int{}
+			for _, line := range strings.Split(dnlQueue(t, s, "out.S00000"), "\n") {
+				if f := strings.Fields(line); len(f) > 1 {
+					left[f[1]]++
+				}
+			}
 			queued := 0
 			for _, id := range ids {
-				n := strings.Count(left, " "+id+" ")
+				n := left[id]
 				queued += n
 				if p.taken[id]+n != 1 {
 					t.Errorf("article %.20s taken %d times in %d offers, %d times in the queue: want 1 in all", id, p.taken[id], p.offers[id], n)

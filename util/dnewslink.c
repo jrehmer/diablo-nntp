@@ -232,10 +232,12 @@ rewriteBatchFile(const char *path, int pipeMode)
 				/* MaxStream is incremented		*/
 				/* a window of at least the default size  */
 #define STREAMROOM	(MaxStream > DEFSTREAM ? MaxStream : DEFSTREAM)
-				/* maximum pending bytes of Message-IDs: with
-				 * 8 more for each, all answers fit into 64
-				 * bytes a slot.  The peer can send them while
-				 * we write an article and do not read. */
+				/* maximum pending bytes of Message-IDs.  The
+				 * peer must be able to send all answers while
+				 * we write an article and do not read.  With 8
+				 * more for each they take 64 bytes a slot, if
+				 * no text follows the Message-ID.  For such
+				 * text there is room in the socket buffers. */
 #define MAXPENDBYTES	(STREAMROOM * (64 - 8))
 				/* Don't defer more than this many entries: 80,
 				 * and then each pending one can be deferred. */
