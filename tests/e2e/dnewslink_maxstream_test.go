@@ -307,7 +307,9 @@ func TestDnewslinkMaxstream(t *testing.T) {
 					t.Errorf("no small receive buffer: the case shows nothing")
 				}
 			}
-			if strings.Contains(log, "timeout") {
+			if b, _ := os.ReadFile(filepath.Join(s.Dir, "log", "general.log")); !strings.Contains(string(b), "final secs=") {
+				t.Errorf("no summary of dnewslink in general.log")
+			} else if strings.Contains(string(b), "timeout") {
 				t.Error("dnewslink reports a timeout")
 			}
 			if tc.open > 0 && p.most != tc.open {
@@ -339,5 +341,60 @@ func TestDnewslinkMaxstream(t *testing.T) {
 				t.Logf("%d connections\n%.3000s", p.conns, log)
 			}
 		})
+	}
+}
+
+// TestDnewslinkWriteTimeoutWithAnswers (D-691): dnewslink reads what the peer sends while it waits to
+// write. A peer that takes nothing and sends a byte each second must not keep it waiting: -t 3 counts.
+func TestDnewslinkWriteTimeoutWithAnswers(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	dir := filepath.Join(s.Dir, "spool", "news", "D.00000001")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	art := "Path: e2e.test\nNewsgroups: e2e.test\n\n" + strings.Repeat(strings.Repeat("x", 99)+"\n", 20000)
+	if err := os.WriteFile(filepath.Join(dir, "B.0001"), []byte(art+"\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	q := fmt.Sprintf("D.00000001/B.0001 <w1@e2e.test> 0,%d\nD.00000001/B.0001 <w2@e2e.test> 0,%d\n", len(art), len(art))
+	if err := os.WriteFile(filepath.Join(s.Dir, "dqueue", "out.S00000"), []byte(q), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.(*net.TCPConn).SetReadBuffer(65536)
+			fmt.Fprintf(c, "200 peer\r\n")
+			_, _ = c.Read(make([]byte, 100)) // MODE STREAM
+			fmt.Fprintf(c, "203 streaming\r\n")
+			for i := 0; i < 15 && err == nil; i++ {
+				time.Sleep(time.Second)
+				_, err = c.Write([]byte("2"))
+			}
+			c.Close()
+		}
+	}()
+	start := time.Now()
+	out, err := s.TryRun("dnewslink", "-N", "1", "-S", "0", "-b", "out.S%05d", "-h", "127.0.0.1", "-P",
+		strconv.Itoa(ln.Addr().(*net.TCPAddr).Port), "-t", "3", "-w", "1", "-I", "-T", "65536")
+	took := time.Since(start)
+	t.Logf("%v, err %v\n%s", took, err, out)
+	log, _ := os.ReadFile(filepath.Join(s.Dir, "log", "general.log"))
+	if !strings.Contains(string(log), "write timeout") || took < 2*time.Second || took > 10*time.Second {
+		t.Errorf("want a write timeout after about 3 s")
+	}
+	left := dnlQueue(t, s, "out.S00000")
+	for _, id := range []string{"<w1@e2e.test>", "<w2@e2e.test>"} {
+		if strings.Count(left, id) != 1 {
+			t.Errorf("%s is %d times in the queue, want 1: %.300q", id, strings.Count(left, id), left)
+		}
 	}
 }

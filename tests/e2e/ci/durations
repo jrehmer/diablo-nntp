@@ -1765,6 +1765,7 @@ TestDnewsfeedsReplacedOptionsUnknown 0.00
 TestDnewslinkQueueCommentLine 0.06
 TestDnewslinkRetryEntriesFreed 10.25
 TestDnewslinkStatOptionUnknown 0.00
+TestDnewslinkWriteTimeoutWithAnswers 5.00
 TestDnocemCtlReadError 0.05
 TestDnocemFeeder 0.06
 TestDnocemGpgvGoodsigExitNonzero 0.05

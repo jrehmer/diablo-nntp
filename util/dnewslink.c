@@ -4026,22 +4026,27 @@ flushCompressBuffer(int cfd)
 /*
  * waitWrite() - poll() until the peer takes more.  The answers that come in
  * the meantime are read into Buf: a peer that waits until we take them would
- * not read on, and both sides would wait for each other.
+ * not read on, and both sides would wait for each other.  They do not make
+ * the wait longer.  Returns 0 when it is over.
  */
 static int
 waitWrite(int cfd)
 {
     struct pollfd pfd = { 0 };
+    long long end = monotonicMs() + PeerWait();
     int r;
 
     pfd.fd = cfd;
     pfd.events = POLLOUT | POLLIN;
     do {
-	int n;
+	int n, left = PeerWait();
+	long long rest = end - monotonicMs();
 
+	if (Timeout > 0 && rest < left)
+	    left = (rest > 0) ? (int)rest : 0;
 	if (Bufe == sizeof(Buf) - 1)
 	    pfd.events = POLLOUT;
-	r = poll(&pfd, 1, PeerWait());
+	r = poll(&pfd, 1, left);
 	if (r <= 0 || (pfd.revents & POLLIN) == 0)
 	    break;
 	n = read(cfd, Buf + Bufe, sizeof(Buf) - Bufe - 1);
@@ -4049,6 +4054,8 @@ waitWrite(int cfd)
 	    Bufe += n;
 	else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
 	    pfd.events = POLLOUT;	/* closed: the write shows it */
+	if (left == 0 && (pfd.revents & POLLOUT) == 0)
+	    return(0);
     } while ((pfd.revents & POLLOUT) == 0);
     return(r);
 }
@@ -4275,7 +4282,7 @@ commandResponse(int cfd, char **rptr, const char *ctl, ...)
 
 	/*
 	 * the last answer is not needed any more: make room, so that
-	 * waitWrite() can take all answers from here on
+	 * waitWrite() can take nearly all answers from here on
 	 */
 	if (Bufb > (int)sizeof(Buf) / 2) {
 	    memmove(Buf, Buf + Bufb, Bufe - Bufb);
