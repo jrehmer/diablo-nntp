@@ -2,7 +2,9 @@ package e2e
 
 import (
 	"bufio"
+	"compress/flate"
 	"compress/zlib"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -132,6 +134,7 @@ func testTermInArticle(t *testing.T, shim string, tc termArticle) bool {
 	var mu sync.Mutex
 	stored := map[string]string{}
 	halfID, half := "", ""
+	var broken error // of the compressed stream; a cut one is allowed
 	have := func(id string) bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -139,6 +142,7 @@ func testTermInArticle(t *testing.T, shim string, tc termArticle) bool {
 		return ok
 	}
 	full, readOn, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(readOn) })
 	// slow: it stops reading once, in the middle of the first articles
 	serve := func(c net.Conn, slow bool) {
 		defer c.Close()
@@ -156,8 +160,18 @@ func testTermInArticle(t *testing.T, shim string, tc termArticle) bool {
 				<-readOn
 			}
 		}
+		read := func() (string, error) {
+			l, err := r.ReadString('\n')
+			var corrupt flate.CorruptInputError
+			if errors.As(err, &corrupt) || errors.Is(err, zlib.ErrChecksum) {
+				mu.Lock()
+				broken = err
+				mu.Unlock()
+			}
+			return l, err
+		}
 		for {
-			line, err := r.ReadString('\n')
+			line, err := read()
 			f := strings.Fields(line)
 			if err != nil || len(f) == 0 {
 				return
@@ -200,7 +214,7 @@ func testTermInArticle(t *testing.T, shim string, tc termArticle) bool {
 				}
 				var b strings.Builder
 				for {
-					l, err := r.ReadString('\n')
+					l, err := read()
 					if l == ".\r\n" {
 						break
 					}
@@ -235,6 +249,7 @@ func testTermInArticle(t *testing.T, shim string, tc termArticle) bool {
 		}
 	}
 	go func() { defer close(ended); accept(true) }()
+	t.Cleanup(func() { release(); <-ended }) // after the kill of startDnewslink()
 	args := append([]string{"-N", "1", "-S", "0", "-b", "out.S%05d",
 		"-h", "127.0.0.1", "-P", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port), "-t", "20", "-w", "1", "-T", "8192"},
 		strings.Fields(tc.args)...)
@@ -246,13 +261,19 @@ func testTermInArticle(t *testing.T, shim string, tc termArticle) bool {
 			t.Fatalf("%s: not after 20 s\n%s", what, out.String())
 		}
 	}
-	wait(full, "the peer stops reading")
+	select {
+	case <-done:
+		t.Fatalf("dnewslink ended before the signal\n%s", out.String())
+	case <-full:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("the peer did not stop reading in 20 s\n%s", out.String())
+	}
 	time.Sleep(700 * time.Millisecond) // the buffers fill up, dnewslink waits
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(300 * time.Millisecond)
-	close(readOn)
+	release()
 	wait(done, "the end of dnewslink")
 	wait(ended, "the end of the connection")
 	if code := cmd.ProcessState.ExitCode(); code != 0 {
@@ -284,6 +305,9 @@ func testTermInArticle(t *testing.T, shim string, tc termArticle) bool {
 	}
 	if halfID != "" && !strings.HasPrefix(want[halfID]+".\r\n", half) {
 		t.Errorf("something follows the first part of %s: %d octets, the last are %q", halfID, len(half), half[max(0, len(half)-60):])
+	}
+	if broken != nil {
+		t.Errorf("the compressed stream is broken: %v", broken)
 	}
 	t.Logf("%d articles at the peer, %d in the queue, %d octets of %s", len(stored), len(left), len(half), halfID)
 	mu.Unlock()
