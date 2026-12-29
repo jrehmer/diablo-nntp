@@ -645,3 +645,22 @@ func TestReaderDNSOverloadLoginWithLookup(t *testing.T) {
 	}
 	first.ExpectStatus(281, "AUTHINFO PASS that needs a lookup")
 }
+
+// TestReaderDNSOverloadOneWorker: with one DNS worker nobody can pass a slow lookup, so a client
+// whose name is known gets its 400 at once and is not queued until readerdnswait is over.
+func TestReaderDNSOverloadOneWorker(t *testing.T) {
+	s := startFloodReader(t, 10000, map[string]string{"readerdns": "1"})
+	s.Reader(t)
+	for i := range 3 {
+		dialWaiting(t, s.Addr, fmt.Sprintf("127.1.1.%d", i+1))
+	}
+	time.Sleep(3 * time.Second) // the lookup lasts so long already: it counts for the expected wait
+
+	start := time.Now()
+	if r := authBurst(t, s.Addr, 1)[0]; !strings.HasPrefix(r, "400") {
+		t.Errorf("client with a known name: got %q, want 400", r)
+	}
+	if d := time.Since(start); d > 1500*time.Millisecond {
+		t.Errorf("the 400 took %v, want 1.5 s at most", d)
+	}
+}
