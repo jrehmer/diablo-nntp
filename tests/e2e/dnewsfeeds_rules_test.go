@@ -8,6 +8,7 @@ package e2e
 import (
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -560,5 +561,54 @@ func TestFeederNoPrecomReject(t *testing.T) {
 			p.ExpectCmd(205, "QUIT")
 			q.ExpectCmd(205, "QUIT")
 		})
+	}
+}
+
+// TestDfeedtestMessageIDAndPath (D-714): dfeedtest matches a hashfeed label by the Message-ID of
+// -M or of the article of -a, and the alias and maxpath of a label by the Path of that article.
+// Fails before the fix: hashfeed takes an empty Message-ID, and the Path is the number of its
+// elements.
+func TestDfeedtestMessageIDAndPath(t *testing.T) {
+	mode := hashfeedModes[0]
+	s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: GlobalLabel +
+		outLabel("one", "    addgroup *\n    hashfeed 1/2\n") + outLabel("two", "    addgroup *\n    hashfeed 2/2\n") +
+		outLabel("short", "    addgroup *\n    maxpath 2\n")})
+	article := func(path, id, eol string) []string {
+		t.Helper()
+		cmd := exec.Command(filepath.Join(s.Bin, "dfeedtest"), "-a")
+		cmd.Dir = s.Dir
+		cmd.Env = append(os.Environ(), s.Env...)
+		cmd.Stdin = strings.NewReader(strings.Join([]string{"Path: " + path, "Newsgroups: e2e.test", "Message-ID: " + id, "", "body", ""}, eol))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("dfeedtest -a: %v\n%s", err, out)
+		}
+		var labels []string
+		for _, l := range strings.Split(string(out), "\n") {
+			if v, ok := strings.CutPrefix(l, "Matched: "); ok {
+				labels = append(labels, v)
+			}
+		}
+		slices.Sort(labels)
+		return labels
+	}
+	for i, id := range mode.messageIDs(2) {
+		bucket := []string{"one", "two"}[i]
+		out := s.Run(t, "dfeedtest", "-n", "e2e.test", "-M", id)
+		if other := []string{"two", "one"}[i]; !strings.Contains(out, "Matched: "+bucket+"\n") || strings.Contains(out, "Matched: "+other+"\n") {
+			t.Errorf("-M %s: want %s and not %s\n%s", id, bucket, other, out)
+		}
+		for _, eol := range []string{"\n", "\r\n"} {
+			for path, want := range map[string][]string{
+				"a!not-for-mail":         {bucket, "short"},
+				"a!b!not-for-mail":       {bucket},
+				"e2e.short!not-for-mail": {bucket},
+			} {
+				slices.Sort(want)
+				if got := article(path, id, eol); !slices.Equal(got, want) {
+					t.Errorf("-a, Path %s, %s, line end %q: matched %v, want %v", path, id, eol, got, want)
+				}
+			}
+		}
 	}
 }

@@ -1,0 +1,1 @@
+- dfeedtest: `hashfeed` labels are matched by the Message-ID of `-M` or `-a` now, and `-a` matches `alias`, `spamalias`, `minpath` and `maxpath` against the Path of the article. Before, it showed other labels than `diablo` would feed (D-714).
