@@ -664,3 +664,20 @@ func TestReaderDNSOverloadOneWorker(t *testing.T) {
 		t.Errorf("the 400 took %v, want 1.5 s at most", d)
 	}
 }
+
+// TestReaderDNSOverloadQueuedKnown: beside 20 waiting lookups 15 clients at once whose name is known
+// log in, and a waiting client whose name comes into the cache meanwhile is greeted.
+func TestReaderDNSOverloadQueuedKnown(t *testing.T) {
+	s := startFloodReader(t, 1500, map[string]string{"readerdns": "2", "readerdnsqueue": "20", "readerdnswait": "120"})
+	s.Reader(t)
+	for i := range 20 {
+		dialWaiting(t, s.Addr, fmt.Sprintf("127.1.1.%d", i+1))
+	}
+	again := dialWaiting(t, s.Addr, "127.1.1.1")
+	for i, r := range authBurst(t, s.Addr, 15) {
+		if !strings.HasPrefix(r, "281") {
+			t.Errorf("login %d of clients with a known name: got %q, want 281", i, r)
+		}
+	}
+	again.greeted(t)
+}
