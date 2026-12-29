@@ -691,9 +691,7 @@ func loginBesideLookup(t *testing.T) (*Site, func()) {
 	sh := buildDNSShim(t)
 	_, spool := spoolStore(t)
 	fifo := filepath.Join(t.TempDir(), "passwd")
-	if err := syscall.Mkfifo(fifo, 0o666); err != nil {
-		t.Fatal(err)
-	}
+	tlMkfifo(t, fifo)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: strings.Replace(floodAccess, "user fred\n    pass fredspass", "file "+fifo, 1),
 		Config: map[string]string{"readerdns": "2"}, Env: []string{"LD_PRELOAD=" + sh.so, "DSHIM_DELAY_MS=15000", "DSHIM_COUNT=" + sh.log}})
 	c := s.Reader(t)
