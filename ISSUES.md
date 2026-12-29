@@ -621,6 +621,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-694](#d-694-a-slow-overview-commit-ends-the-feed-connection) | Low | A slow overview commit ends the feed connection | fixed (this PR) |
 | [D-695](#d-695-overview-conversion-waits-for-the-disk-after-each-group) | Low | Overview conversion waits for the disk after each group | fixed (this PR) |
 | [D-700](#d-700-slow-name-lookups-keep-all-dns-workers-of-dreaderd-busy) | Medium | Slow name lookups keep all DNS workers of dreaderd busy | fixed (this PR) |
+| [D-751](#d-751-a-login-makes-the-expected-wait-for-a-name-lookup-look-shorter) | Low | A login makes the expected wait for a name lookup look shorter | fixed (this PR) |
 | [D-715](#d-715-on-zfs-on-linux-groups-can-disappear-from-the-active-file) | High | On ZFS on Linux groups can disappear from the active file | fixed (this PR) |
 | [D-704](#d-704-the-runner-of-the-e2e-suite-passes-when-its-plan-of-the-tests-fails) | Low | The runner of the e2e suite passes when its plan of the tests fails | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
@@ -3655,6 +3656,12 @@ A new client of dreaderd is looked up by one of the `readerdns` worker processes
 Triggering input: slow name lookups. Effect: known clients and logins wait, or are refused, while the lookups last. Crash: none. Effort: M.
 Fixed (this PR): with `readerdns` 2 or more, lookups are busy in at most all workers but one. Requests with a known name pass those that wait for a lookup, and the expected wait is worked out for each kind. They count only others like them against `readerdnsqueue`, so up to twice that many connections can wait. With `readerdns 1` no worker is reserved; a login that needs a lookup now counts as one in the expected wait. A login can still wait for a slow authentication backend.
 Tests: `TestReaderDNSOverloadFreeWorker`, `TestReaderDNSOverloadLoginWithLookup`, `TestReaderDNSOverloadOneWorker`, `TestReaderDNSOverloadQueuedKnown` (`tests/e2e/dnsoverload_test.go`).
+
+### D-751 A login makes the expected wait for a name lookup look shorter
+While name lookups are slow, `DnsReqMs()` (`dreaderd/main.c`) takes the age of the youngest request that a DNS worker is busy with into the expected wait. A login that has just begun counted too, so the wait for a lookup looked short, and new clients could wait up to `readerdnswait` seconds instead of getting their 400 at once. For a client with a known name only the age of the head of the queue was looked at, not that of the first one of its kind.
+Triggering input: slow name lookups and a login at the same time. Effect: a late 400. In another case, a client whose name left the DNS cache just before it was sent to a worker took the one that lookups leave free (D-700), or names that had left the cache still counted as known against `readerdnsqueue`. Crash: none. Effort: S.
+Fixed (this PR): the age of a login no longer counts when lookups have all their workers, the oldest request of the same kind counts, such a client waits as one that needs a lookup, and before a client is refused for the number of known names they are looked up in the cache again.
+Test: `TestReaderDNSOverloadLoginBesideLookup` (`tests/e2e/dnsoverload_test.go`).
 
 ### D-715 On ZFS on Linux groups can disappear from the active file
 On ZFS on Linux a page that one process brings into memory through `mmap()` while another one appends to it with `write()` can stay in the page cache with zeros over the new bytes (openzfs/zfs #14548). All programs read `dactive.kp` through a map, and `KPDBWriteMode()` (`lib/kpdb.c`) appends each new record to it. One record or several in the last page then turned into NUL bytes. The groups were gone for every program, and the next sort wrote the zeros to the disk.
