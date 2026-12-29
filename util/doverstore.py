@@ -188,13 +188,17 @@ def convert(args):
                 raise ValueError("could not close SQLite snapshot in rollback journal mode")
         # Sync the closed, checkpointed file and its directory before making
         # the snapshot visible. Then persist the new link in the parent.
-        with temporary.open("r+b") as snapshot:
-            os.fsync(snapshot.fileno())
-        source = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(source)
-        finally:
-            os.close(source)
+        for what, path, flags in (("the file", temporary, os.O_RDWR),
+                                  ("its scratch directory", scratch, os.O_RDONLY | os.O_DIRECTORY)):
+            descriptor = os.open(path, flags)
+            try:
+                os.fsync(descriptor)
+            except OSError as error:
+                raise OSError(error.errno,
+                              f"no snapshot published at {target}. Could not sync {what}: "
+                              f"{error.strerror}") from error
+            finally:
+                os.close(descriptor)
         check_destination(target)
         directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:

@@ -25,7 +25,7 @@ class PublicationTest(unittest.TestCase):
             root = Path(scratch)
             target = root / "overview.sqlite"
             args = SimpleNamespace(as_of=123, database=target, group_root=root / "group")
-            for fail in (1, 2):
+            for fail, what in ((1, "the file"), (2, "its scratch directory")):
                 seen = []
 
                 def sync(fd):
@@ -36,10 +36,11 @@ class PublicationTest(unittest.TestCase):
 
                 with patch("doverstore.native_stream", return_value=closing(BytesIO(b"Z\n"))), \
                      patch("doverstore.os.fsync", side_effect=sync):
-                    with self.assertRaisesRegex(OSError, "sync failed"):
+                    with self.assertRaisesRegex(OSError, rf"no snapshot published at .*overview\.sqlite\. "
+                                                         rf"Could not sync {what}: sync failed"):
                         convert(args)
                 self.assertEqual(seen, [stat.S_IFREG, stat.S_IFDIR][:fail])
-                self.assertFalse(target.exists())
+                self.assertEqual(list(root.iterdir()), [])
 
     def test_directory_sync_failure_reports_published_snapshot(self):
         with tempfile.TemporaryDirectory() as scratch:
