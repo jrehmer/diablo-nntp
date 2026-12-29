@@ -225,7 +225,23 @@ setServerClosedRemovals(ForkDesc *desc)
 
     if ((conn = desc->d_Data) != NULL) {
 	if (conn->co_Flags & COF_MAYCLOSESRV) {
-	    NNServerTerminate(conn);
+	    ServReq *sreq = conn->co_SReq;
+
+	    if (sreq != NULL && sreq->sr_CConn != NULL && sreq->sr_SpoolOutput) {
+		/*
+		 * A part of the article is out, closing now would cut it:
+		 * NNServerIdle() closes after the reply.  Flag T, at most
+		 * 60 seconds from now, ends one that does not come.
+		 */
+		int left = time(NULL) - sreq->sr_SentTime + 60;
+
+		if (conn->co_Desc->d_Timeout == 0 || conn->co_Desc->d_Timeout > left)
+		    conn->co_Desc->d_Timeout = left;
+		conn->co_Flags |= COF_BROKEN;
+		conn->co_Desc->d_Count = THREAD_LIMSIZE;	/* no new request */
+	    } else {
+		NNServerTerminate(conn);
+	    }
 	}
     }
 }

@@ -1914,3 +1914,4 @@ TestWireBareLFSeparatorFraming 0.10
 TestXclientAddrFamilies 0.01
 TestXzverHalfCloseFreesState 59.54
 TestXzverReply 0.06
+TestReaderSpoolServerRemovedMidArticle 10.79

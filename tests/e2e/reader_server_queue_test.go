@@ -6,7 +6,11 @@ package e2e
 
 import (
 	"fmt"
+	"io"
 	"net"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -511,5 +515,86 @@ func TestReaderExitRefusesNothing(t *testing.T) {
 		} else if isTimeout(err) {
 			t.Errorf("client %d: the connection was not closed: %v", i+1, err)
 		}
+	}
+}
+
+// halfServer is a spool server that answers ARTICLE with the status line, the header and the
+// first body line, then waits: send sends the next part of the reply; after the end of the reply,
+// or after an empty part, it reads commands again.
+func halfServer(t *testing.T) (*fakeserver.Server, func(part string)) {
+	t.Helper()
+	parts := make(chan string, 4)
+	srv := fakeserver.New(t, fakeserver.Options{Deadline: 90 * time.Second, Handler: func(c *fakeserver.Conn) {
+		for {
+			line, err := c.ReadLine()
+			if err != nil {
+				return
+			}
+			f := strings.Fields(line)
+			if len(f) < 2 || !strings.EqualFold(f[0], "article") {
+				io.WriteString(c.Raw(), "500 unknown command\r\n")
+				continue
+			}
+			io.WriteString(c.Raw(), "220 0 article "+f[1]+"\r\nPath: a!b\r\nNewsgroups: e2e.test\r\nMessage-ID: "+f[1]+"\r\n\r\nfirst half\r\n")
+			for part := range parts {
+				io.WriteString(c.Raw(), part)
+				if part == "" || strings.HasSuffix(part, "\r\n.\r\n") {
+					break
+				}
+			}
+		}
+	}})
+	t.Cleanup(func() { close(parts) }) // before the server is stopped
+	return srv, func(part string) { parts <- part }
+}
+
+// TestReaderSpoolServerRemovedMidArticle (D-719): a server taken out of dserver.hosts while an
+// article came from it was closed at once, and the client got a part of the article with the
+// "spool server died" line. The client must get the whole article, the next request must go to
+// the other server, and the connection to the removed one must be closed after the article.
+// A removed server that does not go on with the article is closed all the same: the test puts
+// the clock of dreaderd past the 60 seconds it has.
+func TestReaderSpoolServerRemovedMidArticle(t *testing.T) {
+	for _, hangs := range []bool{false, true} {
+		t.Run(map[bool]string{false: "article ends", true: "server hangs"}[hangs], func(t *testing.T) {
+			env, set := filterShim(t)
+			old, send := halfServer(t)
+			next := prioServer(t, "127.0.0.2", true, func() {})
+			s := NewReaderSite(t, ReaderOptions{Spool: old, Env: env})
+			c := s.Reader(t)
+			c.ExpectCmd(220, "ARTICLE %s", msgID(t)) // the reply has begun
+
+			hosts := filepath.Join(s.Dir, "dserver.hosts")
+			s.WriteFile(t, "dserver.hosts", fmt.Sprintf("127.0.0.2\ts1p%d\n", next.Port()))
+			// old enough to be read, and another time than that of the file as loaded
+			mtime := time.Now().Add(-10 * time.Second)
+			if err := os.Chtimes(hosts, mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+			defer keepBusy(t, s)()
+			// the new server is connected: the pass over the changed file is over
+			testkit.WaitFor(t, 40*time.Second, "the new server to be connected", func() bool { return next.Count("MODE") > 0 })
+
+			other := s.Reader(t)
+			other.MustSend("ARTICLE " + msgID(t) + "\r\n")
+			statusIn(t, other, 10*time.Second, 220, "the next ARTICLE, while the removed server still sends")
+
+			want := []string{"first half", "second half"}
+			if hangs {
+				// no end, but one more line: dreaderd looks at its limit when it has read it
+				set("wall", 120)
+				send("second half\r\n")
+				send("")
+				want = append(want, "(spool server died prior to completion of the article dump)")
+			} else {
+				send("second half\r\n.\r\n")
+			}
+			got := c.ReadDotLines()
+			if i := slices.Index(got, ""); i < 0 || !slices.Equal(got[i+1:], want) {
+				t.Errorf("ARTICLE from the removed server: %q, want the body %q", got, want)
+			}
+			old.WaitClosed(t, 1, 10*time.Second)
+			c.ExpectCmd(111, "DATE")
+		})
 	}
 }
