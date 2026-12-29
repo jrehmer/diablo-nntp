@@ -1,0 +1,1 @@
+- diablo: when an outgoing queue file cannot be opened (wrong owner, full disk, too low a limit of open files), the log line now also says that the articles of this feed are lost until the next flush (`dicmd flush`, dspoolout). Nothing is kept for them, as before: correct the cause, flush, and queue the missed articles with `diloadfromspool -Q` and drequeue (D-710).
