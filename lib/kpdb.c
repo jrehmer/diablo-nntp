@@ -951,6 +951,32 @@ KPDBDeleteTornLine(KPDB *kpdb, off_t nl)
     }
 }
 
+/*
+ * KPDBTouchTail() - map the last page of the file (end is its size) and read
+ *		it, for an append into that page.  On ZFS on Linux a page that
+ *		another process faults in during the write can stay in the page
+ *		cache with zeros over the new record, for every reader and for
+ *		the next sort, which writes them to disk (openzfs/zfs #14548).
+ *		A page that is there before the write is updated by it (D-715).
+ *		No full guarantee: a fault that began during the append before
+ *		this one and ends late could still leave its zeros.
+ *		Unmapped after the write.  Without a map the append goes on.
+ */
+static char *
+KPDBTouchTail(KPDB *kpdb, int end)
+{
+    char *p = NULL;
+#if defined(__linux__)
+    int n = end % getpagesize();
+
+    if (n != 0)
+	p = xmap(NULL, n, PROT_READ, MAP_SHARED, kpdb->kp_Fd, end - n);
+    if (p != NULL)
+	(void)*(volatile char *)p;
+#endif
+    return(p);
+}
+
 static int KPDBWriteMode(KPDB *kpdb, const char *key, const char *tok, const char *data, int lockMe, int createOnly, const char *fields);
 
 int
@@ -1137,6 +1163,7 @@ again:
 	char oldAstr[8];
 	char oldCstr[8];
 	int nlockoff;
+	char *tail;
 	const char *failedOp = NULL;
 	int writeError = 0;
 
@@ -1205,6 +1232,7 @@ again:
 	    KPDBCheckSize(kpdb, endoff, 0);
 	    nlockoff = (int)endoff;
 	}
+	tail = KPDBTouchTail(kpdb, nlockoff);
 	/*
 	 * A crash can leave a torn record or a block of NULs at the end of
 	 * the file.  A record appended right behind it would share its line
@@ -1219,6 +1247,8 @@ again:
 		if (KPDBWriteAt(kpdb->kp_Fd, "\n", 1, nlockoff) < 0)
 		    KPDBFatalIO(kpdb, "tail repair");
 		++nlockoff;
+		if (tail == NULL)	/* the newline began a new page */
+		    tail = KPDBTouchTail(kpdb, nlockoff);
 	    }
 	}
 	if (hflock(kpdb->kp_Fd, nlockoff, XLOCK_EX|XLOCK_NB) < 0) {
@@ -1288,6 +1318,9 @@ again:
 	    if (failedOp)
 		goto append_failed;
 	}
+
+	if (tail != NULL)
+	    xunmap(tail, 1);
 
 	/* Publish the new record only once its contents are complete. */
 	if (KPDBWriteAt(kpdb->kp_Fd, astr, 8, A_OFF) < 0) {

@@ -621,6 +621,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-694](#d-694-a-slow-overview-commit-ends-the-feed-connection) | Low | A slow overview commit ends the feed connection | fixed (this PR) |
 | [D-695](#d-695-overview-conversion-waits-for-the-disk-after-each-group) | Low | Overview conversion waits for the disk after each group | fixed (this PR) |
 | [D-700](#d-700-slow-name-lookups-keep-all-dns-workers-of-dreaderd-busy) | Medium | Slow name lookups keep all DNS workers of dreaderd busy | fixed (this PR) |
+| [D-715](#d-715-on-zfs-on-linux-groups-can-disappear-from-the-active-file) | High | On ZFS on Linux groups can disappear from the active file | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3653,6 +3654,19 @@ A new client of dreaderd is looked up by one of the `readerdns` worker processes
 Triggering input: slow name lookups. Effect: known clients and logins wait, or are refused, while the lookups last. Crash: none. Effort: M.
 Fixed (this PR): with `readerdns` 2 or more, lookups are busy in at most all workers but one. Requests with a known name pass those that wait for a lookup, and the expected wait is worked out for each kind. With `readerdns 1` no worker is reserved; a login that needs a lookup now counts as one in the expected wait. A login can still wait for a slow authentication backend.
 Tests: `TestReaderDNSOverloadFreeWorker`, `TestReaderDNSOverloadLoginWithLookup`, `TestReaderDNSOverloadOneWorker`, `TestReaderDNSOverloadQueuedKnown` (`tests/e2e/dnsoverload_test.go`).
+
+### D-715 On ZFS on Linux groups can disappear from the active file
+On ZFS on Linux a page that one process brings into memory through `mmap()` while another one appends to it with `write()` can stay in the page cache with zeros over the new bytes (openzfs/zfs #14548). All programs read `dactive.kp` through a map, and `KPDBWriteMode()` (`lib/kpdb.c`) appends each new record to it. One record or several in the last page then turned into NUL bytes. The groups were gone for every program, and the next sort wrote the zeros to the disk.
+Triggering input: a record is added (a new group, a new description, a first CTS, LMTS, ITER or NX) while another process looks up a group or lists the file. Who: `dsyncgroups`, `dgrpctl`, `dkp`, the control messages that the site allows, and `diablo` and `dreaderd` themselves (a group that they add, the first NX, the first ITER); nobody can choose the moment. Conditions: ZFS on Linux; it needs bad luck, and was not seen on a machine with one CPU. Effect: groups are missing, or come back without their last article number, so that their numbers begin again. Crash: none. Effort: S.
+Fixed (this PR): the writer maps the last page and reads it before the append. The page is in the cache then, and the write updates it.
+Check: `tr -dc '\000' < dactive.kp | wc -c` prints 0 for a good file. Repair of a damaged file (this update does not do it):
+1. Stop diablo, dreaderd and all cron jobs that use the file, and keep them stopped. Run no `dkp` command: a program that opens the file can sort it, and a sort writes the NUL bytes to the disk.
+2. If no sort has run since the damage, the right bytes are still on the disk, and clearing the page cache can bring them back. As root: `sync; echo 1 > /proc/sys/vm/drop_caches`. Check again. If it still prints more than 0, reboot without starting the programs, and check once more.
+3. Copy the file. Compare its groups with an older copy, also when the check prints 0 now: a trim (`dkp -t`, also in `biweekly.atrim`) can have removed NUL bytes together with groups. `dkp -r dactive.kp <group>` shows a record, or `<not found>`.
+4. Take missing groups from the older copy and correct their numbers. `NE` must not be lower than the newest article of the group. On a feeder that numbers the articles (`active on`), `NX` must not be lower than the last number it has given out; add `NX` if the older copy has none. Never lower either of them. A group that was added again meanwhile and began at 1 needs the same.
+5. Start the programs.
+
+Test: `TestKPDBAppendPagePresent` (`tests/e2e/kpdb_append_page_linux_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
