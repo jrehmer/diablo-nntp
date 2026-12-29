@@ -125,9 +125,13 @@ the server is running.
 argument.
 .PP
 .B dumphist
-\- asks the parent diablo process to call the configured dumphist program
-in a blocking manner.  New connections are not accepted and articles are not
-written to history for the duration of the program run.  This is intended to
+\- asks the parent diablo process to run the configured dumphist program.
+The server goes on with its work while the program runs, and
+.B dicmd
+returns when it has ended.  A second
+.B dumphist
+is refused while one runs, and an exit of the server waits for the program.
+This is intended to
 help those with memory filesystems for history make periodic history file
 snapshots without a lot of extra pausing and scripting.
 .PP

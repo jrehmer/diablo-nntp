@@ -1,0 +1,1 @@
+- `diablo`: `dicmd dumphist` no longer stops the feeder while the dumphist program runs. New peers, feeds and other `dicmd` commands are served meanwhile, and `dicmd dumphist` still returns when the program has ended. A second `dicmd dumphist` is answered "400 dumphist is already running" while one runs, and `dicmd exit` waits for the program as before (D-703).

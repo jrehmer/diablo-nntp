@@ -95,6 +95,7 @@ void DoSession(int fd, int count);
 void LogSession(void);
 void LogSession2(void);
 void DoCommand(int ufd);
+static void DumpHistEnded(int status);
 void DoFeedNotify(FILE *fo, char *info);
 void DoListNotify(FILE *fo, char *l);
 void DoStats(FILE *fo, int dt, int raw);
@@ -187,6 +188,7 @@ int	ReadOnlyCxn = 0;		/* Read-only client connection */
 int	ReadOnlyMode = 0;		/* Server switched to RO mode */
 pid_t	HostCachePid = 0;
 int	HostCacheFailed = 0;	/* exit status of the last rebuild */
+static pid_t DumpHistPid = 0;	/* runs "dicmd dumphist" */
 time_t	SpoolAllocTime = 0;
 
 FILE	*PathFd = NULL;
@@ -1092,7 +1094,8 @@ DiabloServer(int lfd)
      * Main Loop
      */
 
-    while (NumForks || Exiting == 0) {
+    /* an exit waits for a dumphist too: a shutdown may count on its copy */
+    while (NumForks || DumpHistPid || Exiting == 0) {
 	fd_set rfds = RFds;
 	int i;
 	int n;
@@ -1173,6 +1176,10 @@ DiabloServer(int lfd)
 		if (pid == HostCachePid) {
 		    HostCachePid = 0;
 		    HostCacheFailed = status;
+		    continue;
+		}
+		if (pid == DumpHistPid) {
+		    DumpHistEnded(status);
 		    continue;
 		}
 
@@ -5547,6 +5554,39 @@ DoStats(FILE *fo, int dt, int raw)
 
 #define DICMD_TIMEOUT	5	/* seconds to wait for a command */
 
+static void
+DumpHistEnded(int status)
+{
+    DumpHistPid = 0;
+    if (status != 0)
+	logit(LOG_ERR, "dumphist %s failed", PatDbExpand(DumpHistPat));
+}
+
+/*
+ * The child of "dicmd dumphist": the copy can take minutes, and the master
+ * must go on with its work meanwhile.  It keeps only the dicmd connection
+ * and ends the reply when the program is done, so dicmd returns then, as
+ * before.  Listen sockets and session pipes must not stay open here.
+ */
+static void
+RunDumpHist(const char *prog, int cfd)
+{
+    int fd;
+    int r;
+
+    /* the master's handlers would signal its sessions from here */
+    signal(SIGHUP, SIG_DFL);
+    signal(SIGINT, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+    for (fd = 3; fd < MAXFDS; ++fd) {
+	if (fd != cfd)
+	    close(fd);
+    }
+    r = system(prog);
+    send(cfd, ".\n", 2, 0);
+    _exit(r != 0);
+}
+
 void
 DoCommand(int ufd)
 {
@@ -5743,14 +5783,30 @@ DoCommand(int ufd)
 			fprintf(fo, "200 Debugging turned off\n");
 		    }
 		} else if (strcmp(s1, "dumphist") == 0) {
-		    /* There's a better way to do this JG200103050847 */
-		    const char *f1 = PatDbExpand(DumpHistPat);
+		    const char *f1;
+		    int status;
 
-		    if (f1 && (strcmp(f1, "NONE") != 0)) {
-			if (system(f1) != 0)
-			    logit(LOG_ERR, "dumphist %s failed", f1);
-		    } else {
+		    /* one that just ended may not be reaped yet */
+		    if (DumpHistPid > 0 &&
+			waitpid(DumpHistPid, &status, WNOHANG) == DumpHistPid)
+			DumpHistEnded(status);
+		    f1 = PatDbExpand(DumpHistPat);
+
+		    if (f1 == NULL || strcmp(f1, "NONE") == 0) {
 			fprintf(fo, "400 No dumphist program configured\n");
+		    } else if (DumpHistPid > 0) {
+			fprintf(fo, "400 dumphist is already running\n");
+		    } else {
+			fflush(fo);
+			DumpHistPid = fork();
+			if (DumpHistPid == 0)
+			    RunDumpHist(f1, fileno(fo));
+			if (DumpHistPid > 0)
+			    break;	/* the child sends the "." */
+			DumpHistPid = 0;
+			logit(LOG_ERR, "dumphist %s: fork failed: %s", f1,
+							strerror(errno));
+			fprintf(fo, "400 dumphist: fork failed\n");
 		    }
 		} else if (strcmp(s1, "config") == 0) {
 		    if (s2 != NULL) {

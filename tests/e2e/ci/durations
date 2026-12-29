@@ -507,6 +507,7 @@ TestDicmdConfig 0.04
 TestDicmdConfigInternalFilter 0.15
 TestDicmdConfigRejectArtsWithBareCR 0.03
 TestDicmdDescriptor0 0.15
+TestDicmdDumphistBackground 11.09
 TestDicmdIdle 14.00
 TestDicmdLongLine 0.03
 TestDicmdWaitingBehindFlush 0.09
