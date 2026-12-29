@@ -533,3 +533,32 @@ func TestDnewsfeedsArttypesLines(t *testing.T) {
 		})
 	}
 }
+
+// TestFeederNoPrecomReject (D-713): a second connection that offers a Message-ID which the first
+// one is about to send is told to try later (431), also with "noprecomreject" in the label, or
+// there or in its groupdef over "precomreject" in GLOBAL; "precomreject" refuses it (438). Fails
+// before the fix: "noprecomreject" refuses it too.
+func TestFeederNoPrecomReject(t *testing.T) {
+	const yes = "label GLOBAL\n    precomreject\nend\n"
+	for _, c := range []struct {
+		name, global, opts, defs string
+		want                     int
+	}{
+		{"not set", GlobalLabel, "", "", 431},
+		{"precomreject", GlobalLabel, "    precomreject\n", "", 438},
+		{"noprecomreject", GlobalLabel, "    noprecomreject\n", "", 431},
+		{"over GLOBAL", yes, "    noprecomreject\n", "", 431},
+		{"in a groupdef", GlobalLabel, "    groupref N\n", "groupdef N\n    noprecomreject\nend\n", 431},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{Newsfeeds: c.global + c.defs +
+				"label peer\n    inhost " + PeerIP + "\n    alias e2e.peer\n    addgroup *\n" + c.opts + "end\n"})
+			id := msgID(t)
+			p, q := s.Peer(t), s.Peer(t)
+			p.ExpectCmd(238, "CHECK %s", id)
+			q.ExpectCmd(c.want, "CHECK %s", id)
+			p.ExpectCmd(205, "QUIT")
+			q.ExpectCmd(205, "QUIT")
+		})
+	}
+}

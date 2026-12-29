@@ -1079,7 +1079,7 @@ FeedPrecommitReject(const char *hlabel)
     }
 
     if (feed)
-	return feed->nf_PrecommitReject;
+	return feed->nf_PrecommitReject > 0;	/* -1: noprecomreject (D-713) */
     else
 	return 0;
 }
