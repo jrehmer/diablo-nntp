@@ -3684,7 +3684,7 @@ Tests: `TestDspooloutSequenceFile`, `TestDspooloutNoDnewslink` (`tests/e2e/dspoo
 
 ### D-702 dexpire removes nothing on a FreeBSD disk that is more than full
 On FreeBSD `statfs()` gives the free blocks for users (`f_bavail`) as a signed number, and on UFS it goes below 0 once root has written into the reserve of the file system (`df` shows a negative "Avail"). `freeSpaceOn()` (`util/dexpire.c:1729` at main d89f4fc52) returned the negative number, and since D-156 a value below 0 means that the free space is unknown: dexpire said so, removed nothing for `minfree` and exited with 0.
-Triggering input: a spool on a UFS file system that a root process writes to as well (syslog, cron), and that is full. Who: nobody on purpose, the feed fills the disk. Effect: every run of dexpire removes nothing just when it is needed most, and the feeder refuses articles until the admin makes room by hand. Crash: none. On Linux, NetBSD and illumos the number is unsigned. Effort: S.
+Triggering input: a spool on a UFS file system that a root process writes to as well (syslog, cron), and that is full. Who: nobody on purpose, the feed fills the disk. Effect: every run of dexpire removes nothing for `minfree` just when it is needed most, and the feeder refuses articles until the admin makes room by hand. Crash: none. On Linux, NetBSD and illumos the number is unsigned. Effort: S.
 Fixed (this PR): the negative number is used as it is, so the space that is missing counts too where dexpire works out the free space itself (`expiremethod dirsize`, `maxsize`, `-z`, `-n`). Unknown has a value of its own.
 Tests: the cases `space_negative` and `space_negative_dirsize` in `TestDexpireMinFreeFilesNoInodeCount`, on FreeBSD only.
 
