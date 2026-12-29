@@ -7,6 +7,7 @@ package e2e
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	testkit "github.com/go-while/nntp-testkit"
 	"net"
@@ -683,10 +684,10 @@ func TestReaderDNSOverloadQueuedKnown(t *testing.T) {
 	again.greeted(t)
 }
 
-// TestReaderDNSOverloadLoginBesideLookup: two DNS workers, one busy with a slow lookup and one with
-// a login (its password file is a pipe that nobody writes to). A client that needs a lookup gets
-// its 400 at once: how long the lookup lasts already counts beside the login too.
-func TestReaderDNSOverloadLoginBesideLookup(t *testing.T) {
+// loginBesideLookup starts dreaderd with two DNS workers, one of them busy with the lookup of
+// 127.1.1.1. The function it returns keeps the other one busy with a login: its password file is a
+// pipe that stays empty.
+func loginBesideLookup(t *testing.T) (*Site, func()) {
 	sh := buildDNSShim(t)
 	_, spool := spoolStore(t)
 	fifo := filepath.Join(t.TempDir(), "passwd")
@@ -694,22 +695,52 @@ func TestReaderDNSOverloadLoginBesideLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: strings.Replace(floodAccess, "user fred\n    pass fredspass", "file "+fifo, 1),
-		Config: map[string]string{"readerdns": "2"}, Env: []string{"LD_PRELOAD=" + sh.so, "DSHIM_DELAY_MS=15000"}})
+		Config: map[string]string{"readerdns": "2"}, Env: []string{"LD_PRELOAD=" + sh.so, "DSHIM_DELAY_MS=15000", "DSHIM_COUNT=" + sh.log}})
 	c := s.Reader(t)
 	c.ExpectCmd(381, "AUTHINFO USER fred")
 	dialWaiting(t, s.Addr, "127.1.1.1")
-	time.Sleep(3 * time.Second) // more than half of readerdnswait
-	c.MustSend("AUTHINFO PASS fredspass\r\n")
-	t.Cleanup(func() { // ends the login
-		if f, err := os.OpenFile(fifo, os.O_RDWR, 0); err == nil {
-			f.Close()
-		}
-	})
-	time.Sleep(300 * time.Millisecond)
-
-	next := dialWaiting(t, s.Addr, "127.1.1.2")
-	next.nc.SetReadDeadline(time.Now().Add(time.Second))
-	if l, err := next.br.ReadString('\n'); !strings.HasPrefix(l, "400") {
-		t.Errorf("client that needs a lookup: %q (%v), want a 400 at once", l, err)
+	testkit.WaitFor(t, 5*time.Second, "the slow lookup to start", func() bool { return sh.lookups("127.1.1.1") > 0 })
+	return s, func() {
+		c.MustSend("AUTHINFO PASS fredspass\r\n")
+		// The pipe can be opened for writing only once the login reads it.
+		testkit.WaitFor(t, 5*time.Second, "the login to open the password file", func() bool {
+			w, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+			if err == nil {
+				t.Cleanup(func() { w.Close() }) // ends the login
+			} else if !errors.Is(err, syscall.ENXIO) {
+				t.Fatal(err)
+			}
+			return err == nil
+		})
 	}
+}
+
+// busyAtOnce checks that a new client from ip gets its 400 within a second.
+func busyAtOnce(t *testing.T, s *Site, ip string) {
+	t.Helper()
+	w := dialWaiting(t, s.Addr, ip)
+	w.nc.SetReadDeadline(time.Now().Add(time.Second))
+	if l, err := w.br.ReadString('\n'); err != nil || !strings.HasPrefix(l, "400 ") {
+		t.Errorf("client from %s: %q (%v), want a 400 at once", ip, l, err)
+	}
+}
+
+// TestReaderDNSOverloadLoginBesideLookup (D-751): a login has just begun beside a slow lookup. A
+// client that needs a lookup gets its 400 at once: the age of the lookup counts, not that of the login.
+func TestReaderDNSOverloadLoginBesideLookup(t *testing.T) {
+	s, login := loginBesideLookup(t)
+	time.Sleep(3 * time.Second) // more than half of readerdnswait
+	login()
+	busyAtOnce(t, s, "127.1.1.2")
+}
+
+// TestReaderDNSOverloadKnownAge (D-751): both workers are busy, and a client with a known name has
+// waited 3 s behind one that needs a lookup. The next one with a known name gets its 400 at once.
+func TestReaderDNSOverloadKnownAge(t *testing.T) {
+	s, login := loginBesideLookup(t)
+	dialWaiting(t, s.Addr, "127.1.1.2")
+	login()
+	dialWaiting(t, s.Addr, "127.0.0.1")
+	time.Sleep(3 * time.Second) // more than half of readerdnswait
+	busyAtOnce(t, s, "127.0.0.1")
 }

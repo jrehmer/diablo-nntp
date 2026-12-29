@@ -2655,14 +2655,21 @@ DnsQAdmit(int fd, int known)
 	return(DQR_NOWORKER);
     if (fd >= DnsQFdCap)
 	return(DQR_FDS);
-    /* DnsQDispatch() may not have come to all of them */
-    if (pass && DnsQNew.ql_Known >= DOpts.ReaderDnsQueue) {
+    /* A change of kind cannot make room at the total limit. */
+    if (DnsQNew.ql_Len >= 2 * DOpts.ReaderDnsQueue)
+	return(DQR_FULL);
+    /*
+     * Dispatch may have stopped before reaching an expired entry.
+     * Refresh for both the count and the age of the first known client.
+     * A younger head means nobody can be too old.
+     */
+    if (pass && (DnsQNew.ql_Known >= DOpts.ReaderDnsQueue ||
+	    (DnsQNew.ql_Head != NULL && now - DnsQNew.ql_Head->dq_When >
+		DOpts.ReaderDnsWait * 500.0))) {
 	for (dq = DnsQNew.ql_Head; dq != NULL; dq = dq->dq_Next)
 	    DnsQRefresh(&DnsQNew, dq);
     }
-    /* a name can leave the DNS cache while its connection keeps its place */
-    if (DnsQNew.ql_Len >= 2 * DOpts.ReaderDnsQueue ||
-	    (pass ? DnsQNew.ql_Known : DnsQNew.ql_Len) >= DOpts.ReaderDnsQueue)
+    if ((pass ? DnsQNew.ql_Known : DnsQNew.ql_Len) >= DOpts.ReaderDnsQueue)
 	return(DQR_FULL);
     DnsReqMs(now, &lookup, &kms);
     if (pass)
@@ -2785,6 +2792,8 @@ SendDns(int fd, struct sockaddr_in *rsin, DnsRes *dres)
 			known && DnsQAuth.ql_Known == 0) &&
 		TrySendDns(fd, rsin, dres))
 	    return;
+	if (known)
+	    known = DnsKnown(dres, rsin);
 	if (fd >= DnsQAuthFdCap) {
 	    DnsRefuseLog(DQR_FDS);
 	    DnsTooBusy(fd);
@@ -2804,6 +2813,9 @@ SendDns(int fd, struct sockaddr_in *rsin, DnsRes *dres)
 		    known && DnsQAuth.ql_Known + DnsQNew.ql_Known == 0) &&
 	    TrySendDns(fd, rsin, dres))
 	return;
+    /* TrySendDns() can have found that the cached name expired. */
+    if (known)
+	known = DnsKnown(dres, rsin);
     if ((r = DnsQAdmit(fd, known)) != 0)
 	DnsRefuseNew(fd, r);
     else if (!DnsQAdd(&DnsQNew, fd, rsin, dres, known))
@@ -2894,7 +2906,8 @@ DnsQTrim(double now)
 }
 
 /*
- * Hand queued requests to free workers.  Returns 0 when a worker ran out.
+ * Hand queued requests to free workers.  Returns 0 when TrySendDns() did not
+ * take one: mostly there is no free worker.
  * Requests that must leave the last worker free (DnsLookupFree()) keep their
  * place and do not hold up the others.
  */
@@ -2929,7 +2942,7 @@ DnsQDispatch(DnsQList *ql)
 				dq->dq_HasRes ? &dq->dq_Res : NULL)) {
 	    DnsQRemove(ql, pdq);
 	} else {
-	    return(0);		/* no free worker; keep the order */
+	    return(0);		/* keep the order */
 	}
     }
     return(1);
