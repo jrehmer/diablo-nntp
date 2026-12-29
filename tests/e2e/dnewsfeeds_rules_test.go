@@ -487,3 +487,25 @@ func TestDnewsfeedsGrouprefSelf(t *testing.T) {
 		})
 	}
 }
+
+// TestDnewsfeedsGroupdefGlobalSpamalias (D-711): "spamalias" in "groupdef GLOBAL", the form that
+// samples/dnewsfeeds shows, keeps an article with that site or user at the end of its Path from
+// every label, also when the groupdef takes it from another groupdef or stands beside a label
+// GLOBAL. Fails before the fix: the label is fed.
+func TestDnewsfeedsGroupdefGlobalSpamalias(t *testing.T) {
+	for _, c := range []struct{ name, global string }{
+		{"groupdef", "groupdef GLOBAL\n    spamalias spam.example\nend\n"},
+		{"groupref in the groupdef", "groupdef SPAM\n    spamalias spam.example\nend\ngroupdef GLOBAL\n    groupref SPAM\nend\n"},
+		{"beside label GLOBAL", GlobalLabel + "groupdef GLOBAL\n    spamalias spam.example\nend\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: c.global + outLabel("out", "    addgroup *\n")})
+			if got := matched(t, s, "e2e.test", 100, "a!spam.example!x"); len(got) != 0 {
+				t.Errorf("Path through spam.example: matched %v, want none", got)
+			}
+			if got := matched(t, s, "e2e.test", 100, "a!good.example!x"); !slices.Equal(got, []string{"out"}) {
+				t.Errorf("other Path: matched %v, want [out]", got)
+			}
+		})
+	}
+}
