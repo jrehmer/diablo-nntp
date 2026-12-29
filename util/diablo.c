@@ -1070,7 +1070,8 @@ DiabloServer(int lfd)
     {
 	struct stat st;
 
-	HostCachePid = LoadHostAccess(time(NULL), 1, DOpts.HostCacheRebuildTime, lfd, ufd);
+	HostCachePid = LoadHostAccess(time(NULL), 1,
+			DOpts.HostCacheRebuildTime, lfd, ufd, &RFds);
 	if (stat(PatDbExpand(DHostsCachePat), &st) < 0) {
 	    int status = -1;	/* no child, or its status is not known */
 
@@ -1140,7 +1141,7 @@ DiabloServer(int lfd)
 	if (HostCachePid == 0)
 	    HostCachePid = LoadHostAccess(t, 0,
 		(HostCacheFailed && DOpts.HostCacheRebuildTime > 60) ?
-					60 : DOpts.HostCacheRebuildTime, lfd, ufd);
+					60 : DOpts.HostCacheRebuildTime, lfd, ufd, &RFds);
 
 	n = select(MaxFds, &rfds, NULL, NULL, &tv);
 

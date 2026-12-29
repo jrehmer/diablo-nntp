@@ -10,7 +10,7 @@
 
 #include "defs.h"
 
-Prototype int LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd);
+Prototype int LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd, const fd_set *sfds);
 Prototype char *Authenticate(int fd, struct sockaddr *res, char *ipst, char *label);
 Prototype void DumpHostCache(const char *fname);
 
@@ -69,7 +69,8 @@ void loadDnewsFeeds(FILE *fo, int t, int *count);
  */
 
 int
-LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd)
+LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd,
+	const fd_set *sfds)
 {
     struct stat st = { 0 };
     pid_t pid;
@@ -144,6 +145,18 @@ LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd)
 	    close(lfd);
 	if (ufd >= 0)
 	    close(ufd);
+	/*
+	 * Nor the read ends of the session pipes: with the master gone, a
+	 * session must get an error when it writes a queue line.
+	 */
+	if (sfds != NULL) {
+	    int i;
+
+	    for (i = 0; i < FD_SETSIZE; ++i) {
+		if (FD_ISSET(i, sfds) && i != lfd && i != ufd)
+		    close(i);
+	    }
+	}
 
 	if ((lockfd = open(PatDbExpand(DHostsLockPat), O_RDWR|O_CREAT, 0644)) < 0) {
 	    if (t != 0)
