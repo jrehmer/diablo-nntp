@@ -1,0 +1,1 @@
+- diablo: when the main process is killed or crashes, a feed connection ends at the next article it stores. Before this change some connections went on taking articles for as long as their pipe had room (some hundred articles): these were in the history but in no outgoing queue, so the peers fed by this server did not get them (D-709).

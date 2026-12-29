@@ -1612,6 +1612,14 @@ DoAccept(int lfd)
 		closelog();
 		CloseRetain();
 
+		/*
+		 * Not left to the loop below: MaxFds is raised for this pipe
+		 * only after the fork.  A session that keeps the read end
+		 * gets no error from FeedAdd() when the master is gone, and
+		 * takes articles that reach no queue file.
+		 */
+		close(fds[0]);
+
 		for (i = 0; i < MaxFds; ++i) {
 		    if (i > 2 && i != fds[1] && i != fd && i != ZoneFd && i != BodyFilterFd && i != NphFilterFd) {
 			if (PipeAry[i] != NULL) {
