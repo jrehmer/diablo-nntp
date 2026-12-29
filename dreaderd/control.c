@@ -1992,13 +1992,11 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
     if (moderator) {
 	SanitizeString(moderator);
 	KPDBWriteEncode(KDBActive, cmd[1], "M", moderator, KP_LOCK_CONTINUE);
-	zfreeStr(&conn->co_MemPool, &moderator);
     }
     if (description) {
 	SanitizeDescString(description);
 	if (description[0])
 	    KPDBWriteEncode(KDBActive, cmd[1], "GD", description, KP_LOCK_CONTINUE);
-	zfreeStr(&conn->co_MemPool, &description);
     }
 
     {
@@ -2041,6 +2039,8 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
 	    );
 	}
     }
+    zfreeStr(&conn->co_MemPool, &moderator);	/* after the log line */
+    zfreeStr(&conn->co_MemPool, &description);
     return(NULL);
 }
 
