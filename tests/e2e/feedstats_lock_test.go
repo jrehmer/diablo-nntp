@@ -22,6 +22,7 @@ package e2e
 import (
 	"bufio"
 	"context"
+	"errors"
 	testkit "github.com/go-while/nntp-testkit"
 	"net"
 	"os"
@@ -174,4 +175,27 @@ func TestFeedStatsHostLock(t *testing.T) {
 			t.Errorf("snapshot file: %v, size want %d", err, size)
 		}
 	})
+}
+
+// TestFeedStatsSnapShotFailsNotCleared: "dfeedinfo -P -z" cleared the counters and exited 0
+// also when the snapshot could not be written, so they were in neither file. A directory at
+// the snapshot's name makes it fail: exit status 1, and the connection count stays.
+func TestFeedStatsSnapShotFailsNotCleared(t *testing.T) {
+	s := NewSite(t, SiteOptions{Config: map[string]string{"feederrtstats": "label"}})
+	feedOne(t, s)
+	testkit.WaitFor(t, 10*time.Second, "the peer's feedstats record", func() bool {
+		out, _ := s.TryRun("dfeedinfo", "-i", "-r", "peer")
+		return strings.Contains(out, " con=1 ")
+	})
+	if err := os.Mkdir(filepath.Join(s.Dir, "feedstats.full"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.TryRun("dfeedinfo", "-i", "-z", "-Pfull")
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+		t.Errorf("dfeedinfo -P with no snapshot written: %v, want exit status 1\n%s", err, out)
+	}
+	if n := feedStatsCon(t, s, "-i", "peer"); n != 1 {
+		t.Errorf("con=%d after a failed snapshot with -z, want 1: the counters were cleared", n)
+	}
 }
