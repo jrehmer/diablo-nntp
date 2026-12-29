@@ -172,3 +172,36 @@ func TestHostCacheRebuildLockHeld(t *testing.T) {
 		return strings.HasPrefix(c.Greeting, "200 ")
 	})
 }
+
+// TestHostCacheClockSetBack (D-732): after the clock is set back diablo goes on with its
+// checks of the host cache: it rebuilds it at once, and a host added to diablo.hosts is let
+// in. Nothing was looked at until the clock had passed its old time again. time() of diablo
+// is moved forward an hour and then back, not before the time of its start: a session
+// compares with that one too.
+func TestHostCacheClockSetBack(t *testing.T) {
+	so := preloadShim(t, "timeshift", withMark(timeShiftSource))
+	dir := t.TempDir()
+	shift := filepath.Join(dir, "shift")
+	s := NewSite(t, SiteOptions{
+		Env: []string{lockFaultEnv(so), "TIMESHIFT_FILE=" + shift, "SHIM_MARK=" + filepath.Join(dir, "mark")},
+	})
+	rebuilds := func() int { return strings.Count(generalLog(s), "Rebuilding host cache") }
+	testkit.WaitFor(t, testkit.Deadline(), "the log line of the first rebuild", func() bool { return rebuilds() > 0 })
+	step := func(sec, what string) {
+		t.Helper()
+		n := rebuilds()
+		if err := os.WriteFile(shift, []byte(sec), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WaitFor(t, 25*time.Second, what, func() bool { return rebuilds() > n })
+	}
+
+	step("3600", "the periodic rebuild an hour later")
+	step("0", "a rebuild after the clock was set back")
+	s.WriteFile(t, "diablo.hosts", "127.0.0.9 peer\n")
+	testkit.WaitFor(t, 25*time.Second, "the new host of diablo.hosts to be let in", func() bool {
+		c := s.dialFrom(t, "127.0.0.9")
+		defer c.Close()
+		return strings.HasPrefix(c.Greeting, "200 ")
+	})
+}

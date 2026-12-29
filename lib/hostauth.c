@@ -78,7 +78,8 @@ LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd)
      * check for diablo.hosts file modified once a minute
      */
 
-    if (!force  && (t / 10 <= HATDSec))
+    /* "==", not "<=": the clock may have been set back */
+    if (!force  && (t / 10 == HATDSec))
 	return(0);
 
     HATDSec = t / 10;
@@ -86,7 +87,7 @@ LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd)
     /* Don't do this if diablo.hosts hasn't been modified  or we are
      * within the rebuild time limit
      */
-    if (!force && (t - HACMTime) < rebuildtime &&
+    if (!force && t >= HACMTime && (t - HACMTime) < rebuildtime &&
 		stat(PatDbExpand(DHostsCachePat), &st) == 0) {
 	int ok = 1;
 	if (stat(PatLibExpand(DiabloHostsPat), &st) == 0) {
