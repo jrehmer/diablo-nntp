@@ -241,9 +241,9 @@ func setNumbers(t *testing.T, s *Site, db, group string, nb, ne, nx int) {
 	}
 }
 
-// TestDsyncgroupsRangeOption (D-698): -NR sets the low number to the local high number minus
-// the number of articles of the remote. It did nothing without -NB, -NE or -NX. A group
-// without articles, and the high number, stay as they are.
+// TestDsyncgroupsRangeOption (D-698): -NR sets the low number so that the group has as many
+// article numbers as on the remote. It did nothing without -NB, -NE or -NX. A group without
+// articles, and the high number, stay as they are.
 func TestDsyncgroupsRangeOption(t *testing.T) {
 	s := NewSite(t, SiteOptions{NoStart: true})
 	db := filepath.Join(s.Dir, "dactive.kp")
