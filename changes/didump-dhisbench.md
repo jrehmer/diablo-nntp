@@ -1,0 +1,1 @@
+- `didump -H` works with `hsize` 128m and more, `didump -t` with 512m, and `didump -f` goes on with the next records after it met one that was just being written; before, everything it printed from there on was wrong. `dhisbench` measures lookups that walk the chains of the history; before, each lookup that met an entry failed (D-697).

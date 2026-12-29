@@ -323,7 +323,7 @@ DumpTrace(int fd, int hsize, int rsize)
     int i;
     HistIndex *Ary = calloc(hsize, sizeof(HistIndex));
 
-    if (read(fd, Ary, hsize * sizeof(HistIndex)) != hsize * sizeof(HistIndex)) {
+    if (HistoryReadAt(fd, Ary, hsize * sizeof(HistIndex), lseek(fd, 0L, 1)) < 0) {
 	fprintf(stderr, "Unable to read hash table array\n");
 	exit(1);
     }
@@ -339,24 +339,18 @@ DumpTrace(int fd, int hsize, int rsize)
 void
 DumpChain(int fd, int hsize, int rsize, hash_t *hv)
 {
-    uint32 *Ary;
     uint32 off;
 
-    if (hsize <= 0 || hsize > (1 << 26)) {
-	fprintf(stderr, "Bad hash size %d\n", hsize);
-	return;
-    }
-    Ary = calloc((size_t)hsize, sizeof(uint32));
-    if (Ary == NULL) {
-	fprintf(stderr, "Unable to allocate hash table array\n");
-	exit(1);
-    }
-    if (read(fd, Ary, (size_t)hsize * sizeof(uint32)) != (size_t)hsize * sizeof(uint32)) {
+    /*
+     * Only the one entry: the whole table can have 2 GB.  HistoryOpen() has
+     * refused a history with a bad hash size already.
+     */
+    lseek(fd, (off_t)((hv->h1 ^ hv->h2) & (hsize - 1)) * sizeof(off), 1);
+    if (read(fd, &off, sizeof(off)) != sizeof(off)) {
 	fprintf(stderr, "Unable to read hash table array\n");
 	exit(1);
     }
 
-    off = Ary[(hv->h1 ^ hv->h2) & (hsize - 1)];
     PrintTrace(fd, off, rsize);
 }
 
@@ -386,9 +380,12 @@ DumpQuick(int fd, int hsize, int rsize)
     }
     if (StartOff)
 	seekpos = lseek(fd, StartOff, 0);
-    else if (FOpt || FCount)
+    else if (FOpt || FCount) {
 	seekpos = lseek(fd, -FCount * rsize, 2);
-    else
+	/* the file can end inside a record: start at the begin of one */
+	if (seekpos > (off_t)HOffset)
+	    seekpos = lseek(fd, -((seekpos - (off_t)HOffset) % rsize), 1);
+    } else
 	if (HistoryVersion > 1)
 	    seekpos = lseek(fd, (off_t)hsize * sizeof(HistIndex) + (off_t)rsize, 1);
 	else
@@ -422,7 +419,14 @@ DumpQuick(int fd, int hsize, int rsize)
 top:
     while ((n = read(fd, hbuf, hlen)) > 0) {
 
-	n /= rsize;
+	/*
+	 * A read can end inside a record that is being written: read that
+	 * record again, or all later ones would be read from the wrong place.
+	 */
+	if (n % rsize != 0)
+	    lseek(fd, -(off_t)(n % rsize), 1);
+	if ((n /= rsize) == 0)
+	    break;
 	gmt = time(NULL) / 60;
 
 	for (i = 0; i < n; ++i) {

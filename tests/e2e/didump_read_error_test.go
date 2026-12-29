@@ -3,13 +3,17 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	testkit "github.com/go-while/nntp-testkit"
 )
 
 // readFailSource is an LD_PRELOAD shim: read() of a descriptor whose path ends in
@@ -188,5 +192,148 @@ func TestDidumpFollowReadError(t *testing.T) {
 			t.Errorf("didump -f printed the \".\" line after a read error:\n%s", out.String())
 			break
 		}
+	}
+}
+
+// TestDidumpHashTable (D-697): didump -H finds the entry of a hash in a history with a hash table
+// of hsize 512m (a sparse file with one table entry), and didump -t reads the whole table (of
+// hsize 256k here) also when each read gives only a part, as Linux does for the 2 GB of hsize
+// 512m. Fails before the fix: "Bad hash size" and exit status 0 for hsize 128m and more, and
+// "Unable to read hash table array" for -t.
+func TestDidumpHashTable(t *testing.T) {
+	so := preloadShim(t, "shortread", withMark(shortReadSource))
+	s := NewSite(t, SiteOptions{NoStart: true})
+	hist := tableHistory(t, s)
+	b, err := os.ReadFile(hist)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// HistHead: hmagic, hashSize (4 bytes each) and 8 bytes more; the table; the records
+	const head, small, big = 16, 256 << 10, 512 << 20
+	r := tableRecords[1]
+	index := int(r.h1 ^ r.h2)
+	sparse := filepath.Join(t.TempDir(), "dhistory")
+	f, err := os.Create(sparse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	binary.NativeEndian.PutUint32(b[4:], big)
+	for _, w := range []struct {
+		data []byte
+		off  int64
+	}{
+		{b[:head], 0},
+		{b[head+4*(index%small):][:4], head + 4*int64(index%big)},
+		{b[head+4*small:], head + 4*big},
+	} {
+		if _, err := f.WriteAt(w.data, w.off); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := s.TryRun("didump", "-H", r.id, sparse)
+	if err != nil || !strings.Contains(out, " "+r.id+".") {
+		t.Errorf("didump -H with hsize 512m: %v, want the record %s\n%s", err, r.id, out)
+	}
+
+	mark := filepath.Join(t.TempDir(), "mark")
+	s.Env = append(s.Env, lockFaultEnv(so), "SHIM_MARK="+mark)
+	out, err = s.TryRun("didump", "-t", hist)
+	if len(shimMarked(mark, "short")) == 0 {
+		t.Fatalf("no read was cut short: %v\n%s", err, out)
+	}
+	if n := strings.Count(out, "Index "); err != nil || n != len(tableRecords) {
+		t.Errorf("didump -t: %v and %d table entries, want %d\n%s", err, n, len(tableRecords), out)
+	}
+}
+
+// TestDidumpFollowPartialRecord (D-697): didump -f reads at the end of the history while a writer
+// has added only 10 of the 28 bytes of a record; the rest and two more records follow. Once didump
+// is at the end before the record begins, once it is started when a part of it is there. Expected:
+// all three records are printed. Fails before the fix: didump went on inside the record, and read
+// every later one from the wrong place. A plain dump of the cut history ends as before,
+// with the whole records and the "." line.
+func TestDidumpFollowPartialRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cut  bool // didump is started when the part of the record is there
+	}{
+		{"cut while it follows", false},
+		{"cut at the start", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true})
+			hist := tableHistory(t, s)
+			whole, err := os.ReadFile(hist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.OpenFile(hist, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			write := func(from, to int) {
+				t.Helper()
+				if _, err := f.WriteAt(whole[from:to], int64(from)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			begin := len(whole) - 28
+			cut := func() {
+				t.Helper()
+				write(begin, begin+10)
+				if out, err := s.TryRun("didump", hist); err != nil || strings.Count(out, "DUMP ") != 2 || !strings.Contains(out, "\n.\n") {
+					t.Errorf("didump of the cut history: %v, want 2 DUMP lines and the \".\" line\n%s", err, out)
+				}
+			}
+			if err := f.Truncate(int64(begin)); err != nil {
+				t.Fatal(err)
+			}
+			if tc.cut {
+				cut()
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			dump, err := os.Create(filepath.Join(t.TempDir(), "dump"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dump.Close()
+			cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "didump"), "-f", "-l", hist)
+			cmd.Dir, cmd.Env = s.Dir, append(os.Environ(), s.Env...)
+			cmd.Stdout, cmd.Stderr = dump, dump
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { cancel(); cmd.Wait() }()
+			has := func(what string) func() bool {
+				return func() bool {
+					b, _ := os.ReadFile(dump.Name())
+					return strings.Contains(string(b), what)
+				}
+			}
+			testkit.WaitFor(t, 30*time.Second, "didump to be at the end", has("\n@"))
+			if !tc.cut {
+				cut()
+			}
+			time.Sleep(time.Second) // didump reads the end ten times a second
+			write(begin+10, len(whole))
+			_, in, out, done := histCmd(t, s, nil, "diload", hist)
+			io.WriteString(in, dumpLine(0x4444444, 4)+dumpLine(0x5555555, 5))
+			in.Close()
+			if err := <-done; err != nil {
+				t.Fatalf("diload: %v\n%s", err, out.String())
+			}
+			ok := testkit.Poll(10*time.Second, func() bool {
+				return has("DUMP "+tableRecords[2].id)() && has("DUMP 04444444.00000004")() && has("DUMP 05555555.00000005")()
+			})
+			if !ok {
+				b, _ := os.ReadFile(dump.Name())
+				t.Errorf("didump -f did not print the three records:\n%s", b)
+			}
+		})
 	}
 }
