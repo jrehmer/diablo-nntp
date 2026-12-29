@@ -619,6 +619,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-692](#d-692-dnewslink-stopped-in-the-middle-of-an-article-can-send-more-behind-the-part) | Medium | dnewslink stopped in the middle of an article can send more behind the part | fixed (this PR) |
 | [D-693](#d-693-dnewslink-sends-an-article-after-a-431-to-its-check-while-deferred-ones-are-sent-again) | Low | dnewslink sends an article after a 431 to its CHECK while deferred ones are sent again | fixed (this PR) |
 | [D-694](#d-694-a-slow-overview-commit-ends-the-feed-connection) | Low | A slow overview commit ends the feed connection | fixed (this PR) |
+| [D-695](#d-695-overview-conversion-waits-for-the-disk-after-each-group) | Low | Overview conversion waits for the disk after each group | fixed (this PR) |
 | [D-715](#d-715-on-zfs-on-linux-groups-can-disappear-from-the-active-file) | High | On ZFS on Linux groups can disappear from the active file | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
@@ -3640,6 +3641,12 @@ With `readeroverstore sqlite-live`, dreaderd gave the writer four seconds to ans
 Triggering input: a commit taking over four seconds. Who: a feed on a busy disk. Effect: a 400 to TAKETHIS ends dnewslink and leaves the feed waiting for the next run. Crash: none. Effort: S.
 Fixed: wait up to 15 seconds for an answer, still four at shutdown. Exclude the writer's own database work from the input timeout.
 Test: `TestSQLiteLiveSlowCommit`.
+
+### D-695 Overview conversion waits for the disk after each group
+`convert()` in `util/doverstore.py` used FULL synchronization for each group, even an empty one, while the SQLite snapshot was still private.
+Triggering input: many groups on a disk with slow synchronous writes. Who: the administrator converting a stopped reader. Effect: minutes of extra downtime. Crash: none. Effort: S.
+Fixed: keep the per-group transactions with NORMAL synchronization in the private WAL. Sync the checkpointed file and its directory before linking it into place and the parent directory afterwards.
+Test: `PublicationTest` in `tests/overview/offline_test.py`.
 
 ### D-715 On ZFS on Linux groups can disappear from the active file
 On ZFS on Linux a page that one process brings into memory through `mmap()` while another one appends to it with `write()` can stay in the page cache with zeros over the new bytes (openzfs/zfs #14548). All programs read `dactive.kp` through a map, and `KPDBWriteMode()` (`lib/kpdb.c`) appends each new record to it. One record or several in the last page then turned into NUL bytes. The groups were gone for every program, and the next sort wrote the zeros to the disk.
