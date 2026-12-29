@@ -36,6 +36,13 @@ REMOVED_PROGS="diconvhist"
 # Scripts in adm/ of earlier versions that this one no longer has.
 REMOVED_ADM="rc.news biweekly.atrim.dexpire old.biweekly.atrim.dexpire"
 
+# Directories whose contents the installer supplies.  Keep this in parent-first
+# order: once a parent is root-owned and not writable by news, the names below
+# it cannot be exchanged while the installer checks and uses them.
+MANAGED_DIRS="dbin samples samples/adm samples/feeder samples/feeder+reader samples/reader \
+    samples/init samples/init/systemd samples/init/freebsd samples/init/smf samples/init/sysv \
+    adm man man/man5 man/man8"
+
 if [ -z "$destdir" ] && [ "$mode" != uninstall ]; then
     [ -d "$root" ] || { echo "Missing installation directory: $root (create it first)" >&2; exit 1; }
     id "$owner" >/dev/null 2>&1 || { echo "Missing installation user: $owner" >&2; exit 1; }
@@ -62,7 +69,15 @@ set_owner() {
 # make_dir <dir> [mode]: a directory the installer manages (programs, samples,
 # manual pages): created if missing, and always set to mode and group.
 make_dir() {
+    if [ -L "$1" ]; then
+	echo "Refusing symbolic link at installer-managed directory: $1" >&2
+	return 1
+    fi
     if [ ! -d "$1" ]; then mkdir -p "$1"; set_owner "$1"; fi
+    if [ -L "$1" ] || [ ! -d "$1" ]; then
+	echo "Installer-managed path is not a real directory: $1" >&2
+	return 1
+    fi
     chmod "${2:-755}" "$1"
     [ -n "$destdir" ] || chgrp "$group" "$1/."
 }
@@ -156,8 +171,101 @@ awkmodes='
 	if (u % 2 == 1 && g % 2 == 0) g += 1
 	return u g o
     }'
-modeof() { LC_ALL=C ls -ld "$1" | awk "$awkmodes"' { print digits($1); exit }'; }
-whose() { LC_ALL=C ls -ld "$1" | awk '{ print $3 ":" $4; exit }'; }
+root_locked=no
+root_before_owner=""
+root_final_mode=""
+
+# While the live home is locked, report its saved or accepted final settings to
+# compare().  The temporary removal of write permission is not an ownership
+# migration for the administrator to approve.
+modeof() {
+    if [ "$root_locked" = yes ] && [ "$1" = "$root/." ]; then
+	printf '%s\n' "$root_final_mode"
+    else
+	LC_ALL=C ls -ld "$1" | awk "$awkmodes"' { print digits($1); exit }'
+    fi
+}
+whose() {
+    if [ "$root_locked" = yes ] && [ "$1" = "$root/." ]; then
+	printf '%s\n' "$root_before_owner"
+    else
+	LC_ALL=C ls -ld "$1" | awk '{ print $3 ":" $4; exit }'
+    fi
+}
+
+# check_managed_dirs: fail before a privileged pathname operation can follow a
+# managed directory link.  The caller checks again after locking $root, so a
+# name exchanged between the first check and the lock is rejected too.
+check_managed_dirs() {
+    [ ! -L "$root" ] || { echo "Refusing symbolic link at installation prefix: $root" >&2; return 1; }
+    for dir in $MANAGED_DIRS; do
+	p=$root/$dir
+	if [ -L "$p" ]; then
+	    echo "Refusing symbolic link at installer-managed directory: $p" >&2
+	    return 1
+	elif [ -e "$p" ] && [ ! -d "$p" ]; then
+	    echo "Installer-managed path is not a directory: $p" >&2
+	    return 1
+	fi
+    done
+}
+
+# lock_root: root may be mode 1775, so news can create a missing managed name.
+# Remove every write bit before changing owners or creating managed paths.  If
+# an old installation is still owned by news, the second chmod follows chown so
+# that news cannot restore write access.  check_managed_dirs() then rejects any
+# name that appeared during those operations.
+unfinished_lock() {
+    chmod "$root_final_mode" "$root/." || echo "Failed to restore mode $root_final_mode on $root" >&2
+    return 1
+}
+lock_root() {
+    [ "$root_locked" = no ] || return 0
+    check_managed_dirs || return 1
+    root_final_mode=$(modeof "$root/.")
+    root_before_owner=$(whose "$root/.")
+    chmod a-w "$root/." || return 1
+    if [ "$(ownerof "$root/.")" != root ]; then
+	chown root "$root/." || { unfinished_lock; return 1; }
+    fi
+    chmod a-w "$root/." || { unfinished_lock; return 1; }
+    root_locked=yes
+    trap 'restore_root_mode' 0
+    check_managed_dirs
+}
+
+# restore_root_mode: called explicitly after a successful operation, and on an
+# early shell exit so a failed installation does not leave the home locked.
+restore_root_mode() {
+    [ "$root_locked" = yes ] || return 0
+    if chmod "$root_final_mode" "$root/."; then
+	root_locked=no
+	trap - 0
+	return 0
+    fi
+    echo "Failed to restore mode $root_final_mode on $root" >&2
+    return 1
+}
+
+# privileged_managed_dirs [locked]: after an accepted owner migration, every
+# existing managed directory must be root-owned.  With locked, also require its
+# mode to prevent non-root changes; install itself closes each parent before it
+# works on descendants, while set-owners cleanup and uninstall do not.
+privileged_managed_dirs() {
+    check_managed_dirs || return 1
+    for dir in $MANAGED_DIRS; do
+	p=$root/$dir
+	if [ -d "$p" ] && [ "$(ownerof "$p/.")" != root ]; then
+	    echo "Privileged installer operation requires $p to be owned by root.  Run $(later), or run this operation as $owner." >&2
+	    return 1
+	fi
+	if [ "${1:-}" = locked ] && [ -d "$p" ]; then
+	    case $(modeof "$p/.") in
+		*[2367]?|*[2367]) echo "Privileged installer operation requires $p not to be writable by non-root users." >&2; return 1 ;;
+	    esac
+	fi
+    done
+}
 
 # one <path> <mode>: a path with a line of its own in the list.  A directory that has
 # the set-gid bit (its files get its group) keeps it.
@@ -171,8 +279,8 @@ one() {
 	changes="$changes$new $1$nl"
     fi
 }
-# directory <path>: a directory that the installer manages, mode 755.  If it is a
-# symbolic link, the directory it leads to and the link must both be owned by root.
+# directory <path>: a directory that the installer manages, mode 755.  show-owners
+# can list an old symbolic link, but every operation that changes owners rejects it.
 directory() {
     one "$1/." 755
     if [ -L "$1" ]; then
@@ -404,6 +512,12 @@ own_file() (
     f=$1 m=$2 src=$1 tmp=${1%/*}/.own.new priv=$root/.owners.new names=1
     was=$(ownerof "$f")
     if [ "$3" = no ] && [ "$was" != root ]; then
+	if [ -e "$priv" ] || [ -L "$priv" ]; then
+	    [ -d "$priv" ] && [ ! -L "$priv" ] && [ "$(ownerof "$priv")" = root ] && [ "$(modeof "$priv")" = 700 ] || {
+		echo "$priv is not a private root-owned directory"; exit 1;
+	    }
+	    rm -f "$priv/file" "$priv/copy" && rmdir "$priv" || exit 1
+	fi
 	mkdir -m 700 "$priv" || exit 1
 	src=$priv/file tmp=$priv/copy names=2
 	trap 'rm -f "$src" "$tmp"; rmdir "$priv"' 0
@@ -436,7 +550,8 @@ END
 )
 
 # change_owners: make the changes of $changes, and look again.  The home directory
-# comes first, then each directory before its files.
+# owner and group come first, but its writable final mode is deferred until all
+# installation work is complete.
 change_owners() {
     failed="" dir=""
     while read -r m f; do
@@ -451,10 +566,17 @@ change_owners() {
 		[ "$(ownerof "$dir/.")" != root ] || [ -k "$dir/." ] || inplace=yes
 	    fi
 	    err=$(own_file "$f" "$m" "$inplace") || failed="$failed Failed: $f: $err$nl"
+	elif [ "$f" = "$root/." ] && [ "$root_locked" = yes ]; then
+	    # Keep the home non-writable by news until every managed directory and
+	    # file is in place.  compare() sees these accepted final settings.
+	    if err=$( { chgrp "$group" "$f" && chown -h root "$f"; } 2>&1); then
+		root_before_owner="root:$group"
+		root_final_mode=$m
+	    else
+		failed="$failed Failed: ${f%/.}: $err$nl"
+	    fi
 	else
-	    # the home directory gets its owner last, so that news can create files in it all the time
-	    err=$( { if [ "$f" = "$root/." ]; then chgrp "$group" "$f" && chmod "$m" "$f"; fi &&
-		chown -h root "$f" && chgrp -h "$group" "$f" &&
+	    err=$( { chown -h root "$f" && chgrp -h "$group" "$f" &&
 		if [ "$m" != - ] && [ ! -L "$f" ]; then chmod "$m" "$f"; fi; } 2>&1) ||
 		failed="$failed Failed: ${f%/.}: $err$nl"
 	fi
@@ -480,12 +602,21 @@ show_owners() {
 
 set_owners() {
     [ "$(id -u)" -eq 0 ] || { echo "Run this as root: $(later)" >&2; return 1; }
-    remove_left
-    compare
-    if [ -z "$changes" ]; then echo "The owners are as they should be: nothing to change."; return 0; fi
-    print_list
     group_ok || return 1
+    lock_root || return 1
+    compare
+    if [ -z "$changes" ]; then
+	privileged_managed_dirs locked || return 1
+	remove_left
+	restore_root_mode || return 1
+	echo "The owners are as they should be: nothing to change."
+	return 0
+    fi
+    print_list
     change_owners || return 1
+    privileged_managed_dirs locked || return 1
+    remove_left
+    restore_root_mode || return 1
     echo "Done: all owners and modes in the list are changed."
 }
 
@@ -497,7 +628,6 @@ owners_for_install() {
     if [ "$(id -u)" -eq 0 ]; then
 	# before anything is made or changed
 	[ "$(ownerof "$root/.")" != root ] || group_ok || exit 1
-	remove_left
     elif [ $existing = no ] && [ "$(ownerof "$root/.")" = root ]; then
 	echo "$root is owned by root.  Run the installation as root." >&2
 	exit 1
@@ -513,6 +643,7 @@ owners_for_install() {
 	    [ $existing = no ] || { print_list; echo "The owners stay as they are.  To change them later, run as root: $(later)"; }
 	elif [ $existing = no ]; then
 	    group_ok || exit 1
+	    lock_root || exit 1
 	    change_owners || exit 1
 	else
 	    if [ -t 0 ] && [ -t 1 ]; then asked=yes; fi
@@ -524,7 +655,7 @@ owners_for_install() {
 		read -r answer || answer=""
 		case $answer in
 		    [Yy]|[Yy][Ee][Ss])
-			if change_owners; then echo "Done: all owners and modes in the list are changed."; else incomplete=yes; fi ;;
+			if lock_root && change_owners; then echo "Done: all owners and modes in the list are changed."; else incomplete=yes; fi ;;
 		    *) echo "The owners stay as they are.  To change them later, run as root: $(later)" ;;
 		esac
 	    else
@@ -556,10 +687,23 @@ if [ "$mode" != uninstall ]; then
     [ -n "$built" ] || { echo "No programs in dbin/: build first (make), then install" >&2; exit 1; }
     make_data_dir "$root"
     incomplete=no
-    [ -n "$destdir" ] || owners_for_install
-    for dir in dbin samples samples/adm samples/feeder samples/feeder+reader samples/reader \
-        samples/init samples/init/systemd samples/init/freebsd samples/init/smf samples/init/sysv \
-        adm man man/man5 man/man8; do
+    if [ -z "$destdir" ]; then
+	# The documented installation is root-owned already.  Lock it before
+	# compare() so a news-group member cannot claim a missing managed name.
+	if [ "$(id -u)" -eq 0 ]; then
+	    check_managed_dirs || exit 1
+	    if [ "$(ownerof "$root/.")" = root ]; then lock_root || exit 1; fi
+	fi
+	owners_for_install || exit 1
+	if [ "$(id -u)" -eq 0 ]; then
+	    [ "$root_locked" = yes ] || {
+		echo "Root installation stopped before copying into managed directories.  Run $(later), or install as $owner." >&2
+		exit 1
+	    }
+	    privileged_managed_dirs || exit 1
+	fi
+    fi
+    for dir in $MANAGED_DIRS; do
         make_dir "$root/$dir"
     done
     # Operational directories: made when missing, never reset (see make_data_dir).
@@ -653,9 +797,19 @@ if [ "$mode" != uninstall ]; then
 	echo "The files are installed in $root, but not all owners were changed: see above.  Run as root: $(later)" >&2
 	exit 1
     fi
+    [ "$root_locked" = no ] || restore_root_mode
     echo "$mode complete: $root"
 else
     [ -d "$root" ] || { echo "Nothing to uninstall: $root"; exit 0; }
+    if [ -z "$destdir" ] && [ "$(id -u)" -eq 0 ]; then
+	check_managed_dirs || exit 1
+	[ "$(ownerof "$root/.")" = root ] || {
+	    echo "Root uninstall stopped before removing files from managed directories.  Run $(later), or uninstall as $owner." >&2
+	    exit 1
+	}
+	lock_root || exit 1
+	privileged_managed_dirs locked || exit 1
+    fi
     # Remove only configuration symlinks (from earlier installs) that still
     # match our installed defaults; real configuration files stay.
     for name in $CONFIG_FILES dactive.kp; do
@@ -693,5 +847,6 @@ else
         removed_prog "$src" && continue
         rm -f "$root/$src"
     done
+    [ "$root_locked" = no ] || restore_root_mode
     echo "Uninstalled build-managed files from $root; operational directories and modified files preserved."
 fi

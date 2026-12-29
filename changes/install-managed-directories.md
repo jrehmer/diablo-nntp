@@ -1,0 +1,1 @@
+- install: privileged install, owner-migration and uninstall operations refuse symbolic links at managed directories. A root installation keeps the prefix non-writable by the news group until its managed files are in place; run `make set-owners` before a root upgrade of a 7.0-REL site.

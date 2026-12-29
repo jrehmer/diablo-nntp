@@ -133,6 +133,10 @@ Install as root:
 
 The installer creates dbin, adm, log, run, dqueue, spool, spool/news,
 spool/group, spool/cache, man and samples under /news.
+While a root installation changes owners and copies files, /news is not writable
+by news.  Its final mode is restored after the managed files are in place.
+dbin, adm, samples, man and their managed subdirectories must be real
+directories, not symbolic links.
 The home is /news; another PREFIX doesn't change where the programs
 look for their files at run time (use -C or DIABLO_CONFIG_PATH).
 "make bininstall" also updates samples and manual pages and installs the
@@ -178,9 +182,11 @@ Up to 7.0-REL all of these files were owned by news.  At such a site "make
 install" shows a list of the owners and modes that would change, and asks whether
 to change them.  If you only press Enter, it does not change them.  Without a
 terminal it does not ask and does not change them.  The installation still sets
-the mode of dbin, adm, samples and man to 755, as before.  Files in dbin and adm
-that do not come from Diablo are listed separately and are never changed.  Two
-more commands (use gmake on illumos):
+the mode of dbin, adm, samples and man to 755, as before, when it is run as news.
+A root installation stops before copying through directories still owned by
+news; run set-owners first to install as root.  Files in dbin and adm that do
+not come from Diablo are listed separately and are never changed.  Two more
+commands (use gmake on illumos):
 
 	make show-owners	(only shows the list; can be run before an upgrade)
 	make set-owners		(shows the list and makes the changes)

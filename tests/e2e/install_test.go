@@ -7,6 +7,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -225,6 +226,33 @@ func TestInstallKeepsDirectoryModes(t *testing.T) {
 	// a missing one is made as before
 	if m := fileMode(t, filepath.Join(news, "spool", "group")); m.Perm() != 0o755 {
 		t.Errorf("spool/group: mode %v, want 0755", m)
+	}
+}
+
+// TestInstallRejectsManagedDirectorySymlink: a managed directory name must not
+// lead outside the installation root. The installer stops before changing the
+// target directory or placing a program in it.
+func TestInstallRejectsManagedDirectorySymlink(t *testing.T) {
+	root := sourceRoot(t)
+	stage := t.TempDir()
+	news := filepath.Join(stage, "news")
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := errors.Join(os.Mkdir(news, 0o755), os.Mkdir(outside, 0o700), os.Symlink(outside, filepath.Join(news, "dbin"))); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := installIn(t, root, "install", stage)
+	if err == nil || !strings.Contains(out, "Refusing symbolic link at installer-managed directory: "+filepath.Join(news, "dbin")) {
+		t.Fatalf("install with dbin link: %v, want refusal\n%s", err, out)
+	}
+	if m := fileMode(t, outside); m.Perm() != 0o700 {
+		t.Errorf("outside directory mode: %v, want 0700", m.Perm())
+	}
+	if _, err := os.Lstat(filepath.Join(outside, "diablo")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("outside directory got dbin/diablo: %v", err)
+	}
+	if m := fileMode(t, filepath.Join(news, "dbin")); m&os.ModeSymlink == 0 {
+		t.Errorf("dbin link was replaced: %v", m)
 	}
 }
 

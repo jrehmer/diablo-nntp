@@ -160,8 +160,8 @@ func TestInstallOwnersListed(t *testing.T) {
 }
 
 // TestInstallOwners: root installs. A new site gets the owners at once. At a site whose files
-// are all owned by news, as in 7.0-REL, install without a terminal and show-owners change nothing.
-// set-owners changes what is listed and nothing else, and a second run finds nothing to change. Needs root.
+// are all owned by news, as in 7.0-REL, show-owners changes nothing and an unattended root install
+// stops before copying; set-owners performs the migration. A second run finds nothing to change. Needs root.
 func TestInstallOwners(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: gives files to root and to news")
@@ -264,12 +264,19 @@ func TestInstallOwners(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := owners(t, home)
-	for mode, want := range map[string]string{"show-owners": "To make these changes, run as root: gmake set-owners", "install": "No terminal to ask at: the owners stay as they are."} {
-		out, code := installAs(t, mode, home, "news", "news")
-		if code != 0 || !strings.Contains(out, want) {
-			t.Errorf("%s: exit %d, want %q\n%s", mode, code, want, out)
+	for _, c := range []struct {
+		mode string
+		code int
+		want string
+	}{
+		{"show-owners", 0, "To make these changes, run as root: gmake set-owners"},
+		{"install", 1, "Root installation stopped before copying into managed directories."},
+	} {
+		out, code := installAs(t, c.mode, home, "news", "news")
+		if code != c.code || !strings.Contains(out, c.want) {
+			t.Errorf("%s: exit %d, want %d and %q\n%s", c.mode, code, c.code, c.want, out)
 		}
-		sameOwners(t, mode, before, owners(t, home))
+		sameOwners(t, c.mode, before, owners(t, home))
 	}
 	if out, code := installAs(t, "set-owners", home, "news", "daemon"); code != 1 || !strings.Contains(out, "INSTALL_GROUP is daemon.  ") {
 		t.Errorf("set-owners with a group news is not in: exit %d\n%s", code, out)
@@ -308,11 +315,9 @@ func TestInstallOwners(t *testing.T) {
 	check(t, home)
 }
 
-// TestInstallOwnersLinks: set-owners at a site whose files are owned by news. dbin is a symbolic
-// link, and a script in adm has two hard links. The owner of the directory dbin leads to changes
-// too, and the next install does not change it again. The script is not changed, and the message
-// says so; when the other hard link is removed, set-owners changes it. Needs root.
-func TestInstallOwnersLinks(t *testing.T) {
+// TestInstallOwnersRejectsDirectoryLink: set-owners, install and uninstall do not
+// follow a managed directory link. The link and its external target stay unchanged. Needs root.
+func TestInstallOwnersRejectsDirectoryLink(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: gives files to root and to news")
 	}
@@ -340,34 +345,20 @@ func TestInstallOwnersLinks(t *testing.T) {
 			}
 		}
 	}
-	rot, second := filepath.Join(home, "adm", "rot"), filepath.Join(home, "log", "second")
-	if err := errors.Join(os.Chmod(home, 0o755), os.Link(rot, second)); err != nil {
+	if err := os.Chmod(home, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	out, code := installAs(t, "set-owners", home, "news", "news")
-	if want := "Not everything was changed.  Failed: " + rot + ": it has more than one hard link"; code != 1 || !strings.Contains(out, want) {
-		t.Errorf("set-owners: exit %d, want 1 and %q\n%s", code, want, out)
-	}
-	for _, w := range []string{home + "/dbin (symbolic link)", home + "/dbin is a symbolic link to " + elsewhere + "."} {
-		if !strings.Contains(out, w) {
-			t.Errorf("no %q in\n%s", w, out)
+	before := owners(t, elsewhere)
+	for _, mode := range []string{"set-owners", "install", "uninstall"} {
+		out, code := installAs(t, mode, home, "news", "news")
+		want := "Refusing symbolic link at installer-managed directory: " + filepath.Join(home, "dbin")
+		if code != 1 || !strings.Contains(out, want) {
+			t.Errorf("%s: exit %d, want 1 and %q\n%s", mode, code, want, out)
 		}
+		sameOwners(t, mode, before, owners(t, elsewhere))
 	}
-	if err := os.Remove(second); err != nil {
-		t.Fatal(err)
-	}
-	if out, code := installAs(t, "set-owners", home, "news", "news"); code != 0 || !strings.Contains(out, "Done: all owners and modes in the list are changed.") {
-		t.Errorf("set-owners again: exit %d\n%s", code, out)
-	}
-	for _, mode := range []string{"install", "show-owners"} {
-		if out, code := installAs(t, mode, home, "news", "news"); code != 0 || strings.Contains(out, "These changes") {
-			t.Errorf("%s after that: exit %d\n%s", mode, code, out)
-		}
-	}
-	for p, o := range owners(t, elsewhere) {
-		if !strings.HasPrefix(o, "0:") {
-			t.Errorf("dbin/%s: %s, want root", p, o)
-		}
+	if target, err := os.Readlink(filepath.Join(home, "dbin")); err != nil || target != elsewhere {
+		t.Errorf("dbin link: %q, %v; want unchanged", target, err)
 	}
 }
 
@@ -476,9 +467,9 @@ func TestInstallOwnersNotChanged(t *testing.T) {
 	}
 }
 
-// TestInstallOwnersHomeLast (D-580): while the owners change, the home directory is never owned by root
-// with a mode that keeps the user news from creating files in it.
-func TestInstallOwnersHomeLast(t *testing.T) {
+// TestInstallOwnersHomeLocked: while root changes owners, the home is not writable
+// by news. Its documented root:news mode 1775 is restored only at the end.
+func TestInstallOwnersHomeLocked(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: gives files to root and to news")
 	}
@@ -509,14 +500,25 @@ func TestInstallOwnersHomeLast(t *testing.T) {
 	}
 	b, _ := os.ReadFile(seen)
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	for _, l := range lines {
+	locked := false
+	for i, l := range lines {
 		f := strings.Fields(l)
-		if len(f) < 4 || f[2] == "0" && (!strings.HasPrefix(f[0], "drwxrwxr-t") || f[3] != news.Gid) {
-			t.Errorf("the home directory was for a moment: %s", l)
+		if len(f) < 4 {
+			t.Errorf("cannot read recorded home mode: %s", l)
+			continue
+		}
+		if f[2] == "0" && len(f[0]) > 5 && f[0][5] != 'w' {
+			locked = true
+		}
+		if i < len(lines)-1 && f[2] == "0" && len(f[0]) > 5 && f[0][5] == 'w' {
+			t.Errorf("home became group-writable before the final chmod: %s", l)
 		}
 	}
-	if len(lines) < 3 {
-		t.Errorf("only %d steps seen: %q", len(lines), lines)
+	if !locked {
+		t.Errorf("home was never recorded root-owned and locked: %q", lines)
+	}
+	if last := strings.Fields(lines[len(lines)-1]); len(last) < 4 || !strings.HasPrefix(last[0], "drwxrwxr-t") || last[2] != "0" || last[3] != news.Gid {
+		t.Errorf("final home settings: %q, want root:%s mode 1775", lines[len(lines)-1], news.Gid)
 	}
 }
 
@@ -642,7 +644,7 @@ func TestInstallOwnersRefused(t *testing.T) {
 			{"install", "news", false, 1, "Nothing was changed."},
 			{"install", "news/dbin", true, 1, "Nothing was changed."},
 			{"bininstall", "news/dbin", true, 1, "Nothing was changed."},
-			{"bininstall", "news/dbin", false, 0, "The owners were not changed."}, // as with 7.0-REL
+			{"bininstall", "news/dbin", false, 1, "Root installation stopped before copying into managed directories."},
 		} {
 			base := t.TempDir()
 			home := filepath.Join(base, "news")
