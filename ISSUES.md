@@ -3652,7 +3652,13 @@ Test: `PublicationTest` in `tests/overview/offline_test.py`.
 On ZFS on Linux a page that one process brings into memory through `mmap()` while another one appends to it with `write()` can stay in the page cache with zeros over the new bytes (openzfs/zfs #14548). All programs read `dactive.kp` through a map, and `KPDBWriteMode()` (`lib/kpdb.c`) appends each new record to it. One record or several in the last page then turned into NUL bytes. The groups were gone for every program, and the next sort wrote the zeros to the disk.
 Triggering input: a record is added (a new group, a new description, a first CTS, LMTS, ITER or NX) while another process looks up a group or lists the file. Who: `dsyncgroups`, `dgrpctl`, `dkp`, the control messages that the site allows, and `diablo` and `dreaderd` themselves (a group that they add, the first NX, the first ITER); nobody can choose the moment. Conditions: ZFS on Linux; it needs bad luck, and was not seen on a machine with one CPU. Effect: groups are missing, or come back without their last article number, so that their numbers begin again. Crash: none. Effort: S.
 Fixed (this PR): the writer maps the last page and reads it before the append. The page is in the cache then, and the write updates it.
-This update does not repair a file that is damaged already: `tr -dc '\000' < dactive.kp | wc -c` prints 0 for a good one. Until a sort has written the zeros to the disk, the right bytes come back when the page cache is dropped with all programs stopped; the change note says how. After a trim with `dkp -t` it can also print 0 for one that has lost groups.
+Check: `tr -dc '\000' < dactive.kp | wc -c` prints 0 for a good file. Repair of a damaged file (this update does not do it):
+1. Stop diablo, dreaderd and all cron jobs that use the file, and keep them stopped. Run no `dkp` command: a program that opens the file can sort it, and a sort writes the NUL bytes to the disk.
+2. Until then the right bytes are still on the disk. As root: `sync; echo 1 > /proc/sys/vm/drop_caches`. Check again. If it still prints more than 0, reboot without starting the programs, and check once more.
+3. Copy the file. Compare its groups with an older copy, also when the check prints 0 now: a trim (`dkp -t`, also in `biweekly.atrim`) can have removed NUL bytes together with groups. `dkp -r dactive.kp <group>` shows a record, or `<not found>`.
+4. Take missing groups from the older copy and correct their numbers. `NE` must not be lower than the newest article of the group. On a feeder that numbers the articles (`active on`), `NX` must not be lower than the last number it has given out; add `NX` if the older copy has none. Never lower either of them. A group that was added again meanwhile and began at 1 needs the same.
+5. Start the programs.
+
 Test: `TestKPDBAppendPagePresent` (`tests/e2e/kpdb_append_page_linux_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
