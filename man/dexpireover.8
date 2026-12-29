@@ -172,6 +172,8 @@ removing valid articles.
 The dexpover.dat file is renamed to dexpover.dat.bak while dexpireover
 applies it, and removed after a run without \-w and \-n that was not stopped.
 Until then it is kept and applied again by the next run with \-o.
+A run with \-w replaces a dexpover.dat.bak that is there: do not use \-w
+between a stopped run and the next full one.
 .PP
 You should not specify this option and -e at the same time.
 .PP

@@ -290,6 +290,10 @@ int ActiveScanOff = 0;		/* last dactive.kp record scanned ... */
 int ActiveScanLen = 0;		/* ... and its length */
 int ParallelPid[MAX_PAR_COUNT];
 
+/* exit status of a -p worker, besides 0 and 1 (ended early) */
+#define WORKER_FAILED	2	/* all groups seen, -R or -z failed for some */
+#define WORKER_STOPPED	3	/* by a signal, before all groups were seen */
+
 void
 sigInt(int sigNo)
 {
@@ -471,6 +475,7 @@ main(int ac, char **av)
 
 	int started = 0;
 	int failed = 0;
+	int keepList = 0;	/* a worker has not seen all its groups */
 
 	for (ParallelIdx=0; ParallelIdx < ParallelCount; ParallelIdx++) {
 	    int pid;
@@ -483,6 +488,7 @@ main(int ac, char **av)
 					ParallelIdx, strerror(errno));
 		ParallelPid[ParallelIdx] = 0;
 		++failed;
+		keepList = 1;
 		continue;
 	    }
 	    ParallelPid[ParallelIdx] = pid;
@@ -506,13 +512,17 @@ main(int ac, char **av)
 		    fprintf(stderr, "wait3 failed with %d workers left (%s)\n",
 						remaining, strerror(errno));
 		    failed += remaining;
+		    keepList = 1;
 		    break;
 		}
 		for (i=0; i<ParallelCount; i++)
 		    if(ParallelPid[i] == pid) {
 			ParallelPid[i] = 0;
 			--remaining;
-			if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+			status = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+			if (status != 0 && status != WORKER_FAILED)
+			    keepList = 1;
+			if (status != 0 && status != WORKER_STOPPED) {
 			    fprintf(stderr, "Parallel worker %d did not finish cleanly\n", i);
 			    ++failed;
 			}
@@ -524,7 +534,7 @@ main(int ac, char **av)
 	    if (failed)
 		printf("%d of %d parallel workers did not run to completion\n",
 						failed, ParallelCount);
-	    else
+	    if (!keepList)
 		doneDExpOverList();
 	    exit(failed ? 1 : 0);
 	}
@@ -711,7 +721,11 @@ main(int ac, char **av)
 
     if (RewriteFailed)
 	printf("Rewrite failed for %d group(s)\n", RewriteFailed);
-    return((CompressFailed || RewriteFailed) ? 1 : 0);
+    if (ParallelCount && MustExit && !CompressFailed && !RewriteFailed)
+	return(WORKER_STOPPED);
+    if (CompressFailed || RewriteFailed)
+	return((ParallelCount && !MustExit) ? WORKER_FAILED : 1);
+    return(0);
 }
 
 /*
