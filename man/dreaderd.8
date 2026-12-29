@@ -233,8 +233,9 @@ whatever the TTLs and also after a flush, so it does no further lookups;
 only a lookup that failed temporarily is done again.
 .PP
 A new connection (or the first lookup of a client behind a PROXY or
-useproxied proxy) waits in a queue when every DNS process is busy.  One
-that needs a lookup also waits when lookups have all processes but one.
+useproxied proxy) waits in a queue when every DNS process is busy.
+With 2 processes or more, one that needs a lookup also waits when lookups
+have all processes but one.
 It is queued only while its expected wait (the worker time of the requests
 ahead of it and its own, over the number of DNS processes: all but one
 for lookups) is within half of
@@ -243,8 +244,12 @@ and only up to
 .B readerdnsqueue
 connections (default 256) and three quarters of the descriptor limit
 dreaderd uses (the smaller of MAXFDS and RLIMIT_NOFILE).
-With 2 processes or more, connections that need no lookup are counted on
-their own.
+With 2 processes or more, a connection that needs no lookup counts only
+others like it, for
+.B readerdnsqueue
+and for its expected wait.  So up to twice
+.B readerdnsqueue
+connections can wait.
 Worker times are kept apart for requests with and without lookups, as
 the larger of a moving average and the median of the last three; a
 request with lookups counts at least 50 ms.  A queued connection that a

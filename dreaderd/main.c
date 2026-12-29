@@ -155,9 +155,11 @@ static int DnsSockType = SOCK_STREAM;
  * first.  New connections (and a proxied client's first lookup) are queued
  * only while the expected wait is within half of readerdnswait, up to
  * readerdnsqueue of them and below a fd cap; otherwise they get 400 at
- * once.  Nothing waits longer than readerdnswait.  A request that needs
- * lookups also waits while they take all workers but one, see
- * DnsLookupFree(); requests with a known name go past it then.
+ * once.  With 2 workers or more, one with a known name counts only others
+ * like it, so up to twice readerdnsqueue can wait.  Nothing waits longer
+ * than readerdnswait.  A request that needs lookups also waits while they
+ * take all workers but one, see DnsLookupFree(); requests with a known name
+ * go past it then.
  */
 typedef struct DnsQ {
     struct DnsQ *dq_Next;
@@ -2618,8 +2620,9 @@ DnsQWork(const DnsQList *ql, double lookup, double known)
  * for a worker?  Not when the queue is at readerdnsqueue, its descriptor
  * is above the cap, or the expected wait is beyond half of readerdnswait:
  * the work queued ahead of it and its own over the workers, or the age of
- * the oldest one waiting.  One with a known name passes the lookups in the
- * queue and does not count them, but not with one worker.  Returns 0 or the
+ * the oldest one waiting.  With 2 workers or more, one with a known name
+ * passes the lookups in the queue: they count neither for its limit nor for
+ * its wait.  Never more than twice readerdnsqueue wait.  Returns 0 or the
  * DQR_ reason.
  */
 static int
@@ -2635,7 +2638,9 @@ DnsQAdmit(int fd, int known)
 	return(DQR_NOWORKER);
     if (fd >= DnsQFdCap)
 	return(DQR_FDS);
-    if ((pass ? DnsQNew.ql_Known : DnsQNew.ql_Len) >= DOpts.ReaderDnsQueue)
+    /* a name can leave the DNS cache while its connection keeps its place */
+    if (DnsQNew.ql_Len >= 2 * DOpts.ReaderDnsQueue ||
+	    (pass ? DnsQNew.ql_Known : DnsQNew.ql_Len) >= DOpts.ReaderDnsQueue)
 	return(DQR_FULL);
     DnsReqMs(now, &lookup, &kms);
     if (pass)
@@ -3014,9 +3019,8 @@ SlotQAdd(ForkDesc *desc, const DnsRes *dres)
 	return(0);
 
     /*
-     * Its place is that of its arrival, also when its lookup took longer than
-     * those of later clients: new clients are sent to a worker in the order in
-     * which they were accepted, but one with a known name can pass others.
+     * Its place is that of the time at which it was sent to a DNS worker, also
+     * when its lookup took longer than those of clients sent later.
      */
     dq = *last;
     dq->dq_When = desc->d_SendMs;
