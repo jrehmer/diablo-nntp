@@ -618,6 +618,10 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-691](#d-691-dnewslink-has-at-most-16-offers-open-at-once) | Low | dnewslink has at most 16 offers open at once | fixed (this PR) |
 | [D-692](#d-692-dnewslink-stopped-in-the-middle-of-an-article-can-send-more-behind-the-part) | Medium | dnewslink stopped in the middle of an article can send more behind the part | fixed (this PR) |
 | [D-693](#d-693-dnewslink-sends-an-article-after-a-431-to-its-check-while-deferred-ones-are-sent-again) | Low | dnewslink sends an article after a 431 to its CHECK while deferred ones are sent again | fixed (this PR) |
+| [D-722](#d-722-dfeedinfo-clears-the-counters-when-its-snapshot-could-not-be-written) | Low | dfeedinfo clears the counters when its snapshot could not be written | fixed (this PR) |
+| [D-723](#d-723-a-dfeedinfo-snapshot-of-one-label-cannot-be-read) | Low | A dfeedinfo snapshot of one label cannot be read | fixed (this PR) |
+| [D-724](#d-724-tested-in-the-totals-of-diablo-is-always-0) | Low | tested= in the totals of diablo is always 0 | fixed (this PR) |
+| [D-725](#d-725-the-rejstats-log-line-does-not-name-articles-that-are-too-big) | Low | The rejstats log line does not name articles that are too big | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3632,6 +3636,30 @@ When 80 articles are deferred with 431, dnewslink sends them again while the las
 Triggering input: more than 80 answers 431 on one connection, and a peer that answers 439 to a TAKETHIS for which it gave no 238, for example because it gets the article from another connection. Diablo and INN take the article or have it already. Who: a peer. Effect: the article is lost for that peer when the other transfer fails, and otherwise sent for nothing. Crash: none. Effort: S.
 Fixed: such an article is deferred too, behind the others, and offered again with CHECK, also when the connection was lost before the 431 came and the offer was repeated. An article is still deferred only once: a second 431 to its CHECK counts as 238, as before.
 Test: `TestDnewslinkCheck431DuringReplay`.
+
+### D-722 dfeedinfo clears the counters when its snapshot could not be written
+`FeedStatsSnapShot()` (`lib/stats.c`) only printed a failure. `dfeedinfo -P -z` (`util/dfeedinfo.c:138` at main d89f4fc52) then cleared the counters all the same and ended with exit status 0.
+Triggering input: `dfeedinfo -P -z` with a full disk or a snapshot name that cannot be written. Who: the admin or cron. Effect: the statistics of that time are lost without an error for the script. Crash: none. Effort: S.
+Fixed (this PR): exit status 1, no part of a snapshot is left, and nothing is cleared.
+Tests: `TestFeedStatsSnapShotFailsNotCleared` (`tests/e2e/feedstats_lock_test.go`), `TestFeedStatsLockFailure` (`tests/e2e/lock_paths_test.go`).
+
+### D-723 A dfeedinfo snapshot of one label cannot be read
+`FeedStatsSnapShot()` (`lib/stats.c:663` at main d89f4fc52) copied only the records of the label that was given. The first record, which holds the version, was missing, so `dfeedinfo -f` refused the file. The file was not truncated either: an older, longer one of the same name kept its last records.
+Triggering input: `dfeedinfo -P` with a label. Who: the admin. Effect: a snapshot that is of no use. Crash: none. Effort: S.
+Fixed (this PR): the first record is always copied, and the file is truncated.
+Test: `TestFeedStatsSnapShotOfLabel` (`tests/e2e/feedstats_lock_test.go`).
+
+### D-724 tested= in the totals of diablo is always 0
+`DoSession()` (`util/diablo.c:2507` at main d89f4fc52) counted `tested=` in the forked session, but the main process prints its own totals.
+Triggering input: `dicmd stats`, `dicmd rawstats` or the "DIABLO uptime=" line of the log. Who: the admin. Effect: a figure that is always 0. Crash: none. Effort: S.
+Fixed (this PR): a session tells the main process its number of IHAVE, CHECK and TAKETHIS commands when it writes its status line.
+Test: `TestFeederTestedTotal` (`tests/e2e/feederlogfrequency_test.go`).
+
+### D-725 The rejstats log line does not name articles that are too big
+`LogSession()` (`util/diablo.c:5472` at main d89f4fc52) printed `rej=` and a field for each reason, but none for an article over `feedermaxartsize`.
+Triggering input: a peer that sends such an article. Who: any peer. Effect: the reasons do not add up to `rej=`, and the admin does not see why. Crash: none. Effort: S.
+Fixed (this PR): the line has a field `toobig=` before `addr=`.
+Test: `TestFeederRejstatsTooBig` (`tests/e2e/feederlogfrequency_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
