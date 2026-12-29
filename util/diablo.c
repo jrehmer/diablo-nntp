@@ -4963,9 +4963,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	    }
 
 	    rhist = HistoryAdd(msgid, &h);
-	    (void)PreCommit(msgid, PC_POSTCOMM);
+	    /* postcommit only what the history has: it is refused for that */
+	    if (rhist == RCOK || rhist == RCALREADY)
+		(void)PreCommit(msgid, PC_POSTCOMM);
 
-	    if (artFd == -1) {
+	    if (artFd == -1 && rhist == RCOK) {
 		SETREJECT("DontStore");
 		LogIncoming("%s + %s %s", HLabel, msgid, rejBuf);
 	    } else if (rhist == RCOK) {

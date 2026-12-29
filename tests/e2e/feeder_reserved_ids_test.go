@@ -4,7 +4,9 @@ package e2e
 // when no article comes of the offer (util/diablo.c).
 
 import (
+	"encoding/binary"
 	"net"
+	"os"
 	"strings"
 	"testing"
 
@@ -78,4 +80,88 @@ func TestReservedIDOfAnotherConnection(t *testing.T) {
 
 	holder.ExpectCmd(205, "QUIT")
 	third.ExpectCmd(205, "QUIT")
+}
+
+// dontstoreSite is a site whose metaspool for e2e.test stores nothing.
+func dontstoreSite(t *testing.T) *Site {
+	t.Helper()
+	return NewSite(t, SiteOptions{SpoolCtl: `spool 00
+    minfree 1m
+end
+metaspool trash
+    dontstore yes
+end
+metaspool trad
+    spool 00
+end
+expire e2e.* trash
+expire * trad
+`})
+}
+
+// TestDontstoreDuplicate: with a "dontstore" metaspool an article that another connection
+// recorded meanwhile is a duplicate. Before, the history's answer was not looked at and it was
+// answered 235.
+func TestDontstoreDuplicate(t *testing.T) {
+	s := dontstoreSite(t)
+	a, b := s.Peer(t), s.Peer(t)
+	id := msgID(t)
+	art := client.Stuff(newArticle(id, "e2e.test", "dontstore twice", "body"))
+
+	a.ExpectCmd(335, "IHAVE %s", id)
+	b.MustSend("TAKETHIS " + id + "\r\n")
+	b.MustSend(art)
+	b.ExpectStatus(239, "TAKETHIS "+id)
+	a.MustSend(art)
+	a.ExpectStatus(437, "IHAVE of the article that is in the history: "+id)
+
+	a.ExpectCmd(205, "QUIT")
+	b.ExpectCmd(205, "QUIT")
+}
+
+// TestDontstoreHistoryFailed: with a "dontstore" metaspool an article that the history cannot
+// take is to be offered again (436, then 335). Before, it was answered 235 and refused from the
+// precommit cache after that. The history is full as in TestHistoryFullRefused.
+func TestDontstoreHistoryFailed(t *testing.T) {
+	s := dontstoreSite(t)
+	path := strings.TrimSpace(s.Run(t, "dpath", "dhistory"))
+
+	p := s.Peer(t)
+	first := msgID(t)
+	p.ExpectCmd(335, "IHAVE %s", first)
+	p.MustSend(client.Stuff(newArticle(first, "e2e.test", "first article", "body")))
+	p.ExpectStatus(235, "IHAVE of the first article")
+	fillHistory(t, path, 1<<32-1)
+
+	id := msgID(t)
+	for range 2 {
+		p.ExpectCmd(335, "IHAVE %s", id)
+		p.MustSend(client.Stuff(newArticle(id, "e2e.test", "past the last record number", "body")))
+		p.ExpectStatus(436, "IHAVE with a full history: "+id)
+	}
+	p.ExpectCmd(205, "QUIT")
+}
+
+// fillHistory grows the version 2 dhistory at path, sparse, to n records.
+func fillHistory(t *testing.T, path string, n int64) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// HistHead: hmagic, hashSize (uint32), version, henSize, headSize (uint16), native order
+	head := make([]byte, 14)
+	_, err = f.ReadAt(head, 0)
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ne := binary.NativeEndian
+	if v, l := ne.Uint16(head[8:]), ne.Uint16(head[10:]); v != 2 || l != 28 {
+		t.Fatalf("dhistory header: version %d henSize %d, want 2, 28", v, l)
+	}
+	size := int64(ne.Uint16(head[12:])) + int64(ne.Uint32(head[4:]))*4 + 28*n
+	if err := os.Truncate(path, size); err != nil {
+		t.Skipf("no sparse file of %d bytes here: %v", size, err)
+	}
 }
