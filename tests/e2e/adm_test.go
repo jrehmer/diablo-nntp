@@ -343,3 +343,40 @@ func TestAdmRotArguments(t *testing.T) {
 		}
 	}
 }
+
+// TestAdmWeeklyReaderWaits (D-729): weekly.reader that finds the daily run still at work waits
+// for it and then rewrites, instead of giving up until the next week.
+func TestAdmWeeklyReaderWaits(t *testing.T) {
+	src := admSource(t)
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true})
+	withAdm(src)(t, s)
+	mark := filepath.Join(s.Dir, "rewritten")
+	bin := fakeBin(t, s, map[string]string{"dexpireover": "echo > '" + mark + "'\n"})
+
+	// the lock of the daily run, held until the file release appears
+	held, release := filepath.Join(s.Dir, "held"), filepath.Join(s.Dir, "release")
+	holder := exec.Command(filepath.Join(s.Bin, "plock"), filepath.Join(s.Dir, ".dexpireover"),
+		"echo > '"+held+"'; n=0; while [ ! -f '"+release+"' ] && [ $n -lt 60 ]; do sleep 1; n=$((n+1)); done")
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, nil, 0o644)
+		_ = holder.Wait()
+	})
+	testkit.WaitFor(t, testkit.Deadline(), "the lock", func() bool {
+		_, err := os.Stat(held)
+		return err == nil
+	})
+	// plock buffers its "waiting on lock" line, so give the script time to get there
+	timer := time.AfterFunc(3*time.Second, func() { _ = os.WriteFile(release, nil, 0o644) })
+	defer timer.Stop()
+	out, code := runAdmStatus(t, s, bin, "weekly.reader")
+	if code != 0 {
+		t.Errorf("weekly.reader while the lock is held: exit %d\n%s", code, out)
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Errorf("dexpireover did not run\n%s", out)
+	}
+}
