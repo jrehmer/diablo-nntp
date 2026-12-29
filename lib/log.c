@@ -529,6 +529,22 @@ CloseIncomingLog(int killit)
     CloseLog(&IncomingLog, killit);
 }
 
+/*
+ * rawLogFailed() - the path or the article log could not write a line.  A
+ *		    program that has closed its input is reported once
+ *		    (UseSyslog).  The pipe is kept: "dicmd flush" still stops
+ *		    the program, and the next line starts it again.
+ */
+static void
+rawLogFailed(LogInfo *LI)
+{
+    if (errno == EPIPE && LI->Pid > 0 && !LI->UseSyslog) {
+	syslog(LOG_ERR, "log program %s (pid %d) reads no more lines, they are dropped until it is started again",
+		LI->Fname + 1, (int)LI->Pid);
+	LI->UseSyslog = 1;
+    }
+}
+
 void
 WritePath(char *path)
 {
@@ -536,10 +552,8 @@ WritePath(char *path)
 
     /* print message itself */
     if (PathLog.Fd != NULL) {
-	if (fprintf(PathLog.Fd, "Path: %s\n", path) == 0)
-	    ClosePathLog(1);
-	else
-	    fflush(PathLog.Fd);
+	if (fprintf(PathLog.Fd, "Path: %s\n", path) < 0 || fflush(PathLog.Fd) != 0)
+	    rawLogFailed(&PathLog);
     }
 }
 
@@ -569,10 +583,9 @@ WriteArtLog(char *path, int size, char *arttype, char *nglist)
     }
     /* print message itself */
     if (ArtLog.Fd != NULL) {
-	if (fprintf(ArtLog.Fd, "%s %d %s %s\n", host, size, arttype, nglist) == 0)
-	    CloseArtLog(1);
-	else
-	    fflush(ArtLog.Fd);
+	if (fprintf(ArtLog.Fd, "%s %d %s %s\n", host, size, arttype, nglist) < 0 ||
+						fflush(ArtLog.Fd) != 0)
+	    rawLogFailed(&ArtLog);
     }
 }
 
