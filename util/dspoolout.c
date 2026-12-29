@@ -36,6 +36,7 @@ int MinFlushSecs = 0;	/* minimum time between flshs if queue not caught up */
 typedef struct DNode {
     struct DNode *no_Next;
     char	*no_SpoolFile;
+    int		no_Reported;	/* already reported an error for this label */
     int		no_HeldSeq;	/* numbered queue waiting for an active file, or -1 */
 } DNode;
 
@@ -65,7 +66,7 @@ int Quiet;
 int ForceRealTime = 0;
 int RestartRealTime = 0; /* -J: internal real-time-only launch when connlife or -N ran out */
 int RealTimeStarted = 0; /* a realtime dnewslink was started, or the log says why not */
-int ExitStatus = 0;	/* 1: a sequence file cannot be opened, or a fork() failed */
+int ExitStatus = 0;	/* 1: a label was skipped (SkipLabel()), or a fork() failed */
 int  TxBufSize = 0;
 int  RxBufSize = 0;
 int  TOS = 0;
@@ -498,16 +499,16 @@ FlushQueues(int doFlush)
     }
 }
 
-/* the realtime dnewslink of a label cannot be started, errno says why */
+/* a dnewslink of a label cannot be started, errno says why */
 static void
-RealTimeFailed(const char *spoolFile, const char *what)
+LinkFailed(const char *spoolFile, const char *kind, const char *what)
 {
     int err = errno;
 
-    logit(LOG_ERR, "label %s: realtime dnewslink not started: %s: %s",
-	spoolFile, what, strerror(err));
-    fprintf(stderr, "dspoolout: label %s: realtime dnewslink not started: %s: %s\n",
-	spoolFile, what, strerror(err));
+    logit(LOG_ERR, "label %s: %sdnewslink not started: %s: %s",
+	spoolFile, kind, what, strerror(err));
+    fprintf(stderr, "dspoolout: label %s: %sdnewslink not started: %s: %s\n",
+	spoolFile, kind, what, strerror(err));
 }
 
 /*
@@ -561,6 +562,28 @@ LockedBy(const char *path)
 	pid = (fl.l_pid > 0) ? (int)fl.l_pid : -1;
     close(fd);
     return(pid);
+}
+
+/*
+ * SkipLabel() - do not start a sender, and report the first error once.
+ *		 An idle label can already be on the list without an error.
+ */
+static void
+SkipLabel(char *spoolFile, const char *what, const char *path)
+{
+    int err = errno;
+    DNode *node = FindNode(spoolFile);
+
+    if (node == NULL)
+	node = AddNode(spoolFile);
+    if (!node->no_Reported) {
+	node->no_Reported = 1;
+	logit(LOG_ERR, "label %s: cannot %s %s: %s", spoolFile, what, path,
+	    strerror(err));
+	fprintf(stderr, "dspoolout: unable to %s %s: %s\n",
+	    what, path, strerror(err));
+    }
+    ExitStatus = 1;
 }
 
 /*
@@ -689,26 +712,19 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	    return(flags);
 	}
 	memset(buf, 0, sizeof(buf));
-	if (read(fd, buf, sizeof(buf) - 1) < 0)
-	    buf[0] = 0;
+	if (read(fd, buf, sizeof(buf) - 1) < 0) {
+	    SkipLabel(spoolFile, "read", seqFile);
+	    close(fd);
+	    return(flags);
+	}
 	sscanf(buf, "%d %d %lx %d %d", &begSeq, &endSeq, &newTime, &rtPid, &rtSeq);
     } else {
-	int err = errno;
-
 	/*
 	 * Skip the label: without the sequence numbers the active file would
 	 * be renamed to the first free number from 0 up, which the next good
-	 * run does not look at, so its articles would never be sent.  Pass
-	 * 2 finds the label on the list and does not say it again.
+	 * run does not look at, so its articles would never be sent.
 	 */
-	if (FindNode(spoolFile) == NULL) {
-	    AddNode(spoolFile);
-	    logit(LOG_ERR, "label %s: cannot open %s: %s", spoolFile, seqFile,
-		strerror(err));
-	    fprintf(stderr, "dspoolout: unable to open %s: %s\n",
-		seqFile, strerror(err));
-	}
-	ExitStatus = 1;
+	SkipLabel(spoolFile, "open", seqFile);
 	return(flags);
     }
 
@@ -740,16 +756,24 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	int pid;
 
 	{
-	    int tries = 100;
 	    int32 dt;
 	    struct stat st;
 
-	    while (tries > 0) {
+	    /*
+	     * With a lost or old sequence file any number of queue files can
+	     * be in the way.  Go on to a free one, rename() below would
+	     * replace the file: there are no more steps than files.
+	     */
+	    for (;;) {
 		snprintf(newFile, sizeof(newFile), "%s.S%05d", spoolFile, endSeq);
 		if (stat(newFile, &st) < 0)
 		    break;
-		--tries;
 		++endSeq;
+	    }
+	    if (errno != ENOENT) {	/* the file may be there */
+		SkipLabel(spoolFile, "stat", newFile);
+		close(fd);
+		return(flags);
 	    }
 
 	    /*
@@ -763,8 +787,8 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 	    dt = time(NULL) - ((int32)newTime + MinFlushSecs);
 
 	    if (VerboseOpt)
-		printf("PASS %d: dt=%d tries=%d begSeq=%d endSeq=%d\n",
-			pass, dt, tries, begSeq, endSeq);
+		printf("PASS %d: dt=%d begSeq=%d endSeq=%d\n",
+			pass, dt, begSeq, endSeq);
 
 	    if ((flags & SF_RTONLY) && endSeq > begSeq &&
 				QueueFileLocked(spoolFile, endSeq - 1) != QUEUE_UNLOCKED) {
@@ -985,6 +1009,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 		if (xflock(fd, XLOCK_EX|XLOCK_NB) == 0) {
 		    char seqName[64];
 		    char templateFile[2 * PATH_MAX];	/* "-b", then every % doubled */
+		    pid_t pid;
 
 		    xflock(fd, XLOCK_UN);
 
@@ -1037,7 +1062,10 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 				greetStr,
 				reconnectStr
 			    );
-		    if (ForReal && fork() == 0) {
+		    if (ForReal && (pid = fork()) < 0) {
+			LinkFailed(spoolFile, "", "fork");
+			ExitStatus = 1;
+		    } else if (ForReal && pid == 0) {
 			char binPath[PATH_MAX];
 
 			if (li->li_StartDelay > 0) {
@@ -1089,7 +1117,8 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 				reconnectStr,
 				NULL
 			    );
-			exit(0);
+			LinkFailed(spoolFile, "", binPath);
+			exit(1);
 		    }
 		    --tries;
 		}
@@ -1153,7 +1182,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 				reconnectStr
 			    );
 		    if (ForReal && (pid = fork()) < 0) {
-			RealTimeFailed(spoolFile, "fork");
+			LinkFailed(spoolFile, "realtime ", "fork");
 			ExitStatus = 1;
 		    } else if (ForReal && pid == 0) {
 			char binPath[PATH_MAX];
@@ -1216,7 +1245,7 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 				reconnectStr,
 				NULL
 			    );
-			RealTimeFailed(spoolFile, binPath);
+			LinkFailed(spoolFile, "realtime ", binPath);
 			exit(1);
 		    }
 		}
@@ -1250,6 +1279,7 @@ AddNode(char *name)
     }
     node->no_Next = Base;
     node->no_SpoolFile = (char *)(node + 1);
+    node->no_Reported = 0;
     node->no_HeldSeq = -1;
     Base = node;
     strcpy(node->no_SpoolFile, name);
