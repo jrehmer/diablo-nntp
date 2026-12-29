@@ -1895,14 +1895,15 @@ static int
 run(int listener, Number retention)
 {
     int blocked = 0, several = 0, slots[CLIENTS];
+    Number workStart = millis();
     Number nextWal = 0, walWait = 1000, nextExpiry = 0, nextPack = 0, nextReport = millis()+60000, go = 0;
     for (int i = 0; i < CLIENTS; ++i)
 	pollset[i].fd = -1;
     puts("READY DOVS 4 WAL FULL");
     fflush(stdout);
     while (!stopping && !broken) {
-	Number now = millis();
 	clockCheck((Number)time(NULL));
+	Number now = millis();
 	if (now >= nextWal) {
 	    int stalled, pressure = walBlocked(WAL_LIMIT, &stalled);
 	    if (pressure != blocked)
@@ -1916,8 +1917,13 @@ run(int listener, Number retention)
 	if (retention && !blocked && nextExpiry-now < timeout)
 	    timeout = nextExpiry > now ? (int)(nextExpiry-now) : 0;
 	for (int i = 0; i < CLIENTS; ++i) {
-	    if (pollset[i].fd >= 0 && clients[i].deadline <= now)
-		reply(i, 'T');
+	    /* Don't charge a client for time spent committing other
+	     * offers, expiring, packing or checkpointing between reads. */
+	    if (pollset[i].fd >= 0) {
+		clients[i].deadline += now-workStart;
+		if (clients[i].deadline <= now)
+		    reply(i, 'T');
+	    }
 	    if (clients[i].count && go-now < timeout)
 		timeout = go > now ? (int)(go-now) : 0;
 	    if (pollset[i].fd < 0)
@@ -1927,8 +1933,10 @@ run(int listener, Number retention)
 	}
 	pollset[CLIENTS] = (struct pollfd){full ? -1 : listener, POLLIN, 0};
 	if (poll(pollset, CLIENTS+1, timeout) < 0) {
-	    if (errno == EINTR)
+	    if (errno == EINTR) {
+		workStart = millis();
 		continue;
+	    }
 	    return refuse("poll: %s", strerror(errno));
 	}
 	if (pollset[CLIENTS].revents && !admit(listener))
@@ -1943,7 +1951,7 @@ run(int listener, Number retention)
 	}
 	/* With several feeds a commit waits a moment for the others: one for
 	 * all is cheaper than two that take turns. */
-	now = millis();
+	workStart = now = millis();
 	if (!old)
 	    go = now + (several ? 2 : 0);
 	if (ready && now < go)

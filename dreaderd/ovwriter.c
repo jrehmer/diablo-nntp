@@ -14,7 +14,8 @@
 #define MAX_REQUEST (1024 * 1024)
 #define NSLOTS 32
 #define MAX_QUEUED (8 * 1024 * 1024)
-#define TIMEOUT_MS 4000
+#define TIMEOUT_MS 15000
+#define DRAIN_MS 4000		/* reader.c allows four seconds at shutdown */
 #define VECTOR 64
 
 struct OvRequest {
@@ -334,7 +335,8 @@ OvWriterDispatch(fd_set *rd, fd_set *wr)
 	    if (r->generation != s->selectedGeneration ||
 		r->sequence != s->selectedSequence || r->owner->co_OvRequest != r)
 		continue;
-	    if (now < 0 || now >= r->deadline)
+	    if (now < 0 || now >= r->deadline ||
+		(TerminatePending && now >= r->deadline - TIMEOUT_MS + DRAIN_MS))
 		r->result = 'T';
 	    else if (ready)
 		r->result = advance(r);
