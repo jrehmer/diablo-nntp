@@ -432,6 +432,9 @@ ReaderTask(int fd, const char *id)
 		    ftime = 0;
 		}
 
+		/* the feed creates the index of a new group with its values */
+		LoadExpireCtl(0);
+
 		/*
 		 * readernocemfetch: the spool servers of this fork are kept
 		 * up as a reader fork's are, and the pass over all
