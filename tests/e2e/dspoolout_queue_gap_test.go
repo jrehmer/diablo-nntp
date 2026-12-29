@@ -246,14 +246,15 @@ func TestDspooloutQueueGapRealtime(t *testing.T) {
 
 // TestDspooloutSequenceFile (D-696): queue files in the way of the number that dspoolout wants to
 // give the active file. rename() must not replace one of them, so every article is still in one
-// queue file afterwards.
+// queue file afterwards unless maxqueue removes it.
 //   - "lost": the sequence file is gone, and there are 100 queue files from fake.S00000 on. The
 //     active file becomes fake.S00100, and pass 2 starts with fake.S00000 (-n: only said).
 //   - "lost, stat() fails": stat() of fake.S00000 fails with an I/O error: it may be there.
 //   - "cannot be read": read() of the sequence file fails. It counted as 0 0, which was written back.
 //
-// After an error the queue and the sequence file stay as they are, and dspoolout says so and exits
-// with status 1. Fails on main: fake.S00099, or fake.S00000, is replaced, or the sequence starts
+// On error dspoolout starts no sender, reports the error once and exits with status 1.
+// The last two cases fail one read only, on an idle label and with maxqueue set.
+// Fails on main: fake.S00099, or fake.S00000, is replaced, or the sequence starts
 // again at 0.
 func TestDspooloutSequenceFile(t *testing.T) {
 	for _, c := range []struct {
@@ -310,6 +311,51 @@ func TestDspooloutSequenceFile(t *testing.T) {
 			b, _ := os.ReadFile(filepath.Join(dir, "."+OutLabel+".seq"))
 			if !strings.HasPrefix(string(b), c.after) || (c.after == "" && len(b) != 0) {
 				t.Errorf("the sequence file is %q, want %q at its start", b, c.after)
+			}
+		})
+	}
+
+	// Pass 1 lists the idle label without an error. Report a failure on pass 2.
+	// Conversely a failed first read does not turn off maxqueue on pass 2.
+	for _, c := range []struct {
+		name string
+		opts string
+		call int
+	}{
+		{"idle, second read fails", "", 2},
+		{"maxqueue, first read fails once", "    maxqueue 2\n", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			peer, _ := newPeer(t, &fakeserver.PeerOptions{})
+			s, dir := d425Site(t, peer, c.opts)
+			if c.call == 2 {
+				d425Seq(t, dir, 0, 0)
+				s.WriteFile(t, "dqueue/"+OutLabel, "")
+			} else {
+				d425Backlog(t, dir, 3)
+			}
+			mark := filepath.Join(s.Dir, "readfail.mark")
+			seq := "." + OutLabel + ".seq"
+			s.Env = append(s.Env, queueReadEnv(queueReadShim(t, false), "/"+seq, c.call, mark)...)
+			out, err := s.TryRun("dspoolout", "-n")
+			noSanitizerReport(t, out)
+			if !exists(mark) {
+				t.Fatal("the read error was not raised")
+			}
+			if err == nil || err.Error() != "exit status 1" || strings.Contains(out, d425RunBatch) ||
+				strings.Count(out, "dspoolout: unable to read "+seq+": ") != 1 {
+				t.Errorf("want exit 1, no sender and one read error, got %v\n%s", err, out)
+			}
+			if l := generalLog(s); strings.Count(l, "label "+OutLabel+": cannot read "+seq+": ") != 1 {
+				t.Errorf("want one read error in the log:\n%s", l)
+			}
+			if c.call == 2 {
+				queueReadKept(t, filepath.Join(dir, OutLabel), "")
+			} else {
+				if q := d425Queue(t, dir); !slices.Equal(q, []int{1, 2}) {
+					t.Errorf("queue files %d, want [1 2]", q)
+				}
+				queueReadKept(t, filepath.Join(dir, OutLabel), string(d425Entry(3)))
 			}
 		})
 	}

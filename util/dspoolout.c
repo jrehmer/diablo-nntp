@@ -36,6 +36,7 @@ int MinFlushSecs = 0;	/* minimum time between flshs if queue not caught up */
 typedef struct DNode {
     struct DNode *no_Next;
     char	*no_SpoolFile;
+    int		no_Reported;	/* already reported an error for this label */
     int		no_HeldSeq;	/* numbered queue waiting for an active file, or -1 */
 } DNode;
 
@@ -564,17 +565,19 @@ LockedBy(const char *path)
 }
 
 /*
- * SkipLabel() - path of the label cannot be used, errno says why: leave the
- *		 label as it is in this run.  Pass 2 finds it on the list and
- *		 does not say it again.
+ * SkipLabel() - do not start a sender, and report the first error once.
+ *		 An idle label can already be on the list without an error.
  */
 static void
 SkipLabel(char *spoolFile, const char *what, const char *path)
 {
     int err = errno;
+    DNode *node = FindNode(spoolFile);
 
-    if (FindNode(spoolFile) == NULL) {
-	AddNode(spoolFile);
+    if (node == NULL)
+	node = AddNode(spoolFile);
+    if (!node->no_Reported) {
+	node->no_Reported = 1;
 	logit(LOG_ERR, "label %s: cannot %s %s: %s", spoolFile, what, path,
 	    strerror(err));
 	fprintf(stderr, "dspoolout: unable to %s %s: %s\n",
@@ -1276,6 +1279,7 @@ AddNode(char *name)
     }
     node->no_Next = Base;
     node->no_SpoolFile = (char *)(node + 1);
+    node->no_Reported = 0;
     node->no_HeldSeq = -1;
     Base = node;
     strcpy(node->no_SpoolFile, name);
