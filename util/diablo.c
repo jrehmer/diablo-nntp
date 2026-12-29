@@ -4997,8 +4997,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 					headerOnly ? -1 : artLines,
 					tbSize, tbAlt, cSize) < 0) {
 		    /*
-		     * If we lose our pipe, exit immediately.
+		     * If we lose our pipe, exit immediately.  The article is
+		     * in the history: note the size, else the close can cut
+		     * it off.
 		     */
+		    ArticleFileSetSize(artFd);
 		    ArticleFileCloseAll();
 		    LogSession();
 		    ClosePathLog(1);

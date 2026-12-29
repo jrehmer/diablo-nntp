@@ -1,14 +1,19 @@
 package e2e
 
-// The Message-ID that CHECK and IHAVE reserve in the precommit cache: it has to be given free
-// when no article comes of the offer (util/diablo.c).
+// The Message-ID that CHECK and IHAVE reserve in the precommit cache, and what the feeder
+// does with an article around its history record (util/diablo.c).
 
 import (
+	"bytes"
 	"encoding/binary"
+	"io/fs"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/go-while/nntp-testkit/client"
 )
@@ -163,5 +168,57 @@ func fillHistory(t *testing.T, path string, n int64) {
 	size := int64(ne.Uint16(head[12:])) + int64(ne.Uint32(head[4:]))*4 + 28*n
 	if err := os.Truncate(path, size); err != nil {
 		t.Skipf("no sparse file of %d bytes here: %v", size, err)
+	}
+}
+
+// TestLostMasterKeepsArticle: a session that loses its pipe to the master ends, and the
+// article it has just recorded in the history stays in the spool. Before, after an article
+// that was refused when already written, closing the spool file cut the new one off.
+func TestLostMasterKeepsArticle(t *testing.T) {
+	s := NewSite(t, SiteOptions{})
+	// earlier connections leave low descriptor numbers free, so that the next session keeps
+	// no read end of its own pipe and sees the master's end
+	early := []*client.Conn{s.Peer(t), s.Peer(t), s.Peer(t)}
+	for _, c := range early {
+		c.ExpectCmd(205, "QUIT")
+	}
+	time.Sleep(time.Second) // the master closes their pipes when the sessions have ended
+
+	a, b := s.Peer(t), s.Peer(t)
+	dup := msgID(t)
+	art := client.Stuff(newArticle(dup, "e2e.test", "twice", strings.Repeat("x", 500)))
+	a.ExpectCmd(335, "IHAVE %s", dup)
+	b.MustSend("TAKETHIS " + dup + "\r\n")
+	b.MustSend(art)
+	b.ExpectStatus(239, "TAKETHIS "+dup)
+	a.MustSend(art)
+	a.ExpectStatus(437, "IHAVE of the article that is in the history: "+dup) // written, then refused
+	b.ExpectCmd(205, "QUIT")
+
+	id := msgID(t)
+	a.ExpectCmd(335, "IHAVE %s", id)
+	if err := syscall.Kill(s.Proc.Pid(), syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	<-s.Proc.Done()
+	a.MustSend(client.Stuff(newArticle(id, "e2e.test", "after the master", "body")))
+	if code, line, err := a.ReadStatus(); err == nil {
+		t.Fatalf("the session did not notice the lost pipe: %d %q", code, line)
+	}
+
+	found := false
+	err := filepath.WalkDir(filepath.Join(s.Dir, "spool", "news"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		found = found || bytes.Contains(data, []byte("Message-ID: "+id))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Errorf("%s is in the history, but in no spool file", id)
 	}
 }
