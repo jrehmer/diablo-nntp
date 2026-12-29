@@ -621,6 +621,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-694](#d-694-a-slow-overview-commit-ends-the-feed-connection) | Low | A slow overview commit ends the feed connection | fixed (this PR) |
 | [D-695](#d-695-overview-conversion-waits-for-the-disk-after-each-group) | Low | Overview conversion waits for the disk after each group | fixed (this PR) |
 | [D-715](#d-715-on-zfs-on-linux-groups-can-disappear-from-the-active-file) | High | On ZFS on Linux groups can disappear from the active file | fixed (this PR) |
+| [D-704](#d-704-the-runner-of-the-e2e-suite-passes-when-its-plan-of-the-tests-fails) | Low | The runner of the e2e suite passes when its plan of the tests fails | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3660,6 +3661,10 @@ Check: `tr -dc '\000' < dactive.kp | wc -c` prints 0 for a good file. Repair of 
 5. Start the programs.
 
 Test: `TestKPDBAppendPagePresent` (`tests/e2e/kpdb_append_page_linux_test.go`).
+
+### D-704 The runner of the e2e suite passes when its plan of the tests fails
+`tests/e2e/ci/run-shards` (`:68-88` at main d89f4fc52) sorts the tests into parts with grep and awk, and a part without tests counts as passed. It did not look at the result of the plan. When awk ends with an error, when grep refuses a pattern in `ci/serial-tests`, or when `ci/durations` is empty (awk then takes the names of the tests for run times), all parts are empty and the job is green without a single test. Not seen in a real run: both files are in the repository and in order. `check-shards` tested only the workers of the quick trial, which have their own check.
+Fixed (this PR): before the first test starts, the names in all parts must be those of the test binary, each of them once. Else the runner says how many tests the plan has and exits 1. `check-shards` now runs this mode too: with a good plan, with an empty `durations` and with a pattern that grep refuses.
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
