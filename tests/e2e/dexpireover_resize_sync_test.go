@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -16,8 +17,10 @@ import (
 	"github.com/go-while/nntp-testkit/client"
 )
 
-// Hold the third map of the selected index: getFirstArtAge and ResizeGroup
-// mapped it already, and expiry is about to map it. On glibc, large-file
+// Hold map number EXPIRY_MAP of the selected index. With -a it is the third:
+// getFirstArtAge and ResizeGroup mapped it already, and expiry is about to map
+// it. With -a -R the expiry comes before ResizeGroup, and the fourth is the
+// rewrite of the data files. On glibc, large-file
 // builds can call mmap64 instead of mmap. The marker proves
 // the synchronization point was reached; the release file bounds the pause.
 const expiryMapPauseSource = `#define _GNU_SOURCE
@@ -35,8 +38,9 @@ static void pause_map(int fd) {
     const char *match = getenv("EXPIRY_INDEX");
     const char *ready = getenv("EXPIRY_READY");
     const char *release = getenv("EXPIRY_RELEASE");
+    const char *nth = getenv("EXPIRY_MAP");
     fdpath(fd, path, sizeof(path));
-    if (match && ready && release && strcmp(path, match) == 0 && ++count == 3) {
+    if (match && ready && release && nth && strcmp(path, match) == 0 && ++count == atoi(nth)) {
         int f = open(ready, O_WRONLY|O_CREAT|O_EXCL, 0600);
         if (f >= 0) close(f);
         for (int n = 0; n < 3000 && access(release, F_OK) != 0; ++n) usleep(10000);
@@ -99,8 +103,9 @@ WRAP(fcntl64)
 #endif
 `
 
-func expiryPausedRun(t *testing.T, s *Site, index string, args ...string) (release func(), wait func() (string, error)) {
+func expiryPausedRun(t *testing.T, s *Site, index string, nth int, args ...string) (release func(), wait func() (string, error)) {
 	t.Helper()
+	t.Setenv("EXPIRY_MAP", strconv.Itoa(nth))
 	return expiryPausedAt(t, s, expiryMapPauseSource, index, args...)
 }
 
@@ -162,7 +167,7 @@ func TestOverviewResizeReleasesExclusiveLock(t *testing.T) {
 	a, b := s.Reader(t), s.Reader(t)
 	defer a.Close()
 	defer b.Close()
-	release, wait := expiryPausedRun(t, s, index, "-a", "-v")
+	release, wait := expiryPausedRun(t, s, index, 3, "-a", "-v")
 	head, err = os.ReadFile(index)
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +207,7 @@ func TestOverviewRewriteContinuesAfterNumberAssigned(t *testing.T) {
 	home := strings.TrimSpace(s.Run(t, "dpath", "group"))
 	index := filepath.Join(home, "e2e", "o.0.e2e.test")
 	restartReader(t, s)
-	release, wait := expiryPausedRun(t, s, index, "-a", "-R", "-v")
+	release, wait := expiryPausedRun(t, s, index, 4, "-a", "-R", "-v")
 	p := s.dialFrom(t, PeerIP)
 	id := msgID(t)
 	p.ExpectCmd(335, "IHAVE %s", id)
