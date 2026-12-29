@@ -1,0 +1,1 @@
+- `dreaderd`: with `readerdns` 2 or more, lookups leave one DNS worker free for logins and for clients whose name is known, so these do not wait for slow lookups (D-700). A site that needs all its workers for lookups can raise `readerdns` by one. With `readerdns 1` nothing changes.

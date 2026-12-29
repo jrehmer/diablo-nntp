@@ -1326,6 +1326,7 @@ TestReaderDnsFeedForksInvalid 0.19
 TestReaderDNSOverload400 5.49
 TestReaderDNSOverloadAuthFirst 4.71
 TestReaderDNSOverloadBurst 10.66
+TestReaderDNSOverloadLoginWithLookup 12.18
 TestReaderDNSOverloadProxied 3.27
 TestReaderDNSOverloadWarm 13.30
 TestReaderDNSProxiedAddress 0.25
