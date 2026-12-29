@@ -198,8 +198,9 @@ func TestDidumpFollowReadError(t *testing.T) {
 // TestDidumpHashTable (D-697): didump -H finds the entry of a hash in a history with a hash table
 // of hsize 512m (a sparse file with one table entry), and didump -t reads the whole table (of
 // hsize 256k here) also when each read gives only a part, as Linux does for the 2 GB of hsize
-// 512m. Fails before the fix: "Bad hash size" and exit status 0 for hsize 128m and more, and
-// "Unable to read hash table array" for -t.
+// 512m. didump -N with more records than there are begins with the first one, not in the table.
+// Fails before the fix: "Bad hash size" and exit status 0 for hsize 128m and more, "Unable to
+// read hash table array" for -t, and thousands of entries for -N.
 func TestDidumpHashTable(t *testing.T) {
 	so := preloadShim(t, "shortread", withMark(shortReadSource))
 	s := NewSite(t, SiteOptions{NoStart: true})
@@ -235,6 +236,14 @@ func TestDidumpHashTable(t *testing.T) {
 	out, err := s.TryRun("didump", "-H", r.id, sparse)
 	if err != nil || !strings.Contains(out, " "+r.id+".") {
 		t.Errorf("didump -H with hsize 512m: %v, want the record %s\n%s", err, r.id, out)
+	}
+
+	// more records wanted than there are (the first one is always empty)
+	for _, count := range []string{"-30000", "-100000"} {
+		out, err = s.TryRun("didump", "-e", count, hist)
+		if n := strings.Count(out, "DUMP "); err != nil || n != len(tableRecords) || !strings.Contains(out, "ENTRIES 4\n") {
+			t.Errorf("didump %s: %v and %d records, want ENTRIES 4 and %d\n%s", count, err, n, len(tableRecords), out)
+		}
 	}
 
 	mark := filepath.Join(t.TempDir(), "mark")

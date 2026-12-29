@@ -382,8 +382,10 @@ DumpQuick(int fd, int hsize, int rsize)
 	seekpos = lseek(fd, StartOff, 0);
     else if (FOpt || FCount) {
 	seekpos = lseek(fd, -FCount * rsize, 2);
-	/* the file can end inside a record: start at the begin of one */
-	if (seekpos > (off_t)HOffset)
+	/* the file can end inside a record, or have fewer: start at one */
+	if (seekpos < (off_t)HOffset)
+	    seekpos = lseek(fd, HOffset, 0);
+	else
 	    seekpos = lseek(fd, -((seekpos - (off_t)HOffset) % rsize), 1);
     } else
 	if (HistoryVersion > 1)
