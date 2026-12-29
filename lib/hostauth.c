@@ -161,7 +161,8 @@ LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd)
 		printf("%s : Rebuild already in progress\n",
 						PatDbExpand(DHostsCachePat));
 	    close(lockfd);
-	    exit(0);
+	    /* not rebuilt: diablo has to try again */
+	    exit(t != 0 ? HOSTCACHE_BUSY : 0);
 	}
 	sprintf(buf, "%d", (int)getpid());
 	WriteBestEffort(lockfd, buf, strlen(buf));

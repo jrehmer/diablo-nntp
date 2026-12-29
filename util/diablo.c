@@ -1078,8 +1078,10 @@ DiabloServer(int lfd)
 	    while (HostCachePid > 0 &&
 			waitpid(HostCachePid, &status, 0) < 0 && errno == EINTR)
 		;
-	    if (status != 0)
+	    if (status != 0 && !(WIFEXITED(status) &&
+				WEXITSTATUS(status) == HOSTCACHE_BUSY))
 		StartFailed("no host cache, and it cannot be made");
+	    HostCacheFailed = status;
 	    HostCachePid = 0;	/* reaped here; let the main loop rebuild again */
 	    /* if not, another process makes it now; the main loop looks again */
 	    if (stat(PatDbExpand(DHostsCachePat), &st) == 0)

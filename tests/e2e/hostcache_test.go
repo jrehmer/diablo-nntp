@@ -5,7 +5,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	testkit "github.com/go-while/nntp-testkit"
 )
 
 // hostCacheDump primes the host cache of a stopped site and returns dprimehostcache -dump.
@@ -109,4 +113,62 @@ func TestHostCacheDiabloHostsUnreadable(t *testing.T) {
 	if dump := s.Run(t, "dprimehostcache", "-dump"); strings.Contains(dump, "127.0.0.9") {
 		t.Errorf("diablo.hosts removed: its host is still in the cache:\n%s", dump)
 	}
+}
+
+// hcHoldLock takes the lock of the host cache rebuild, as a running dprimehostcache holds
+// it, and returns the function that releases it.
+func hcHoldLock(tb testing.TB, s *Site) func() {
+	tb.Helper()
+	f, err := os.OpenFile(filepath.Join(s.Dir, ".hostslock"), os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	lk := syscall.Flock_t{Type: syscall.F_WRLCK}
+	if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lk); err != nil {
+		tb.Fatalf("lock %s: %v", f.Name(), err)
+	}
+	return func() { _ = f.Close() }
+}
+
+// TestHostCacheRebuildLockHeld (D-731): a rebuild of the host cache that finds another one at
+// work has made no cache, so diablo tries again after a minute. It took the change of
+// diablo.hosts as done, and the new host was refused until the next rebuild, an hour later.
+// A start without a host cache while the lock is held goes on as before. time() of diablo is
+// moved forward instead of waiting the minute.
+func TestHostCacheRebuildLockHeld(t *testing.T) {
+	so := preloadShim(t, "timeshift", withMark(timeShiftSource))
+	dir := t.TempDir()
+	shift := filepath.Join(dir, "shift")
+	busy := func(s *Site) int { return strings.Count(generalLog(s), "Rebuild already in progress") }
+
+	released := make(chan struct{})
+	s := NewSite(t, SiteOptions{
+		Env: []string{lockFaultEnv(so), "TIMESHIFT_FILE=" + shift, "SHIM_MARK=" + filepath.Join(dir, "mark")},
+		Setup: func(tb testing.TB, s *Site) {
+			release := hcHoldLock(tb, s)
+			go func() {
+				defer close(released)
+				defer release()
+				for end := time.Now().Add(testkit.Deadline()); busy(s) == 0 && time.Now().Before(end); {
+					time.Sleep(50 * time.Millisecond)
+				}
+			}()
+		},
+	})
+	<-released
+
+	release := hcHoldLock(t, s)
+	defer release()
+	n := busy(s)
+	s.WriteFile(t, "diablo.hosts", "127.0.0.9 peer\n")
+	testkit.WaitFor(t, testkit.Deadline(), "a rebuild that finds the lock held", func() bool { return busy(s) > n })
+	release()
+	if err := os.WriteFile(shift, []byte("61"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WaitFor(t, 25*time.Second, "the new host of diablo.hosts to be let in", func() bool {
+		c := s.dialFrom(t, "127.0.0.9")
+		defer c.Close()
+		return strings.HasPrefix(c.Greeting, "200 ")
+	})
 }
