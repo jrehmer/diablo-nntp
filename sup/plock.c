@@ -84,12 +84,17 @@ main(int ac, char **av)
 	    buf[len++] = ' ';
     }
     buf[len] = 0;
+    signal(SIGCHLD, SIG_DFL);	/* else waitpid() has no status to give */
     if ((pid = fork()) == 0) {
 	close(fd);
 	execl("/bin/sh", "sh", "-c", buf, NULL);
-	exit(0);
+	perror("plock, /bin/sh");
+	exit(127);
     }
-    waitpid(pid, &status, 0);
+    if (pid < 0 || waitpid(pid, &status, 0) < 0) {
+	perror("plock");
+	return(1);
+    }
 
     xflock(fd, XLOCK_UN);
     close(fd);

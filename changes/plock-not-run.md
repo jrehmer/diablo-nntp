@@ -1,0 +1,1 @@
+- plock: exits with an error when it could not start the command (fork or shell failed); before, it reported success (D-726).
