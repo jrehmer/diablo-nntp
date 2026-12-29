@@ -1,0 +1,1 @@
+- `dexpire` and `dexpirecache` on FreeBSD: a file system that root has filled beyond its reserve (`df` shows a negative number for "Avail") counts as full, so `minfree` and `dexpirecache -f` expire there. Before, these two removed nothing (D-702).

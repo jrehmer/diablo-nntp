@@ -1727,6 +1727,9 @@ freeSpaceOn(char *path, int syncit, long *freefiles)
 	return(-1.0);		/* unknown: callers must not read it as "full" */
     }
     avail = stmp.f_bavail * 1.0 * stmp.f_bsize;
+    /* below 0 on FreeBSD's UFS once root has used the reserve: full */
+    if (avail < 0)
+	avail = 0;
     /*
      * A file system that has no fixed number of inodes (btrfs) reports
      * f_files and f_ffree as 0: the free files are unknown, not none.
