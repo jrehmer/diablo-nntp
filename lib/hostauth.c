@@ -448,11 +448,11 @@ loadDiabloHosts(FILE *fo, int t, int *count)
 	printf("Search for hosts in %s\n", PatLibExpand(DiabloHostsPat));
 
     fi = fopen(PatLibExpand(DiabloHostsPat), "r");
-    if (fi == NULL)
+    if (fi == NULL && errno == ENOENT)
 	return;
 
     bzero(&HA, sizeof(HA));
-    while (fgets(buf, sizeof(buf), fi) != NULL) {
+    while (fi != NULL && fgets(buf, sizeof(buf), fi) != NULL) {
 	p = buf;
 	if (*p == '\n' || *p == '#')
 	    continue;
@@ -488,6 +488,16 @@ loadDiabloHosts(FILE *fo, int t, int *count)
 	if (convHost(s, &HA, fo))
 	    (*count)++;
 	bzero(&HA, sizeof(HA));
+    }
+    /* a cache without the peers of this file must not replace the old one */
+    if (fi == NULL || ferror(fi)) {
+	if (t != 0)
+	    logit(LOG_CRIT, "%s: %s", PatLibExpand(DiabloHostsPat),
+							strerror(errno));
+	else
+	    fprintf(stderr, "%s: %s\n", PatLibExpand(DiabloHostsPat),
+							strerror(errno));
+	exit(1);
     }
     fclose(fi);
 }

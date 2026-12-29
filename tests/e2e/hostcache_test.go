@@ -3,6 +3,7 @@ package e2e
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -63,5 +64,49 @@ func TestHostCacheNoLockFile(t *testing.T) {
 	out, err := s.TryRun("diablo", "-d", "-p", PathHost, "-h", PathHost, "-P", s.Addr, "server")
 	if log := generalLog(s); err == nil || !strings.Contains(log, "not started: no host cache") {
 		t.Errorf("diablo: %v\n%s\ngeneral.log:\n%s", err, out, log)
+	}
+}
+
+// TestHostCacheDiabloHostsUnreadable (D-730): a diablo.hosts that is there but cannot be
+// opened or read makes no new host cache: dprimehostcache fails, names the file, and the
+// cache of before stays. It was replaced by one without the hosts of diablo.hosts.
+func TestHostCacheDiabloHostsUnreadable(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true, Files: map[string]string{"diablo.hosts": "127.0.0.9 peer\n"}})
+	hosts := filepath.Join(s.Dir, "diablo.hosts")
+	s.Run(t, "dprimehostcache", "-prime")
+	check := func(what string) {
+		t.Helper()
+		if out, err := s.TryRun("dprimehostcache", "-prime"); err == nil || !strings.Contains(out, "diablo.hosts: ") {
+			t.Errorf("%s: dprimehostcache -prime: %v, want a failure that names diablo.hosts\n%s", what, err, out)
+		}
+		if dump := s.Run(t, "dprimehostcache", "-dump"); !strings.Contains(dump, "127.0.0.9 label=peer") {
+			t.Errorf("%s: the host of diablo.hosts is gone from the cache:\n%s", what, dump)
+		}
+	}
+
+	if os.Geteuid() != 0 { // root reads a file of mode 0
+		if err := os.Chmod(hosts, 0); err != nil {
+			t.Fatal(err)
+		}
+		check("diablo.hosts with mode 0")
+	}
+
+	// opens, and then the read fails
+	if err := os.Remove(hosts); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(hosts, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "linux" { // the BSDs may let a directory be read
+		check("diablo.hosts is a directory")
+	}
+
+	if err := os.Remove(hosts); err != nil {
+		t.Fatal(err)
+	}
+	s.Run(t, "dprimehostcache", "-prime")
+	if dump := s.Run(t, "dprimehostcache", "-dump"); strings.Contains(dump, "127.0.0.9") {
+		t.Errorf("diablo.hosts removed: its host is still in the cache:\n%s", dump)
 	}
 }

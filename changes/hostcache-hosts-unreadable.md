@@ -1,0 +1,1 @@
+- diablo, dprimehostcache: when `diablo.hosts` is there but cannot be read, the old host cache stays in use and the error names the file. Before this change the new cache was written without its hosts, and these peers were refused (D-730).
