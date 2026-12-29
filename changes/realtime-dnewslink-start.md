@@ -1,0 +1,2 @@
+- dspoolout: a realtime dnewslink is now also started for a label that has nothing in its queue, for example after a restart of the server. Before, the first article went out one dspoolout run later, and with `nobatch` it was never sent (D-699).
+- dnewslink: a realtime dnewslink that gives up on its peer ends at once now. Before, it kept the queue file locked until another article came or dspoolout had run twice. The queue file went out one or two dspoolout runs later than now, and with `nobatch` an article that came between these runs was never sent (D-699).

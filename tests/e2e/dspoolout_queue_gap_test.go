@@ -188,8 +188,10 @@ func TestDspooloutQueueStatMaxqueue(t *testing.T) {
 // with the server. fake.S00000 has stayed, 40 numbers are in use: the realtime dnewslink must
 // be started again. The control: with three queue files it is not, the feed is behind. A file
 // whose stat() fails with another error than "no such file" counts too: the feed is behind, and
-// the two connections of maxparallel are left for the queue files.
-// Fails on main but for the control: more than two numbers in use counted as behind.
+// the two connections of maxparallel are left for the queue files. "no file" (D-699): nothing is
+// queued at all, and the dnewslink must be there before the first article.
+// Fails on main but for the control: more than two numbers in use counted as behind, and a label
+// with nothing in its queue was left out.
 func TestDspooloutQueueGapRealtime(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -199,6 +201,7 @@ func TestDspooloutQueueGapRealtime(t *testing.T) {
 		want  bool
 	}{
 		{"one file stays", []int{0}, []int{0}, false, true},
+		{"no file", nil, nil, false, true},
 		{"control: three files", []int{0, 38, 39}, []int{0, 38, 39}, false, false},
 		{"three files, stat() fails", []int{0, 38, 39}, []int{38}, true, false},
 	} {

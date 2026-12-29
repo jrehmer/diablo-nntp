@@ -267,9 +267,10 @@ func TestDnewslinkIncludeMissing(t *testing.T) {
 }
 
 // TestDnewslinkPeerClosesAtOffer: a peer that closes every connection at the first offer, also
-// after an idle time, gets at most one more connection for it. dnewslink then gives up: at the
-// rotation it keeps the queue file with the article, ends, and starts no replacement, even at
-// the end of its -N.
+// after an idle time, gets at most one more connection for it. dnewslink then gives up: it ends
+// at once, so that the next dspoolout run finds the queue file free (D-699), keeps the file with the
+// article, and starts no replacement, even at the end of its -N. Fails on main: it waited for the
+// next article or rotation.
 func TestDnewslinkPeerClosesAtOffer(t *testing.T) {
 	requireProcessInspection(t, false)
 	for _, stream := range []bool{true, false} {
@@ -284,16 +285,12 @@ func TestDnewslinkPeerClosesAtOffer(t *testing.T) {
 			testkit.WaitFor(t, 10*time.Second, "dnewslink to connect", func() bool { n, _, _ := p.count(); return n == 1 })
 			time.Sleep(4 * time.Second) // idle
 			id := q.add("B.0001")
-			time.Sleep(4 * time.Second)
-			if n, _, _ := p.count(); n > 2 {
-				t.Errorf("%d connections to a peer that closes each at the first offer, want 2 at most", n)
-			}
-			q.rotate()
 			select {
 			case <-done:
 			case <-time.After(20 * time.Second):
-				t.Fatalf("dnewslink has not ended after the rotation\n%s", out.String())
+				t.Fatalf("dnewslink has not ended after it gave up on its peer\n%s", out.String())
 			}
+			q.rotate()
 			time.Sleep(time.Second)
 			if n, _, _ := p.count(); n > 2 {
 				t.Errorf("%d connections in all, want 2 at most\n%s", n, out.String())
@@ -304,6 +301,42 @@ func TestDnewslinkPeerClosesAtOffer(t *testing.T) {
 			if b := dnlQueue(t, s, "rt.S00000"); !strings.Contains(b, id) {
 				t.Errorf("the rotated queue file does not have the article that was not sent: %q\n%s", b, out.String())
 			}
+		})
+	}
+}
+
+// TestDspooloutNobatchNextArticle (D-699): a realtime feed with nobatch and no dnewslink that sends:
+// none has run yet, or the one before gave up on its peer ("gave up", as above). dspoolout runs, and
+// then an article comes. The realtime dnewslink of that run has to send it.
+//
+// Fails on main: dspoolout started none ("none yet"), or found the queue file still locked ("gave up").
+// The next run renamed the queue file with the article, and with nobatch nothing sent it.
+func TestDspooloutNobatchNextArticle(t *testing.T) {
+	for _, gaveUp := range []bool{false, true} {
+		t.Run(map[bool]string{false: "none yet", true: "gave up"}[gaveUp], func(t *testing.T) {
+			peer, got := newPeer(t, &fakeserver.PeerOptions{})
+			s, _ := d425Site(t, peer, "    realtime on\n    nobatch on\n")
+			q := newRtQueue(t, s, OutLabel)
+			if gaveUp {
+				p := newIdlePeer(t, &idlePeer{atOffer: true, stream: true})
+				_, _, done := startDnewslink(t, s, nil, "-h", "127.0.0.1", "-b", OutLabel,
+					"-P", strconv.Itoa(p.port), "-r-1", "-w", "1", "-N", "100")
+				testkit.WaitFor(t, 10*time.Second, "dnewslink to connect", func() bool { n, _, _ := p.count(); return n == 1 })
+				q.add("B.0001")
+				select {
+				case <-done:
+				case <-time.After(10 * time.Second): // it still waits: see what that does to the next article
+				}
+			}
+			out := s.Run(t, "dspoolout")
+			id := q.add("B.0001")
+			sent := func() bool { return outqTaken(got, id) }
+			if outqWithin(15*time.Second, sent) {
+				return
+			}
+			out += s.Run(t, "dspoolout")
+			t.Errorf("the article was not sent; after the next dspoolout run, sent: %v, in the queue files %q\n%s",
+				outqWithin(5*time.Second, sent), outqFilesWith(t, s, id), out)
 		})
 	}
 }
