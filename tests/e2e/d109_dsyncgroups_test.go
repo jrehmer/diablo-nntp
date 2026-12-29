@@ -12,11 +12,13 @@ import (
 // dsyncPeer is the remote end of one dsyncgroups run. It answers 200 to the greeting and to
 // MODE READER, the lines of Active after a 215 to LIST ACTIVE and those of Newsgroups to
 // LIST NEWSGROUPS (each ending with "."), and 205 to QUIT. With NoQuitReply it closes the
-// connection instead of answering QUIT. It returns the port it listens on.
+// connection instead of answering QUIT. BeforeDot, if set, runs before the "." of LIST ACTIVE:
+// dsyncgroups has read its KP database by then. It returns the port it listens on.
 type dsyncPeer struct {
 	Active      []string
 	Newsgroups  []string
 	NoQuitReply bool
+	BeforeDot   func()
 }
 
 func (p dsyncPeer) listen(t *testing.T) int {
@@ -55,6 +57,9 @@ func (p dsyncPeer) serve(t *testing.T, ln net.Listener) int {
 				c.Write([]byte("215 list follows\r\n"))
 				for _, l := range lines {
 					c.Write([]byte(l + "\r\n"))
+				}
+				if p.BeforeDot != nil && strings.HasPrefix(strings.ToUpper(line), "LIST ACTIVE") {
+					p.BeforeDot()
 				}
 				c.Write([]byte(".\r\n"))
 			case "QUIT":

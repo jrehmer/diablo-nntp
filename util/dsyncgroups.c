@@ -88,6 +88,7 @@ int CommandResponse(const char *cmd, char **pres);
 int hash(const char *str);
 int SetField(char **pptr, const char *str);
 static void CreateNewGroup(Group *group, int nowt);
+static int UpdateField(Group *group, const char *tok, const char *data, int up);
 static int ReadListLine(char *buf, int size, int *plen);
 
 /*
@@ -240,6 +241,41 @@ CreateNewGroup(Group *group, int nowt)
     free(rec);
     free(vb);
     free(enc);
+}
+
+/*
+ * Write one field of a group that was there at the scan.  That was before the
+ * lists were read, so look at the record again and keep it locked through the
+ * write: a group that was removed since is not made again with this one
+ * field, and with up set (-NX, -XX) a number that is higher by now stays.
+ * Nothing is printed under the lock (D-315).  Returns 0 if the field was
+ * written (with -z: would be), -1 if not.
+ */
+static int
+UpdateField(Group *group, const char *tok, const char *data, int up)
+{
+    const char *rec;
+    int recLen;
+
+    if (ForReal == 0)
+	return(0);
+    rec = KPDBReadRecord(KDBActive, group->gr_GroupName, KP_LOCK, &recLen);
+    if (rec == NULL) {
+	printf(": removed meanwhile, not updated");
+	group->gr_State = 0;		/* nor are the other fields */
+	return(-1);
+    }
+    if (up && strtoll(KPDBGetField(rec, recLen, tok, NULL, "-1"), NULL, 10) >
+						strtoll(data, NULL, 10)) {
+	KPDBUnlock(KDBActive, rec);
+	return(-1);
+    }
+    /* Readers inspect S directly for the leading alias marker. */
+    if (strcmp(tok, "S") == 0 && data[0] == '=' && ValidGroupName(data + 1) >= 0)
+	KPDBWrite(KDBActive, group->gr_GroupName, tok, data, KP_UNLOCK);
+    else
+	KPDBWriteEncode(KDBActive, group->gr_GroupName, tok, data, KP_UNLOCK);
+    return(0);
 }
 
 void
@@ -987,33 +1023,25 @@ main(int ac, char **av)
 		    }
 		    printf("Updating %s", group->gr_GroupName);
 		    if (group->gr_State & GRF_DESCRIPTION) {
-			if (ForReal)
-			    KPDBWriteEncode(KDBActive, group->gr_GroupName, "GD", group->gr_Description, 0);
-			if (VerboseOpt)
+			if (UpdateField(group, "GD", group->gr_Description, 0) == 0 && VerboseOpt)
 			    printf(" desc='%s'", group->gr_Description);
 		    }
 		    if (group->gr_State & GRF_STARTNO) {
 			char startBuf[32];
 			snprintf(startBuf, sizeof(startBuf), "%010lld", (long long)group->gr_StartNo);
-			if (ForReal)
-			    KPDBWriteEncode(KDBActive, group->gr_GroupName, "NB", startBuf, 0);
-			if (VerboseOpt)
+			if (UpdateField(group, "NB", startBuf, 0) == 0 && VerboseOpt)
 			    printf(" NB=%s(%+lld)", startBuf, group->gr_StartDiff);
 		    }
 		    if (group->gr_State & GRF_ENDNO) {
 			char endBuf[32];
 			snprintf(endBuf, sizeof(endBuf), "%010lld", (long long)group->gr_EndNo);
-			if (ForReal)
-			    KPDBWriteEncode(KDBActive, group->gr_GroupName, "NE", endBuf, 0);
-			if (VerboseOpt)
+			if (UpdateField(group, "NE", endBuf, SyncArtNumbersEndOpt == 2) == 0 && VerboseOpt)
 			    printf(" NE=%s(%+lld)", endBuf, group->gr_EndDiff);
 		    }
 		    if (group->gr_State & GRF_SYNNO) {
 			char synBuf[32];
 			snprintf(synBuf, sizeof(synBuf), "%010lld", (long long)group->gr_SynNo);
-			if (ForReal)
-			    KPDBWriteEncode(KDBActive, group->gr_GroupName, "NX", synBuf, 0);
-			if (VerboseOpt)
+			if (UpdateField(group, "NX", synBuf, SyncArtNumbersSynOpt == 2) == 0 && VerboseOpt)
 			    printf(" NX=%s(%+lld)", synBuf, group->gr_SynDiff);
 		    }
 		    if (group->gr_State & GRF_CTS) {
@@ -1033,14 +1061,7 @@ main(int ac, char **av)
 			    printf(" LMTS=%s", lmtsBuf);
 		    }
 		    if (group->gr_Flags && group->gr_State & GRF_FLAGS) {
-			if (ForReal) {
-			    if (group->gr_Flags[0] == '=' &&
-				    ValidGroupName(group->gr_Flags + 1) >= 0)
-				KPDBWrite(KDBActive, group->gr_GroupName, "S", group->gr_Flags, 0);
-			    else
-				KPDBWriteEncode(KDBActive, group->gr_GroupName, "S", group->gr_Flags, 0);
-			}
-			if (VerboseOpt)
+			if (UpdateField(group, "S", group->gr_Flags, 0) == 0 && VerboseOpt)
 			    printf(" S=%s",
 				(group->gr_Flags ? group->gr_Flags : "y"));
 		    }

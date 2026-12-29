@@ -279,3 +279,47 @@ func TestDsyncgroupsOneArticle(t *testing.T) {
 	check("0000000012", deepRevSync(t, s, []string{"alpha 9 1 y"}, "-f", db, "-NE", "-X", "-n", "3"))
 	check("0000000012", deepRevSync(t, s, []string{"alpha 9 1 y"}, "-f", db, "-NE", "-X", "-n", "3"))
 }
+
+// TestDsyncgroupsLiveGroup (D-698): dsyncgroups reads the local groups before it asks the
+// remote, and wrote NE and NX back from that. While the remote sends its list, articles come
+// in (NE and NX go from 100 to 105) and a group is removed. -NX and -XX must not lower the
+// numbers, with a remote number below or above the 100, and still raise them to a number above
+// the 105; the removed group must not come back.
+func TestDsyncgroupsLiveGroup(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	db := filepath.Join(s.Dir, "dactive.kp")
+	groups := []string{"e2e.same", "e2e.between", "e2e.higher"}
+	for _, g := range append([]string{"e2e.gone"}, groups...) {
+		setNumbers(t, s, db, g, 1, 100, 100)
+	}
+	port := dsyncPeer{
+		Active: []string{"e2e.gone 103 50 y", "e2e.same 100 50 y", "e2e.between 103 50 y", "e2e.higher 110 50 y"},
+		BeforeDot: func() {
+			cmds := [][]string{{"-x", db, "e2e.gone"}}
+			for _, g := range groups {
+				cmds = append(cmds, []string{"-w", db, g, "NE=0000000105"}, []string{"-w", db, g, "NX=0000000105"})
+			}
+			for _, c := range cmds {
+				if out, err := s.TryRun("dkp", c...); err != nil {
+					t.Errorf("dkp %v: %v\n%s", c, err, out)
+				}
+			}
+		},
+	}.listen(t)
+	out := s.Run(t, "dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-f", db, "-NBX", "-XX", "-v")
+	for i, want := range []string{"0000000105", "0000000105", "0000000110"} {
+		g := groups[i]
+		if nb := deepRevField(t, db, g, "NB"); nb != "0000000050" {
+			t.Errorf("%s: NB=%s, want 0000000050", g, nb)
+		}
+		if ne, nx := deepRevField(t, db, g, "NE"), deepRevField(t, db, g, "NX"); ne != want || nx != want {
+			t.Errorf("%s: NE=%s NX=%s, want %s", g, ne, nx, want)
+		}
+	}
+	if live, _, _ := kpRecords(t, db, "e2e.gone"); len(live) != 0 {
+		t.Errorf("the removed group is back: %q", live)
+	}
+	if !strings.Contains(out, "Updating e2e.gone: removed meanwhile, not updated\n") || t.Failed() {
+		t.Errorf("output of dsyncgroups:\n%s", out)
+	}
+}
