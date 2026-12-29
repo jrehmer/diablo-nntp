@@ -619,6 +619,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-692](#d-692-dnewslink-stopped-in-the-middle-of-an-article-can-send-more-behind-the-part) | Medium | dnewslink stopped in the middle of an article can send more behind the part | fixed (this PR) |
 | [D-693](#d-693-dnewslink-sends-an-article-after-a-431-to-its-check-while-deferred-ones-are-sent-again) | Low | dnewslink sends an article after a 431 to its CHECK while deferred ones are sent again | fixed (this PR) |
 | [D-694](#d-694-a-slow-overview-commit-ends-the-feed-connection) | Low | A slow overview commit ends the feed connection | fixed (this PR) |
+| [D-747](#d-747-diablo-does-not-raise-a-low-soft-limit-of-open-files) | Low | diablo does not raise a low soft limit of open files | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3639,6 +3640,12 @@ With `readeroverstore sqlite-live`, dreaderd gave the writer four seconds to ans
 Triggering input: a commit taking over four seconds. Who: a feed on a busy disk. Effect: a 400 to TAKETHIS ends dnewslink and leaves the feed waiting for the next run. Crash: none. Effort: S.
 Fixed: wait up to 15 seconds for an answer, still four at shutdown. Exclude the writer's own database work from the input timeout.
 Test: `TestSQLiteLiveSlowCommit`.
+
+### D-747 diablo does not raise a low soft limit of open files
+The main process of `diablo` holds a pipe for each session, but took the soft limit of open files as it was, also when the hard limit allows more. `dreaderd` raises it at the start (`DnsQInitLimits()` in `dreaderd/main.c`).
+Triggering input: a start with a low soft limit, and more connections than it allows. Who: any peers. Effect: further connections are closed without a reply, with `pipe() failed` in the log. Crash: none. Effort: S.
+Fixed (this PR): `diablo` raises the soft limit to the hard limit, but not past what `select()` takes: 1024 on Linux, so nothing changes there with the usual soft limit of 1024.
+Test: `TestFeederRaisesDescriptorLimit` (`tests/e2e/feeder_nofile_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
