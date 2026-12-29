@@ -1,0 +1,1 @@
+- dreaderd (built with `READER_BAN_LISTS`, `readerban`): when a ban runs out, the other bans in the same hash chain stay. Before this change some of them were lost, and these clients were let in again before their time (D-734).

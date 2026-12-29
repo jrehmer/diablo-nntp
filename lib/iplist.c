@@ -26,6 +26,7 @@ IPListAdd(IPList **iplist, char *ip, int count, time_t expire, int hashsize, int
     md5hash_t iphash;
     IPList *ipl;
     IPList *iparray;
+    IPList *freeslot = NULL;	/* an expired entry inside the chain */
 
     if (hashsize == 0)
 	hashsize = DEFAULT_HSIZE;
@@ -42,25 +43,27 @@ IPListAdd(IPList **iplist, char *ip, int count, time_t expire, int hashsize, int
     ipl = &iparray[(iphash.h1 + iphash.h2) & (hashsize - 1)];
     if (ipl->il_ip != NULL && strcmp(ip, ipl->il_ip) == 0)
 	return;
-    while (ipl->il_expire != 0 && ipl->il_next != NULL) {
+    /* to the end: the address may be behind an expired entry */
+    while (ipl->il_next != NULL) {
+	if (ipl->il_ip == NULL)
+	    freeslot = ipl;
 	ipl = ipl->il_next;
 	hashlinksize--;
 	if (ipl != NULL && ipl->il_ip != NULL && strcmp(ip, ipl->il_ip) == 0)
 	    return;
     }
-    if (hashlinksize < 0)
-	return;
-    if (ipl->il_expire != 0) {
+    if (ipl->il_ip != NULL && freeslot != NULL)
+	ipl = freeslot;
+    if (ipl->il_ip != NULL) {
+	if (hashlinksize < 0)
+	    return;
 	ipl->il_next = (struct IPList *) malloc(sizeof(struct IPList));
 	ipl = ipl->il_next;
 	bzero(ipl, sizeof(*ipl));
     }
-    if (ipl->il_ip != NULL)
-	free(ipl->il_ip);
     ipl->il_ip = strdup(ip);
     ipl->il_count = count;
     ipl->il_expire = expire;
-    ipl->il_next = NULL;
 }
 
 /*
@@ -83,14 +86,13 @@ IPListCheck(IPList *iplist, char *ip, int decrement, time_t expire, time_t t, in
 	hashsize = DEFAULT_HSIZE;
     memcpy(&iphash, md5hash(ip), sizeof(iphash));
     ipl = &iplist[(iphash.h1 + iphash.h2) & (hashsize - 1)];
-    while (ipl != NULL && ipl->il_ip != NULL && strcmp(ip, ipl->il_ip) != 0)
+    while (ipl != NULL && (ipl->il_ip == NULL || strcmp(ip, ipl->il_ip) != 0))
 	ipl = ipl->il_next;
     if (ipl == NULL)
 	return(-1);
     if (ipl->il_expire < t) {
-	if (ipl->il_ip != NULL)
-	    free(ipl->il_ip);
-	bzero(ipl, sizeof(*ipl));
+	free(ipl->il_ip);
+	ipl->il_ip = NULL;	/* il_next stays: the chain goes on */
 	return(-1);
     }
     if (decrement && ipl->il_count > 0) {
