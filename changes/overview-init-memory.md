@@ -1,0 +1,1 @@
+- `doverwriter init` no longer keeps all rows of the overview in memory to sort them (D-746). It uses temporary files in the directory of the new database, or in `SQLITE_TMPDIR` if that is set.

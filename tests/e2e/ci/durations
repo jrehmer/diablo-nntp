@@ -1117,6 +1117,7 @@ TestNulTakethisFraming 0.12
 TestOfflineOverviewSQLite 8.00
 TestReaderLimitsVserverReload 0.11
 TestReaderLimitsVserversWithoutInterface 0.11
+TestSQLiteInitSortsOnDisk 3.00
 TestSQLiteLiveOverview 11.17
 TestSQLiteLiveRetry 0.85
 TestSQLiteLiveReusedNumber 2.00

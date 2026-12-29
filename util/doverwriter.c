@@ -356,6 +356,9 @@ initialize(const char *source, const char *path, const char *dir)
 	snprintf(tmp, sizeof(tmp), "%s/.dovs-XXXXXX", dir) >= (int)sizeof(tmp) ||
 	snprintf(btmp, sizeof(btmp), "%s/.dovb-XXXXXX", dir) >= (int)sizeof(btmp))
 	return 0;
+    /* The sorts of all rows go to files, and /tmp can be memory too (D-746).
+     * Before the first call of SQLite: it can read the variable only then. */
+    setenv("SQLITE_TMPDIR", dir, 0);
     if (sqlite3_open_v2(source, &src, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK ||
 	!formatOK(src, "1") || !scalar(src, "PRAGMA journal_mode", "delete")) {
 	err = sqlError(src);
@@ -376,7 +379,7 @@ initialize(const char *source, const char *path, const char *dir)
 	sqlite3_create_function(db, "hash", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
 	    NULL, hashSQL, NULL, NULL) != SQLITE_OK ||
 	!(attach = sqlite3_mprintf("ATTACH %Q AS old", source)) || !execSQL(attach) ||
-	!execSQL("PRAGMA page_size=4096; PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-131072; BEGIN") ||
+	!execSQL("PRAGMA page_size=4096; PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=FILE; PRAGMA cache_size=-131072; BEGIN") ||
 	!execSQL(schema) || !execOn(bdb, "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-131072; BEGIN") || !execOn(bdb, bschema) ||
 	sqlite3_prepare_v2(db, "INSERT INTO snapshot SELECT id,as_of,?,0,0 FROM old.snapshot", -1, &insS, NULL) != SQLITE_OK ||
 	sqlite3_bind_blob(insS, 1, tok, sizeof(tok), SQLITE_STATIC) != SQLITE_OK || sqlite3_step(insS) != SQLITE_DONE ||

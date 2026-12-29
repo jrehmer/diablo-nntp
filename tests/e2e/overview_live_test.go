@@ -3,6 +3,7 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"io"
 	"net"
@@ -1084,5 +1085,111 @@ print(json.dumps(out, sort_keys=True))`, db)
 	if !strings.Contains(got, `"e2e.long.one": ["<keep-e2e.long.one@t.invalid>", "<cross-3d-10y@t.invalid>"]`) ||
 		strings.Contains(got, "<old-") {
 		t.Fatalf("writer physical rows mismatch: %s", got)
+	}
+}
+
+// initSortSource gives doverwriter's SQLite a page cache of 1 KiB in place of 128 MiB, so that a
+// sort of a small store does not fit in it, and marks each temporary file that SQLite removes
+// (it does so right after the open), with its mode.
+const initSortSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+/*MARK*/
+int
+sqlite3_exec(void *db, const char *sql, void *cb, void *arg, char **err)
+{
+    static int (*real)(void *, const char *, void *, void *, char **);
+    char *copy = strdup(sql), *p;
+    int rc;
+
+    if (real == NULL)
+	real = (int (*)(void *, const char *, void *, void *, char **))dlsym(RTLD_NEXT, "sqlite3_exec");
+    if (copy == NULL || real == NULL)
+	abort();
+    if ((p = strstr(copy, "cache_size=-131072")) != NULL) {
+	memcpy(p, "cache_size=-000001", 18);
+	shim_mark("small cache");
+    }
+    rc = real(db, copy, cb, arg, err);
+    free(copy);
+    return rc;
+}
+
+int
+unlink(const char *path)
+{
+    static int (*real)(const char *);
+    struct stat st;
+
+    if (real == NULL)
+	real = (int (*)(const char *))dlsym(RTLD_NEXT, "unlink");
+    if (strstr(path, "etilqs_") != NULL && stat(path, &st) == 0)
+	shim_mark("temporary %o %s", (unsigned)(st.st_mode & 07777), path);
+    return real(path);
+}
+`
+
+// TestSQLiteInitSortsOnDisk (D-746): doverwriter init sorts the rows of the store in files beside
+// the new database, not on the heap and not in TMPDIR, which can be a RAM disk. The files are
+// private and have no name after the open, so that nothing is left of them after a kill.
+func TestSQLiteInitSortsOnDisk(t *testing.T) {
+	tool := os.Getenv("DIABLO_OVERVIEW_TOOL")
+	if os.Getenv("E2E_SQLITE_READER") != "1" || tool == "" {
+		t.Skip("requires SQLite and offline converter")
+	}
+	writer := filepath.Join(bin(t), "doverwriter")
+	so := preloadShim(t, "initsort", withMark(initSortSource))
+	dir, tmp, mark := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "mark")
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	snap, db := filepath.Join(dir, "snapshot"), filepath.Join(dir, "live")
+	if out, err := exec.Command("python3", "-c", `import sqlite3, sys
+sys.path.insert(0, sys.argv[1])
+import doverstore
+db = sqlite3.connect(sys.argv[2])
+db.executescript(doverstore.SCHEMA)
+rows = range(1, 100001)
+db.execute("INSERT INTO snapshot VALUES (1,0)")
+db.execute("INSERT INTO newsgroup VALUES (1,?,1,100000,1,0)", (b"e2e.test",))
+db.executemany("INSERT INTO article VALUES (?,?,?,?)",
+    ((n, n.to_bytes(32, "big"), b"<%d@e2e.invalid>" % n, b"Subject: s\r\n") for n in rows))
+db.executemany("INSERT INTO membership VALUES (1,?,?,1700000000,120,4)", ((n, n) for n in rows))
+db.commit()`, filepath.Dir(tool), snap).CombinedOutput(); err != nil {
+		t.Fatalf("snapshot: %v %s", err, out)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, writer, "init", snap, db)
+	cmd.Env = append(os.Environ(), lockFaultEnv(so), "SHIM_MARK="+mark, "TMPDIR="+tmp)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("init: %v %s", err, out)
+	}
+	if len(shimMarked(mark, "small cache")) == 0 {
+		t.Fatal("the injector did not change the size of the cache")
+	}
+	files := shimMarked(mark, "temporary ")
+	// the two indexes, the lookup table and the numbers waiting in each group
+	if len(files) < 4 {
+		t.Errorf("init sorted 100,000 rows four times with %d temporary files, the rest was in memory: %q", len(files), files)
+	}
+	for _, f := range files {
+		if !strings.Contains(f, "temporary 600 "+dir+"/") {
+			t.Errorf("temporary file %q, want mode 600 in %s", f, dir)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 3 {
+		t.Errorf("init left more than the snapshot, live and live.blocks: %v", entries)
 	}
 }
