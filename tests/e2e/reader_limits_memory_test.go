@@ -37,6 +37,32 @@ func TestReaderMaxConnPerVsAlone(t *testing.T) {
 	expectRefusal(t, s, "127.0.0.1", "400 "+PathHost+": Vserver overload - too many connections (max 2)")
 }
 
+// TestReaderLimitsVserversWithoutInterface (D-701): two readerdefs name a vserver each, neither has an
+// interface, and maxconnpervs is 1 in both. One session of each is greeted, the second one of a
+// vserver gets a 400, and the "closed from" line of the log names the vserver. Fails before the
+// fix: the first session of the second vserver got the 400.
+func TestReaderLimitsVserversWithoutInterface(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: DefaultReaderAccess +
+		"vserverdef va\n    hostname va.example\nend\nvserverdef vb\n    hostname vb.example\nend\n" +
+		"readerdef ra\n    read yes\n    vserver va\n    maxconnpervs 1\nend\n" +
+		"readerdef rb\n    read yes\n    vserver vb\n    maxconnpervs 1\nend\n" +
+		"access 127.0.0.3 ra\naccess 127.0.0.4 rb\n"})
+	a := openSessions(t, s, "127.0.0.3", 1)[0]
+	openSessions(t, s, "127.0.0.4", 1)
+	expectRefusal(t, s, "127.0.0.3", "400 va.example: Vserver overload - too many connections (max 1)")
+	expectRefusal(t, s, "127.0.0.4", "400 vb.example: Vserver overload - too many connections (max 1)")
+	a.ExpectCmd(205, "QUIT")
+	testkit.WaitFor(t, 10*time.Second, "a closed-from line with vserv=va in general.log", func() bool {
+		for l := range strings.Lines(generalLog(s)) {
+			if strings.Contains(l, "closed from") && strings.Contains(l, "(127.0.0.3:") {
+				return strings.Contains(l, " vserv=va ")
+			}
+		}
+		return false
+	})
+}
+
 // TestReaderForksZeroTakesFeeds: with readerforks 0 and a feed-only process dreaderd goes on
 // taking connections after the first: feeds are greeted, a reader gets a 400.
 func TestReaderForksZeroTakesFeeds(t *testing.T) {

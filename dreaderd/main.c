@@ -2958,7 +2958,7 @@ SlotQSameHost(const DnsQ *dq, const ForkDesc *desc, const DnsRes *dres)
 {
     return(DnsCacheSameAddr((const struct sockaddr *)&dq->dq_RSin,
 			    (const struct sockaddr *)&desc->d_SaveRSin) &&
-	    strcmp(dq->dq_Res.dr_VServer, dres->dr_VServer) == 0);
+	    strcmp(dq->dq_Res.dr_VServer, dres->dr_VServerDef->vs_Name) == 0);
 }
 
 /*
@@ -3048,7 +3048,8 @@ SlotQAdd(ForkDesc *desc, const DnsRes *dres)
     res.dr_Lookup = dres->dr_Lookup;
     memcpy(res.dr_RevHost, dres->dr_RevHost, sizeof(res.dr_RevHost));
     res.dr_LookupAddr = dres->dr_LookupAddr;
-    memcpy(res.dr_VServer, dres->dr_VServer, sizeof(res.dr_VServer));
+    snprintf(res.dr_VServer, sizeof(res.dr_VServer), "%s",
+	dres->dr_VServerDef->vs_Name);
     last = SlotQ.ql_Tail;
     if (!DnsQAdd(&SlotQ, desc->d_FdPend, (void *)&desc->d_SaveRSin, &res,
 			(res.dr_Lookup & DL_MASK) != DL_NONE))
@@ -3975,7 +3976,7 @@ HandleDnsThread(ForkDesc *desc)
 	    char *ipname = NetAddrToSt(0, (struct sockaddr *)&dr->dr_Addr, 1, 0, 0);
 	    /* we count per-vserver, not global! */
 	    if (ipname != NULL && strcmp(tmpaddr, ipname) == 0 &&
-			strcmp(dres.dr_VServer, dr->dr_VServer) == 0) {
+			strcmp(vsname, dr->dr_VServer) == 0) {
 		/*
 		 * the connections of the feed-only processes and those
 		 * of the readers are counted apart for maxconnperhost: a
@@ -3996,7 +3997,7 @@ HandleDnsThread(ForkDesc *desc)
 	    for (hmi=0; hmi < DRHSIZE; hmi++) 
 		for (dr = DnsResHash[hmi]; dr; dr = dr->dr_HNext) {
 		    /* we count per-vserver, not global! */
-		    if (strcmp(dres.dr_VServer, dr->dr_VServer) == 0) {
+		    if (strcmp(vsname, dr->dr_VServer) == 0) {
 			++vcount;
 			if (*dres.dr_AuthUser && *dr->dr_AuthUser &&
 			    ((dres.dr_Flags ^ dr->dr_Flags) &
@@ -4136,6 +4137,8 @@ HandleDnsThread(ForkDesc *desc)
 	if (error1 == NULL && !(dres.dr_Flags & (DF_USEPROXIED|DF_HAPROXY))) {
 	    dr = zalloc(&DnsResPool, sizeof(DnsRes));
 	    *dr = dres;
+	    /* dres has it only for a vserver with an interface */
+	    snprintf(dr->dr_VServer, sizeof(dr->dr_VServer), "%s", vsname);
 	    dr->dr_HNext = DnsResHash[hi];
 	    dr->dr_ReaderPid = reader->d_Pid;
 	    DnsResHash[hi] = dr;
@@ -4343,7 +4346,7 @@ deleteDnsResHash(DnsRes *dres, ForkDesc *desc)
 			dres->dr_PostCount,
 			dres->dr_PostBytes,
 			dres->dr_PostFailCount,
-			dres->dr_VServer,
+			dr->dr_VServer,
 #ifdef	DREADER_CLIENT_TIMING
 			time(NULL) - dres->dr_TimeStart,
 			desc->d_stime/ticksPerSecond,
