@@ -269,28 +269,37 @@ func TestDnewslinkIncludeMissing(t *testing.T) {
 // TestDnewslinkPeerClosesAtOffer: a peer that closes every connection at the first offer, also
 // after an idle time, gets at most one more connection for it. dnewslink then gives up: it ends
 // at once, so that the next dspoolout run finds the queue file free (D-699), keeps the file with the
-// article, and starts no replacement, even at the end of its -N. Fails on main: it waited for the
-// next article or rotation.
+// article, and starts no replacement, even at the end of its -N. "rotated": dspoolout has
+// renamed the queue file before dnewslink gives up. Fails on main but for "rotated": it waited for
+// the next article or rotation.
 func TestDnewslinkPeerClosesAtOffer(t *testing.T) {
 	requireProcessInspection(t, false)
-	for _, stream := range []bool{true, false} {
-		t.Run(map[bool]string{true: "streaming", false: "IHAVE"}[stream], func(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		stream, rotated bool
+	}{{"streaming", true, false}, {"IHAVE", false, false}, {"streaming, rotated", true, true}, {"IHAVE, rotated", false, true}} {
+		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			s := NewSite(t, SiteOptions{NoStart: true, Setup: linkBin, Newsfeeds: strings.ReplaceAll(
 				d425Feeds(9, "", "    realtime on\n"), "label "+OutLabel, "label rt")})
 			q := newRtQueue(t, s)
-			p := newIdlePeer(t, &idlePeer{atOffer: true, stream: stream})
+			p := newIdlePeer(t, &idlePeer{atOffer: true, stream: c.stream})
 			out, done := rtLink(t, s, p.port, nil, "-N", "1")
 			outqKillLinks(t, s) // before rtLink's cleanup, which waits for all that write to out
 			testkit.WaitFor(t, 10*time.Second, "dnewslink to connect", func() bool { n, _, _ := p.count(); return n == 1 })
 			time.Sleep(4 * time.Second) // idle
 			id := q.add("B.0001")
+			if c.rotated {
+				q.rotate()
+			}
 			select {
 			case <-done:
 			case <-time.After(20 * time.Second):
 				t.Fatalf("dnewslink has not ended after it gave up on its peer\n%s", out.String())
 			}
-			q.rotate()
+			if !c.rotated {
+				q.rotate()
+			}
 			time.Sleep(time.Second)
 			if n, _, _ := p.count(); n > 2 {
 				t.Errorf("%d connections in all, want 2 at most\n%s", n, out.String())
