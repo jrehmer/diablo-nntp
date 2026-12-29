@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,6 +47,8 @@ func TestDexpirecacheDefaultDir(t *testing.T) {
 //   - inodes_known: -i 1000 and the library reports 1 Mi inodes, 10 free: -i still applies
 //     where the count is known, so at least one empty file or link goes (passes before and
 //     after the fix).
+//   - space_negative (D-752, FreeBSD only): -1000 blocks available, as UFS reports once root has
+//     written into the reserve. With -f the cache files go; without -f nothing does.
 func TestDexpirecacheNoInodeCount(t *testing.T) {
 	so := preloadShim(t, "statfszero", statfsZeroSource)
 	const msg = "reports no inode count: not expiring for -i there"
@@ -59,9 +62,16 @@ func TestDexpirecacheNoInodeCount(t *testing.T) {
 	}{
 		{"inodes_unknown", []string{"-i", "1000"}, nil, false, false, true},
 		{"space_low", []string{"-f", "1000", "-i", "1000"}, []string{"STATFSZERO_BAVAIL=0"}, false, true, true},
+		{"space_negative", []string{"-f", "1000"}, []string{"STATFSZERO_BAVAIL=-1000", "STATFSZERO_FFREE=1000"}, false, true, false},
+		{"space_negative_large", []string{"-f", "2147480000"}, []string{"STATFSZERO_BAVAIL=-1000", "STATFSZERO_FFREE=1000"}, false, true, false},
+		{"space_negative_inodes", []string{"-i", "1000"}, []string{"STATFSZERO_BAVAIL=-1000", "STATFSZERO_FFREE=1000"}, false, false, false},
+		{"space_negative_no_limit", nil, []string{"STATFSZERO_BAVAIL=-1000", "STATFSZERO_FFREE=1000"}, false, false, false},
 		{"inodes_known", []string{"-i", "1000"}, []string{"STATFSZERO_FFREE=10"}, true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if strings.HasPrefix(tc.name, "space_negative") && runtime.GOOS != "freebsd" {
+				t.Skip("shown on FreeBSD only, where f_bavail is signed")
+			}
 			s := NewSite(t, SiteOptions{NoStart: true})
 			cache := filepath.Join(s.Dir, "spool", "cache")
 			dir := filepath.Join(cache, "00")
@@ -126,6 +136,12 @@ func TestDexpirecacheNoInodeCount(t *testing.T) {
 			}
 			if err != nil {
 				t.Errorf("dexpirecache %s: %v", strings.Join(args, " "), err)
+			}
+			if strings.HasPrefix(tc.name, "space_negative") && tc.filesGone {
+				n, _ := strconv.Atoi(tc.args[1]) // the 4000 KiB that are missing count too
+				if want := fmt.Sprintf("Free Space needed : %d\n", n+4000); !strings.Contains(out, want) {
+					t.Errorf("no %q in the output", want)
+				}
 			}
 			gone := func(p string) bool { _, err := os.Lstat(p); return err != nil }
 			n := 0
