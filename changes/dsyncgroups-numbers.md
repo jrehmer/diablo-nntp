@@ -1,1 +1,2 @@
 - dsyncgroups: `-NR` without another letter now adjusts the first article number, as the manual says. Before, it did nothing without a message (D-698).
+- dsyncgroups: a group with one article on the remote host gets the last article number (or NX) 1, no longer 2. With `-n`, a number that is already the remote number plus this value no longer goes up by one in every second run (D-698).

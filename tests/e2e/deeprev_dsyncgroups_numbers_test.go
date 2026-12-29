@@ -261,3 +261,21 @@ func TestDsyncgroupsRangeOption(t *testing.T) {
 		}
 	}
 }
+
+// TestDsyncgroupsOneArticle (D-698): the number that is stored is the remote's plus -n. A
+// difference of 0 was raised to 1, so a new group with one article got 2, and a group that
+// had the sum already went one up in each second run. Only -P still raises its step to 1.
+func TestDsyncgroupsOneArticle(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	db := filepath.Join(s.Dir, "dactive.kp")
+	check := func(want, out string) {
+		t.Helper()
+		if ne, nx := deepRevField(t, db, "alpha", "NE"), deepRevField(t, db, "alpha", "NX"); ne != want || nx != want {
+			t.Errorf("NE=%s NX=%s, want %s\n%s", ne, nx, want, out)
+		}
+	}
+	check("0000000001", deepRevSync(t, s, []string{"alpha 1 1 y"}, "-F", db, "-g", "-NE", "-X"))
+	check("0000000002", deepRevSync(t, s, []string{"alpha 9 1 y"}, "-f", db, "-NE", "-X", "-P", "10"))
+	check("0000000012", deepRevSync(t, s, []string{"alpha 9 1 y"}, "-f", db, "-NE", "-X", "-n", "3"))
+	check("0000000012", deepRevSync(t, s, []string{"alpha 9 1 y"}, "-f", db, "-NE", "-X", "-n", "3"))
+}

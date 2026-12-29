@@ -1237,10 +1237,11 @@ EnterGroup(int pass, const char *groupName, artno_t begNo, artno_t endNo, artno_
 		    perc = group->gr_SynDiff * 100 / base;
 		    if (SyncArtNumbersMaxPerc &&
 				(group->gr_SynDiff > 0) &&
-				(perc > SyncArtNumbersMaxPerc))
+				(perc > SyncArtNumbersMaxPerc)) {
 			group->gr_SynDiff = SyncArtNumbersMaxPerc * base / 100;
-		    if (group->gr_SynDiff == 0)
-			group->gr_SynDiff = 1;
+			if (group->gr_SynDiff == 0)	/* -P of a small number */
+			    group->gr_SynDiff = 1;
+		    }
 		    nv = base + group->gr_SynDiff;
 		    if (nv < 0 || nv > DSYNC_ARTNO_MAX) {
 			/* -n took it out of range: refused as such a remote number */
@@ -1275,10 +1276,11 @@ EnterGroup(int pass, const char *groupName, artno_t begNo, artno_t endNo, artno_
 		    perc = group->gr_EndDiff * 100 / base;
 		    if (SyncArtNumbersMaxPerc &&
 				(group->gr_EndDiff > 0) &&
-				(perc > SyncArtNumbersMaxPerc))
+				(perc > SyncArtNumbersMaxPerc)) {
 			group->gr_EndDiff = SyncArtNumbersMaxPerc * base / 100;
-		    if (group->gr_EndDiff == 0)
-			group->gr_EndDiff = 1;
+			if (group->gr_EndDiff == 0)	/* -P of a small number */
+			    group->gr_EndDiff = 1;
+		    }
 		    nv = base + group->gr_EndDiff;
 		    if (nv < 0 || nv > DSYNC_ARTNO_MAX) {
 			/* -n took it out of range: refused as such a remote number */
