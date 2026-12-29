@@ -14,7 +14,7 @@ import (
 // statfsZeroSource answers every statfs() (statvfs() where dexpire uses it: NetBSD, illumos)
 // as a file system without a fixed number of inodes does (btrfs): f_files and f_ffree 0. The
 // free space is made up as well: 1 TiB of 4 KB blocks, all free, or STATFSZERO_BAVAIL blocks
-// free (less than 0 only where f_bavail is signed).
+// free (less than 0 only where f_bavail is signed; with 1 the call fails).
 // With STATFSZERO_FFREE set, the file system has 1 Mi inodes and that many free instead
 // (the control: an inode count is known). The path asked about is appended to the file STATFSZERO_MARK. The real call is never
 // made, so the shim needs no symbol name of it (NetBSD renames statvfs() in <sys/statvfs.h>;
@@ -71,6 +71,7 @@ ffree(void)
 }
 
 #define FILL(st) do {					\
+	if (avail() == 1) return -1;			\
 	memset((st), 0, sizeof(*(st)));			\
 	(st)->f_bsize = 4096;				\
 	(st)->f_blocks = FAKEBLOCKS;			\
@@ -140,6 +141,7 @@ func TestDexpireMinFreeFilesNoInodeCount(t *testing.T) {
 	}{
 		{"inodes_unknown", "    minfreefiles 1000\n    keeptime 3600\n", "", 1, true},
 		{"space_low", "    minfree 1m\n    minfreefiles 1000\n    keeptime 3600\n", "0", 4, false},
+		{"space_unknown", "    minfree 1m\n", "1", 0, false},
 		{"space_negative", "    minfree 1m\n", "-1000", 4, false},
 		// 4000 KiB are missing: 2 MiB for each directory make 1 MiB free after three
 		{"space_negative_dirsize", "    minfree 1m\n    expiremethod dirsize\n", "-1000", 3, false},
@@ -194,6 +196,9 @@ func TestDexpireMinFreeFilesNoInodeCount(t *testing.T) {
 				case i >= tc.removed && serr != nil:
 					t.Errorf("%s (%d of %d, oldest first) is gone (%v), want it kept", filepath.Base(d), i+1, len(dirs), serr)
 				}
+			}
+			if tc.name == "space_unknown" && !strings.Contains(out, "freespace=unknown/") {
+				t.Error("the free space is not said to be unknown after a failed statfs()")
 			}
 			const msg = "reports no inode count: not expiring for minfreefiles there"
 			if tc.message && !strings.Contains(out, msg) {

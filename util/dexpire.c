@@ -55,6 +55,7 @@
  *
  */
 #define SPACE_UNKNOWN	(-1e18)	/* free space not known; UFS can report less than 0 */
+#define ftos(d)		((d) == SPACE_UNKNOWN ? "unknown" : ftos(d))
 typedef struct FileSystem {
     dev_t		dev;		/* The unique filesystem ID */
     double		fsfree;		/* Space free on filesystem, or SPACE_UNKNOWN */
@@ -1683,7 +1684,7 @@ getAge(char *dirname)
 }
 
 /*
- * freeSpaceOn() - return the space free (MB) in a directory/partition, or
+ * freeSpaceOn() - return the space free (bytes) in a directory/partition, or
  * SPACE_UNKNOWN when it cannot be found out (*freefiles is then -1).  *freefiles
  * is also -1 when the file system reports no inode count (f_files 0).
  *
