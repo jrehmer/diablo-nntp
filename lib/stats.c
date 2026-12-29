@@ -663,7 +663,7 @@ FeedStatsSnapShot(FILE *fo, char *hostname, char *ext)
     }
     snprintf(fnameout, sizeof(fnameout), "%s.%s",
 					PatDbExpand(DFeedStatsPat), ext);
-    newf = open(fnameout, O_WRONLY|O_CREAT, 0644);
+    newf = open(fnameout, O_WRONLY|O_CREAT|O_TRUNC, 0644);
     if (newf == -1) {
 	fprintf(fo, "Unable to create snapshot feeder stats file: %s (%s)\n",
 					fnameout, strerror(errno));
@@ -683,8 +683,9 @@ FeedStatsSnapShot(FILE *fo, char *hostname, char *ext)
 	    return(-1);
 	}
 	res = read(oldf, &fs, sizeof(fs));
-	if (res == sizeof(fs) &&
-		(hostname == NULL || strcmp(fs.hostname, hostname) == 0)) {
+	/* the first record has the version that -f asks for */
+	if (res == sizeof(fs) && (count == 0 ||
+		hostname == NULL || strcmp(fs.hostname, hostname) == 0)) {
 	    if (write(newf, &fs, sizeof(fs)) != sizeof(fs)) {
 		fprintf(fo, "Error writing snapshot feeder stats file (%s)\n",
 							strerror(errno));

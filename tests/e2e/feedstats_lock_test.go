@@ -21,6 +21,7 @@ package e2e
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	testkit "github.com/go-while/nntp-testkit"
@@ -197,5 +198,35 @@ func TestFeedStatsSnapShotFailsNotCleared(t *testing.T) {
 	}
 	if n := feedStatsCon(t, s, "-i", "peer"); n != 1 {
 		t.Errorf("con=%d after a failed snapshot with -z, want 1: the counters were cleared", n)
+	}
+}
+
+// TestFeedStatsSnapShotOfLabel: "dfeedinfo -P<ext> label" left out the first record, which
+// holds the version, so "dfeedinfo -f" refused the file; and it did not truncate a file that
+// was there, so records of an older, longer snapshot stayed behind. A file of junk as long as
+// three records is at the snapshot's name: the new one has the first record and peer's.
+func TestFeedStatsSnapShotOfLabel(t *testing.T) {
+	s := NewSite(t, SiteOptions{Config: map[string]string{"feederrtstats": "label"}})
+	feedOne(t, s)
+	testkit.WaitFor(t, 10*time.Second, "the peer's feedstats record", func() bool {
+		out, _ := s.TryRun("dfeedinfo", "-i", "-r", "peer")
+		return strings.Contains(out, " con=1 ")
+	})
+	path := filepath.Join(s.Dir, "feedstats")
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := path + ".lab"
+	if err := os.WriteFile(snap, bytes.Repeat([]byte{'x'}, int(st.Size()/2*3)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.Run(t, "dfeedinfo", "-Plab", "peer")
+	if got, err := os.Stat(snap); err != nil || got.Size() != st.Size() {
+		t.Errorf("snapshot of peer: %v, size %d, want %d (two records)", err, got.Size(), st.Size())
+	}
+	out, err := s.TryRun("dfeedinfo", "-f", snap, "-i", "-r")
+	if err != nil || !strings.Contains(out, " con=1 ") {
+		t.Errorf("dfeedinfo -f on the snapshot of peer: %v\n%s", err, out)
 	}
 }
