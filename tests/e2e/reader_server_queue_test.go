@@ -550,8 +550,8 @@ func halfServer(t *testing.T) (*fakeserver.Server, func(part string)) {
 
 // TestReaderSpoolServerRemovedMidArticle (D-719): a server taken out of dserver.hosts while an
 // article came from it was closed at once, and the client got a part of the article with the
-// "spool server died" line. The client must get the whole article, the next request must go to
-// the other server, and the connection to the removed one must be closed after the article.
+// "spool server died" line. The client must get the whole article, the request that waited behind
+// it and the next one must go to the other server at once, and the connection to the removed one must be closed after the article.
 // A removed server that does not go on with the article is closed all the same: the test puts
 // the clock of dreaderd past the 60 seconds it has.
 func TestReaderSpoolServerRemovedMidArticle(t *testing.T) {
@@ -563,6 +563,8 @@ func TestReaderSpoolServerRemovedMidArticle(t *testing.T) {
 			s := NewReaderSite(t, ReaderOptions{Spool: old, Env: env})
 			c := s.Reader(t)
 			c.ExpectCmd(220, "ARTICLE %s", msgID(t)) // the reply has begun
+			queued := s.Reader(t)
+			queued.MustSend("ARTICLE " + msgID(t) + "\r\n") // waits behind it
 
 			hosts := filepath.Join(s.Dir, "dserver.hosts")
 			s.WriteFile(t, "dserver.hosts", fmt.Sprintf("127.0.0.2\ts1p%d\n", next.Port()))
@@ -575,6 +577,7 @@ func TestReaderSpoolServerRemovedMidArticle(t *testing.T) {
 			// the new server is connected: the pass over the changed file is over
 			testkit.WaitFor(t, 40*time.Second, "the new server to be connected", func() bool { return next.Count("MODE") > 0 })
 
+			statusIn(t, queued, 10*time.Second, 220, "the ARTICLE that waited behind the one the removed server sends")
 			other := s.Reader(t)
 			other.MustSend("ARTICLE " + msgID(t) + "\r\n")
 			statusIn(t, other, 10*time.Second, 220, "the next ARTICLE, while the removed server still sends")

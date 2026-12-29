@@ -40,6 +40,7 @@ static void queueRequestList(ServReq **base, ServReq ***tail, int type, int maxq
 int queueServerRequest(ServReq *sreq, int type, int maxq);
 void queueDesc(ServReq *sreq, ForkDesc *desc);
 static int refuseServerRequest(ServReq *sreq, int type);
+static void releaseRequests(Connection *conn, ServReq **psreq);
 int requeueServerRequest(Connection *conn, ServReq *sreq, int type, int maxq);
 int AddServer(char *bindinfo, int txbufsize, int rxbufsize, const char *host, int type, int port, int flags, int pri, char *groups, const char *localspool, char *hashfeed, int cache, int cachemin, int cachemax, int cacheabletime, int retention, char *groupdef, double rratio, double cratio, char *login, char *password, int timeout, int timewarn);
 void NNServerPrime1(Connection *conn);
@@ -238,7 +239,9 @@ setServerClosedRemovals(ForkDesc *desc)
 		if (conn->co_Desc->d_Timeout == 0 || conn->co_Desc->d_Timeout > left)
 		    conn->co_Desc->d_Timeout = left;
 		conn->co_Flags |= COF_BROKEN;
+		releaseRequests(conn, &sreq->sr_Next);
 		conn->co_Desc->d_Count = THREAD_LIMSIZE;	/* no new request */
+		QueueServerRequests();
 	    } else {
 		NNServerTerminate(conn);
 	    }
@@ -1726,6 +1729,42 @@ NNServerIdle(Connection *conn)
 }
 
 /*
+ * releaseRequests() - put the requests of a server from *psreq on back on the
+ *		       waiting list: QueueServerRequests() finds others.
+ */
+static void
+releaseRequests(Connection *conn, ServReq **psreq)
+{
+    ServReq *sreq;
+
+    while ((sreq = *psreq) != NULL) {
+	*psreq = sreq->sr_Next;
+	--conn->co_Desc->d_Count;
+	if (sreq->sr_CConn == NULL) {
+	    /* client has gone, don't requeue */
+	    FreeSReq(sreq);
+	} else {
+	    requeueDropCache(sreq);
+	    sreq->sr_Next = NULL;
+	    sreq->sr_SConn = NULL;
+	    sreq->sr_MaxPri = 0;	/* starts over */
+	    sreq->sr_Time = time(NULL);
+	    if (conn->co_Desc->d_Type == THREAD_POST) {
+	        *PSWrite = sreq;
+	        PSWrite = &sreq->sr_Next;
+	    } else {
+	        *PSRead = sreq;
+	        PSRead = &sreq->sr_Next;
+	    }
+	}
+	if (conn->co_Desc->d_Type == THREAD_POST)
+	    --NWriteServAct;
+	else
+	    --NReadServAct;
+    }
+}
+
+/*
  * NNServerTerminate() - terminate a server connection.  Usually occurs
  *			 if the server goes down or the related process
  *			 on the server is killed.   Any client request
@@ -1782,31 +1821,7 @@ NNServerTerminate(Connection *conn)
 	MBFree(&sreq->sr_CConn->co_ArtBuf);
 	NNFinishSReq(conn, notAvailableReply(sreq), 0);
     }
-    while ((sreq = conn->co_SReq) != NULL) {
-	conn->co_SReq = sreq->sr_Next;
-	--conn->co_Desc->d_Count;
-	if (sreq->sr_CConn == NULL) {
-	    /* client has gone, don't requeue */
-	    FreeSReq(sreq);
-	} else {
-	    requeueDropCache(sreq);
-	    sreq->sr_Next = NULL;
-	    sreq->sr_SConn = NULL;
-	    sreq->sr_MaxPri = 0;	/* starts over */
-	    sreq->sr_Time = time(NULL);
-	    if (conn->co_Desc->d_Type == THREAD_POST) {
-	        *PSWrite = sreq;
-	        PSWrite = &sreq->sr_Next;
-	    } else {
-	        *PSRead = sreq;
-	        PSRead = &sreq->sr_Next;
-	    }
-	}
-	if (conn->co_Desc->d_Type == THREAD_POST)
-	    --NWriteServAct;
-	else
-	    --NReadServAct;
-    }
+    releaseRequests(conn, &conn->co_SReq);
 
     /*
      * If we bumped the active count for the duration of the startup and
