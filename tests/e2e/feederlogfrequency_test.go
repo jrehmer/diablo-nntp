@@ -122,3 +122,20 @@ func TestFeederTestedTotal(t *testing.T) {
 		return strings.Contains(out, " tested=4 ")
 	})
 }
+
+// TestFeederRejstatsTooBig: the "rejstats" line of a session had no reason for an article
+// larger than feedermaxartsize: rej=1 and every reason 0.
+func TestFeederRejstatsTooBig(t *testing.T) {
+	s := NewSite(t, SiteOptions{Config: map[string]string{
+		"path_generallog": "%s/general.log", "feedermaxartsize": "2k"}})
+	p := s.Peer(t)
+	id := msgID(t)
+	p.ExpectCmd(335, "IHAVE %s", id)
+	p.MustSend(client.Stuff(newArticle(id, "e2e.test", "too big", strings.Repeat("x", 100), strings.Repeat("y", 900), strings.Repeat("z", 900), strings.Repeat("w", 900))))
+	p.ExpectStatus(437, "IHAVE "+id)
+	p.ExpectCmd(205, "QUIT")
+
+	testkit.WaitFor(t, 10*time.Second, "toobig=1 in the rejstats line", func() bool {
+		return regexp.MustCompile(`rejstats rej=1 .* toobig=1 addr=`).MatchString(generalLog(s))
+	})
+}
