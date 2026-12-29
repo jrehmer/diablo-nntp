@@ -497,7 +497,8 @@ func TestDnewsfeedsGroupdefGlobalSpamalias(t *testing.T) {
 	for _, c := range []struct{ name, global string }{
 		{"groupdef", "groupdef GLOBAL\n    spamalias spam.example\nend\n"},
 		{"groupref in the groupdef", "groupdef SPAM\n    spamalias spam.example\nend\ngroupdef GLOBAL\n    groupref SPAM\nend\n"},
-		{"beside label GLOBAL", GlobalLabel + "groupdef GLOBAL\n    spamalias spam.example\nend\n"},
+		{"below label GLOBAL", GlobalLabel + "groupdef GLOBAL\n    spamalias spam.example\nend\n"},
+		{"above label GLOBAL", "groupdef GLOBAL\n    spamalias spam.example\nend\n" + GlobalLabel},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: c.global + outLabel("out", "    addgroup *\n")})

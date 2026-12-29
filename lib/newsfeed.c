@@ -2351,18 +2351,27 @@ resolveFeedGroupLists(NewsFeed *nf)
  *	(once more per level for each such line) and logged "Infinite
  *	recursion in dnewsfeeds file!"; the result was the same as without
  *	it (D-301).  A longer cycle (X -> Y -> X) still stops at the limit.
+ *
+ *	With a label and a groupdef of the name GLOBAL the last one in the
+ *	file is taken, but for spamalias always the groupdef (D-711):
+ *	recursiveScan() applies the label itself.
  */
 static void
 resolveGroupList(NewsFeed *nf, Node *scan, int logSelf)
 {
+    int spamAlias = (scan == nf->nf_SpamPathAliasBase);
+
     for (; scan; scan = scan->no_Next) {
 	if (scan->no_Value == 2) {
 	    NewsFeed *gl;
 
 	    for (gl = GRBase; gl; gl = gl->nf_Next) {
-		if (strcmp(scan->no_Name, gl->nf_Label) == 0)
+		if (strcmp(scan->no_Name, gl->nf_Label) == 0 &&
+						!(spamAlias && gl == NFGlob))
 		    break;
 	    }
+	    if (gl == NULL && NFGlob && strcmp(scan->no_Name, "GLOBAL") == 0)
+		continue;	/* no groupdef GLOBAL */
 	    if (gl == NULL) {
 		logit(LOG_CRIT, "Error: grouplist %s does not exist (from %s)\n", scan->no_Name, nf->nf_Label);
 	    } else if (gl == nf) {
@@ -2717,9 +2726,9 @@ resolveDefaults(NewsFeed *nf, Node *no)
  *	groupdef) also has an implicit "GLOBAL" groupref at the head of its
  *	group, alias, spamalias, spam, requiregroup, filter and offerfilter
  *	lists (LoadNewsFeed()); that groupref does apply GLOBAL, the only way
- *	to a "groupdef GLOBAL" (D-711).  With a "label GLOBAL" its list runs
- *	twice at the top, both times before the label's own lines, with the
- *	same result.
+ *	to a "groupdef GLOBAL" (D-711).  Where it leads to the "label GLOBAL"
+ *	(see resolveGroupList()) that list runs twice at the top, both times
+ *	before the label's own lines, with the same result.
  */
 int
 recursiveScan(NewsFeed *feed, int off, const void *data, int (*callback)(Node *node, const void *data, int *pabort, int def), int def)
