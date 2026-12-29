@@ -736,9 +736,10 @@ func TestReaderDNSOverloadLoginBesideLookup(t *testing.T) {
 // waited 3 s behind one that needs a lookup. The next one with a known name gets its 400 at once.
 func TestReaderDNSOverloadKnownAge(t *testing.T) {
 	s, login := loginBesideLookup(t)
-	dialWaiting(t, s.Addr, "127.1.1.2")
+	lookup := dialWaiting(t, s.Addr, "127.1.1.2")
 	login()
-	dialWaiting(t, s.Addr, "127.0.0.1")
-	time.Sleep(3 * time.Second) // more than half of readerdnswait
+	known := dialWaiting(t, s.Addr, "127.0.0.1")
+	known.stillWaiting(t, 3*time.Second) // more than half of readerdnswait
+	lookup.stillWaiting(t, 10*time.Millisecond)
 	busyAtOnce(t, s, "127.0.0.1")
 }
