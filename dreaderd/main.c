@@ -261,6 +261,8 @@ static int ReaderSlotsFree(void);
 static int ReaderSlotsUsed(void);
 static int FeedMayConnect(void);
 static int SlotForNew(void);
+static int DnsLookupFree(void);
+static void DnsQRefresh(DnsQList *ql, DnsQ *dq);
 static int DnsQDispatch(DnsQList *ql);
 static void DnsQExpire(DnsQList *ql, double now);
 static int FeedRoom(void);
@@ -2089,9 +2091,20 @@ DnsTooBusy(int fd)
     ++FailCount;
 }
 
+/* can the lookup result of its connection be used for this request? */
+static int
+DnsConnKnown(const DnsRes *res, const void *sa)
+{
+    return(res != NULL && (res->dr_Lookup & DL_MASK) != DL_NONE &&
+	    (res->dr_Lookup & DL_TEMP) == 0 &&
+	    memchr(res->dr_RevHost, 0, sizeof(res->dr_RevHost)) &&
+	    DnsCacheSameAddr((const struct sockaddr *)&res->dr_LookupAddr, sa));
+}
+
 /*
- * Give the request to a free DNS worker.  Returns 0 if there is none; the
- * caller keeps the descriptor then.
+ * Give the request to a free DNS worker.  Returns 0 if there is none, or if
+ * the request needs a lookup and must leave the last one free; the caller
+ * keeps the descriptor then.
  */
 #ifdef INET6
 static int
@@ -2127,20 +2140,6 @@ TrySendDns(int fd, struct sockaddr_in *rsin, DnsRes *dres)
     if (best != NULL) {
 	DnsReq dreq;
 
-	/*
-	 * A new client while no reader slot is free, or while others wait
-	 * for one: it may be a feed.  It holds no slot during its lookup;
-	 * HandleDnsThread() counts it.
-	 */
-	best->d_NoSlot = (dres == NULL &&
-			    (SlotQ.ql_Head != NULL || !SlotForNew()));
-	best->d_FeedLogin = (dres != NULL && (dres->dr_Flags & DF_FEEDONLY) &&
-			    dres->dr_ResultFlags != DR_SESSEXIT_RPT);
-	if (!best->d_NoSlot)
-	    ++NumActive;
-	++NumPending;
-	++best->d_Count;
-
 	bzero(&dreq, sizeof(dreq));
 	bcopy(rsin, &dreq.dr_RSin, sizeof(dreq.dr_RSin));
 	bcopy(&lsin, &dreq.dr_LSin, sizeof(dreq.dr_LSin));
@@ -2173,18 +2172,29 @@ TrySendDns(int fd, struct sockaddr_in *rsin, DnsRes *dres)
 	 */
 	if (dres == NULL || dres->dr_ResultFlags != DR_SESSEXIT_RPT) {
 	    dreq.dr_CacheGen = DnsCacheGen();
-	    if (dres != NULL && (dres->dr_Lookup & DL_MASK) != DL_NONE &&
-		    (dres->dr_Lookup & DL_TEMP) == 0 &&
-		    memchr(dres->dr_RevHost, 0, sizeof(dres->dr_RevHost)) &&
-		    DnsCacheSameAddr((struct sockaddr *)&dres->dr_LookupAddr,
-					(struct sockaddr *)rsin)) {
+	    if (DnsConnKnown(dres, rsin)) {
 		dreq.dr_Lookup = dres->dr_Lookup & DL_MASK;
 		memcpy(dreq.dr_RevHost, dres->dr_RevHost, sizeof(dreq.dr_RevHost));
-	    } else {
-		DnsCacheGet((struct sockaddr *)rsin, &dreq.dr_Lookup,
-				dreq.dr_RevHost, sizeof(dreq.dr_RevHost));
+	    } else if (!DnsCacheGet((struct sockaddr *)rsin, &dreq.dr_Lookup,
+				dreq.dr_RevHost, sizeof(dreq.dr_RevHost)) &&
+			!DnsLookupFree()) {
+		return(0);	/* the entry has run out since the caller looked */
 	    }
 	}
+
+	/*
+	 * A new client while no reader slot is free, or while others wait
+	 * for one: it may be a feed.  It holds no slot during its lookup;
+	 * HandleDnsThread() counts it.
+	 */
+	best->d_NoSlot = (dres == NULL &&
+			    (SlotQ.ql_Head != NULL || !SlotForNew()));
+	best->d_FeedLogin = (dres != NULL && (dres->dr_Flags & DF_FEEDONLY) &&
+			    dres->dr_ResultFlags != DR_SESSEXIT_RPT);
+	if (!best->d_NoSlot)
+	    ++NumActive;
+	++NumPending;
+	++best->d_Count;
 
 	/*
 	 * An accounting hand-back (DR_SESSEXIT_RPT) is closed by the caller
@@ -2547,15 +2557,18 @@ DnsTimeEst(const DnsTime *dt, double floor)
 
 /*
  * The youngest request a worker is busy with: when even that one is older
- * than the average, the workers have slowed down and the average lags.
+ * than the average, the workers have slowed down and the average lags.  When
+ * lookups have all their workers, only the youngest lookup counts.
  */
-static double DnsYoungest;	/* send time in ms, 0 = none busy */
+static double DnsYoungest[2];	/* send time in ms, 0 = none; [1]: known */
 
 static void
 DnsYoungestScan(ForkDesc *desc)
 {
-    if (desc->d_Count > 0 && !desc->d_Dead && desc->d_SendMs > DnsYoungest)
-	DnsYoungest = desc->d_SendMs;
+    double *y = &DnsYoungest[desc->d_SendKnown != 0];
+
+    if (desc->d_Count > 0 && !desc->d_Dead && desc->d_SendMs > *y)
+	*y = desc->d_SendMs;
 }
 
 /*
@@ -2588,22 +2601,25 @@ DnsLookupFree(void)
 static int
 DnsKnown(const DnsRes *res, const void *sa)
 {
-    return((res != NULL && (res->dr_Lookup & DL_MASK) != DL_NONE &&
-		(res->dr_Lookup & DL_TEMP) == 0) || DnsCacheHas(sa));
+    return(DnsConnKnown(res, sa) || DnsCacheHas(sa));
 }
 
 /* the time per request, over the workers that take such requests now */
 static void
 DnsReqMs(double now, double *lookup, double *known)
 {
+    double y;
+
     *lookup = DnsTimeEst(&DnsTimeLookup, DNSQ_FLOOR_LOOKUP);
     *known = DnsTimeEst(&DnsTimeKnown, DNSQ_FLOOR_KNOWN);
-    DnsYoungest = 0;
+    DnsYoungest[0] = DnsYoungest[1] = 0;
     ScanThreads(THREAD_DNS, DnsYoungestScan);
-    if (DnsYoungest > 0 && now - DnsYoungest > *lookup)
-	*lookup = now - DnsYoungest;
+    y = DnsYoungest[0];
+    if (DnsLookupFree() && DnsYoungest[1] > y)
+	y = DnsYoungest[1];
+    if (y > 0 && now - y > *lookup)
+	*lookup = now - y;
     *lookup /= DnsLookupMax();
-    (void)DnsLookupFree();
     if (DnsLookups < NumDnsForks)
 	*known /= NumDnsForks - DnsLookups;
 }
@@ -2633,11 +2649,17 @@ DnsQAdmit(int fd, int known)
     double kms;
     double est;
     int pass = (known && NumDnsForks > 1);
+    DnsQ *dq;
 
     if (NumDnsForks <= 0)
 	return(DQR_NOWORKER);
     if (fd >= DnsQFdCap)
 	return(DQR_FDS);
+    /* DnsQDispatch() may not have come to all of them */
+    if (pass && DnsQNew.ql_Known >= DOpts.ReaderDnsQueue) {
+	for (dq = DnsQNew.ql_Head; dq != NULL; dq = dq->dq_Next)
+	    DnsQRefresh(&DnsQNew, dq);
+    }
     /* a name can leave the DNS cache while its connection keeps its place */
     if (DnsQNew.ql_Len >= 2 * DOpts.ReaderDnsQueue ||
 	    (pass ? DnsQNew.ql_Known : DnsQNew.ql_Len) >= DOpts.ReaderDnsQueue)
@@ -2647,9 +2669,10 @@ DnsQAdmit(int fd, int known)
 	lookup = 0;
     est = DnsQWork(&DnsQAuth, lookup, kms) + DnsQWork(&DnsQNew, lookup, kms) +
 	    (known ? kms : lookup);
-    if (DnsQNew.ql_Head != NULL && (!pass || DnsQNew.ql_Head->dq_Known) &&
-	    now - DnsQNew.ql_Head->dq_When > est)
-	est = now - DnsQNew.ql_Head->dq_When;
+    for (dq = DnsQNew.ql_Head; pass && dq != NULL && !dq->dq_Known; dq = dq->dq_Next)
+	;
+    if (dq != NULL && now - dq->dq_When > est)
+	est = now - dq->dq_When;
     /* half the limit: the estimate lags when the workers slow down */
     if (est > DOpts.ReaderDnsWait * 500.0)
 	return(DQR_WAIT);
