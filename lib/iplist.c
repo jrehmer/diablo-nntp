@@ -26,7 +26,8 @@ IPListAdd(IPList **iplist, char *ip, int count, time_t expire, int hashsize, int
     md5hash_t iphash;
     IPList *ipl;
     IPList *iparray;
-    IPList *freeslot = NULL;	/* an expired entry inside the chain */
+    IPList *freeslot = NULL;	/* an expired entry of the chain */
+    time_t now = time(NULL);
 
     if (hashsize == 0)
 	hashsize = DEFAULT_HSIZE;
@@ -41,20 +42,24 @@ IPListAdd(IPList **iplist, char *ip, int count, time_t expire, int hashsize, int
     iparray = *iplist;
     memcpy(&iphash, md5hash(ip), sizeof(iphash));
     ipl = &iparray[(iphash.h1 + iphash.h2) & (hashsize - 1)];
-    if (ipl->il_ip != NULL && strcmp(ip, ipl->il_ip) == 0)
-	return;
     /* to the end: the address may be behind an expired entry */
-    while (ipl->il_next != NULL) {
+    for (;;) {
+	if (ipl->il_ip != NULL && ipl->il_expire < now) {
+	    free(ipl->il_ip);
+	    ipl->il_ip = NULL;
+	}
 	if (ipl->il_ip == NULL)
 	    freeslot = ipl;
+	else if (strcmp(ip, ipl->il_ip) == 0)
+	    return;
+	if (ipl->il_next == NULL)
+	    break;
 	ipl = ipl->il_next;
 	hashlinksize--;
-	if (ipl != NULL && ipl->il_ip != NULL && strcmp(ip, ipl->il_ip) == 0)
-	    return;
     }
-    if (ipl->il_ip != NULL && freeslot != NULL)
+    if (freeslot != NULL) {
 	ipl = freeslot;
-    if (ipl->il_ip != NULL) {
+    } else {
 	if (hashlinksize < 0)
 	    return;
 	ipl->il_next = (struct IPList *) malloc(sizeof(struct IPList));
