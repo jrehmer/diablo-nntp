@@ -958,6 +958,8 @@ KPDBDeleteTornLine(KPDB *kpdb, off_t nl)
  *		cache with zeros over the new record, for every reader and for
  *		the next sort, which writes them to disk (openzfs/zfs #14548).
  *		A page that is there before the write is updated by it (D-715).
+ *		No full guarantee: a fault that began during the append before
+ *		this one and ends late could still leave its zeros.
  *		Unmapped after the write.  Without a map the append goes on.
  */
 static char *
