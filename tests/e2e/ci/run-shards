@@ -88,6 +88,16 @@ grep -vEf "$out/serial-pats" "$out/names" > "$out/parallel" || true
 	for (s = 1; s <= n; s++) printf "run-shards: part %d: about %d s\n", s, load[s] > "/dev/stderr"
     }' "$here/durations" "$out/parallel"
 
+# A part without tests passes, so a plan that failed (an error of grep or awk,
+# an empty durations file) would pass too: each test must be in it once.
+cat "$out"/part.* "$out/serial" 2>/dev/null | LC_ALL=C sort > "$out/planned"
+LC_ALL=C sort "$out/names" > "$out/wanted"
+if [ ! -s "$out/wanted" ] || ! cmp -s "$out/wanted" "$out/planned"; then
+    echo "run-shards: the plan has $(wc -l < "$out/planned" | tr -d ' ') tests, the binary $(wc -l < "$out/wanted" | tr -d ' '), or not the same ones" >&2
+    rm -rf "$out"
+    exit 1
+fi
+
 runpart() {	# runpart listfile logfile [test flags...]
     list=$1 log=$2
     shift 2
