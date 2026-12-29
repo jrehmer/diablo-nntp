@@ -4721,7 +4721,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		DEBUGLOG(msgid, "PostDuplicate2");
 		SETREJECT("PostDuplicate2");
 	    } else if (artError & LAERR_ARTINCOMPL) {
-		/* free our CHECK or IHAVE reservation, not another connection's */
+		/*
+		 * Free our CHECK or IHAVE reservation, not another
+		 * connection's.  Asking writes, as in a CHECK: it can
+		 * replace another Message-ID in the same slot.
+		 */
 		if (PreCommit(msgid, PC_PRECOMM) >= 0)
 		    (void)PreCommit(msgid, PC_DELCOMM);
 		DoArtStats(STATS_REJECTED, STATS_REJ_ARTINCOMPL, size);
