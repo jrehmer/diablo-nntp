@@ -1,6 +1,7 @@
 /* One DOW2 or DOW3 stream per outstanding request, with one reply,
  * so a slow frame cannot hold up another stream. Never retry a write:
- * a lost answer can mean the commit succeeded. */
+ * a lost answer can mean the commit succeeded. Only a cancel that the
+ * writer has refused is run again, see complete(). */
 #include "defs.h"
 #include "overstore.h"
 
@@ -21,7 +22,7 @@
 struct OvRequest {
     unsigned char *buf;
     size_t used, sent;
-    int failed;
+    int failed, early, again;
     char *id;
     Connection *owner;
     int fd, connecting, result;
@@ -44,6 +45,7 @@ static struct OvSlot slots[NSLOTS];
 static uint64_t sequence;
 static size_t queued;
 static int occupied;
+static int repeating;		/* the next article is run a second time */
 static int away;		/* the log has that the writer cannot be used */
 
 static long long
@@ -150,8 +152,18 @@ complete(Connection *conn)
 	    NNCommand(conn);
 	return;
     }
+    if (result == 'T' && r->got && r->early && !r->again) {
+	/* The writer refuses a cancel that found no target when the target
+	 * has come in since. It is saved now: run the cancel once more. */
+	release(r);
+	zfreeStr(&conn->co_MemPool, &id);
+	repeating = 1;
+	NNFeedOverview(conn);
+	return;
+    }
     release(r);
     if (!check) {
+	MBFree(&conn->co_ArtBuf);
 	OvArticleDone(conn, id, result);
 	return;
     }
@@ -371,7 +383,11 @@ OvWriterBegin(Connection *conn, ArtNumAss *an, const char *xref, const char *id)
 {
     double size = conn->co_ByteCounter > 0 ? conn->co_ByteCounter : conn->co_BytesHeader;
     struct OvRequest *r = calloc(1, sizeof(*r));
+
     conn->co_OvRequest = r;
+    if (r)
+	r->again = repeating;
+    repeating = 0;
     if (r == NULL || (r->buf = malloc(MAX_REQUEST + FRAME)) == NULL)
 	return;
     if (size <= 0 || size >= INT_MAX || !id) {
@@ -399,9 +415,10 @@ OvWriterCancel(Connection *conn, artno_t number, const char *group,
 	return;
     if (number < 0)
 	r->failed = 'T';
-    else if (!number && group)
+    else if (!number && group) {
 	field(r, "N%s %s", group, target);
-    else if (!number)
+	r->early = 1;
+    } else if (!number)
 	field(r, "P%s", target);
     else
 	field(r, "C%lld %s %s %s", number, group, digest, target);

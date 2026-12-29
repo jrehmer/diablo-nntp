@@ -866,15 +866,18 @@ NNFeedOverview(Connection *conn)
 
 #ifdef SQLITE_READER_ENABLED
 	if (DOpts.ReaderOverLive && !large) {
+	    int ordinary = !control && !supers;
 	    int result = OvWriterFinish(conn, art,
 		(conn->co_Flags & COF_WASCONTROL) ? (int)(line - art) : artLen,
-		msgid, !control && !supers);
+		msgid, ordinary);
 
 	    zfreeStr(&conn->co_MemPool, &newsgroups);
 	    zfreeStr(&conn->co_MemPool, &xref);
 	    zfreeStr(&conn->co_MemPool, &control);
 	    zfreeStr(&conn->co_MemPool, &supers);
-	    MBFree(&conn->co_ArtBuf);
+	    /* a cancel can need it again: complete() in ovwriter.c */
+	    if (ordinary || result)
+		MBFree(&conn->co_ArtBuf);
 	    if (result)
 		OvArticleDone(conn, msgid, result);
 	    return;
@@ -943,8 +946,9 @@ NNFeedOverview(Connection *conn)
 }
 
 #ifdef SQLITE_READER_ENABLED
-/* The article buffer is gone. Keep only the two IDs and any NoCeM copy
- * on the paused connection until the writer confirms or fails. */
+/* The article buffer is gone. Only the two IDs, any NoCeM copy and the
+ * article of a cancel are on the paused connection until the writer
+ * confirms or fails. */
 void
 OvArticleDone(Connection *conn, char *msgid, int result)
 {
