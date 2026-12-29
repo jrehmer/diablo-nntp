@@ -618,6 +618,10 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-691](#d-691-dnewslink-has-at-most-16-offers-open-at-once) | Low | dnewslink has at most 16 offers open at once | fixed (this PR) |
 | [D-692](#d-692-dnewslink-stopped-in-the-middle-of-an-article-can-send-more-behind-the-part) | Medium | dnewslink stopped in the middle of an article can send more behind the part | fixed (this PR) |
 | [D-693](#d-693-dnewslink-sends-an-article-after-a-431-to-its-check-while-deferred-ones-are-sent-again) | Low | dnewslink sends an article after a 431 to its CHECK while deferred ones are sent again | fixed (this PR) |
+| [D-736](#d-736-an-offer-that-the-offer-filter-refuses-keeps-its-message-id-reserved) | Low | An offer that the offer filter refuses keeps its Message-ID reserved | fixed (this PR) |
+| [D-737](#d-737-an-article-that-ends-in-the-middle-keeps-its-message-id-reserved) | Low | An article that ends in the middle keeps its Message-ID reserved | fixed (this PR) |
+| [D-738](#d-738-with-a-dontstore-metaspool-the-result-of-the-history-write-is-ignored) | Low | With a dontstore metaspool the result of the history write is ignored | fixed (this PR) |
+| [D-739](#d-739-a-session-that-loses-the-main-process-can-cut-off-its-last-article) | Low | A session that loses the main process can cut off its last article | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3632,6 +3636,31 @@ When 80 articles are deferred with 431, dnewslink sends them again while the las
 Triggering input: more than 80 answers 431 on one connection, and a peer that answers 439 to a TAKETHIS for which it gave no 238, for example because it gets the article from another connection. Diablo and INN take the article or have it already. Who: a peer. Effect: the article is lost for that peer when the other transfer fails, and otherwise sent for nothing. Crash: none. Effort: S.
 Fixed: such an article is deferred too, behind the others, and offered again with CHECK, also when the connection was lost before the 431 came and the offer was repeated. An article is still deferred only once: a second 431 to its CHECK counts as 238, as before.
 Test: `TestDnewslinkCheck431DuringReplay`.
+
+### D-736 An offer that the offer filter refuses keeps its Message-ID reserved
+CHECK and IHAVE reserve the Message-ID in the precommit cache and then ask the label's `offerfilter` (`util/diablo.c:2554` and `:2677` at main d89f4fc52). A refused offer left the reservation behind.
+Triggering input: a CHECK or IHAVE that the filter refuses. Who: any peer whose label has `offerfilter`. Effect: until the reservation runs out, other connections are told to try again, or are refused, for an article that nobody is sending. Crash: none. Effort: S.
+Fixed (this PR): the reservation is given free with the refusal.
+Test: `TestReservedIDFilteredOffer` (`tests/e2e/feeder_reserved_ids_test.go`).
+
+### D-737 An article that ends in the middle keeps its Message-ID reserved
+When the connection ended before the end of an article, `LoadArticle()` (`util/diablo.c:4719` at main d89f4fc52) refused it, and the reservation of its CHECK or IHAVE stayed.
+Triggering input: a connection that ends in the middle of an article. Who: any peer. Effect: until the reservation runs out, other connections are told to try again, or are refused, although the article has not arrived. Crash: none. Effort: S.
+Fixed (this PR): the reservation is given free, but not one that another connection holds.
+Test: `TestReservedIDArticleIncomplete` and `TestReservedIDOfAnotherConnection` (`tests/e2e/feeder_reserved_ids_test.go`).
+
+### D-738 With a dontstore metaspool the result of the history write is ignored
+For an article that no spool stores, `LoadArticle()` (`util/diablo.c:4958` at main d89f4fc52) did not look at the result of `HistoryAdd()`, and answered 235 or 239 in every case.
+Triggering input: a history that cannot take the record, for example on a full disk, or the same article from two peers at once, with a metaspool that has `dontstore`. Who: any peer. Effect: the peer drops an article that is not recorded here, and the next offer of it is refused from the precommit cache. Crash: none. Effort: S.
+Fixed (this PR): a duplicate is refused, and after a failed write the peer is asked to offer the article again. Of the accepted articles, the precommit cache keeps as received only those that the history has.
+Test: `TestDontstoreDuplicate` and `TestDontstoreHistoryFailed` (`tests/e2e/feeder_reserved_ids_test.go`).
+
+### D-739 A session that loses the main process can cut off its last article
+When `FeedAdd()` failed after the history record was written (`util/diablo.c:4986` at main d89f4fc52), the session closed its spool files without noting the new size. If an earlier, refused article had left the spool file longer than its append position, the close cut the file there.
+Triggering input: the main process ends while a session is storing an article, after a duplicate that was refused when already written. Who: no peer; for example the system when memory runs out. Effect: one article is in the history and not in the spool, and is refused when it is offered again. Crash: none. Effort: S.
+Fixed (this PR): the size is noted before the close.
+Left open: the article stays in the spool and in the history, but it is still in no queue file, so the outgoing feeds do not get it. Other sessions can go on for a while without the main process (D-709).
+Test: `TestLostMasterKeepsArticle` (`tests/e2e/feeder_reserved_ids_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
