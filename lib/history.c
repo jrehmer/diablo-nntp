@@ -39,6 +39,7 @@ Prototype int HistoryOpen(const char *fileName, int fastMode);
 Prototype int HistoryClose(void);
 Prototype void HistoryCloseReplaced(void);
 Prototype int HistoryShareLock(int fd, const char *fileName);
+Prototype int HistoryReadAt(int fd, void *buf, size_t len, off_t offset);
 Prototype int HistoryLookup(const char *msgid, History *h);
 Prototype int HistoryLookupByHash(hash_t hv, History *h);
 Prototype HistIndex HistoryPosLookupByHash(hash_t hv, History *h);
@@ -98,6 +99,33 @@ HistoryWriteAt(int fd, const void *buf, size_t len, off_t offset)
                 errno = EIO;
             return(-1);
         }
+    }
+    return(0);
+}
+
+/*
+ * Read an entire buffer at a fixed offset, in pieces like HistoryWriteAt():
+ * one read() on Linux gives at most 0x7ffff000 bytes, less than the hash
+ * table of hsize 512m.
+ */
+int
+HistoryReadAt(int fd, void *buf, size_t len, off_t offset)
+{
+    char *ptr = buf;
+
+    while (len) {
+	size_t chunk = (len > 1024 * 1024) ? 1024 * 1024 : len;
+	ssize_t n = pread(fd, ptr, chunk, offset);
+
+	if (n > 0) {
+	    ptr += n;
+	    offset += n;
+	    len -= (size_t)n;
+	} else if (n == 0 || errno != EINTR) {
+	    if (n == 0)
+		errno = EIO;
+	    return(-1);
+	}
     }
     return(0);
 }
@@ -581,8 +609,7 @@ HistoryOpen(const char *fileName, int hflags)
 	    perror("calloc");
 	    exit(1);
 	}
-	lseek(fd, HHead.headSize, 0);
-	if (read(fd, HAry, (size_t)HSize * sizeof(HistIndex)) != (size_t)HSize * sizeof(HistIndex)) {
+	if (HistoryReadAt(fd, HAry, (size_t)HSize * sizeof(HistIndex), HHead.headSize) < 0) {
 	    perror("read");
 	    exit(1);
 	}

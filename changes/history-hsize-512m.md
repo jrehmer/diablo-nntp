@@ -1,0 +1,1 @@
+- With `hsize 512m` on Linux, `dhisexpire`, `diload -f` and `diloadfromspool -f` work now. They always ended with an error of `read` right after the start, so the history was never trimmed (D-697).
