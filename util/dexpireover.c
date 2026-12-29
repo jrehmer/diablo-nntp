@@ -2083,6 +2083,17 @@ resizeFloor(const Group *group, int oldSize)
     return(span < oldSize ? (int)span : oldSize);
 }
 
+static void
+expireGroup(Group *group, int fd, OverHead *oh, int expireSecs)
+{
+    if (UseExpireBySpool)
+	ExpireBySpool(group, fd, oh);
+    else if (UseExpireFromFile)
+	ExpireFromFile(group, fd, oh, expireSecs);
+    else if (UseExpireByDays)
+	ExpireByDays(group, fd, oh, expireSecs);
+}
+
 /*
  * ProcessOverviewFile() - process over. and data. files.  All over. files
  *			   are processed first. 
@@ -2358,6 +2369,7 @@ again:
 		OverExpire save;
 		int recLen;
 		int gone = 0;
+		int expired = 0;	/* the expiry is done, before the resize */
 		int rewrite;		/* -R for this group */
 		const char *rec = KPDBReadRecord(KDBActive, group->gr_GroupName,
                                                         KP_LOCK, &recLen);
@@ -2529,7 +2541,20 @@ again:
 				needResize = 1;
 			if (needResize) {
 			    int rewriteFd = -1;
-			    int rr = ResizeGroup(group, fd, &oh, numArts,
+			    artno_t start;
+			    int rr;
+
+			    /*
+			     * -R holds the exclusive lock from the resize to
+			     * its end, and a dreaderd that opens the group
+			     * waits.  So expire first, with the shared lock.
+			     */
+			    if (rewrite && ForReal) {
+				expireGroup(group, fd, &oh, expireSecs);
+				expired = 1;
+			    }
+			    start = group->gr_StartNo;
+			    rr = ResizeGroup(group, fd, &oh, numArts,
 					OldDataEntries, &fdLocked,
 					rewrite ? &rewriteFd : NULL);
 			    if (rr < 0)
@@ -2538,6 +2563,11 @@ again:
 				/* The new index is already locked for -R. */
 				close(fd);
 				fd = rewriteFd;
+				/* ResizeGroup() has read NB again: on to where
+				 * the expiry got, or to an article that came
+				 * in between. */
+				(void)advancePastExpired(fd, &oh, group,
+						&group->gr_StartNo, start);
 			    } else if (rr > 0) {
 				/* Replacement committed: drop the old inode's
 				 * lock, reopen and validate the current one. */
@@ -2554,12 +2584,8 @@ again:
 		 * for the over.* lock: no expire and no rewrite for it.
 		 */
 		if (gone == 0) {
-		    if (UseExpireBySpool)
-			ExpireBySpool(group, fd, &oh);
-		    else if (UseExpireFromFile)
-			ExpireFromFile(group, fd, &oh, expireSecs);
-		    else if (UseExpireByDays)
-			ExpireByDays(group, fd, &oh, expireSecs);
+		    if (!expired)
+			expireGroup(group, fd, &oh, expireSecs);
 
 		    /*
 		     * Rewrite data files associated with over. file if -R.
@@ -4956,7 +4982,7 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 		group->gr_StartNo = oldStart;
 		group->gr_State = oldState;
 		++RewriteFailed;
-		return(-1);	/* no expiry or rewrite of this group */
+		return(-1);	/* nothing more is done for this group */
 	    }
 	    *oh = next;
 	    replaced = 1;
