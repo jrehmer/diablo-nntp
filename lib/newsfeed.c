@@ -2051,8 +2051,11 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 		    } else if (strcmp(s1, "arttypes") == 0) {
 			if (nf && s2) {
 			    char *p = s2;
-			    ArtTypeList *atp = NULL;
+			    ArtTypeList *atp = nf->nf_ArtTypes;
 			    ArtTypeList *tatp;
+
+			    while (atp != NULL && atp->next != NULL)	/* a further line adds (D-712) */
+				atp = atp->next;
 			    while ((p = strsep(&s2, " \t:,")) != NULL) {
 				tatp = zalloc(&NFMemPool, sizeof(ArtTypeList));
 				tatp->negate = 0;

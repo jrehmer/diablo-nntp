@@ -509,3 +509,27 @@ func TestDnewsfeedsGroupdefGlobalSpamalias(t *testing.T) {
 		})
 	}
 }
+
+// TestDnewsfeedsArttypesLines (D-712): a second "arttypes" line of a label or groupdef adds to the
+// first one, as if both were one list. Fails before the fix: the second line is dropped.
+func TestDnewsfeedsArttypesLines(t *testing.T) {
+	const two, not = "    arttypes binary\n    arttypes control\n", "    arttypes all\n    arttypes !control\n"
+	for _, c := range []struct {
+		name, opts, defs string
+		want             map[string]bool // arttype: fed
+	}{
+		{"adds", two, "", map[string]bool{"binary": true, "control": true, "default": false}},
+		{"takes away", not, "", map[string]bool{"binary": true, "control": false, "default": true}},
+		{"in a groupdef", "    groupref T\n", "groupdef T\n" + two + "end\n", map[string]bool{"binary": true, "control": true, "default": false}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: GlobalLabel + c.defs + outLabel("out", "    addgroup *\n"+c.opts)})
+			for typ, want := range c.want {
+				out := s.Run(t, "dfeedtest", "-n", "e2e.test", "-t", typ)
+				if got := strings.Contains(out, "Matched: out"); got != want {
+					t.Errorf("-t %s: fed %v, want %v\n%s", typ, got, want, out)
+				}
+			}
+		})
+	}
+}
