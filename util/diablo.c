@@ -32,6 +32,7 @@
 
 #include "defs.h"
 #include <poll.h>	/* lib/defs.h includes it only when USE_POLL is set */
+#include <sys/resource.h>	/* getrlimit() */
 
 #if NEED_TERMIOS
 #include <sys/termios.h>
@@ -719,6 +720,28 @@ StartFailed(const char *ctl, ...)
     NotStarted(why);
 }
 
+/*
+ * RaiseDescriptorLimit() - raise the soft RLIMIT_NOFILE up to the hard limit,
+ * as dreaderd does (DnsQInitLimits()), but not past MAXFDS (at most
+ * FD_SETSIZE): the master select()s on a pipe from each session (D-747).
+ * RLIM_INFINITY is larger than any number.
+ */
+static void
+RaiseDescriptorLimit(void)
+{
+    struct rlimit rl;
+    rlim_t old;
+
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0 ||
+		rl.rlim_cur >= (rlim_t)MAXFDS || rl.rlim_cur >= rl.rlim_max)
+	return;
+    old = rl.rlim_cur;
+    rl.rlim_cur = rl.rlim_max < (rlim_t)MAXFDS ? rl.rlim_max : (rlim_t)MAXFDS;
+    if (setrlimit(RLIMIT_NOFILE, &rl) == 0)
+	logit(LOG_NOTICE, "raised the descriptor limit from %lu to %lu",
+	    (unsigned long)old, (unsigned long)rl.rlim_cur);
+}
+
 void
 DiabloServer(int lfd)
 {
@@ -953,6 +976,8 @@ DiabloServer(int lfd)
 	if (err != NULL)
 	    NotStarted(err);	/* no second try: it would hide this reason */
     }
+
+    RaiseDescriptorLimit();
 
     if (DOpts.FeederBindHost != NULL &&
 				strchr(DOpts.FeederBindHost, ':') != NULL)
