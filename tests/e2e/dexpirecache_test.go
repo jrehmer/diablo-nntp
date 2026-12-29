@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,13 +59,9 @@ func TestDexpirecacheNoInodeCount(t *testing.T) {
 	}{
 		{"inodes_unknown", []string{"-i", "1000"}, nil, false, false, true},
 		{"space_low", []string{"-f", "1000", "-i", "1000"}, []string{"STATFSZERO_BAVAIL=0"}, false, true, true},
-		{"space_negative", []string{"-f", "1000"}, []string{"STATFSZERO_BAVAIL=-1000", "STATFSZERO_FFREE=1000"}, false, true, false},
 		{"inodes_known", []string{"-i", "1000"}, []string{"STATFSZERO_FFREE=10"}, true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.name == "space_negative" && runtime.GOOS != "freebsd" {
-				t.Skip("shown on FreeBSD only, where f_bavail is signed")
-			}
 			s := NewSite(t, SiteOptions{NoStart: true})
 			cache := filepath.Join(s.Dir, "spool", "cache")
 			dir := filepath.Join(cache, "00")

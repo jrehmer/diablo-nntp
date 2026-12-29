@@ -1078,7 +1078,7 @@ ftos(double d)
     char *p = FBuf[FCnt];
 
     if (d < 1024.0) {
-	sprintf(p, "%d", (int)d);
+	sprintf(p, "%lld", (long long)d);	/* also far below 0 */
     } else if (d < ONE_M) {
 	sprintf(p, "%d.%03dK", (int)(d / ONE_K), ((int)d % (int)ONE_K) * 1000 / (int)ONE_K);
     } else if (d < ONE_G) {

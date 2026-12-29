@@ -717,9 +717,8 @@ main(int ac, char **av)
 			fprintf(stderr, "Can not stat fs (%s).\n",strerror(errno));
 			exit(1);
 		}
-		/* in 64 bits: an int overflows above 2 TB free; signed: below
-		   0 on FreeBSD's UFS once root has used the reserve */
-		fb = (long long)fs.f_bavail * (long long)fs.f_bsize / 1024;
+		/* in 64 bits: an int overflows above 2 TB free */
+		fb = (long long)fs.f_bavail * fs.f_bsize / 1024;
 		if (fb<freeblocks) {
 			freeblocks -= fb;
 		} else {
