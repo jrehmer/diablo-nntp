@@ -550,8 +550,9 @@ func halfServer(t *testing.T) (*fakeserver.Server, func(part string)) {
 
 // TestReaderSpoolServerRemovedMidArticle (D-719): a server taken out of dserver.hosts while an
 // article came from it was closed at once, and the client got a part of the article with the
-// "spool server died" line. The client must get the whole article, the request that waited behind
-// it and the next one must go to the other server at once, and the connection to the removed one must be closed after the article.
+// "spool server died" line. The client must get the whole article, the request that waited
+// behind it and the next one must go to the other server at once, and the connection to the
+// removed one must be closed after the article.
 // A removed server that does not go on with the article is closed all the same: the test puts
 // the clock of dreaderd past the 60 seconds it has.
 func TestReaderSpoolServerRemovedMidArticle(t *testing.T) {

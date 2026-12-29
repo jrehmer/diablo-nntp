@@ -1,1 +1,1 @@
-- dreaderd: taking a server out of dserver.hosts no longer cuts an article that is coming from it. It gets no new request and is closed after the article, or after 60 seconds (flag `T` if sooner) when the article does not end (D-719).
+- dreaderd: taking a server out of dserver.hosts no longer cuts an article that is coming from it. It gets no new request and is closed after the article, or about a minute later (sooner with a small flag `T`) when the article does not end (D-719).
