@@ -1,0 +1,1 @@
+- `dhisexpire`: the new history is written to the disk (`fsync()`) before the old one is marked dead, so the pause at the end, in which `diablo` waits, no longer grows with what is still in memory (D-708).

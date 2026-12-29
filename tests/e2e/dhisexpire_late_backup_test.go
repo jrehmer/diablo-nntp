@@ -30,10 +30,12 @@ import (
 //	LATEBAK_HOLD=dir   the step LATEBAK_AT makes dir/reached and waits for dir/go (at most 60 s)
 //	LATEBAK_AT=step    write: before the second write(), the default; close: after the first
 //	                   close() of the file; rename: before the rename() to path; dead: when the
-//	                   history has been marked dead
+//	                   history has been marked dead; sync: before the fsync() of LATEBAK_SYNC
 //	LATEBAK_ENOSPC=1   every write() from the second on fails with ENOSPC
 //	LATEBAK_CLOSE=1    the first close() of the file reports EIO
 //	LATEBAK_LOCK=n     the lock number n that is asked for on path.tmp fails with EIO
+//	LATEBAK_SYNC=n     the first fsync() of a file with at least n bytes is the step sync
+//	LATEBAK_SYNCFAIL=1 that fsync() fails with EIO; later ones succeed, as on Linux
 //	LATEBAK_UNBUFFERED=1  each output line is written at once, as when the buffer is full
 //
 // It writes "latebak: marked dead" to stderr when a history is marked dead (the write of a header
@@ -185,6 +187,25 @@ close(int fd)
 	return -1;
     }
     return r;
+}
+
+int
+fsync(int fd)
+{
+    int (*real)(int) = (int (*)(int))dlsym(RTLD_NEXT, "fsync");
+    static int calls;
+    const char *size = getenv("LATEBAK_SYNC");
+    struct stat st;
+
+    if (size == NULL || fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) ||
+	st.st_size < atol(size) || ++calls != 1)
+	return real(fd);
+    hold("sync");
+    if (getenv("LATEBAK_SYNCFAIL") != NULL) {
+	errno = EIO;
+	return -1;
+    }
+    return real(fd);
 }
 
 ssize_t
@@ -765,6 +786,81 @@ func TestDhisexpireBackupNotPossible(t *testing.T) {
 			}
 			if fileExists(hist + ".new") {
 				t.Errorf("%s.new left behind", hist)
+			}
+		})
+	}
+}
+
+// TestDhisexpireSyncBeforeDead (D-708): dhisexpire writes the new history to the disk with an fsync()
+// before it marks the old one dead, with and without -a, as every process waits for the fsync()
+// after that. A record added to the old history during that fsync() is in the new one. When it
+// fails, the run ends with exit status 1 and the reason, the history was never marked dead and
+// stays in use, and the new one is removed. Fails before the fix: the first fsync() of the records
+// came when the history was dead.
+func TestDhisexpireSyncBeforeDead(t *testing.T) {
+	so := preloadShim(t, "latebackup", lateBackupSource)
+	for _, tc := range []struct {
+		name string
+		args []string
+		fail bool
+	}{
+		{"Install", []string{"-a"}, false},
+		{"NoInstall", nil, false},
+		{"SyncFails", []string{"-a"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true})
+			hist := newHistory(t, s)
+			addSecond := openHistWriter(t, s, hist) // one record, the second one below
+			st, err := os.Stat(hist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := &lateBackup{hold: t.TempDir()}
+			env := []string{lockFaultEnv(so), "LATEBAK_HOLD=" + run.hold, "LATEBAK_AT=sync",
+				"LATEBAK_SYNC=" + strconv.FormatInt(st.Size(), 10)}
+			if tc.fail {
+				env = append(env, "LATEBAK_SYNCFAIL=1")
+			}
+			cmd, in, out, done := histCmd(t, s, env, "dhisexpire", append(tc.args, hist)...)
+			in.Close()
+			run.cmd, run.out, run.done = cmd, out, done
+			if !run.held(t) {
+				out, err := run.wait(t)
+				t.Fatalf("dhisexpire did not sync the new history: %v\n%s", err, out)
+			}
+			if markedDead(t, hist) {
+				t.Fatal("the history is marked dead before the records of the new one are synced")
+			}
+			second := addSecond()
+			run.release(t)
+			output, err := run.wait(t)
+			if !tc.fail {
+				if err != nil {
+					t.Fatalf("dhisexpire: %v\n%s", err, output)
+				}
+				name := hist
+				if len(tc.args) == 0 {
+					name += ".new"
+				}
+				for _, id := range []string{"056789ab.0cdef012", second} {
+					if _, found := histExp(t, s, name, id); !found {
+						t.Errorf("%s is not in the new history", id)
+					}
+				}
+				return
+			}
+			if got := lateExitStatus(t, err); got != 1 || !hasReason(output, "", syscall.EIO) {
+				t.Errorf("exit status %d, want 1 and the error %q\n%s", got, syscall.EIO, output)
+			}
+			if strings.Contains(output, "latebak: marked dead") || markedDead(t, hist) {
+				t.Errorf("the history was marked dead after the failed sync\n%s", output)
+			}
+			if fileExists(hist + ".new") {
+				t.Errorf("%s.new left behind", hist)
+			}
+			if _, found := histExp(t, s, hist, second); !found {
+				t.Errorf("%s is not in the history", second)
 			}
 		})
 	}
