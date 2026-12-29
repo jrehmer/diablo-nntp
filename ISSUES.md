@@ -3692,7 +3692,7 @@ Tests: `TestDspooloutSequenceFile`, `TestDspooloutNoDnewslink` (`tests/e2e/dspoo
 ### D-752 dexpirecache -f removes nothing on a FreeBSD disk that is more than full
 On FreeBSD `statfs()` gives the free blocks for users (`f_bavail`) as a signed number, and on UFS it goes below 0 once root has written into the reserve of the file system (`df` shows a negative "Avail"). `util/dexpirecache.c:721` at main d89f4fc52 multiplied it by an unsigned block size and got a huge number: "No need to expire cache". dexpire has a fault of the same kind (D-702).
 Triggering input: `dexpirecache -f` with the cache on a UFS file system that a root process writes to as well (syslog, cron), and that is full. Who: nobody on purpose, the feed or the readers fill the disk. Effect: nothing is removed just when it is needed most. Crash: none. On Linux, NetBSD and illumos the number is unsigned. Effort: S.
-Fixed (this PR): with `-f` the space that is missing counts in addition. Without `-f` the free space has no effect.
+Fixed (this PR): with `-f` the space that is missing counts in addition. Without `-f` the free space has no effect. A `-f` above 2147483647 works now where `long` has 64 bits: before, it was cut to an `int`, and `-f 3000000000` did nothing.
 Tests: the cases `space_negative` to `space_negative_no_limit` in `TestDexpirecacheNoInodeCount`, on FreeBSD only.
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes

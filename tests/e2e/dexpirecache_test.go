@@ -138,7 +138,7 @@ func TestDexpirecacheNoInodeCount(t *testing.T) {
 				t.Errorf("dexpirecache %s: %v", strings.Join(args, " "), err)
 			}
 			if strings.HasPrefix(tc.name, "space_negative") && tc.filesGone {
-				n, _ := strconv.Atoi(tc.args[1]) // the 4000 KiB that are missing count too
+				n, _ := strconv.ParseInt(tc.args[1], 10, 64) // the 4000 KiB that are missing count too
 				if want := fmt.Sprintf("Free Space needed : %d\n", n+4000); !strings.Contains(out, want) {
 					t.Errorf("no %q in the output", want)
 				}
