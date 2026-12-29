@@ -178,16 +178,18 @@ func TestPlockCommandNotRun(t *testing.T) {
 		cmd := exec.Command("/bin/sh", "-c", `ulimit -u 1 2>/dev/null || ulimit -p 1 || exit 99; exec "$0" "$@"`,
 			plock, lock, "echo > '"+mark+"'")
 		out, err := cmd.CombinedOutput()
-		if err == nil {
-			t.Errorf("plock that cannot fork: exit status 0\n%s", out)
+		if code := cmd.ProcessState.ExitCode(); code == 99 {
+			t.Skip("the shell cannot set a process limit")
+		} else if code != 1 {
+			t.Errorf("plock that cannot fork: %v, want exit status 1\n%s", err, out)
 		}
 		if _, err := os.Stat(mark); err == nil {
 			t.Fatalf("the process limit did not stop the fork\n%s", out)
 		}
 	})
 	t.Run("exec", func(t *testing.T) {
-		if runtime.GOOS != "linux" {
-			t.Skip("needs the Linux limit on the length of one argument")
+		if runtime.GOOS != "linux" || os.Getpagesize() != 4096 {
+			t.Skip("needs the Linux limit on the length of one argument, 32 pages")
 		}
 		// each argument fits, the line that plock joins of them for sh -c does not
 		long := strings.Repeat("x", 100000)

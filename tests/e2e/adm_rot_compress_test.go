@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // rotRun runs adm/rot in dir with the given rot.conf text (none: an empty rot.conf).
@@ -434,12 +435,14 @@ func TestAdmRotCompressGrows(t *testing.T) {
 
 // TestAdmRotCompressMode: the compressed copy keeps the mode of the log, as the rename of a plain
 // copy does, whatever the umask of rot: 0600 and 0640 under umask 022, 0644 under umask 077. Before,
-// the copy was made with the umask (0600 -> 0644 under 022, 0644 -> 0600 under 077).
+// the copy was made with the umask (0600 -> 0644 under 022, 0644 -> 0600 under 077). It keeps the
+// time of the last change too, which diablo-ctl looks at (D-727).
 func TestAdmRotCompressMode(t *testing.T) {
 	if _, err := exec.LookPath("gzip"); err != nil {
 		t.Skip("no gzip")
 	}
 	rot := filepath.Join(admSource(t), "rot")
+	last := time.Now().Add(-72 * time.Hour).Truncate(time.Second) // when the log was last written
 	for _, c := range []struct {
 		mode  os.FileMode
 		umask string
@@ -449,6 +452,9 @@ func TestAdmRotCompressMode(t *testing.T) {
 		for _, day := range []string{"one\n", "two\n"} {
 			rotWrite(t, f, day)
 			if err := os.Chmod(f, c.mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(f, last, last); err != nil {
 				t.Fatal(err)
 			}
 			cmd := exec.Command("/bin/sh", "-c", "umask "+c.umask+"; exec /bin/sh \"$0\" \"$@\"", rot, "3", "f")
@@ -465,6 +471,9 @@ func TestAdmRotCompressMode(t *testing.T) {
 		}
 		if got := fi.Mode().Perm(); got != c.mode {
 			t.Errorf("log of mode %o, umask %s: f.1.gz has mode %o, want %o", c.mode, c.umask, got, c.mode)
+		}
+		if !fi.ModTime().Equal(last) {
+			t.Errorf("f.1.gz is of %v, want %v, the time of the last line of the log", fi.ModTime(), last)
 		}
 		if got := rotGunzip(t, f+".1.gz"); got != "one\n" {
 			t.Errorf("f.1.gz = %q, want one", got)
