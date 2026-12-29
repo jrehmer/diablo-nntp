@@ -1,0 +1,1 @@
+- `dexpireover -o`: a dry run (`-n`) or a stopped run no longer loses the dexpover list. It is kept as `dexpover.dat.bak` until a run without `-n` and `-w` has applied it, and then removed (D-720).

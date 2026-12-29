@@ -246,6 +246,8 @@ static int gzNameTaken(Group *group, const char *path, artno_t artBase, int hier
 
 int nearestPower(int n);
 void ReadDExpOverList(void);
+static void loadDExpOverList(const char *path);
+static void doneDExpOverList(void);
 int expOverListCheckExpired(hash_t *hv);
 int hexCharToInt(char c);
 long long x64write(int d, const void *buf, long long nbytes);
@@ -522,6 +524,8 @@ main(int ac, char **av)
 	    if (failed)
 		printf("%d of %d parallel workers did not run to completion\n",
 						failed, ParallelCount);
+	    else
+		doneDExpOverList();
 	    exit(failed ? 1 : 0);
 	}
     }
@@ -700,6 +704,10 @@ main(int ac, char **av)
      */
     if (UseExpireBySpool)
 	HistoryClose();
+
+    /* with -p the parent does this, when every worker is done */
+    if (ParallelCount == 0 && !MustExit)
+	doneDExpOverList();
 
     if (RewriteFailed)
 	printf("Rewrite failed for %d group(s)\n", RewriteFailed);
@@ -4990,9 +4998,7 @@ nearestPower(int n)
 void
 ReadDExpOverList(void)
 {
-    FILE *DExpOverList;
-    hash_t read_buffer[DEXPOVER_READ_BUFFER_SIZE];
-    int i, n;
+    int i;
     char path[PATH_MAX];
 
     dexpover_msgid_hash =
@@ -5007,7 +5013,43 @@ ReadDExpOverList(void)
 	logit(LOG_ERR, "dexpover list path too long");
 	return;
     }
-    rename(PatDbExpand(DExpireOverListPat), path);
+    /*
+     * A .bak that is still there was left by a run that did not finish, so
+     * the new list must not be renamed over it: both are read.  A -w run
+     * covers only some groups and renames as before; -n renames nothing.
+     */
+    if (ForReal && (Wild != NULL || access(path, F_OK) != 0))
+	rename(PatDbExpand(DExpireOverListPat), path);
+    loadDExpOverList(path);
+    loadDExpOverList(PatDbExpand(DExpireOverListPat));
+}
+
+/*
+ * Remove the list once it has been applied: by a run for real over all
+ * groups.  Otherwise it stays for the next run.
+ */
+static void
+doneDExpOverList(void)
+{
+    char path[PATH_MAX];
+
+    if (!UseExpireFromFile || UseExpireBySpool || !ForReal || Wild != NULL)
+	return;
+    if (snprintf(path, sizeof(path), "%s.bak",
+	PatDbExpand(DExpireOverListPat)) < (int)sizeof(path))
+	remove(path);
+}
+
+/*
+ * Add the hashes of the list file path, if it is there, to the hash table.
+ */
+static void
+loadDExpOverList(const char *path)
+{
+    FILE *DExpOverList;
+    hash_t read_buffer[DEXPOVER_READ_BUFFER_SIZE];
+    int i, n;
+
     DExpOverList = fopen(path, "r");
 
     if(DExpOverList == NULL) return;
