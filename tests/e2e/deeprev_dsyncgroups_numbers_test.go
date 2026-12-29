@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -226,5 +227,37 @@ func TestDeepRevDsyncgroupsAdditionBound(t *testing.T) {
 	}
 	if ne := deepRevField(t, db, "beta", "NE"); ne != "0000000000" {
 		t.Errorf("beta: NE=%s after a refused update, want 0000000000\n%s", ne, out)
+	}
+}
+
+// setNumbers writes NB, NE and NX of group into the KP database db.
+func setNumbers(t *testing.T, s *Site, db, group string, nb, ne, nx int) {
+	t.Helper()
+	for _, f := range []struct {
+		name string
+		n    int
+	}{{"NB", nb}, {"NE", ne}, {"NX", nx}} {
+		s.Run(t, "dkp", "-w", db, group, fmt.Sprintf("%s=%010d", f.name, f.n))
+	}
+}
+
+// TestDsyncgroupsRangeOption (D-698): -NR sets the low number to the local high number minus
+// the number of articles of the remote. It did nothing without -NB, -NE or -NX. A group
+// without articles, and the high number, stay as they are.
+func TestDsyncgroupsRangeOption(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	db := filepath.Join(s.Dir, "dactive.kp")
+	setNumbers(t, s, db, "e2e.range", 1, 1000, 7)
+	setNumbers(t, s, db, "e2e.expired", 1001, 1000, 7)
+	list := []string{"e2e.range 500 401 y", "e2e.expired 500 401 y", "e2e.new 500 401 y"}
+	out := deepRevSync(t, s, list, "-f", db, "-g", "-NR", "-v")
+	for group, want := range map[string][2]string{
+		"e2e.range":   {"0000000901", "0000001000"},
+		"e2e.expired": {"0000001001", "0000001000"},
+		"e2e.new":     {"0000000001", "0000000000"},
+	} {
+		if nb, ne := deepRevField(t, db, group, "NB"), deepRevField(t, db, group, "NE"); nb != want[0] || ne != want[1] {
+			t.Errorf("%s: NB=%s NE=%s after -NR, want %s %s\n%s", group, nb, ne, want[0], want[1], out)
+		}
 	}
 }

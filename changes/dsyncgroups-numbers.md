@@ -1,0 +1,1 @@
+- dsyncgroups: `-NR` without another letter now adjusts the first article number, as the manual says. Before, it did nothing without a message (D-698).

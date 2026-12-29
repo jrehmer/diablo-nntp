@@ -1298,7 +1298,9 @@ EnterGroup(int pass, const char *groupName, artno_t begNo, artno_t endNo, artno_
 	if (pass == 1) {
 	    group->gr_StartNo = begNo;
 	} else if (SyncArtNumbersBegOpt ||
-	    (SyncArtNumbersRange && (group->gr_State & GRF_ENDNO) && endNo > 0)
+	    (SyncArtNumbersRange && endNo > 0 &&
+	    /* -NR alone: a group without articles has no range to adjust */
+	    (SyncArtNumbersEndOpt || group->gr_EndNo >= group->gr_StartNo))
 	) {
 	    if (SyncArtNumbersRange) {
 		/*
