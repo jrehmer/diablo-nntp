@@ -3224,8 +3224,9 @@ ForkPipe(int *pfd, void (*task)(int fd, const char *id), const char *description
     }
 
     /*
-     * Raise the IPC socketpair buffers above FreeBSD's 8 KiB AF_UNIX default
-     * so a readerthreads-sized burst of DnsRes messages does not stall.
+     * Raise the IPC socketpair buffers above FreeBSD's AF_UNIX default (8 KiB
+     * up to 14.5, 64 KiB since 15.0) so a readerthreads-sized burst of DnsRes
+     * messages does not stall.
      */
     {
 	int i;
