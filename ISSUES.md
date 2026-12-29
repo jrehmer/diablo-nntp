@@ -622,6 +622,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-695](#d-695-overview-conversion-waits-for-the-disk-after-each-group) | Low | Overview conversion waits for the disk after each group | fixed (this PR) |
 | [D-700](#d-700-slow-name-lookups-keep-all-dns-workers-of-dreaderd-busy) | Medium | Slow name lookups keep all DNS workers of dreaderd busy | fixed (this PR) |
 | [D-715](#d-715-on-zfs-on-linux-groups-can-disappear-from-the-active-file) | High | On ZFS on Linux groups can disappear from the active file | fixed (this PR) |
+| [D-696](#d-696-dspoolout-replaces-an-unsent-queue-file-when-the-sequence-file-is-lost-or-old) | Medium | dspoolout replaces an unsent queue file when the sequence file is lost or old | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3667,6 +3668,13 @@ Check: `tr -dc '\000' < dactive.kp | wc -c` prints 0 for a good file. Repair of 
 5. Start the programs.
 
 Test: `TestKPDBAppendPagePresent` (`tests/e2e/kpdb_append_page_linux_test.go`).
+
+### D-696 dspoolout replaces an unsent queue file when the sequence file is lost or old
+dspoolout renames the active queue file of a label to the next number, which it keeps in `.<label>.seq`. `spool_file()` (`util/dspoolout.c:747-753` at main d89f4fc52) tried 100 numbers from there on. When queue files had all of them, `rename()` replaced the last one with the active file, and the articles in it were never sent to that peer. Any error of `stat()` counted as a free number too, and a read error of the sequence file as the numbers 0 0, which were then written back.
+Triggering input: a sequence file that is lost or at least 100 numbers behind the queue files, for example after `path_dqueue` was restored from a backup or cleaned by hand, and a queue of 100 files or more; or an I/O error. Who: the admin, a failing disk. Effect: articles are lost for one peer, without a message. Crash: none. Effort: S.
+Fixed (this PR): dspoolout goes on to the first free number. After another error than "no such file", or when the sequence file cannot be read, the label stays as it is in this run, with a line on standard error and in the log and exit status 1, as when the sequence file cannot be opened (D-490). A batch dnewslink that cannot be started is now reported like a realtime one (D-425).
+Still so: when the sequence file is lost and the old queue files begin above 0, the new files begin at 0. Nothing is replaced, but the old files are sent only when the numbers reach them.
+Tests: `TestDspooloutSequenceFile`, `TestDspooloutNoDnewslink` (`tests/e2e/dspoolout_queue_gap_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
