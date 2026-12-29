@@ -53,6 +53,8 @@ trap 'exit 1' HUP INT TERM
 
 echo "$(date) - $0 BEGIN"
 cp -p "$history" "$tmp" || exit 1
+# dhisexpire marks the history dead while it replaces it: such a copy is no snapshot
+case $(od -An -tx4 -N4 "$tmp") in *deadf5e6*) echo "$0: dhisexpire is replacing $history; no snapshot taken" >&2; exit 1 ;; esac
 # Keep the last snapshot as .old by a second link to it, then rename the new
 # copy over .snp: whenever the script ends, .snp is a whole snapshot.
 if [ -f "$snp" ]; then

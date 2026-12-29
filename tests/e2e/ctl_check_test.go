@@ -5,6 +5,7 @@ package e2e
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -559,6 +560,33 @@ func TestAdmDumphist(t *testing.T) {
 	os.Remove(hist)
 	if out, code := admScript(t, s, "dumphist"); code == 0 {
 		t.Errorf("dumphist without a history file: exit 0\n%s", out)
+	}
+}
+
+// TestAdmDumphistDeadHistory (D-728): a copy of a history that dhisexpire has marked dead is not
+// kept as the snapshot: diablo would refuse it when it is restored.
+func TestAdmDumphistDeadHistory(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	hist := filepath.Join(s.Dir, "dhistory")
+	for _, content := range []string{"first", "second"} {
+		s.WriteFile(t, "dhistory", content)
+		if out, code := admScript(t, s, "dumphist"); code != 0 {
+			t.Fatalf("dumphist: exit %d\n%s", code, out)
+		}
+	}
+	// HDEADMAGIC in the byte order of this machine, as dhisexpire writes it
+	s.WriteFile(t, "dhistory", string(binary.NativeEndian.AppendUint32(nil, 0xDEADF5E6))+"a history")
+	out, code := admScript(t, s, "dumphist")
+	if code == 0 || !strings.Contains(out, "no snapshot taken") {
+		t.Errorf("dumphist of a dead history: exit %d\n%s", code, out)
+	}
+	for name, want := range map[string]string{".snp": "second", ".old": "first"} {
+		if b, _ := os.ReadFile(hist + name); string(b) != want {
+			t.Errorf("dhistory%s %q, want %q", name, b, want)
+		}
+	}
+	if left, _ := filepath.Glob(hist + ".tmp.*"); len(left) != 0 {
+		t.Errorf("temporary files left: %v", left)
 	}
 }
 

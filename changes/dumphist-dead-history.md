@@ -1,0 +1,1 @@
+- dumphist: no snapshot is taken from a history that dhisexpire is just replacing; such a copy could not be restored as it was (D-728).
