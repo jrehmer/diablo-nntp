@@ -100,3 +100,25 @@ func TestFeederLogFrequencyDicmd(t *testing.T) {
 			sessions, totals, generalLog(s))
 	}
 }
+
+// TestFeederTestedTotal: "tested=" of the master's totals was always 0: it was counted in
+// the session's process, and the master prints its own count. IHAVE, CHECK and TAKETHIS of
+// two sessions count, also over the status lines that a session writes meanwhile.
+func TestFeederTestedTotal(t *testing.T) {
+	s := NewSite(t, SiteOptions{Config: map[string]string{"feederlogfrequency": "1"}})
+	feedArticles(t, s, 2) // 2 IHAVE
+
+	p := s.Peer(t)
+	p.ExpectCmd(203, "MODE STREAM")
+	id := msgID(t)
+	p.ExpectCmd(238, "CHECK %s", id)
+	p.MustSend("TAKETHIS " + id + "\r\n" + client.Stuff(newArticle(id, "e2e.test", "tested", "body")))
+	p.ExpectStatus(239, "TAKETHIS "+id)
+	p.ExpectCmd(205, "QUIT")
+
+	var out string
+	testkit.WaitFor(t, 10*time.Second, "tested=4 in dicmd rawstats", func() bool {
+		out = s.Dicmd(t, "rawstats")
+		return strings.Contains(out, " tested=4 ")
+	})
+}

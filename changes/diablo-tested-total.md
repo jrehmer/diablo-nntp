@@ -1,0 +1,1 @@
+- `diablo`: `tested=` of `dicmd stats`, `rawstats` and the "DIABLO uptime=" line counts the articles offered with IHAVE, CHECK and TAKETHIS; it was always 0. A connection's share is added when it writes its status line (D-724).
