@@ -1,0 +1,1 @@
+- `dexpireover -R`: the new overview files are written to disk (`fsync`) before the old data files are removed, so a crash or power loss does not leave a group with empty files (D-721).

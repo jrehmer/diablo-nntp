@@ -3900,6 +3900,15 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
     xunmap((void *)oaBase, n * sizeof(OverArt));
 }
 
+/* -R removes the originals next: a crash must find the new files' data on disk */
+static int
+syncClose(int fd)
+{
+    int r = fsync(fd);
+
+    return((close(fd) < 0) ? -1 : r);
+}
+
 /*
  * Rewrite the data.* files associated with an over. file
  */
@@ -4298,7 +4307,7 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 		ok = 0;
 	    if (x64write(ovFd, oaBaseNew, n*sizeof(OverArt)) != n*sizeof(OverArt))
 		ok = 0;
-	    if (close(ovFd) < 0)
+	    if (syncClose(ovFd) < 0)
 		ok = 0;
 	    if (ok == 0)
 		printf("Rewrite of %s over. file failed, group left as it was\n",
@@ -4539,7 +4548,7 @@ rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverAr
 	if (VerboseOpt > 2)
 	    printf("End of rewrite: %s\n", group->gr_GroupName);
 	if (fc != NULL && fc->fc_Fd != -1) {
-	    if (close(fc->fc_Fd) < 0) {
+	    if (syncClose(fc->fc_Fd) < 0) {
 		printf("Error writing data file of %s: %s\n",
 				group->gr_GroupName, strerror(errno));
 		failed = 1;
@@ -4572,7 +4581,7 @@ rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverAr
     if (fc->fc_ArtBase != newArtBase || fc->fc_Fd == -1) {
 	char path[PATH_MAX];
 
-	if (fc->fc_Fd != -1 && close(fc->fc_Fd) < 0) {
+	if (fc->fc_Fd != -1 && syncClose(fc->fc_Fd) < 0) {
 	    printf("Error writing data file of %s: %s\n",
 				group->gr_GroupName, strerror(errno));
 	    failed = 1;
