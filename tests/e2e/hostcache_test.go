@@ -176,8 +176,8 @@ func TestHostCacheRebuildLockHeld(t *testing.T) {
 // TestHostCacheClockSetBack (D-732): after the clock is set back diablo goes on with its
 // checks of the host cache: it rebuilds it at once, and a host added to diablo.hosts is let
 // in. Nothing was looked at until the clock had passed its old time again. time() of diablo
-// is moved forward an hour and then back, not before the time of its start: a session
-// compares with that one too.
+// is moved forward an hour, back, and then to an hour before its start: peers are let in
+// there too (D-735), where each was told that the system was starting up.
 func TestHostCacheClockSetBack(t *testing.T) {
 	so := preloadShim(t, "timeshift", withMark(timeShiftSource))
 	dir := t.TempDir()
@@ -204,4 +204,11 @@ func TestHostCacheClockSetBack(t *testing.T) {
 		defer c.Close()
 		return strings.HasPrefix(c.Greeting, "200 ")
 	})
+
+	step("-3600", "a rebuild after the clock was set to a time before the start")
+	c := s.dialFrom(t, "127.0.0.9")
+	defer c.Close()
+	if !strings.HasPrefix(c.Greeting, "200 ") {
+		t.Errorf("greeting with the clock an hour before the start of diablo: %q, want 200", c.Greeting)
+	}
 }

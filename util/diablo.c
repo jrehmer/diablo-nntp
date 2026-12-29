@@ -1690,7 +1690,8 @@ authenticate:
 
 		delaylen = FeedInDelay(HLabel);
 
-		if((curtime - dt) < delaylen) {
+		/* curtime < dt: the clock was set back since the start */
+		if (curtime >= dt && (curtime - dt) < delaylen) {
 			FILE *fo = fdopen(fd, "w");
 
 			if (DOpts.DisplayAdminVersion && DOpts.NewsAdmin != NULL)

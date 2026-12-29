@@ -1,0 +1,1 @@
+- diablo: peers are let in also when the clock of the machine has been set back to a time before the start of diablo, for example when time synchronisation corrects it. Before this change each new connection was refused with "400 ... System starting up" until the clock had passed the time of the start again, also without `delayinfeed` (D-735).
