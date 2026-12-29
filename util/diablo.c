@@ -5786,7 +5786,7 @@ DoCommand(int ufd)
 		    const char *f1;
 		    int status;
 
-		    /* one that just ended may not be reaped yet */
+		    /* one that has ended may not be reaped yet */
 		    if (DumpHistPid > 0 &&
 			waitpid(DumpHistPid, &status, WNOHANG) == DumpHistPid)
 			DumpHistEnded(status);

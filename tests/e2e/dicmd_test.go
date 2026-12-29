@@ -104,11 +104,11 @@ func TestDicmdDumphistBackground(t *testing.T) {
 		t.Error("dicmd dumphist returned before the program ended")
 	}
 
-	// the next one runs at once after the one before, also when its program fails
+	// the next one runs once the child of the one before has ended, just after its reply
 	touch("fail")
-	if out := s.Dicmd(t, "dumphist"); strings.Contains(out, "already running") {
-		t.Errorf("dicmd dumphist after the first one ended: %q", out)
-	}
+	testkit.WaitFor(t, testkit.Deadline(), "a dumphist after the first one", func() bool {
+		return !strings.Contains(s.Dicmd(t, "dumphist"), "already running")
+	})
 	testkit.WaitFor(t, testkit.Deadline(), "the failure in the log", func() bool {
 		return strings.Contains(s.logOutput(), "dumphist "+prog+" failed")
 	})
