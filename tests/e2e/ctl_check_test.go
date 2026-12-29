@@ -208,9 +208,34 @@ func TestDiabloCtlChecks(t *testing.T) {
 		if testkit.Listening(s.Addr) {
 			t.Error("diablo started after an unclean shutdown")
 		}
+		// D-727: the log was rotated and nothing has written a new one
+		alog := filepath.Join(s.Dir, "log", "article.log")
+		for _, copyName := range []string{alog + ".0", alog + ".1.gz"} {
+			if err := os.Rename(alog, copyName); err != nil {
+				t.Fatal(err)
+			}
+			out, code = run("check")
+			wantCtl(t, out, code, 1, "check with only "+copyName)
+			if !strings.Contains(out, "unclean shutdown") {
+				t.Errorf("check: %q", out)
+			}
+			alog = copyName
+		}
+		// no log at all (path_artlog is NONE by default): say that nothing was checked
+		if err := os.Remove(alog); err != nil {
+			t.Fatal(err)
+		}
+		out, code = run("check")
+		wantCtl(t, out, code, 0, "check without an activity log")
+		if !strings.Contains(out, "not checked") {
+			t.Errorf("check without an activity log: %q, want a note", out)
+		}
 		os.Remove(filepath.Join(s.Dir, "log", "diablo.pid"))
 		out, code = run("check")
 		wantCtl(t, out, code, 0, "check without the pid file")
+		if strings.Contains(out, "not checked") {
+			t.Errorf("check without the pid file: %q", out)
+		}
 	})
 }
 

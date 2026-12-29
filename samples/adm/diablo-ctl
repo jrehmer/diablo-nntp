@@ -641,6 +641,8 @@ preflight() {
     pf="$logdir/$d.pid"
     if [ -n "$DIABLO_MAX_DOWNTIME" ] && [ -e "$pf" ] && [ -z "$(masterpid "$d")" ]; then
 	case $d in diablo) alog=$logdir/article.log ;; dreaderd) alog=$logdir/drincoming.log ;; esac
+	[ -f "$alog" ] || alog=$(set +f; ls -t "$alog".* 2>/dev/null | head -n 1)	# rotated, no new one yet
+	[ -f "$alog" ] || say "$d: note: $pf is left and there is no activity log: DIABLO_MAX_DOWNTIME not checked"
 	if [ -f "$alog" ] && older_than "$alog" "$DIABLO_MAX_DOWNTIME"; then
 	    say "$d: unclean shutdown ($pf is left) and $alog has not changed for more than $DIABLO_MAX_DOWNTIME minutes; check the site, remove $pf and start with -F"
 	    bad=1
