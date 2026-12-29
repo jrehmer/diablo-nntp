@@ -306,7 +306,7 @@ TestDeepRevEmptyGzDataFileLeaksDescriptor 0.37
 TestDeepRevEmptyPath 0.06
 TestDeepRevExitListenerSpin 3.62
 TestDeepRevExitPassedListener 4.59
-TestDeepRevFeedrsetRepeated 0.22
+TestDeepRevFeedrsetRepeated 1.10
 TestDeepRevFilterCloseWaits 3.13
 TestDeepRevForkPipeMaxFds 0.68
 TestDeepRevGroupMapEnd 0.58
