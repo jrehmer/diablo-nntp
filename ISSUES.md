@@ -3654,7 +3654,7 @@ Triggering input: a record is added (a new group, a new description, a first CTS
 Fixed (this PR): the writer maps the last page and reads it before the append. The page is in the cache then, and the write updates it.
 Check: `tr -dc '\000' < dactive.kp | wc -c` prints 0 for a good file. Repair of a damaged file (this update does not do it):
 1. Stop diablo, dreaderd and all cron jobs that use the file, and keep them stopped. Run no `dkp` command: a program that opens the file can sort it, and a sort writes the NUL bytes to the disk.
-2. Until then the right bytes are still on the disk. As root: `sync; echo 1 > /proc/sys/vm/drop_caches`. Check again. If it still prints more than 0, reboot without starting the programs, and check once more.
+2. If no sort has run since the damage, the right bytes are still on the disk, and clearing the page cache can bring them back. As root: `sync; echo 1 > /proc/sys/vm/drop_caches`. Check again. If it still prints more than 0, reboot without starting the programs, and check once more.
 3. Copy the file. Compare its groups with an older copy, also when the check prints 0 now: a trim (`dkp -t`, also in `biweekly.atrim`) can have removed NUL bytes together with groups. `dkp -r dactive.kp <group>` shows a record, or `<not found>`.
 4. Take missing groups from the older copy and correct their numbers. `NE` must not be lower than the newest article of the group. On a feeder that numbers the articles (`active on`), `NX` must not be lower than the last number it has given out; add `NX` if the older copy has none. Never lower either of them. A group that was added again meanwhile and began at 1 needs the same.
 5. Start the programs.
