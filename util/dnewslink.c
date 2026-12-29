@@ -3584,10 +3584,10 @@ StreamTransact(int cfd, const char *relPath, char *msgId, off_t off, int size, i
 		break;
 	    }
 	    /*
-	     * Consider a resend-later response to a check, which is really a
-	     * completely illegal response, to be the same as OK_STRMCHECK if the
-	     * article was deferred before and let the 'takethis' statemachine
-	     * deal with it.
+	     * A resend-later response to a check (RFC 4644 2.4.2) defers the
+	     * article once.  Our rule for a second one: consider it to be the
+	     * same as OK_STRMCHECK and let the 'takethis' statemachine deal
+	     * with it.
 	     */
 	    /* fall through */
 	case OK_STRMCHECK:
