@@ -380,8 +380,8 @@ haWritten(const HostAccess *HA)
     }
     if ((k = malloc(sizeof(*k))) == NULL)
 	return(-1);
-    strcpy(k->label, HA->label);
-    strcpy(k->entry, HA->entry);
+    diablo_strlcpy(k->label, HA->label, sizeof(HA->label), sizeof(k->label));
+    diablo_strlcpy(k->entry, HA->entry, sizeof(HA->entry), sizeof(k->entry));
     k->next = HAKeptList;
     HAKeptList = k;
     return(0);
