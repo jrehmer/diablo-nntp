@@ -6,7 +6,7 @@ This changelog uses the categories **Added**, **Changed**, **Fixed**, and **Veri
 
 For installation instructions, see [`INSTALL`](INSTALL) and [`README.md`](README.md).
 
-## [7.0.2-REL] - unreleased
+## [7.0.2-REL] - 2026-12-30
 
 This release fixes a security problem in the installer ([GHSA-hh6w-qh29-w7x8](https://github.com/jrehmer/diablo-nntp/security/advisories/GHSA-hh6w-qh29-w7x8), High): when root ran it, it followed paths that the user news can change. An attacker needs the rights of the user news on the host. NNTP alone is not enough. 6-CUR-20261024-BWH, 7.0-REL and 7.0.1-REL are affected.
 
