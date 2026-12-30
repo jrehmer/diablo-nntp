@@ -255,6 +255,7 @@ typedef struct Stream {
     int32 st_CompSize;		/* compressed file size	*/
     int32 st_Lines;		/* body lines (L), -1: none */
     int st_Defers;		/* a deferred entry, sent again: no second defer */
+    off_t st_LineOff;		/* QueueLineOff of the entry */
 } Stream;
 
 int connectTo(const char *hostName, const char *serviceName, int defPort);
@@ -291,6 +292,7 @@ void readreset(int fd);
 void dl_logit(const char *ctl, ...);
 int readretry(char *buf, int size, int *again);
 int readline(int fd, char *buf, int size, time_t t);
+static void markQueueLine(off_t lineOff, const char *relPath, const char *msgId);
 void logStats(const char *description);
 int ValidMsgId(char *msgid);
 void AttemptRemoveRenamedFile(struct stat *st, const char *spoolFile);
@@ -432,6 +434,14 @@ int TheirMsTotal;
 int MsCountTotal;
 int WouldHaveRefiled;	/* realtime: entries not sent, which keep the queue file */
 static int QueueReadError;	/* read() of this queue file failed: it stays as it is */
+/*
+ * Where the line of the entry in main()'s buf begins in the realtime queue
+ * file, for markQueueLine(); -1: the input is not a realtime queue file.
+ * An entry the peer deferred, or that a lost connection made a retry, keeps
+ * the place of its line in the file.
+ */
+static off_t QueueLineOff = -1;
+static int QueueMarkError;	/* a mark in this queue file failed and is logged */
 int HasStatusLine;
 
 void sigTerm(int sigNo);
@@ -868,6 +878,7 @@ main(int ac, char **av)
 	    keptFd = -1;
 	} else {
 	    renamed = 0;
+	    QueueMarkError = 0;
 	    fd = open(CurrentBatchFile, O_RDWR | (RealTimeOpt ? O_CREAT : 0), 0600);
 	    if (fd < 0) {
 		if (eNoBat == 0) {
@@ -972,6 +983,7 @@ main(int ac, char **av)
 	     * it from time to time.
 	     */
     	    char *deferbuf[MAXDEFER];
+	    off_t deferoff[MAXDEFER];	/* QueueLineOff of each */
 
 	    credtime(0);
 
@@ -1027,6 +1039,7 @@ main(int ac, char **av)
 			 */
 			strncpy(buf, deferbuf[deferbegin], sizeof(buf) - 1);
 			buf[sizeof(buf) - 1] = '\0';
+			QueueLineOff = deferoff[deferbegin];
 			zfreeStr(&SysMemPool, &deferbuf[deferbegin++]);
 			bufInval = 0;
 			bufAgain = 1;
@@ -1067,6 +1080,7 @@ main(int ac, char **av)
 		    }
 		    strncpy(buf, deferbuf[deferbegin], sizeof(buf) - 1);
 		    buf[sizeof(buf) - 1] = '\0';
+		    QueueLineOff = deferoff[deferbegin];
 		    zfreeStr(&SysMemPool, &deferbuf[deferbegin++]);
 		    bufInval = 0;
 		    bufAgain = 1;
@@ -1252,6 +1266,7 @@ main(int ac, char **av)
 			    ++connectCount;
 			    doArtLog("defer", msgId, "deferred", stage, reason);
 			    deferbuf[deferend] = zallocStr(&SysMemPool, buf);
+			    deferoff[deferend] = QueueLineOff;
 			    if (deferbuf[deferend] != NULL)
 				deferend++;
 			    ++Stats->SentStats.DeferredCnt;
@@ -3028,6 +3043,9 @@ Transact(int cfd, const char *relPath, char *msgId, off_t off, int size, int cSi
 	    r = T_UNSENT;
 	}
     }
+    /* here these three come only from a final answer: 235, 435, 437 */
+    if (r == T_ACCEPTED || r == T_REFUSED || r == T_REJECTED)
+	markQueueLine(QueueLineOff, relPath, msgId);
     return(r);
 }
 
@@ -3425,6 +3443,10 @@ StreamTransact(int cfd, const char *relPath, char *msgId, off_t off, int size, i
 	if ((s = LocateStream(msgId, 0)) != NULL) {
 	    StrnCpyNull(stage, (defers? "resend-stream": "stream"), MAXREASON);
 	    StrnCpyNull(reason, "No in stream", MAXREASON);
+	    /*
+	     * Not an answer of the peer: this line gets no mark.  The first
+	     * one may still fail, and this one can name another copy.
+	     */
 	    return(T_REFUSED);
 	}
 	s = &StreamAry[StreamPend];
@@ -3442,6 +3464,7 @@ StreamTransact(int cfd, const char *relPath, char *msgId, off_t off, int size, i
 	 * retry sent during the replay may never have been deferred.
 	 */
 	s->st_Defers = again;
+	s->st_LineOff = QueueLineOff;
 	if (NoCheckOpt) {
 	    ArtMap am;
 
@@ -3693,6 +3716,13 @@ StreamTransact(int cfd, const char *relPath, char *msgId, off_t off, int size, i
 	    r = T_FAILED;
 	}
 	if (delMe) {
+	    /*
+	     * The entry is done or goes back to main().  With delMe these
+	     * three come only from a final answer to it: 239, 438, 439 (437).
+	     */
+	    if (r == T_ACCEPTED || r == T_REFUSED || r == T_REJECTED)
+		markQueueLine(s->st_LineOff, s->st_RelPath, s->st_MsgId);
+	    QueueLineOff = s->st_LineOff;
 	    --StreamPend;
 	    BytesPend -= strlen(s->st_MsgId);
 	    zfreeStr(&SysMemPool, &s->st_RelPath);
@@ -4504,6 +4534,7 @@ typedef struct {
     int  rb_Index;
     int	 rb_Len;
     int	 rb_Skip;	/* dropping the rest of an overlong line */
+    off_t rb_End;	/* place in the queue file behind the data read */
 } RBlock;
 
 /* Only one queue file is read at a time.  The old array indexed by
@@ -4566,6 +4597,7 @@ readretry(char *buf, int size, int *again)
 		    snprintf(buf, size, "%s\t%s\n", s->st_RelPath, s->st_MsgId);
 		}
 		*again = s->st_Defers;	/* the mark of a deferred entry sent again */
+		QueueLineOff = s->st_LineOff;
 		zfreeStr(&SysMemPool, &s->st_RelPath);
 		zfreeStr(&SysMemPool, &s->st_MsgId);
 		zfreeStr(&SysMemPool, &s->st_QueueLine);
@@ -4579,6 +4611,51 @@ readretry(char *buf, int size, int *again)
 	}
     }
     return(inval);
+}
+
+/*
+ * markQueueLine() - the peer has given its final answer for an entry of a
+ *		     realtime queue file: put a # over the first byte of its
+ *		     line.  readline() skips such a line, so a dnewslink that
+ *		     reads the file again from its beginning, after a restart
+ *		     or as a batch, does not send the article twice.  The line
+ *		     keeps its length: diablo goes on appending.
+ *
+ * diablo and drequeue take lines back (ftruncate) after a short write on a
+ * full disk, and others can follow in their place.  So look at the line
+ * first, and leave it if it is not the one of the entry: an article sent
+ * twice is better than one not sent.
+ *
+ * Only through the descriptor we read from: closing another one of the same
+ * file would drop our fcntl() lock on it.
+ */
+static void
+markQueueLine(off_t lineOff, const char *relPath, const char *msgId)
+{
+    char buf[QLINESIZE + 1];
+    int pathLen = strlen(relPath);
+    int idLen = strlen(msgId);
+    int len = pathLen + idLen + 2;	/* and the blank behind each */
+    int n;
+
+    if (lineOff < 0 || len > (int)sizeof(buf))
+	return;
+    n = pread(QueueReadFd, buf, len, lineOff);
+    if (n >= 0) {
+	if (n != len ||
+	    memcmp(buf, relPath, pathLen) != 0 ||
+	    !isspace((unsigned char)buf[pathLen]) ||
+	    memcmp(buf + pathLen + 1, msgId, idLen) != 0 ||
+	    !isspace((unsigned char)buf[len - 1]))
+	    return;
+	n = pwrite(QueueReadFd, "#", 1, lineOff);
+    }
+    if (n != 1 && QueueMarkError == 0) {
+	QueueMarkError = 1;
+	dl_logit("Cannot mark sent articles in the queue file (inode %llu): %s, going on",
+	    (unsigned long long)CurSt.st_ino,
+	    (n < 0) ? strerror(errno) : "short write");
+    }
 }
 
 /*
@@ -4655,6 +4732,8 @@ readline(int fd, char *buf, int size, time_t t)
 	    if (rbs->rb_Buf[n] == '\n') {
 		int s = (++n) - rbs->rb_Base;
 
+		QueueLineOff = (RealTimeOpt && !PipeOpt) ?
+			rbs->rb_End - rbs->rb_Len + rbs->rb_Base : -1;
 		if (s >= size)
 		    s = size - 1;
 		memmove(buf, rbs->rb_Buf + rbs->rb_Base, s);
@@ -4853,6 +4932,7 @@ readline(int fd, char *buf, int size, time_t t)
 	} else {
 	    LastFeedData = t;
 	    rbs->rb_Len += n;
+	    rbs->rb_End += n;
 	    usleeptime = usleeptime - usleeptime / 2;
 	    if (usleeptime < 100)
 		usleeptime = 100;
