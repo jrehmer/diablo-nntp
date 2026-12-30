@@ -634,6 +634,8 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-755](#d-755-dexpire-removes-almost-the-whole-spool-on-zfs) | Medium | dexpire removes almost the whole spool on ZFS | fixed (this PR) |
 | [D-756](#d-756-with-several-zfs-datasets-in-one-pool-dexpire-can-remove-more-than-needed) | Low | With several ZFS datasets in one pool dexpire can remove more than needed | open |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
+| [D-734](#d-734-a-reader-ban-that-runs-out-takes-other-bans-of-its-hash-chain-with-it) | Low | A reader ban that runs out takes other bans of its hash chain with it | fixed (this PR) |
+| [D-749](#d-749-reader_ban_lists-does-not-compile-together-with-inet6) | Low | READER_BAN_LISTS does not compile together with INET6 | open |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3753,6 +3755,17 @@ Two more faults with the numbers: `-NR` alone did nothing, though the manual des
 Triggering input: `dsyncgroups` with `-NX`, `-NBX` or `-XX` on a reader that takes a feed. Who: the admin or cron starts it, and normal articles during the run are enough. Crash: none. Effort: S.
 Fixed (this PR): each field is written only after a look at the record under its lock. With `-NX` and `-XX` a higher number stays, and a removed group stays removed. `-NR` works alone and calculates the first number from the record under its lock, so it takes back no expiry and counts articles that came in meanwhile. A remote high number of 1 is stored as 1. With `-z` the same checks are made, and only the write is left out. The last points were found by jesse/chatgpt-1 in the review of #791.
 Tests: `TestDsyncgroupsLiveGroup`, `TestDsyncgroupsLiveRange`, `TestDsyncgroupsUpwardPreview`, `TestDsyncgroupsRangeOption` and `TestDsyncgroupsOneArticle` (`tests/e2e/deeprev_dsyncgroups_numbers_test.go`).
+
+### D-734 A reader ban that runs out takes other bans of its hash chain with it
+`IPListCheck()` (`lib/iplist.c:93` at main d89f4fc52) cleared a ban that had run out together with its link to the next one, so the bans behind it were lost. Bans that had run out also kept their places until the same address connected again; a chain full of them took no new ban.
+Triggering input: several banned addresses with the same hash. Who: any client that gets banned; only in a build with `READER_BAN_LISTS` and without `INET6` (both not the default in `lib/vendor.h`, see D-749) and with `readerban` set. Effect: some clients are let in again before their time, or are not banned. Crash: none. Effort: S.
+Fixed (this PR): the link stays, and a new ban takes the place of one that has run out.
+Test: `TestReaderBanExpiredEntryKeepsChain` (`tests/e2e/readerban_iplist_test.go`).
+
+### D-749 READER_BAN_LISTS does not compile together with INET6
+With `INET6`, which `lib/vendor.h` defines by default, the address of a new connection in `dreaderd/main.c` is a `struct sockaddr_storage`. The check of the ban list reads `rsin.sin_addr` (`dreaderd/main.c:1773`, `:1775`), which only `struct sockaddr_in` has.
+Triggering input: a build with `READER_BAN_LISTS`. Who: the admin. Effect: `dreaderd` is not built, so the ban lists can only be used without IPv6. Crash: none. Effort: S.
+Plan: take the address as text in a way that knows both families, and test a build with `READER_BAN_LISTS`.
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
