@@ -105,6 +105,69 @@ func TestReaderXrefSlaveNumberTabSeparator(t *testing.T) {
 	r.ExpectCmd(205, "QUIT")
 }
 
+// D-431: a fold may precede any location in Xref (RFC 5536 section 3.2.14).
+// A 235 by itself does not mean the reader filed the article in either group.
+func TestReaderXrefSlaveFolded(t *testing.T) {
+	const host = "Xref: " + PathHost
+	t.Run("no-location", func(t *testing.T) {
+		st, spool := spoolStore(t)
+		s := NewReaderSite(t, ReaderOptions{Spool: spool,
+			Config: map[string]string{"readerxrefslavehost": PathHost}})
+		for _, xref := range [][]string{
+			{host},
+			{host + ".other", "\te2e.test:7"},
+			{host, "\te2e.test:7bad"},
+		} {
+			art := append(xref, newArticle(msgID(t), "e2e.test", "no valid location", "body")...)
+			feedReader(t, s, st, "e2e.test", art)
+		}
+		r := s.Reader(t)
+		defer r.ExpectCmd(205, "QUIT")
+		if line := r.ExpectCmd(211, "GROUP e2e.test"); !strings.HasPrefix(line, "211 0 1 0 ") {
+			t.Errorf("invalid Xref advanced the group: %q", line)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		xref []string
+	}{
+		{"plain", []string{host + " e2e.test:7 e2e.other:8"}},
+		{"space-fold", []string{host, " e2e.test:7 e2e.other:8"}},
+		{"tab-fold", []string{host, "\te2e.test:7 e2e.other:8"}},
+		{"between", []string{host + " e2e.test:7", "\te2e.other:8"}},
+		{"tab-between", []string{host + " e2e.test:7\te2e.other:8"}},
+		{"tabs", []string{host + "\te2e.test:7\te2e.other:8"}},
+		{"mixed", []string{"Xref: \t" + PathHost, "  e2e.test:7", " \te2e.other:8"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, spool := spoolStore(t)
+			s := NewReaderSite(t, ReaderOptions{
+				Spool:  spool,
+				Groups: []string{"e2e.test", "e2e.other"},
+				Config: map[string]string{"readerxrefslavehost": PathHost},
+			})
+			id := msgID(t)
+			art := append(tc.xref, newArticle(id, "e2e.test,e2e.other", tc.name, "body")...)
+			feedReader(t, s, st, "e2e.test", art)
+			r := s.Reader(t)
+			defer r.ExpectCmd(205, "QUIT")
+			for _, g := range []struct{ name, number string }{{"e2e.test", "7"}, {"e2e.other", "8"}} {
+				line := r.ExpectCmd(211, "GROUP %s", g.name)
+				if fields := strings.Fields(line); len(fields) < 4 || fields[3] != g.number {
+					t.Errorf("GROUP %s: %q, want high mark %s", g.name, line, g.number)
+					continue
+				}
+				r.ExpectCmd(224, "OVER %s", g.number)
+				rows := r.ReadDotLines()
+				if len(rows) != 1 || !strings.HasPrefix(rows[0], g.number+"\t") ||
+					!strings.Contains(rows[0], "\t"+id+"\t") {
+					t.Errorf("OVER %s in %s: %q, want %s", g.number, g.name, rows, id)
+				}
+			}
+		})
+	}
+}
+
 // An exhausted group keeps its active record and gets no overview index
 // when an ordinary article arrives with local numbering enabled.
 func TestReaderLocalArticleNumberExhausted(t *testing.T) {

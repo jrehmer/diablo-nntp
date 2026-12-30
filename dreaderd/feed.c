@@ -622,16 +622,21 @@ ValidXRef(const char *buf, int len)
     p = buf + 5;
     lp = len - 5;
 
-    while (lp > 0 && *p == ' ') {
+    while (lp > 0 && (*p == ' ' || *p == '\t')) {
 	--lp;
 	++p;
     }
-    if (lp <= l || 
-	strncasecmp(DOpts.ReaderXRefSlaveHost, p, l) != 0 ||
-	p[l] != ' '
-    ) {
+    if (lp <= l || strncasecmp(DOpts.ReaderXRefSlaveHost, p, l) != 0)
 	return(-2);
-    }
+    /*
+     * RFC 5536 3.2.14: the first location may be on a continuation
+     * line.  MBReadLine counts the LF but replaces it with a NUL.
+     * Accept CR only at the end of this line, never inside the host.
+     * AssignArticleNo still needs a location in the complete field.
+     */
+    if (p[l] != ' ' && p[l] != '\t' &&
+	!(lp - l == 2 && p[l] == '\r' && p[l+1] == 0))
+	return(-2);
     return(0);
 }
 

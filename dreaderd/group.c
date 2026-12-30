@@ -513,6 +513,18 @@ NNFeedOverview(Connection *conn)
 	} else if (ch == 'd' && strncasecmp(line, "Date:", 5) == 0) {
 	    date = line;
 	} else if (ch == 'x' && strncasecmp(line, "Xref:", 5) == 0) {
+	    int i;
+
+	    /*
+	     * RFC 5536 3.2.14: a tab separates locations just as a space
+	     * does, also on a continuation line.  Use spaces in the local
+	     * overview so AssignArticleNo, later number checks and cancels
+	     * all see the same separators.  Keep folds and lengths intact.
+	     */
+	    for (i = 5; i < l; ++i) {
+		if (line[i] == '\t')
+		    line[i] = ' ';
+	    }
 	    zfreeStr(&conn->co_MemPool, &xref);
 	    xref = zallocStrTrim2(&conn->co_MemPool, ',', line + 5, l - 5);
 	} else if (ch == 'c' && strncasecmp(line, "Control:", 8) == 0) {

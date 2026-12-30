@@ -676,7 +676,7 @@ func TestCancelScanXrefSlaveCopies(t *testing.T) {
 //     e2e.third goes;
 //   - target 2, "e2e.third:2 e2e.test:<4 in 19 digits> e2e.test:<2^64+7, 20 digits>": stored as
 //     e2e.test:4 (leading zeros are digits), looked up there;
-//   - target 3, "e2e.third:3<TAB>e2e.test:7": the feed numbers nothing after a tab, so e2e.test
+//   - target 3, "e2e.third:3<TAB>e2e.test:7": only e2e.third is in Newsgroups, so e2e.test
 //     holds no copy; the cancel counts e2e.test as named, looks at 7, the decoy, which its
 //     Message-ID check refuses, and scans e2e.test;
 //   - target 7, "e2e.third:7 e2e.test 7 :7 e2e.test:10": stored as e2e.test:10 (the words
@@ -686,7 +686,7 @@ func TestCancelScanXrefSlaveCopies(t *testing.T) {
 //     A cancel of each naming e2e.third,e2e.test (900,016 records, within the limit) removes
 //     the target from both groups (from e2e.third alone for targets 1, 3 and 9).
 //   - target 4 has two Xref: headers, "e2e.third:4 e2e.test:7 e2e.other:7" (the decoy), then
-//     "e2e.third:4 e2e.test:6 e2e.other:6", and is stored by the last. A cancel naming
+//     "e2e.third:4<TAB>e2e.test:6 e2e.other:6", and is stored by the last. A cancel naming
 //     e2e.third,e2e.test,e2e.other (over the limit: the big groups get 499,994 records each,
 //     the copies are 900,000 and more down) reaches the big groups' copies only by the last
 //     header's numbers: the target goes from all three, no lookup limit is logged.
@@ -729,9 +729,9 @@ func TestCancelScanXrefOddNumbers(t *testing.T) {
 		art(decoy, "e2e.test,e2e.other", "decoy", "e2e.test:7 e2e.other:7"),
 		art(tg[0], "e2e.test,e2e.third", "target 1", "e2e.third:1 e2e.test:+3 e2e.test:999999"),
 		art(tg[1], "e2e.test,e2e.third", "target 2", "e2e.third:2 e2e.test:"+pad19("4")+" e2e.test:"+digits20),
-		art(tg[2], "e2e.test,e2e.third", "target 3", "e2e.third:3\te2e.test:7"),
+		art(tg[2], "e2e.third", "target 3", "e2e.third:3\te2e.test:7"),
 		withHeader(art(tg[3], "e2e.test,e2e.other,e2e.third", "target 4", "e2e.third:4 e2e.test:7 e2e.other:7"),
-			xref("e2e.third:4 e2e.test:6 e2e.other:6")),
+			xref("e2e.third:4\te2e.test:6 e2e.other:6")),
 		art(tg[4], "e2e.test,e2e.other,e2e.third", "target 5", "e2e.third:5 e2e.test:+8 e2e.test:7 e2e.other:8"),
 		art(tg[5], "e2e.test,e2e.third", "target 6", "e2e.third:6 e2e.test:9"),
 		art(tg[6], "e2e.test,e2e.third", "target 7", "e2e.third:7 e2e.test 7 :7 e2e.test:10"),
@@ -754,6 +754,9 @@ func TestCancelScanXrefOddNumbers(t *testing.T) {
 		}
 	}()
 
+	if !storedIn(t, r, "e2e.test", 6) {
+		t.Fatal("target 4 missing at the number after a tab before its cancel")
+	}
 	// the numbers the feed refuses: "+3", "+8", "-5", "0", " 5", " 9"
 	for _, gn := range []struct {
 		g   string
@@ -1064,7 +1067,7 @@ func TestCancelScanRefusedXrefCopies(t *testing.T) {
 // TestCancelScanXrefSkipsUnlisted: once a copy is found, a named group that its Xref: does not
 // list is not searched. xref slave mode; e2e.test and e2e.other are big (a filler at 900,001
 // in both, 1,000,000-slot indexes). Target A is e2e.third:1 alone, its Xref
-// "e2e.third:1<TAB>e2e.other:3": the feed numbers nothing after a tab, but the cancel counts
+// "e2e.third:1<TAB>e2e.other:3": only e2e.third is in Newsgroups, but the cancel counts
 // e2e.other as named, finds nothing at e2e.other:3 and scans it. Target B is e2e.third:2 alone,
 // Xref "e2e.third:2". The level is 499,999.
 //   - A naming e2e.third,e2e.test,e2e.other: found in e2e.third; e2e.test, not in the Xref, is
