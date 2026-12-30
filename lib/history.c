@@ -136,21 +136,34 @@ HistoryReadAt(int fd, void *buf, size_t len, off_t offset)
  * error.  One read() can end inside a record, before a page that cannot be
  * read or in a record that is being written: only the next one tells which.
  * A part at the end of the file stays unread, the next call begins with it.
+ * After -1 the position can be inside a record: the caller must stop.  A
+ * buffer for less than one record gives 0, like the end of the file.
  */
 ssize_t
 HistoryReadRecords(int fd, void *buf, size_t len, int rsize)
 {
     size_t have = 0;
     int part;
+    int split = 0;
 
     while (have < (size_t)rsize) {
 	ssize_t n = read(fd, (char *)buf + have, len - have);
 
-	if (n > 0)
+	if (n > 0) {
+	    if (have != 0)
+		split = 1;
 	    have += n;
-	else if (n == 0)
+	} else if (n == 0)
 	    break;
 	else if (errno != EINTR)
+	    return(-1);
+    }
+    if (split && have >= (size_t)rsize) {
+	/* HistoryAdd may have rolled back or cleared the prefix while
+	 * we read the rest. Fetch the first record again in place. */
+	off_t end = lseek(fd, 0, SEEK_CUR);
+
+	if (end < 0 || HistoryReadAt(fd, buf, rsize, end - (off_t)have) < 0)
 	    return(-1);
     }
     part = have % rsize;

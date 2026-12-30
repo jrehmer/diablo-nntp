@@ -308,6 +308,57 @@ func TestDidumpHashTable(t *testing.T) {
 // every later one from the wrong place. A plain dump of the cut history ends as before,
 // with the whole records and the "." line.
 func TestDidumpFollowPartialRecord(t *testing.T) {
+	// A failed append can be rolled back, or its prefix cleared after a
+	// crash. Hold the dump between reads while a different record arrives.
+	for _, mode := range []string{"rollback", "repair"} {
+		t.Run(mode, func(t *testing.T) {
+			so := preloadShim(t, "partial", partialReadSource)
+			s := NewSite(t, SiteOptions{NoStart: true})
+			hist := newHistory(t, s)
+			st, err := os.Stat(hist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// First 16 bytes of a record, through both halves of the hash.
+			var prefix [16]byte
+			binary.NativeEndian.PutUint32(prefix[4:], uint32(time.Now().Unix()/60))
+			binary.NativeEndian.PutUint32(prefix[8:], 0x1111111)
+			binary.NativeEndian.PutUint32(prefix[12:], 1)
+			f, err := os.OpenFile(hist, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if _, err := f.WriteAt(prefix[:], st.Size()); err != nil {
+				t.Fatal(err)
+			}
+
+			hold := t.TempDir()
+			env := []string{lockFaultEnv(so), "PARTIAL_HOLD=" + hold}
+			_, in, out, done := histCmd(t, s, env, "didump", "-q", hist)
+			in.Close()
+			testkit.WaitFor(t, 30*time.Second, "didump to read the prefix", func() bool {
+				return fileExists(filepath.Join(hold, "reached"))
+			})
+			if mode == "rollback" {
+				if err := f.Truncate(st.Size()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := addRecord(t, s, hist)
+			if err := os.WriteFile(filepath.Join(hold, "go"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("didump: %v\n%s", err, out.String())
+			}
+			want := s.Run(t, "didump", "-q", hist)
+			if out.String() != want || strings.Count(want, "DUMP ") != 1 || !strings.Contains(want, "DUMP "+id) {
+				t.Errorf("dump between writes: %q, want only the new record as in %q", out.String(), want)
+			}
+		})
+	}
+
 	for _, tc := range []struct {
 		name string
 		cut  bool // didump is started when the part of the record is there
