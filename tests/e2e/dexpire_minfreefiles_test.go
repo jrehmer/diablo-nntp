@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +14,8 @@ import (
 // statfsZeroSource answers every statfs() (statvfs() where dexpire uses it: NetBSD, illumos)
 // as a file system without a fixed number of inodes does (btrfs): f_files and f_ffree 0. The
 // free space is made up as well: 1 TiB of 4 KB blocks, all free, or STATFSZERO_BAVAIL blocks
-// free. With STATFSZERO_FFREE set, the file system has 1 Mi inodes and that many free instead
+// free (less than 0 only where f_bavail is signed; with 1 the call fails).
+// With STATFSZERO_FFREE set, the file system has 1 Mi inodes and that many free instead
 // (the control: an inode count is known). The path asked about is appended to the file STATFSZERO_MARK. The real call is never
 // made, so the shim needs no symbol name of it (NetBSD renames statvfs() in <sys/statvfs.h>;
 // the definition here gets that name from the header).
@@ -69,6 +71,7 @@ ffree(void)
 }
 
 #define FILL(st) do {					\
+	if (avail() == 1) return -1;			\
 	memset((st), 0, sizeof(*(st)));			\
 	(st)->f_bsize = 4096;				\
 	(st)->f_blocks = FAKEBLOCKS;			\
@@ -124,6 +127,9 @@ statfs64(const char *path, struct statfs64 *st)
 //     (keeptime), the others stay. Fails before the fix: all but the newest are removed.
 //   - space_low: minfree 1m as well and no free blocks: the free-space check still applies,
 //     so all but the newest go (passes before and after the fix; the message is not checked).
+//   - space_negative (D-702): minfree 1m and -1000 blocks available, as UFS on FreeBSD reports
+//     once root has written into the reserve: the disk is full, all but the newest go. Fails
+//     before that fix: the free space was taken as unknown and nothing was removed.
 func TestDexpireMinFreeFilesNoInodeCount(t *testing.T) {
 	so := preloadShim(t, "statfszero", statfsZeroSource)
 	for _, tc := range []struct {
@@ -135,8 +141,19 @@ func TestDexpireMinFreeFilesNoInodeCount(t *testing.T) {
 	}{
 		{"inodes_unknown", "    minfreefiles 1000\n    keeptime 3600\n", "", 1, true},
 		{"space_low", "    minfree 1m\n    minfreefiles 1000\n    keeptime 3600\n", "0", 4, false},
+		{"space_unknown", "    minfree 1m\n", "1", 0, false},
+		{"space_negative", "    minfree 1m\n", "-1000", 4, false},
+		// 4000 KiB are missing: 2 MiB for each directory make 1 MiB free after three
+		{"space_negative_dirsize", "    minfree 1m\n    expiremethod dirsize\n", "-1000", 3, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if strings.HasPrefix(tc.bavail, "-") && runtime.GOOS != "freebsd" {
+				t.Skip("shown on FreeBSD only, where f_bavail is signed")
+			}
+			body, args := []byte("article\n"), []string{"-a", "-h0", "-v"}
+			if tc.name == "space_negative_dirsize" {
+				body, args = make([]byte, 2<<20), append(args, "-O")
+			}
 			now := time.Now().Unix() / 60
 			var dirs []string // oldest first; the last one is the newest
 			s := NewSite(t, SiteOptions{
@@ -149,7 +166,7 @@ func TestDexpireMinFreeFilesNoInodeCount(t *testing.T) {
 						if err := os.MkdirAll(d, 0o755); err != nil {
 							tb.Fatal(err)
 						}
-						if err := os.WriteFile(filepath.Join(d, "B.0001"), []byte("article\n"), 0o644); err != nil {
+						if err := os.WriteFile(filepath.Join(d, "B.0001"), body, 0o644); err != nil {
 							tb.Fatal(err)
 						}
 						dirs = append(dirs, d)
@@ -163,7 +180,7 @@ func TestDexpireMinFreeFilesNoInodeCount(t *testing.T) {
 			}
 			base := s.Env
 			s.Env = append(slices.Clone(base), env...)
-			out, err := s.TryRun("dexpire", "-a", "-h0", "-v")
+			out, err := s.TryRun("dexpire", args...)
 			s.Env = base
 			if b, err := os.ReadFile(mark); err != nil || len(b) == 0 {
 				t.Fatalf("the shim was never asked (%v):\n%s", err, out)
@@ -179,6 +196,9 @@ func TestDexpireMinFreeFilesNoInodeCount(t *testing.T) {
 				case i >= tc.removed && serr != nil:
 					t.Errorf("%s (%d of %d, oldest first) is gone (%v), want it kept", filepath.Base(d), i+1, len(dirs), serr)
 				}
+			}
+			if tc.name == "space_unknown" && !strings.Contains(out, "freespace=unknown/") {
+				t.Error("the free space is not said to be unknown after a failed statfs()")
 			}
 			const msg = "reports no inode count: not expiring for minfreefiles there"
 			if tc.message && !strings.Contains(out, msg) {
