@@ -4721,7 +4721,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    DOpts.WireFormat && !DOpts.FeederArtTypes &&
 		    DOpts.FeederBufferSize >= 128 * 1024 &&
 		    DOpts.FeederBufferSize < ARTICLE_BUFFER_LIMIT) {
-		nextSize = bsize(buffer) < ARTICLE_BUFFER_LIMIT - (int)sizeof(Buffer)
+		/* Same capacity as bopen(): bu_Buf itself holds article data. */
+		int capacity = ARTICLE_BUFFER_LIMIT -
+		    (int)(offsetof(Buffer, bu_Buf[0]) + sizeof(int));
+
+		nextSize = bsize(buffer) < capacity
 		    ? ARTICLE_BUFFER_LIMIT : DOpts.FeederBufferSize;
 	    }
 	    bwrite(buffer, &z, 1);		/* terminator (sanity check) */
