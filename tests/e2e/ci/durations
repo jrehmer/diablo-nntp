@@ -1909,7 +1909,7 @@ TestSpamFilterSlowTransferKeepsTrip 13.04
 TestSpoolInterruptedFetch 0.04
 TestStartReaderNoWaitHoldsPort 0.26
 TestStoredMessageIdControlByte 5.03
-TestTransitWireBuffer 0.03
+TestTransitWireBuffer 0.32
 TestTransitWireDisconnect 0.26
 TestTransitWireLimit 0.83
 TestWireBareLFBigArticle 0.02

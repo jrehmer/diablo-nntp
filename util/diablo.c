@@ -509,7 +509,9 @@ Kill(pid_t pid, int sig)
  * LoadArticle()'s buffer, kept from one article to the next: a feeder
  * child has one connection.  NULL: none kept.
  */
+#define ARTICLE_BUFFER_LIMIT (1024 * 1024)
 static Buffer *ArticleBuffer;
+static int NextArticleSize;
 
 /*
  * A feeder child's session socket, for sigHup() (-1: none), the request to
@@ -3263,6 +3265,7 @@ DoSession(int fd, int count)
     SessionFd = -1;		/* before the descriptor is closed */
     bclose(ArticleBuffer, 0);
     ArticleBuffer = NULL;
+    NextArticleSize = 0;
     bclose(bi, 1);
     fclose(fo);
     ArticleFileCloseAll();
@@ -3603,6 +3606,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 
     {
 	Buffer *buffer = NULL;
+	int nextSize = 0;
 	char *p;
 	int inHeader = 1;
 	int lastNl = 0;
@@ -3713,8 +3717,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	if (noWrite == 0) {
 	    buffer = ArticleBuffer;
 	    ArticleBuffer = NULL;
-	    if (buffer == NULL)
-		buffer = bopen(-1, DOpts.FeederBufferSize);
+	    if (buffer == NULL) {
+		buffer = bopen(-1, NextArticleSize ? NextArticleSize :
+						DOpts.FeederBufferSize);
+		NextArticleSize = 0;
+	    }
 	    if (buffer == NULL) {
 		logit(LOG_CRIT, "Unable to allocate memory buffer for incoming article");
 		LogSession();
@@ -4705,6 +4712,18 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		}
 		lseek(artFd, filePos, SEEK_SET);
 	    }
+	    /*
+	     * Look before the terminator can flush the extension. Allow
+	     * room for the buffer bookkeeping. If even the larger buffer
+	     * would need extending, use the configured size again.
+	     */
+	    if (buffer->bu_Data != buffer->bu_Buf && !headerOnly &&
+		    DOpts.WireFormat && !DOpts.FeederArtTypes &&
+		    DOpts.FeederBufferSize >= 128 * 1024 &&
+		    DOpts.FeederBufferSize < ARTICLE_BUFFER_LIMIT) {
+		nextSize = bsize(buffer) < ARTICLE_BUFFER_LIMIT - (int)sizeof(Buffer)
+		    ? ARTICLE_BUFFER_LIMIT : DOpts.FeederBufferSize;
+	    }
 	    bwrite(buffer, &z, 1);		/* terminator (sanity check) */
 	    bflush(buffer);
 	    if (DebugOpt > 1)
@@ -4911,7 +4930,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	     */
 	    bflush(buffer);
 	    if (retcode == RCOK && !zstore && !berror(buffer) &&
-				buffer->bu_BufSize <= 1024 * 1024) {
+				buffer->bu_BufSize <= ARTICLE_BUFFER_LIMIT) {
 		/* keep it, without the extension a larger article needed */
 		bclear(buffer);
 		bsetfd(buffer, -1);
@@ -4975,6 +4994,16 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		LogIncoming("%s + %s %s", HLabel, msgid, rejBuf);
 	    } else if (rhist == RCOK) {
 		char cSize[20];
+
+		/*
+		 * Change size only after storage and history succeeded.
+		 * Allocate on the next write, leaving socket input alone.
+		 */
+		if (nextSize && ArticleBuffer && ArticleBuffer->bu_BufSize != nextSize) {
+		    bclose(ArticleBuffer, 0);
+		    ArticleBuffer = NULL;
+		    NextArticleSize = nextSize;
+		}
 
 		/*
 		 * Stored and in the history: a NoCeM notice is queued now.
