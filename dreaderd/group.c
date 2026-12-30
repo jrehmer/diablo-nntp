@@ -427,9 +427,10 @@ XrefArticleNumber(const char *number)
 }
 
 /*
- * A repeated Xref must contain at least one group:number to replace the
- * previous field.  Work on the unfolded copy, skipping the host.  Group
- * names can contain colons, so the last colon in a word starts the number.
+ * A repeated Xref must supply a usable number for at least one group.
+ * Group names can contain colons, so the last colon starts the number.
+ * Only count the entry AssignArticleNo would select for that name.  For
+ * example, a tab before g:8 cannot override a space before g:0.
  */
 static int
 XrefHasLocation(char *value)
@@ -451,7 +452,7 @@ XrefHasLocation(char *value)
 	    *colon = 0;
 	    valid = ValidGroupName(group);
 	    *colon = ':';
-	    if (valid == 0)
+	    if (valid == 0 && XrefLocator(value, group, colon - group) == colon + 1)
 		return(1);
 	}
     }

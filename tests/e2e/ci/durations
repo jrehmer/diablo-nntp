@@ -1898,7 +1898,7 @@ TestReaderSpoolBareLFDotFraming 13.49
 TestReaderSpoolHdrBareLFDot 0.02
 TestReaderSpoolHeadersIgnored 0.02
 TestReaderSpoolReplyMsgIdMismatch 7.20
-TestReaderXrefSlaveDuplicate 0.75
+TestReaderXrefSlaveDuplicate 1.10
 TestReaderXrefSlaveFolded 0.75
 TestReaderXrefSlaveNumber 0.20
 TestReaderXrefSlaveNumberTabSeparator 0.02

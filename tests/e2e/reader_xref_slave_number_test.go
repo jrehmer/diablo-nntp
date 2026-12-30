@@ -191,6 +191,14 @@ func TestReaderXrefSlaveDuplicate(t *testing.T) {
 	const valid = host + " " + group + ":7"
 	id := msgID(t)
 	article := newArticle(id, group, "duplicate Xref", "body")
+	offerHead := func(t *testing.T, s *Site, head []string) *client.Conn {
+		t.Helper()
+		p := s.dialFrom(t, PeerIP)
+		p.ExpectCmd(250, "MODE HEADFEED")
+		p.ExpectCmd(335, "IHAVE %s", id)
+		p.MustSend(client.Stuff(slices.Concat(head, []string{""})))
+		return p
+	}
 	read := func(t *testing.T, xrefs []string, headFeed bool) ([]string, int) {
 		t.Helper()
 		st, spool := spoolStore(t)
@@ -201,10 +209,7 @@ func TestReaderXrefSlaveDuplicate(t *testing.T) {
 		art := slices.Concat(xrefs, article)
 		if headFeed {
 			head, _ := splitArticle(art)
-			p := s.dialFrom(t, PeerIP)
-			p.ExpectCmd(250, "MODE HEADFEED")
-			p.ExpectCmd(335, "IHAVE %s", id)
-			p.MustSend(client.Stuff(slices.Concat(head, []string{"Bytes: 500 1", ""})))
+			p := offerHead(t, s, append(head, "Bytes: 500 1"))
 			p.ExpectStatus(235, "IHAVE "+id)
 			p.ExpectCmd(205, "QUIT")
 		} else {
@@ -232,6 +237,12 @@ func TestReaderXrefSlaveDuplicate(t *testing.T) {
 		size, err := strconv.Atoi(fields[6])
 		if err != nil || size <= 0 {
 			t.Fatalf("OVER 7 :bytes: %q, want a positive byte count", fields[6])
+		}
+		if headFeed {
+			// Check the stored size directly, independent of OVER's byte adjustment.
+			if record := s.Run(t, "dreadover", "-v", group+":7"); !strings.Contains(record, "\tbytes=500\thash=") {
+				t.Errorf("dreadover %s:7: %q, want stored bytes=500", group, record)
+			}
 		}
 		return head, size
 	}
@@ -266,17 +277,41 @@ func TestReaderXrefSlaveDuplicate(t *testing.T) {
 			{"empty-group", []string{host + " :7"}},
 			{"invalid-number", []string{host + " " + group + ":7bad"}},
 			{"overflow-number", []string{host, "\t" + group + ":9223372036854775808"}},
+			{"invalid-space-after-folded-tab", []string{host, "\t" + group + ":8 " + group + ":0"}},
+			{"invalid-first-space", []string{host + " " + group + ":0 " + group + ":8"}},
+			{"invalid-first-tab", []string{host + "\t" + group + ":0\t" + group + ":8"}},
 			{"several", []string{host, host + " bad", host, "\t" + group + ":0"}},
 		})
 	})
 	t.Run("headfeed", func(t *testing.T) {
 		check(t, true, []duplicate{{"host-only", []string{host}}})
 	})
+	t.Run("headfeed-missing-bytes", func(t *testing.T) {
+		_, spool := spoolStore(t)
+		s := NewReaderSite(t, ReaderOptions{
+			Spool:  spool,
+			Config: map[string]string{"readerxrefslavehost": PathHost},
+		})
+		head, _ := splitArticle(article)
+		p := offerHead(t, s, slices.Concat([]string{valid, host}, head))
+		if line := p.ExpectStatus(437, "IHAVE "+id); !strings.Contains(line, "Bytes header missing") {
+			t.Errorf("HEADFEED IHAVE: %q, want the missing Bytes reason", line)
+		}
+		p.ExpectCmd(205, "QUIT")
+		r := s.Reader(t)
+		defer r.ExpectCmd(205, "QUIT")
+		if line := r.ExpectCmd(211, "GROUP %s", group); !strings.HasPrefix(line, "211 0 1 0 ") {
+			t.Errorf("GROUP %s: %q, want an empty group", group, line)
+		}
+	})
 	t.Run("later-valid-folded", func(t *testing.T) {
 		read(t, []string{host + " " + group + ":3", host, "\t" + group + ":7"}, false)
 	})
 	t.Run("later-valid-second-entry", func(t *testing.T) {
 		read(t, []string{host + " " + group + ":3", host + " e2e.other:0\t" + group + ":7"}, false)
+	})
+	t.Run("later-valid-space-over-tab", func(t *testing.T) {
+		read(t, []string{host + " " + group + ":3", host, "\t" + group + ":0 " + group + ":7"}, false)
 	})
 }
 
