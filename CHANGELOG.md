@@ -2,7 +2,7 @@
 
 All notable changes to this Diablo 6 portability and correctness effort are documented here.
 
-This changelog uses the categories **Added**, **Changed**, **Fixed**, and **Verified**. From 7.0-REL on it also uses **Removed**, for features, options and files that were taken out. The current tested build identifies itself as **`7.0.1-REL`** (`VERS=7.0.1`, `SUBREV=REL`); the release before it was `7.0-REL`. This is the project build/release identifier; the release is tagged `7.0.1-REL` in Git when it is published.
+This changelog uses the categories **Added**, **Changed**, **Fixed**, and **Verified**. From 7.0-REL on it also uses **Removed**, for features, options and files that were taken out. The current tested build identifies itself as **`7.0.2-REL`** (`VERS=7.0.2`, `SUBREV=REL`); the release before it was `7.0.1-REL`. This is the project build/release identifier; the release is tagged `7.0.2-REL` in Git when it is published.
 
 For installation instructions, see [`INSTALL`](INSTALL) and [`README.md`](README.md).
 
