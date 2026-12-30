@@ -644,7 +644,7 @@ DoExpire(int fd, int hsize, int rsize)
 		}
 		if (lseek(fd, 0, SEEK_SET) == -1)
 		    Fail(NewFileName, "Unable to seek to pos 0 in history");
-		if (read(fd, &hh, sizeof(hh)) == -1)
+		if (read(fd, &hh, sizeof(hh)) != sizeof(hh))
 		    Fail(NewFileName, "Unable to read history header");
 		hh.hmagic = HDEADMAGIC;
 		if (lseek(fd, 0, SEEK_SET) == -1)
@@ -660,7 +660,7 @@ DoExpire(int fd, int hsize, int rsize)
 		if (!HupIgnored)
 		    rsignal(SIGHUP, sigDead);
 		rsignal(SIGTERM, sigDead);
-		if (write(fd, &hh, sizeof(hh)) == -1) {
+		if (WriteAll(fd, &hh, sizeof(hh)) < 0) {
 		    perror("historyheadwrite");
 		    Fail(NewFileName, "Unable to write history header");
 		}

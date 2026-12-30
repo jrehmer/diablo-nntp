@@ -1422,7 +1422,7 @@ updateHistory(void)
 	}
 
 	npos = lseek(HistoryFd, 0L, 1);
-	while ((n = read(HistoryFd, hist, sizeof(hist))) > 0) {
+	while ((n = HistoryReadRecords(HistoryFd, hist, sizeof(hist), sizeof(History))) > 0) {
 	    int i;
 
 	    /*
