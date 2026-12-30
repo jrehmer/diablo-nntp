@@ -323,3 +323,60 @@ func TestDsyncgroupsLiveGroup(t *testing.T) {
 		t.Errorf("output of dsyncgroups:\n%s", out)
 	}
 }
+
+// TestDsyncgroupsLiveRange: -NR uses the range that is current when the
+// record is locked. Never undo expiry, even when the group has emptied.
+func TestDsyncgroupsLiveRange(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	db := filepath.Join(s.Dir, "dactive.kp")
+	for _, group := range []string{"e2e.arrived", "e2e.expired", "e2e.advanced", "e2e.same"} {
+		setNumbers(t, s, db, group, 1, 1000, 7)
+	}
+	port := dsyncPeer{
+		Active: []string{"e2e.arrived 500 401 y", "e2e.expired 500 401 y",
+			"e2e.advanced 500 401 y", "e2e.same 1000 1 y"},
+		BeforeDot: func() {
+			for group, field := range map[string]string{
+				"e2e.arrived":  "NE=0000001005",
+				"e2e.expired":  "NB=0000001001",
+				"e2e.advanced": "NB=0000000951",
+				"e2e.same":     "NE=0000001005",
+			} {
+				if out, err := s.TryRun("dkp", "-w", db, group, field); err != nil {
+					t.Errorf("dkp %s: %v\n%s", group, err, out)
+				}
+			}
+		},
+	}.listen(t)
+	out := s.Run(t, "dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-f", db, "-NR", "-v")
+	for group, want := range map[string][2]string{
+		"e2e.arrived":  {"0000000906", "0000001005"},
+		"e2e.expired":  {"0000001001", "0000001000"},
+		"e2e.advanced": {"0000000951", "0000001000"},
+		"e2e.same":     {"0000000006", "0000001005"},
+	} {
+		nb, ne := deepRevField(t, db, group, "NB"), deepRevField(t, db, group, "NE")
+		if nb != want[0] || ne != want[1] {
+			t.Errorf("%s: NB=%s NE=%s after -NR, want %s %s\n%s", group, nb, ne, want[0], want[1], out)
+		}
+	}
+}
+
+// A downward adjustment must also be refused in the preview.
+func TestDsyncgroupsUpwardPreview(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	db := filepath.Join(s.Dir, "dactive.kp")
+	setNumbers(t, s, db, "e2e.up", 1, 100, 100)
+	args := []string{"-f", db, "-NX", "-XX", "-n", "-10", "-v"}
+	for _, opts := range [][]string{append(args, "-z"), args} {
+		out := deepRevSync(t, s, []string{"e2e.up 105 1 y"}, opts...)
+		if strings.Contains(out, "NE=0000000095") || strings.Contains(out, "NX=0000000095") {
+			t.Errorf("%v: announced a decrease\n%s", opts, out)
+		}
+		for _, field := range []string{"NE", "NX"} {
+			if got := deepRevField(t, db, "e2e.up", field); got != "0000000100" {
+				t.Errorf("%v: %s=%s, want 100", opts, field, got)
+			}
+		}
+	}
+}
