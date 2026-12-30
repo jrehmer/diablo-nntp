@@ -1,1 +1,1 @@
-- diablo: after the clock of the machine is set back, changes of `diablo.hosts` and `dnewsfeeds` are seen again and the host cache is rebuilt. Before this change nothing was looked at until the clock had passed its old time again (D-732).
+- diablo: after the clock of the machine is set back, changes of `diablo.hosts` and `dnewsfeeds` reach the host cache again. Before this change it was not rebuilt until the clock had passed its old time again (D-732).

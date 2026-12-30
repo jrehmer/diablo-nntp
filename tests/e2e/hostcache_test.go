@@ -78,6 +78,7 @@ func TestHostCacheDiabloHostsUnreadable(t *testing.T) {
 	s := NewSite(t, SiteOptions{NoStart: true, Files: map[string]string{"diablo.hosts": "127.0.0.9 peer\n"}})
 	hosts := filepath.Join(s.Dir, "diablo.hosts")
 	s.Run(t, "dprimehostcache", "-prime")
+	starts := 0
 	check := func(what string) {
 		t.Helper()
 		if out, err := s.TryRun("dprimehostcache", "-prime"); err == nil || !strings.Contains(out, "diablo.hosts: ") {
@@ -85,6 +86,12 @@ func TestHostCacheDiabloHostsUnreadable(t *testing.T) {
 		}
 		if dump := s.Run(t, "dprimehostcache", "-dump"); !strings.Contains(dump, "127.0.0.9 label=peer") {
 			t.Errorf("%s: the host of diablo.hosts is gone from the cache:\n%s", what, dump)
+		}
+		// with the old cache there, diablo must not start either
+		starts++
+		out, err := s.TryRun("diablo", "-d", "-p", PathHost, "-h", PathHost, "-P", s.Addr, "server")
+		if log := generalLog(s); err == nil || strings.Count(log, "not started: diablo.hosts cannot be read") != starts {
+			t.Errorf("%s: diablo: %v, want a refused start that names diablo.hosts\n%s\n%s", what, err, out, log)
 		}
 	}
 

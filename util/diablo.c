@@ -1067,6 +1067,20 @@ DiabloServer(int lfd)
     if (NewsFeedFailed)
 	StartFailed("dnewsfeeds, or a file it includes, cannot be read");
 
+    /*
+     * Nor with a diablo.hosts that is there and cannot be read: the old
+     * host cache may let in a peer that was taken out of it.  Only a
+     * diablo that runs already goes on with that cache.
+     */
+    {
+	FILE *fi = fopen(PatLibExpand(DiabloHostsPat), "r");
+
+	if (fi == NULL ? errno != ENOENT : (getc(fi) == EOF && ferror(fi)))
+	    StartFailed("diablo.hosts cannot be read: %s", strerror(errno));
+	if (fi != NULL)
+	    fclose(fi);
+    }
+
     {
 	struct stat st;
 
