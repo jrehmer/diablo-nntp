@@ -506,12 +506,14 @@ loadDiabloHosts(FILE *fo, int t, int *count)
     }
     /* a cache without the peers of this file must not replace the old one */
     if (fi == NULL || ferror(fi)) {
+	int err = errno;
+
+	/* logit() reuses the static buffer of PatLibExpand() */
+	snprintf(buf, sizeof(buf), "%s", PatLibExpand(DiabloHostsPat));
 	if (t != 0)
-	    logit(LOG_CRIT, "%s: %s", PatLibExpand(DiabloHostsPat),
-							strerror(errno));
+	    logit(LOG_CRIT, "%s: %s", buf, strerror(err));
 	else
-	    fprintf(stderr, "%s: %s\n", PatLibExpand(DiabloHostsPat),
-							strerror(errno));
+	    fprintf(stderr, "%s: %s\n", buf, strerror(err));
 	exit(1);
     }
     fclose(fi);
