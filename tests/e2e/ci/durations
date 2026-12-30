@@ -536,6 +536,7 @@ TestDlockhistoryDoesNotCreateHistory 4.05
 TestDlockhistorySleepOption 1.51
 TestDlockhistoryUsesStoredMethod 6.12
 TestDlockhistoryWaitsForMovedHistory 4.06
+TestDlockhistoryWaitsForEmptyReplacement 4.08
 TestDlockhistoryStatFails 1.10
 TestDnewsfeedsConnTimers 0.02
 TestDnewsfeedsConnTimersBadValues 0.05
