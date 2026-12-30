@@ -3762,7 +3762,7 @@ Tests: `TestDsyncgroupsLiveGroup`, `TestDsyncgroupsLiveRange`, `TestDsyncgroupsU
 ### D-730 A diablo.hosts that cannot be read empties the host cache of its hosts
 `loadDiabloHosts()` (`lib/hostauth.c:451` at main d89f4fc52) took every failure of `fopen()` as "no such file", and a failed read as the end of the file. The rebuild then replaced `dhosts.cache` by one without these hosts and ended with status 0, without a log line.
 Triggering input: a `diablo.hosts` that exists but cannot be opened or read, for example after an edit as another user. Who: the admin, or a read error of the disk. Effect: the peers of this file get 502 until a later rebuild. Crash: none. Effort: S.
-Fixed (this PR): the rebuild names the file and ends with an error, the old cache stays, and diablo tries again after a minute. Without a host cache diablo does not start then.
+Fixed (this PR): the rebuild names the file and ends with an error, the old cache stays, and a running diablo tries again after a minute. Until then no change of `dnewsfeeds` reaches the cache either. diablo does not start with such a file, also when there is an old cache, which may hold a peer that was taken out (found by jesse/cc-1 in the review of #794).
 Test: `TestHostCacheDiabloHostsUnreadable` (`tests/e2e/hostcache_test.go`).
 
 ### D-731 A host cache rebuild that finds the lock held counts as done
@@ -3786,7 +3786,7 @@ Test: `TestHostCacheRebuildHoldsNoSessionPipe` (`tests/e2e/hostcache_listeners_t
 ### D-735 All peers are refused when the clock is set back to before the start of diablo
 `DoAccept()` (`util/diablo.c:1676` at main d89f4fc52) refuses a peer while the time since the start is less than its `delayinfeed`. With the clock set back to before the start this time is negative, also less than the 0 of a peer without that option.
 Triggering input: the clock of the machine is set back to a time before the start of diablo, for example when diablo starts at boot before time synchronisation corrects a clock that is ahead. Who: the admin or time synchronisation. Effect: each new connection gets "400 ... System starting up" until the clock has passed the time of the start again. Crash: none. Effort: S.
-Fixed (this PR): the delay applies only when the time is not before the start.
+Fixed (this PR): the delay applies only when the time is not before the start. When the clock passes the time of the start later, a peer with `delayinfeed` is refused for that long, as before.
 Test: `TestHostCacheClockSetBack` (`tests/e2e/hostcache_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
