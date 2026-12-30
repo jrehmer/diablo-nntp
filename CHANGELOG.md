@@ -20,8 +20,10 @@ If you run an older version, read the upgrade notes of 7.0.1-REL first, further 
 
 - As root, use only the installer of 7.0.2-REL or newer from now on.
 - Run `make show-owners` in the new source tree (`gmake` on illumos). If there is nothing to change, go on with the next part.
-- If it shows a list, follow the steps in [INSTALL](INSTALL) under "Who owns the files" in place of steps 2, 4 and 6 below. They use `make set-owners`, which changes nothing while a process of the user news is running.
-- While news still owns the programs or `/news`, `make install`, `make bininstall` and `make uninstall` as root stop with exit status 1 and do nothing. This replaces step 4 of the upgrade notes of 7.0.1-REL.
+- If it shows a list, two steps of the upgrade below are different. The numbers in brackets are those in [INSTALL](INSTALL) under "Who owns the files".
+  - Step 2: let the user news stop the daemons, not root (1). End all other processes of news too (3).
+  - Step 4: read the files that root will use (4), run `make set-owners` (5), then `make install` (6). `make set-owners` changes nothing while a process of the user news is running.
+- While news still owns the programs or `/news`, `make install`, `make bininstall` and `make uninstall` as root stop with an error and do nothing. At a terminal, `make install` and `make bininstall` ask first whether to change the owners. This replaces step 4 of the upgrade notes of 7.0.1-REL.
 - The installer also stops at an ACL, and at a symbolic link that others than root can change. It names what to correct.
 
 #### Before you upgrade
@@ -50,7 +52,7 @@ If you run an older version, read the upgrade notes of 7.0.1-REL first, further 
 2. Take out the crontab of the news user, wait until its jobs have ended, and stop the daemons. Check with `ps` that none of Diablo's programs is left.
 3. Make a copy of `dbin`, `adm`, the configuration files, `dhistory` and `dactive.kp`.
 4. Run `make install` as root (`gmake install` on illumos).
-5. If you use `adm/histbackup`, move `histbackup.new` over it. Add your own changes first.
+5. If you use `adm/histbackup`, move `histbackup.new` over it. Add your own changes first. `dumphist.new` and `hourly.expire.new` differ only in comments.
 6. Start the daemons, and put in the crontab last.
 
 #### Going back to 7.0.1-REL
@@ -58,8 +60,8 @@ If you run an older version, read the upgrade notes of 7.0.1-REL first, further 
 The history, the spool, the active file, the overview files and the queue files have the same format in both versions.
 
 1. Take out the crontab and stop the daemons, as in step 2 above.
-2. Take `readeroverstore` and `readeroverdb` out of diablo.config if you have set them. No program of 7.0.1-REL starts with them. If dreaderd used a SQLite overview, first follow the way back in [doverwriter.md](util/doverwriter.md) or [doverstore.md](util/doverstore.md).
-3. As root, copy the old programs back into `dbin`. Do not use the installer of 7.0.1-REL. Check the owners with `make show-owners` of 7.0.2-REL. The scripts in `adm` can stay.
+2. Take `readeroverstore` and `readeroverdb` out of diablo.config if you have set them. The programs of 7.0.1-REL that read diablo.config do not start with them. If dreaderd used a SQLite overview, first follow the way back in [doverwriter.md](util/doverwriter.md) or [doverstore.md](util/doverstore.md).
+3. As root, copy the programs of 7.0.1-REL into `dbin`, from a fresh build. You can use your copy from the upgrade only if root owned `dbin` when you made it: otherwise news could have changed the programs in it. Do not use the installer of 7.0.1-REL. Then run `make show-owners` of 7.0.2-REL. If it shows a list, run `make set-owners` before you start the daemons. The scripts in `adm` can stay.
 4. **Keep the history, the spool and `dqueue` as they are now.** Keep the active file and the overview too, unless the way back from a SQLite overview replaces them. With an old copy of the active file, article numbers would be given out a second time.
 5. Start the daemons, and put in the crontab last.
 
