@@ -132,6 +132,8 @@ func TestReaderXrefSlaveFolded(t *testing.T) {
 		xref []string
 	}{
 		{"plain", []string{host + " e2e.test:7 e2e.other:8"}},
+		{"trailing-host", []string{host + " e2e.test:7 e2e.other:8", host}},
+		{"duplicate", []string{host + " e2e.test:7\te2e.other:3 e2e.other:8"}},
 		{"space-fold", []string{host, " e2e.test:7 e2e.other:8"}},
 		{"tab-fold", []string{host, "\te2e.test:7 e2e.other:8"}},
 		{"between", []string{host + " e2e.test:7", "\te2e.other:8"}},
@@ -162,6 +164,18 @@ func TestReaderXrefSlaveFolded(t *testing.T) {
 				if len(rows) != 1 || !strings.HasPrefix(rows[0], g.number+"\t") ||
 					!strings.Contains(rows[0], "\t"+id+"\t") {
 					t.Errorf("OVER %s in %s: %q, want %s", g.number, g.name, rows, id)
+				}
+				if tc.name == "trailing-host" {
+					r.ExpectCmd(221, "HEAD %s", g.number)
+					var fields []string
+					for _, line := range r.ReadDotLines() {
+						if strings.HasPrefix(line, "Xref:") {
+							fields = append(fields, line)
+						}
+					}
+					if len(fields) != 1 || !strings.HasSuffix(fields[0], " e2e.test:7 e2e.other:8") {
+						t.Errorf("HEAD %s in %s: want only the usable Xref, got %q", g.number, g.name, fields)
+					}
 				}
 			}
 		})

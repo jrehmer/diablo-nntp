@@ -415,6 +415,7 @@ NNFeedOverview(Connection *conn)
     int artLen;
     int l = 0;
     char *art = MBNormalize(&conn->co_ArtBuf, &artLen);
+    int dropped = 0;
     char *line;
     int appr = 0;
     char ch;
@@ -513,20 +514,20 @@ NNFeedOverview(Connection *conn)
 	} else if (ch == 'd' && strncasecmp(line, "Date:", 5) == 0) {
 	    date = line;
 	} else if (ch == 'x' && strncasecmp(line, "Xref:", 5) == 0) {
-	    int i;
+	    char *value = zallocStrTrim2(&conn->co_MemPool, ',', line + 5, l - 5);
 
 	    /*
-	     * RFC 5536 3.2.14: a tab separates locations just as a space
-	     * does, also on a continuation line.  Use spaces in the local
-	     * overview so AssignArticleNo, later number checks and cancels
-	     * all see the same separators.  Keep folds and lengths intact.
+	     * ValidXRef lets a host alone through in case a continuation
+	     * follows.  If there is no location, drop this field here so
+	     * it cannot hide a previous Xref in the feed or stored header.
 	     */
-	    for (i = 5; i < l; ++i) {
-		if (line[i] == '\t')
-		    line[i] = ' ';
+	    if (strpbrk(value, " \t") == NULL) {
+		zfreeStr(&conn->co_MemPool, &value);
+		dropped += l + 1;
+		continue;
 	    }
 	    zfreeStr(&conn->co_MemPool, &xref);
-	    xref = zallocStrTrim2(&conn->co_MemPool, ',', line + 5, l - 5);
+	    xref = value;
 	} else if (ch == 'c' && strncasecmp(line, "Control:", 8) == 0) {
 	    zfreeStr(&conn->co_MemPool, &control);
 	    control = zallocStrTrim2(&conn->co_MemPool, 0, line + 8, l - 8);
@@ -536,6 +537,14 @@ NNFeedOverview(Connection *conn)
 	} else if (ch == 'a' && strncasecmp(line, "Approved:", 9) == 0) {
 	    appr = 1;
 	}
+	if (dropped)
+	    memmove(line - dropped, line, l + 1);
+    }
+    if (dropped) {
+	/* Move the blank line, any body and the terminating NUL once. */
+	memmove(line - dropped, line, (art + artLen + 1) - line);
+	line -= dropped;
+	artLen -= dropped;
     }
 
     /*
@@ -1125,26 +1134,19 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
     artNo = 0;
 
     if (xref) {
-	const char *test;
+	const char *number = XrefLocator(xref, group, groupLen);
 
-	for (test = strchr(xref, ' '); test; test = strchr(test, ' ')) {
-	    ++test;
-	    if (strncmp(test, group, groupLen) == 0 && test[groupLen] == ':') {
-		const char *number = test + groupLen + 1;
-		char *end;
-		artno_t parsed;
+	/* A locator is one positive decimal article number, not a prefix. */
+	if (number && *number >= '0' && *number <= '9') {
+	    char *end;
+	    artno_t parsed;
 
-		/* A locator is one positive decimal article number, not a prefix. */
-		if (*number >= '0' && *number <= '9') {
-		    errno = 0;
-		    parsed = strtoll(number, &end, 10);
-		    if (errno != ERANGE && parsed > 0 &&
-			    (*end == ' ' || *end == '\t' || *end == 0)) {
-			artNo = parsed;
-			foundXRef = 1;
-		    }
-		}
-		break;
+	    errno = 0;
+	    parsed = strtoll(number, &end, 10);
+	    if (errno != ERANGE && parsed > 0 &&
+		    (*end == ' ' || *end == '\t' || *end == 0)) {
+		artNo = parsed;
+		foundXRef = 1;
 	    }
 	}
     }

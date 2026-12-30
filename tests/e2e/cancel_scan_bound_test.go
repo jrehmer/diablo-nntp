@@ -709,7 +709,8 @@ func TestCancelScanXrefSlaveCopies(t *testing.T) {
 //
 // Before the cancels the test checks that the feed stored none of the dropped numbers. A
 // cancel of an absent Message-ID naming the big groups, logged after all the others, anchors
-// the checks for no limit line. The decoy and the fillers stay throughout. Fails on e58257fa
+// the checks for no limit line. The decoy and the fillers stay throughout.
+// Before D-431 added the tab in target 4, this test failed on e58257fa
 // (#581 alone: no limit, so no line for targets 5, 10, 11 or the absent Message-ID; the big
 // groups are scanned to their end).
 func TestCancelScanXrefOddNumbers(t *testing.T) {
