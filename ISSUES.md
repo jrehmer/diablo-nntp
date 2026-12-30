@@ -635,6 +635,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-756](#d-756-with-several-zfs-datasets-in-one-pool-dexpire-can-remove-more-than-needed) | Low | With several ZFS datasets in one pool dexpire can remove more than needed | open |
 | [D-757](#d-757-a-restarted-realtime-dnewslink-sends-its-queue-file-again) | Medium | A restarted realtime dnewslink sends its queue file again | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
+| [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3774,6 +3775,14 @@ Two more faults with the numbers: `-NR` alone did nothing, though the manual des
 Triggering input: `dsyncgroups` with `-NX`, `-NBX` or `-XX` on a reader that takes a feed. Who: the admin or cron starts it, and normal articles during the run are enough. Crash: none. Effort: S.
 Fixed (this PR): each field is written only after a look at the record under its lock. With `-NX` and `-XX` a higher number stays, and a removed group stays removed. `-NR` works alone and calculates the first number from the record under its lock, so it takes back no expiry and counts articles that came in meanwhile. A remote high number of 1 is stored as 1. With `-z` the same checks are made, and only the write is left out. The last points were found by jesse/chatgpt-1 in the review of #791.
 Tests: `TestDsyncgroupsLiveGroup`, `TestDsyncgroupsLiveRange`, `TestDsyncgroupsUpwardPreview`, `TestDsyncgroupsRangeOption` and `TestDsyncgroupsOneArticle` (`tests/e2e/deeprev_dsyncgroups_numbers_test.go`).
+
+### D-699 With realtime and nobatch an article can stay unsent when no dnewslink runs
+`dspoolout` started no realtime `dnewslink` for a label with nothing in its queue: `spool_file()` (`util/dspoolout.c:822` at main d89f4fc52) put it on the list of labels that the second pass skips. And a realtime `dnewslink` that had given up on its peer waited in `readline()` (`util/dnewslink.c`) for the next article or rotation, and kept the queue file locked meanwhile.
+In both cases the next article went out one or two `dspoolout` runs later than possible. With `nobatch` it was never sent: the next run renames the queue file, and nothing sends the renamed one.
+Triggering input: a label with `realtime`, and a restart of the server on a quiet feed; or a peer that closes the connection and is not back at the reconnect, or answers with 400, 502 or 503. Who: any peer that is down for a while. Crash: none. Effort: S.
+Fixed (this PR): `dspoolout` starts the realtime `dnewslink` for such a label, and `dnewslink` ends at once when it has given up.
+Left open: on a quiet feed an article deferred with 431 or 436 is sent again only with the second run.
+Tests: `TestDspooloutNobatchNextArticle`, `TestDnewslinkPeerClosesAtOffer` (`tests/e2e/dnewslink_realtime_worker_test.go`), `TestDspooloutQueueGapRealtime` (`tests/e2e/dspoolout_queue_gap_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
