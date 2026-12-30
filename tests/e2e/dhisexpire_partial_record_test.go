@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -127,6 +128,10 @@ func TestDhisexpirePartialLastRecord(t *testing.T) {
 				if _, found := histExp(t, s, hist, id); !found {
 					t.Errorf("%s was in the old history and is not in the new one", id)
 				}
+			}
+			// none made of the old and the new bytes at one place
+			if dump := s.Run(t, "didump", "-q", hist); strings.Count(dump, "DUMP ") != len(want) {
+				t.Errorf("the new history has not just the %d records:\n%s", len(want), dump)
 			}
 			if t.Failed() {
 				t.Logf("dhisexpire -a:\n%s", out.String())

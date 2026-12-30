@@ -1535,6 +1535,9 @@ updateHistory(void)
 		}
 	    }
 	}
+	if (n < 0)
+	    fprintf(stderr, "dexpire: error reading history %s: %s: the records from offset %lld on were not checked\n",
+		HistoryFile, strerror(errno), (long long)npos);
     }
 
     if (WriteHashesToFileOpt == 1 && DExpOverList != NULL)
