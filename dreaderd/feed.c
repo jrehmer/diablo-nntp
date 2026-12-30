@@ -248,7 +248,7 @@ NNAcceptArticleStart(Connection *conn, const char *msgid)
 	conn->co_IHaveMsgId = zallocStr(&conn->co_MemPool, msgid);
     }
     conn->co_Flags |= COF_INHEADER;
-    conn->co_Flags &= ~(COF_WASCONTROL|COF_DROPHEADER);
+    conn->co_Flags &= ~(COF_WASCONTROL|COF_DROPHEADER|COF_FEEDXREF);
     conn->co_Flags |= COF_MAYNOTCLOSE;
     conn->co_ByteCounter = 0.0;
     conn->co_BytesHeader = 0;
@@ -471,9 +471,19 @@ NNAcceptArticle(Connection *conn)
 		if (conn->co_Flags & COF_POST) {
 		    conn->co_Flags |= COF_POSTXREF|COF_DROPHEADER;
 		    len = 0;
-		} else if (ValidXRef(buf, len) < 0) {
-		    conn->co_Flags |= COF_DROPHEADER;
-		    len = 0;
+		} else {
+		    int form = ValidXRef(buf, len);
+
+		    /*
+		     * A field older readers would have dropped must not
+		     * displace an earlier Xref.  Drop continuations too.
+		     */
+		    if (form < 0 || (form > 0 && (conn->co_Flags & COF_FEEDXREF))) {
+			conn->co_Flags |= COF_DROPHEADER;
+			len = 0;
+		    } else {
+			conn->co_Flags |= COF_FEEDXREF;
+		    }
 		}
 	    }
 	}
@@ -601,8 +611,9 @@ NNDiscardArticleStart(Connection *conn, const char *reply)
 }
 
 /*
- * Return 0 on success, -1 if XRefSlaveHost is disabled, -2
- * If the XRef is invalid.
+ * Return 0 for a host matched by older readers, 1 for a match that
+ * needs a tab before or after the host or a fold just after it.
+ * Return -1 if XRefSlaveHost is disabled, -2 for a mismatch.
  */
 
 int
@@ -613,6 +624,7 @@ ValidXRef(const char *buf, int len)
      */
     int l;
     int lp;
+    int tab = 0;
     const char *p;
 
     if (DOpts.ReaderXRefSlaveHost == NULL)
@@ -622,17 +634,25 @@ ValidXRef(const char *buf, int len)
     p = buf + 5;
     lp = len - 5;
 
-    while (lp > 0 && *p == ' ') {
+    while (lp > 0 && (*p == ' ' || *p == '\t')) {
+	if (*p == '\t')
+	    tab = 1;
 	--lp;
 	++p;
     }
-    if (lp <= l || 
-	strncasecmp(DOpts.ReaderXRefSlaveHost, p, l) != 0 ||
-	p[l] != ' '
-    ) {
+    if (lp <= l || strncasecmp(DOpts.ReaderXRefSlaveHost, p, l) != 0)
 	return(-2);
-    }
-    return(0);
+    /*
+     * RFC 5536 3.2.14: the first location may be on a continuation
+     * line.  MBReadLine counts the LF but replaces it with a NUL.
+     * Accept CR only at the end of this line, never inside the host.
+     * AssignArticleNo still needs a location in the complete field.
+     */
+    if (p[l] == ' ')
+	return(tab);
+    if (p[l] == '\t' || (lp - l == 2 && p[l] == '\r' && p[l+1] == 0))
+	return(1);
+    return(-2);
 }
 
 

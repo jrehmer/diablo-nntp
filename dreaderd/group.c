@@ -1113,26 +1113,19 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
     artNo = 0;
 
     if (xref) {
-	const char *test;
+	const char *number = XrefLocator(xref, group, groupLen);
 
-	for (test = strchr(xref, ' '); test; test = strchr(test, ' ')) {
-	    ++test;
-	    if (strncmp(test, group, groupLen) == 0 && test[groupLen] == ':') {
-		const char *number = test + groupLen + 1;
-		char *end;
-		artno_t parsed;
+	/* A locator is one positive decimal article number, not a prefix. */
+	if (number && *number >= '0' && *number <= '9') {
+	    char *end;
+	    artno_t parsed;
 
-		/* A locator is one positive decimal article number, not a prefix. */
-		if (*number >= '0' && *number <= '9') {
-		    errno = 0;
-		    parsed = strtoll(number, &end, 10);
-		    if (errno != ERANGE && parsed > 0 &&
-			    (*end == ' ' || *end == '\t' || *end == 0)) {
-			artNo = parsed;
-			foundXRef = 1;
-		    }
-		}
-		break;
+	    errno = 0;
+	    parsed = strtoll(number, &end, 10);
+	    if (errno != ERANGE && parsed > 0 &&
+		    (*end == ' ' || *end == '\t' || *end == 0)) {
+		artNo = parsed;
+		foundXRef = 1;
 	    }
 	}
     }
