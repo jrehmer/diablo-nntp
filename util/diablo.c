@@ -1079,8 +1079,12 @@ DiabloServer(int lfd)
 	/* not a FIFO: it is for the rebuild, and we would wait for a writer */
 	if (stat(path, &st) < 0 || !S_ISFIFO(st.st_mode)) {
 	    FILE *fi = fopen(path, "r");
+	    char line[256];
 
-	    if (fi == NULL ? errno != ENOENT : (getc(fi) == EOF && ferror(fi)))
+	    /* to its end: an error behind the first block counts too */
+	    while (fi != NULL && fgets(line, sizeof(line), fi) != NULL)
+		;
+	    if (fi == NULL ? errno != ENOENT : ferror(fi))
 		StartFailed("diablo.hosts cannot be read: %s", strerror(errno));
 	    if (fi != NULL)
 		fclose(fi);

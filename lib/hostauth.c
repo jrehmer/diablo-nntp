@@ -158,22 +158,23 @@ LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd,
 	    }
 	}
 
-	if ((lockfd = open(PatDbExpand(DHostsLockPat), O_RDWR|O_CREAT, 0644)) < 0) {
+	/* a copy: logit() can reuse the static buffer of PatDbExpand() */
+	snprintf(buf, sizeof(buf), "%s", PatDbExpand(DHostsLockPat));
+	if ((lockfd = open(buf, O_RDWR|O_CREAT, 0644)) < 0) {
 	    if (t != 0)
 		logit(LOG_INFO, "%s : Unable to create lockfile (%s)",
-				PatDbExpand(DHostsLockPat), strerror(errno));
+							buf, strerror(errno));
 	    else
 		printf("%s : Unable to create lockfile (%s)\n",
-				PatDbExpand(DHostsLockPat), strerror(errno));
+							buf, strerror(errno));
 	    exit(1);
 	}
 	if (xflock(lockfd, XLOCK_EX|XLOCK_NB) == -1) {
+	    snprintf(buf, sizeof(buf), "%s", PatDbExpand(DHostsCachePat));
 	    if (t != 0)
-		logit(LOG_INFO, "%s : Rebuild already in progress",
-						PatDbExpand(DHostsCachePat));
+		logit(LOG_INFO, "%s : Rebuild already in progress", buf);
 	    else
-		printf("%s : Rebuild already in progress\n",
-						PatDbExpand(DHostsCachePat));
+		printf("%s : Rebuild already in progress\n", buf);
 	    close(lockfd);
 	    /* not rebuilt: diablo has to try again */
 	    exit(t != 0 ? HOSTCACHE_BUSY : 0);

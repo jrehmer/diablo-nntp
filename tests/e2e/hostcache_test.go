@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -71,8 +72,67 @@ func TestHostCacheNoLockFile(t *testing.T) {
 	}
 }
 
+// lateReadErrorSource is an LD_PRELOAD shim (Linux): of a diablo.hosts opened with fopen() the
+// first 16 KB can be read, then comes EIO.
+const lateReadErrorSource = `#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <dlfcn.h>
+
+static ssize_t
+rd(void *c, char *b, size_t n)
+{
+    int fd = (int)(long)c;
+    off_t at = lseek(fd, 0, SEEK_CUR);
+
+    if (at >= 16384) {
+	errno = EIO;
+	return -1;
+    }
+    return read(fd, b, n < (size_t)(16384 - at) ? n : (size_t)(16384 - at));
+}
+
+static int
+cl(void *c)
+{
+    return close((int)(long)c);
+}
+
+static FILE *
+late(const char *name, const char *path, const char *mode)
+{
+    static const char end[] = "/diablo.hosts";
+    size_t l = strlen(path);
+    int fd;
+
+    if (*mode == 'r' && l >= sizeof(end) - 1 && strcmp(path + l - (sizeof(end) - 1), end) == 0 &&
+	(fd = open(path, O_RDONLY | O_CLOEXEC)) >= 0) {
+	cookie_io_functions_t io = { .read = rd, .close = cl };
+
+	return fopencookie((void *)(long)fd, mode, io);
+    }
+    return ((FILE *(*)(const char *, const char *))dlsym(RTLD_NEXT, name))(path, mode);
+}
+
+FILE *
+fopen(const char *path, const char *mode)
+{
+    return late("fopen", path, mode);
+}
+
+#undef fopen64
+FILE *
+fopen64(const char *path, const char *mode)
+{
+    return late("fopen64", path, mode);
+}
+`
+
 // TestHostCacheDiabloHostsUnreadable (D-730): a diablo.hosts that is there but cannot be
-// opened or read makes no new host cache: dprimehostcache fails, names the file, and the
+// opened or read, to its end, makes no new host cache: dprimehostcache fails, names the file, and the
 // cache of before stays. It was replaced by one without the hosts of diablo.hosts.
 func TestHostCacheDiabloHostsUnreadable(t *testing.T) {
 	s := NewSite(t, SiteOptions{NoStart: true, Files: map[string]string{"diablo.hosts": "127.0.0.9 peer\n"}})
@@ -115,6 +175,16 @@ func TestHostCacheDiabloHostsUnreadable(t *testing.T) {
 
 	if err := os.Remove(hosts); err != nil {
 		t.Fatal(err)
+	}
+	if runtime.GOOS == "linux" { // fopencookie()
+		s.WriteFile(t, "diablo.hosts", "127.0.0.9 peer\n"+strings.Repeat("# a comment\n", 2000))
+		env := s.Env
+		s.Env = append(slices.Clone(env), lockFaultEnv(preloadShim(t, "lateread", lateReadErrorSource)))
+		check("read error behind the first blocks of diablo.hosts")
+		s.Env = env
+		if err := os.Remove(hosts); err != nil {
+			t.Fatal(err)
+		}
 	}
 	s.Run(t, "dprimehostcache", "-prime")
 	if dump := s.Run(t, "dprimehostcache", "-dump"); strings.Contains(dump, "127.0.0.9") {
