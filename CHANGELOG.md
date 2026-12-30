@@ -8,11 +8,21 @@ For installation instructions, see [`INSTALL`](INSTALL) and [`README.md`](README
 
 ## [7.0.2-REL] - unreleased
 
-This release corrects faults of 7.0.1-REL. Every line that 7.0.1-REL accepts in the configuration files still works. `ISSUES.md` has the details of the faults.
+This release fixes a security problem in the installer ([GHSA-hh6w-qh29-w7x8](https://github.com/jrehmer/diablo-nntp/security/advisories/GHSA-hh6w-qh29-w7x8), High): when root ran it, it followed paths that the user news can change. An attacker needs the rights of the user news on the host. NNTP alone is not enough. 6-CUR-20261024-BWH, 7.0-REL and 7.0.1-REL are affected.
+
+It also corrects faults of 7.0.1-REL. Every line that 7.0.1-REL accepts in the configuration files still works. `ISSUES.md` has the details of the faults.
 
 ### Upgrade notes from 7.0.1-REL
 
 If you run an older version, read the upgrade notes of 7.0.1-REL first, further down in this file.
+
+#### The installer
+
+- As root, use only the installer of 7.0.2-REL or newer from now on.
+- Run `make show-owners` in the new source tree (`gmake` on illumos). If there is nothing to change, go on with the next part.
+- If it shows a list, follow the steps in [INSTALL](INSTALL) under "Who owns the files" in place of steps 2, 4 and 6 below. They use `make set-owners`, which changes nothing while a process of the user news is running.
+- While news still owns the programs or `/news`, `make install`, `make bininstall` and `make uninstall` as root stop with exit status 1 and do nothing. This replaces step 4 of the upgrade notes of 7.0.1-REL.
+- The installer also stops at an ACL, and at a symbolic link that others than root can change. It names what to correct.
 
 #### Before you upgrade
 
@@ -49,7 +59,7 @@ The history, the spool, the active file, the overview files and the queue files 
 
 1. Take out the crontab and stop the daemons, as in step 2 above.
 2. Take `readeroverstore` and `readeroverdb` out of diablo.config if you have set them. No program of 7.0.1-REL starts with them. If dreaderd used a SQLite overview, first follow the way back in [doverwriter.md](util/doverwriter.md) or [doverstore.md](util/doverstore.md).
-3. Put back the old programs in `dbin`. The scripts in `adm` can stay.
+3. As root, copy the old programs back into `dbin`. Do not use the installer of 7.0.1-REL. Check the owners with `make show-owners` of 7.0.2-REL. The scripts in `adm` can stay.
 4. **Keep the history, the spool and `dqueue` as they are now.** Keep the active file and the overview too, unless the way back from a SQLite overview replaces them. With an old copy of the active file, article numbers would be given out a second time.
 5. Start the daemons, and put in the crontab last.
 
