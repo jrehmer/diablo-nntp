@@ -288,7 +288,8 @@ func TestDnewslinkMarkRestart(t *testing.T) {
 					markWait(t, out, "the articles at the peer", func() bool {
 						p.mu.Lock()
 						defer p.mu.Unlock()
-						return p.seen["check "+strconv.Itoa(total)]+p.seen["takethis "+strconv.Itoa(total)]+p.seen["ihave "+strconv.Itoa(total)] > 0 &&
+						// Wait for the body. The peer may still be sending 335 after IHAVE.
+						return p.seen["takethis "+strconv.Itoa(total)]+p.seen["article "+strconv.Itoa(total)] > 0 &&
 							len(p.taken) == total+1-len(again)
 					})
 					waitMarks(t, s, "rt", orig, want)
@@ -380,7 +381,7 @@ func TestDnewslinkMarkAnswers(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			_, out, _ := markStart(t, s, p, nil)
+			cmd, out, done := markStart(t, s, p, nil)
 			markWait(t, out, "the first answers for all articles", func() bool {
 				l := rcuFeedlog(s)
 				return strings.Count(l, " deferred ") == 2 && strings.Contains(l, "<rt5@e2e.test> bad") && p.has(2, 2) == 1
@@ -396,6 +397,8 @@ func TestDnewslinkMarkAnswers(t *testing.T) {
 				t.Error("setup: the connection was not lost at the second offer of article 6")
 			}
 			waitMarks(t, s, "rt.S00000", orig, c.last)
+			// The log comes before QUIT and close. Wait for the lock to be released.
+			markStop(t, cmd, done, syscall.SIGTERM)
 
 			mu.Lock()
 			batch = true

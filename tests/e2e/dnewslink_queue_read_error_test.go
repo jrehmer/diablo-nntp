@@ -146,6 +146,10 @@ func queueReadMarked(t *testing.T, s *Site, name, queue string, sent int) {
 	}) {
 		t.Errorf("%d of %d lines of %s are marked, want %d (-1: some)", n, strings.Count(queue, "\n"), name, sent)
 	}
+	// marks checks only the original prefix. Nothing appends to these files.
+	if size := len(dnlQueue(t, s, name)); size != len(queue) {
+		t.Errorf("dqueue/%s has %d bytes after the read error, want %d", name, size, len(queue))
+	}
 }
 
 // queueReadInode returns the inode number of the file, as ls -i shows it.
