@@ -11,6 +11,7 @@
 
 Prototype const char *MsgId(const char *s, const char **badmsgid);
 Prototype int MsgIdStrict(const char *s, int len);
+Prototype const char *XrefLocator(const char *xref, const char *group, size_t glen);
 Prototype artno_t OverHeaderArticleNo(const char *r, int len, const char *group, hash_t msgHash);
 Prototype int OverHeaderIsArticle(const char *r, int len, const char *group, artno_t artNo, hash_t msgHash);
 Prototype int OverHeaderHasMsgHash(const char *r, int len, hash_t msgHash);
@@ -308,9 +309,33 @@ readerXrefLine(const char *r, int len, const char **pxv, int *pxlen)
 }
 
 /*
+ * Find the number after "group:" in an unfolded Xref (RFC 5536 3.2.14).
+ * Prefer the first match after a space, as older feeds did.  A duplicate
+ * after a tab must not change the number of an existing overview record.
+ * When no space introduces this group, use its first match after a tab.
+ * The caller decides how to treat an invalid number.
+ */
+const char *
+XrefLocator(const char *xref, const char *group, size_t glen)
+{
+    const char *tab = NULL;
+    const char *p;
+
+    for (p = strpbrk(xref, " \t"); p; p = strpbrk(p + 1, " \t")) {
+	if (strncmp(p + 1, group, glen) == 0 && p[1 + glen] == ':') {
+	    if (*p == ' ')
+		return(p + glen + 2);
+	    if (tab == NULL)
+		tab = p + glen + 2;
+	}
+    }
+    return(tab);
+}
+
+/*
  * xrefNumber() - the number of group's entry in the Xref: value xv[0..xlen),
- *		  found as AssignArticleNo() finds it (after a space,
- *		  "group:", strtoll(); below 1 counts as 1).  Returns 1 and
+ *		  found as AssignArticleNo() finds it, with the old feed's
+ *		  strtoll() reading (below 1 counts as 1).  Returns 1 and
  *		  sets *pn, or 0 if there is no entry for group.  The first
  *		  word is the host, but with an empty one (dreaderd -X '')
  *		  WriteOverview() writes "Xref:  group:n", and the value
@@ -340,15 +365,11 @@ xrefNumber(const char *xv, int xlen, const char *group, artno_t *pn)
 	    found = 1;
 	}
     }
-    for (test = strchr(buf, ' '); !found && test; test = strchr(test, ' ')) {
-	++test;
-	if (strncmp(test, group, glen) == 0 && test[glen] == ':') {
-	    *pn = strtoll(test + glen + 1, NULL, 10);
-	    if (*pn < 1)
-		*pn = 1;
-	    found = 1;
-	    break;
-	}
+    if (!found && (test = XrefLocator(buf, group, glen)) != NULL) {
+	*pn = strtoll(test, NULL, 10);
+	if (*pn < 1)
+	    *pn = 1;
+	found = 1;
     }
     if (buf != sbuf)
 	free(buf);
