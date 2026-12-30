@@ -312,13 +312,27 @@ main(int ac, char **av)
 	case 'B':
 	    if (*ptr == 0)
 		ptr = av[++i];
-	    if ((p = strrchr(ptr, ':')) != NULL) {
-		*p++ = 0;
-		BindPort = p;
-		BindHost = strdup(SanitiseAddr(ptr));
-	    } else {  
-		BindHost = strdup(SanitiseAddr(ptr));
+	    if (ptr == NULL)
+		Usage();
+	    /* A port follows ']' or the only colon in an unbracketed name. */
+	    if (*ptr == '[') {
+		p = strpbrk(ptr + 1, "[]");
+		if (p == NULL || p == ptr + 1 || *p != ']' ||
+		    (p[1] != 0 && p[1] != ':') || strpbrk(p + 1, "[]") != NULL)
+		    Usage();
+		p = (p[1] == ':') ? p + 1 : NULL;
+	    } else {
+		if (strpbrk(ptr, "[]") != NULL)
+		    Usage();
+		p = strchr(ptr, ':');
+		if (p != NULL && strchr(p + 1, ':') != NULL)
+		    p = NULL;
 	    }
+	    if (p != NULL)
+		*p++ = 0;
+	    BindPort = p;
+	    free(BindHost);
+	    BindHost = strdup(SanitiseAddr(ptr));
 	    break;
 	case 'C':
 	    if (*ptr == 0)

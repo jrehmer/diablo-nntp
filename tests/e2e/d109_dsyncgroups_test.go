@@ -25,6 +25,11 @@ func (p dsyncPeer) listen(t *testing.T) int {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return p.serve(t, ln)
+}
+
+func (p dsyncPeer) serve(t *testing.T, ln net.Listener) int {
+	t.Helper()
 	t.Cleanup(func() { ln.Close() })
 	go func() {
 		c, err := ln.Accept()
