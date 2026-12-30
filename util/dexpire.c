@@ -121,6 +121,7 @@ int UnexpireOpt = 0;
 int DoCleanup = 1;
 int TestOpt = 0;
 int UpdateHistory = 0;		/* Do we run the history update */
+static int HistoryReadFailed;	/* this pass */
 char **UnsureParts = NULL;	/* spools with an unclassified entry ... */
 int UnsureCount = 0;		/* ... in this run (all passes) */
 uint16 *ScanFailSpool = NULL;	/* directories that could not be read in */
@@ -474,8 +475,10 @@ CleanAllSpools(void)
     if (UpdateHistory || UnexpireOpt) {
 	int n;
 	printf("DExpire updating history file\n");
+	HistoryReadFailed = 0;
 	n = updateHistory();
-	printf("DExpire history file update complete, %d articles %smarked %sexpired\n",
+	printf("DExpire history file update %s, %d articles %smarked %sexpired\n",
+					HistoryReadFailed ? "incomplete" : "complete",
 					n,
 					NotForReal ? "would be " : "",
 					UnexpireOpt ? "un" : "");
@@ -1535,9 +1538,11 @@ updateHistory(void)
 		}
 	    }
 	}
-	if (n < 0)
+	if (n < 0) {
+	    HistoryReadFailed = 1;
 	    fprintf(stderr, "dexpire: error reading history %s: %s: the records from offset %lld on were not checked\n",
 		HistoryFile, strerror(errno), (long long)npos);
+	}
     }
 
     if (WriteHashesToFileOpt == 1 && DExpOverList != NULL)

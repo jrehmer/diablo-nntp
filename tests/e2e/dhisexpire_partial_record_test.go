@@ -19,7 +19,8 @@ import (
 // most 60 s). At that moment dhisexpire is at the end of the history, which is not marked dead yet.
 // With PARTIAL_TEST_MODE the first record cannot be read past its tenth byte, in the first or in the
 // second pass ("1...", "2..."), or comes in reads of ten bytes ("s..."), or the header that is to be
-// marked dead comes with 4 of its 16 bytes ("h...").
+// marked dead comes with 4 of its 16 bytes ("h..."). With "w..." the write of the dead
+// mark stops after two bytes and its retry gives EIO. Recovery writes work.
 const partialReadSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #include <dlfcn.h>
@@ -50,12 +51,40 @@ hold(void)
 	usleep(10000);
 }
 
+static int history = -1;
+
+ssize_t
+write(int fd, const void *buf, size_t n)
+{
+    static ssize_t (*real)(int, const void *, size_t);
+    static int stage;
+    const char *mode = getenv("PARTIAL_TEST_MODE");
+
+    if (real == NULL)
+	real = (ssize_t (*)(int, const void *, size_t))dlsym(RTLD_NEXT, "write");
+    if (fd == history && mode != NULL && *mode == 'w') {
+	if (stage == 0 && n == 16 && lseek(fd, 0, SEEK_CUR) == 0) {
+	    ssize_t r = real(fd, buf, 2);
+
+	    if (r == 2)
+		stage = 1;
+	    return r;
+	}
+	if (stage == 1) {
+	    stage = 2;
+	    fprintf(stderr, "EIO after two marker bytes\n");
+	    errno = EIO;
+	    return -1;
+	}
+    }
+    return real(fd, buf, n);
+}
+
 ssize_t
 read(int fd, void *buf, size_t n)
 {
     static ssize_t (*real)(int, void *, size_t);
     ssize_t r;
-    static int history = -1;
     static off_t start;
     const char *mode = getenv("PARTIAL_TEST_MODE");
 
@@ -74,7 +103,7 @@ read(int fd, void *buf, size_t n)
 
 	    if (*mode == 'h' && pos == 0 && n == 16)
 		return real(fd, buf, 4);
-	    if (*mode != 'h' && pos >= start && pos < start + RECSIZE) {
+	    if (*mode != 'h' && *mode != 'w' && pos >= start && pos < start + RECSIZE) {
 		if (*mode == 's') {
 		    if (n > 10) {
 			fprintf(stderr, "limited history read to ten bytes\n");
@@ -106,7 +135,7 @@ read(int fd, void *buf, size_t n)
 // header that is not whole, the old history stays in place as it was; reads of ten bytes lose nothing.
 func TestDhisexpirePartialLastRecord(t *testing.T) {
 	so := preloadShim(t, "partial", partialReadSource)
-	for _, mode := range []string{"1st pass error", "2nd pass error", "short reads", "header short"} {
+	for _, mode := range []string{"1st pass error", "2nd pass error", "short reads", "header short", "write error after two bytes"} {
 		t.Run(mode, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true})
 			hist := newHistory(t, s)
@@ -132,6 +161,12 @@ func TestDhisexpirePartialLastRecord(t *testing.T) {
 				want := "Error reading the history file"
 				if mode == "header short" {
 					want = "Unable to read history header"
+				}
+				if mode == "write error after two bytes" {
+					want = "Unable to write history header"
+					if !strings.Contains(out.String(), "EIO after two marker bytes") {
+						t.Fatalf("missed the short write:\n%s", out.String())
+					}
 				}
 				if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(out.String(), want) {
 					t.Fatalf("want exit 1 and %q: %v\n%s", want, err, out.String())

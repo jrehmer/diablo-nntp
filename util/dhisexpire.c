@@ -662,6 +662,10 @@ DoExpire(int fd, int hsize, int rsize)
 		rsignal(SIGTERM, sigDead);
 		if (WriteAll(fd, &hh, sizeof(hh)) < 0) {
 		    perror("historyheadwrite");
+		    /* it can have ended inside the magic, which DoUnDead() refuses */
+		    hh.hmagic = HLIVEMAGIC(&hh);
+		    if (pwrite(fd, &hh, sizeof(hh), 0) != sizeof(hh))
+			perror("Unable to restore the history header");
 		    Fail(NewFileName, "Unable to write history header");
 		}
 		/*

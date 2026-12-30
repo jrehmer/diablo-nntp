@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -100,10 +101,18 @@ func TestHistoryBadPage(t *testing.T) {
 			}
 			before := read()
 			want := before
-			if tc.once && tc.cmd[0] == "dexpire" {
+			if tc.cmd[0] == "dexpire" {
 				s.Run(t, tc.cmd[0], tc.cmd[1:]...)
-				if want = read(); bytes.Equal(want, before) {
+				if want = read(); len(want) != len(before) || bytes.Equal(want, before) {
 					t.Fatal("dexpire marked nothing without the fault")
+				}
+				if !tc.once {
+					// Only the first complete record can be marked.
+					second := len(before) - 2*28
+					copy(want[second:], before[second:])
+					if bytes.Equal(want, before) {
+						t.Fatal("the first record was not marked in the control run")
+					}
 				}
 				if err := os.WriteFile(hist, before, 0644); err != nil {
 					t.Fatal(err)
@@ -124,10 +133,36 @@ func TestHistoryBadPage(t *testing.T) {
 			if c := cmd.ProcessState.ExitCode(); c != tc.code || !strings.Contains(out.String(), tc.says) {
 				t.Errorf("exit status %d, want %d and %q\n%s", c, tc.code, tc.says, out.String())
 			}
-			// dexpire has marked what is in front of a page that stays bad
-			if after := read(); tc.name != "dexpire" && !bytes.Equal(after, want) {
-				t.Errorf("the history is not as expected:\n%x\nwant\n%x", after[len(after)-3*28:], want[len(want)-3*28:])
+			if tc.name == "dexpire" {
+				offset := "from offset " + strconv.Itoa(len(before)-2*28) + " on"
+				if !strings.Contains(out.String(), offset) || !strings.Contains(out.String(), "history file update incomplete") ||
+					strings.Contains(out.String(), "history file update complete") {
+					t.Errorf("want an incomplete scan %s:\n%s", offset, out.String())
+				}
+			}
+			if after := read(); !bytes.Equal(after, want) {
+				t.Errorf("unexpected history (%d bytes, expected %d) after %s", len(after), len(want), tc.name)
 			}
 		})
 	}
+	t.Run("refeed queue after a short read", func(t *testing.T) {
+		s := NewSite(t, SiteOptions{Newsfeeds: OutNewsfeeds})
+		s.Inject(t, "e2e.test", 3)
+		want := s.waitQueue(t, OutLabel, 3)
+		st, err := os.Stat(filepath.Join(s.Dir, "dhistory"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mark := filepath.Join(t.TempDir(), "mark")
+		env := []string{lockFaultEnv(so), "SHIM_MARK=" + mark, "BADPAGE_FILE=/dhistory",
+			"BADPAGE_AT=" + strconv.FormatInt(st.Size()-2*28+10, 10), "BADPAGE_ONCE=1"}
+		_, in, out, done := histCmd(t, s, env, "dspoolrefeed", "-o", "dqueue/refeed", "dhistory")
+		in.Close()
+		if err := <-done; err != nil || len(shimMarked(mark, "bad page")) == 0 {
+			t.Fatalf("expected a short read followed by success: %v\n%s", err, out.String())
+		}
+		if got := refeedLines(t, s, "dqueue/refeed"); !slices.Equal(sorted(got), sorted(want)) {
+			t.Errorf("refeed queue %q, want %q", got, want)
+		}
+	})
 }
