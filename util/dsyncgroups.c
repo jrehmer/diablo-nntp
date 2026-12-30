@@ -17,6 +17,7 @@ typedef struct Group {
     int		gr_State;
     artno_t	gr_StartNo;
     artno_t	gr_StartDiff;
+    artno_t	gr_Range;	/* remote high minus low for -NR */
     artno_t	gr_EndNo;
     artno_t	gr_EndDiff;	/* article numbers are 64 bit: so is a difference */
     artno_t	gr_SynNo;
@@ -35,6 +36,7 @@ typedef struct Group {
 #define GRF_SYNNO	0x0010
 #define GRF_LMTS	0x0020	/* last modified time stamp */
 #define GRF_CTS		0x0040	/* creation time stamp */
+#define GRF_RANGE	0x0080	/* calculate NB under the record lock */
 #define GRF_BADNUM	0x0100	/* local record with a number out of range */
 #define GRF_FROMLOCAL	0x0800
 #define GRF_NEW		0x1000
@@ -88,6 +90,7 @@ int CommandResponse(const char *cmd, char **pres);
 int hash(const char *str);
 int SetField(char **pptr, const char *str);
 static void CreateNewGroup(Group *group, int nowt);
+static int UpdateField(Group *group, const char *tok, const char *data, int up);
 static int ReadListLine(char *buf, int size, int *plen);
 
 /*
@@ -240,6 +243,80 @@ CreateNewGroup(Group *group, int nowt)
     free(rec);
     free(vb);
     free(enc);
+}
+
+/*
+ * Write one field of a group that was there at the scan.  That was before the
+ * lists were read, so look at the record again and keep it locked through the
+ * write: a group that was removed since is not made again with this one
+ * field, and with up set (-NX, -XX) a number that is higher by now stays.
+ * Nothing is printed under the lock (D-315).  Returns 0 if the field was
+ * written (with -z: would be), -1 if not.
+ */
+static int
+UpdateField(Group *group, const char *tok, const char *data, int up)
+{
+    const char *rec;
+    int recLen;
+
+    rec = KPDBReadRecord(KDBActive, group->gr_GroupName, KP_LOCK, &recLen);
+    if (rec == NULL) {
+	printf(": removed meanwhile, not updated");
+	group->gr_State = 0;		/* nor are the other fields */
+	return(-1);
+    }
+    if (up && strtoll(KPDBGetField(rec, recLen, tok, NULL, "-1"), NULL, 10) >
+						strtoll(data, NULL, 10)) {
+	KPDBUnlock(KDBActive, rec);
+	return(-1);
+    }
+    if (!ForReal) {
+	KPDBUnlock(KDBActive, rec);
+	return(0);
+    }
+    /* Readers inspect S directly for the leading alias marker. */
+    if (strcmp(tok, "S") == 0 && data[0] == '=' && ValidGroupName(data + 1) >= 0)
+	KPDBWrite(KDBActive, group->gr_GroupName, tok, data, KP_UNLOCK);
+    else
+	KPDBWriteEncode(KDBActive, group->gr_GroupName, tok, data, KP_UNLOCK);
+    return(0);
+}
+
+/*
+ * Even if the range matched at the scan, articles may have arrived or
+ * expired since.  Return 1 only when NB moves, and never undo expiry.
+ */
+static int
+UpdateRange(Group *group)
+{
+    int len;
+    const char *rec = KPDBReadRecord(KDBActive, group->gr_GroupName, KP_LOCK, &len);
+    artno_t low, high, target;
+
+    if (rec == NULL)
+	return(0);
+    low = strtoll(KPDBGetField(rec, len, "NB", NULL, "-1"), NULL, 10);
+    high = strtoll(KPDBGetField(rec, len, "NE", NULL, "-1"), NULL, 10);
+    /* A combined -NXR can also raise NE in this run. */
+    if (SyncArtNumbersEndOpt == 2 && group->gr_EndNo > high)
+	high = group->gr_EndNo;
+    if (low < 0 || high < low || high > DSYNC_ARTNO_MAX ||
+	    high - group->gr_Range <= low) {
+	KPDBUnlock(KDBActive, rec);
+	return(0);
+    }
+    target = high - group->gr_Range;
+    group->gr_StartNo = target;
+    group->gr_StartDiff = target - low;
+    if (ForReal) {
+	char buf[32];
+
+	snprintf(buf, sizeof(buf), "%010lld", (long long)target);
+	KPDBWriteEncode(KDBActive, group->gr_GroupName, "NB", buf, KP_UNLOCK);
+    } else {
+	KPDBUnlock(KDBActive, rec);
+    }
+    return(1);
 }
 
 void
@@ -968,7 +1045,11 @@ main(int ac, char **av)
 		    printf("Deleting %s\n", group->gr_GroupName);
 		    if (ForReal)
 			KPDBDelete(KDBActive, group->gr_GroupName);
-		} else if (group->gr_State & (GRF_MODIFIED | GRF_NEW)) {
+		} else if (group->gr_State & (GRF_MODIFIED | GRF_NEW | GRF_RANGE)) {
+		    int moved = (group->gr_State & GRF_RANGE) && UpdateRange(group);
+
+		    if (!moved && !(group->gr_State & (GRF_MODIFIED | GRF_NEW)))
+			continue;
 		    if (group->gr_State & GRF_NEW) {
 			const char *why = NULL;
 
@@ -987,33 +1068,27 @@ main(int ac, char **av)
 		    }
 		    printf("Updating %s", group->gr_GroupName);
 		    if (group->gr_State & GRF_DESCRIPTION) {
-			if (ForReal)
-			    KPDBWriteEncode(KDBActive, group->gr_GroupName, "GD", group->gr_Description, 0);
-			if (VerboseOpt)
+			if (UpdateField(group, "GD", group->gr_Description, 0) == 0 && VerboseOpt)
 			    printf(" desc='%s'", group->gr_Description);
 		    }
+		    if (moved && VerboseOpt)
+			printf(" NB=%010lld(%+lld)", (long long)group->gr_StartNo, group->gr_StartDiff);
 		    if (group->gr_State & GRF_STARTNO) {
 			char startBuf[32];
 			snprintf(startBuf, sizeof(startBuf), "%010lld", (long long)group->gr_StartNo);
-			if (ForReal)
-			    KPDBWriteEncode(KDBActive, group->gr_GroupName, "NB", startBuf, 0);
-			if (VerboseOpt)
+			if (UpdateField(group, "NB", startBuf, 0) == 0 && VerboseOpt)
 			    printf(" NB=%s(%+lld)", startBuf, group->gr_StartDiff);
 		    }
 		    if (group->gr_State & GRF_ENDNO) {
 			char endBuf[32];
 			snprintf(endBuf, sizeof(endBuf), "%010lld", (long long)group->gr_EndNo);
-			if (ForReal)
-			    KPDBWriteEncode(KDBActive, group->gr_GroupName, "NE", endBuf, 0);
-			if (VerboseOpt)
+			if (UpdateField(group, "NE", endBuf, SyncArtNumbersEndOpt == 2) == 0 && VerboseOpt)
 			    printf(" NE=%s(%+lld)", endBuf, group->gr_EndDiff);
 		    }
 		    if (group->gr_State & GRF_SYNNO) {
 			char synBuf[32];
 			snprintf(synBuf, sizeof(synBuf), "%010lld", (long long)group->gr_SynNo);
-			if (ForReal)
-			    KPDBWriteEncode(KDBActive, group->gr_GroupName, "NX", synBuf, 0);
-			if (VerboseOpt)
+			if (UpdateField(group, "NX", synBuf, SyncArtNumbersSynOpt == 2) == 0 && VerboseOpt)
 			    printf(" NX=%s(%+lld)", synBuf, group->gr_SynDiff);
 		    }
 		    if (group->gr_State & GRF_CTS) {
@@ -1033,14 +1108,7 @@ main(int ac, char **av)
 			    printf(" LMTS=%s", lmtsBuf);
 		    }
 		    if (group->gr_Flags && group->gr_State & GRF_FLAGS) {
-			if (ForReal) {
-			    if (group->gr_Flags[0] == '=' &&
-				    ValidGroupName(group->gr_Flags + 1) >= 0)
-				KPDBWrite(KDBActive, group->gr_GroupName, "S", group->gr_Flags, 0);
-			    else
-				KPDBWriteEncode(KDBActive, group->gr_GroupName, "S", group->gr_Flags, 0);
-			}
-			if (VerboseOpt)
+			if (UpdateField(group, "S", group->gr_Flags, 0) == 0 && VerboseOpt)
 			    printf(" S=%s",
 				(group->gr_Flags ? group->gr_Flags : "y"));
 		    }
@@ -1237,10 +1305,11 @@ EnterGroup(int pass, const char *groupName, artno_t begNo, artno_t endNo, artno_
 		    perc = group->gr_SynDiff * 100 / base;
 		    if (SyncArtNumbersMaxPerc &&
 				(group->gr_SynDiff > 0) &&
-				(perc > SyncArtNumbersMaxPerc))
+				(perc > SyncArtNumbersMaxPerc)) {
 			group->gr_SynDiff = SyncArtNumbersMaxPerc * base / 100;
-		    if (group->gr_SynDiff == 0)
-			group->gr_SynDiff = 1;
+			if (group->gr_SynDiff == 0)	/* -P of a small number */
+			    group->gr_SynDiff = 1;
+		    }
 		    nv = base + group->gr_SynDiff;
 		    if (nv < 0 || nv > DSYNC_ARTNO_MAX) {
 			/* -n took it out of range: refused as such a remote number */
@@ -1275,10 +1344,11 @@ EnterGroup(int pass, const char *groupName, artno_t begNo, artno_t endNo, artno_
 		    perc = group->gr_EndDiff * 100 / base;
 		    if (SyncArtNumbersMaxPerc &&
 				(group->gr_EndDiff > 0) &&
-				(perc > SyncArtNumbersMaxPerc))
+				(perc > SyncArtNumbersMaxPerc)) {
 			group->gr_EndDiff = SyncArtNumbersMaxPerc * base / 100;
-		    if (group->gr_EndDiff == 0)
-			group->gr_EndDiff = 1;
+			if (group->gr_EndDiff == 0)	/* -P of a small number */
+			    group->gr_EndDiff = 1;
+		    }
 		    nv = base + group->gr_EndDiff;
 		    if (nv < 0 || nv > DSYNC_ARTNO_MAX) {
 			/* -n took it out of range: refused as such a remote number */
@@ -1297,8 +1367,12 @@ EnterGroup(int pass, const char *groupName, artno_t begNo, artno_t endNo, artno_
     if (begNo >= 0) {
 	if (pass == 1) {
 	    group->gr_StartNo = begNo;
+	} else if (SyncArtNumbersRange && endNo > 0 &&
+		SyncArtNumbersEndOpt != 1 && (group->gr_State & GRF_FROMLOCAL)) {
+	    group->gr_Range = endNo > begNo ? endNo - begNo : 0;
+	    group->gr_State |= GRF_RANGE;
 	} else if (SyncArtNumbersBegOpt ||
-	    (SyncArtNumbersRange && (group->gr_State & GRF_ENDNO) && endNo > 0)
+	    (SyncArtNumbersRange && endNo > 0 && SyncArtNumbersEndOpt)
 	) {
 	    if (SyncArtNumbersRange) {
 		/*
