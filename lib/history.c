@@ -40,6 +40,7 @@ Prototype int HistoryClose(void);
 Prototype void HistoryCloseReplaced(void);
 Prototype int HistoryShareLock(int fd, const char *fileName);
 Prototype int HistoryReadAt(int fd, void *buf, size_t len, off_t offset);
+Prototype ssize_t HistoryReadRecords(int fd, void *buf, size_t len, int rsize);
 Prototype int HistoryLookup(const char *msgid, History *h);
 Prototype int HistoryLookupByHash(hash_t hv, History *h);
 Prototype HistIndex HistoryPosLookupByHash(hash_t hv, History *h);
@@ -128,6 +129,34 @@ HistoryReadAt(int fd, void *buf, size_t len, off_t offset)
 	}
     }
     return(0);
+}
+
+/*
+ * read() for whole records of rsize bytes: 0 is the end of the file, -1 an
+ * error.  One read() can end inside a record, before a page that cannot be
+ * read or in a record that is being written: only the next one tells which.
+ * A part at the end of the file stays unread, the next call begins with it.
+ */
+ssize_t
+HistoryReadRecords(int fd, void *buf, size_t len, int rsize)
+{
+    size_t have = 0;
+    int part;
+
+    while (have < (size_t)rsize) {
+	ssize_t n = read(fd, (char *)buf + have, len - have);
+
+	if (n > 0)
+	    have += n;
+	else if (n == 0)
+	    break;
+	else if (errno != EINTR)
+	    return(-1);
+    }
+    part = have % rsize;
+    if (part != 0 && lseek(fd, -(off_t)part, SEEK_CUR) < 0)
+	return(-1);
+    return(have - part);
 }
 
 /* An incomplete history write cannot safely be treated as success. */

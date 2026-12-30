@@ -12,8 +12,8 @@
 int TraceMode = 0;
 int DNPOpt = 0;
 int FOpt = 0;
-int FCount = 0;
-int StartOff = 0;
+long FCount = 0;
+long StartOff = 0;
 int LineModeOpt = 0;
 int VerboseOpt = 0;
 int QuietOpt = 0;
@@ -381,12 +381,13 @@ DumpQuick(int fd, int hsize, int rsize)
     if (StartOff)
 	seekpos = lseek(fd, StartOff, 0);
     else if (FOpt || FCount) {
-	seekpos = lseek(fd, -FCount * rsize, 2);
-	/* the file can end inside a record, or have fewer: start at one */
-	if (seekpos < (off_t)HOffset)
-	    seekpos = lseek(fd, HOffset, 0);
-	else
-	    seekpos = lseek(fd, -((seekpos - (off_t)HOffset) % rsize), 1);
+	/* whole records from the first one on, as a plain dump has them */
+	off_t first = (off_t)HOffset + (HistoryVersion > 1 ? rsize : 0);
+	off_t records = (lseek(fd, 0, 2) - first) / rsize;
+
+	if (records > FCount)
+	    first += (records - FCount) * rsize;
+	seekpos = lseek(fd, first, 0);
     } else
 	if (HistoryVersion > 1)
 	    seekpos = lseek(fd, (off_t)hsize * sizeof(HistIndex) + (off_t)rsize, 1);
@@ -419,16 +420,9 @@ DumpQuick(int fd, int hsize, int rsize)
 				totalentries, rsize);
 
 top:
-    while ((n = read(fd, hbuf, hlen)) > 0) {
+    while ((n = HistoryReadRecords(fd, hbuf, hlen, rsize)) > 0) {
 
-	/*
-	 * A read can end inside a record that is being written: read that
-	 * record again, or all later ones would be read from the wrong place.
-	 */
-	if (n % rsize != 0)
-	    lseek(fd, -(off_t)(n % rsize), 1);
-	if ((n /= rsize) == 0)
-	    break;
+	n /= rsize;
 	gmt = time(NULL) / 60;
 
 	for (i = 0; i < n; ++i) {
