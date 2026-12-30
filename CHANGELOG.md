@@ -53,7 +53,7 @@ The history, the spool, the active file, the overview files and the queue files 
 4. **Keep the history, the spool and `dqueue` as they are now.** Keep the active file and the overview too, unless the way back from a SQLite overview replaces them. With an old copy of the active file, article numbers would be given out a second time.
 5. Start the daemons, and put in the crontab last.
 
-`maxstream` above 16 counts as 16 again. With `hsize 512m` on Linux, dhisexpire fails again.
+`maxstream` above 16 counts as 16 again. With `hsize 512m` on Linux, dhisexpire fails again. **On ZFS, run dexpire of 7.0.1-REL with `-s4`, as the sample `hourly.expire` does.** Without `-s` or `-z`, `minfree` can delete all directories of a spool but the newest.
 
 ### Fixed
 
@@ -72,6 +72,7 @@ The upgrade notes above have the other fixes.
 
 - `dexpire` says when it could not read the history to its end. After a passing read error, `dexpire` and `dspoolrefeed` go on at the right record.
 - `hsize 512m` on Linux: `dhisexpire`, `diload -f` and `diloadfromspool -f` work.
+- `dexpire` on ZFS, without `-s` or `-z`: `minfree` no longer deletes almost the whole spool when a few directories are enough.
 - `dexpirecache -f` takes numbers above 2147483647 on 64-bit systems.
 - `didump`, `dhisctl` and `dhisbench` give the right results, also with a large `hsize`.
 
