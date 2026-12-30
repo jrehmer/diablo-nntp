@@ -1,0 +1,1 @@
+- `dexpirecache -f` on FreeBSD: a file system where root has written into the reserve (`df` shows a negative number for "Avail") counts as full. Before, dexpirecache said "No need to expire cache" and removed nothing. On all 64-bit systems a number above 2147483647 for `-f` works now; before, it could be taken as less than 0, and nothing was removed (D-752).

@@ -626,6 +626,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-704](#d-704-the-runner-of-the-e2e-suite-passes-when-its-plan-of-the-tests-fails) | Low | The runner of the e2e suite passes when its plan of the tests fails | fixed (this PR) |
 | [D-696](#d-696-dspoolout-replaces-an-unsent-queue-file-when-the-sequence-file-is-lost-or-old) | Medium | dspoolout replaces an unsent queue file when the sequence file is lost or old | fixed (this PR) |
 | [D-702](#d-702-dexpire-removes-nothing-on-a-freebsd-disk-that-is-more-than-full) | Medium | dexpire removes nothing on a FreeBSD disk that is more than full | fixed (this PR) |
+| [D-752](#d-752-dexpirecache--f-removes-nothing-on-a-freebsd-disk-that-is-more-than-full) | Medium | dexpirecache -f removes nothing on a FreeBSD disk that is more than full | fixed (this PR) |
 | [D-703](#d-703-diablo-stands-still-while-the-dumphist-program-runs) | Medium | diablo stands still while the dumphist program runs | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
@@ -3695,6 +3696,12 @@ On FreeBSD `statfs()` gives the free blocks for users (`f_bavail`) as a signed n
 Triggering input: a spool on a UFS file system that a root process writes to as well (syslog, cron), and that is full. Who: nobody on purpose, the feed fills the disk. Effect: every run of dexpire removes nothing for `minfree` just when it is needed most, and the feeder refuses articles until the admin makes room by hand. Crash: none. On Linux, NetBSD and illumos the number is unsigned. Effort: S.
 Fixed (this PR): the negative number is used as it is, so the space that is missing counts too where dexpire works out the free space itself (`expiremethod dirsize`, `maxsize`, `-z`, `-n`). Unknown has a value of its own, and `-v` says "unknown".
 Tests: the cases `space_negative` and `space_negative_dirsize`, on FreeBSD only, and `space_unknown` in `TestDexpireMinFreeFilesNoInodeCount`.
+
+### D-752 dexpirecache -f removes nothing on a FreeBSD disk that is more than full
+On FreeBSD `statfs()` gives the free blocks for users (`f_bavail`) as a signed number, and on UFS it goes below 0 once root has written into the reserve of the file system (`df` shows a negative "Avail"). `util/dexpirecache.c:721` at main d89f4fc52 multiplied it by an unsigned block size and got a huge number: "No need to expire cache". dexpire has a fault of the same kind (D-702).
+Triggering input: `dexpirecache -f` with the cache on a UFS file system that a root process writes to as well (syslog, cron), and that is full. Who: nobody on purpose, the feed or the readers fill the disk. Effect: nothing is removed just when it is needed most. Crash: none. On Linux, NetBSD and illumos the number is unsigned. Effort: S.
+Fixed (this PR): with `-f` the space that is missing counts in addition. Without `-f` the free space has no effect. A `-f` above 2147483647 works now where `long` has 64 bits: before, it was cut to an `int`, and `-f 3000000000` did nothing.
+Tests: the cases `space_negative` to `space_negative_no_limit` in `TestDexpirecacheNoInodeCount`, on FreeBSD only.
 
 ### D-703 diablo stands still while the dumphist program runs
 `dicmd dumphist` runs the program of `path_dumphist`, which copies the history. `DoCommand()` (`util/diablo.c:5750` at main d89f4fc52) ran it with `system()` in the main process. Until the copy was done, no peer was accepted, no pipe of a session was read and dicmd got no answer. A session blocks when its pipe to the main process is full, after some hundred articles.
