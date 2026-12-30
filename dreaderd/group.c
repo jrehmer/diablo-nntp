@@ -624,6 +624,7 @@ NNFeedOverview(Connection *conn)
 	int skipped = 0;	/* groups skipped for a long name (D-334) */
 	int numbered = 0;	/* groups that gave the article a number,
 				   or would but for a long name */
+	int overviewLen = (conn->co_Flags & COF_WASCONTROL) ? (int)(line - art) : artLen;
 	int large = 0;		/* the record would be too long to be read */
 
 
@@ -709,7 +710,7 @@ NNFeedOverview(Connection *conn)
 	     * a repeat of a group skipped for its long name (LongBase).
 	     */
 	    if (!ArtNumAssigned(ANABase, group) && !ArtNumAssigned(LongBase, group) &&
-		AssignArticleNo(conn, &ANABase, group, xref, appr, art, artLen, msgid) == OVER_SKIPPED_LONG) {
+		AssignArticleNo(conn, &ANABase, group, xref, appr, art, overviewLen, msgid) == OVER_SKIPPED_LONG) {
 		ArtNumAss *an = zalloc(&conn->co_MemPool, sizeof(ArtNumAss));
 
 		an->an_Next = LongBase;
@@ -742,7 +743,7 @@ NNFeedOverview(Connection *conn)
 	 */
 	if (ANABase != NULL && DOpts.ReaderXOverMode == 1) {
 	    ArtNumAss *an;
-	    long long recLen = (conn->co_Flags & COF_WASCONTROL) ? line - art : artLen;
+	    long long recLen = overviewLen;
 
 	    if (xref == NULL) {
 		recLen += strlen("Xref: \r\n") +
@@ -882,8 +883,8 @@ NNFeedOverview(Connection *conn)
 	     * RFC 4644 section 2.5, 439).  A crosspost with a group written
 	     * is taken (235/239).  A group whose over file name is too long
 	     * got no number in pass 1; the numbers given to groups whose data
-	     * file name was too long in pass 2 stay used, and so do those of
-	     * an article whose record would be too long (large).
+	     * file name was too long in pass 2 stay used, as do numbers from
+	     * the feeder or assigned before adding Xref made the record too long.
 	     */
 	    const char *why = large ? "headers too large for overview" :
 		"group name too long for overview";
@@ -1155,8 +1156,6 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
 	KPDBUnlock(KDBActive, rec);
 	goto assigned;
     }
-    if (foundXRef == 0)
-	artNo = activeArtEnd + 1;
 
     /*
      * D-334: a group whose over file name is too long for the reader
@@ -1170,6 +1169,18 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
 	return(OVER_SKIPPED_LONG);
     }
 
+    if (!foundXRef) {
+	/*
+	 * D-671: keep the group for the usual refusal, but do not use
+	 * a local number if the record is too large even without Xref.
+	 * NNFeedOverview checks the final size before writing the record.
+	 */
+	if (DOpts.ReaderXOverMode == 1 && artLen > OVER_HMAPSIZE / 2) {
+	    KPDBUnlock(KDBActive, rec);
+	    goto assigned;
+	}
+	artNo = activeArtEnd + 1;
+    }
     if (artNo < 1)
 	artNo = 1;
 

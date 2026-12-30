@@ -1,0 +1,1 @@
+- A reader that assigns its own article numbers no longer uses one when the overview record is already too large before adding Xref. This keeps older articles in a full group readable after such refusals.
