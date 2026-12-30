@@ -1,0 +1,1 @@
+- dsyncgroups: `-B ::1` and `-B '[::1]'` now connect from the IPv6 loopback address. Previously dsyncgroups took the last part of an IPv6 address for a port. To specify a local port with IPv6, put the address in brackets and the port after them, as in `-B '[::1]:8000'`.
