@@ -1,1 +1,0 @@
-- `dexpire` on FreeBSD: a file system where root has written into the reserve (`df` shows a negative number for "Avail") counts as full, so `minfree` expires there. Before, dexpire took the free space as unknown and removed nothing for `minfree` (D-702).

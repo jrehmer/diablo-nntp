@@ -1,1 +1,0 @@
-- `doverstore.py convert` no longer waits for the disk after each group. It syncs the finished snapshot before publishing it (D-695).

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -130,6 +131,11 @@ statfs64(const char *path, struct statfs64 *st)
 //   - space_negative (D-702): minfree 1m and -1000 blocks available, as UFS on FreeBSD reports
 //     once root has written into the reserve: the disk is full, all but the newest go. Fails
 //     before that fix: the free space was taken as unknown and nothing was removed.
+//   - space_late (D-755): minfree 3m and a file system that does not show freed space yet, as
+//     ZFS for some seconds: the three oldest directories are enough. The first has a hole of 2
+//     MiB, which takes no space on the disk (as data that compresses well), the next two 2 MiB
+//     each that do. Where a hole counts like data (tmpfs of NetBSD), two are enough. Fails
+//     before that fix: all but the newest were removed.
 func TestDexpireMinFreeFilesNoInodeCount(t *testing.T) {
 	so := preloadShim(t, "statfszero", statfsZeroSource)
 	for _, tc := range []struct {
@@ -145,17 +151,18 @@ func TestDexpireMinFreeFilesNoInodeCount(t *testing.T) {
 		{"space_negative", "    minfree 1m\n", "-1000", 4, false},
 		// 4000 KiB are missing: 2 MiB for each directory make 1 MiB free after three
 		{"space_negative_dirsize", "    minfree 1m\n    expiremethod dirsize\n", "-1000", 3, false},
+		{"space_late", "    minfree 3m\n", "0", 3, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if strings.HasPrefix(tc.bavail, "-") && runtime.GOOS != "freebsd" {
 				t.Skip("shown on FreeBSD only, where f_bavail is signed")
 			}
 			body, args := []byte("article\n"), []string{"-a", "-h0", "-v"}
-			if tc.name == "space_negative_dirsize" {
-				body, args = make([]byte, 2<<20), append(args, "-O")
+			if tc.name == "space_negative_dirsize" || tc.name == "space_late" {
+				body, args = randBytes(2<<20, 1), append(args, "-O")
 			}
 			now := time.Now().Unix() / 60
-			var dirs []string // oldest first; the last one is the newest
+			var dirs, files []string // oldest first; the last one is the newest
 			s := NewSite(t, SiteOptions{
 				NoStart:  true,
 				SpoolCtl: "spool 00\n" + tc.limits + "end\nmetaspool m\n    spool 00\nend\nexpire * m\n",
@@ -166,13 +173,23 @@ func TestDexpireMinFreeFilesNoInodeCount(t *testing.T) {
 						if err := os.MkdirAll(d, 0o755); err != nil {
 							tb.Fatal(err)
 						}
-						if err := os.WriteFile(filepath.Join(d, "B.0001"), body, 0o644); err != nil {
+						f, data := filepath.Join(d, "B.0001"), body
+						if tc.name == "space_late" && len(dirs) == 0 {
+							data = nil
+						}
+						if err := errors.Join(os.WriteFile(f, data, 0o644), os.Truncate(f, int64(len(body)))); err != nil {
 							tb.Fatal(err)
 						}
-						dirs = append(dirs, d)
+						dirs, files = append(dirs, d), append(files, f)
 					}
 				},
 			})
+			if tc.name == "space_late" {
+				// ZFS counts the blocks of a new file late as well
+				if b := dexpirecacheBlocks(t, files); b[0] >= b[1] {
+					tc.removed = 2 // the hole counts like data here
+				}
+			}
 			mark := filepath.Join(t.TempDir(), "statfs")
 			env := []string{lockFaultEnv(so), "STATFSZERO_MARK=" + mark}
 			if tc.bavail != "" {

@@ -1,1 +1,0 @@
-- `diablo`: `dicmd dumphist` no longer stops the feeder while the dumphist program runs; `dicmd dumphist`, `pause` and `exit` still wait for its end. A second `dicmd dumphist` meanwhile makes no copy: it is answered "400 dumphist is already running", and `adm/histbackup` exits with 1. For a copy that has every article, give `dicmd pause` first (D-703).
