@@ -122,6 +122,35 @@ func TestHostCacheDiabloHostsUnreadable(t *testing.T) {
 	}
 }
 
+// TestHostCacheDiabloHostsUnreadableRunning (D-730): a diablo that runs already says that it cannot
+// read diablo.hosts and goes on with the old host cache. diablo.hosts is a directory: it opens,
+// and then the read fails, for root too. Fails on main: the host was gone from the cache.
+func TestHostCacheDiabloHostsUnreadableRunning(t *testing.T) {
+	if !dirReadFails(t) {
+		t.Skip("read() of a directory works here, so it gives no read error")
+	}
+	s := NewSite(t, SiteOptions{Files: map[string]string{"diablo.hosts": "127.0.0.9 peer\n"}})
+	testkit.WaitFor(t, 20*time.Second, "the host in the cache", func() bool {
+		return strings.Contains(s.Run(t, "dprimehostcache", "-dump"), "127.0.0.9 label=peer")
+	})
+	time.Sleep(1100 * time.Millisecond) // a later mtime than that of the cache
+	hosts := filepath.Join(s.Dir, "diablo.hosts")
+	if err := os.Remove(hosts); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(hosts, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WaitFor(t, 40*time.Second, "the rebuild that fails", func() bool {
+		return strings.Contains(generalLog(s), hosts+": ")
+	})
+	if dump := s.Run(t, "dprimehostcache", "-dump"); !strings.Contains(dump, "127.0.0.9 label=peer") {
+		t.Errorf("the host is gone from the cache:\n%s", dump)
+	}
+	p := s.dialFrom(t, "127.0.0.9")
+	p.ExpectCmd(205, "QUIT")
+}
+
 // hcHoldLock takes the lock of the host cache rebuild, as a running dprimehostcache holds
 // it, and returns the function that releases it.
 func hcHoldLock(tb testing.TB, s *Site) func() {

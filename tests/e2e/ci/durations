@@ -977,6 +977,7 @@ TestHistoryWriterWaitsForCreator 0.03
 TestHostCacheClockSetBack 5.79
 TestHostCacheDiabloHostsForms 0.01
 TestHostCacheDiabloHostsUnreadable 0.01
+TestHostCacheDiabloHostsUnreadableRunning 12.00
 TestHostCacheDNSFailureAfterFreshLookup 11.16
 TestHostCacheDNSFailureKeepsPeers 67.44
 TestHostCacheDNSFailureNoDuplicates 27.27
