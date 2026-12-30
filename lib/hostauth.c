@@ -286,7 +286,7 @@ convHost(char *host, HostAccess *HA, FILE *fo)
 		PatLibExpand(DNewsfeedsPat), (int)sizeof(HA->entry) - 1, host);
 	return(0);
     }
-    strcpy(HA->entry, host);
+    diablo_strlcpy(HA->entry, host, sizeof(HA->entry), sizeof(HA->entry));
     HA->addrst[0] = 0;
 
     /*
