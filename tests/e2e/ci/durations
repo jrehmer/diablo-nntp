@@ -58,6 +58,8 @@ TestAdmRotConfigErrors 0.07
 TestAdmRotKeepLowered 0.44
 TestAdmRotMethods 0.32
 TestAdmRotSample 0.04
+TestArchiveSampleFeeder 0.05
+TestArchiveSampleReader 2.22
 TestArticleTypeBase64FlowedReply 0.00
 TestArticleTypeBodyMimeLiterals 0.06
 TestArticleTypeReviewSamples 0.06
