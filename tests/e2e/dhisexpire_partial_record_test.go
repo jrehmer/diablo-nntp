@@ -123,6 +123,15 @@ read(int fd, void *buf, size_t n)
 	hold();
     return r;
 }
+
+#ifdef __GLIBC__	/* the name that a build with _FORTIFY_SOURCE calls */
+ssize_t
+__read_chk(int fd, void *buf, size_t n, size_t size)
+{
+    (void)size;
+    return read(fd, buf, n);
+}
+#endif
 `
 
 // TestDhisexpirePartialLastRecord: a history of three records ends inside the third one when

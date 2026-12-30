@@ -273,7 +273,9 @@ func TestInstallOwners(t *testing.T) {
 		}
 		sameOwners(t, c.mode, before, owners(t, home))
 	}
-	if out, code := installAs(t, "set-owners", home, "news", "daemon"); code != 1 || !strings.Contains(out, "INSTALL_GROUP is daemon.  ") {
+	if _, err := user.LookupGroup("daemon"); err != nil {
+		t.Log(err) // openSUSE 15 does not have it
+	} else if out, code := installAs(t, "set-owners", home, "news", "daemon"); code != 1 || !strings.Contains(out, "INSTALL_GROUP is daemon.  ") {
 		t.Errorf("set-owners with a group news is not in: exit %d\n%s", code, out)
 	}
 	sameOwners(t, "set-owners with another group", before, owners(t, home))
