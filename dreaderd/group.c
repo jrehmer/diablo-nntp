@@ -409,6 +409,55 @@ OverCacheLimit(void)
     return(OvCacheMax);
 }
 
+/* The feed requires a complete positive decimal article number. */
+static artno_t
+XrefArticleNumber(const char *number)
+{
+    char *end;
+    artno_t parsed;
+
+    if (number == NULL || *number < '0' || *number > '9')
+	return(0);
+    errno = 0;
+    parsed = strtoll(number, &end, 10);
+    if (errno == ERANGE || parsed <= 0 ||
+	    (*end != ' ' && *end != '\t' && *end != 0))
+	return(0);
+    return(parsed);
+}
+
+/*
+ * A repeated Xref must contain at least one group:number to replace the
+ * previous field.  Work on the unfolded copy, skipping the host.  Group
+ * names can contain colons, so the last colon in a word starts the number.
+ */
+static int
+XrefHasLocation(char *value)
+{
+    char *p = value + strcspn(value, " \t");
+
+    while (*p) {
+	char *group;
+	char *colon = NULL;
+
+	p += strspn(p, " \t");
+	for (group = p; *p && *p != ' ' && *p != '\t'; ++p) {
+	    if (*p == ':')
+		colon = p;
+	}
+	if (colon && XrefArticleNumber(colon + 1)) {
+	    int valid;
+
+	    *colon = 0;
+	    valid = ValidGroupName(group);
+	    *colon = ':';
+	    if (valid == 0)
+		return(1);
+	}
+    }
+    return(0);
+}
+
 void
 NNFeedOverview(Connection *conn)
 {
@@ -518,10 +567,10 @@ NNFeedOverview(Connection *conn)
 
 	    /*
 	     * ValidXRef lets a host alone through in case a continuation
-	     * follows.  If there is no location, drop this field here so
-	     * it cannot hide a previous Xref in the feed or stored header.
+	     * follows.  Drop a host alone and any repeated field without
+	     * a location from both the feed and the stored header.
 	     */
-	    if (strpbrk(value, " \t") == NULL) {
+	    if (strpbrk(value, " \t") == NULL || (xref && !XrefHasLocation(value))) {
 		zfreeStr(&conn->co_MemPool, &value);
 		dropped += l + 1;
 		continue;
@@ -545,6 +594,9 @@ NNFeedOverview(Connection *conn)
 	memmove(line - dropped, line, (art + artLen + 1) - line);
 	line -= dropped;
 	artLen -= dropped;
+	/* HEADFEED uses the supplied Bytes field and a zero counter. */
+	if (!(conn->co_Flags & COF_HEADFEED))
+	    conn->co_ByteCounter -= dropped;
     }
 
     /*
@@ -1131,25 +1183,8 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
     activeArtEnd = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL,10);
     activeArtBeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL,10);
     ts = (int)strtoul(KPDBGetField(rec, recLen, "LMTS", NULL, "0"), NULL, 16);
-    artNo = 0;
-
-    if (xref) {
-	const char *number = XrefLocator(xref, group, groupLen);
-
-	/* A locator is one positive decimal article number, not a prefix. */
-	if (number && *number >= '0' && *number <= '9') {
-	    char *end;
-	    artno_t parsed;
-
-	    errno = 0;
-	    parsed = strtoll(number, &end, 10);
-	    if (errno != ERANGE && parsed > 0 &&
-		    (*end == ' ' || *end == '\t' || *end == 0)) {
-		artNo = parsed;
-		foundXRef = 1;
-	    }
-	}
-    }
+    artNo = xref ? XrefArticleNumber(XrefLocator(xref, group, groupLen)) : 0;
+    foundXRef = (artNo != 0);
 
     /*
      * In xref-slave mode, a missing or invalid locator must not assign a

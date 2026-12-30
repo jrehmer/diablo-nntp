@@ -660,14 +660,13 @@ func TestCancelScanXrefSlaveCopies(t *testing.T) {
 }
 
 // TestCancelScanXrefOddNumbers: in xref slave mode (readerxrefslavehost) dreaderd numbers an
-// article in each group by the feed's (last) Xref: header: at the first place right after a ' '
-// that starts with "<group>:", a positive decimal that fits an article number, ended by a
-// space, a tab or the end; anything else there gives the group no number, and the article is
-// not stored in it (PR #581). The cancel reads the stored Xref the same way (cancelXrefFind()):
-// it looks a group up at the number the feed took (where that gives none, at the number a feed
-// before #581 took there, strtoll() and 1 if below 1: TestCancelScanXrefPre581Number) and, if
-// another, at the first number written as plain digits anywhere, and checks the Message-ID of
-// each. The slots those older readings point at are empty here. e2e.test and e2e.other have a
+// article by the last retained Xref. The first "<group>:" after a space wins, or the first
+// after a tab if none follows a space. Only a positive decimal that fits, ended by a space,
+// a tab or the end, gives the group a copy (PR #581). For a match after a space the cancel
+// also handles the older reading of an invalid number (strtoll, 1 if below 1, as tested by
+// TestCancelScanXrefPre581Number). Its plain-digit lookup finds a number after either
+// separator, including target 4 after a tab. It checks the Message-ID at each number.
+// The slots those older readings point at are empty here. e2e.test and e2e.other have a
 // 1,000,000-slot index; a decoy is article 7 of both, a filler article 900005 of e2e.test and
 // 900007 of e2e.other; the targets are articles 1 to 11 of e2e.third.
 //   - target 1, "e2e.third:1 e2e.test:+3 e2e.test:999999": the feed drops e2e.test (its first

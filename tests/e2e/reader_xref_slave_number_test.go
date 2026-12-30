@@ -3,6 +3,8 @@ package e2e
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -180,6 +182,102 @@ func TestReaderXrefSlaveFolded(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An unusable repeated Xref must leave the usable header and byte count intact.
+func TestReaderXrefSlaveDuplicate(t *testing.T) {
+	const group = "e2e.test"
+	const host = "Xref: " + PathHost
+	const valid = host + " " + group + ":7"
+	id := msgID(t)
+	article := newArticle(id, group, "duplicate Xref", "body")
+	read := func(t *testing.T, xrefs []string, headFeed bool) ([]string, int) {
+		t.Helper()
+		st, spool := spoolStore(t)
+		s := NewReaderSite(t, ReaderOptions{
+			Spool:  spool,
+			Config: map[string]string{"readerxrefslavehost": PathHost},
+		})
+		art := slices.Concat(xrefs, article)
+		if headFeed {
+			head, _ := splitArticle(art)
+			p := s.dialFrom(t, PeerIP)
+			p.ExpectCmd(250, "MODE HEADFEED")
+			p.ExpectCmd(335, "IHAVE %s", id)
+			p.MustSend(client.Stuff(slices.Concat(head, []string{"Bytes: 500 1", ""})))
+			p.ExpectStatus(235, "IHAVE "+id)
+			p.ExpectCmd(205, "QUIT")
+		} else {
+			feedReader(t, s, st, group, art)
+		}
+
+		r := s.Reader(t)
+		defer r.ExpectCmd(205, "QUIT")
+		if line := r.ExpectCmd(211, "GROUP %s", group); !strings.HasPrefix(line, "211 7 1 7 ") {
+			t.Fatalf("GROUP %s: %q, want high mark 7", group, line)
+		}
+		if line := r.ExpectCmd(221, "HEAD 7"); !strings.HasPrefix(line, "221 7 "+id+" ") {
+			t.Errorf("HEAD 7: %q, want article 7 with %s", line, id)
+		}
+		head := r.ReadDotLines()
+		r.ExpectCmd(224, "OVER 7")
+		rows := r.ReadDotLines()
+		if len(rows) != 1 {
+			t.Fatalf("OVER 7: %q, want one row", rows)
+		}
+		fields := strings.Split(rows[0], "\t")
+		if len(fields) < 8 || fields[0] != "7" || fields[4] != id {
+			t.Fatalf("OVER 7: %q, want article 7 with %s", rows[0], id)
+		}
+		size, err := strconv.Atoi(fields[6])
+		if err != nil || size <= 0 {
+			t.Fatalf("OVER 7 :bytes: %q, want a positive byte count", fields[6])
+		}
+		return head, size
+	}
+
+	type duplicate struct {
+		name string
+		xref []string
+	}
+	check := func(t *testing.T, headFeed bool, duplicates []duplicate) {
+		t.Helper()
+		wantHead, wantSize := read(t, []string{valid}, headFeed)
+		if !slices.Contains(wantHead, valid) {
+			t.Fatalf("single Xref HEAD 7: %q, want %q", wantHead, valid)
+		}
+		for _, tc := range duplicates {
+			t.Run(tc.name, func(t *testing.T) {
+				head, size := read(t, append([]string{valid}, tc.xref...), headFeed)
+				if !slices.Equal(head, wantHead) {
+					t.Errorf("HEAD 7: %q, want the single-Xref header %q", head, wantHead)
+				}
+				if size != wantSize {
+					t.Errorf("OVER 7 :bytes: %d, want %d from the single-Xref article", size, wantSize)
+				}
+			})
+		}
+	}
+	t.Run("full-feed", func(t *testing.T) {
+		check(t, false, []duplicate{
+			{"host-only", []string{host}},
+			{"folded-junk", []string{host, "\tgarbage"}},
+			{"unfolded-junk", []string{host + " garbage"}},
+			{"empty-group", []string{host + " :7"}},
+			{"invalid-number", []string{host + " " + group + ":7bad"}},
+			{"overflow-number", []string{host, "\t" + group + ":9223372036854775808"}},
+			{"several", []string{host, host + " bad", host, "\t" + group + ":0"}},
+		})
+	})
+	t.Run("headfeed", func(t *testing.T) {
+		check(t, true, []duplicate{{"host-only", []string{host}}})
+	})
+	t.Run("later-valid-folded", func(t *testing.T) {
+		read(t, []string{host + " " + group + ":3", host, "\t" + group + ":7"}, false)
+	})
+	t.Run("later-valid-second-entry", func(t *testing.T) {
+		read(t, []string{host + " " + group + ":3", host + " e2e.other:0\t" + group + ":7"}, false)
+	})
 }
 
 // An exhausted group keeps its active record and gets no overview index
