@@ -3840,8 +3840,25 @@ HandleDnsThread(ForkDesc *desc)
         SetAuthDetails(&dres, dres.dr_ReaderName);
         vsname = dres.dr_VServerDef->vs_Name;
         dres.dr_TimeStart = time(NULL);
-        if (r == 1)
+	if (r == 1) {
+	    int i;
+
+	    /* Keep the interface selection in dr_VServer. A readerdef can
+	     * move a live session when the access map changes. Refresh the
+	     * pointers before unmapping, keeping the flags from admission.
+	     */
+	    for (i = 0; i < DRHSIZE; ++i) {
+		DnsRes *active;
+
+		for (active = DnsResHash[i]; active; active = active->dr_HNext) {
+		    int flags = active->dr_Flags;
+
+		    SetAuthDetails(active, active->dr_ReaderName);
+		    active->dr_Flags = flags;
+		}
+	    }
 	    ClearOldAccessMap();
+	}
 
 	/*
 	 * A name that starts with three digits is a readerdef ("100mbit")
@@ -3977,7 +3994,7 @@ HandleDnsThread(ForkDesc *desc)
 	    char *ipname = NetAddrToSt(0, (struct sockaddr *)&dr->dr_Addr, 1, 0, 0);
 	    /* we count per-vserver, not global! */
 	    if (ipname != NULL && strcmp(tmpaddr, ipname) == 0 &&
-			strcmp(vsname, dr->dr_VServer) == 0) {
+			strcmp(vsname, dr->dr_VServerDef->vs_Name) == 0) {
 		/*
 		 * the connections of the feed-only processes and those
 		 * of the readers are counted apart for maxconnperhost: a
@@ -3998,7 +4015,7 @@ HandleDnsThread(ForkDesc *desc)
 	    for (hmi=0; hmi < DRHSIZE; hmi++) 
 		for (dr = DnsResHash[hmi]; dr; dr = dr->dr_HNext) {
 		    /* we count per-vserver, not global! */
-		    if (strcmp(vsname, dr->dr_VServer) == 0) {
+		    if (strcmp(vsname, dr->dr_VServerDef->vs_Name) == 0) {
 			++vcount;
 			if (*dres.dr_AuthUser && *dr->dr_AuthUser &&
 			    ((dres.dr_Flags ^ dr->dr_Flags) &
@@ -4138,8 +4155,6 @@ HandleDnsThread(ForkDesc *desc)
 	if (error1 == NULL && !(dres.dr_Flags & (DF_USEPROXIED|DF_HAPROXY))) {
 	    dr = zalloc(&DnsResPool, sizeof(DnsRes));
 	    *dr = dres;
-	    /* dres has it only for a vserver with an interface */
-	    snprintf(dr->dr_VServer, sizeof(dr->dr_VServer), "%s", vsname);
 	    dr->dr_HNext = DnsResHash[hi];
 	    dr->dr_ReaderPid = reader->d_Pid;
 	    DnsResHash[hi] = dr;
@@ -4324,6 +4339,7 @@ deleteDnsResHash(DnsRes *dres, ForkDesc *desc)
 
 	while ((dr = *pdr) != NULL) {
 	    if (dr->dr_ReaderPid == desc->d_Pid &&
+		strcmp(dr->dr_VServer, dres->dr_VServer) == 0 &&
 		memcmp(&dr->dr_Addr, &dres->dr_Addr, sizeof(dr->dr_Addr)) == 0
 	    ) {
 		if ((dr->dr_Flags & DF_QUIET) == 0) {
@@ -4347,7 +4363,7 @@ deleteDnsResHash(DnsRes *dres, ForkDesc *desc)
 			dres->dr_PostCount,
 			dres->dr_PostBytes,
 			dres->dr_PostFailCount,
-			dr->dr_VServer,
+			dr->dr_VServerDef->vs_Name,
 #ifdef	DREADER_CLIENT_TIMING
 			time(NULL) - dres->dr_TimeStart,
 			desc->d_stime/ticksPerSecond,
