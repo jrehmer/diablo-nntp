@@ -1102,6 +1102,9 @@ DiabloServer(int lfd)
 	struct timeval tv = { 5, 0 };
 	time_t t;
 
+	if (DumpHistPid && (Exiting || PausedCount))
+	    tv.tv_sec = 1;	/* its end does not wake select() */
+
 	/*
 	 * A pipe DoPipe() left with lines in its buffer: select() cannot
 	 * see those, so do not wait for it.  The mark is per pipe and stays
@@ -1115,7 +1118,9 @@ DiabloServer(int lfd)
 	    }
 	}
 
-	if ((ReadOnlyMode || PausedCount) && (NumForks == ReadOnlyCount)) {
+	/* after a pause the history is free: a dumphist still reads it */
+	if ((ReadOnlyMode || PausedCount) && NumForks == ReadOnlyCount &&
+				    !(PausedCount && DumpHistPid)) {
 	    FinishRetain(RET_PAUSE);
 	}
 
@@ -5566,7 +5571,9 @@ DumpHistEnded(int status)
  * The child of "dicmd dumphist": the copy can take minutes, and the master
  * must go on with its work meanwhile.  It keeps only the dicmd connection
  * and ends the reply when the program is done, so dicmd returns then, as
- * before.  Listen sockets and session pipes must not stay open here.
+ * before.  Listen sockets and session pipes must not stay open here.  With
+ * DidFork set the master's signal handlers do nothing here, so the child
+ * waits for the program also when all processes named diablo get a SIGTERM.
  */
 static void
 RunDumpHist(const char *prog, int cfd)
@@ -5574,10 +5581,6 @@ RunDumpHist(const char *prog, int cfd)
     int fd;
     int r;
 
-    /* the master's handlers would signal its sessions from here */
-    signal(SIGHUP, SIG_DFL);
-    signal(SIGINT, SIG_DFL);
-    signal(SIGTERM, SIG_DFL);
     for (fd = 3; fd < MAXFDS; ++fd) {
 	if (fd != cfd)
 	    close(fd);
@@ -5591,7 +5594,6 @@ void
 DoCommand(int ufd)
 {
     int fd;
-    int retain = 0;
     struct sockaddr_in asin;
     ACCEPT_ARG3_TYPE alen = sizeof(asin);
     int count = 20;
@@ -5604,6 +5606,7 @@ DoCommand(int ufd)
     while (--count > 0) {
 	FILE *fi;
 	FILE *fo;
+	int retain = 0;		/* of this connection only */
 
 	/* -1 is the error; 0 is a connection like any other (D-461) */
 	if ((fd = accept(ufd, (struct sockaddr *)&asin, &alen)) < 0)
@@ -5797,8 +5800,21 @@ DoCommand(int ufd)
 		    } else if (DumpHistPid > 0) {
 			fprintf(fo, "400 dumphist is already running\n");
 		    } else {
+			sigset_t blocked, saved;
+			int masked;
+
 			fflush(fo);
+			/* no sigHup() in a child without DidFork */
+			sigemptyset(&blocked);
+			sigaddset(&blocked, SIGHUP);
+			sigaddset(&blocked, SIGINT);
+			sigaddset(&blocked, SIGTERM);
+			masked = (sigprocmask(SIG_BLOCK, &blocked, &saved) == 0);
 			DumpHistPid = fork();
+			if (DumpHistPid == 0)
+			    DidFork = 1;
+			if (masked)
+			    sigprocmask(SIG_SETMASK, &saved, NULL);
 			if (DumpHistPid == 0)
 			    RunDumpHist(f1, fileno(fo));
 			if (DumpHistPid > 0)

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bufio"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,18 +68,25 @@ func TestDicmdDumphistBackground(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := NewSite(t, SiteOptions{Config: map[string]string{"path_dumphist": prog}})
-	dicmd := func(cmd string) chan string {
-		c := make(chan string, 1)
+	type result struct {
+		out string
+		err error
+	}
+	dicmd := func(cmd string) <-chan result {
+		c := make(chan result, 1)
 		go func() {
 			out, err := s.TryRun("dicmd", cmd)
-			if err != nil {
-				out += err.Error()
-			}
-			c <- out
+			c <- result{out, err}
 		}()
 		return c
 	}
-	start := func() chan string {
+	check := func(c <-chan result, want string) {
+		t.Helper()
+		if r := <-c; r.err != nil || strings.TrimSpace(r.out) != want {
+			t.Errorf("dicmd returned %q, %v, want %q and success", r.out, r.err, want)
+		}
+	}
+	start := func() <-chan result {
 		c := dicmd("dumphist")
 		testkit.WaitFor(t, testkit.Deadline(), "the dumphist program", func() bool { return exists("started") })
 		return c
@@ -94,12 +102,12 @@ func TestDicmdDumphistBackground(t *testing.T) {
 		t.Errorf("second dicmd dumphist: %q, want it refused as already running", out)
 	}
 	select {
-	case out := <-first:
-		t.Fatalf("dicmd dumphist returned while the program runs: %q", out)
+	case r := <-first:
+		t.Fatalf("dicmd dumphist returned while the program runs: %q, %v", r.out, r.err)
 	default:
 	}
 	touch("release")
-	<-first
+	check(first, "")
 	if !exists("done") {
 		t.Error("dicmd dumphist returned before the program ended")
 	}
@@ -129,9 +137,73 @@ func TestDicmdDumphistBackground(t *testing.T) {
 	case <-time.After(testkit.Deadline()):
 		t.Fatal("diablo did not exit after the dumphist program ended")
 	}
-	<-last
-	<-exit
+	check(last, "")
+	check(exit, "211 Exiting\n200 Operation Complete")
 	if !exists("done") {
 		t.Error("the dumphist program did not end")
 	}
+}
+
+// A readonly reply is independent of a dump accepted in the same pass.
+// A later pause, on the other hand, must wait for the copy to finish.
+func TestDicmdDumphistPause(t *testing.T) {
+	dir := t.TempDir()
+	prog := filepath.Join(dir, "dump")
+	started := filepath.Join(dir, "started")
+	release := filepath.Join(dir, "release")
+	script := "#!/bin/sh\ncd '" + dir + "' || exit 2\n: > started\nn=0\n" +
+		"while [ ! -f release ] && [ $n -lt 20 ]; do sleep 1; n=$((n+1)); done\n"
+	if err := os.WriteFile(prog, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := NewSite(t, SiteOptions{Config: map[string]string{"path_dumphist": prog}})
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o644) })
+	// The first connection has no command yet. Queue the second before
+	// letting the server handle the first, so both are ready together.
+	r := dialControl(t, s)
+	d := dialControl(t, s)
+	if _, err := d.Write([]byte("dumphist\n")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := controlCommand(r, "readonly"); err != nil || !strings.Contains(out, "Operation Complete") {
+		t.Fatalf("readonly returned %q, %v", out, err)
+	}
+	testkit.WaitFor(t, testkit.Deadline(), "dump started", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
+	s.Dicmd(t, "go")
+	dump := bufio.NewReader(d)
+	d.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if b, err := dump.Peek(1); !os.IsTimeout(err) {
+		t.Errorf("dump completed with readonly: %q, %v", b, err)
+	}
+
+	p := dialControl(t, s)
+	if _, err := p.Write([]byte("pause\n")); err != nil {
+		t.Fatal(err)
+	}
+	pause := bufio.NewReader(p)
+	p.SetReadDeadline(time.Now().Add(testkit.Deadline()))
+	if line, err := pause.ReadString('\n'); line != "200 Pause, count 1.\n" || err != nil {
+		t.Fatalf("pause returned %q, %v", line, err)
+	}
+	p.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if b, err := pause.Peek(1); !os.IsTimeout(err) {
+		t.Errorf("pause completed during the dump: %q, %v", b, err)
+	}
+	if err := os.WriteFile(release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.SetReadDeadline(time.Now().Add(testkit.Deadline()))
+	p.SetReadDeadline(time.Now().Add(testkit.Deadline()))
+	if line, err := dump.ReadString('\n'); line != ".\n" || err != nil {
+		t.Errorf("dump final reply %q, %v", line, err)
+	}
+	for _, want := range []string{"200 Operation Complete\n", ".\n"} {
+		if line, err := pause.ReadString('\n'); line != want || err != nil {
+			t.Fatalf("pause returned %q, %v, want %q", line, err, want)
+		}
+	}
+	s.Dicmd(t, "go")
 }
