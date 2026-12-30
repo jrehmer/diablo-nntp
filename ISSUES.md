@@ -633,6 +633,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-753](#d-753-dhisexpire-takes-a-page-that-cannot-be-read-for-the-end-of-the-history) | Medium | dhisexpire takes a page that cannot be read for the end of the history | fixed (this PR) |
 | [D-755](#d-755-dexpire-removes-almost-the-whole-spool-on-zfs) | Medium | dexpire removes almost the whole spool on ZFS | fixed (this PR) |
 | [D-756](#d-756-with-several-zfs-datasets-in-one-pool-dexpire-can-remove-more-than-needed) | Low | With several ZFS datasets in one pool dexpire can remove more than needed | open |
+| [D-757](#d-757-a-restarted-realtime-dnewslink-sends-its-queue-file-again) | Medium | A restarted realtime dnewslink sends its queue file again | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3741,6 +3742,24 @@ Tests: the case `space_late` in `TestDexpireMinFreeFilesNoInodeCount`.
 ### D-756 With several ZFS datasets in one pool dexpire can remove more than needed
 The datasets of a pool share its free space, but dexpire counts it for each of them alone: `findFileSys()` (`util/dexpire.c`) tells file systems apart by `st_dev`, and each dataset has its own. What dexpire removes in one dataset does not count for the next. Triggering input: `dexpire -a` with spool objects or `N.xx` directories on two or more datasets of one pool, each with `minfree` and without a quota. Who: nobody on purpose, the feed fills the disk. Effect: each dataset can give up as much as the whole pool is short of, so with three datasets about three times as much goes as needed. With `expiremethod sync` (the default) and `-s4` it is less, about one directory more for each further dataset; without `-s` each one could go down to its newest directory before D-755. With `dirsize`, `-z` or `maxsize` it is as before, and `-s` does not help. Crash: none. Found in the review of D-755, by reading. Effort: M.
 Plan: count what was removed for all datasets of the pool.
+
+### D-757 A restarted realtime dnewslink sends its queue file again
+A realtime dnewslink (`-r`) keeps its place in the queue file only in memory. `readline()` (`util/dnewslink.c:4595` at main 26e26b7c3) of the next one begins at the first line. When it is started before dspoolout has rotated the file, it sends every article again that is in the file. A peer with a history refuses them. dreaderd has none, and stores all of them a second time when it gives its own article numbers.
+Triggering input: a stop and start of the feeder, or of dnewslink alone. Copies in our runs with the sample site feeder+reader on Debian 13 and FreeBSD 15.1:
+
+| What ended | Doubled, idle feed (50 articles) | Doubled, in traffic |
+|---|---|---|
+| `diablo-ctl stop` and start | 50 | 494 / 510 (Debian / FreeBSD) |
+| dnewslink alone, by TERM or KILL | 50 | 484 to 485 |
+| all by KILL, as at a reboot | 50 | 485 |
+| dreaderd away for 80 seconds, diablo runs on | 0 | 494 / 506 |
+| dreaderd restarted and back soon; `connlife` | 0 | 0 |
+| a reader in Xref slave mode | 0 | 0 |
+
+Who: the admin. Effect: readers see these articles twice. No article was missing. Crash: none. 7.0-REL and 6-CUR-20261024-BWH do the same. Effort: M.
+Fixed (this PR): after a final answer to an article (235, 435 or 437 to IHAVE, 438 to CHECK, 239 or 439 to TAKETHIS, and the 437 of old servers) dnewslink puts a `#` over the first byte of its line (`markQueueLine()`). `readline()` skips such lines, and correctly since D-598. The length of the line stays, so diablo goes on appending. No mark after 431 or 436, without an answer, or when the article cannot be read from the spool. Only a realtime queue file gets marks, also while it is read to its end after a rotation, so a batch run of a file that was kept sends only the rest. An article whose answer had not come when dnewslink ended is sent again.
+diablo and drequeue take lines back from the file when a write was short on a full disk. So dnewslink reads the line again before it marks it, and leaves it when it is another one. Between this look and the mark a few microseconds are left in which the file could still change. OUTQ (`QueueRange()` in `util/diablo.c`) does not count marked lines.
+Tests: `tests/e2e/dnewslink_mark_sent_test.go`, `TestFeederOutqMarked`.
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
