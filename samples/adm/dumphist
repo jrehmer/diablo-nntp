@@ -17,8 +17,9 @@
 #
 # Restoring is by hand: copy dhistory.snp back to the history path before
 # starting diablo.  The copy is taken while diablo runs, so articles that were
-# accepted during the copy may be missing from it; "dhisexpire -a" on the copy
-# finds most of them again.
+# accepted during the copy may be missing from it.  Before starting diablo,
+# "dhisexpire -a dhistory" can rebuild the index on a working copy named
+# dhistory.  It cannot recover records that were never copied.
 
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
