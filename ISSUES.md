@@ -610,7 +610,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-678](#d-678-the-feeder-takes-an-article-with-other-text-beside-its-message-id-and-the-reader-refuses-it) | Low | The feeder takes an article with other text beside its Message-ID, and the reader refuses it | open |
 | [D-684](#d-684-over-and-hdr-can-answer-423-for-a-range-of-more-than-10000-numbers-with-use_over_madvise) | Low | OVER and HDR can answer 423 for a range of more than 10000 numbers with USE_OVER_MADVISE | fixed (this PR) |
 | [D-685](#d-685-the-reservation-of-a-refused-article-is-released-twice) | Low | The reservation of a refused article is released twice | open |
-| [D-686](#d-686-a-comment-in-forkpipe-names-an-old-default-of-freebsd) | Low | A comment in ForkPipe() names an old default of FreeBSD | open |
+| [D-686](#d-686-a-comment-in-forkpipe-names-an-old-default-of-freebsd) | Low | A comment in ForkPipe() names an old default of FreeBSD | fixed (this PR) |
 | [D-687](#d-687-diablo-asks-for-a-queue-of-only-10-new-connections) | Low | diablo asks for a queue of only 10 new connections | open |
 | [D-688](#d-688-the-sample-and-a-man-page-name-old-values-for-hsize-and-hiscachesize) | Low | The sample and a man page name old values for hsize and hiscachesize | open |
 | [D-689](#d-689-the-ratio-column-of-feeder-stats-is-empty-or-wrong-for-many-peers) | Low | The ratio column of feeder-stats is empty or wrong for many peers | fixed (this PR) |
@@ -633,6 +633,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-753](#d-753-dhisexpire-takes-a-page-that-cannot-be-read-for-the-end-of-the-history) | Medium | dhisexpire takes a page that cannot be read for the end of the history | fixed (this PR) |
 | [D-755](#d-755-dexpire-removes-almost-the-whole-spool-on-zfs) | Medium | dexpire removes almost the whole spool on ZFS | fixed (this PR) |
 | [D-756](#d-756-with-several-zfs-datasets-in-one-pool-dexpire-can-remove-more-than-needed) | Low | With several ZFS datasets in one pool dexpire can remove more than needed | open |
+| [D-701](#d-701-the-limits-per-vserver-count-all-vservers-without-an-interface-as-one) | Medium | The limits per vserver count all vservers without an interface as one | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3595,7 +3596,7 @@ Plan: release the ID once. Test: hold the first connection after its first relea
 ### D-686 A comment in ForkPipe() names an old default of FreeBSD
 `ForkPipe()` (`dreaderd/main.c:3065` at main 55c74b8a) sets the buffers of the socket pair between dreaderd and each of its child processes to 256 KiB, or to 64 KiB when the system refuses that (#183). The comment there gives the reason: the default for such local sockets on FreeBSD is 8 KiB. That is right up to FreeBSD 14.5. Since FreeBSD 15.0 the default is 64 KiB (FreeBSD commit 72ddb6de1028; also in the branch stable/14 since 2026-12-04, but in no 14.x release yet).
 Triggering input: none, only the comment is out of date. Who: nobody but a reader of the code. Crash: none. Effect: none, as 256 KiB is more than either default. From the FreeBSD source, not checked on a running system. Effort: S.
-Plan: the code stays as it is. Correct the comment together with another change to `dreaderd/main.c`: 8 KiB up to 14.5, 64 KiB since 15.0. No test, as nothing changes in the program.
+Fixed (this PR): the comment names both defaults, 8 KiB up to 14.5 and 64 KiB since 15.0. The code stays as it is. No test, as nothing changes in the program.
 
 ### D-687 diablo asks for a queue of only 10 new connections
 diablo calls `listen()` for its NNTP port with 10 (`util/diablo.c:939`; lines at main 55c74b8a). This is the number of new connections that the kernel is asked to keep until diablo accepts them. dreaderd asks for 65535 since #276 (`READER_LISTEN_BACKLOG`, `dreaderd/main.c:97`), and the kernel cuts that to its own limit.
@@ -3741,6 +3742,12 @@ Tests: the case `space_late` in `TestDexpireMinFreeFilesNoInodeCount`.
 ### D-756 With several ZFS datasets in one pool dexpire can remove more than needed
 The datasets of a pool share its free space, but dexpire counts it for each of them alone: `findFileSys()` (`util/dexpire.c`) tells file systems apart by `st_dev`, and each dataset has its own. What dexpire removes in one dataset does not count for the next. Triggering input: `dexpire -a` with spool objects or `N.xx` directories on two or more datasets of one pool, each with `minfree` and without a quota. Who: nobody on purpose, the feed fills the disk. Effect: each dataset can give up as much as the whole pool is short of, so with three datasets about three times as much goes as needed. With `expiremethod sync` (the default) and `-s4` it is less, about one directory more for each further dataset; without `-s` each one could go down to its newest directory before D-755. With `dirsize`, `-z` or `maxsize` it is as before, and `-s` does not help. Crash: none. Found in the review of D-755, by reading. Effort: M.
 Plan: count what was removed for all datasets of the pool.
+
+### D-701 The limits per vserver count all vservers without an interface as one
+dreaderd counts `maxconnpervs`, `maxconnperhost`, `maxconnpergroup` and `maxconnperuser` for each vserver, as `samples/dreader.access` says. `HandleDnsThread()` (`dreaderd/main.c:3852` and `:3873` at main d89f4fc52) compared `dr_VServer` for that. `DnsTest()` fills it only for a vserver whose `interface` is the local address of the connection. For a vserver that only a readerdef names it is empty, so the clients of all these vservers, and the header feeds, were counted together.
+Triggering input: two or more vservers without an `interface`, and one of these limits (`maxconnperhost` is 20 by default). Who: any client of the site. Effect: a client is refused with "Vserver overload" or for too many connections from its host because the clients of another vserver are connected, and the "closed from" line in the log names no vserver. Crash: none. Effort: S.
+Fixed (this PR): the name of the vserver that the client got is compared, whether it came from the `interface` or from the readerdef.
+Test: `TestReaderLimitsVserversWithoutInterface` (`tests/e2e/reader_limits_memory_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
