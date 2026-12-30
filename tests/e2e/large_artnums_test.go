@@ -249,9 +249,9 @@ func TestReaderListgroupLimit(t *testing.T) {
 				list := func(cmd string, want ...int) {
 					t.Helper()
 					line := c.ExpectCmd(211, "%s", cmd)
-					prefix := fmt.Sprintf("211 %d %d %d e2e.test", limit-tc.low+1, tc.low, limit)
-					if !strings.HasPrefix(line, prefix) {
-						t.Errorf("%s: %q, want %q", cmd, line, prefix)
+					wantLine := fmt.Sprintf("211 %d %d %d e2e.test list follows", limit-tc.low+1, tc.low, limit)
+					if line != wantLine {
+						t.Errorf("%s: %q, want %q", cmd, line, wantLine)
 					}
 					view.wantNumbers(t, cmd, c.ReadDotLines(), want...)
 				}
