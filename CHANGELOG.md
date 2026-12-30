@@ -6,6 +6,84 @@ This changelog uses the categories **Added**, **Changed**, **Fixed**, and **Veri
 
 For installation instructions, see [`INSTALL`](INSTALL) and [`README.md`](README.md).
 
+## [7.0.2-REL] - unreleased
+
+This release corrects faults of 7.0.1-REL. Every line that 7.0.1-REL accepts in the configuration files still works. `ISSUES.md` has the details of the faults.
+
+### Upgrade notes from 7.0.1-REL
+
+If you run an older version, read the upgrade notes of 7.0.1-REL first, further down in this file.
+
+#### Before you upgrade
+
+- **Linux with ZFS: check the active file.** Groups could disappear from it, or lose their article numbers, when one program added a record while another one read the file. This must print 0:
+
+  ```sh
+  tr -dc '\000' < /news/dactive.kp | wc -c
+  ```
+
+  If it prints more, or if groups or article numbers are missing, stop the daemons and their cron jobs. Run no `dkp` command, and follow [the steps in ISSUES.md](ISSUES.md#d-715-on-zfs-on-linux-groups-can-disappear-from-the-active-file). The new version does not repair the file.
+- **dnewsfeeds, `maxstream`:** values up to 128 count now. 7.0.1-REL cut a value above 16 to 16 without a message. The default stays 16.
+- **Peers with several addresses:** dnewslink tries the addresses of one family (IPv6 or IPv4) in random order. If a peer should be reached at one address only, write that address in dnewsfeeds. An address that accepts the connection but sends no greeting costs up to `greettimeout` (default 600 seconds).
+- **`readerdns` 2 or more** (the default is 5): name lookups leave one DNS worker free, so that logins and clients in the DNS cache do not wait behind them. If you need all workers for lookups, raise `readerdns` by one. Up to twice `readerdnsqueue` connections can wait now.
+- **FreeBSD, a file system that is more than full** (`df` shows a negative number for "Avail"): `dexpire` now deletes articles there for `minfree`, and `dexpirecache -f` deletes cache files. Before, both deleted nothing.
+- **`dicmd dumphist`:** diablo no longer stands still while the history is copied, so the copy can lack the newest articles. For a complete copy, for example before a shutdown, give `dicmd pause` first.
+- **Your own scripts:**
+  - `dhisexpire` ends with exit status 1 and keeps the old history when the disk cannot give a part of it. 7.0.1-REL could put a history without the later records in place, with exit status 0.
+  - `dspoolout` ends with exit status 1, and starts no sender for a label, when it cannot read its sequence file (`.<label>.seq`) or check its queue files.
+  - A second `dicmd dumphist` gets `400 dumphist is already running`. The new `adm/histbackup` ends with exit status 1 then.
+  - feeder-stats: the ratio column of the outgoing feeds is in : out, such as `1 : 2.7`, and no longer a percentage. A peer is found by its label in dnewsfeeds.
+
+#### The upgrade
+
+1. Build the new version, and go through the points above.
+2. Take out the crontab of the news user, wait until its jobs have ended, and stop the daemons. Check with `ps` that none of Diablo's programs is left.
+3. Make a copy of `dbin`, `adm`, the configuration files, `dhistory` and `dactive.kp`.
+4. Run `make install` as root (`gmake install` on illumos).
+5. If you use `adm/histbackup`, move `histbackup.new` over it. Add your own changes first.
+6. Start the daemons, and put in the crontab last.
+
+#### Going back to 7.0.1-REL
+
+The history, the spool, the active file, the overview files and the queue files have the same format in both versions.
+
+1. Take out the crontab and stop the daemons, as in step 2 above.
+2. Take `readeroverstore` and `readeroverdb` out of diablo.config if you have set them. No program of 7.0.1-REL starts with them. If dreaderd used a SQLite overview, first follow the way back in [doverwriter.md](util/doverwriter.md) or [doverstore.md](util/doverstore.md).
+3. Put back the old programs in `dbin`. The scripts in `adm` can stay.
+4. **Keep the history, the spool and `dqueue` as they are now.** Keep the active file and the overview too, unless the way back from a SQLite overview replaces them. With an old copy of the active file, article numbers would be given out a second time.
+5. Start the daemons, and put in the crontab last.
+
+`maxstream` above 16 counts as 16 again. With `hsize 512m` on Linux, dhisexpire fails again.
+
+### Fixed
+
+The upgrade notes above have the other fixes.
+
+#### Feeder
+
+- External filter (`feederfilter`): when an answer comes in parts within 5 seconds, the next article no longer gets the rest of it as its answer.
+- External filter: the pause after a failure no longer grows when failures are 5 minutes or more apart.
+- dspoolout no longer replaces an unsent queue file when the sequence file is lost or old, and reports it when it cannot start a dnewslink for one.
+- dnewslink sends nothing more after an article that was cut because dnewslink was stopped.
+- dnewslink no longer loses an article that gets a 431 while deferred articles are sent again.
+- dnewslink and a peer no longer wait for each other when both have something to send.
+
+#### History and expire
+
+- `dexpire` says when it could not read the history to its end. After a passing read error, `dexpire` and `dspoolrefeed` go on at the right record.
+- `hsize 512m` on Linux: `dhisexpire`, `diload -f` and `diloadfromspool -f` work.
+- `dexpirecache -f` takes numbers above 2147483647 on 64-bit systems.
+- `didump`, `dhisctl` and `dhisbench` give the right results, also with a large `hsize`.
+
+#### Reader
+
+- In a build with `USE_OVER_MADVISE` (off by default), `OVER` and `HDR` give an empty list, not 423, for more than 10000 article numbers below the low mark of a full group.
+- `doverstore.py convert` no longer waits for the disk after each group.
+
+### Added
+
+- dreaderd can read its overview from a SQLite database (off by default, needs `./configure --with-sqlite`). `readeroverstore sqlite` serves a [converted copy](util/doverstore.md), without posts and feeds. `readeroverstore sqlite-live` takes feeds through the new program [doverwriter](util/doverwriter.md), but no posts.
+
 ## [7.0.1-REL] - 2026-12-26
 
 This release corrects faults of 7.0-REL. Some lines in your configuration files work in another way than before, so read the upgrade notes before you install. `ISSUES.md` has the details of the faults.

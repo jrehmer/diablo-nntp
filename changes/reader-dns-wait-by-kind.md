@@ -1,1 +1,0 @@
-- `dreaderd`: the expected wait of a new connection is worked out more closely while name lookups are slow: when lookups have all the DNS workers they may use, a login on the last one no longer makes it look shorter (D-751). A client whose name has just left the DNS cache no longer takes the DNS worker that lookups leave free.
