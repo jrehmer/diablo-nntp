@@ -134,7 +134,8 @@ statfs64(const char *path, struct statfs64 *st)
 //   - space_late (D-755): minfree 3m and a file system that does not show freed space yet, as
 //     ZFS for some seconds: the three oldest directories are enough. The first has a hole of 2
 //     MiB, which takes no space on the disk (as data that compresses well), the next two 2 MiB
-//     each that do. Fails before that fix: all but the newest were removed.
+//     each that do. Where a hole counts like data (tmpfs of NetBSD), two are enough. Fails
+//     before that fix: all but the newest were removed.
 func TestDexpireMinFreeFilesNoInodeCount(t *testing.T) {
 	so := preloadShim(t, "statfszero", statfsZeroSource)
 	for _, tc := range []struct {
@@ -184,7 +185,10 @@ func TestDexpireMinFreeFilesNoInodeCount(t *testing.T) {
 				},
 			})
 			if tc.name == "space_late" {
-				dexpirecacheBlocks(t, files) // ZFS counts the blocks of a new file late as well
+				// ZFS counts the blocks of a new file late as well
+				if b := dexpirecacheBlocks(t, files); b[0] >= b[1] {
+					tc.removed = 2 // the hole counts like data here
+				}
 			}
 			mark := filepath.Join(t.TempDir(), "statfs")
 			env := []string{lockFaultEnv(so), "STATFSZERO_MARK=" + mark}
