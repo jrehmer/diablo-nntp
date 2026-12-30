@@ -1073,12 +1073,18 @@ DiabloServer(int lfd)
      * diablo that runs already goes on with that cache.
      */
     {
-	FILE *fi = fopen(PatLibExpand(DiabloHostsPat), "r");
+	const char *path = PatLibExpand(DiabloHostsPat);
+	struct stat st;
 
-	if (fi == NULL ? errno != ENOENT : (getc(fi) == EOF && ferror(fi)))
-	    StartFailed("diablo.hosts cannot be read: %s", strerror(errno));
-	if (fi != NULL)
-	    fclose(fi);
+	/* not a FIFO: it is for the rebuild, and we would wait for a writer */
+	if (stat(path, &st) < 0 || !S_ISFIFO(st.st_mode)) {
+	    FILE *fi = fopen(path, "r");
+
+	    if (fi == NULL ? errno != ENOENT : (getc(fi) == EOF && ferror(fi)))
+		StartFailed("diablo.hosts cannot be read: %s", strerror(errno));
+	    if (fi != NULL)
+		fclose(fi);
+	}
     }
 
     {
