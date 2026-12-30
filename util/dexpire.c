@@ -141,7 +141,7 @@ int CleanAllSpools(void);
 int spoolEntSort(const void *s1, const void *s2);
 void addFreeSpaceTarget(char *which);
 int cleanupDirectories(void);
-long removeDirectory(char *partname, char *dirname, int *count, int *ccount, double *size, int *gone);
+long removeDirectory(char *partname, char *dirname, int *count, int *ccount, double *size, double *disk, int *gone);
 void scanDirectory(Partition *scanpart);
 double findSize(char *pathname, char *dirname);
 void printPartition(Partition *p);
@@ -549,13 +549,15 @@ addFreeSpaceTarget(char *which)
 /*
  * removeDirectory() - remove the files of a spool directory and the directory
  * (renamed from D.* to A.* first).  Returns the number of things removed.
+ * The bytes in the files removed are added to *size, and what these files took
+ * on the disk to *disk (both or neither are given).
  * *gone (if given) is set to 1 when the directory is out of the way: it was
  * renamed (the articles in it are unreachable then, whatever is left in it is
  * removed by the next run), and 0 when it is still there under its name, so
  * that its history entries must not be expired.
  */
 long
-removeDirectory(char *partname, char *dirname, int *count, int *ccount, double *size, int *gone)
+removeDirectory(char *partname, char *dirname, int *count, int *ccount, double *size, double *disk, int *gone)
 {
     DIR *dir;
     char pwd[PATH_MAX];
@@ -596,8 +598,10 @@ removeDirectory(char *partname, char *dirname, int *count, int *ccount, double *
 					den->d_name, strerror(errno));
 		    continue;
 		}
-		if (havesize)
+		if (havesize) {
 		    *size += sb.st_size;
+		    *disk += sb.st_blocks * 512.0;
+		}
 		if (count)
 		    ++*count;
 		c++;
@@ -612,8 +616,10 @@ removeDirectory(char *partname, char *dirname, int *count, int *ccount, double *
 					den->d_name, strerror(errno));
 		    continue;
 		}
-		if (havesize)
+		if (havesize) {
 		    *size += sb.st_size;
+		    *disk += sb.st_blocks * 512.0;
+		}
 		if (ccount)
 		    ++*ccount;
 		c++;
@@ -687,6 +693,7 @@ cleanupDirectories(void)
 	double spacefree;
 	long freefiles;
 	double remsize = 0.0;
+	double remdisk = 0.0;
 	long c;
 	int j;
 
@@ -801,7 +808,7 @@ cleanupDirectories(void)
 	    int gone = 0;
 
 	    c = removeDirectory(part->partname, SpoolEntries[i]->dirname,
-						&count, &ccount, &remsize, &gone);
+					&count, &ccount, &remsize, &remdisk, &gone);
 	    tremsize += remsize;
 	    if (gone) {
 		++dircount;
@@ -839,9 +846,18 @@ cleanupDirectories(void)
 	    part->partsize -= size;
 	    if (part->object != part)
 		part->object->partsize -= size;
-	} else if (!NotForReal && (part->minfree || part->minfreefiles))
+	} else if (!NotForReal && (part->minfree || part->minfreefiles)) {
 	    part->filesys->fsfree = freeSpaceOn(part->partname, 1,
 					&part->filesys->fsfreefiles);
+	    /*
+	     * ZFS shows the space of a removed file as free some seconds
+	     * later.  Count it as free until then, or all directories but
+	     * the newest go.  The next pass asks the file system again.
+	     */
+	    if (part->filesys->fsfree != SPACE_UNKNOWN &&
+			part->filesys->fsfree < spacefree + remdisk)
+		part->filesys->fsfree = spacefree + remdisk;
+	}
 	/*
 	 * j is the next directory of this spool (found above).  The next
 	 * entry of the sorted list may belong to another spool.
@@ -980,7 +996,7 @@ scanDirectory(Partition *scanpart)
 					scanpart->partname, den->d_name);
 		break;
 	    case 'A':
-		removeDirectory(scanpart->partname, den->d_name, NULL, NULL, NULL, NULL);
+		removeDirectory(scanpart->partname, den->d_name, NULL, NULL, NULL, NULL, NULL);
 		break;
 	    case 'D':
 		/*
