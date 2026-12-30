@@ -316,11 +316,14 @@ main(int ac, char **av)
 		Usage();
 	    /* A port follows ']' or the only colon in an unbracketed name. */
 	    if (*ptr == '[') {
-		p = strchr(ptr, ']');
-		if (p == NULL || (p[1] != 0 && p[1] != ':'))
+		p = strpbrk(ptr + 1, "[]");
+		if (p == NULL || p == ptr + 1 || *p != ']' ||
+		    (p[1] != 0 && p[1] != ':') || strpbrk(p + 1, "[]") != NULL)
 		    Usage();
 		p = (p[1] == ':') ? p + 1 : NULL;
 	    } else {
+		if (strpbrk(ptr, "[]") != NULL)
+		    Usage();
 		p = strchr(ptr, ':');
 		if (p != NULL && strchr(p + 1, ':') != NULL)
 		    p = NULL;

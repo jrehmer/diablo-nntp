@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"net"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -10,6 +11,16 @@ import (
 
 // D-597: the last colon of an IPv6 address is not a port separator.
 func TestDsyncgroupsBind(t *testing.T) {
+	t.Run("bad-brackets", func(t *testing.T) {
+		s := NewSite(t, SiteOptions{NoStart: true})
+		for _, bind := range []string{"::1]", "::1]:8000", "[::1", "[::1]extra", "[[::1]", "[]"} {
+			out, err := s.TryRun("dsyncgroups", "-B", bind)
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 ||
+				!strings.Contains(out, "dsyncgroups -h remotehost") {
+				t.Errorf("-B %q: want usage before the host check, got %v:\n%s", bind, err, out)
+			}
+		}
+	})
 	for _, host := range []string{"127.0.0.1", "::1"} {
 		t.Run(host, func(t *testing.T) {
 			if host == "::1" {

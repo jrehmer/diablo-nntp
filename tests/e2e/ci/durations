@@ -779,7 +779,7 @@ TestDspooloutUnknownOption 0.26
 TestDspoolrefeed 0.53
 TestDsyncgroupsAuthinfoUser281 0.01
 TestDsyncgroupsAuthinfoUser381NoPassword 0.01
-TestDsyncgroupsBind 0.10
+TestDsyncgroupsBind 0.40
 TestDsyncgroupsBlankNewsgroupLine 0.01
 TestDsyncgroupsCompleteActiveDeletesAbsentGroups 0.13
 TestDsyncgroupsFileDelete 0.67
