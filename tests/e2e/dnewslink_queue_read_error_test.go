@@ -130,6 +130,28 @@ func queueReadKept(t *testing.T, file, queue string) {
 	}
 }
 
+// queueReadMarked is queueReadKept for the queue file of a realtime dnewslink, which marks the
+// line of a sent article with a # over its first byte (D-757): it takes a marked line for the
+// line it was. sent is how many lines must be marked, -1: some of them, not all.
+func queueReadMarked(t *testing.T, s *Site, name, queue string, sent int) {
+	t.Helper()
+	if !exists(filepath.Join(s.Dir, "dqueue", name)) {
+		t.Errorf("the queue file %s did not stay after the read error", name)
+		return
+	}
+	var n int
+	if !outqWithin(5*time.Second, func() bool {
+		n = strings.Count(marks(t, s, name, queue), "#")
+		return n == sent || sent < 0 && n > 0 && n < strings.Count(queue, "\n")
+	}) {
+		t.Errorf("%d of %d lines of %s are marked, want %d (-1: some)", n, strings.Count(queue, "\n"), name, sent)
+	}
+	// marks checks only the original prefix. Nothing appends to these files.
+	if size := len(dnlQueue(t, s, name)); size != len(queue) {
+		t.Errorf("dqueue/%s has %d bytes after the read error, want %d", name, size, len(queue))
+	}
+}
+
 // queueReadInode returns the inode number of the file, as ls -i shows it.
 func queueReadInode(t *testing.T, file string) uint64 {
 	t.Helper()
@@ -370,6 +392,7 @@ func TestDnewslinkRealtimeQueueReadError(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true})
 			q := newRtQueue(t, s)
 			ids := []string{q.add("B.0001"), q.add("B.0001")}
+			old := dnlQueue(t, s, "rt")
 			mark := filepath.Join(s.Dir, "readfail.mark")
 			// -r2: dnewslink looks at the file every two seconds. Its first read after the rename is
 			// at the end of the file and finds the new active file; the second one looks for more.
@@ -385,17 +408,14 @@ func TestDnewslinkRealtimeQueueReadError(t *testing.T) {
 				}
 			}
 			taken("an article of the first file", ids...)
-			old := dnlQueue(t, s, "rt")
 			q.rotate()
 			later := q.add("B.0001")
 			taken("the article of the new active file", later)
 			if !exists(mark) {
 				t.Fatal("the read error was not raised")
 			}
-			queueReadKept(t, filepath.Join(q.dir, "rt.S00000"), old)
-			if want := "D.00000001/B.0001 " + later + " 300,99\n"; dnlQueue(t, s, "rt") != want {
-				t.Errorf("the new active file has %q, want %q", dnlQueue(t, s, "rt"), want)
-			}
+			queueReadMarked(t, s, "rt.S00000", old, len(ids))
+			queueReadMarked(t, s, "rt", "D.00000001/B.0001 "+later+" 300,99\n", 1)
 			// the line begins with the name of the new active file, so it has to tell the file by its inode
 			want := fmt.Sprintf("Cannot read a queue file whose name has changed or cannot be checked (inode %d): ", queueReadInode(t, filepath.Join(q.dir, "rt.S00000")))
 			for _, l := range queueReadLog(t, s, 1) {
@@ -444,7 +464,7 @@ func TestDnewslinkRealtimeQueueReadError(t *testing.T) {
 			}
 			numbered := filepath.Join(q.dir, "rt.S00000")
 			if lasting {
-				queueReadKept(t, numbered, old)
+				queueReadMarked(t, s, "rt.S00000", old, -1)
 				// logged before the rename: the inode number still leads to the file
 				if want := fmt.Sprintf(" Cannot read the queue file (inode %d): ", queueReadInode(t, numbered)); !strings.Contains(generalLog(s), want) {
 					t.Errorf("the log does not have %q\n%s", want, generalLog(s))
@@ -528,7 +548,7 @@ func TestDnewslinkRealtimeQueueReadError(t *testing.T) {
 			if d, want := time.Since(begin), time.Duration(c.passes-1)*time.Second; d < want {
 				t.Errorf("%d connections within %v, want a second between two of them", c.passes, d)
 			}
-			queueReadKept(t, filepath.Join(s.Dir, "dqueue", "rt"), queue)
+			queueReadMarked(t, s, "rt", queue, -1)
 			queueReadLog(t, s, 1)
 			peer.Close()
 

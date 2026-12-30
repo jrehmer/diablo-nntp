@@ -1416,6 +1416,7 @@ TestReaderInitialTimeoutRateLimitedGreeting 2.93
 TestReaderInitialTimeoutSessionTimeout 1.06
 TestReaderLineNeverEnds 11.00
 TestReaderListActiveAfterRecordRewrite 0.07
+TestReaderListgroupLimit 0.30
 TestReaderListenBacklog 0.22
 TestReaderListenLineIdent 0.26
 TestReaderListLongFileLines 0.07
