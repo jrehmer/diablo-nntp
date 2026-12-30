@@ -447,6 +447,14 @@ func TestDnewslinkMarkReconnect(t *testing.T) {
 	}
 	orig := dnlQueue(t, s, "rt")
 	cmd, out, done := markStart(t, s, p, nil)
+	markWait(t, out, "all offers at the peer, and its answers for 1, 2, 4 and 5", func() bool {
+		l := rcuFeedlog(s)
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.seen["takethis 3"] == 1 && p.seen["takethis 6"] == 1 && p.seen["check 12"] == 1 &&
+			strings.Contains(l, "<rt1@e2e.test> accepted") && strings.Contains(l, "<rt2@e2e.test> rejected") &&
+			strings.Contains(l, "<rt4@e2e.test> deferred") && strings.Contains(l, "<rt5@e2e.test> refused")
+	})
 	waitMarks(t, s, "rt", orig, "##..#.......")
 	p.mu.Lock()
 	c := p.conn

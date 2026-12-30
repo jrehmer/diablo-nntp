@@ -388,6 +388,7 @@ func TestDnewslinkRealtimeQueueReadError(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true})
 			q := newRtQueue(t, s)
 			ids := []string{q.add("B.0001"), q.add("B.0001")}
+			old := dnlQueue(t, s, "rt")
 			mark := filepath.Join(s.Dir, "readfail.mark")
 			// -r2: dnewslink looks at the file every two seconds. Its first read after the rename is
 			// at the end of the file and finds the new active file; the second one looks for more.
@@ -402,7 +403,6 @@ func TestDnewslinkRealtimeQueueReadError(t *testing.T) {
 					t.Fatalf("%s did not reach the peer, which has %q\n%s", what, got.list(), generalLog(s))
 				}
 			}
-			old := dnlQueue(t, s, "rt")
 			taken("an article of the first file", ids...)
 			q.rotate()
 			later := q.add("B.0001")
