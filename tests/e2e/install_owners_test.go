@@ -25,11 +25,15 @@ import (
 // a terminal, and returns its output and exit status.
 func installAs(t *testing.T, mode, home, owner, group string) (string, int) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testkit.Deadline())
+	// it starts thousands of programs, and its sync waits for the writes of the whole host
+	ctx, cancel := context.WithTimeout(context.Background(), max(testkit.Deadline(), 2*time.Minute))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", "./install-portable.sh", mode, home, "", owner, group, "/usr/bin/gmake")
 	cmd.Dir = sourceRoot(t)
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("install-portable.sh %s was killed at the time limit\n%s", mode, out)
+	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		return string(out), ee.ExitCode()
@@ -160,7 +164,7 @@ func TestInstallOwnersListed(t *testing.T) {
 }
 
 // TestInstallOwners: root installs. A new site gets the owners at once. At a site whose files
-// are all owned by news, as in 7.0-REL, install without a terminal and show-owners change nothing.
+// are all owned by news, as in 7.0-REL, install without a terminal stops and show-owners changes nothing.
 // set-owners changes what is listed and nothing else, and a second run finds nothing to change. Needs root.
 func TestInstallOwners(t *testing.T) {
 	if os.Geteuid() != 0 {
@@ -253,10 +257,8 @@ func TestInstallOwners(t *testing.T) {
 		}
 	}
 	for p := range owners(t, home) {
-		if p != "diablo-ctl.conf" {
-			if err := os.Lchown(filepath.Join(home, p), uid, gid); err != nil {
-				t.Fatal(err)
-			}
+		if err := os.Lchown(filepath.Join(home, p), uid, gid); err != nil {
+			t.Fatal(err)
 		}
 	}
 	// the home gives its group to new files, and an old program is set-uid
@@ -264,12 +266,12 @@ func TestInstallOwners(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := owners(t, home)
-	for mode, want := range map[string]string{"show-owners": "To make these changes, run as root: gmake set-owners", "install": "No terminal to ask at: the owners stay as they are."} {
-		out, code := installAs(t, mode, home, "news", "news")
-		if code != 0 || !strings.Contains(out, want) {
-			t.Errorf("%s: exit %d, want %q\n%s", mode, code, want, out)
+	for i, c := range []struct{ mode, want string }{{"show-owners", "To make these changes, run as root: gmake set-owners"}, {"install", "Nothing was installed.  "}, {"uninstall", "Nothing was removed.  "}} {
+		out, code := installAs(t, c.mode, home, "news", "news")
+		if code != min(i, 1) || !strings.Contains(out, c.want) {
+			t.Errorf("%s: exit %d, want %d and %q\n%s", c.mode, code, min(i, 1), c.want, out)
 		}
-		sameOwners(t, mode, before, owners(t, home))
+		sameOwners(t, c.mode, before, owners(t, home))
 	}
 	if out, code := installAs(t, "set-owners", home, "news", "daemon"); code != 1 || !strings.Contains(out, "INSTALL_GROUP is daemon.  ") {
 		t.Errorf("set-owners with a group news is not in: exit %d\n%s", code, out)
@@ -309,7 +311,7 @@ func TestInstallOwners(t *testing.T) {
 }
 
 // TestInstallOwnersLinks: set-owners at a site whose files are owned by news. dbin is a symbolic
-// link, and a script in adm has two hard links. The owner of the directory dbin leads to changes
+// link of root, and a script in adm has two hard links. The owner of the directory dbin leads to changes
 // too, and the next install does not change it again. The script is not changed, and the message
 // says so; when the other hard link is removed, set-owners changes it. Needs root.
 func TestInstallOwnersLinks(t *testing.T) {
@@ -341,17 +343,15 @@ func TestInstallOwnersLinks(t *testing.T) {
 		}
 	}
 	rot, second := filepath.Join(home, "adm", "rot"), filepath.Join(home, "log", "second")
-	if err := errors.Join(os.Chmod(home, 0o755), os.Link(rot, second)); err != nil {
+	if err := errors.Join(os.Lchown(filepath.Join(home, "dbin"), 0, 0), os.Chmod(home, 0o755), os.Link(rot, second)); err != nil {
 		t.Fatal(err)
 	}
 	out, code := installAs(t, "set-owners", home, "news", "news")
 	if want := "Not everything was changed.  Failed: " + rot + ": it has more than one hard link"; code != 1 || !strings.Contains(out, want) {
 		t.Errorf("set-owners: exit %d, want 1 and %q\n%s", code, want, out)
 	}
-	for _, w := range []string{home + "/dbin (symbolic link)", home + "/dbin is a symbolic link to " + elsewhere + "."} {
-		if !strings.Contains(out, w) {
-			t.Errorf("no %q in\n%s", w, out)
-		}
+	if w := home + "/dbin is a symbolic link to " + elsewhere + "."; !strings.Contains(out, w) {
+		t.Errorf("no %q in\n%s", w, out)
 	}
 	if err := os.Remove(second); err != nil {
 		t.Fatal(err)
@@ -371,8 +371,8 @@ func TestInstallOwnersLinks(t *testing.T) {
 	}
 }
 
-// TestInstallOwnersKilled: set-owners is killed while it copies diablo-ctl.conf, or a program. The
-// file is there as it was, and the next set-owners completes the change and leaves nothing behind.
+// TestInstallOwnersKilled: set-owners is killed when it has copied a part of diablo-ctl.conf, or of a
+// program. The file is there as it was, and the next set-owners completes the change and leaves nothing behind.
 // Needs root.
 func TestInstallOwnersKilled(t *testing.T) {
 	if os.Geteuid() != 0 {
@@ -388,13 +388,13 @@ func TestInstallOwnersKilled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, copied := range map[string]string{"diablo-ctl.conf": "*/.owners.new/file", "dbin/dkp": "*/dbin/dkp"} {
+	for name, copied := range map[string]string{"diablo-ctl.conf": "*/diablo-ctl.conf|*/.owners.new/file", "dbin/dkp": "*/dbin/dkp"} {
 		t.Run(filepath.Base(name), func(t *testing.T) {
 			home, shim := filepath.Join(t.TempDir(), "news"), t.TempDir()
 			now := filepath.Join(shim, "now")
 			if err := errors.Join(os.MkdirAll(filepath.Join(home, "dbin"), 0o755), os.Mkdir(filepath.Join(home, "adm"), 0o755),
 				os.WriteFile(filepath.Join(home, name), []byte("content\n"), 0o644),
-				os.WriteFile(filepath.Join(shim, "cat"), []byte("#!/bin/sh\ncase $* in "+copied+") echo > "+now+"; sleep 30 ;; esac\nexec "+real+" \"$@\"\n"), 0o755)); err != nil {
+				os.WriteFile(filepath.Join(shim, "cat"), []byte("#!/bin/sh\ncase $* in "+copied+") echo cont; echo > "+now+"; sleep 30 ;; esac\nexec "+real+" \"$@\"\n"), 0o755)); err != nil {
 				t.Fatal(err)
 			}
 			for p := range owners(t, home) {
@@ -410,7 +410,7 @@ func TestInstallOwnersKilled(t *testing.T) {
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
-			testkit.WaitFor(t, 30*time.Second, "the copy", func() bool { _, err := os.Stat(now); return err == nil })
+			testkit.WaitFor(t, 2*time.Minute, "the copy", func() bool { _, err := os.Stat(now); return err == nil })
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			_ = cmd.Wait()
 			b, err := os.ReadFile(filepath.Join(home, name))
@@ -437,8 +437,10 @@ func TestInstallOwnersKilled(t *testing.T) {
 	}
 }
 
-// TestInstallOwnersNotChanged: what set-owners says when chmod does nothing, and when diablo-ctl.conf
-// turns into a symbolic link while it is copied. The exit status is 1. Needs root.
+// TestInstallOwnersNotChanged: what set-owners says when chmod does nothing, when a file has two hard
+// links, when root owns a file already that the group news cannot read, and when a file belongs to
+// neither news nor root. These files stay as they are.
+// The exit status is 1. Needs root.
 func TestInstallOwnersNotChanged(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: gives files to root and to news")
@@ -449,28 +451,38 @@ func TestInstallOwnersNotChanged(t *testing.T) {
 	}
 	uid, _ := strconv.Atoi(news.Uid)
 	gid, _ := strconv.Atoi(news.Gid)
-	for prog, want := range map[string]string{
-		"chmod": "Not everything was changed.  These changes are still missing:\n",
-		"ln":    "diablo-ctl.conf: not a regular file",
+	for name, want := range map[string]string{
+		"chmod":     "Not everything was changed.  These changes are still missing:\n",
+		"hard link": "diablo-ctl.conf: it has more than one hard link",
+		"root":      "diablo-ctl.conf: root owns it already",
+		"other":     "diablo-ctl.conf: it is owned by ",
 	} {
-		t.Run(prog, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			home, shim := filepath.Join(t.TempDir(), "news"), t.TempDir()
-			real, err := exec.LookPath(prog)
+			conf := filepath.Join(home, "diablo-ctl.conf")
+			if err := errors.Join(os.MkdirAll(filepath.Join(home, "dbin"), 0o755), os.WriteFile(conf, nil, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			switch name {
+			case "chmod":
+				err = errors.Join(os.Chown(conf, uid, gid), os.WriteFile(filepath.Join(shim, "chmod"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+			case "hard link":
+				err = errors.Join(os.Chown(conf, uid, gid), os.Link(conf, filepath.Join(home, "second")))
+			case "root":
+				err = os.Chown(conf, 0, 0)
+			case "other":
+				err = os.Chown(conf, 1, gid)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			script := "#!/bin/sh\nexit 0\n"
-			if prog == "ln" {
-				script = "#!/bin/sh\nexec " + real + " -s \"$@\"\n"
-			}
-			conf := filepath.Join(home, "diablo-ctl.conf")
-			if err := errors.Join(os.MkdirAll(filepath.Join(home, "dbin"), 0o755), os.WriteFile(conf, nil, 0o600), os.Chown(conf, uid, gid),
-				os.WriteFile(filepath.Join(shim, prog), []byte(script), 0o755)); err != nil {
-				t.Fatal(err)
-			}
+			before := owners(t, home)["diablo-ctl.conf"]
 			t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
 			if out, code := installAs(t, "set-owners", home, "news", "news"); code != 1 || !strings.Contains(out, want) || strings.Contains(out, "Done:") {
 				t.Errorf("exit %d, want 1 and %q\n%s", code, want, out)
+			}
+			if after := owners(t, home)["diablo-ctl.conf"]; name != "chmod" && after != before {
+				t.Errorf("diablo-ctl.conf: %s, was %s", after, before)
 			}
 		})
 	}
@@ -561,6 +573,41 @@ func TestInstallOwnersRefused(t *testing.T) {
 			t.Skip("no make")
 		}
 	})
+	// the command that uninstall names has the variable of this make for the owner
+	t.Run("BSD make", func(t *testing.T) {
+		if os.Geteuid() != 0 {
+			t.Skip("needs root: gives a directory to another user")
+		}
+		root := sourceRoot(t)
+		d, err := user.Lookup("daemon")
+		if err != nil {
+			t.Skip(err)
+		}
+		uid, _ := strconv.Atoi(d.Uid)
+		ran := false
+		for _, mk := range []string{"bmake", "make"} {
+			// GNU make has no -V, and the make of NetBSD does not read BSDmakefile
+			q := exec.Command(mk, "-V", "MAKENAME")
+			q.Dir = root
+			if b, err := q.Output(); err != nil || strings.TrimSpace(string(b)) == "" {
+				continue
+			}
+			ran = true
+			home := filepath.Join(t.TempDir(), "news")
+			if err := errors.Join(os.MkdirAll(filepath.Join(home, "dbin"), 0o755), os.Chown(home, uid, 0)); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(mk, "uninstall", "PREFIX="+home, "INSTALL_USER=daemon", "INSTALL_GROUP=daemon")
+			cmd.Dir = root
+			out, err := cmd.CombinedOutput()
+			if want := mk + " set-owners PREFIX=" + home + " INSTALL_USER=daemon"; err == nil || !strings.Contains(string(out), want) {
+				t.Errorf("%s uninstall: %v, want an error that names %q\n%s", mk, err, want, out)
+			}
+		}
+		if !ran {
+			t.Skip("no BSD make")
+		}
+	})
 	t.Run("not installed", func(t *testing.T) {
 		u, err := user.Current()
 		if err != nil {
@@ -602,7 +649,8 @@ func TestInstallOwnersRefused(t *testing.T) {
 			}
 			out, code := installAs(t, "bininstall", home, "news", "news")
 			_, err := os.Stat(filepath.Join(home, "diablo-ctl.conf"))
-			if code != 0 || made && err != nil || !made && !errors.Is(err, os.ErrNotExist) {
+			// without the sticky bit root stops
+			if made && (code != 0 || err != nil) || !made && (code != 1 || !errors.Is(err, os.ErrNotExist)) {
 				t.Errorf("home with mode %v: exit %d; diablo-ctl.conf: %v, want it made: %v\n%s", mode, code, err, made, out)
 			}
 		}
@@ -642,7 +690,7 @@ func TestInstallOwnersRefused(t *testing.T) {
 			{"install", "news", false, 1, "Nothing was changed."},
 			{"install", "news/dbin", true, 1, "Nothing was changed."},
 			{"bininstall", "news/dbin", true, 1, "Nothing was changed."},
-			{"bininstall", "news/dbin", false, 0, "The owners were not changed."}, // as with 7.0-REL
+			{"bininstall", "news/dbin", false, 1, "The owners were not changed."},
 		} {
 			base := t.TempDir()
 			home := filepath.Join(base, "news")
@@ -660,9 +708,6 @@ func TestInstallOwnersRefused(t *testing.T) {
 				t.Errorf("%s, home owned by root %v: exit %d, want %d, the reason and %q\n%s", c.mode, c.rootOwns, code, c.code, c.end, out)
 			}
 			after := owners(t, home)
-			if c.code == 0 {
-				before, after = map[string]string{".": before["."]}, map[string]string{".": after["."]}
-			}
 			sameOwners(t, c.mode, before, after)
 			sameOwners(t, c.mode+", a new file:", after, before)
 		}

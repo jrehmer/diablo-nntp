@@ -129,7 +129,7 @@ show-owners set-owners:
 	@sh ./install-portable.sh ${.TARGET} "${PREFIX}" "${DESTDIR}" "${INSTALL_USER}" "${INSTALL_GROUP}" "${MAKENAME}" INSTALL_USER
 
 uninstall:
-	sh ./install-portable.sh uninstall "${PREFIX}" "${DESTDIR}" "${INSTALL_USER}" "${INSTALL_GROUP}"
+	sh ./install-portable.sh uninstall "${PREFIX}" "${DESTDIR}" "${INSTALL_USER}" "${INSTALL_GROUP}" "${MAKENAME}" INSTALL_USER
 help:
 	@echo 'Targets: all clean distclean help; installation: install bininstall uninstall show-owners set-owners; PREFIX=/news DESTDIR= optional.'
 .for dep in ${LIB_OBJS} ${FILTER_OBJS} ${DR_OBJS} ${UTIL_OBJS} ${SUP_OBJS}

@@ -22,6 +22,11 @@ case "$destdir" in ''|/*) ;; *) echo "DESTDIR must be absolute" >&2; exit 2 ;; e
 prefix=${prefix%/}
 destdir=${destdir%/}
 root="${destdir}${prefix}"
+# yes if root works on a live site: only then does it matter who else can change the paths
+asroot=no
+[ -n "$destdir" ] || [ "$(id -u)" -ne 0 ] || asroot=yes
+os=$(uname) lsacl=ls noacl="setfacl -b"	# noacl: the command that removes an ACL
+[ "$os" != SunOS ] || lsacl=/usr/bin/ls noacl="/usr/bin/chmod A-"	# the ls of GNU does not show ACLs there
 
 # Configuration files installed from samples/ (dactive.kp is handled apart).
 CONFIG_FILES="dcontrol.ctl dexpire.ctl diablo.config distrib.pats dnewsfeeds \
@@ -35,6 +40,11 @@ REMOVED_PROGS="diconvhist"
 
 # Scripts in adm/ of earlier versions that this one no longer has.
 REMOVED_ADM="rc.news biweekly.atrim.dexpire old.biweekly.atrim.dexpire"
+
+# The directories that the installer manages, each one after the directory it is in.
+MANAGED_DIRS="dbin samples samples/adm samples/feeder samples/feeder+reader samples/reader \
+    samples/init samples/init/systemd samples/init/freebsd samples/init/smf samples/init/sysv \
+    adm man man/man5 man/man8"
 
 if [ -z "$destdir" ] && [ "$mode" != uninstall ]; then
     [ -d "$root" ] || { echo "Missing installation directory: $root (create it first)" >&2; exit 1; }
@@ -53,16 +63,98 @@ fi
 # ownerof <path>: the name of its owner; nothing for a path that is not there.
 ownerof() { ls -ld "$1" 2>/dev/null | awk '{ print $3; exit }'; }
 # set_owner <path> [owner]: owner is that of its directory unless given.  With -h, so
-# that a symbolic link is never followed.
+# that a symbolic link is never followed.  Owner and group in one call: news can rename the
+# path as soon as it owns it.
 set_owner() {
     if [ -z "$destdir" ]; then
-	chown -h "${2:-$(ownerof "$(dirname "$1")/.")}" "$1" && chgrp -h "$group" "$1"
+	chown -h "${2:-$(ownerof "$(dirname "$1")/.")}:$group" "$1"
     fi
 }
+
+# closed <path>: yes for a directory of root that nobody else can write to, sticky if others can
+# but it has the sticky bit (they cannot rename or remove what root owns in it), acl if it has an
+# ACL (ls shows a "+"), whose rights the mode does not show, no for all else, also a symbolic link.
+closed() {
+    LC_ALL=C $lsacl -ldn "$1" 2>/dev/null | awk '
+	NR == 1 && /^d/ {
+	    if ($1 ~ /[+]$/) is = "acl"
+	    else if ($3 == 0) is = ($1 !~ /^d....w/ && $1 !~ /^d.......w/) ? "yes" : ($1 ~ /^.........[tT]/) ? "sticky" : ""
+	}
+	END { if (is == "") is = "no"; print is }'
+}
+# rootpath look|check <symbolic link>: prints the directory it leads to.  Status 1, and prints the
+# first directory or link on the way instead, if others than root can change that.  With look, the
+# directories that set-owners gives to root are passed over.  What is above the home directory
+# is not looked at, unless a symbolic link leads there.
+rootpath() (
+    home=$(cd "$root" && pwd -P) at="" left=$2 n=0 later=""
+    case $2 in "$root"/*) at=$home left=${2#"$root"} ;; esac
+    [ "$1" = check ] || for d in "" $MANAGED_DIRS; do later=$later$nl$home${d:+/$d}$nl; done
+    while :; do
+	left=${left#"${left%%[!/]*}"}
+	[ -n "$left" ] || { printf '%s\n' "${at:-/}"; exit 0; }
+	name=${left%%/*}
+	left=${left#"$name"}
+	case $(closed "${at:-/}") in yes|sticky) ;; *)
+	    case $later in *"$nl${at:-/}$nl"*) ;; *) printf '%s\n' "${at:-/}"; exit 1 ;; esac ;;
+	esac
+	case $name in .) continue ;; ..) at=${at%/*}; continue ;; esac
+	if [ -L "$at/$name" ]; then
+	    n=$((n + 1))
+	    LC_ALL=C ls -ldn "$at/$name" | awk 'NR == 1 && $2 == 1 && $3 == 0 { ok = 1 } END { exit !ok }' && [ $n -lt 20 ] ||
+		{ printf '%s\n' "$at/$name"; exit 1; }
+	    left=$(readlink "$at/$name")/$left
+	    case $left in /*) at="" ;; esac
+	else
+	    at=$at/$name
+	fi
+    done
+)
+# managed_dirs look|check [dir]: goes over the home directory and the managed directories in it, or
+# over one.  Status 1, after a message, for what the admin has to correct: a symbolic link that
+# others than root can change, a directory with an ACL, something that is no directory.  With
+# check also status 2, and the path in $wrong, for a directory that set-owners has to change.
+managed_dirs() {
+    for md in ${2:-. $MANAGED_DIRS}; do
+	wrong=$root/$md
+	[ "$md" != . ] || wrong=$root
+	at=$wrong
+	if [ -L "$wrong" ]; then
+	    at=$(rootpath "$1" "$wrong") || {
+		echo "Stopped: $wrong is a symbolic link, and others than root can change where it leads: look at $at.  If you do not know it, find out who made it.  If it is yours: root must own it (chown -h root $at).  If it is a directory, nobody else may write to it (chmod go-w $at) and it must have no ACL ($noacl $at).  If it is a symbolic link, it must have only one hard link." >&2
+		return 1
+	    }
+	elif [ ! -e "$wrong" ]; then
+	    continue
+	fi
+	is=$(closed "$at") fix=$noacl
+	# a default ACL on UFS, which ls does not show
+	[ "$os" != FreeBSD ] || [ -z "$(getfacl -dq "$at" 2>/dev/null)" ] || is=acl fix="setfacl -k"
+	if [ ! -d "$at" ]; then
+	    echo "Stopped: $wrong is not a directory.  Look at it, and rename or remove it." >&2
+	    return 1
+	elif [ "$is" = acl ]; then
+	    echo "Stopped: $at has an ACL, which can give others the right to write to it or to new files in it.  Look at it, then remove it as root: $fix $at" >&2
+	    return 1
+	fi
+	case $1:$is:$md in look:*|*:yes:*|*:sticky:.) ;; *) return 2 ;; esac
+    done
+}
+# must_be_ready <what was not done>: stops if root cannot work in the site yet.
+must_be_ready() {
+    managed_dirs check && return 0
+    [ $? = 1 ] || echo "$1  Others than root can change $wrong.  Run this first, as root: $(later)" >&2
+    exit 1
+}
+
 # make_dir <dir> [mode]: a directory the installer manages (programs, samples,
 # manual pages): created if missing, and always set to mode and group.
 make_dir() {
-    if [ ! -d "$1" ]; then mkdir -p "$1"; set_owner "$1"; fi
+    if [ ! -d "$1" ]; then (umask 022; mkdir ${destdir:+-p} "$1"); set_owner "$1"; fi
+    if [ $asroot = yes ] && ! managed_dirs check "${1#"$root/"}"; then
+	echo "Stopped: $1 has changed during the installation.  Look at it, then run this again." >&2
+	exit 1
+    fi
     chmod "${2:-755}" "$1"
     [ -n "$destdir" ] || chgrp "$group" "$1/."
 }
@@ -74,7 +166,15 @@ make_dir() {
 # owner.
 make_data_dir() {
     if [ ! -d "$1" ]; then
-	if [ "${2:-755}" = 750 ]; then (umask 027; mkdir -p "$1"); else (umask 022; mkdir -p "$1"); fi
+	if [ $asroot = yes ]; then
+	    at=${1%/*}
+	    [ ! -L "$at" ] || at=$(rootpath check "$at") || :
+	    case $(closed "$at") in yes|sticky) ;; *)
+		echo "NOTE: $1 is missing.  Root does not create it, because others than root can change $at.  Run this as the user $owner: mkdir $1" >&2
+		return 0 ;;
+	    esac
+	fi
+	if [ "${2:-755}" = 750 ]; then (umask 027; mkdir ${destdir:+-p} "$1"); else (umask 022; mkdir ${destdir:+-p} "$1"); fi
 	set_owner "$1" "$owner"
     elif [ "${2:-755}" = 750 ]; then
 	# from inside.  If it is a symbolic link, only when the directory it leads to is
@@ -101,18 +201,36 @@ removed_prog() {
     done
     return 1
 }
+# private_dir <dir>: makes a directory of root with mode 700 for new files.
+private_dir() {
+    mkdir -m 700 "$1" || {
+	[ -z "$(ownerof "$1")" ] || echo "$1 is in the way.  It is owned by $(ownerof "$1").  Look at it, remove it, and run this again." >&2
+	return 1
+    }
+}
 # copy_file <source> <destination> <mode> [owner]: owner as for set_owner.  The
 # temporary file is always a new one (set -C), never the target of a symbolic link; it is
 # renamed over the destination last, so what was there stays until the copy is whole.
+# Root makes it in a private directory beside the destination.  With - as the source, the
+# content is the standard input, and a file that is there is not replaced.
 # A subshell keeps helper variables from changing the caller's source and
 # destination (notably before printing the path of an adm replacement).
 copy_file() (
-    src=$1 dst=$2 mode_bits=$3
-    tmp="${dst}.new.$$"
+    src=$1 dst=$2 mode_bits=$3 dir=""
+    tmp="${dst}.new.$$" to=$dst
+    if [ $asroot = yes ]; then
+	private_dir "${dst%/*}/.owners.new" || exit 1
+	dir=${dst%/*}/.owners.new tmp=${dst%/*}/.owners.new/${dst##*/} to=${dst%/*}/.
+    fi
     rm -f "$tmp"
-    trap 'rm -f "$tmp"' 0
+    trap 'rm -f "$tmp"; [ -z "$dir" ] || rmdir "$dir"' 0
     (umask 077; set -C; cat "$src" > "$tmp") || exit 1
-    chmod "$mode_bits" "$tmp" && set_owner "$tmp" ${4:+"$4"} && mv -f "$tmp" "$dst"
+    chmod "$mode_bits" "$tmp" && set_owner "$tmp" "${4:-$(ownerof "${dst%/*}/.")}" || exit 1
+    [ "$src" != "$dst" ] || touch -r "$src" "$tmp"
+    if [ "$src" = - ]; then ln "$tmp" "$to"; exit; fi
+    # settings: the new file is on the disk before the old one goes
+    if [ "$to" = "$root/." ] && [ -s "$dst" ]; then sync; fi
+    mv -f "$tmp" "$to"
 )
 
 # OWNERS
@@ -272,7 +390,11 @@ compare() {
 	set --
 	oldifs=$IFS; IFS=$nl; set -f
 	for f in $names; do
-	    [ -L "$root/$f" ] || [ ! -e "$root/$f" ] || set -- "$@" "$root/$f"
+	    if [ ! -L "$root/$f" ]; then
+		[ ! -e "$root/$f" ] || set -- "$@" "$root/$f"
+	    elif [ -d "$root/$f" ]; then	# as in directory()
+		case " $MANAGED_DIRS " in *" $f "*) set -- "$@" "$root/$f/." ;; esac
+	    fi
 	done
 	IFS=$oldifs; set +f
 	many "$root/$dir, @D@ directories, @F@ files" "$@"
@@ -341,9 +463,9 @@ END
 print_list() {
     look_first
     cat <<END
-In Diablo 7.0.1 the programs, the scripts and $root itself are owned by root, so
-that root starts only files that nobody else can change.  This site still has the
-owners of an earlier version.  These changes would be made:
+Since Diablo 7.0.1 the programs, the scripts and $root itself are owned by root,
+so that root starts only files that nobody else can change.  This site still has
+the owners of an earlier version.  These changes would be made:
 
 $(printf '  %-39s %-17s %s' '' now after)
 $listing
@@ -362,7 +484,7 @@ later() {
     c="$make set-owners"
     [ "$prefix" = /news ] || c="$c PREFIX=$prefix"
     [ "$owner" = news ] || c="$c $ownervar=$owner"
-    [ "$group" = news ] || c="$c INSTALL_GROUP=$group"
+    [ "$group" = news ] || [ "$owner" = news ] || c="$c INSTALL_GROUP=$group"	# see group_ok
     echo "$c"
 }
 
@@ -380,77 +502,70 @@ group_ok() {
     return 1
 }
 
-# remove_left: what an interrupted own_file() has left.  Only its own names, and only
-# when root owns them.
+# remove_left: what an interrupted run has left, also one of 7.0.1 (.own.new, file and copy).  Only
+# when root owns it.  The file that a copy was for is still in its place.
 remove_left() {
-    d=$root/.owners.new
-    if [ -d "$d" ] && [ ! -L "$d" ] && [ "$(ownerof "$d")" = root ]; then
-	rm -f "$d/file" "$d/copy"; rmdir "$d" || :
-    fi
-    for d in dbin adm $(scan samples -type d) man man/man5 man/man8; do
-	f=$root/$d/.own.new
-	if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(ownerof "$root/$d/.")" = root ] && [ "$(ownerof "$f")" = root ]; then rm -f "$f"; fi
+    for d in . $MANAGED_DIRS; do
+	d=$root/$d
+	[ "$(ownerof "$d/.own.new")" != root ] || rm -f "$d/.own.new" || :
+	[ -d "$d/.owners.new" ] && [ ! -L "$d/.owners.new" ] && [ "$(ownerof "$d/.owners.new")" = root ] || continue
+	if [ "$d" = "$root/." ]; then
+	    for f in $CONFIG_FILES dactive.kp diablo-ctl.conf file copy; do rm -f "$d/.owners.new/$f"; done
+	    for f in spool/news spool/group spool/cache spool; do [ ! -d "$d/.owners.new/$f" ] || rmdir "$d/.owners.new/$f" || :; done
+	else
+	    rm -f "$d/.owners.new"/*
+	fi
+	rmdir "$d/.owners.new" || :
     done
 }
 
-# own_file <file> <mode> <in place, yes or no>: replaces a file by a copy that is owned
-# by root.  A new copy has no other hard link and no set-uid bit, and no process has it
-# open.  Not in place: the copy is made from a hard link to the file, in a directory of
-# its own that is owned by root with mode 700.  The copy is renamed
-# over the file last: when this is interrupted, the file is there as it was, and the
-# next run removes what is left.  What fails is said on the standard output.
+# own_file <file> <mode>: replaces a file by a copy that is owned by root.  A new copy has no
+# other hard link and no set-uid bit, and no process has it open.  When this is interrupted,
+# the file is there as it was, and the next run removes what is left.  A file that root
+# owns already stays if the copy would give its group more rights, and so does a file of
+# somebody else than news and root.  What fails is said on the standard output.
 own_file() (
     exec 2>&1
-    f=$1 m=$2 src=$1 tmp=${1%/*}/.own.new priv=$root/.owners.new names=1
-    was=$(ownerof "$f")
-    if [ "$3" = no ] && [ "$was" != root ]; then
-	mkdir -m 700 "$priv" || exit 1
-	src=$priv/file tmp=$priv/copy names=2
-	trap 'rm -f "$src" "$tmp"; rmdir "$priv"' 0
-	ln "$f" "$src" || exit 1
-    else
-	trap 'rm -f "$tmp"' 0
-	rm -f "$tmp"
-    fi
+    f=$1 m=$2
     set -f
-    set -- $(LC_ALL=C ls -ld "$src")
+    set -- $(LC_ALL=C ls -ld "$f")
     case ${1:-} in -*) ;; *) echo "not a regular file"; exit 1 ;; esac
-    [ "$2" = $names ] || { echo "it has more than one hard link"; exit 1; }
-    [ "$(ownerof "$src")" = "$was" ] || { echo "not a regular file"; exit 1; }
-    (umask 077; set -C; cat "$src" > "$tmp") && chmod "$m" "$tmp" && chown "root:$group" "$tmp" &&
-	touch -r "$src" "$tmp" && mv -f "$tmp" "$f" || exit 1
+    [ "$2" = 1 ] || { echo "it has more than one hard link"; exit 1; }
+    if [ "$3" != "$owner" ] && [ "$3" != root ]; then
+	echo "it is owned by $3, not by $owner or root.  Look at it"
+	exit 1
+    elif [ "$3" = root ]; then
+	was=$(modeof "$f") new=${m%?}
+	[ "$4" != "$group" ] || was=${was%?}
+	if [ $((${new#"${new%?}"} & ~${was#"${was%?}"})) -ne 0 ]; then
+	    echo "root owns it already, and the group $group would get more rights.  Look at it.  If it belongs to Diablo, run: chown root:$group $f; chmod $m $f"
+	    exit 1
+	fi
+    fi
+    copy_file "$f" "$f" "$m" root
 )
 
-# new_settings: create diablo-ctl.conf without any settings.  It never replaces a file.
+# new_settings: create diablo-ctl.conf without any settings.  It never replaces a file (see copy_file).
 new_settings() (
-    exec 2>&1
-    f=$root/diablo-ctl.conf
-    umask 027; set -C
-    cat > "$f" <<END || exit 1
+    copy_file - "$root/diablo-ctl.conf" 640 root 2>&1 <<END
 # Settings for diablo-ctl.  $prefix/samples/adm/diablo-ctl.conf shows the settings
 # that you can use here.  diablo-ctl uses its defaults for all others.
 # This file must be owned by root and readable by the group $group.  Keep it, even if
 # it has no settings.
 END
-    [ -n "$destdir" ] || chown "root:$group" "$f" && chmod 640 "$f"
 )
 
 # change_owners: make the changes of $changes, and look again.  The home directory
 # comes first, then each directory before its files.
 change_owners() {
-    failed="" dir=""
+    remove_left
+    failed=""
     while read -r m f; do
 	[ -n "$f" ] || continue
 	if [ "$m" = new ]; then
 	    err=$(new_settings) || failed="$failed Failed: $f: $err$nl"
 	elif [ -f "$f" ] && [ ! -L "$f" ]; then
-	    if [ "$dir" != "${f%/*}" ]; then
-		# yes if the directory is owned by root and news cannot create files in it
-		# (this is not so for the home directory)
-		dir=${f%/*} inplace=no
-		[ "$(ownerof "$dir/.")" != root ] || [ -k "$dir/." ] || inplace=yes
-	    fi
-	    err=$(own_file "$f" "$m" "$inplace") || failed="$failed Failed: $f: $err$nl"
+	    err=$(own_file "$f" "$m") || failed="$failed Failed: $f: $err$nl"
 	else
 	    # the home directory gets its owner last, so that news can create files in it all the time
 	    err=$( { if [ "$f" = "$root/." ]; then chgrp "$group" "$f" && chmod "$m" "$f"; fi &&
@@ -471,7 +586,65 @@ END
     return 1
 }
 
+# nothing_runs <text>: true if ps shows that no process has news as its real or effective user.  Else says
+# what to do, after the text.  By number; the ps of busybox knows only names.  The list must
+# have this process too, or ps does not show what is needed.
+nothing_runs() {
+    number=$(id -u "$owner")
+    who=$number self=0
+    [ "$number" != 0 ] || return 0
+    list=$(ps -A -o pid,uid,ruid,args 2>/dev/null) || { who=$owner self=root; list=$(ps -A -o pid,user,ruser,args 2>/dev/null); } || list=""
+    running=$(printf '%s\n' "$list" | LC_ALL=C tr '\001-\011\013-\037\177' '?' | awk '
+	$1 == shell && $2 == self { ok = 1 }
+	$2 == who || $3 == who { pid = $1; sub(/^ *[^ ]+ +[^ ]+ +[^ ]+ */, ""); print "  " pid " " $0 }
+	END { exit !ok }' who="$who" self="$self" shell=$$ -) || {
+	echo "$1  ps does not show which processes are running.  This command must list process $$ with the user number 0: ps -A -o pid,uid,ruid,args  Correct that, then run this again." >&2
+	return 1
+    }
+    [ -n "$running" ] || return 0
+    cat >&2 <<END
+$1  These processes with the user number $number ($owner) are running:
+$running
+Processes in a container, jail or zone with this number count too.  A process shown as <defunct> has ended, but
+its parent has not collected it: it goes away when you end the parent process.  Stop the daemons and take out
+the crontab of $owner, see "Who owns the files" in INSTALL.  Then run this again.
+END
+    return 1
+}
+# migrate: change_owners for a site that is in use.  Nothing of news may run then.  The links and
+# the list are from before this was so: look again, and stop if the admin has seen another list.
+migrate() {
+    incomplete="not all owners were changed: see above.  Run as root: $(later)"
+    seen=$listing$foreign
+    nothing_runs "Nothing was changed." && managed_dirs look || return 1
+    compare
+    if [ "$listing$foreign" != "$seen" ]; then
+	echo "Nothing was changed.  The list is not the same any more.  Run this again and look at the new list." >&2
+	return 1
+    fi
+    change_owners || return 1
+    incomplete="it is not certain that nothing of $owner was running while the owners were changed: see above"
+    nothing_runs "The owners are changed, but look at this and at the files." || return 1
+    incomplete=""
+}
+# new_site: true if $changes has nothing but the home directory and a new diablo-ctl.conf.
+new_site() {
+    while read -r m f; do
+	case $m:$f in :|new:*|*:"$root/.") ;; *) return 1 ;; esac
+    done <<END
+$changes
+END
+}
+# installed: true if there is a site for show-owners and set-owners, or a part of one.
+installed() {
+    for f in dbin adm samples man; do
+	[ -z "$(ownerof "$root/$f")" ] || return 0
+    done
+    case $(ownerof "$root/diablo-ctl.conf") in ''|root) return 1 ;; esac
+}
+
 show_owners() {
+    managed_dirs look || return 1
     compare
     if [ -z "$changes" ]; then echo "The owners are as they should be: nothing to change."; return 0; fi
     print_list
@@ -480,59 +653,67 @@ show_owners() {
 
 set_owners() {
     [ "$(id -u)" -eq 0 ] || { echo "Run this as root: $(later)" >&2; return 1; }
-    remove_left
+    managed_dirs look || return 1
+    if managed_dirs check; then remove_left; fi
     compare
     if [ -z "$changes" ]; then echo "The owners are as they should be: nothing to change."; return 0; fi
+    # nobody may change a file after the admin has read the list
+    nothing_runs "Nothing was changed." || return 1
     print_list
     group_ok || return 1
-    change_owners || return 1
+    migrate || return 1
     echo "Done: all owners and modes in the list are changed."
 }
 
 # owners_for_install: before anything is copied.  A new site gets the owners without
 # a question; a site with other owners is asked about, at a terminal.
 owners_for_install() {
-    existing=no
+    existing=no ready=no
     if [ -d "$root/dbin" ] || [ -d "$root/adm" ]; then existing=yes; fi
     if [ "$(id -u)" -eq 0 ]; then
 	# before anything is made or changed
 	[ "$(ownerof "$root/.")" != root ] || group_ok || exit 1
-	remove_left
+	managed_dirs look || exit 1
+	if managed_dirs check; then ready=yes; remove_left; fi
     elif [ $existing = no ] && [ "$(ownerof "$root/.")" = root ]; then
 	echo "$root is owned by root.  Run the installation as root." >&2
 	exit 1
     fi
     # Without a question, as this changes no owner.
     f=$root/diablo-ctl.conf
-    if [ "$(id -u)" -eq 0 ] && [ "$(ownerof "$root/.")" = root ] && [ -k "$root/." ] && [ ! -e "$f" ] && [ ! -L "$f" ]; then
+    if [ $ready = yes ] && [ -k "$root/." ] && [ ! -e "$f" ] && [ ! -L "$f" ]; then
 	err=$(new_settings) || { echo "Failed: $f: $err" >&2; exit 1; }
     fi
     compare
+    new_site || existing=yes
     if [ -n "$changes" ]; then
 	if [ "$(id -u)" -ne 0 ]; then
 	    [ $existing = no ] || { print_list; echo "The owners stay as they are.  To change them later, run as root: $(later)"; }
 	elif [ $existing = no ]; then
 	    group_ok || exit 1
-	    change_owners || exit 1
+	    if [ $ready = yes ]; then change_owners; else migrate; fi || exit 1
 	else
-	    if [ -t 0 ] && [ -t 1 ]; then asked=yes; fi
+	    # as in set_owners
+	    if [ -t 0 ] && [ -t 1 ] && nothing_runs "The owners stay as they are."; then asked=yes; fi
 	    print_list
 	    if ! group_ok "The owners were not changed."; then
 		:
-	    elif [ -t 0 ] && [ -t 1 ]; then
+	    elif [ -n "$asked" ]; then
 		printf 'Make these changes now? [y/N] '
 		read -r answer || answer=""
 		case $answer in
 		    [Yy]|[Yy][Ee][Ss])
-			if change_owners; then echo "Done: all owners and modes in the list are changed."; else incomplete=yes; fi ;;
+			if migrate; then echo "Done: all owners and modes in the list are changed."; fi ;;
 		    *) echo "The owners stay as they are.  To change them later, run as root: $(later)" ;;
 		esac
 	    else
-		echo "No terminal to ask at: the owners stay as they are.  To make these changes, run as root: $(later)"
+		{ [ -t 0 ] && [ -t 1 ]; } || echo "No terminal to ask at."
+		echo "The owners stay as they are.  To make these changes, run as root: $(later)"
 	    fi
 	    echo
 	fi
     fi
+    [ $asroot = no ] || must_be_ready "Nothing was installed."
     if [ "$(id -u)" -ne 0 ] && [ "$(ownerof "$root/dbin/.")" = root ]; then
 	echo "$root/dbin is owned by root.  Run the installation as root." >&2
 	exit 1
@@ -540,7 +721,7 @@ owners_for_install() {
 }
 
 case "$mode" in show-owners|set-owners)
-    [ -d "$root/dbin" ] || { echo "Diablo is not installed in $root: there is no $root/dbin.  Nothing was changed." >&2; exit 1; } ;;
+    installed || { echo "Diablo is not installed in $root.  Nothing was changed." >&2; exit 1; } ;;
 esac
 case "$mode" in
     show-owners) show_owners; exit 0 ;;
@@ -555,14 +736,19 @@ if [ "$mode" != uninstall ]; then
     done
     [ -n "$built" ] || { echo "No programs in dbin/: build first (make), then install" >&2; exit 1; }
     make_data_dir "$root"
-    incomplete=no
+    incomplete=""
     [ -n "$destdir" ] || owners_for_install
-    for dir in dbin samples samples/adm samples/feeder samples/feeder+reader samples/reader \
-        samples/init samples/init/systemd samples/init/freebsd samples/init/smf samples/init/sysv \
-        adm man man/man5 man/man8; do
+    for dir in $MANAGED_DIRS; do
         make_dir "$root/$dir"
     done
     # Operational directories: made when missing, never reset (see make_data_dir).
+    if [ $asroot = yes ] && [ ! -e "$root/spool" ] && [ ! -L "$root/spool" ]; then
+        # Complete before it is there: an interrupted run leaves no spool that is owned by root.
+        private_dir "$root/.owners.new"
+        (umask 022; cd "$root/.owners.new" && mkdir spool spool/news spool/group spool/cache && chown -R "$owner:$group" spool)
+        mv -f "$root/.owners.new/spool" "$root/."
+        rmdir "$root/.owners.new"
+    fi
     for dir in dqueue spool spool/news spool/group spool/cache; do
         make_data_dir "$root/$dir"
     done
@@ -578,12 +764,19 @@ if [ "$mode" != uninstall ]; then
     # overwritten.  Earlier installs symlinked them to samples/, which every
     # install replaces: turn such symlinks into real copies first, so a
     # reinstall can't change the configuration.
+    kept=""
     for name in $CONFIG_FILES dactive.kp; do
         dst="$root/$name"
         if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$prefix/samples/$name" ]; then
             # samples/ isn't replaced yet: this is the content in use now.
             # (Not from "$dst": the link is absolute, outside a DESTDIR stage.)
             # The copy is renamed over the link.
+            if [ $asroot = yes ] && [ -z "$(LC_ALL=C ls -ld "$root/samples/$name" 2>/dev/null | awk '
+                NR == 1 && /^-/ && $2 == 1 && ($3 == o || $3 == "root" && ($1 ~ /^.......r/ || $4 == g && $1 ~ /^....r/))' o="$owner" g="$group" -)" ]; then
+                echo "Not changed: $dst is a symbolic link to $root/samples/$name, and that is not a regular file with only one hard link that belongs to $owner, or to root and $owner can read it.  Look at both, then replace $dst by a file with your settings." >&2
+                kept="$kept $name"
+                continue
+            fi
             copy_file "$root/samples/$name" "$dst" 640 "$owner"
             echo "NOTE: $dst was a symlink to samples/$name; now a real file with the same content" >&2
         fi
@@ -597,6 +790,8 @@ if [ "$mode" != uninstall ]; then
     files=$(scan samples -type f)
     printf '%s\n' "$files" | while IFS= read -r src; do
         [ -n "$src" ] || continue
+        # the settings of a configuration link that was not changed
+        case " $kept " in *" ${src#samples/} "*) continue ;; esac
         if [ -x "$src" ]; then copy_file "$src" "$root/$src" 555; else copy_file "$src" "$root/$src" 444; fi
     done
     links=$(scan samples -type l)
@@ -649,13 +844,18 @@ if [ "$mode" != uninstall ]; then
             copy_file "$src" "$dst" "$bits"
         fi
     done
-    if [ $incomplete = yes ]; then
-	echo "The files are installed in $root, but not all owners were changed: see above.  Run as root: $(later)" >&2
+    if [ -n "$incomplete" ]; then
+	echo "The files are installed in $root, but $incomplete" >&2
+	exit 1
+    fi
+    if [ -n "$kept" ]; then
+	echo "The other files are installed in $root, but these are still symbolic links, see above:$kept" >&2
 	exit 1
     fi
     echo "$mode complete: $root"
 else
     [ -d "$root" ] || { echo "Nothing to uninstall: $root"; exit 0; }
+    [ $asroot = no ] || must_be_ready "Nothing was removed."
     # Remove only configuration symlinks (from earlier installs) that still
     # match our installed defaults; real configuration files stay.
     for name in $CONFIG_FILES dactive.kp; do

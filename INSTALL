@@ -133,6 +133,8 @@ Install as root:
 
 The installer creates dbin, adm, log, run, dqueue, spool, spool/news,
 spool/group, spool/cache, man and samples under /news.
+If a directory is missing in a /news/spool that is owned by news, root does not
+create it.  The installer prints the command to run as the user news.
 The home is /news; another PREFIX doesn't change where the programs
 look for their files at run time (use -C or DIABLO_CONFIG_PATH).
 "make bininstall" also updates samples and manual pages and installs the
@@ -141,6 +143,10 @@ version written alongside it as .new. Unlike install, bininstall does not
 create missing configuration files (except diablo-ctl.conf, if /news is owned
 by root and has the sticky bit (mode 1775)) or dactive.kp; both modes migrate
 old configuration symlinks to real copies where applicable.
+Root copies such a symlink only if its file in samples is a regular file of news
+or root that news can read and that has only one hard link.  Otherwise the
+installer names the symlink and leaves it, installs the other files, and ends
+with exit status 1.  Then replace the symlink by a file with your settings.
 
 Directories that should be separately mounted partitions for a real
 feed: /news/spool/news (feeder articles), /news/spool/group (reader
@@ -156,6 +162,16 @@ dhistory, dactive.kp and the caches) are owned by news.
 /news itself is owned by root and has mode 1775.  The user news can create files
 in /news, but can rename and remove only the files that it owns (the 1 in the
 mode is the sticky bit, which does this).
+
+The directory in which /news lies must be owned by root, and nobody else may
+write to it.  The installer does not check this.
+
+/news, dbin, adm, samples, man and the directories in samples and man can be
+symbolic links.  Then root must own the link and every directory and link on the
+way, and nobody else may write to these directories.  None of these directories
+may have an ACL.  ls -ld shows most ACLs as a + behind the mode (on illumos use
+/usr/bin/ls; the ls of busybox shows none).
+The installer stops when this is not so, and names what you have to correct.
 
 When root starts the daemons with diablo-ctl, root only reads diablo-ctl.conf,
 sets the limit of open files and starts the daemon.  Everything else runs as the
@@ -177,7 +193,10 @@ Mode 1775 also means:
 Up to 7.0-REL all of these files were owned by news.  At such a site "make
 install" shows a list of the owners and modes that would change, and asks whether
 to change them.  If you only press Enter, it does not change them.  Without a
-terminal it does not ask and does not change them.  The installation still sets
+terminal it does not ask and does not change them.  If root runs it and the
+owners stay as they are, it stops with exit status 1 and installs nothing.  "make
+bininstall" and "make uninstall" as root stop too.
+If the user news runs the installation, it still sets
 the mode of dbin, adm, samples and man to 755, as before.  Files in dbin and adm
 that do not come from Diablo are listed separately and are never changed.  Two
 more commands (use gmake on illumos):
@@ -185,8 +204,48 @@ more commands (use gmake on illumos):
 	make show-owners	(only shows the list; can be run before an upgrade)
 	make set-owners		(shows the list and makes the changes)
 
-Both need /news/dbin, and they do not work with DESTDIR.  If news is the owner,
-the group must be news too.
+Both need an installed site, and they do not work with DESTDIR.  If news is the
+owner, the group must be news too.
+
+"make set-owners" changes nothing while a process of the user news is running.
+The same applies to "make install" and "make bininstall" if you let them change
+the owners.  Do this as root, in this order:
+
+	1. Stop the daemons.  The script is still owned by news, so let news
+	   run it, not root:
+		su news -s /bin/sh -c '/news/adm/diablo-ctl stop'  (Linux)
+		su -m news -c '/news/adm/diablo-ctl stop'          (FreeBSD)
+		su news -c '/news/adm/diablo-ctl stop'             (illumos)
+	2. Save the crontab of news, look at the saved file, and take the
+	   crontab out:
+		crontab -u news -l > /root/news.cron && cat /root/news.cron
+		crontab -u news -r
+	   On illumos:
+		crontab -l news > /root/news.cron && cat /root/news.cron
+		crontab -r news
+	   Look for jobs of news with atq too, and remove each one with
+	   atrm and its number.
+	3. Wait until the jobs of news have ended, and end its other
+	   processes, for example dnewslink.  If other accounts are in the
+	   group news, end their processes too.  The installer looks only
+	   for processes of the user news.
+	4. make show-owners
+	   Read /news/diablo-ctl.conf, which root will use.  Compare the
+	   scripts in /news/adm with those in samples/adm in the source tree
+	   of the installed release, not with /news/samples, which news can
+	   change too.  If one differs and you did not change it,
+	   replace it by that of the release.  Look at the scripts that the
+	   release does not have too: set-owners gives those of earlier
+	   versions to root.  It lists all others separately and does not
+	   change them.
+	5. make set-owners
+	6. make install (or make bininstall)
+	7. Put the crontab back: crontab -u news /root/news.cron
+	   (illumos: su news -c crontab < /root/news.cron)
+	8. Start the daemons: /news/adm/diablo-ctl start
+
+After that, "make install" and "make bininstall" can run while the daemons are
+running.
 
 After an upgrade from 7.0-REL, /news/adm/diablo-ctl is still the old script.
 The installer does not replace a script that differs from the new one.  It puts
