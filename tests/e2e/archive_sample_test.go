@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -44,7 +45,8 @@ func archiveOld(a []string, extra ...string) []string {
 }
 
 // TestArchiveSampleFeeder: with remember and dspool.ctl of samples/archive, diablo takes an
-// article of 2001, and dexpire and dhisexpire keep it.
+// article of 2001, and dexpire keeps it although its directory is not the newest one. It is still
+// there after dhisexpire.
 func TestArchiveSampleFeeder(t *testing.T) {
 	s := NewSite(t, SiteOptions{
 		Config:   map[string]string{"remember": archiveSetting(t, "remember")},
@@ -57,6 +59,11 @@ func TestArchiveSampleFeeder(t *testing.T) {
 	p.ExpectStatus(235, "IHAVE of an article of 2001")
 	p.ExpectCmd(205, "QUIT")
 	s.Dicmd(t, "flush")
+	// dexpire never removes the newest directory
+	newer := filepath.Join(s.Dir, "spool", "news", fmt.Sprintf("D.%08x", time.Now().Unix()/60+1))
+	if err := os.Mkdir(newer, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	s.Run(t, "dexpire", "-a", "-h1")
 	s.Run(t, "dhisexpire", "-a", filepath.Join(s.Dir, "dhistory"))
 	p = s.Peer(t)
@@ -76,7 +83,9 @@ func TestArchiveSampleReader(t *testing.T) {
 		Files:  map[string]string{"dexpire.ctl": archiveSample(t, "dexpire.ctl"), "dcontrol.ctl": archiveSample(t, "dcontrol.ctl")},
 	})
 	withAdm(src)(t, s)
+	// The cancel and the replacement name both groups: a target is looked up in these only.
 	const n = 600
+	const all = n + 1 // with the replacement
 	var arts [][]string
 	var ids []string
 	for i := 0; i < n; i++ {
@@ -86,9 +95,9 @@ func TestArchiveSampleReader(t *testing.T) {
 	}
 	feedReader(t, s, st, "e2e.test", arts...)
 	feedReader(t, s, st, "e2e.other",
-		archiveOld(newArticle(msgID(t), "e2e.other", "cmsg cancel "+ids[0], "body"), "Control: cancel "+ids[0]),
+		archiveOld(newArticle(msgID(t), "e2e.other,e2e.test", "cmsg cancel "+ids[0], "body"), "Control: cancel "+ids[0]),
 		archiveOld(newArticle(msgID(t), "e2e.other", "cmsg rmgroup e2e.test", "body"), "Control: rmgroup e2e.test"),
-		archiveOld(newArticle(msgID(t), "e2e.other", "replacement", "body"), "Supersedes: "+ids[1]),
+		archiveOld(newArticle(msgID(t), "e2e.other,e2e.test", "replacement", "body"), "Supersedes: "+ids[1]),
 		archiveOld(newArticle(msgID(t), "e2e.other", "the last one", "body")))
 
 	check := func(when string) {
@@ -97,16 +106,16 @@ func TestArchiveSampleReader(t *testing.T) {
 		testkit.WaitFor(t, testkit.Deadline(), "the articles "+when, func() bool {
 			_, line := c.Cmd("GROUP e2e.other")
 			f := strings.Fields(line)
-			return len(f) > 3 && f[0] == "211" && f[3] != "0"
+			return len(f) > 3 && f[0] == "211" && f[3] == "2" // control messages go to control.*
 		})
 		_, line := c.Cmd("GROUP e2e.test")
 		f := strings.Fields(line)
-		if len(f) < 4 || f[0] != "211" || f[2] != "1" || f[3] != strconv.Itoa(n) {
-			t.Fatalf("%s: GROUP e2e.test: %q, want articles 1 to %d", when, line, n)
+		if len(f) < 4 || f[0] != "211" || f[2] != "1" || f[3] != strconv.Itoa(all) {
+			t.Fatalf("%s: GROUP e2e.test: %q, want articles 1 to %d", when, line, all)
 		}
-		c.ExpectCmd(224, "OVER 1-%d", n)
-		if got := len(c.ReadDotLines()); got != n {
-			t.Errorf("%s: OVER lists %d articles, want %d", when, got, n)
+		c.ExpectCmd(224, "OVER 1-%d", all)
+		if got := len(c.ReadDotLines()); got != all {
+			t.Errorf("%s: OVER lists %d articles, want %d", when, got, all)
 		}
 		for i := 0; i < 2; i++ {
 			c.ExpectCmd(220, "ARTICLE %d", i+1)
