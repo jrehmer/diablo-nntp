@@ -34,6 +34,8 @@ If you run an older version, read the upgrade notes of 7.0.1-REL first, further 
   tr -dc '\000' < /news/dactive.kp | wc -c
   ```
 
+  This is the default path. `dpath server_dactive reader_dactive` shows the files that the feeder and the reader use; check both if they differ.
+
   If it prints more, or if groups or article numbers are missing, stop the daemons and their cron jobs. Run no `dkp` command, and follow [the steps in ISSUES.md](ISSUES.md#d-715-on-zfs-on-linux-groups-can-disappear-from-the-active-file). The new version does not repair the file.
 - **dnewsfeeds, `maxstream`:** values up to 128 count now. 7.0.1-REL cut a value above 16 to 16 without a message. The default stays 16.
 - **Peers with several addresses:** dnewslink tries the addresses of one family (IPv6 or IPv4) in random order. If a peer should be reached at one address only, write that address in dnewsfeeds. An address that accepts the connection but sends no greeting costs up to `greettimeout` (default 600 seconds).
@@ -43,7 +45,7 @@ If you run an older version, read the upgrade notes of 7.0.1-REL first, further 
 - **Your own scripts:**
   - `dhisexpire` ends with exit status 1 and keeps the old history when the disk cannot give a part of it. 7.0.1-REL could put a history without the later records in place, with exit status 0.
   - `dspoolout` ends with exit status 1, and starts no sender for a label, when it cannot read its sequence file (`.<label>.seq`) or check its queue files.
-  - A second `dicmd dumphist` gets `400 dumphist is already running`. The new `adm/histbackup` ends with exit status 1 then.
+  - While a copy is running, a second `dicmd dumphist` gets `400 dumphist is already running` and makes no copy. `dicmd` still ends with exit status 0. The new `adm/histbackup` ends with exit status 1 then.
   - feeder-stats: the ratio column of the outgoing feeds is in : out, such as `1 : 2.7`, and no longer a percentage. A peer is found by its label in dnewsfeeds.
 
 #### The upgrade
@@ -65,7 +67,7 @@ The history, the spool, the active file, the overview files and the queue files 
 4. **Keep the history, the spool and `dqueue` as they are now.** Keep the active file and the overview too, unless the way back from a SQLite overview replaces them. With an old copy of the active file, article numbers would be given out a second time.
 5. Start the daemons, and put in the crontab last.
 
-`maxstream` above 16 counts as 16 again. With `hsize 512m` on Linux, dhisexpire fails again. **On ZFS, run dexpire of 7.0.1-REL with `-s4`, as the sample `hourly.expire` does.** Without `-s` or `-z`, `minfree` can delete all directories of a spool but the newest.
+`maxstream` above 16 counts as 16 again. With `hsize 512m` on Linux, dhisexpire fails again. **On ZFS, run dexpire of 7.0.1-REL with `-s4`, as the sample `hourly.expire` does.** Without `-s` or `-z`, `minfree` can delete all directories of a spool but the newest. On Linux with ZFS, groups can also disappear from the active file again: repeat the check from "Before you upgrade" from time to time.
 
 ### Fixed
 
@@ -73,7 +75,7 @@ The upgrade notes above have the other fixes.
 
 #### Feeder
 
-- External filter (`feederfilter`): when an answer comes in parts within 5 seconds, the next article no longer gets the rest of it as its answer.
+- External filter (`feederfilter`): when an answer comes in parts within 5 seconds, the next article no longer gets the rest of it as its answer. For this, diablo waits up to 5 seconds when an answer does not end with a line feed.
 - External filter: the pause after a failure no longer grows when failures are 5 minutes or more apart.
 - dspoolout no longer replaces an unsent queue file when the sequence file is lost or old, and reports it when it cannot start a dnewslink for one.
 - dnewslink sends nothing more after an article that was cut because dnewslink was stopped.
