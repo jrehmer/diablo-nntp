@@ -10,7 +10,7 @@
 
 #include "defs.h"
 
-Prototype int LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd);
+Prototype int LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd, const fd_set *sfds);
 Prototype char *Authenticate(int fd, struct sockaddr *res, char *ipst, char *label);
 Prototype void DumpHostCache(const char *fname);
 
@@ -69,7 +69,8 @@ void loadDnewsFeeds(FILE *fo, int t, int *count);
  */
 
 int
-LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd)
+LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd,
+	const fd_set *sfds)
 {
     struct stat st = { 0 };
     pid_t pid;
@@ -78,7 +79,8 @@ LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd)
      * check for diablo.hosts file modified once a minute
      */
 
-    if (!force  && (t / 10 <= HATDSec))
+    /* "==", not "<=": the clock may have been set back */
+    if (!force  && (t / 10 == HATDSec))
 	return(0);
 
     HATDSec = t / 10;
@@ -86,7 +88,7 @@ LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd)
     /* Don't do this if diablo.hosts hasn't been modified  or we are
      * within the rebuild time limit
      */
-    if (!force && (t - HACMTime) < rebuildtime &&
+    if (!force && t >= HACMTime && (t - HACMTime) < rebuildtime &&
 		stat(PatDbExpand(DHostsCachePat), &st) == 0) {
 	int ok = 1;
 	if (stat(PatLibExpand(DiabloHostsPat), &st) == 0) {
@@ -143,25 +145,39 @@ LoadHostAccess(time_t t, int force, int rebuildtime, int lfd, int ufd)
 	    close(lfd);
 	if (ufd >= 0)
 	    close(ufd);
+	/*
+	 * Nor the read ends of the session pipes: with the master gone, a
+	 * session must get an error when it writes a queue line.
+	 */
+	if (sfds != NULL) {
+	    int i;
 
-	if ((lockfd = open(PatDbExpand(DHostsLockPat), O_RDWR|O_CREAT, 0644)) < 0) {
+	    for (i = 0; i < FD_SETSIZE; ++i) {
+		if (FD_ISSET(i, sfds) && i != lfd && i != ufd)
+		    close(i);
+	    }
+	}
+
+	/* a copy: logit() can reuse the static buffer of PatDbExpand() */
+	snprintf(buf, sizeof(buf), "%s", PatDbExpand(DHostsLockPat));
+	if ((lockfd = open(buf, O_RDWR|O_CREAT, 0644)) < 0) {
 	    if (t != 0)
 		logit(LOG_INFO, "%s : Unable to create lockfile (%s)",
-				PatDbExpand(DHostsLockPat), strerror(errno));
+							buf, strerror(errno));
 	    else
 		printf("%s : Unable to create lockfile (%s)\n",
-				PatDbExpand(DHostsLockPat), strerror(errno));
+							buf, strerror(errno));
 	    exit(1);
 	}
 	if (xflock(lockfd, XLOCK_EX|XLOCK_NB) == -1) {
+	    snprintf(buf, sizeof(buf), "%s", PatDbExpand(DHostsCachePat));
 	    if (t != 0)
-		logit(LOG_INFO, "%s : Rebuild already in progress",
-						PatDbExpand(DHostsCachePat));
+		logit(LOG_INFO, "%s : Rebuild already in progress", buf);
 	    else
-		printf("%s : Rebuild already in progress\n",
-						PatDbExpand(DHostsCachePat));
+		printf("%s : Rebuild already in progress\n", buf);
 	    close(lockfd);
-	    exit(0);
+	    /* not rebuilt: diablo has to try again */
+	    exit(t != 0 ? HOSTCACHE_BUSY : 0);
 	}
 	sprintf(buf, "%d", (int)getpid());
 	WriteBestEffort(lockfd, buf, strlen(buf));
@@ -271,7 +287,7 @@ convHost(char *host, HostAccess *HA, FILE *fo)
 		PatLibExpand(DNewsfeedsPat), (int)sizeof(HA->entry) - 1, host);
 	return(0);
     }
-    strcpy(HA->entry, host);
+    diablo_strlcpy(HA->entry, host, sizeof(HA->entry), sizeof(HA->entry));
     HA->addrst[0] = 0;
 
     /*
@@ -365,8 +381,8 @@ haWritten(const HostAccess *HA)
     }
     if ((k = malloc(sizeof(*k))) == NULL)
 	return(-1);
-    strcpy(k->label, HA->label);
-    strcpy(k->entry, HA->entry);
+    diablo_strlcpy(k->label, HA->label, sizeof(HA->label), sizeof(k->label));
+    diablo_strlcpy(k->entry, HA->entry, sizeof(HA->entry), sizeof(k->entry));
     k->next = HAKeptList;
     HAKeptList = k;
     return(0);
@@ -448,11 +464,11 @@ loadDiabloHosts(FILE *fo, int t, int *count)
 	printf("Search for hosts in %s\n", PatLibExpand(DiabloHostsPat));
 
     fi = fopen(PatLibExpand(DiabloHostsPat), "r");
-    if (fi == NULL)
+    if (fi == NULL && errno == ENOENT)
 	return;
 
     bzero(&HA, sizeof(HA));
-    while (fgets(buf, sizeof(buf), fi) != NULL) {
+    while (fi != NULL && fgets(buf, sizeof(buf), fi) != NULL) {
 	p = buf;
 	if (*p == '\n' || *p == '#')
 	    continue;
@@ -488,6 +504,18 @@ loadDiabloHosts(FILE *fo, int t, int *count)
 	if (convHost(s, &HA, fo))
 	    (*count)++;
 	bzero(&HA, sizeof(HA));
+    }
+    /* a cache without the peers of this file must not replace the old one */
+    if (fi == NULL || ferror(fi)) {
+	int err = errno;
+
+	/* logit() reuses the static buffer of PatLibExpand() */
+	snprintf(buf, sizeof(buf), "%s", PatLibExpand(DiabloHostsPat));
+	if (t != 0)
+	    logit(LOG_CRIT, "%s: %s", buf, strerror(err));
+	else
+	    fprintf(stderr, "%s: %s\n", buf, strerror(err));
+	exit(1);
     }
     fclose(fi);
 }

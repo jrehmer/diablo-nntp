@@ -20,7 +20,7 @@ cd "$home" || exit 1
 echo "$(date) - $0 BEGIN"
 if "$dbin/dicmd" status >/dev/null 2>&1; then
     # diablo runs the program of path_dumphist and logs it when that fails (to
-    # syslog); the only answer here is "No dumphist program configured".
+    # syslog); the answers here are only for one that was not started.
     if reply=$("$dbin/dicmd" dumphist 2>&1); then :; else
 	echo "$reply"
 	echo "$0: dicmd dumphist failed" >&2
@@ -29,6 +29,7 @@ if "$dbin/dicmd" status >/dev/null 2>&1; then
     echo "$reply"
     case $reply in
 	*"No dumphist program"*) echo "$0: set path_dumphist in diablo.config" >&2; exit 1 ;;
+	*"already running"* | *"fork failed"*) exit 1 ;;
     esac
 else
     echo "$0: diablo is not running"

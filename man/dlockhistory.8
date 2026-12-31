@@ -30,6 +30,11 @@ and then maps and locks the new file.  When there is no file at the name at
 one of these checks, for example between the two
 .IR mv (1)
 commands that put another history in place, it waits until there is one.
+Without
+.B \-a
+it also waits while the replacement is an empty regular file.
+It checks the size at the same interval and tries to open the file only
+once it has data, so a read permission error can go unnoticed while it is empty.
 At the start the history must be there.
 .PP
 .IR mlock (2)

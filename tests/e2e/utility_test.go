@@ -106,6 +106,23 @@ func TestDhisbenchNeedsScratchHistory(t *testing.T) {
 	}
 }
 
+// TestDhisbenchLookups (D-697): the lookups of dhisbench walk the chains of the history. Before,
+// each one that met an entry failed there (it gave no place for the record), with "dhistory file
+// corrupted on lookup" in the log and a second of sleep in the time measured. 1000 lookups of
+// made-up ids meet some of the 20000 entries: 7 in 100 table entries of hsize 256k are in use.
+func TestDhisbenchLookups(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	scratch := filepath.Join(t.TempDir(), "dhistory.bench")
+	s.Run(t, "dhisbench", "-af", "1", "-ac", "20000", "-f", scratch, "-m", scratch+".map")
+	out := s.Run(t, "dhisbench", "-lf", "1", "-lc", "1000", "-f", scratch, "-m", scratch+".map")
+	if !strings.Contains(out, "Lookups: 1000\n") {
+		t.Errorf("dhisbench -lf 1 -lc 1000: %q", out)
+	}
+	if log := generalLog(s); strings.Contains(log, "corrupted") {
+		t.Errorf("the lookups could not read the history:\n%s", log)
+	}
+}
+
 // TestDclientListExtensions: dclient reads the whole 202 reply of LIST EXTENSIONS up to the
 // dot line. Before, 202 was not known as multi-line and the lines after it were lost.
 func TestDclientListExtensions(t *testing.T) {

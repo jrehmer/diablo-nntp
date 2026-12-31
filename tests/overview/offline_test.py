@@ -3,10 +3,12 @@
 
 from contextlib import closing
 import errno
+import os
 from io import BytesIO
 from itertools import islice
 from pathlib import Path
 import sqlite3
+import stat
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -18,13 +20,35 @@ from doverstore import PAGE_SIZE, SCHEMA, convert, sqlite_rows
 
 
 class PublicationTest(unittest.TestCase):
+    def test_sync_before_publication(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            target = root / "overview.sqlite"
+            args = SimpleNamespace(as_of=123, database=target, group_root=root / "group")
+            for fail, what in ((1, "the file"), (2, "its scratch directory")):
+                seen = []
+
+                def sync(fd):
+                    self.assertFalse(target.exists())
+                    seen.append(stat.S_IFMT(os.fstat(fd).st_mode))
+                    if len(seen) == fail:
+                        raise OSError(errno.EIO, "sync failed")
+
+                with patch("doverstore.native_stream", return_value=closing(BytesIO(b"Z\n"))), \
+                     patch("doverstore.os.fsync", side_effect=sync):
+                    with self.assertRaisesRegex(OSError, rf"no snapshot published at .*overview\.sqlite\. "
+                                                         rf"Could not sync {what}: sync failed"):
+                        convert(args)
+                self.assertEqual(seen, [stat.S_IFREG, stat.S_IFDIR][:fail])
+                self.assertEqual(list(root.iterdir()), [])
+
     def test_directory_sync_failure_reports_published_snapshot(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             target = root / "overview.sqlite"
             args = SimpleNamespace(as_of=123, database=target, group_root=root / "group")
             with patch("doverstore.native_stream", return_value=closing(BytesIO(b"Z\n"))), \
-                 patch("doverstore.os.fsync", side_effect=OSError(errno.EIO, "directory sync error")):
+                 patch("doverstore.os.fsync", side_effect=[None, None, OSError(errno.EIO, "directory sync error")]):
                 with self.assertRaisesRegex(OSError, r"snapshot published at .*overview\.sqlite.*sync"):
                     convert(args)
             with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as database:

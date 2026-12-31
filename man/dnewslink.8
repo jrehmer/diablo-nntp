@@ -175,6 +175,11 @@ peer deferred them with 431, or 436 over IHAVE, and the session ended before the
 or deferred them a second time), DNewslink will
 not remove the renamed file which usually results in dspoolout rerunning the 
 file as a normal spool file.
+.PP
+When the peer has accepted an article or refused it for good, DNewslink puts a
+# over the first character of its line in the realtime queue file.  A
+DNewslink that reads the file again, after a restart or as a normal spool
+file, skips these lines and sends only the other articles.
 
 .PP
 .B \-S beginSeq

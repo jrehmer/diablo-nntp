@@ -162,7 +162,8 @@ func rewriteExit1(err error) bool {
 
 // rewriteFaultSource makes write() to a file whose path holds REWRITEFAULT_WRITE fail with
 // ENOSPC, mmap() of such a file (REWRITEFAULT_MMAP) fail with ENOMEM, and rename() of a path
-// that holds REWRITEFAULT_RENAME fail with EIO; with REWRITEFAULT_VANISH the file is removed
+// that holds REWRITEFAULT_RENAME fail with EIO; fsync() of a file whose path holds
+// REWRITEFAULT_SYNC (REWRITEFAULT_SYNCINDEX: only after the data write) fails with EIO; with REWRITEFAULT_VANISH the file is removed
 // and rename() fails with ENOENT. Each hit appends the path to the file REWRITEFAULT_MARK.
 const rewriteFaultSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
@@ -176,6 +177,7 @@ const rewriteFaultSource = `#define _GNU_SOURCE
 #include <unistd.h>
 /*FDPATH*/
 static ssize_t (*realWrite)(int, const void *, size_t);
+static int packed;
 
 static void
 mark(const char *path)
@@ -195,15 +197,14 @@ write(int fd, const void *buf, size_t n)
 {
     const char *only = getenv("REWRITEFAULT_WRITE");
     const char *indexPath = getenv("REWRITEFAULT_INDEX");
-    static int packed;
     char path[4096];
 
     if (realWrite == NULL)
 	realWrite = (ssize_t (*)(int, const void *, size_t))dlsym(RTLD_NEXT, "write");
-    if (only != NULL || indexPath != NULL) {
+    if (only != NULL || indexPath != NULL || getenv("REWRITEFAULT_SYNCINDEX") != NULL) {
 	fdpath(fd, path, sizeof(path));
 	/* Both phases use the same index name. Arm only after the data write. */
-	if (indexPath && strstr(path, "/.d.0.e2e.test") != NULL) {
+	if (strstr(path, "/.d.0.e2e.test") != NULL && only == NULL) {
 	    ssize_t written = realWrite(fd, buf, n);
 	    if (written > 0 && (size_t)written == n)
 		packed = 1;
@@ -217,6 +218,29 @@ write(int fd, const void *buf, size_t n)
 	}
     }
     return realWrite(fd, buf, n);
+}
+
+int
+fsync(int fd)
+{
+    static int (*real)(int);
+    const char *only = getenv("REWRITEFAULT_SYNC");
+    const char *after = getenv("REWRITEFAULT_SYNCINDEX");
+    char path[4096];
+
+    if (realWrite == NULL)
+	realWrite = (ssize_t (*)(int, const void *, size_t))dlsym(RTLD_NEXT, "write");
+    if (real == NULL)
+	real = (int (*)(int))dlsym(RTLD_NEXT, "fsync");
+    if (only != NULL || (after != NULL && packed)) {
+	fdpath(fd, path, sizeof(path));
+	if (strstr(path, only != NULL ? only : after) != NULL) {
+	    mark(path);
+	    errno = EIO;
+	    return -1;
+	}
+    }
+    return real(fd);
 }
 
 int
@@ -307,7 +331,10 @@ mmap64(void *addr, size_t len, int prot, int flags, int fd, off64_t off)
 //   - index_rename: the rename of the new index; dexpireover writes the new index into the
 //     old file in place, so it fits the packed data;
 //   - temp_gone: the new data file is removed at its rename; its records are lost, which
-//     must be said.
+//     must be said;
+//   - data_sync, index_sync: the fsync() of the new data file, or of the index written
+//     after packing, fails; the group is left as it was. The originals are removed before
+//     the new files are renamed in, so without the sync a crash could leave empty files.
 //
 // All must exit 1 and leave no temporary files.
 func TestDeepRevDexpireoverRewriteFault(t *testing.T) {
@@ -322,6 +349,8 @@ func TestDeepRevDexpireoverRewriteFault(t *testing.T) {
 		{"source_mmap", "REWRITEFAULT_MMAP=/d.0.e2e.test", "Unable to xmap", false, "kept"},
 		{"source_mmap_gz", "REWRITEFAULT_MMAP=/d.0.e2e.test", "Unable to xmap for gzcat", true, "kept"},
 		{"index_rename", "REWRITEFAULT_RENAME=/.o.0.e2e.test", "new over. file written in place", false, "packed"},
+		{"data_sync", "REWRITEFAULT_SYNC=/.d.0.e2e.test", "data files failed, group left as it was", false, "kept"},
+		{"index_sync", "REWRITEFAULT_SYNCINDEX=/.o.0.e2e.test", "over. file failed, group left as it was", false, "kept"},
 		{"temp_gone", "REWRITEFAULT_VANISH=/.d.0.e2e.test", "is gone, its records are lost", false, "lost"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
