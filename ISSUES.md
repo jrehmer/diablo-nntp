@@ -645,6 +645,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-735](#d-735-all-peers-are-refused-when-the-clock-is-set-back-to-before-the-start-of-diablo) | Medium | All peers are refused when the clock is set back to before the start of diablo | fixed (this PR) |
 | [D-701](#d-701-the-limits-per-vserver-count-all-vservers-without-an-interface-as-one) | Medium | The limits per vserver count all vservers without an interface as one | fixed (this PR) |
 | [D-709](#d-709-a-session-can-go-on-taking-articles-after-the-main-diablo-process-is-gone) | Medium | A session can go on taking articles after the main diablo process is gone | fixed (this PR) |
+| [D-746](#d-746-doverwriter-init-keeps-all-rows-of-the-overview-in-memory-to-sort-them) | Medium | doverwriter init keeps all rows of the overview in memory to sort them | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3841,6 +3842,12 @@ Triggering input: the main process is killed or crashes while such sessions are 
 Fixed (this PR): the session closes the read end itself. Once the last read end of the pipe is closed, the session ends without a reply on its next queue write. That article can still be in the history without reaching the outgoing queue. A new session holds the read ends of the others for a moment, until it has closed them; an article stored in that moment can be lost too (both limits found by jesse/chatgpt-1 in the review of #803).
 The process that rebuilds the host cache held the read ends of all sessions too; that part is D-733.
 Test: `TestFeederSessionEndsWithoutMaster` (`tests/e2e/feeder_pipe_maxfds_test.go`).
+
+### D-746 doverwriter init keeps all rows of the overview in memory to sort them
+`initialize()` (`util/doverwriter.c:379` at main d426f0f1e) set `temp_store=MEMORY` on the new database. SQLite then sorts without a limit in memory: for two indexes, the lookup table and the count of waiting headers.
+Triggering input: `doverwriter init` on a store with many millions of articles, as in step 4 of `util/doverwriter.md`. Who: the admin. Effect: the conversion can be stopped for lack of memory, or push out other programs, while the reader and its feeds are stopped. No data is lost. Crash: none. Effort: S.
+Fixed (this PR): the sorts use temporary files in the directory of the new database, or in `SQLITE_TMPDIR` if that is set.
+Test: `TestSQLiteInitSortsOnDisk` (`tests/e2e/overview_live_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
