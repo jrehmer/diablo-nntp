@@ -610,7 +610,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-678](#d-678-the-feeder-takes-an-article-with-other-text-beside-its-message-id-and-the-reader-refuses-it) | Low | The feeder takes an article with other text beside its Message-ID, and the reader refuses it | open |
 | [D-684](#d-684-over-and-hdr-can-answer-423-for-a-range-of-more-than-10000-numbers-with-use_over_madvise) | Low | OVER and HDR can answer 423 for a range of more than 10000 numbers with USE_OVER_MADVISE | fixed (this PR) |
 | [D-685](#d-685-the-reservation-of-a-refused-article-is-released-twice) | Low | The reservation of a refused article is released twice | open |
-| [D-686](#d-686-a-comment-in-forkpipe-names-an-old-default-of-freebsd) | Low | A comment in ForkPipe() names an old default of FreeBSD | open |
+| [D-686](#d-686-a-comment-in-forkpipe-names-an-old-default-of-freebsd) | Low | A comment in ForkPipe() names an old default of FreeBSD | fixed (this PR) |
 | [D-687](#d-687-diablo-asks-for-a-queue-of-only-10-new-connections) | Low | diablo asks for a queue of only 10 new connections | open |
 | [D-688](#d-688-the-sample-and-a-man-page-name-old-values-for-hsize-and-hiscachesize) | Low | The sample and a man page name old values for hsize and hiscachesize | open |
 | [D-689](#d-689-the-ratio-column-of-feeder-stats-is-empty-or-wrong-for-many-peers) | Low | The ratio column of feeder-stats is empty or wrong for many peers | fixed (this PR) |
@@ -641,6 +641,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-732](#d-732-after-the-clock-is-set-back-changes-of-the-host-files-are-not-seen) | Low | After the clock is set back, changes of the host files are not seen | fixed (this PR) |
 | [D-733](#d-733-the-host-cache-rebuild-keeps-the-session-pipes-open) | Low | The host cache rebuild keeps the session pipes open | fixed (this PR) |
 | [D-735](#d-735-all-peers-are-refused-when-the-clock-is-set-back-to-before-the-start-of-diablo) | Medium | All peers are refused when the clock is set back to before the start of diablo | fixed (this PR) |
+| [D-701](#d-701-the-limits-per-vserver-count-all-vservers-without-an-interface-as-one) | Medium | The limits per vserver count all vservers without an interface as one | fixed (this PR) |
 | [D-709](#d-709-a-session-can-go-on-taking-articles-after-the-main-diablo-process-is-gone) | Medium | A session can go on taking articles after the main diablo process is gone | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
@@ -3610,7 +3611,7 @@ Plan: release the ID once. Test: hold the first connection after its first relea
 ### D-686 A comment in ForkPipe() names an old default of FreeBSD
 `ForkPipe()` (`dreaderd/main.c:3065` at main 55c74b8a) sets the buffers of the socket pair between dreaderd and each of its child processes to 256 KiB, or to 64 KiB when the system refuses that (#183). The comment there gives the reason: the default for such local sockets on FreeBSD is 8 KiB. That is right up to FreeBSD 14.5. Since FreeBSD 15.0 the default is 64 KiB (FreeBSD commit 72ddb6de1028; also in the branch stable/14 since 2026-12-04, but in no 14.x release yet).
 Triggering input: none, only the comment is out of date. Who: nobody but a reader of the code. Crash: none. Effect: none, as 256 KiB is more than either default. From the FreeBSD source, not checked on a running system. Effort: S.
-Plan: the code stays as it is. Correct the comment together with another change to `dreaderd/main.c`: 8 KiB up to 14.5, 64 KiB since 15.0. No test, as nothing changes in the program.
+Fixed (this PR): the comment names both defaults, 8 KiB up to 14.5 and 64 KiB since 15.0. The code stays as it is. No test, as nothing changes in the program.
 
 ### D-687 diablo asks for a queue of only 10 new connections
 diablo calls `listen()` for its NNTP port with 10 (`util/diablo.c:939`; lines at main 55c74b8a). This is the number of new connections that the kernel is asked to keep until diablo accepts them. dreaderd asks for 65535 since #276 (`READER_LISTEN_BACKLOG`, `dreaderd/main.c:97`), and the kernel cuts that to its own limit.
@@ -3819,6 +3820,12 @@ Test: `TestHostCacheRebuildHoldsNoSessionPipe` (`tests/e2e/hostcache_listeners_t
 Triggering input: the clock of the machine is set back to a time before the start of diablo, for example when diablo starts at boot before time synchronisation corrects a clock that is ahead. Who: the admin or time synchronisation. Effect: each new connection gets "400 ... System starting up" until the clock has passed the time of the start again. Crash: none. Effort: S.
 Fixed (this PR): the delay applies only when the time is not before the start. When the clock passes the time of the start later, a peer with `delayinfeed` is refused for that long, as before.
 Test: `TestHostCacheClockSetBack` (`tests/e2e/hostcache_test.go`).
+
+### D-701 The limits per vserver count all vservers without an interface as one
+dreaderd counts `maxconnpervs`, `maxconnperhost`, `maxconnpergroup` and `maxconnperuser` for each vserver, as `samples/dreader.access` says. `HandleDnsThread()` (`dreaderd/main.c:3852` and `:3873` at main d89f4fc52) compared `dr_VServer` for that. `DnsTest()` fills it only for a vserver whose `interface` is the local address of the connection. For a vserver that only a readerdef names it is empty, so the clients of all these vservers, and the header feeds, were counted together. `maxconnpergroup` was right: it compares the readerdef too.
+Triggering input: two or more vservers without an `interface`, and one of these limits (`maxconnperhost` is 20 by default). Who: any client of the site. Effect: a client is refused with "Vserver overload" or for too many connections from its host because the clients of another vserver are connected, and the "closed from" line in the log names no vserver. Crash: none. Effort: S.
+Fixed (this PR): the name of the vserver that the client got is compared, whether it came from the `interface` or from the readerdef. It is the vserver of the access file in use: when a reload gives a readerdef another vserver, the open sessions count under the new one, as they are served by it (found by jesse/chatgpt-1 and jesse/cc-1 in the review of #789). `ratelimittax` counts per vserver now too. When a client has connections to two interfaces in one reader process, the one that ends is taken out of the count, not the newest.
+Tests: `TestReaderLimitsVserversWithoutInterface` and `TestReaderLimitsVserverReload` (`tests/e2e/reader_limits_memory_test.go`).
 
 ### D-709 A session can go on taking articles after the main diablo process is gone
 A session (`DoAccept()` in `util/diablo.c`, main d89f4fc52) closes the descriptors that it got from the main process in a loop up to `MaxFds`. For its own pipe `MaxFds` is raised only after the fork, so a session whose pipe had a new highest descriptor kept the read end. When the main process was killed or crashed, writing to the pipe gave no error then: the session went on answering 239 and 235, and its articles were in the history but in no queue file, until the pipe was full, and it hung then.
