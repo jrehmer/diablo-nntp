@@ -2548,8 +2548,12 @@ again:
 			     * -R holds the exclusive lock from the resize to
 			     * its end, and a dreaderd that opens the group
 			     * waits.  So expire first, with the shared lock.
+			     * Not when the index is full and is to grow: an
+			     * article that came during the expiry would take
+			     * the place of the oldest one.
 			     */
-			    if (rewrite && ForReal) {
+			    if (rewrite && ForReal && (numArts <= maxArts ||
+				group->gr_EndNo - group->gr_StartNo + 1 < maxArts)) {
 				expireGroup(group, fd, &oh, expireSecs);
 				expired = 1;
 			    }
@@ -2570,7 +2574,7 @@ again:
 				 * what follows it can be expired too. */
 				if (group->gr_StartNo > start)
 				    expired = 0;
-				else if (advancePastExpired(fd, &oh, group,
+				else if (expired && advancePastExpired(fd, &oh, group,
 						&group->gr_StartNo, start) < 0) {
 				    fprintf(stderr, "Cannot recheck overview for %s before rewrite\n",
 						group->gr_GroupName);

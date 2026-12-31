@@ -299,6 +299,32 @@ func TestOverviewRewriteShrinksPastLive(t *testing.T) {
 	}
 }
 
+// TestOverviewRewriteGrowsFullIndexFirst (D-744): all 64 places of the index are taken, and "dexpireover
+// -a -R" makes it larger. When the expiry runs the index has its new size, so that an article that
+// comes meanwhile does not take the place of 1.
+func TestOverviewRewriteGrowsFullIndexFirst(t *testing.T) {
+	s, index := overviewGapSite(t, "*:x30:a64:i64:j512")
+	feedOverviewGap(t, s, expiryRange(1, 64)...)
+	s.Proc.Stop()
+	before, err := os.Stat(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, wait := expiryPausedAt(t, s, expirySlotPauseSource, index, "-a", "-R", "-v", "-l60")
+	during, err := os.Stat(index)
+	if err != nil || during.Size() <= before.Size() {
+		t.Errorf("in the expiry the full index is not larger than before (%d bytes): %v %v", before.Size(), during, err)
+	}
+	release()
+	if out, err := wait(); err != nil {
+		t.Fatalf("dexpireover -a -R: %v\n%s", err, out)
+	}
+	restartReader(t, s)
+	if line, over := expiryOver(t, s, "e2e.test", 1, 100); len(over) != 64 {
+		t.Errorf("%s; OVER has %d articles, want 64", line, len(over))
+	}
+}
+
 // TestOverviewRewriteKeepsLateArticle (D-744): of a group on an Xref slave 1-20 are 40 days old
 // (x30), 22 is two days old and 21 has not arrived. The expiry of "dexpireover -a -R" passes 21, and
 // the rewrite waits for dreaderd, which has the group open. Then 21 arrives. It must be in OVER
