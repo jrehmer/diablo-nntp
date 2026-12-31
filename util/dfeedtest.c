@@ -295,6 +295,7 @@ LoadArt(void)
     int arttype = ARTTYPE_DEFAULT;
     int inHeader = 1;
     int inPath = 0;
+    int inMsgId = 0;
     int size = 0;
 
     /* as LoadArticle() in diablo does: a binary in a text article is measured */
@@ -332,11 +333,15 @@ LoadArt(void)
 
 	if (inHeader) {
 	    if (*buf != ' ' && *buf != '\t')
-		inPath = 0;
+		inPath = inMsgId = 0;
 	    else if (inPath)
 		pathLine(buf, 1);
-	    if (strncasecmp(buf, "Message-ID:", 11) == 0)
+	    else if (inMsgId && strcmp(MessageId, "<>") == 0)
+		MessageId = strdup(MsgId(buf, NULL));
+	    if (strncasecmp(buf, "Message-ID:", 11) == 0) {
 		MessageId = strdup(MsgId(buf + 11, NULL));
+		inMsgId = 1;	/* "<>": it can be on the next line */
+	    }
 	    if (strncasecmp(buf, "Newsgroups:", 11) == 0)
 		Newsgroups = strdup(buf + 11);
 	    else if (strncasecmp(buf, "Distribution:", 13) == 0)

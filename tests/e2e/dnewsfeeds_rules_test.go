@@ -587,7 +587,7 @@ func TestDfeedtestMessageIDAndPath(t *testing.T) {
 		cmd := exec.Command(filepath.Join(s.Bin, "dfeedtest"), "-a")
 		cmd.Dir = s.Dir
 		cmd.Env = append(os.Environ(), s.Env...)
-		cmd.Stdin = strings.NewReader(strings.Join([]string{"Path: " + strings.ReplaceAll(path, "\n", eol), "Newsgroups: e2e.test", "Message-ID: " + id, "", "body", ""}, eol))
+		cmd.Stdin = strings.NewReader(strings.Join([]string{"Path: " + strings.ReplaceAll(path, "\n", eol), "Newsgroups: e2e.test", "Message-ID: " + strings.ReplaceAll(id, "\n", eol), "", "body", ""}, eol))
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("dfeedtest -a: %v\n%s", err, out)
@@ -622,6 +622,9 @@ func TestDfeedtestMessageIDAndPath(t *testing.T) {
 				if got := article(s, path, id, eol); !slices.Equal(got, want) {
 					t.Errorf("-a, Path %q, %s, line end %q: matched %v, want %v", path, id, eol, got, want)
 				}
+			}
+			if got := article(s, "a!b!x", "\n "+id, eol); !slices.Equal(got, []string{bucket}) {
+				t.Errorf("-a, folded Message-ID %s, line end %q: matched %v, want %s", id, eol, got, bucket)
 			}
 			for path, want := range map[string]int{"a!good.example!x": 1, "a!spam.example !x": 0, "a\n spam.example\n !x": 0} {
 				if got := article(spam, path, id, eol); len(got) != want {
