@@ -680,6 +680,7 @@ LoadDiabloConfig(int ac, char **av)
 /*
  *
  * Set various options that can also be set via dicmd/drcmd (runtime)
+ * (drcmd: only those that RunTimeOption() in dreaderd/main.c allows)
  *
  */
 int
@@ -1213,7 +1214,7 @@ dumpConfigReader(FILE *fo, char *cmd)
     if (cmd == NULL || strcasecmp(cmd, "readerdnswait") == 0)
 	fprintf(fo, "readerdnswait: %d\n", DOpts.ReaderDnsWait);
     if (cmd == NULL || strcasecmp(cmd, "readerauthtimeout") == 0)
-	fprintf(fo, "readerauthtimeout: %d\n", DOpts.ReaderAuthTimeout);
+	fprintf(fo, "*readerauthtimeout: %d\n", DOpts.ReaderAuthTimeout);
     if (cmd == NULL || strcasecmp(cmd, "readerinitialtimeout") == 0)
 	fprintf(fo, "*readerinitialtimeout: %d\n", DOpts.ReaderInitialTimeout);
     if (cmd == NULL || strcasecmp(cmd, "readerbindhost") == 0)
@@ -1224,82 +1225,82 @@ dumpConfigReader(FILE *fo, char *cmd)
     if (cmd == NULL || strcasecmp(cmd, "readerpath") == 0)
 	fprintf(fo, "*readerpath: %s\n", safestr(DOpts.ReaderPathHost, NULL));
     if (cmd == NULL || strcasecmp(cmd, "readerhostname") == 0)
-	fprintf(fo, "readerhostname: %s\n",
+	fprintf(fo, "*readerhostname: %s\n",
 					safestr(DOpts.ReaderHostName, NULL));
     if (cmd == NULL || strcasecmp(cmd, "readerxrefhost") == 0)
-	fprintf(fo, "readerxrefhost: %s\n",
+	fprintf(fo, "*readerxrefhost: %s\n",
 					safestr(DOpts.ReaderXRefHost, NULL));
     if (cmd == NULL || strcasecmp(cmd, "readerxrefslavehost") == 0)
-	fprintf(fo, "readerxrefslavehost: %s\n",
+	fprintf(fo, "*readerxrefslavehost: %s\n",
 				safestr(DOpts.ReaderXRefSlaveHost, NULL));
     if (cmd == NULL || strcasecmp(cmd, "readercachedirs") == 0) {
 	int i;
-	fprintf(fo, "readercachedirs: ");
+	fprintf(fo, "*readercachedirs: ");
 	for (i = 1; i <= DOpts.ReaderCacheDirs.dt_dirlvl; i++)
 	    fprintf(fo, "%d%s", DOpts.ReaderCacheDirs.dt_dirinfo[i - 1],
 			(i == DOpts.ReaderCacheDirs.dt_dirlvl) ? "" : "/");
 	fprintf(fo, "\n");
     }
     if (cmd == NULL || strcasecmp(cmd, "readerautoaddtoactive") == 0)
-	fprintf(fo, "readerautoaddtoactive: %d\n", DOpts.ReaderAutoAddToActive);
+	fprintf(fo, "*readerautoaddtoactive: %d\n", DOpts.ReaderAutoAddToActive);
     if (cmd == NULL || strcasecmp(cmd, "readercontrolagecheck") == 0)
 	fprintf(fo, "*readercontrolagecheck: %d\n", DOpts.ReaderControlAgeCheck);
     if (cmd == NULL || strcasecmp(cmd, "readernocem") == 0)
-	fprintf(fo, "readernocem: %d\n", DOpts.ReaderNocem);
+	fprintf(fo, "*readernocem: %d\n", DOpts.ReaderNocem);
     if (cmd == NULL || strcasecmp(cmd, "readernocemfetch") == 0)
-	fprintf(fo, "readernocemfetch: %d\n", DOpts.ReaderNocemFetch);
+	fprintf(fo, "*readernocemfetch: %d\n", DOpts.ReaderNocemFetch);
     if (cmd == NULL || strcasecmp(cmd, "readerdetaillog") == 0)
-	fprintf(fo, "readerdetaillog: %d\n", DOpts.ReaderDetailLog);
+	fprintf(fo, "*readerdetaillog: %d\n", DOpts.ReaderDetailLog);
     if (cmd == NULL || strcasecmp(cmd, "readerthreads") == 0)
-	fprintf(fo, "readerthreads: %d\n", DOpts.ReaderThreads);
+	fprintf(fo, "*readerthreads: %d\n", DOpts.ReaderThreads);
     if (cmd == NULL || strcasecmp(cmd, "readercache") == 0)
-	fprintf(fo, "readercache: %d\n", DOpts.ReaderCacheMode);
+	fprintf(fo, "*readercache: %d\n", DOpts.ReaderCacheMode);
     if (cmd == NULL || strcasecmp(cmd, "readercachehashsize") == 0) {
-	fprintf(fo, "readercachehashsize: %d\n", DOpts.ReaderCacheHashSize);
+	fprintf(fo, "*readercachehashsize: %d\n", DOpts.ReaderCacheHashSize);
     }
     if (cmd == NULL || strcasecmp(cmd, "readernewnewsmaxlen") == 0) {
-	fprintf(fo, "readernewnewsmaxlen: %d\n", DOpts.ReaderNewnewsMaxLen);
+	fprintf(fo, "*readernewnewsmaxlen: %d\n", DOpts.ReaderNewnewsMaxLen);
     }
     if (cmd == NULL || strcasecmp(cmd, "readerlistmaxlen") == 0) {
-	fprintf(fo, "readerlistmaxlen: %d\n", DOpts.ReaderListMaxLen);
+	fprintf(fo, "*readerlistmaxlen: %d\n", DOpts.ReaderListMaxLen);
     }
     if (cmd == NULL || strcasecmp(cmd, "readerxpatmaxlen") == 0) {
-	fprintf(fo, "readerxpatmaxlen: %d\n", DOpts.ReaderXPatMaxLen);
+	fprintf(fo, "*readerxpatmaxlen: %d\n", DOpts.ReaderXPatMaxLen);
     }
     if (cmd == NULL || strcasecmp(cmd, "readerxover") == 0) {
 	switch (DOpts.ReaderXOverMode) {
-	    case 0: fprintf(fo, "readerxover: off\n");
+	    case 0: fprintf(fo, "*readerxover: off\n");
 		    break;
-	    case 1: fprintf(fo, "readerxover: on\n");
+	    case 1: fprintf(fo, "*readerxover: on\n");
 		    break;
-	    case 2: fprintf(fo, "readerxover: trackonly\n");
+	    case 2: fprintf(fo, "*readerxover: trackonly\n");
 		    break;
 	}
     }
     if (cmd == NULL || strcasecmp(cmd, "readercanlock") == 0)
-	fprintf(fo, "readercanlock: %s\n", CanLockModeName(DOpts.ReaderCanLock));
+	fprintf(fo, "*readercanlock: %s\n", CanLockModeName(DOpts.ReaderCanLock));
     if (cmd == NULL || strcasecmp(cmd, "readersupersedelock") == 0) {
 	if (DOpts.ReaderSupersedeLock == CANLOCK_INHERIT)
-	    fprintf(fo, "readersupersedelock: (as readercanlock)\n");
+	    fprintf(fo, "*readersupersedelock: (as readercanlock)\n");
 	else
-	    fprintf(fo, "readersupersedelock: %s\n",
+	    fprintf(fo, "*readersupersedelock: %s\n",
 				CanLockModeName(DOpts.ReaderSupersedeLock));
     }
     if (cmd == NULL || strcasecmp(cmd, "readercrash") == 0)
-	fprintf(fo, "readercrash: %s\n",
+	fprintf(fo, "*readercrash: %s\n",
 				safestr(DOpts.ReaderCrashHandler, NULL));
     if (cmd == NULL || strcasecmp(cmd, "readermaxartsize") == 0)
-	fprintf(fo, "readermaxartsize: %d\n", DOpts.ReaderMaxArtSize);
+	fprintf(fo, "*readermaxartsize: %d\n", DOpts.ReaderMaxArtSize);
     if (cmd == NULL || strcasecmp(cmd, "feedermaxheadersize") == 0)
-	fprintf(fo, "maxheadersize: %d\n", DOpts.FeederMaxHeaderSize);
+	fprintf(fo, "*maxheadersize: %d\n", DOpts.FeederMaxHeaderSize);
 #ifdef READER_BAN_LISTS
     if (cmd == NULL || strcasecmp(cmd, "readerban") == 0)
-	fprintf(fo, "readerban: %s\n",
+	fprintf(fo, "*readerban: %s\n",
 				safestr(DOpts.ReaderBan, NULL));
 #endif
 #ifdef POST_XFILTERHOOK
     if (cmd == NULL || strcasecmp(cmd, "postxfilter") == 0)
-	fprintf(fo, "postxfilter: %d\n", DOpts.PostXFilter);
+	fprintf(fo, "*postxfilter: %d\n", DOpts.PostXFilter);
 #endif
 }
 
@@ -1311,13 +1312,16 @@ dumpConfigReader(FILE *fo, char *cmd)
 void
 DumpConfigOptions(FILE *fo, char *cmd, int which)
 {
+    /* dicmd config can change these three, drcmd config cannot */
+    const char *fixed = (which & CONF_READER) ? "*" : "";
+
     fprintf(fo, "Options with '*' cannot be changed while server is running\n");
     if (cmd == NULL || strcasecmp(cmd, "displayadminversion") == 0)
-	fprintf(fo, "displayadminversion: %d\n", DOpts.DisplayAdminVersion);
+	fprintf(fo, "%sdisplayadminversion: %d\n", fixed, DOpts.DisplayAdminVersion);
     if (cmd == NULL || strcasecmp(cmd, "newsadmin") == 0)
-	fprintf(fo, "newsadmin: %s\n", safestr(DOpts.NewsAdmin, NULL));
+	fprintf(fo, "%snewsadmin: %s\n", fixed, safestr(DOpts.NewsAdmin, NULL));
     if (cmd == NULL || strcasecmp(cmd, "newsmaster") == 0)
-	fprintf(fo, "newsmaster: %s\n", safestr(DOpts.NewsMaster, NULL));
+	fprintf(fo, "%snewsmaster: %s\n", fixed, safestr(DOpts.NewsMaster, NULL));
     if (which & CONF_FEEDER)
 	dumpConfigFeeder(fo, cmd);
     if (which & CONF_READER)

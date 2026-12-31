@@ -42,7 +42,7 @@ REMOVED_PROGS="diconvhist"
 REMOVED_ADM="rc.news biweekly.atrim.dexpire old.biweekly.atrim.dexpire"
 
 # The directories that the installer manages, each one after the directory it is in.
-MANAGED_DIRS="dbin samples samples/adm samples/feeder samples/feeder+reader samples/reader \
+MANAGED_DIRS="dbin samples samples/adm samples/archive samples/feeder samples/feeder+reader samples/reader \
     samples/init samples/init/systemd samples/init/freebsd samples/init/smf samples/init/sysv \
     adm man man/man5 man/man8"
 
