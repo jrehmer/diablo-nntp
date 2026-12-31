@@ -3886,6 +3886,7 @@ Test: `TestSQLiteLiveSlowCommit` (`tests/e2e/overview_live_test.go`).
 `MBFlush()` (`dreaderd/mbuf.c:77` at main d89f4fc52) takes the `ratelimit` by the type of the command that runs, not of the bytes that wait. `NNCommand2()` (`dreaderd/reader.c:1695`) ran the next command while up to 256K of the reply before it waited.
 Triggering input: ARTICLE and a second command sent together, with a `ratelimit` that is not the same for all commands. Who: any client with read access. Effect: the rest of the article goes out at the limit of the second command, so without a limit, or much too slowly. Crash: none. Effort: S.
 Fixed (this PR): with a `ratelimit` that is not the same for all commands, the next command is read when the queued article or list is written.
+Left open: replies of the class `other`, also the text of HELP and CAPABILITIES, do not hold the next command back, and their rest can go out at its limit. Found by jesse/chatgpt-1 in the review of #813.
 Test: `TestReaderRateLimitPipelined` (`tests/e2e/reader_bytelimit_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes

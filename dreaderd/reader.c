@@ -1700,7 +1700,8 @@ NNCommand2(Connection *conn)
      * command is read, if the readerdef does not have one ratelimit for all
      * commands: MBFlush() limits all that waits by the type of the command
      * that runs, so the next one would change the limit of these bytes.
-     * Status lines (DRBC_NONE) hold nothing up.
+     * Replies of the class "other" (DRBC_NONE) hold nothing up: status
+     * lines, but also the text of HELP and CAPABILITIES.
      */
     if (conn->co_ByteCountType != DRBC_NONE && conn->co_TMBuf.mh_MBuf != NULL &&
 	    !conn->co_TMBuf.mh_WError) {
