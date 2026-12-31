@@ -144,27 +144,7 @@ PreCommit(const char *msgid, int flags)
 	time_t t = time(NULL);
 	int32 dt = t - pc->pc_Time;
 
-	if (flags & PC_RELEASE) {
-	    /*
-	     * Only a reservation of this message-id by this process.  Not one
-	     * of another connection, not a postcommit, and nothing is written
-	     * when the slot holds another message-id.
-	     */
-	    if (pc->pc_Hash.h1 == hv.h1 && pc->pc_Hash.h2 == hv.h2 &&
-						pc->pc_Pid == PCPid) {
-#if USE_PCOMMIT_RW_MAP
-		pc->pc_Time = 0;
-		pc->pc_Pid = 0;
-#else
-		pchash_t npc = *pc;
-
-		npc.pc_Time = 0;
-		npc.pc_Pid = 0;
-		lseek(PCFd, i * sizeof(pchash_t), 0);
-		write(PCFd, &npc, sizeof(npc));
-#endif
-	    }
-	} else if (pc->pc_Hash.h1 == hv.h1 &&
+	if (pc->pc_Hash.h1 == hv.h1 && 
 	    pc->pc_Hash.h2 == hv.h2 &&
 	    dt >= 0 && 
 	    ((dt < PCExpire && pc->pc_Pid != PCPid) ||
@@ -182,15 +162,12 @@ PreCommit(const char *msgid, int flags)
 	    else
 		r = -2;
 	    /*
-	     * If we are removing from precommit, then set pid to 0
-	     * This stops any future cache hits for the Message-ID
-	     * We don't care about the return code
+	     * PC_DELCOMM gives only our own reservation free (below).  This
+	     * one is another connection's, which still has the article to
+	     * send, or a postcommit entry: the article is in the history.
 	     */
-	    if (flags & PC_DELCOMM) {
-		pc->pc_Time = 0;
-		pc->pc_Pid = 0;
+	    if (flags & PC_DELCOMM)
 		r = 0;
-	    }
 #if USE_PCOMMIT_RW_MAP && DO_PCOMMIT_POSTCACHE
 	    if ((flags & PC_POSTCOMM) && pc->pc_Pid != (pid_t)-1) {
 		pc->pc_Pid = (pid_t)-1;
