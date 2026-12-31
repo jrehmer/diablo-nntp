@@ -124,15 +124,15 @@ func TestDexpireEmptySpool(t *testing.T) {
 }
 
 // TestDexpireSpoolNumberDecimal (D-675): the number of -S is a whole decimal number, as in
-// dspool.ctl. Read as octal, "08" was spool 0, and of "0x08" or "8x" only a part is read: with the
-// spools 00 and 08 empty, dexpire -a -h1 -S 0x08, which is meant for spool 8, marked the articles
-// of spool 00 expired.
+// dspool.ctl. Before, strtol() read it with base 0: "08" was spool 0, "010" and "0x08" spool 8,
+// and of "8x" only the 8 was read. With the spools 00 and 08 empty, dexpire -a -h1 -S 08, which is
+// meant for spool 8, marked the articles of spool 00 expired.
 //
 // 8, 08 and 0008, apart and attached, select spool 8. Anything else (and no argument at all) is
 // refused with a message and exit status 1, before a spool is scanned: both records stay, and so
 // does an A.* directory, which a run removes when it scans.
 //
-// Fails before the fix: refused input is taken, and with "0x08" or "8x" records are expired.
+// Fails before the fix: refused input is taken, and "08" selects spool 0.
 func TestDexpireSpoolNumberDecimal(t *testing.T) {
 	// site has the spools 00 and 08, both empty, each with a record of one article
 	site := func(t *testing.T) (s *Site, zero, eight string) {
