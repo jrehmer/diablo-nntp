@@ -329,4 +329,51 @@ func TestDexpireoverCompressDryRunGrowth(t *testing.T) {
 			t.Errorf("dexpireover -a -z: want protected data file %q unchanged", name)
 		}
 	}
+
+	// No 33 overwrote slot 1. Growth copies only 9 through 40, so the
+	// old slot must not protect d.0 once a receipt proves the gap is old.
+	for _, tc := range []struct {
+		name string
+		want int
+	}{
+		{"old_receipt", 1},
+		{"fresh_receipt", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, index := overviewGapSite(t, "*:x30:e4:a32:j512:F1:Z1")
+			feedOverviewGap(t, s, 1, 10, 40)
+			s.Proc.Stop()
+			if tc.name == "old_receipt" {
+				hfxAge(t, index, []int{40}, time.Now().Add(-48*time.Hour))
+			}
+			home := strings.TrimSpace(s.Run(t, "dpath", "group"))
+			first := filepath.Join(filepath.Dir(index), "d.0.e2e.test")
+			second := filepath.Join(filepath.Dir(index), "d.8.e2e.test")
+			ageFile(t, first)
+			ageFile(t, second)
+			before := compressState(t, s, home)
+			dry := s.Run(t, "dexpireover", "-a", "-z", "-n")
+			if !slices.Contains(strings.Split(dry, "\n"), fmt.Sprintf("%d files would be compressed", tc.want)) {
+				t.Errorf("dexpireover -a -z -n: want %d files to be compressed:\n%s", tc.want, dry)
+			}
+			if got := compressDiffer(before, compressState(t, s, home)); len(got) != 0 {
+				t.Fatalf("dexpireover -a -z -n changed %q", got)
+			}
+
+			out := s.Run(t, "dexpireover", "-a", "-z")
+			if !slices.Contains(strings.Split(out, "\n"), fmt.Sprintf("Compressed %d files", tc.want)) {
+				t.Errorf("dexpireover -a -z: want %d compressed files:\n%s", tc.want, out)
+			}
+			after := compressState(t, s, home)
+			for _, path := range []string{first, second} {
+				name := strings.TrimPrefix(path, home)
+				_, plain := after[name]
+				_, gz := after[name+".gz"]
+				wantGzip := path == second || tc.want == 2
+				if plain || gz != wantGzip {
+					t.Errorf("%s: plain=%t gzip=%t, want plain=false gzip=%t", name, plain, gz, wantGzip)
+				}
+			}
+		})
+	}
 }

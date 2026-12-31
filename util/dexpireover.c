@@ -1039,6 +1039,12 @@ advancePastExpired(int fd, const OverHead *oh, const Group *group,
 	    if (!ForReal && group->gr_CheckedStart > 0 &&
 		*begin >= group->gr_CheckedStart && *begin < group->gr_StartNo)
 		continue;
+	    /* A larger index starts empty below the copied range.  An
+	     * old slot there cannot fill a gap, but a recent gap must
+	     * still wait for an old receipt above it. */
+	    if (!ForReal && group->gr_DryMaxArts > oh->oh_MaxArts &&
+		*begin < group->gr_CheckedStart && *begin < group->gr_GapThrough)
+		continue;
 	    /* Protect a slot that became live since the expiry pass. Below
 	     * the checked interval only a proven old higher receipt lets
 	     * us pass a missing number. */
