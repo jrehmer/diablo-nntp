@@ -21,6 +21,28 @@
 #  - A name of DEFAULT is reserved for each definition and using it
 #    will override the defaults. Use with caution.
 #
+# CHANGES WHILE DREADERD RUNS:
+#  - dreaderd sees a change of this file within about 10 seconds. If the file
+#    has an error, dreaderd logs it and keeps the rules it has.
+#  - A new connection or login gets the new rules.
+#  - A changed access line, auth or password applies only to new connections
+#    and logins. A client that is connected stays connected and logged in.
+#  - A connected client gets the new read, post, groups, ratelimit, bytelimit,
+#    idletimeout and sessiontimeout of its readerdef. The first command it
+#    sends after the change can still get the old ones.
+#  - When you take the client's current group out of its groups, the client
+#    can read that group by article number until it selects another one.
+#  - When you remove or rename its readerdef, a connected client can no longer
+#    read or post. It gets the new rules when it connects again.
+#  - A connected feed goes on until it disconnects. That is so with
+#    "feed no", and also when you remove its readerdef.
+#  - To apply all changes to every client at once, restart dreaderd. This
+#    closes all connections. The command is one of these:
+#	systemctl restart dreaderd		(systemd)
+#	service dreaderd restart		(FreeBSD, SysV init)
+#	svcadm restart site/dreaderd		(illumos, SmartOS)
+#	/news/adm/diablo-ctl restart dreaderd	(without a service)
+#
 ###################################################
 # This defines a virtual server. A virtual server allows you set
 # different strings that are seen by the client or added to local

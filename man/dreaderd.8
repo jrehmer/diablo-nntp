@@ -147,6 +147,11 @@ With an error in dreader.access dreaderd does not start: it prints and
 logs what is wrong, with the line, and its exit status is 1.
 A running dreaderd that finds an error in a changed dreader.access logs
 it and keeps the rules it has.
+A changed file without an error applies to new connections and logins.
+Clients that are connected get only a part of the changes, and a connected
+feed goes on until it disconnects.
+A restart of dreaderd applies all changes to every client.
+See CHANGES WHILE DREADERD RUNS in samples/dreader.access.
 
 .PP
 The dreaderd cache is optional but usually used, even if only a
