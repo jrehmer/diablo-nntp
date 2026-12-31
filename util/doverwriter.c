@@ -357,8 +357,17 @@ initialize(const char *source, const char *path, const char *dir)
 	snprintf(btmp, sizeof(btmp), "%s/.dovb-XXXXXX", dir) >= (int)sizeof(btmp))
 	return 0;
     /* The sorts of all rows go to files, and /tmp can be memory too (D-746).
-     * Before the first call of SQLite: it can read the variable only then. */
-    setenv("SQLITE_TMPDIR", dir, 0);
+     * Before the first call of SQLite: it can read the variable only then.
+     * SQLite passes over a directory that it cannot use without a word. */
+    const char *sorts = getenv("SQLITE_TMPDIR");
+    struct stat st;
+    if (!sorts || !*sorts) {
+	if (setenv("SQLITE_TMPDIR", dir, 1) != 0)
+	    return refuse("cannot set SQLITE_TMPDIR: %s", strerror(errno));
+    } else if (stat(sorts, &st) != 0 || access(sorts, W_OK | X_OK) != 0)
+	return refuse("cannot use SQLITE_TMPDIR %s: %s", sorts, strerror(errno));
+    else if (!S_ISDIR(st.st_mode))
+	return refuse("cannot use SQLITE_TMPDIR %s: no directory", sorts);
     if (sqlite3_open_v2(source, &src, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK ||
 	!formatOK(src, "1") || !scalar(src, "PRAGMA journal_mode", "delete")) {
 	err = sqlError(src);

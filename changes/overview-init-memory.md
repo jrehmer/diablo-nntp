@@ -1,1 +1,1 @@
-- `doverwriter init` no longer keeps all rows of the overview in memory to sort them (D-746). It uses temporary files in the directory of the new database, or in `SQLITE_TMPDIR` if that is set.
+- `doverwriter init` no longer keeps all rows of the overview in memory to sort them (D-746). It uses temporary files in the directory of the new database, or in `SQLITE_TMPDIR` if that is set; it refuses to start when it cannot use that directory. A SQLite library built with `SQLITE_TEMP_STORE=3` still sorts in memory.
