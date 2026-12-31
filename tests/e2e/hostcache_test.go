@@ -182,6 +182,7 @@ func TestHostCacheDiabloHostsUnreadable(t *testing.T) {
 		s.Env = append(slices.Clone(env), lockFaultEnv(preloadShim(t, "lateread", lateReadErrorSource)))
 		check("read error behind the first blocks of diablo.hosts")
 		s.Env = env
+		s.Run(t, "dprimehostcache", "-prime") // the same file without the error is fine
 		if err := os.Remove(hosts); err != nil {
 			t.Fatal(err)
 		}
@@ -277,6 +278,11 @@ func TestHostCacheRebuildLockHeld(t *testing.T) {
 		defer c.Close()
 		return strings.HasPrefix(c.Greeting, "200 ")
 	})
+	for _, l := range strings.Split(generalLog(s), "\n") {
+		if strings.Contains(l, "Rebuild already in progress") && !strings.Contains(l, "dhosts.cache : Rebuild already in progress") {
+			t.Errorf("the message names another file than the host cache: %s", l)
+		}
+	}
 }
 
 // TestHostCacheClockSetBack (D-732): after the clock is set back diablo goes on with its
