@@ -1007,6 +1007,11 @@ leaveOut(Group *group)
  * for us, with all its connections, for as long as another program has the
  * index open.  On failure we still have the shared lock and the group is
  * left out: -R does not wait a second time for it.
+ *
+ * Only one dexpireover asks for a group.  Another one that needs it too gives
+ * way at once: both have the shared lock, so each would wait for the other.
+ * It expires the group (the one that asks holds no lock for that) and closes
+ * it, and the one that asks goes on.
  */
 static int
 lockIndexAlone(Group *group, int fd)
@@ -1017,7 +1022,10 @@ lockIndexAlone(Group *group, int fd)
 	return(-1);
     if (hflock(fd, 4, XLOCK_EX|XLOCK_NB) == 0)
 	return(0);
-    (void)hflock(fd, OVLOCK_ASK, XLOCK_EX|XLOCK_NB);	/* fails: another run asks */
+    if (hflock(fd, OVLOCK_ASK, XLOCK_EX|XLOCK_NB) < 0) {	/* another run asks */
+	leaveOut(group);
+	return(-1);
+    }
     LockWaitOver = 0;
     nrsignal(SIGALRM, sigAlarm);
     alarm(LockWaitTime);

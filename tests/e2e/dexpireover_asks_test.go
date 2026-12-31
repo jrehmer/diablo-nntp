@@ -4,6 +4,7 @@ package e2e
 // util/dexpireover.c, YieldOverCache() in dreaderd/group.c.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -204,4 +205,77 @@ func TestDexpireoverIndexInUse(t *testing.T) {
 	if len(over) != n {
 		t.Errorf("%q: %d of %d articles in OVER", line, len(over), n)
 	}
+}
+
+// twoRuns is a site without dreaderd whose groups all need a rewrite, for two dexpireover -R at
+// once. The time limit of a run is its own, as -l0 has none: a hang fails here.
+func twoRuns(t *testing.T, n int) (s *Site, groups []string, run func(args ...string) func() (string, int)) {
+	t.Helper()
+	for i := range n {
+		groups = append(groups, fmt.Sprintf("e2e.two%02d", i))
+	}
+	_, spool := spoolStore(t)
+	s = NewReaderSite(t, ReaderOptions{Spool: spool, Groups: groups})
+	p := s.dialFrom(t, PeerIP)
+	for i := 0; i < n; i += 10 {
+		id := msgID(t)
+		expiryIhave(t, p, id, newArticle(id, strings.Join(groups[i:min(i+10, n)], ","), "two runs", "body"))
+	}
+	p.ExpectCmd(205, "QUIT")
+	s.Proc.Stop()
+	return s, groups, func(args ...string) func() (string, int) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dexpireover"), args...)
+		cmd.Dir, cmd.Env = s.Dir, append(os.Environ(), s.Env...)
+		out := new(strings.Builder)
+		cmd.Stdout, cmd.Stderr = out, out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return func() (string, int) {
+			t.Helper()
+			defer cancel()
+			cmd.Wait()
+			if ctx.Err() != nil {
+				t.Errorf("dexpireover %v did not end within 20 s", args)
+			}
+			return out.String(), cmd.ProcessState.ExitCode()
+		}
+	}
+}
+
+// TestDexpireoverTwoRuns: two dexpireover -R need the same group. Each has the shared lock that
+// the other one waits for, so the second one leaves the group out at once (exit status 1) and
+// the first one rewrites it. With -l0 they waited for each other for ever.
+func TestDexpireoverTwoRuns(t *testing.T) {
+	// the test holds the index until the first run asks for it and the second one has met it
+	t.Run("one after the other", func(t *testing.T) {
+		s, groups, run := twoRuns(t, 1)
+		index := holdIndex(t, overFile(t, s, groups[0]))
+		first := run("-R", "-v", "-l0")
+		if !expiryEventually(15, func() bool { return indexAsked(t, index) }) {
+			t.Error("the first dexpireover does not ask for the group")
+		}
+		out, code := run("-R", "-v", "-l0")()
+		if code != 1 || !strings.Contains(out, "\n1 group(s) left out, index in use") {
+			t.Errorf("the second run: exit status %d, want 1 and one group left out\n%s", code, out)
+		}
+		index.Close()
+		if out, code := first(); code != 0 || !strings.Contains(out, "Rebuilt ") {
+			t.Errorf("the first run: exit status %d, want 0 and the group rebuilt\n%s", code, out)
+		}
+	})
+	t.Run("together", func(t *testing.T) {
+		_, groups, run := twoRuns(t, 60)
+		for round := 0; round < 10 && !t.Failed(); round++ {
+			a, b := run("-R", "-v", "-l0"), run("-R", "-v", "-l0")
+			outA, _ := a()
+			outB, _ := b()
+			for _, g := range groups {
+				if line := " for " + g + "\n"; !strings.Contains(outA, line) && !strings.Contains(outB, line) {
+					t.Errorf("round %d: neither run rebuilt %s", round, g)
+				}
+			}
+		}
+	})
 }
