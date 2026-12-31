@@ -1053,10 +1053,15 @@ overDataEntries(const OverHead *oh)
     return((de <= 0 || (de & (de - 1)) != 0) ? OD_HARTS : de);
 }
 
-/* Open the current index under the structural lock. The caller closes it. */
+/*
+ * Open the current index under the structural lock. The caller closes it.
+ * A group that was left out has had its wait: do not wait for it again when
+ * it is locked exclusively. The callers then change nothing of the group.
+ */
 static int
 openGroupOverview(Group *group, OverHead *oh)
 {
+    int nb = (group->gr_State & GRF_INUSE) ? XLOCK_NB : 0;
     char name[PATH_MAX];
     char path[PATH_MAX];
     int fd;
@@ -1070,7 +1075,7 @@ openGroupOverview(Group *group, OverHead *oh)
     fd = open(path, O_RDONLY);
     if (fd < 0)
 	return(-1);
-    if (hflock(fd, 4, XLOCK_SH) < 0 ||
+    if (hflock(fd, 4, XLOCK_SH | nb) < 0 ||
 	fstat(fd, &st) < 0 || st.st_nlink == 0 ||
 	pread(fd, oh, sizeof(*oh), 0) != sizeof(*oh) ||
 	oh->oh_Version > OH_VERSION || oh->oh_ByteOrder != OH_BYTEORDER ||

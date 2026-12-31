@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"sync"
 	"testing"
 	"time"
@@ -356,7 +357,7 @@ func TestOverviewRewriteKeepsLateArticle(t *testing.T) {
 	restartReader(t, s)
 	expiryOver(t, s, "e2e.test", 1, 22)
 
-	held := holdIndex(t, index)
+	held := holdIndex(t, index, syscall.F_RDLCK)
 	wait := expiryStart(t, s, "dexpireover", "-a", "-R", "-v", "-l60")
 	if !expiryEventually(20, func() bool { return indexAsked(t, held) }) {
 		t.Fatal("dexpireover -R does not wait for the index")

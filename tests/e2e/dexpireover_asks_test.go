@@ -37,15 +37,16 @@ func indexAsked(t *testing.T, f *os.File) bool {
 	return lk.Type != syscall.F_UNLCK
 }
 
-// holdIndex opens an index and locks it, as a program does that uses the group.
-func holdIndex(t *testing.T, path string) *os.File {
+// holdIndex opens an index and locks it, shared (F_RDLCK) as a program does that uses the group,
+// or exclusively (F_WRLCK) as a dexpireover does that rewrites it.
+func holdIndex(t *testing.T, path string, typ int16) *os.File {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { f.Close() })
-	if _, err := indexLock(f, syscall.F_SETLK, syscall.F_RDLCK, 4); err != nil {
+	if _, err := indexLock(f, syscall.F_SETLK, typ, 4); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -150,7 +151,7 @@ func TestDexpireoverIndexInUse(t *testing.T) {
 		}
 	}
 	feed()
-	index := holdIndex(t, overFile(t, s, "e2e.test"))
+	index := holdIndex(t, overFile(t, s, "e2e.test"), syscall.F_RDLCK)
 	asked := func() bool { return indexAsked(t, index) }
 	// start runs dexpireover and returns when it asks for the group
 	start := func(args ...string) (*exec.Cmd, *strings.Builder) {
@@ -215,6 +216,53 @@ func TestDexpireoverIndexInUse(t *testing.T) {
 	}
 }
 
+// startExpiry starts dexpireover and returns a function that waits for its end. The time limit is
+// its own, as -l0 has none: a hang fails here.
+func startExpiry(t *testing.T, s *Site, args ...string) func() (string, int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dexpireover"), args...)
+	cmd.Dir, cmd.Env = s.Dir, append(os.Environ(), s.Env...)
+	out := new(strings.Builder)
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return func() (string, int) {
+		t.Helper()
+		defer cancel()
+		cmd.Wait()
+		if ctx.Err() != nil {
+			t.Errorf("dexpireover %v did not end within 20 s", args)
+		}
+		return out.String(), cmd.ProcessState.ExitCode()
+	}
+}
+
+// TestDexpireoverIndexLocked: another dexpireover rewrites a group (here the test has its index
+// locked exclusively) and does not end. dexpireover waits once for the group, for -l seconds, and
+// leaves it out; its pass over the data files does not wait again. Before, that pass waited until
+// the other one was done, whatever -l said.
+func TestDexpireoverIndexLocked(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool})
+	ids := expiryFeed(t, s, "e2e.test", 10)
+	s.Proc.Stop()
+	index := holdIndex(t, overFile(t, s, "e2e.test"), syscall.F_WRLCK)
+	for _, args := range [][]string{{"-R", "-v", "-l1"}, {"-a", "-R", "-z", "-v", "-l1"}} {
+		out, code := startExpiry(t, s, args...)()
+		if code != 1 || !strings.Contains(out, "\n1 group(s) left out, index in use") {
+			t.Errorf("dexpireover %v: exit status %d, want 1 and one group left out\n%s", args, code, out)
+		}
+	}
+	index.Close()
+	restartReader(t, s)
+	line, over := expiryOver(t, s, "e2e.test", 1, len(ids))
+	if miss, n := expiryMissing(over, 1, ids); n != 0 {
+		t.Errorf("%q, not in OVER: %s", line, miss)
+	}
+}
+
 // twoRuns is a site without dreaderd whose groups all need a rewrite, for two dexpireover -R at
 // once. The time limit of a run is its own, as -l0 has none: a hang fails here.
 func twoRuns(t *testing.T, n int) (s *Site, groups []string, run func(args ...string) func() (string, int)) {
@@ -259,7 +307,7 @@ func TestDexpireoverTwoRuns(t *testing.T) {
 	// the test holds the index until the first run asks for it and the second one has met it
 	t.Run("one after the other", func(t *testing.T) {
 		s, groups, run := twoRuns(t, 1)
-		index := holdIndex(t, overFile(t, s, groups[0]))
+		index := holdIndex(t, overFile(t, s, groups[0]), syscall.F_RDLCK)
 		first := run("-R", "-v", "-l0")
 		if !expiryEventually(15, func() bool { return indexAsked(t, index) }) {
 			t.Error("the first dexpireover does not ask for the group")
