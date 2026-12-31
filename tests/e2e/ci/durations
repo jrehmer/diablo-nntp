@@ -1130,6 +1130,9 @@ TestNulTakethisFraming 0.12
 TestOfflineOverviewSQLite 8.00
 TestReaderLimitsVserverReload 0.11
 TestReaderLimitsVserversWithoutInterface 0.11
+TestReaderRemovedReaderdef 0.15
+TestReaderRemovedReaderdefTimeout 13.00
+TestReaderRemovedReaderdefVserver 0.10
 TestRefusedRecordKeepsNumber 0.20
 TestSQLiteInitSortsOnDisk 9.00
 TestSQLiteLiveOverview 11.17
@@ -1271,6 +1274,7 @@ TestReaderAuthinfoNotLogged 0.10
 TestReaderAuthRejectKeepsMaster 4.50
 TestReaderBackendLongReaderdef 0.10
 TestReaderBackendUnknownReaderdef 0.10
+TestReaderBackendEmptyReaderdef 0.35
 TestReaderBindHostPort 0.05
 TestReaderBodyByMessageIdNumber 0.07
 TestReaderBusySpoolServerIsAsked 13.00
