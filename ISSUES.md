@@ -3959,7 +3959,7 @@ Fixed (this PR): `diablo` raises the soft limit to the hard limit, but not past 
 Test: `TestFeederRaisesDescriptorLimit` (`tests/e2e/feeder_nofile_test.go`).
 
 ### D-711 spamalias in groupdef GLOBAL does nothing
-`samples/dnewsfeeds` shows `spamalias` in a groupdef GLOBAL. Such a groupdef is reached only through the implicit groupref to GLOBAL that `LoadNewsFeed()` (`lib/newsfeed.c:1551` at main d89f4fc52) puts into the lists of each label, and the `spamalias` list did not get it. Nothing was matched, unless a label had an explicit `groupref GLOBAL`, and no message said so.
+`samples/dnewsfeeds` shows `spamalias` in a groupdef GLOBAL. `LoadNewsFeed()` (`lib/newsfeed.c:1551` at main d89f4fc52) puts an automatic groupref to GLOBAL into the lists of each label, but not into the `spamalias` list. Only a label with a groupref of its own to GLOBAL, directly or through another groupdef, got these lines. For all others nothing was matched, and no message said so.
 Triggering input: `spamalias` in a groupdef GLOBAL, as documented. Who: any peer that sends articles with such a site in the Path. Effect: articles that the admin wants to stop go to all peers. Crash: none. Effort: S.
 Fixed (this PR): the `spamalias` list gets the implicit groupref too, and it leads to the groupdef also when a label GLOBAL stands below it, never to a label.
 Test: `TestDnewsfeedsGroupdefGlobalSpamalias` (`tests/e2e/dnewsfeeds_rules_test.go`).
