@@ -546,14 +546,19 @@ end
 # A '|' can be placed before a readerdefname to indicate that no further
 # pattern matching should be done if the pattern (and any auth, if used)
 # matches and that the matching readerdef must be used.
+# Before a login, a '|' line with an auth ends the search when it applies.
 #
 # The results are not cummulative.
 #
 # The following algorithm is used for matching:
 #
-# - If we are authenticating, then the first matching pattern and auth
+# - If we are authenticating, then the last matching pattern and auth
 #   method applies
+#   A later matching line without an auth also counts at a login.
+#   The login then gets 481, unless that readerdef has ignoreauthinfo.
 # - Otherwise last matching pattern applies
+#   A line with an auth is an exception.  Before a login it applies only
+#   when no line before it applies.
 #
 #access [identuser@]hostpattern		areader
 #access [identuser@]db:[type_]dbfile	areader
