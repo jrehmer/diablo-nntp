@@ -1205,7 +1205,7 @@ TestOverviewResizeKeepsLiveRange 1.69
 TestOverviewResizeReleasesExclusiveLock 0.43
 TestOverviewRewriteContinuesAfterNumberAssigned 0.51
 TestOverviewRewriteExpiresBeforeLock 0.17
-TestOverviewRewriteGrowsFullIndexFirst 0.20
+TestOverviewRewriteGrowsFirst 0.30
 TestOverviewRewriteKeepsDataDuringExpiry 1.25
 TestOverviewRewriteKeepsLateArticle 0.14
 TestOverviewRewriteShrinksPastLive 0.30

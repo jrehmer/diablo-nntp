@@ -299,30 +299,46 @@ func TestOverviewRewriteShrinksPastLive(t *testing.T) {
 	}
 }
 
-// TestOverviewRewriteGrowsFullIndexFirst (D-744): all 64 places of the index are taken, and "dexpireover
-// -a -R" makes it larger. When the expiry runs, held at the old article 1, the index has its new
-// size, so that an article that comes meanwhile does not take the place of the first one.
-func TestOverviewRewriteGrowsFullIndexFirst(t *testing.T) {
+// TestOverviewRewriteGrowsFirst (D-744): of 64 places 1 to 63 are taken, 2 and 3 are old, and
+// "dexpireover -a -R" makes the index larger. Article 65 comes during the expiry, without a 64. It
+// must not take the place of 1, as it does in the old size: both are there after the run.
+func TestOverviewRewriteGrowsFirst(t *testing.T) {
 	s, index := overviewGapSite(t, "*:x30:a64:i64:j512")
-	feedOverviewGap(t, s, expiryRange(1, 64)...)
+	id1 := feedOverviewGap(t, s, 1)
+	feedOverviewGap(t, s, expiryRange(2, 63)...)
 	s.Proc.Stop()
-	hfxAge(t, index, []int{1}, time.Now().Add(-40*24*time.Hour))
+	hfxAge(t, index, []int{2, 3}, time.Now().Add(-40*24*time.Hour))
 	before, err := os.Stat(index)
 	if err != nil {
 		t.Fatal(err)
 	}
+	restartReader(t, s)
+
 	release, wait := expiryPausedAt(t, s, expirySlotPauseSource, index, "-a", "-R", "-v", "-l60")
 	during, err := os.Stat(index)
-	if err != nil || during.Size() <= before.Size() {
-		t.Errorf("in the expiry the full index is not larger than before (%d bytes): %v %v", before.Size(), during, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	release()
-	if out, err := wait(); err != nil {
+	p, id65 := s.dialFrom(t, PeerIP), msgID(t)
+	p.ExpectCmd(335, "IHAVE %s", id65)
+	p.MustSend(client.Stuff(expiryXref(id65, "e2e.test", 65)))
+	if during.Size() <= before.Size() { // the index is not locked: 65 is written before the resize
+		p.ExpectStatus(235, "IHAVE "+id65)
+		s.Proc.Stop()
+		release()
+	} else {
+		release()
+		p.ExpectStatus(235, "IHAVE "+id65)
+	}
+	out, err := wait()
+	if err != nil || !strings.Contains(out, "resized maxArts from 64 to ") {
 		t.Fatalf("dexpireover -a -R: %v\n%s", err, out)
 	}
 	restartReader(t, s)
-	if line, over := expiryOver(t, s, "e2e.test", 1, 100); len(over) != 63 || over[1] != "" {
-		t.Errorf("%s; OVER has %d articles, want 2 to 64", line, len(over))
+	checkOverviewGapRange(t, s, 1, 65, out)
+	if line, over := expiryOver(t, s, "e2e.test", 1, 100); over[1] != id1 || over[65] != id65 || len(over) != 62 {
+		t.Errorf("%s; OVER has %d articles, 1 is %q and 65 is %q, want 62, %s and %s\n%s",
+			line, len(over), over[1], over[65], id1, id65, out)
 	}
 }
 

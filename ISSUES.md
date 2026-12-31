@@ -3865,9 +3865,9 @@ Test: `TestSQLiteInitSortsOnDisk` (`tests/e2e/overview_live_test.go`).
 ### D-744 dexpireover -R keeps dreaderd waiting while it expires a group
 With `-R`, `dexpireover` (`util/dexpireover.c`, main d89f4fc52) locked the index of a group exclusively before it expired the group, and kept the lock until the data files were written again. `OpenOverInfo()` in `dreaderd/group.c` waits for this lock.
 Triggering input: `dexpireover -a -R`, as in `samples/adm/weekly.reader`, on a large group, while a reader opens the group or an article for it arrives. Who: the admin's weekly job, with any reader or peer. Effect: this process of `dreaderd` stands still with all its connections. Crash: none. Effort: M.
-Fixed (this PR): the group is expired before the lock is taken, as in a run without `-R`. A full index that is to grow is still made larger first, so that an article that comes during the expiry does not take the place of the oldest one.
-Left open: the wait while the data files are written again.
-Test: `TestOverviewRewriteExpiresBeforeLock`, `TestOverviewRewriteKeepsLateArticle`, `TestOverviewRewriteShrinksPastLive` and `TestOverviewRewriteGrowsFullIndexFirst` (`tests/e2e/dexpireover_resize_sync_test.go`).
+Fixed (this PR): the group is expired before the lock is taken, as in a run without `-R`. An index that is to grow is still locked and made larger first, because in its old size an article that comes during the expiry could take the place of the oldest one (found by jesse/chatgpt-1 in the review of #812).
+Left open: the wait while the data files are written again, and for an index that grows also the wait during its expiry.
+Test: `TestOverviewRewriteExpiresBeforeLock`, `TestOverviewRewriteKeepsLateArticle`, `TestOverviewRewriteShrinksPastLive` and `TestOverviewRewriteGrowsFirst` (`tests/e2e/dexpireover_resize_sync_test.go`).
 
 ### D-720 dexpireover -o loses the list of expired articles in a dry or stopped run
 `dexpire -o` writes the hashes of expired articles to `dexpover.dat`, each only once. `dexpireover -o` renamed this list to `dexpover.dat.bak` before it had applied it (`ReadDExpOverList()`, `util/dexpireover.c:4981` at main d89f4fc52), also with `-n`, and the next run renamed the newer list over it.
