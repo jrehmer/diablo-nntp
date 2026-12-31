@@ -3895,12 +3895,12 @@ Test: `TestReservedIDFilteredOffer` (`tests/e2e/feeder_reserved_ids_test.go`).
 When the connection ended before the end of an article, `LoadArticle()` (`util/diablo.c:4719` at main d89f4fc52) refused it, and the reservation of its CHECK or IHAVE stayed.
 Triggering input: a connection that ends in the middle of an article. Who: any peer. Effect: until the reservation runs out, other connections are told to try again, or are refused, although the article has not arrived. Crash: none. Effort: S.
 Fixed (this PR): the reservation is given free, but not one that another connection holds.
-Test: `TestReservedIDArticleIncomplete` and `TestReservedIDOfAnotherConnection` (`tests/e2e/feeder_reserved_ids_test.go`).
+Test: `TestReservedIDArticleIncomplete`, `TestReservedIDOfAnotherConnection` and `TestReservedIDSameSlot` (`tests/e2e/feeder_reserved_ids_test.go`).
 
 ### D-738 With a dontstore metaspool the result of the history write is ignored
 For an article that no spool stores, `LoadArticle()` (`util/diablo.c:4958` at main d89f4fc52) did not look at the result of `HistoryAdd()`, and answered 235 or 239 in every case.
 Triggering input: a history that cannot take the record, for example on a full disk, or the same article from two peers at once, with a metaspool that has `dontstore`. Who: any peer. Effect: the peer drops an article that is not recorded here, and the next offer of it is refused from the precommit cache. Crash: none. Effort: S.
-Fixed (this PR): a duplicate is refused, and after a failed write the peer is asked to offer the article again. Of the accepted articles, the precommit cache keeps as received only those that the history has.
+Fixed (this PR): a duplicate is refused, and after a failed write the peer is asked to offer the article again. Of the accepted articles, the precommit cache keeps as received only those that the history has. A failed write gives free only a reservation of its own connection, also for an article that is stored.
 Test: `TestDontstoreDuplicate` and `TestDontstoreHistoryFailed` (`tests/e2e/feeder_reserved_ids_test.go`).
 
 ### D-739 A session that loses the main process can cut off its last article

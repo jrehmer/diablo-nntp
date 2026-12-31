@@ -4,16 +4,14 @@ package e2e
 // does with an article around its history record (util/diablo.c).
 
 import (
-	"bytes"
 	"encoding/binary"
-	"io/fs"
+	"errors"
+	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/go-while/nntp-testkit/client"
 )
@@ -87,6 +85,23 @@ func TestReservedIDOfAnotherConnection(t *testing.T) {
 	third.ExpectCmd(205, "QUIT")
 }
 
+// TestReservedIDSameSlot: with one slot in the cache the CHECK of a second Message-ID takes the place
+// of the first one. An incomplete TAKETHIS of the first leaves the reservation of the second.
+func TestReservedIDSameSlot(t *testing.T) {
+	s := NewSite(t, SiteOptions{Config: map[string]string{"hiscachesize": "1"}})
+	p, holder, third := s.Peer(t), s.Peer(t), s.Peer(t)
+
+	first, second := msgID(t), msgID(t)
+	p.ExpectCmd(238, "CHECK %s", first)
+	holder.ExpectCmd(238, "CHECK %s", second)
+	p.MustSend("TAKETHIS " + first + "\r\n")
+	halfArticle(t, p, 439, first)
+	third.ExpectCmd(431, "CHECK %s", second)
+
+	holder.ExpectCmd(205, "QUIT")
+	third.ExpectCmd(205, "QUIT")
+}
+
 // dontstoreSite is a site whose metaspool for e2e.test stores nothing.
 func dontstoreSite(t *testing.T) *Site {
 	t.Helper()
@@ -126,7 +141,8 @@ func TestDontstoreDuplicate(t *testing.T) {
 
 // TestDontstoreHistoryFailed: with a "dontstore" metaspool an article that the history cannot
 // take is to be offered again (436, then 335). Before, it was answered 235 and refused from the
-// precommit cache after that. The history is full as in TestHistoryFullRefused.
+// precommit cache after that. The history is full as in TestHistoryFullRefused. An article that comes
+// without a CHECK of its own leaves the reservation that another connection holds.
 func TestDontstoreHistoryFailed(t *testing.T) {
 	s := dontstoreSite(t)
 	path := strings.TrimSpace(s.Run(t, "dpath", "dhistory"))
@@ -144,7 +160,16 @@ func TestDontstoreHistoryFailed(t *testing.T) {
 		p.MustSend(client.Stuff(newArticle(id, "e2e.test", "past the last record number", "body")))
 		p.ExpectStatus(436, "IHAVE with a full history: "+id)
 	}
-	p.ExpectCmd(205, "QUIT")
+
+	holder, third := s.Peer(t), s.Peer(t)
+	id = msgID(t)
+	holder.ExpectCmd(238, "CHECK %s", id)
+	p.MustSend("TAKETHIS " + id + "\r\n" + client.Stuff(newArticle(id, "e2e.test", "reserved by another", "body")))
+	p.ExpectStatus(431, "TAKETHIS with a full history: "+id)
+	third.ExpectCmd(431, "CHECK %s", id)
+	for _, c := range []*client.Conn{p, holder, third} {
+		c.ExpectCmd(205, "QUIT")
+	}
 }
 
 // fillHistory grows the version 2 dhistory at path, sparse, to n records.
@@ -176,14 +201,6 @@ func fillHistory(t *testing.T, path string, n int64) {
 // that was refused when already written, closing the spool file cut the new one off.
 func TestLostMasterKeepsArticle(t *testing.T) {
 	s := NewSite(t, SiteOptions{})
-	// earlier connections leave low descriptor numbers free, so that the next session keeps
-	// no read end of its own pipe and sees the master's end
-	early := []*client.Conn{s.Peer(t), s.Peer(t), s.Peer(t)}
-	for _, c := range early {
-		c.ExpectCmd(205, "QUIT")
-	}
-	time.Sleep(time.Second) // the master closes their pipes when the sessions have ended
-
 	a, b := s.Peer(t), s.Peer(t)
 	dup := msgID(t)
 	art := client.Stuff(newArticle(dup, "e2e.test", "twice", strings.Repeat("x", 500)))
@@ -201,24 +218,12 @@ func TestLostMasterKeepsArticle(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-s.Proc.Done()
-	a.MustSend(client.Stuff(newArticle(id, "e2e.test", "after the master", "body")))
-	if code, line, err := a.ReadStatus(); err == nil {
-		t.Fatalf("the session did not notice the lost pipe: %d %q", code, line)
+	a.MustSend(client.Stuff(newArticle(id, "e2e.test", "after the master", "the body of "+id)))
+	if line, err := a.ReadLine(); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("after the article: %q, %v; want the end of the connection", line, err)
 	}
-
-	found := false
-	err := filepath.WalkDir(filepath.Join(s.Dir, "spool", "news"), func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		data, err := os.ReadFile(path)
-		found = found || bytes.Contains(data, []byte("Message-ID: "+id))
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !found {
-		t.Errorf("%s is in the history, but in no spool file", id)
+	// from the history record to the article in the spool
+	if out, err := s.TryRun("dreadart", id); err != nil || !strings.Contains(out, "the body of "+id) {
+		t.Errorf("%s is in the history, but not whole in the spool: %v\n%s", id, err, out)
 	}
 }

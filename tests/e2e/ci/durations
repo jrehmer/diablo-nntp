@@ -1871,7 +1871,7 @@ TestInstallSkipsRemovedPrograms 1.52
 TestLocalspoolDiabloLostGzipBit 0.04
 TestLogFormat 0.25
 TestLogFormatBad 0.00
-TestLostMasterKeepsArticle 6.05
+TestLostMasterKeepsArticle 0.20
 TestMakeDryRun 0.11
 TestMaxParallelCountsBusy 1.05
 TestNewsgroupsListLimitBoundary 0.04
@@ -1946,6 +1946,7 @@ TestReplyEchoControlBytes 0.03
 TestReservedIDArticleIncomplete 0.03
 TestReservedIDFilteredOffer 0.03
 TestReservedIDOfAnotherConnection 0.03
+TestReservedIDSameSlot 0.03
 TestSanitizeReport 0.00
 TestSpamFilterDecayRestartsFromNow 0.03
 TestSpamFilterResizeKeepsMappedCache 0.03

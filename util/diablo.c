@@ -2603,7 +2603,7 @@ DoSession(int fd, int count)
 #if USE_OFFER_FILTER
 	    } else if (OfferIsFiltered(HLabel, msgid)) {
 		/* reserved just above: give it free for the other connections */
-		(void)PreCommit(msgid, PC_DELCOMM);
+		(void)PreCommit(msgid, PC_RELEASE);
 		xfprintf(fo, "435 %s Unwanted\r\n", ReplyEcho(msgidbuf));
 		DoArtStats(STATS_REFUSED, STATS_REF_BADMSGID, 0);
 #endif  /* USE_OFFER_FILTER */
@@ -2728,7 +2728,7 @@ DoSession(int fd, int count)
 #if USE_OFFER_FILTER
 	    } else if (OfferIsFiltered(HLabel, msgid)) {
 		/* reserved just above: give it free for the other connections */
-		(void)PreCommit(msgid, PC_DELCOMM);
+		(void)PreCommit(msgid, PC_RELEASE);
 		xfprintf(fo, "438 %s Unwanted\r\n", ReplyEcho(msgidbuf));
 		DoArtStats(STATS_REFUSED, STATS_REF_BADMSGID, 0);
 #endif  /* USE_OFFER_FILTER */
@@ -4792,13 +4792,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		DEBUGLOG(msgid, "PostDuplicate2");
 		SETREJECT("PostDuplicate2");
 	    } else if (artError & LAERR_ARTINCOMPL) {
-		/*
-		 * Free our CHECK or IHAVE reservation, not another
-		 * connection's.  Asking writes, as in a CHECK: it can
-		 * replace another Message-ID in the same slot.
-		 */
-		if (PreCommit(msgid, PC_PRECOMM) >= 0)
-		    (void)PreCommit(msgid, PC_DELCOMM);
+		/* our CHECK or IHAVE reservation, not another connection's */
+		(void)PreCommit(msgid, PC_RELEASE);
 		DoArtStats(STATS_REJECTED, STATS_REJ_ARTINCOMPL, size);
 		DEBUGLOG(msgid, "ArtIncomplete");
 		SETREJECT("ArtIncomplete");
@@ -5106,7 +5101,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		 * lock or index write failed): temporary, the peer offers
 		 * the article again instead of dropping it.
 		 */
-		(void)PreCommit(msgid, PC_DELCOMM);
+		(void)PreCommit(msgid, PC_RELEASE);
 		DoArtStats(STATS_REJECTED, STATS_REJ_IOERROR, size);
 		DEBUGLOG(msgid, "HistoryTryAgain");
 		SETREJECT("HistoryTryAgain");
@@ -5119,7 +5114,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		DoArtStats(STATS_REJECTED, STATS_REJ_IOERROR, size);
 		DEBUGLOG(msgid, "IOErrorX");
 		SETREJECT("IOErrorX");
-		(void)PreCommit(msgid, PC_DELCOMM);
+		(void)PreCommit(msgid, PC_RELEASE);
 		responded = 1;
 		retcode = RCREJECT;
 	    }

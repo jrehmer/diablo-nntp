@@ -516,6 +516,7 @@ typedef struct SpamInfo {
 #define PC_PRECOMM		0x001
 #define PC_POSTCOMM		0x002
 #define PC_DELCOMM		0x004
+#define PC_RELEASE		0x008	/* free our own reservation only */
 
 /*
  * Article header - prepended to all articles written to the spool.
