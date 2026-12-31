@@ -4,6 +4,7 @@ package e2e
 // uses it is connected.
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -119,6 +120,10 @@ func TestReaderRemovedReaderdefTimeout(t *testing.T) {
 			nc, br, line, err := rawDialFrom(t, s.Addr, "127.0.0.3", 10*time.Second)
 			if err != nil || !strings.HasPrefix(line, "201") {
 				t.Fatalf("greeting %q (%v), want 201", line, err)
+			}
+			fmt.Fprint(nc, "DATE\r\n") // a command, so that readerinitialtimeout does not end the session
+			if line, err := br.ReadString('\n'); err != nil || !strings.HasPrefix(line, "111 ") {
+				t.Fatalf("DATE: %q (%v), want 111", line, err)
 			}
 			writeAccessAtomic(t, s, "readerdef DEFAULT\n    read yes\n    "+c.option+" 2\nend\naccess 127.0.0.1,127.0.0.2 DEFAULT\n")
 			testkit.WaitFor(t, 20*time.Second, "the new dreader.access", func() bool {
