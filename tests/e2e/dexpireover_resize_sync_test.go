@@ -300,12 +300,13 @@ func TestOverviewRewriteShrinksPastLive(t *testing.T) {
 }
 
 // TestOverviewRewriteGrowsFullIndexFirst (D-744): all 64 places of the index are taken, and "dexpireover
-// -a -R" makes it larger. When the expiry runs the index has its new size, so that an article that
-// comes meanwhile does not take the place of 1.
+// -a -R" makes it larger. When the expiry runs, held at the old article 1, the index has its new
+// size, so that an article that comes meanwhile does not take the place of the first one.
 func TestOverviewRewriteGrowsFullIndexFirst(t *testing.T) {
 	s, index := overviewGapSite(t, "*:x30:a64:i64:j512")
 	feedOverviewGap(t, s, expiryRange(1, 64)...)
 	s.Proc.Stop()
+	hfxAge(t, index, []int{1}, time.Now().Add(-40*24*time.Hour))
 	before, err := os.Stat(index)
 	if err != nil {
 		t.Fatal(err)
@@ -320,8 +321,8 @@ func TestOverviewRewriteGrowsFullIndexFirst(t *testing.T) {
 		t.Fatalf("dexpireover -a -R: %v\n%s", err, out)
 	}
 	restartReader(t, s)
-	if line, over := expiryOver(t, s, "e2e.test", 1, 100); len(over) != 64 {
-		t.Errorf("%s; OVER has %d articles, want 64", line, len(over))
+	if line, over := expiryOver(t, s, "e2e.test", 1, 100); len(over) != 63 || over[1] != "" {
+		t.Errorf("%s; OVER has %d articles, want 2 to 64", line, len(over))
 	}
 }
 
