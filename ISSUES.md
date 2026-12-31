@@ -652,6 +652,10 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-720](#d-720-dexpireover--o-loses-the-list-of-expired-articles-in-a-dry-or-stopped-run) | Low | dexpireover -o loses the list of expired articles in a dry or stopped run | partly fixed (this PR) |
 | [D-721](#d-721-dexpireover--r-removes-the-old-overview-files-before-the-new-ones-are-on-the-disk) | Medium | dexpireover -R removes the old overview files before the new ones are on the disk | fixed (this PR) |
 | [D-745](#d-745-a-cancel-that-comes-while-its-target-is-being-saved-ends-the-feed-connection) | Low | A cancel that comes while its target is being saved ends the feed connection | fixed (this PR) |
+| [D-736](#d-736-an-offer-that-the-offer-filter-refuses-keeps-its-message-id-reserved) | Low | An offer that the offer filter refuses keeps its Message-ID reserved | fixed (this PR) |
+| [D-737](#d-737-an-article-that-ends-in-the-middle-keeps-its-message-id-reserved) | Low | An article that ends in the middle keeps its Message-ID reserved | fixed (this PR) |
+| [D-738](#d-738-with-a-dontstore-metaspool-the-result-of-the-history-write-is-ignored) | Low | With a dontstore metaspool the result of the history write is ignored | fixed (this PR) |
+| [D-739](#d-739-a-session-that-loses-the-main-process-can-cut-off-its-last-article) | Low | A session that loses the main process can cut off its last article | fixed (this PR) |
 | [D-747](#d-747-diablo-does-not-raise-a-low-soft-limit-of-open-files) | Low | diablo does not raise a low soft limit of open files | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
@@ -3900,6 +3904,31 @@ With `readeroverstore sqlite-live` `dreaderd` looks for the target of a cancel i
 Triggering input: an article and its cancel, or an article with `Supersedes` for it, on two connections at the same time. Who: any two feeds, or one with several connections. Effect: the feeder ends this connection and sends the rest of its queue later; nothing is lost. Crash: none. Effort: S.
 Fixed (this PR): `dreaderd` keeps the cancel until the answer and runs it once more itself.
 Test: `TestSQLiteLiveSlowCommit` (`tests/e2e/overview_live_test.go`).
+
+### D-736 An offer that the offer filter refuses keeps its Message-ID reserved
+CHECK and IHAVE reserve the Message-ID in the precommit cache and then ask the label's `offerfilter` (`util/diablo.c:2554` and `:2677` at main d89f4fc52). A refused offer left the reservation behind.
+Triggering input: a CHECK or IHAVE that the filter refuses. Who: any peer whose label has `offerfilter`. Effect: until the reservation runs out, other connections are told to try again, or are refused, for an article that nobody is sending. Crash: none. Effort: S.
+Fixed (this PR): the reservation is given free with the refusal.
+Test: `TestReservedIDFilteredOffer` (`tests/e2e/feeder_reserved_ids_test.go`).
+
+### D-737 An article that ends in the middle keeps its Message-ID reserved
+When the connection ended before the end of an article, `LoadArticle()` (`util/diablo.c:4719` at main d89f4fc52) refused it, and the reservation of its CHECK or IHAVE stayed.
+Triggering input: a connection that ends in the middle of an article. Who: any peer. Effect: until the reservation runs out, other connections are told to try again, or are refused, although the article has not arrived. Crash: none. Effort: S.
+Fixed (this PR): the reservation is given free, but not one that another connection holds. `PreCommit()` with `PC_DELCOMM` (`lib/precommit.c`) now frees only a reservation of the connection that calls it, and no entry of an article in the history. This holds for every article that `LoadArticle()` refuses. Before, a refused TAKETHIS without a CHECK took away the reservation of another connection.
+Test: `TestReservedIDArticleIncomplete`, `TestReservedIDOfAnotherConnection` and `TestReservedIDSameSlot` (`tests/e2e/feeder_reserved_ids_test.go`), `TestPrecommitDelcommLeavesOtherSlot` (`tests/e2e/history_batch2_test.go`).
+
+### D-738 With a dontstore metaspool the result of the history write is ignored
+For an article that no spool stores, `LoadArticle()` (`util/diablo.c:4958` at main d89f4fc52) did not look at the result of `HistoryAdd()`, and answered 235 or 239 in every case.
+Triggering input: a history that cannot take the record, for example on a full disk, or the same article from two peers at once, with a metaspool that has `dontstore`. Who: any peer. Effect: the peer drops an article that is not recorded here, and the next offer of it is refused from the precommit cache. Crash: none. Effort: S.
+Fixed (this PR): a duplicate is refused, and after a failed write the peer is asked to offer the article again. Of the accepted articles, the precommit cache keeps as received only those that the history has.
+Test: `TestDontstoreDuplicate` and `TestDontstoreHistoryFailed` (`tests/e2e/feeder_reserved_ids_test.go`).
+
+### D-739 A session that loses the main process can cut off its last article
+When `FeedAdd()` failed after the history record was written (`util/diablo.c:4986` at main d89f4fc52), the session closed its spool files without noting the new size. If an earlier, refused article had left the spool file longer than its append position, the close cut the file there.
+Triggering input: the main process ends while a session is storing an article, after a duplicate that was refused when already written. Who: no peer; for example the system when memory runs out. Effect: one article is in the history and not in the spool, and is refused when it is offered again. Crash: none. Effort: S.
+Fixed (this PR): the size is noted before the close.
+Left open: the article stays in the spool and in the history, but it is still in no queue file, so the outgoing feeds do not get it. Other sessions can go on for a while without the main process (D-709).
+Test: `TestLostMasterKeepsArticle` (`tests/e2e/feeder_reserved_ids_test.go`).
 
 ### D-747 diablo does not raise a low soft limit of open files
 The main process of `diablo` holds a pipe for each session, but took the soft limit of open files as it was, also when the hard limit allows more. `dreaderd` raises it at the start (`DnsQInitLimits()` in `dreaderd/main.c`).
