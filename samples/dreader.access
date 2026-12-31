@@ -34,8 +34,8 @@
 #    can read that group by article number until it selects another one.
 #  - When you remove or rename its readerdef, a connected client can no longer
 #    read or post. It gets the new rules when it connects again.
-#  - A connected feed goes on until it disconnects. That is so with
-#    "feed no", and also when you remove its readerdef.
+#  - A connected feed goes on until it disconnects or a timeout ends it.
+#    That is so with "feed no", and also when you remove its readerdef.
 #  - To apply all changes to every client at once, restart dreaderd. This
 #    closes all connections. The command is one of these:
 #	systemctl restart dreaderd		(systemd)
