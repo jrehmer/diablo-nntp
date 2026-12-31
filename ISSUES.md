@@ -662,6 +662,10 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-741](#d-741-a-command-sent-early-changes-the-ratelimit-of-the-reply-before-it) | Low | A command sent early changes the ratelimit of the reply before it | fixed (this PR) |
 | [D-747](#d-747-diablo-does-not-raise-a-low-soft-limit-of-open-files) | Low | diablo does not raise a low soft limit of open files | fixed (this PR) |
 | [D-743](#d-743-the-path-and-the-article-log-lose-their-lines-when-their-program-reads-no-more) | Low | The path and the article log lose their lines when their program reads no more | fixed (this PR) |
+| [D-711](#d-711-spamalias-in-groupdef-global-does-nothing) | Low | spamalias in groupdef GLOBAL does nothing | fixed (this PR) |
+| [D-712](#d-712-a-second-arttypes-line-in-a-label-or-groupdef-is-dropped-without-a-message) | Low | A second arttypes line in a label or groupdef is dropped without a message | fixed (this PR) |
+| [D-713](#d-713-noprecomreject-turns-the-refusal-of-precommit-hits-on) | Low | noprecomreject turns the refusal of precommit hits on | fixed (this PR) |
+| [D-714](#d-714-dfeedtest-shows-other-labels-than-diablo-would-feed) | Low | dfeedtest shows other labels than diablo would feed | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3969,6 +3973,32 @@ Test: `TestFeederRaisesDescriptorLimit` (`tests/e2e/feeder_nofile_test.go`).
 Triggering input: `path_pathlog |program` or `path_artlog |program`, and the program closes its input but does not end. Who: nobody from outside; the admin's own log program. Effect: the lines of this log are lost, and nothing says so. Crash: none. Effort: S.
 Fixed (this PR): syslog has one line that names the program. The lines are still dropped until the program is started again, by itself after it has ended or with `dicmd flush`.
 Test: `TestFeederLogProgramReadsNoMore` (`tests/e2e/feeder_log_program_test.go`).
+
+### D-711 spamalias in groupdef GLOBAL does nothing
+`samples/dnewsfeeds` shows `spamalias` in a groupdef GLOBAL. `LoadNewsFeed()` (`lib/newsfeed.c:1551` at main d89f4fc52) puts an automatic groupref to GLOBAL into the lists of each label, but not into the `spamalias` list. Only a label with a groupref of its own to GLOBAL, directly or through another groupdef, got these lines. For all others nothing was matched, and no message said so.
+Triggering input: `spamalias` in a groupdef GLOBAL, as documented. Who: any peer that sends articles with such a site in the Path. Effect: articles that the admin wants to stop go to all peers. Crash: none. Effort: S.
+Fixed (this PR): the `spamalias` list gets the implicit groupref too, and it leads to the groupdef also when a label GLOBAL stands below it, never to a label.
+Test: `TestDnewsfeedsGroupdefGlobalSpamalias` (`tests/e2e/dnewsfeeds_rules_test.go`).
+
+### D-712 A second arttypes line in a label or groupdef is dropped without a message
+Each `arttypes` line in dnewsfeeds built a list of its own (`lib/newsfeed.c:2050` at main d89f4fc52), and only the first list was attached to the label.
+Triggering input: a label or groupdef with two `arttypes` lines. Who: the admin. Effect: the feed gets articles that the second line excludes, or misses those that it adds. Crash: none. Effort: S.
+Fixed (this PR): a further line adds to the first one.
+Left open: `arttypes` in dspool.ctl (`lib/spool.c`) has the same fault. Found by reading.
+Test: `TestDnewsfeedsArttypesLines` (`tests/e2e/dnewsfeeds_rules_test.go`).
+
+### D-713 noprecomreject turns the refusal of precommit hits on
+`noprecomreject` in dnewsfeeds is stored as -1, so that it wins over a `precomreject` of a groupdef or GLOBAL. `FeedPrecommitReject()` (`lib/newsfeed.c:1082` at main d89f4fc52) returned that value, and -1 counts as true.
+Triggering input: a label with `noprecomreject`, its own or from a groupdef or GLOBAL, and an article that two peers offer at the same time. Who: any peer. Effect: the peer gets 438 (IHAVE: 435) and does not offer the article again. When the other peer then fails to send it, the article is lost for the site. Crash: none. Effort: S.
+Fixed (this PR): the peer gets 431 (IHAVE: 436), try again later.
+Test: `TestFeederNoPrecomReject` (`tests/e2e/dnewsfeeds_rules_test.go`).
+
+### D-714 dfeedtest shows other labels than diablo would feed
+`dfeedtest` matched `hashfeed` labels with an empty Message-ID, also with `-M` or `-a` (`util/dfeedtest.c:238` at main d89f4fc52). With `-a` it passed the number of Path elements where the Path belongs (`util/dfeedtest.c:315`), so `alias` and `spamalias` never matched, and `minpath` and `maxpath` counted one element.
+Triggering input: `dfeedtest -M` with a `hashfeed` label, or `dfeedtest -a`. Who: the admin. Effect: a wrong answer when a configuration is tested. Crash: none. Effort: S.
+Fixed (this PR): the Message-ID and the Path of the article are used, the Path with its continuation lines and by the rules of `pathAdd()` in `util/diablo.c` (found by jesse/chatgpt-1 in the review of #818).
+Left open: of a folded Newsgroups or Distribution header `-a` still takes the first line only. A Message-ID that is not on the first line of its header counts as `<>`; diablo refuses such an article.
+Test: `TestDfeedtestMessageIDAndPath` (`tests/e2e/dnewsfeeds_rules_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.

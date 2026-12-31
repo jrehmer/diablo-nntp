@@ -92,6 +92,7 @@ typedef struct NewsFeed {
     int			nf_WhereIs;
     int			nf_IncomingPriority;	/* nice() value of process */
     int			nf_PrecommitReject;	/* reject precommit hits */
+    int			nf_GroupDef;		/* a groupdef, not a label */
     HashFeed_MatchList	*nf_HashFeed;		/* hashfeed */
     ArtTypeList		*nf_ArtTypes;		/* What type of articles */
     /*
@@ -1079,7 +1080,7 @@ FeedPrecommitReject(const char *hlabel)
     }
 
     if (feed)
-	return feed->nf_PrecommitReject;
+	return feed->nf_PrecommitReject > 0;	/* -1: noprecomreject (D-713) */
     else
 	return 0;
 }
@@ -1550,6 +1551,7 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 
 				MakeNodeAppList(&pgNode, &NFMemPool, gl, 2);
 				MakeNodeAppList(&paNode, &NFMemPool, gl, 2);
+				MakeNodeAppList(&psaNode, &NFMemPool, gl, 2);
 				MakeNodeAppList(&psNode, &NFMemPool, gl, 2);
 				MakeNodeAppList(&prNode, &NFMemPool, gl, 2);
 				MakeNodeAppList(&pfNode, &NFMemPool, gl, 2);
@@ -2050,8 +2052,11 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 		    } else if (strcmp(s1, "arttypes") == 0) {
 			if (nf && s2) {
 			    char *p = s2;
-			    ArtTypeList *atp = NULL;
+			    ArtTypeList *atp = nf->nf_ArtTypes;
 			    ArtTypeList *tatp;
+
+			    while (atp != NULL && atp->next != NULL)	/* a further line adds (D-712) */
+				atp = atp->next;
 			    while ((p = strsep(&s2, " \t:,")) != NULL) {
 				tatp = zalloc(&NFMemPool, sizeof(ArtTypeList));
 				tatp->negate = 0;
@@ -2299,6 +2304,7 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 static void
 closeFeed(NewsFeed *nf, int inGroupDef, FILE **paltFi)
 {
+    nf->nf_GroupDef = inGroupDef;
     if (inGroupDef || strcmp(nf->nf_Label, "GLOBAL") == 0) {
 	nf->nf_Next = GRBase;
 	GRBase = nf;
@@ -2347,18 +2353,28 @@ resolveFeedGroupLists(NewsFeed *nf)
  *	(once more per level for each such line) and logged "Infinite
  *	recursion in dnewsfeeds file!"; the result was the same as without
  *	it (D-301).  A longer cycle (X -> Y -> X) still stops at the limit.
+ *
+ *	With a label and a groupdef of the name GLOBAL the last one in the
+ *	file is taken, but for spamalias always the groupdef (D-711):
+ *	recursiveScan() applies the last label itself, and one above it
+ *	does not count.
  */
 static void
 resolveGroupList(NewsFeed *nf, Node *scan, int logSelf)
 {
+    int spamAlias = (scan == nf->nf_SpamPathAliasBase);
+
     for (; scan; scan = scan->no_Next) {
 	if (scan->no_Value == 2) {
 	    NewsFeed *gl;
 
 	    for (gl = GRBase; gl; gl = gl->nf_Next) {
-		if (strcmp(scan->no_Name, gl->nf_Label) == 0)
+		if (strcmp(scan->no_Name, gl->nf_Label) == 0 &&
+						(!spamAlias || gl->nf_GroupDef))
 		    break;
 	    }
+	    if (gl == NULL && NFGlob && strcmp(scan->no_Name, "GLOBAL") == 0)
+		continue;	/* no groupdef GLOBAL */
 	    if (gl == NULL) {
 		logit(LOG_CRIT, "Error: grouplist %s does not exist (from %s)\n", scan->no_Name, nf->nf_Label);
 	    } else if (gl == nf) {
@@ -2711,10 +2727,13 @@ resolveDefaults(NewsFeed *nf, Node *no)
  *	the label's explicit grouprefs: applied there, it overrode what the
  *	label had set before that groupref (D-263).  A label (not a
  *	groupdef) also has an implicit "GLOBAL" groupref at the head of its
- *	group, alias, spam, requiregroup, filter and offerfilter lists (not
- *	spamalias, LoadNewsFeed()); that groupref does apply GLOBAL, so in
- *	those lists GLOBAL's list runs twice at the top, both times before
- *	the label's own lines, with the same result.
+ *	group, alias, spamalias, spam, requiregroup, filter and offerfilter
+ *	lists (LoadNewsFeed()); that groupref does apply GLOBAL; a label
+ *	without a groupref of its own to GLOBAL, directly or through another
+ *	groupdef, gets a "groupdef GLOBAL" only by it (D-711).
+ *	Where it leads to the "label GLOBAL" (see resolveGroupList()) that
+ *	list runs twice at the top, both times before the label's own lines,
+ *	with the same result.
  */
 int
 recursiveScan(NewsFeed *feed, int off, const void *data, int (*callback)(Node *node, const void *data, int *pabort, int def), int def)
