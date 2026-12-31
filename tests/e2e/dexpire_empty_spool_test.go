@@ -1,0 +1,122 @@
+package e2e
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestDexpireEmptySpool (D-675): a spool object without any D.* directory, for which the
+// history has articles, is one whose disk may not be mounted. dexpire says so and leaves the
+// records of that spool as they are; the rest of the history is updated.
+//
+// Input: spool 01 (without and with spooldirs) with two articles and spool 00 with one, whose
+// directory is replaced by an empty old one and a newer one, so that dexpire removes a
+// directory and updates the history without -h1. Spool 02 is new and has never had an
+// article. P.01 is moved away and an empty directory takes its place, as when its disk is not
+// mounted (with spooldirs dexpire makes the N.xx directories in it).
+//
+//  1. dexpire -n -h1: the message, exit status 1, no change;
+//  2. dexpire -a -o: the message, once and for spool 1 only, exit status 1. The two articles stay
+//     valid and are not in the list for dexpireover, the one of spool 00 is marked expired;
+//  3. the same again with -h1;
+//  4. P.01 is back: exit status 0, no message, both are valid;
+//  5. P.01 is empty again: dexpire -a -h1 -S 1, which the message names for a spool that was
+//     emptied on purpose, marks both expired, without a message and with exit status 0.
+//
+// Fails on main before D-675: step 2 marks the two articles expired, with exit status 0.
+func TestDexpireEmptySpool(t *testing.T) {
+	for _, tc := range []struct{ name, dirs string }{
+		{"plain", ""},
+		{"spooldirs", "    spooldirs 3\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{
+				SpoolCtl: "spool 00\n    keeptime 1h\nend\nspool 01\n    minfree 1m\n" + tc.dirs + "end\n" +
+					"spool 02\n    minfree 1m\nend\n" +
+					"metaspool m0\n    spool 00\nend\nmetaspool m1\n    spool 01\nend\nmetaspool m2\n    spool 02\nend\n" +
+					"expire e2e.zero m0\nexpire e2e.one m1\nexpire e2e.two m2\n",
+				Setup: func(tb testing.TB, s *Site) {
+					for _, p := range []string{"P.01", "P.02"} {
+						if err := os.MkdirAll(filepath.Join(s.Dir, "spool", "news", p), 0o755); err != nil {
+							tb.Fatal(err)
+						}
+					}
+				},
+			})
+			news := filepath.Join(s.Dir, "spool", "news")
+			kept := s.Inject(t, "e2e.one", 2)
+			gone := s.Inject(t, "e2e.zero", 1)[0]
+			s.Dicmd(t, "exit") // each connection would make a directory in P.01
+
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, p := range []string{"D.*", "P.02/D.*"} {
+				dirs, _ := filepath.Glob(filepath.Join(news, p))
+				if len(dirs) == 0 {
+					t.Fatalf("test setup: no %s", p)
+				}
+				for _, d := range dirs {
+					must(os.RemoveAll(d))
+				}
+			}
+			must(os.Mkdir(filepath.Join(news, "D.00000001"), 0o755))
+			must(os.Mkdir(filepath.Join(news, "D.00000002"), 0o755))
+			unmount := func() {
+				t.Helper()
+				must(os.Rename(filepath.Join(news, "P.01"), filepath.Join(s.Dir, "disk")))
+				must(os.Mkdir(filepath.Join(news, "P.01"), 0o755))
+			}
+
+			// run runs dexpire and checks its exit status, the number of messages and the records.
+			run := func(status, messages int, ex, exGone string, args ...string) {
+				t.Helper()
+				out, err := s.TryRun("dexpire", args...)
+				got := 0
+				if e, ok := err.(*exec.ExitError); ok {
+					got = e.ExitCode()
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if n := strings.Count(out, "is empty.  The history has articles"); got != status || n != messages {
+					t.Errorf("dexpire %v: exit status %d, %d messages; want %d, %d\n%s", args, got, n, status, messages, out)
+				}
+				if messages > 0 && (!strings.Contains(out, "spool 1 (") || !strings.Contains(out, "dexpire -a -h1 -S 1\n")) {
+					t.Errorf("dexpire %v: the message does not name spool 1 and what to run:\n%s", args, out)
+				}
+				for _, id := range kept {
+					if e := unreadableDirHistoryEx(t, s, id); e != ex {
+						t.Errorf("after dexpire %v: %s of spool 01 is %s, want %s\n%s", args, id, e, ex, out)
+					}
+				}
+				if e := unreadableDirHistoryEx(t, s, gone); e != exGone {
+					t.Errorf("after dexpire %v: %s of spool 00 is %s, want %s\n%s", args, gone, e, exGone, out)
+				}
+			}
+			unmount()
+			run(1, 1, "valid", "valid", "-n", "-h1")
+			run(1, 1, "valid", "expired", "-a", "-o", "-O")
+			lists, _ := filepath.Glob(filepath.Join(s.Dir, "*", "dexpover.dat"))
+			more, _ := filepath.Glob(filepath.Join(s.Dir, "dexpover.dat"))
+			if lists = append(lists, more...); len(lists) != 1 {
+				t.Errorf("lists for dexpireover: %v, want one", lists)
+			} else if fi, err := os.Stat(lists[0]); err != nil || fi.Size() != 8 {
+				t.Errorf("the list for dexpireover is not one entry of 8 octets: %v, %v", fi, err)
+			}
+			run(1, 1, "valid", "expired", "-a", "-h1")
+
+			must(os.RemoveAll(filepath.Join(news, "P.01")))
+			must(os.Rename(filepath.Join(s.Dir, "disk"), filepath.Join(news, "P.01")))
+			run(0, 0, "valid", "expired", "-a", "-h1")
+
+			unmount()
+			run(0, 0, "expired", "expired", "-a", "-h1", "-S", "1")
+		})
+	}
+}

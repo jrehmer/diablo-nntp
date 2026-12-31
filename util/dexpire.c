@@ -127,6 +127,9 @@ int UnsureCount = 0;		/* ... in this run (all passes) */
 uint16 *ScanFailSpool = NULL;	/* directories that could not be read in */
 char **ScanFailPath = NULL;	/* this pass (spool, name as in the history */
 int ScanFailCount = 0;		/* update): their records are left alone */
+char SpoolEmpty[MAX_SPOOL_OBJECTS];	/* no D.* directory in this pass ... */
+char SpoolEmptySaid[MAX_SPOOL_OBJECTS];	/* ... and said so in this run */
+int ExitStatus = 0;
 int HistoryUpdateOpt = -1;	/* Do we actually update the history entry 
 				 *	0 = No
 				 *	1 = Force
@@ -152,6 +155,7 @@ static int unsurePart(const char *partname, int add);
 static int underUnsure(const char *partname);
 static void scanFailed(const Partition *p);
 static int inFailedDir(uint16 spoolnum, const char *path);
+static int inEmptySpool(uint16 spoolnum);
 void freeNodes(void);
 void dumpNodeTable(void);
 time_t getAge(char *dirname);
@@ -328,7 +332,7 @@ main(int ac, char **av)
 	count++;
 	sleep(10);
     }
-    return(0);
+    return(ExitStatus);
 }
 
 int
@@ -342,6 +346,7 @@ CleanAllSpools(void)
     Partitions = NULL;
     while (ScanFailCount > 0)
 	free(ScanFailPath[--ScanFailCount]);
+    memset(SpoolEmpty, 0, sizeof(SpoolEmpty));
 
     /*
      * Removal Scan
@@ -398,6 +403,7 @@ CleanAllSpools(void)
 	long minfreefiles = 0;
 	long keeptime = 0;
 	int expmethod = EXM_SYNC;
+	int found;
 	
 	for (i = GetFirstSpool(&spoolnum, &path, &maxsize, &minfree, &minfreefiles, &keeptime, &expmethod); i;
 		i = GetNextSpool(&spoolnum, &path, &maxsize, &minfree, &minfreefiles, &keeptime, &expmethod))  {
@@ -441,7 +447,14 @@ CleanAllSpools(void)
 		Partitions = p;
 		if (FreeSpaceTargetList[spoolnum] > 0.0)
 		    p->minfree = FreeSpaceTargetList[spoolnum];
+		found = entryIdx;
 		scanDirectory(p);
+		/*
+		 * -S with -h1 names the spool and asks for the update: the
+		 * way to go on when the admin has emptied it.
+		 */
+		if (entryIdx == found && !(SinglePart && HistoryUpdateOpt > 0))
+		    SpoolEmpty[spoolnum] = 1;
 	    }
 	}
     }
@@ -1179,6 +1192,32 @@ inFailedDir(uint16 spoolnum, const char *path)
 }
 
 /*
+ * inEmptySpool() - whether spool spoolnum, which has a record in the history,
+ * has no D.* directory at all.  dexpire always leaves the newest one, so it
+ * has not done that: the disk may not be mounted.  Said once in a run, and
+ * the exit status is 1.
+ */
+static int
+inEmptySpool(uint16 spoolnum)
+{
+    Partition *p;
+
+    if (spoolnum >= MAX_SPOOL_OBJECTS || !SpoolEmpty[spoolnum])
+	return(0);
+    if (!SpoolEmptySaid[spoolnum]) {
+	for (p = Partitions; p != NULL; p = p->next) {
+	    if (p->spoolnum == spoolnum && p->object == p)
+		break;
+	}
+	fprintf(stderr, "dexpire: spool %d (%s) is empty.  The history has articles for this spool.  dexpire did not change them.  Check that its disk is mounted.  If you emptied the spool yourself, run: dexpire -a -h1 -S %d\n",
+	    spoolnum, (p != NULL) ? p->partname : "", spoolnum);
+	SpoolEmptySaid[spoolnum] = 1;
+	ExitStatus = 1;
+    }
+    return(1);
+}
+
+/*
  * unsurePart() - whether a D.* entry of the spool directory partname could
  * not be classified in this run; with add it now has one.  The partitions
  * are made again for every pass, and a later pass whose stat() works must
@@ -1530,6 +1569,8 @@ updateHistory(void)
 		    ArticleFileName(path, sizeof(path), h, ARTFILE_DIR_REL);
 		    if (ScanFailCount > 0 &&
 				inFailedDir(H_SPOOL(h->exp), path))
+			continue;
+		    if (inEmptySpool(H_SPOOL(h->exp)))
 			continue;
 		}
 
