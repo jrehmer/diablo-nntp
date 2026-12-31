@@ -338,3 +338,43 @@ func TestReaderRateLimitPipelined(t *testing.T) {
 		})
 	}
 }
+
+// TestReaderRateLimitReloadNoSpin (D-741): a client reads an article at `ratelimit 1000`, one limit
+// for all commands, and a new dreader.access adds `ratelimit 0 other`. DATE then waits for the
+// article, and dreaderd uses no CPU time while it does.
+func TestReaderRateLimitReloadNoSpin(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads the CPU time of the reader processes from /proc (Linux only)")
+	}
+	st, spool := spoolStore(t)
+	access := DefaultReaderAccess + "access 127.0.0.3 rpart\nreaderdef rpart\n    read yes\n    ratelimit 1000\n"
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access + "end\n"})
+	id := msgID(t)
+	feedReader(t, s, st, "e2e.test", newArticle(id, "e2e.test", "reload", slices.Repeat([]string{strings.Repeat("x", 70)}, 1400)...))
+	nc, br, g, err := rawDialFrom(t, s.Addr, "127.0.0.3", testkit.Deadline())
+	if err != nil || !strings.HasPrefix(g, "20") {
+		t.Fatalf("greeting %q, %v", g, err)
+	}
+	defer nc.Close()
+	if _, err := io.WriteString(nc, "ARTICLE "+id+"\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := br.ReadString('\n'); err != nil || !strings.HasPrefix(line, "220 ") {
+		t.Fatalf("ARTICLE: %q, %v", line, err)
+	}
+	installAccess(t, s, access+"    ratelimit 0 other\nend\naccess 127.0.0.4 rp\n", "127.0.0.4")
+	if _, err := io.WriteString(nc, "DATE\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	ticks := func() (n int) {
+		for _, pid := range sitePids(t, s, "dreaderd") {
+			n += max(cpuTicks(pid), 0)
+		}
+		return n
+	}
+	before := ticks()
+	time.Sleep(3 * time.Second)
+	if used := ticks() - before; used > 100 { // of 300, USER_HZ is 100 on Linux
+		t.Errorf("dreaderd used %d clock ticks of CPU time in 3 s: a busy loop", used)
+	}
+}

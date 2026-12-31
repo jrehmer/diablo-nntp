@@ -3898,7 +3898,7 @@ Test: `TestSQLiteLiveSlowCommit` (`tests/e2e/overview_live_test.go`).
 Triggering input: ARTICLE and a second command sent together, with a `ratelimit` that is not the same for all commands. Who: any client with read access. Effect: the rest of the article goes out at the limit of the second command, so without a limit, or much too slowly. Crash: none. Effort: S.
 Fixed (this PR): with a `ratelimit` that is not the same for all commands, the next command is read when the queued article or list is written.
 Left open: replies of the class `other`, also the text of HELP and CAPABILITIES, do not hold the next command back, and their rest can go out at its limit. Found by jesse/chatgpt-1 in the review of #813.
-Test: `TestReaderRateLimitPipelined` (`tests/e2e/reader_bytelimit_test.go`).
+Test: `TestReaderRateLimitPipelined` and `TestReaderRateLimitReloadNoSpin` (`tests/e2e/reader_bytelimit_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.

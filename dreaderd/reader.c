@@ -1709,8 +1709,15 @@ NNCommand2(Connection *conn)
 
 	for (i = 1; i < DRBC_XXXX; ++i) {
 	    if (conn->co_Auth.dr_ReaderDef->rd_RateLimit[i] !=
-				conn->co_Auth.dr_ReaderDef->rd_RateLimit[0])
+				conn->co_Auth.dr_ReaderDef->rd_RateLimit[0]) {
+		/*
+		 * Set when this readerdef had one limit, before a new
+		 * dreader.access: select() would return for each command
+		 * that waits.  MBReadLine() sets it again.
+		 */
+		FD_CLR(conn->co_Desc->d_Fd, &RFds);
 		return;
+	    }
 	}
     }
 
