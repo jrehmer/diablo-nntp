@@ -642,6 +642,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-733](#d-733-the-host-cache-rebuild-keeps-the-session-pipes-open) | Low | The host cache rebuild keeps the session pipes open | fixed (this PR) |
 | [D-735](#d-735-all-peers-are-refused-when-the-clock-is-set-back-to-before-the-start-of-diablo) | Medium | All peers are refused when the clock is set back to before the start of diablo | fixed (this PR) |
 | [D-701](#d-701-the-limits-per-vserver-count-all-vservers-without-an-interface-as-one) | Medium | The limits per vserver count all vservers without an interface as one | fixed (this PR) |
+| [D-746](#d-746-doverwriter-init-keeps-all-rows-of-the-overview-in-memory-to-sort-them) | Medium | doverwriter init keeps all rows of the overview in memory to sort them | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3825,6 +3826,12 @@ dreaderd counts `maxconnpervs`, `maxconnperhost`, `maxconnpergroup` and `maxconn
 Triggering input: two or more vservers without an `interface`, and one of these limits (`maxconnperhost` is 20 by default). Who: any client of the site. Effect: a client is refused with "Vserver overload" or for too many connections from its host because the clients of another vserver are connected, and the "closed from" line in the log names no vserver. Crash: none. Effort: S.
 Fixed (this PR): the name of the vserver that the client got is compared, whether it came from the `interface` or from the readerdef. It is the vserver of the access file in use: when a reload gives a readerdef another vserver, the open sessions count under the new one, as they are served by it (found by jesse/chatgpt-1 and jesse/cc-1 in the review of #789). `ratelimittax` counts per vserver now too. When a client has connections to two interfaces in one reader process, the one that ends is taken out of the count, not the newest.
 Tests: `TestReaderLimitsVserversWithoutInterface` and `TestReaderLimitsVserverReload` (`tests/e2e/reader_limits_memory_test.go`).
+
+### D-746 doverwriter init keeps all rows of the overview in memory to sort them
+`initialize()` (`util/doverwriter.c:379` at main d426f0f1e) set `temp_store=MEMORY` on the new database. SQLite then sorts without a limit in memory: for two indexes, the lookup table and the count of waiting headers.
+Triggering input: `doverwriter init` on a store with many millions of articles, as in step 4 of `util/doverwriter.md`. Who: the admin. Effect: the conversion can be stopped for lack of memory, or push out other programs, while the reader and its feeds are stopped. No data is lost. Crash: none. Effort: S.
+Fixed (this PR): the sorts use temporary files in the directory of the new database, or in `SQLITE_TMPDIR` if that is set.
+Test: `TestSQLiteInitSortsOnDisk` (`tests/e2e/overview_live_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
