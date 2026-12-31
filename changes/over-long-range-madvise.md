@@ -1,1 +1,0 @@
-- `dreaderd`: in a build with `USE_OVER_MADVISE` (off by default) `OVER` and `HDR` also give an empty list, not 423, for a range with more than 10000 numbers below the low mark of a full group. They are counted after all limits that `dreaderd` puts on the range, such as the numbers that the group has now (D-684).

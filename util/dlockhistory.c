@@ -215,9 +215,16 @@ main(int argc, char **argv) {
 	    Opened = 0;
 	    printf("New history\n");
 	    fflush(stdout);
-	    /* moved away: HistoryOpen() exits when the new one is not there yet */
-	    while (stat(HistoryFile, &st) != 0) {
-		if (errno != ENOENT && errno != EINTR) {
+	    /*
+	     * A creator can have opened the replacement but not yet taken
+	     * its exclusive lock.  Wait as for a missing file until it has
+	     * written something.  HistoryOpen() then waits for the lock.
+	     */
+	    for (;;) {
+		if (stat(HistoryFile, &st) == 0) {
+		    if (st.st_size != 0 || !S_ISREG(st.st_mode))
+			break;
+		} else if (errno != ENOENT && errno != EINTR) {
 		    fprintf(stderr, "Unable to look at %s: %s\n",
 			HistoryFile, strerror(errno));
 		    exit(1);

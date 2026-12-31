@@ -1,0 +1,1 @@
+- With `hierarchy` and `hierarchy-full`, `doverctl clean` now removes abandoned overview restore files at the top of the group home too. Reserve names there beginning with `.over-restore.` followed by exactly six ASCII letters, digits, dots or underscores (D-639).

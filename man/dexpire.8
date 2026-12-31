@@ -98,6 +98,8 @@ The ``-h1'' option can be used to forcibly update the history file,
 even if no directories were removed by dexpire. This can be useful
 if you have another program/script that removes directories, or if
 you do it by hand.
+When you have removed all directories of a spool object yourself, add
+\-S as well, see below.
 .PP
 .B \-k
 .PP
@@ -156,16 +158,31 @@ This option is used to limit which spool objects dexpire works on. It
 can be used to reduce memory requirements and run multiple, concurrent
 instances of dexpire on different spools.
 .PP
+A spool object is empty when it has no D.xxxxxxxx directory at all.
+When it is empty and the history has articles for it, its disk may not
+be mounted. DExpire says so and does not change the history for that
+spool object. If you have emptied it yourself, run:
+.PP
+dexpire \-a \-h1 \-Snn
+.PP
+DExpire checks this when it goes through the history: after it has
+removed a directory (with \-n: would remove one), or with \-h1 or \-k.
+It does not check with \-h0, \-t, \-u or \-S.
+.PP
 .B \-s[#]
 .PP
 This option tells dexpire that it is expiring on a softupdates-mounted 
-filesystem and that it needs to sync/sleep/sync/sleep after removing each
+filesystem, or another one that shows freed space late (ZFS), and that it
+needs to sync/sleep/sync/sleep after removing each
 directory in order for statfs() to return reasonable values.   The sleep
 time inbetween sync's may be specified.  If no number is specified, a sleep
 of 1 is used.  -s2 is suggested for softupdates-mounted partitions.
 If the sleep time has :10 appended, the sync's are only done after
 that number of filesystems space checks (usually after that number of
 file deletes).
+With or without this option, dexpire counts the space of the files it has
+removed as free for the rest of the pass, even if the filesystem does not
+show it yet.
 .PP
 .B \-u
 This option marks all expired entries in dhistory as unexpired. It should
@@ -199,6 +216,14 @@ directory and then update the history file in place.  This is relatively
 self repairing, so you can remove spool files manually without getting things
 out of synch.  However, to be completely safe you should rename a D.xxxxxxxx
 directory to A.xxxxxxxx prior to rm -rf'ing it if diablo is running.
+.PP
+The exit status is 1 when DExpire found an empty spool object as
+described under \-S, or when an error stopped it.
+It is also 1 when a directory of a spool object could not be read,
+no D.xxxxxxxx directory was found in the rest, and the history has
+articles that belong there.
+Otherwise it is 0,
+also when DExpire has reported a problem and gone on.
 .PP
 .B \-d[#]
 .PP

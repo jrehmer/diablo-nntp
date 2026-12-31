@@ -1,1 +1,0 @@
-- `dreaderd` can serve a converted, verified SQLite overview snapshot. Build with `./configure --with-sqlite` and set `readeroverstore sqlite` and `readeroverdb` to an absolute database path. This mode disables posting and incoming feeds. The default remains `legacy`. See [the conversion instructions](../util/doverstore.md).
