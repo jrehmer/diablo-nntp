@@ -362,6 +362,7 @@ TestDexpireCtlWhitespaceBeforeComment 0.17
 TestDexpireHistorySwappedMidScan 0.21
 TestDexpireEmptySpool 0.19
 TestDexpireSpoolNumberDecimal 0.2
+TestDexpireEmptySpoolNotStored 0.2
 TestDexpireEmptySpoolUnreadable 0.2
 TestDexpireKeepsHistoryOfUnremovedDir 2.04
 TestDexpireKeepsNewestDir 2.05

@@ -1,12 +1,14 @@
 package e2e
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestDexpireEmptySpool (D-675): a spool object without any D.* directory, for which the
@@ -259,5 +261,65 @@ func TestDexpireEmptySpoolUnreadable(t *testing.T) {
 	}
 	if ex := unreadableDirHistoryEx(t, s, id); ex != "valid" {
 		t.Errorf("the article below a readable N.xx is %s, want valid\n%s", ex, out)
+	}
+}
+
+// TestDexpireEmptySpoolNotStored (D-675): the record of an article that was never stored has no
+// spool number, size and offset. It is no sign of a missing disk: after dexpire -a -u it expires
+// again, without a message. The site stores in spool 01 only, so spool 00 is empty.
+//
+// Records of spool 00 that may have a file stay protected: one with the spool number (100) and
+// size and offset 0, and one without the number but with a size, as from before there were spool
+// objects.
+//
+// Fails before the fix: the record stays valid, with the message for spool 0 and exit status 1.
+func TestDexpireEmptySpoolNotStored(t *testing.T) {
+	s := NewSite(t, SiteOptions{
+		SpoolCtl: "spool 01\n    minfree 1m\nend\nmetaspool m\n    spool 01\nend\n" +
+			"metaspool no\n    dontstore yes\nend\nexpire e2e.drop no\nexpire * m\n",
+		Setup: func(tb testing.TB, s *Site) {
+			if err := os.MkdirAll(filepath.Join(s.Dir, "spool", "news", "P.01"), 0o755); err != nil {
+				tb.Fatal(err)
+			}
+		},
+	})
+	dropped := s.Inject(t, "e2e.drop", 1)[0]
+	s.Dicmd(t, "exit")
+	if ex := unreadableDirHistoryEx(t, s, dropped); ex != "expired" {
+		t.Fatalf("test setup: the article that is not stored is %s", ex)
+	}
+
+	s.Run(t, "dexpire", "-a", "-u")
+	if ex := unreadableDirHistoryEx(t, s, dropped); ex != "valid" {
+		t.Fatalf("test setup: after -u it is %s", ex)
+	}
+	out, err := s.TryRun("dexpire", "-a", "-h1")
+	if err != nil || strings.Contains(out, "is empty.") {
+		t.Errorf("dexpire -a -h1: %v, want no message and exit status 0\n%s", err, out)
+	}
+	if ex := unreadableDirHistoryEx(t, s, dropped); ex != "expired" {
+		t.Errorf("the article that was never stored is %s, want expired\n%s", ex, out)
+	}
+
+	// two records that may have a file in spool 00
+	now := time.Now().Unix() / 60
+	cmd := exec.Command(filepath.Join(s.Bin, "diload"), filepath.Join(s.Dir, "dhistory"))
+	cmd.Dir = s.Dir
+	cmd.Env = append(os.Environ(), s.Env...)
+	cmd.Stdin = strings.NewReader(fmt.Sprintf(
+		"DUMP 11111111.22222222.0 gm=%d ex=100 boff=0 bsize=0\nDUMP 33333333.44444444.1 gm=%d ex=0 boff=0 bsize=500\n", now, now))
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("diload: %v\n%s", err, b)
+	}
+	s.Run(t, "dexpire", "-a", "-u")
+	out, err = s.TryRun("dexpire", "-a", "-h1", "-v", "-v")
+	if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 1 || !strings.Contains(out, "spool 0 (") {
+		t.Errorf("dexpire -a -h1 with records of spool 00: %v, want the message and exit status 1\n%s", err, out)
+	}
+	if ex := unreadableDirHistoryEx(t, s, dropped); ex != "expired" {
+		t.Errorf("the article that was never stored is %s, want expired\n%s", ex, out)
+	}
+	if n := strings.Count(out, "expiring history record"); n != 1 {
+		t.Errorf("%d records expired, want 1 (the two that may have a file stay)\n%s", n, out)
 	}
 }

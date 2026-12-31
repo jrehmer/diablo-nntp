@@ -1596,7 +1596,15 @@ updateHistory(void)
 		    if (ScanFailCount > 0 &&
 				inFailedDir(H_SPOOL(h->exp), path))
 			continue;
-		    if (inEmptySpool(H_SPOOL(h->exp)))
+		    /*
+		     * diablo writes 100 + the spool number for an article it
+		     * stores.  A record without that, size and offset is one
+		     * of an article it never stored (dontstore, refused): no
+		     * file is missing for it, so it expires as before (after
+		     * -u, for one).
+		     */
+		    if ((H_NOFLAGS(h->exp) != 0 || h->bsize != 0 ||
+				h->boffset != 0) && inEmptySpool(H_SPOOL(h->exp)))
 			continue;
 		}
 
