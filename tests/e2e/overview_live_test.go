@@ -486,6 +486,16 @@ func writerPressure(t *testing.T, s *Site, db string) {
 	reply(frame(""), "O")
 	first.ExpectStatus(238, "pipelined probe after refusal")
 	first.ExpectCmd(205, "QUIT")
+	// D-745: only a refusal ('T') of an article whose target was not found gives a second run, and only one.
+	for _, answers := range [][]string{{"?"}, {""}, {"T", "T"}} {
+		c, mid := s.Peer(t), msgID(t)
+		c.MustSend("TAKETHIS " + mid + "\r\n" + client.Stuff(withHeaders(newArticle(mid, "e2e.test", "early", "body"), "Supersedes: "+msgID(t))))
+		for _, a := range answers {
+			reply(frame(mid), a)
+		}
+		c.ExpectStatus(400, "refused article")
+		c.Close()
+	}
 
 	// Establish all peers before starting the deadlines.
 	peers := make([]*client.Conn, 32)
@@ -745,13 +755,14 @@ print(sqlite3.connect(sys.argv[1]).execute("SELECT hex(digest) FROM article WHER
 	return strings.TrimSpace(string(out))
 }
 
-func liveWriterSite(t *testing.T) (*Site, string) {
+func liveWriterSite(t *testing.T, conf ...string) (*Site, string) {
 	t.Helper()
 	if os.Getenv("E2E_SQLITE_READER") != "1" {
 		t.Skip("requires SQLite reader and converter")
 	}
 	_, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true, Config: map[string]string{"readerfeedforks": "1", "readerautoaddtoactive": "off"}})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true, Config: map[string]string{"readerfeedforks": "1", "readerautoaddtoactive": "off"},
+		Files: map[string]string{"dcontrol.ctl": "cancel:*:*:doit,break\n"}})
 	useSnapshot(t, s)
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
@@ -759,13 +770,13 @@ func liveWriterSite(t *testing.T) (*Site, string) {
 	}
 	db := filepath.Join(dir, "live")
 	s.Run(t, "doverwriter", "init", filepath.Join(s.Dir, "reader.sqlite"), db)
-	appendConfig(t, s, "\nreaderoverstore sqlite-live\nreaderoverdb "+db+"\n")
+	appendConfig(t, s, "\nreaderoverstore sqlite-live\nreaderoverdb "+db+"\n"+strings.Join(conf, ""))
 	startReader(t, s, s.Addr)
 	return s, db
 }
 
 func TestSQLiteLiveSlowCommit(t *testing.T) {
-	s, db := liveWriterSite(t)
+	s, db := liveWriterSite(t, "readercanlock auth\n")
 	const gate = `
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -790,19 +801,21 @@ int sqlite3_exec(sqlite3 *db, const char *sql, callback cb, void *arg, char **er
 	defer p.Close()
 	defer q.Close()
 	defer reader.Close()
-	offer := func(c *client.Conn) {
+	offer := func(c *client.Conn, headers ...string) string {
 		id := msgID(t)
-		c.MustSend("TAKETHIS " + id + "\r\n" + client.Stuff(newArticle(id, "e2e.test", "slow", "body")))
+		c.MustSend("TAKETHIS " + id + "\r\n" + client.Stuff(withHeaders(newArticle(id, "e2e.test", "slow", "body"), headers...)))
+		return id
 	}
-	hold := func() {
+	hold := func() string {
 		if err := os.WriteFile(arm, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
-		offer(p)
+		id := offer(p)
 		testkit.WaitFor(t, 3*time.Second, "writer in COMMIT", func() bool { _, err := os.Stat(held); return err == nil })
 		if err := os.Remove(held); err != nil {
 			t.Fatal(err)
 		}
+		return id
 	}
 
 	// The CHECK is a barrier: the writer has already admitted this
@@ -822,7 +835,7 @@ int sqlite3_exec(sqlite3 *db, const char *sql, callback cb, void *arg, char **er
 	binary.BigEndian.PutUint64(hdr[12:], uint64(st.Ino))
 	q.ExpectCmd(238, "CHECK %s", msgID(t))
 	start := time.Now()
-	hold()
+	stays := hold()
 	if _, err := probe.Write(hdr[:]); err != nil {
 		t.Fatal(err)
 	}
@@ -839,6 +852,19 @@ int sqlite3_exec(sqlite3 *db, const char *sql, callback cb, void *arg, char **er
 	probe.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err := io.ReadFull(probe, hdr[:1]); err != nil || hdr[0] != 'O' {
 		t.Fatalf("probe admitted before commit: %q, %v", hdr[0], err)
+	}
+	// D-745: a cancel, or a Supersedes, of the article that is being saved.
+	for _, header := range []string{"Control: cancel ", "Supersedes: "} {
+		target := hold()
+		cancel := offer(q, header+target)
+		p.ExpectStatus(239, "article")
+		q.ExpectStatus(239, header+"of an article that is being saved")
+		code, rows := overviewList(t, reader, "OVER 1-")
+		list := strings.Join(rows, "\n")
+		if code != 224 || strings.Count(list, stays) != 1 || strings.Contains(list, target) ||
+			header == "Supersedes: " && strings.Count(list, cancel) != 1 {
+			t.Errorf("%s%s by %s, stays %s: OVER %d %q", header, target, cancel, stays, code, rows)
+		}
 	}
 	hold()
 	start = time.Now()
@@ -1179,7 +1205,7 @@ open_mark(const char *name, const char *path, int flags, mode_t mode)
 
 #undef open64
 #define OPEN(name) int name(const char *path, int flags, ...) { va_list ap; mode_t mode; \
-    va_start(ap, flags); mode = (flags & (O_CREAT | O_TMPFILE)) ? va_arg(ap, mode_t) : 0; \
+    va_start(ap, flags); mode = (flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE ? va_arg(ap, mode_t) : 0; \
     va_end(ap); return open_mark(#name, path, flags, mode); }
 OPEN(open)
 OPEN(open64)
@@ -1241,6 +1267,13 @@ db.commit()`, filepath.Dir(tool), snap).CombinedOutput(); err != nil {
 		{name: "full", env: []string{"SQLITE_TMPDIR=" + other, "INITSORT_FULL=1"}, fails: "or, for the sorts, in " + other + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "full" {
+				f, err := os.OpenFile("/dev/full", os.O_RDWR, 0)
+				if err != nil {
+					t.Skip(err)
+				}
+				f.Close()
+			}
 			if tc.name == "unnamed" && runtime.GOOS != "linux" || tc.name == "denied" && os.Geteuid() == 0 {
 				t.Skip("O_TMPFILE is Linux only, and root may write everywhere")
 			}

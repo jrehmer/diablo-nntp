@@ -8,6 +8,9 @@ static int runBits = 12;	/* RUN_BITS=0: a new run for each article */
 #define RUN runBits
 static int stagingCap = 24576;
 #define STAGING_CAP stagingCap
+#if !defined(__linux__) && !defined(__sun)
+#define FD_SETSIZE 4096	/* before the first include, as in lib/defs.h */
+#endif
 #include <stdlib.h>
 static int noAlloc;		/* realloc() fails, as without memory */
 static void *

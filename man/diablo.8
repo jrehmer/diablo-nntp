@@ -322,7 +322,7 @@ Diablo also maintains a history database, called
 .B dhistory,
 which references articles based on their hash code and stores reception
 date and expiration information.  The history database is headed by a
-four million entry hash table then followed by linked lists of
+16 million entry hash table (hsize) then followed by linked lists of
 .B History
 structures in a machine-readable (but not human-readable) format.  It
 should be noted that the Message-ID is not stored anywhere but in the 
@@ -575,7 +575,7 @@ and efficiency.  Some, like the fork()ing server, are obvious.  Others
 are not so obvious.
 .PP
 The history file consists of a chained hash table
-with a four-million-entry base array.  History entries form a linked list 
+with a 16-million-entry base array (hsize).  History entries form a linked list 
 relative to their base index, which is itself calculated through a hashing
 function.  When new history entries are added, they are physically appended
 to the file but logically inserted at the base of the appropriate linked list,
