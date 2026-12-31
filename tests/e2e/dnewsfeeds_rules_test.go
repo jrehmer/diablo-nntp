@@ -587,7 +587,7 @@ func TestDfeedtestMessageIDAndPath(t *testing.T) {
 		cmd := exec.Command(filepath.Join(s.Bin, "dfeedtest"), "-a")
 		cmd.Dir = s.Dir
 		cmd.Env = append(os.Environ(), s.Env...)
-		cmd.Stdin = strings.NewReader(strings.Join([]string{"Path: " + strings.ReplaceAll(path, "\n", eol), "Newsgroups: e2e.test", "Message-ID: " + strings.ReplaceAll(id, "\n", eol), "", "body", ""}, eol))
+		cmd.Stdin = strings.NewReader(strings.Join([]string{"Path: " + strings.ReplaceAll(path, "\n", eol), "Newsgroups: e2e.test", "Message-ID: " + id, "", "body", ""}, eol))
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("dfeedtest -a: %v\n%s", err, out)
@@ -623,8 +623,12 @@ func TestDfeedtestMessageIDAndPath(t *testing.T) {
 					t.Errorf("-a, Path %q, %s, line end %q: matched %v, want %v", path, id, eol, got, want)
 				}
 			}
-			if got := article(s, "a!b!x", "\n "+id, eol); !slices.Equal(got, []string{bucket}) {
-				t.Errorf("-a, folded Message-ID %s, line end %q: matched %v, want %s", id, eol, got, bucket)
+			// diablo keeps the first 16383 bytes of a Path: the alias of a label just inside, and one byte past it
+			head := strings.Repeat(strings.Repeat("a!", 100)+"\n ", 81)
+			for path, want := range map[string]int{head + strings.Repeat("a!", 88): 0, head + strings.Repeat("a!", 87) + "aa!": 1} {
+				if got := article(s, path+"e2e."+bucket, id, eol); len(got) != want {
+					t.Errorf("-a, Path cut at 16383 bytes, line end %q: matched %v, want %d", eol, got, want)
+				}
 			}
 			for path, want := range map[string]int{"a!good.example!x": 1, "a!spam.example !x": 0, "a\n spam.example\n !x": 0} {
 				if got := article(spam, path, id, eol); len(got) != want {

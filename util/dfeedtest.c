@@ -261,13 +261,13 @@ fwCallBack(const char *hlabel, const char *msgid, const char *path, const char *
 static void
 pathLine(const char *s, int fold)
 {
-    static char d[65536];
+    static char d[MAXLINE];	/* cut at the same length */
     static int n;
     int ws = 0;
 
     if (!fold)
 	n = 0;
-    for (; *s && n < (int)sizeof(d) - 2; ++s) {
+    for (; *s && n < (int)sizeof(d) - 1; ++s) {
 	if (*s == '\r')
 	    continue;
 	if (*s == ' ' || *s == '\t') {
@@ -278,8 +278,10 @@ pathLine(const char *s, int fold)
 	    if (fold)
 		d[n++] = '!';
 	    else
-		for (; ws > 0 && n < (int)sizeof(d) - 2; --ws)
+		for (; ws > 0 && n < (int)sizeof(d) - 1; --ws)
 		    d[n++] = ' ';
+	    if (n >= (int)sizeof(d) - 1)
+		break;
 	}
 	fold = ws = 0;
 	d[n++] = *s;
@@ -295,7 +297,6 @@ LoadArt(void)
     int arttype = ARTTYPE_DEFAULT;
     int inHeader = 1;
     int inPath = 0;
-    int inMsgId = 0;
     int size = 0;
 
     /* as LoadArticle() in diablo does: a binary in a text article is measured */
@@ -333,15 +334,11 @@ LoadArt(void)
 
 	if (inHeader) {
 	    if (*buf != ' ' && *buf != '\t')
-		inPath = inMsgId = 0;
+		inPath = 0;
 	    else if (inPath)
 		pathLine(buf, 1);
-	    else if (inMsgId && strcmp(MessageId, "<>") == 0)
-		MessageId = strdup(MsgId(buf, NULL));
-	    if (strncasecmp(buf, "Message-ID:", 11) == 0) {
+	    if (strncasecmp(buf, "Message-ID:", 11) == 0)
 		MessageId = strdup(MsgId(buf + 11, NULL));
-		inMsgId = 1;	/* "<>": it can be on the next line */
-	    }
 	    if (strncasecmp(buf, "Newsgroups:", 11) == 0)
 		Newsgroups = strdup(buf + 11);
 	    else if (strncasecmp(buf, "Distribution:", 13) == 0)

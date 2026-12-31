@@ -3973,8 +3973,8 @@ Test: `TestFeederNoPrecomReject` (`tests/e2e/dnewsfeeds_rules_test.go`).
 ### D-714 dfeedtest shows other labels than diablo would feed
 `dfeedtest` matched `hashfeed` labels with an empty Message-ID, also with `-M` or `-a` (`util/dfeedtest.c:238` at main d89f4fc52). With `-a` it passed the number of Path elements where the Path belongs (`util/dfeedtest.c:315`), so `alias` and `spamalias` never matched, and `minpath` and `maxpath` counted one element.
 Triggering input: `dfeedtest -M` with a `hashfeed` label, or `dfeedtest -a`. Who: the admin. Effect: a wrong answer when a configuration is tested. Crash: none. Effort: S.
-Fixed (this PR): the Message-ID and the Path of the article are used, also from continuation lines, the Path by the rules of `pathAdd()` in `util/diablo.c` (found by jesse/chatgpt-1 in the review of #818).
-Left open: of a folded Newsgroups or Distribution header `-a` still takes the first line only.
+Fixed (this PR): the Message-ID and the Path of the article are used, the Path with its continuation lines and by the rules of `pathAdd()` in `util/diablo.c` (found by jesse/chatgpt-1 in the review of #818).
+Left open: of a folded Newsgroups or Distribution header `-a` still takes the first line only. A Message-ID that is not on the first line of its header counts as `<>`; diablo refuses such an article.
 Test: `TestDfeedtestMessageIDAndPath` (`tests/e2e/dnewsfeeds_rules_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes

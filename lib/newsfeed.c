@@ -2728,10 +2728,11 @@ resolveDefaults(NewsFeed *nf, Node *no)
  *	label had set before that groupref (D-263).  A label (not a
  *	groupdef) also has an implicit "GLOBAL" groupref at the head of its
  *	group, alias, spamalias, spam, requiregroup, filter and offerfilter
- *	lists (LoadNewsFeed()); that groupref does apply GLOBAL, the only way
- *	to a "groupdef GLOBAL" (D-711).  Where it leads to the "label GLOBAL"
- *	(see resolveGroupList()) that list runs twice at the top, both times
- *	before the label's own lines, with the same result.
+ *	lists (LoadNewsFeed()); that groupref does apply GLOBAL, and without
+ *	one of its own the label gets a "groupdef GLOBAL" only by it (D-711).
+ *	Where it leads to the "label GLOBAL" (see resolveGroupList()) that
+ *	list runs twice at the top, both times before the label's own lines,
+ *	with the same result.
  */
 int
 recursiveScan(NewsFeed *feed, int off, const void *data, int (*callback)(Node *node, const void *data, int *pabort, int def), int def)
