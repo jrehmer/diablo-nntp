@@ -1,1 +1,1 @@
-- `dexpireover -o`: a dry run (`-n`) or a stopped run no longer loses the dexpover list. It is kept as `dexpover.dat.bak` until a run without `-n` and `-w` has applied it, and then removed (D-720). A run with `-w` still replaces a `.bak` that is there.
+- `dexpireover -o -n`: a dry run no longer renames the dexpover list, so the next run still applies it (D-720).

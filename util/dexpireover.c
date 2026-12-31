@@ -246,8 +246,6 @@ static int gzNameTaken(Group *group, const char *path, artno_t artBase, int hier
 
 int nearestPower(int n);
 void ReadDExpOverList(void);
-static void loadDExpOverList(const char *path);
-static void doneDExpOverList(void);
 int expOverListCheckExpired(hash_t *hv);
 int hexCharToInt(char c);
 long long x64write(int d, const void *buf, long long nbytes);
@@ -289,10 +287,6 @@ int ActiveCTS0 = 0;		/* time of the dactive.kp scan */
 int ActiveScanOff = 0;		/* last dactive.kp record scanned ... */
 int ActiveScanLen = 0;		/* ... and its length */
 int ParallelPid[MAX_PAR_COUNT];
-
-/* exit status of a -p worker, besides 0 and 1 (ended early) */
-#define WORKER_FAILED	2	/* all groups seen, -R or -z failed for some */
-#define WORKER_STOPPED	3	/* by a signal, before all groups were seen */
 
 void
 sigInt(int sigNo)
@@ -475,7 +469,6 @@ main(int ac, char **av)
 
 	int started = 0;
 	int failed = 0;
-	int keepList = 0;	/* a worker has not seen all its groups */
 
 	for (ParallelIdx=0; ParallelIdx < ParallelCount; ParallelIdx++) {
 	    int pid;
@@ -488,7 +481,6 @@ main(int ac, char **av)
 					ParallelIdx, strerror(errno));
 		ParallelPid[ParallelIdx] = 0;
 		++failed;
-		keepList = 1;
 		continue;
 	    }
 	    ParallelPid[ParallelIdx] = pid;
@@ -512,17 +504,13 @@ main(int ac, char **av)
 		    fprintf(stderr, "wait3 failed with %d workers left (%s)\n",
 						remaining, strerror(errno));
 		    failed += remaining;
-		    keepList = 1;
 		    break;
 		}
 		for (i=0; i<ParallelCount; i++)
 		    if(ParallelPid[i] == pid) {
 			ParallelPid[i] = 0;
 			--remaining;
-			status = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
-			if (status != 0 && status != WORKER_FAILED)
-			    keepList = 1;
-			if (status != 0 && status != WORKER_STOPPED) {
+			if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
 			    fprintf(stderr, "Parallel worker %d did not finish cleanly\n", i);
 			    ++failed;
 			}
@@ -534,8 +522,6 @@ main(int ac, char **av)
 	    if (failed)
 		printf("%d of %d parallel workers did not run to completion\n",
 						failed, ParallelCount);
-	    if (!keepList)
-		doneDExpOverList();
 	    exit(failed ? 1 : 0);
 	}
     }
@@ -715,17 +701,9 @@ main(int ac, char **av)
     if (UseExpireBySpool)
 	HistoryClose();
 
-    /* with -p the parent does this, when every worker is done */
-    if (ParallelCount == 0 && !MustExit)
-	doneDExpOverList();
-
     if (RewriteFailed)
 	printf("Rewrite failed for %d group(s)\n", RewriteFailed);
-    if (ParallelCount && MustExit && !CompressFailed && !RewriteFailed)
-	return(WORKER_STOPPED);
-    if (CompressFailed || RewriteFailed)
-	return((ParallelCount && !MustExit) ? WORKER_FAILED : 1);
-    return(0);
+    return((CompressFailed || RewriteFailed) ? 1 : 0);
 }
 
 /*
@@ -5021,7 +4999,9 @@ nearestPower(int n)
 void
 ReadDExpOverList(void)
 {
-    int i;
+    FILE *DExpOverList;
+    hash_t read_buffer[DEXPOVER_READ_BUFFER_SIZE];
+    int i, n;
     char path[PATH_MAX];
 
     dexpover_msgid_hash =
@@ -5036,43 +5016,10 @@ ReadDExpOverList(void)
 	logit(LOG_ERR, "dexpover list path too long");
 	return;
     }
-    /*
-     * A .bak that is still there was left by a run that did not finish, so
-     * the new list must not be renamed over it: both are read.  A -w run
-     * covers only some groups and renames as before; -n renames nothing.
-     */
-    if (ForReal && (Wild != NULL || access(path, F_OK) != 0))
+    if (ForReal)
 	rename(PatDbExpand(DExpireOverListPat), path);
-    loadDExpOverList(path);
-    loadDExpOverList(PatDbExpand(DExpireOverListPat));
-}
-
-/*
- * Remove the list once it has been applied: by a run for real over all
- * groups.  Otherwise it stays for the next run.
- */
-static void
-doneDExpOverList(void)
-{
-    char path[PATH_MAX];
-
-    if (!UseExpireFromFile || UseExpireBySpool || !ForReal || Wild != NULL)
-	return;
-    if (snprintf(path, sizeof(path), "%s.bak",
-	PatDbExpand(DExpireOverListPat)) < (int)sizeof(path))
-	remove(path);
-}
-
-/*
- * Add the hashes of the list file path, if it is there, to the hash table.
- */
-static void
-loadDExpOverList(const char *path)
-{
-    FILE *DExpOverList;
-    hash_t read_buffer[DEXPOVER_READ_BUFFER_SIZE];
-    int i, n;
-
+    else if (access(PatDbExpand(DExpireOverListPat), F_OK) == 0)
+	path[strlen(path) - 4] = 0;	/* -n: the new list, where it is */
     DExpOverList = fopen(path, "r");
 
     if(DExpOverList == NULL) return;

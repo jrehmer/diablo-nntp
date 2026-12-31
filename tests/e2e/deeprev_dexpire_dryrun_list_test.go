@@ -49,84 +49,52 @@ func TestDeepRevDexpireDryRunList(t *testing.T) {
 	}
 }
 
-// TestDexpireoverListKeptUntilApplied: "dexpireover -o" renamed the dexpover list to .bak before
-// it expired anything, also with -n, and the next run renamed the newer list over it. The
-// articles of a dry run or of a stopped run stayed in the overview, as dexpire names them once.
-//
-// Articles 1 to 4 in the overview; article i is in a list as its hash. Article 1 is listed, a
-// dry run follows, then article 2 is listed. The .bak of a stopped run lists article 3, and a -w
-// run, which covers only some groups, must leave a .bak for the others. The last run (-p2: the
-// parent removes the .bak) must expire what is listed and keep article 4; one more leaves no list.
-func TestDexpireoverListKeptUntilApplied(t *testing.T) {
+// TestDexpireoverDryRunKeepsList (D-720): "dexpireover -o -n" renamed the dexpover list to .bak, and
+// the next run renamed the newer list over it. The articles of the first one stayed in the overview,
+// as dexpire names them once. The list has the articles 1 and 2, the .bak of the run before has 3. The
+// dry run counts what the real run expires, 1 and 2, and leaves both files; with the .bak alone it
+// counts 3.
+func TestDexpireoverDryRunKeepsList(t *testing.T) {
 	s, home := overSite(t, map[string]string{"readergrouphash": "hierarchy"})
 	s.WriteFile(t, "dexpire.ctl", "e2e.*:x30\n")
 	over := filepath.Join(home, "e2e", "o.0.e2e.test")
-	o := binary.NativeEndian
-	head := overHead("e2e.test")
+	o, head := binary.NativeEndian, overHead("e2e.test")
 	index := append(head, make([]byte, 1000*32)...)
-	hash := func(n int) []byte {
-		return o.AppendUint32(o.AppendUint32(nil, 0x1000+uint32(n)), 0x2000+uint32(n))
-	}
-	for n := 1; n <= 4; n++ {
-		slot := index[len(head)+n*32:]
-		o.PutUint32(slot[0:], uint32(n))
+	hash := func(n uint32) []byte { return o.AppendUint32(o.AppendUint32(nil, 0x1000+n), 0x2000+n) }
+	for n := uint32(1); n <= 3; n++ {
+		slot := index[len(head)+int(n)*32:]
+		o.PutUint32(slot, n)
 		copy(slot[12:], hash(n))
 		o.PutUint32(slot[24:], uint32(time.Now().Unix()))
 	}
 	writeOver(t, over, index)
 	list := filepath.Join(strings.TrimSpace(s.Run(t, "dpath", "db")), "dexpover.dat")
-	bak := list + ".bak"
-	expired := func(n int) bool {
+	both := string(hash(1)) + string(hash(2))
+	writeOver(t, list+".bak", hash(3))
+	dry := func(want string) {
+		t.Helper()
+		out := s.Run(t, "dexpireover", "-n", "-o", "-v")
 		b, err := os.ReadFile(over)
-		if err != nil || len(b) < len(index) {
-			t.Fatalf("over file: %v, %d bytes", err, len(b))
+		if !strings.Contains(out, want) || err != nil || string(b) != string(index) {
+			t.Errorf("dexpireover -n -o: want %q and the overview as it was (%v)\n%s", want, err, out)
 		}
-		return int32(o.Uint32(b[len(head)+n*32:])) != int32(n)
 	}
-
-	writeOver(t, list, hash(1))
-	out := s.Run(t, "dexpireover", "-n", "-o", "-v")
-	if _, err := os.Stat(list); err != nil {
-		t.Errorf("dexpireover -n -o moved the list away: %v\n%s", err, out)
+	dry("expired 1 ")
+	writeOver(t, list, []byte(both))
+	dry("expired 2 ")
+	for p, want := range map[string]string{list: both, list + ".bak": string(hash(3))} {
+		if b, err := os.ReadFile(p); err != nil || string(b) != want {
+			t.Errorf("dexpireover -n -o changed %s: %q %v", p, b, err)
+		}
 	}
-	if expired(1) {
-		t.Fatalf("dexpireover -n -o expired article 1\n%s", out)
-	}
-	// what dexpire does next: append to the list
-	f, err := os.OpenFile(list, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	out := s.Run(t, "dexpireover", "-o", "-v")
+	b, err := os.ReadFile(over)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.Write(hash(2)); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	// what a stopped run leaves, beside the newer list
-	writeOver(t, bak, hash(3))
-
-	out = s.Run(t, "dexpireover", "-o", "-v", "-p2")
-	for n := 1; n <= 3; n++ {
-		if !expired(n) {
-			t.Errorf("article %d is listed but still in the overview\n%s", n, out)
+	for n := uint32(1); n <= 3; n++ {
+		if there := o.Uint32(b[len(head)+int(n)*32:]) == n; there != (n == 3) {
+			t.Errorf("after dexpireover -o article %d is there: %v\n%s", n, there, out)
 		}
-	}
-	if expired(4) {
-		t.Errorf("article 4 is not listed but was expired\n%s", out)
-	}
-	if _, err := os.Stat(bak); err == nil {
-		t.Errorf("%s is still there after a complete run\n%s", bak, out)
-	}
-	// the list that was read beside the .bak is taken by the next run
-	out = s.Run(t, "dexpireover", "-o", "-v")
-	for _, p := range []string{list, bak} {
-		if _, err := os.Stat(p); err == nil {
-			t.Errorf("%s is still there after the next run\n%s", p, out)
-		}
-	}
-
-	writeOver(t, list, hash(4))
-	out = s.Run(t, "dexpireover", "-o", "-v", "-w", "other.*")
-	if _, err := os.Stat(bak); err != nil {
-		t.Errorf("dexpireover -o -w removed the list: %v\n%s", err, out)
 	}
 }

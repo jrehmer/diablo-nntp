@@ -69,31 +69,6 @@ func TestDeepRevDexpireoverRewriteFail(t *testing.T) {
 	}
 }
 
-// TestDexpireoverListRewriteFails (D-720): a -R that fails for a group, here as in
-// TestDeepRevDexpireoverRewriteFail, does not keep the dexpover list, with -p2 as without: every
-// group was seen. Else the list would never be removed while one group fails in each run.
-func TestDexpireoverListRewriteFails(t *testing.T) {
-	for _, args := range [][]string{{"-o", "-R"}, {"-o", "-R", "-p2"}} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			s, home, _, _ := rewriteFixture(t)
-			if err := os.MkdirAll(filepath.Join(home, "e2e", ".o.0.e2e.test", "x"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			list := filepath.Join(strings.TrimSpace(s.Run(t, "dpath", "db")), "dexpover.dat")
-			writeOver(t, list, []byte("no such."))
-			out, err := s.TryRun("dexpireover", args...)
-			if !strings.Contains(out, "Rewrite failed for 1 group(s)") || !rewriteExit1(err) {
-				t.Fatalf("dexpireover: %v, want a failed rewrite and exit status 1\n%s", err, out)
-			}
-			for _, p := range []string{list, list + ".bak"} {
-				if _, err := os.Stat(p); err == nil {
-					t.Errorf("%s is still there\n%s", p, out)
-				}
-			}
-		})
-	}
-}
-
 // rewriteFixture is a group e2e.test (hierarchy layout) whose only article, number 1, has its
 // record in d.0.e2e.test behind 10 bytes of junk, so that dexpireover -R moves it to offset 0.
 // found reports whether the index entry of article 1 points at the record in the data file.

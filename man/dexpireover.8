@@ -169,11 +169,8 @@ articles which somehow avoided being written to dexpover.dat and remain in
 overview. You should probably set your 'x' value high in order to avoid
 removing valid articles.
 .PP
-The dexpover.dat file is renamed to dexpover.dat.bak while dexpireover
-applies it, and removed after a run without \-w and \-n that was not stopped.
-Until then it is kept and applied again by the next run with \-o.
-A run with \-w replaces a dexpover.dat.bak that is there: do not use \-w
-between a stopped run and the next full one.
+Without \-n, dexpireover renames the dexpover.dat file to dexpover.dat.bak
+before it reads it.
 .PP
 You should not specify this option and -e at the same time.
 .PP

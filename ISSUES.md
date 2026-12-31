@@ -643,7 +643,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-735](#d-735-all-peers-are-refused-when-the-clock-is-set-back-to-before-the-start-of-diablo) | Medium | All peers are refused when the clock is set back to before the start of diablo | fixed (this PR) |
 | [D-701](#d-701-the-limits-per-vserver-count-all-vservers-without-an-interface-as-one) | Medium | The limits per vserver count all vservers without an interface as one | fixed (this PR) |
 | [D-709](#d-709-a-session-can-go-on-taking-articles-after-the-main-diablo-process-is-gone) | Medium | A session can go on taking articles after the main diablo process is gone | fixed (this PR) |
-| [D-720](#d-720-dexpireover--o-loses-the-list-of-expired-articles-in-a-dry-or-stopped-run) | Low | dexpireover -o loses the list of expired articles in a dry or stopped run | fixed (this PR) |
+| [D-720](#d-720-dexpireover--o-loses-the-list-of-expired-articles-in-a-dry-or-stopped-run) | Low | dexpireover -o loses the list of expired articles in a dry or stopped run | partly fixed (this PR) |
 | [D-721](#d-721-dexpireover--r-removes-the-old-overview-files-before-the-new-ones-are-on-the-disk) | Medium | dexpireover -R removes the old overview files before the new ones are on the disk | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
@@ -3839,14 +3839,15 @@ Test: `TestFeederSessionEndsWithoutMaster` (`tests/e2e/feeder_pipe_maxfds_test.g
 ### D-720 dexpireover -o loses the list of expired articles in a dry or stopped run
 `dexpire -o` writes the hashes of expired articles to `dexpover.dat`, each only once. `dexpireover -o` renamed this list to `dexpover.dat.bak` before it had applied it (`ReadDExpOverList()`, `util/dexpireover.c:4981` at main d89f4fc52), also with `-n`, and the next run renamed the newer list over it.
 Triggering input: `dexpireover -o -n`, or a run with `-o` that is stopped. Who: the admin. Effect: the articles of that list stay in the overview, though they are gone from the spool, until their age reaches the `x` value of dexpire.ctl. Crash: none. Effort: S.
-Fixed (this PR): `-n` renames nothing, a `.bak` that is there is read together with the new list, and a full run removes it at its end.
-Left open: what a `dexpire -o` that still runs writes after `dexpireover` has read the list is lost, as before. Found by reading.
-Tests: `TestDexpireoverListKeptUntilApplied` (`tests/e2e/deeprev_dexpire_dryrun_list_test.go`), `TestDexpireoverListRewriteFails` (`tests/e2e/deeprev_dexpireover_rewrite_fail_test.go`).
+Partly fixed (this PR): `-n` renames nothing. It reads the list that a real run would read. Test: `TestDexpireoverDryRunKeepsList` (`tests/e2e/deeprev_dexpire_dryrun_list_test.go`).
+Left open: a run that is stopped, or that could not expire a group (its index locked for longer than `-l`, a failed resize with `-R`, a read or write error) or read the list, exits with 0 in most of these cases, and the next run renames the newer list over the `.bak`. What a `dexpire -o` that still runs writes after `dexpireover` has read the list is lost. The cases were found by jesse/chatgpt-1 and jesse/cc-1 in the review of #805.
+Plan: a run applies one list, the `.bak`, and removes it only when all groups were expired; a list that fails twice is kept for the admin under a name that is free (`dexpover.dat.failed`), never over an older one. The man page then has to say that `-w` can replace a `.bak`. Then also: make the path of the list absolute before the change of directory, look at two runs at the same time, and use a larger hash table (16 million entries took ten minutes to load). The pass over the data files waits for the lock of an index without a limit, so `-l` does not help there.
 
 ### D-721 dexpireover -R removes the old overview files before the new ones are on the disk
 `dexpireover -R` wrote new data files and a new index, removed the old data files and renamed the new ones into their names, without an `fsync()` of any of them (`util/dexpireover.c:4266`, `:4507` and `:4540` at main d89f4fc52).
 Triggering input: a crash of the system or a power loss soon after a run with `-R`. Who: nobody; bad luck. Effect: the overview of a group can have empty or cut files while the old ones are gone. Crash: none. Effort: S.
 Fixed (this PR): each new file is synced before it is closed. When that fails, the group is left as it was.
+Left open: a crash between the removal of the old files and the renaming of the new ones leaves files missing, and the directory is not synced. Found by jesse/chatgpt-1 in the review of #805.
 Test: `TestDeepRevDexpireoverRewriteFault` (`tests/e2e/deeprev_dexpireover_rewrite_fail_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
