@@ -801,6 +801,8 @@ TestDsyncgroupsRangeOption 0.01
 TestDsyncgroupsShortActiveLine 0.01
 TestDsyncgroupsUpwardPreview 0.01
 TestEarlyCancelNewsgroupsSpace 1.50
+TestFailedWriteKeepsHigherNumber 0.10
+TestFailedWriteKeepsNumber 1.00
 TestFeederAgeRefusalReleasesArticle 4.51
 TestFeederArticleKeepsSpoolLock 0.04
 TestFeederBareLFDotIsData 0.06

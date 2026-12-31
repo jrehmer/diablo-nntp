@@ -142,9 +142,9 @@ func groupLast(t *testing.T, c *client.Conn, n string) {
 
 // TestOverviewRecordTakenBack: the index record of article 3 is written only in part, while a
 // reader goes through articles 1 and 2 and reads ahead; then the write fails and the feed takes
-// the data of article 3 back. Article 4 gets the same place in the data file and has a header of
-// the same length. HEAD and OVER of it in the same connection give article 4, not article 3.
-// HEAD 3 finds nothing, before article 4 came and after it.
+// the data of article 3 and its number back (D-671). The next article gets the same number and the
+// same place in the data file, and has a header of the same length. HEAD 3 finds nothing before it
+// came. After that HEAD and OVER of 3 in the same connection give the next article.
 func TestOverviewRecordTakenBack(t *testing.T) {
 	t.Run("next", func(t *testing.T) { overTakenBack(t, false) })
 	t.Run("itself first", func(t *testing.T) { overTakenBack(t, true) })
@@ -185,29 +185,25 @@ func overTakenBack(t *testing.T, itself bool) {
 	if len(shimMarked(mark, "failed")) != 1 {
 		t.Fatalf("the index write did not fail once: %q", shimMarks(mark))
 	}
-	gone := func(when string) {
+	if itself {
 		if code, line := c.Cmd("HEAD 3"); code != 423 {
-			t.Errorf("HEAD 3 %s: %q, want 423", when, line)
+			t.Errorf("HEAD 3 after the failed write: %q, want 423", line)
 			if code == 221 {
 				t.Logf("%q", c.ReadDotLines())
 			}
 		}
 	}
-	if itself {
-		gone("after the failed write")
-	}
 
 	feedReader(t, s, st, "e2e.test", art(4))
-	groupLast(t, c, "4")
-	c.ExpectCmd(221, "HEAD 4")
+	groupLast(t, c, "3")
+	c.ExpectCmd(221, "HEAD 3")
 	if head := c.ReadDotLines(); !containsLine(head, "Message-ID: "+id(4)) {
-		t.Errorf("HEAD 4 is not article 4: %q", head)
+		t.Errorf("HEAD 3 is not the next article: %q", head)
 	}
-	c.ExpectCmd(224, "OVER 4")
+	c.ExpectCmd(224, "OVER 3")
 	if over := c.ReadDotLines(); len(over) != 1 || !strings.Contains(over[0], id(4)) {
-		t.Errorf("OVER 4 is not article 4: %q", over)
+		t.Errorf("OVER 3 is not the next article: %q", over)
 	}
-	gone("after article 4")
 	c.ExpectCmd(205, "QUIT")
 }
 

@@ -99,6 +99,7 @@ Prototype const char *NNRetrieveHead(Connection *conn, int *povlen, const char *
 Prototype const OverArt *GetOverArt(OverInfo *ov, artno_t artNo, off_t *ppos);
 int AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char *xref, int approved, const char *art, int artLen, const char *msgid);
 static int ArtNumAssigned(const ArtNumAss *an, const char *group);
+static void ReturnArticleNo(const ArtNumAss *an, const char *group);
 static int OverNameTooLong(const char *group, int gftype, artno_t artBase, int iter);
 static void SkipLongGroup(Connection *conn, const char *group, char *logbuf);
 int WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xref, const char *art, int artLen, const char *msgid);
@@ -791,6 +792,8 @@ NNFeedOverview(Connection *conn)
 	    }
 
 	    r = WriteOverview(conn, ANABase, group, xref, art, artLen, msgid);
+	    if (r == 1)
+		ReturnArticleNo(ANABase, group);
 	    if (r == OVER_SKIPPED_LONG)
 		++skipped;
 	    else
@@ -1226,6 +1229,46 @@ assigned:
 	an->an_ArtNo = artNo;
     }
     return(0);
+}
+
+/*
+ * ReturnArticleNo() - D-671: group (its pointer in the list an) has no
+ *		       record for the number that AssignArticleNo() gave it.
+ *		       Lower NE by one again: else each new offer of the
+ *		       article takes another number, and the oldest articles
+ *		       fall out of the range of the index.
+ *
+ *	The number stays used, without a record, when another process has
+ *	given a higher one meanwhile, when dexpireover has raised NB above
+ *	it (NE stays at NB - 1 or higher), and in xref-slave mode, where the
+ *	master has given it.  LMTS keeps the time of the attempt: a later
+ *	time only makes dexpireover -O keep the group longer.
+ */
+static void
+ReturnArticleNo(const ArtNumAss *an, const char *group)
+{
+    const char *rec;
+    int recLen;
+    artno_t artBeg;
+    artno_t artEnd;
+    char name[MAXGNAME + 1];		/* an_GroupName is not terminated */
+    char buf[20];
+
+    while (an != NULL && an->an_GroupName != group)
+	an = an->an_Next;
+    if (an == NULL || an->an_ArtNo < 1 || DOpts.ReaderXRefSlaveHost != NULL)
+	return;
+    snprintf(name, sizeof(name), "%.*s", an->an_GroupLen, an->an_GroupName);
+    if ((rec = KPDBReadRecord(KDBActive, name, KP_LOCK, &recLen)) == NULL)
+	return;
+    artBeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
+    artEnd = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
+    if (artEnd != an->an_ArtNo || artBeg > artEnd) {
+	KPDBUnlock(KDBActive, rec);
+	return;
+    }
+    snprintf(buf, sizeof(buf), "%010lld", artEnd - 1);
+    KPDBWrite(KDBActive, name, "NE", buf, KP_UNLOCK);
 }
 
 /*
