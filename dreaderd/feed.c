@@ -215,22 +215,19 @@ NNTPTakeThis(Connection *conn, char **pptr)
 void
 NNTPPost(Connection *conn, char **pptr)
 {
-    char *rcode;
-    char *rdesc;
+    const char *rdesc;
 
     if (conn->co_Auth.dr_Flags & DF_POST) {
 	conn->co_Flags &= ~(COF_IHAVE|COF_POST|COF_POSTTOOBIG|COF_POSTXREF);
 	conn->co_Flags |= COF_POST;
 	GenerateMessageID(conn);
 #ifdef POST_FORCEMSGID
-	rcode = "345";
 	rdesc = "(forced)";
 #else
-	rcode = "340";
 	rdesc = "(desired)";
 #endif
-	MBLogPrintf(conn, &conn->co_TMBuf, "340 %s %s %s\r\n",
-					rcode, conn->co_IHaveMsgId, rdesc);
+	MBLogPrintf(conn, &conn->co_TMBuf, "340 %s %s\r\n",
+					conn->co_IHaveMsgId, rdesc);
 	NNAcceptArticleStart(conn, NULL);
     } else {
 	PostLogRefused(conn, NULL, "440 Posting Not Allowed.");

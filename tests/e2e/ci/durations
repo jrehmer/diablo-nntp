@@ -766,13 +766,14 @@ TestDspooloutNobatchKeepsAllFiles 13.30
 TestDspooloutNobatchMaxQueueControls 10.03
 TestDspooloutNobatchMaxQueueZeroSent 5.72
 TestDspooloutNobatchMaxQueueZeroSlowSend 3.92
+TestDspooloutNobatchNextArticle 6.90
 TestDspooloutNobatchQueueDirReadError 8.02
 TestDspooloutNobatchQueueLockOpenError 0.18
 TestDspooloutNobatchRealtimeRestart 6.67
 TestDspooloutNobatchSlowWorkerKeepsActive 16.15
 TestDspooloutNobatchUnsetOptions 9.83
 TestDspooloutQueueGap 0.70
-TestDspooloutQueueGapRealtime 3.54
+TestDspooloutQueueGapRealtime 6.86
 TestDspooloutQueueReadError 0.29
 TestDspooloutQueueStatMaxqueue 0.10
 TestDspooloutSeqLockFailure 0.14
@@ -1174,6 +1175,7 @@ TestOverviewLargeForwardJumpStored 0.06
 TestOverviewLateBacklogKeepsNewest 2.61
 TestOverviewLateSlotAfterCancel 0.07
 TestOverviewLateSlotKeepsNewest 0.40
+TestOverviewLowMark 0.25
 TestOverviewMsgIdCollisionCancel 0.07
 TestOverviewMsgIdCollisionXhdr 0.06
 TestOverviewMsgIdTwoHeaders 0.06

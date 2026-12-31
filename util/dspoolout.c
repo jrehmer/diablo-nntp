@@ -843,7 +843,8 @@ spool_file(char *spoolFile, int pass, NewslinkInfo *li, int flags)
 		} else {
 		    if (VerboseOpt && !Quiet)
 			printf("dspoolout: nofile %s\n", newFile);
-		    if (endSeq == begSeq)
+		    /* pass 2 has to start a realtime dnewslink, though */
+		    if (endSeq == begSeq && !(flags & SF_REALTIME))
 			AddNode(spoolFile);
 		}
 		if (flags & SF_REALTIME) {

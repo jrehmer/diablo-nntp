@@ -442,6 +442,7 @@ static int QueueReadError;	/* read() of this queue file failed: it stays as it i
  */
 static off_t QueueLineOff = -1;
 static int QueueMarkError;	/* a mark in this queue file failed and is logged */
+static int PassDone;		/* readline() does not wait for more lines (-r) */
 int HasStatusLine;
 
 void sigTerm(int sigNo);
@@ -806,6 +807,7 @@ main(int ac, char **av)
 	RotatedBatch = 0;
 	IdleRetire = 0;
 	QueueReadError = 0;
+	PassDone = 0;
 
 	Stats->SentStats.ConnectTotal = 0;
 	Stats->SentStats.OfferedTotal = 0;
@@ -1407,6 +1409,9 @@ main(int ac, char **av)
 
 			NumBatches = 0;
 			lastBatch = 0;
+			/* the queue file is locked until the end: no long wait for the reply to QUIT */
+			if (Timeout <= 0 || Timeout > 2)
+			    Timeout = 2;
 
 			if (RealTimeOpt == 0) {
 			    if (fo == NULL)
@@ -1674,6 +1679,12 @@ main(int ac, char **av)
 		    ++WouldHaveRefiled;
 		    zfreeStr(&SysMemPool, &deferbuf[deferbegin++]);
 		}
+		/*
+		 * Only look whether a line is left.  After the peer failed,
+		 * readline() would wait for the next article or rotation,
+		 * and the lock would keep the next dnewslink from the file.
+		 */
+		PassDone = 1;
 		/* after a read error there may be more: do not remove the file */
 		unread = (readline(fd, buf, sizeof(buf), TimeNow) == 0 ||
 			QueueReadError);
@@ -3576,10 +3587,10 @@ StreamTransact(int cfd, const char *relPath, char *msgId, off_t off, int size, i
 		break;
 	    }
 	    /*
-	     * Consider a resend-later response to a check, which is really a
-	     * completely illegal response, to be the same as OK_STRMCHECK if the
-	     * article was deferred before and let the 'takethis' statemachine
-	     * deal with it.
+	     * A resend-later response to a check (RFC 4644 2.4.2) defers the
+	     * article once.  Our rule for a second one: consider it to be the
+	     * same as OK_STRMCHECK and let the 'takethis' statemachine deal
+	     * with it.
 	     */
 	    /* fall through */
 	case OK_STRMCHECK:
@@ -4842,6 +4853,8 @@ readline(int fd, char *buf, int size, time_t t)
 		    break;
 		}
 	    }
+	    if (PassDone)
+		break;
 
 	    /* A genuinely empty active queue can be handed to a replacement
 	     * safely without rotation: this worker has delivered no records
