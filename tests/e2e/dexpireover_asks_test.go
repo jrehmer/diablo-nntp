@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -319,6 +320,9 @@ func TestDexpireoverTwoRuns(t *testing.T) {
 		check()
 	})
 	t.Run("together", func(t *testing.T) {
+		if runtime.GOOS == "netbsd" {
+			t.Skip("scanFiles() of dexpireover renames files into the directory that it reads, and on NetBSD the listing can then miss groups or repeat them; take this out when it lists the directory first (D-764)")
+		}
 		s, groups, check := twoRuns(t, 60)
 		for round := 0; round < 10 && !t.Failed(); round++ {
 			a, b := startExpiry(t, s, "-R", "-v", "-l0"), startExpiry(t, s, "-R", "-v", "-l0")

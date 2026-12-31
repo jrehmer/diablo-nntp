@@ -339,6 +339,9 @@ Each wait lasts at most as long as \-l says.
 With \-l0 there is no time limit.
 \-R waits only once for a group.
 What cannot be locked in that time is left for a later run.
+There is one exception: when another dexpireover begins to rewrite a group
+later in the run, this run waits until that is done, even if it takes longer
+than \-l says.
 Headers are still expired in such a run if \-a or \-y is given.
 For a resize that is left, dexpireover prints "file in use".
 With \-v0 it does not print this.
