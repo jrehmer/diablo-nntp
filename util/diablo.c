@@ -1067,10 +1067,35 @@ DiabloServer(int lfd)
     if (NewsFeedFailed)
 	StartFailed("dnewsfeeds, or a file it includes, cannot be read");
 
+    /*
+     * Nor with a diablo.hosts that is there and cannot be read: the old
+     * host cache may let in a peer that was taken out of it.  Only a
+     * diablo that runs already goes on with that cache.
+     */
+    {
+	const char *path = PatLibExpand(DiabloHostsPat);
+	struct stat st;
+
+	/* not a FIFO: it is for the rebuild, and we would wait for a writer */
+	if (stat(path, &st) < 0 || !S_ISFIFO(st.st_mode)) {
+	    FILE *fi = fopen(path, "r");
+	    char line[256];
+
+	    /* to its end: an error behind the first block counts too */
+	    while (fi != NULL && fgets(line, sizeof(line), fi) != NULL)
+		;
+	    if (fi == NULL ? errno != ENOENT : ferror(fi))
+		StartFailed("diablo.hosts cannot be read: %s", strerror(errno));
+	    if (fi != NULL)
+		fclose(fi);
+	}
+    }
+
     {
 	struct stat st;
 
-	HostCachePid = LoadHostAccess(time(NULL), 1, DOpts.HostCacheRebuildTime, lfd, ufd);
+	HostCachePid = LoadHostAccess(time(NULL), 1,
+			DOpts.HostCacheRebuildTime, lfd, ufd, &RFds);
 	if (stat(PatDbExpand(DHostsCachePat), &st) < 0) {
 	    int status = -1;	/* no child, or its status is not known */
 
@@ -1078,8 +1103,10 @@ DiabloServer(int lfd)
 	    while (HostCachePid > 0 &&
 			waitpid(HostCachePid, &status, 0) < 0 && errno == EINTR)
 		;
-	    if (status != 0)
+	    if (status != 0 && !(WIFEXITED(status) &&
+				WEXITSTATUS(status) == HOSTCACHE_BUSY))
 		StartFailed("no host cache, and it cannot be made");
+	    HostCacheFailed = status;
 	    HostCachePid = 0;	/* reaped here; let the main loop rebuild again */
 	    /* if not, another process makes it now; the main loop looks again */
 	    if (stat(PatDbExpand(DHostsCachePat), &st) == 0)
@@ -1138,7 +1165,7 @@ DiabloServer(int lfd)
 	if (HostCachePid == 0)
 	    HostCachePid = LoadHostAccess(t, 0,
 		(HostCacheFailed && DOpts.HostCacheRebuildTime > 60) ?
-					60 : DOpts.HostCacheRebuildTime, lfd, ufd);
+					60 : DOpts.HostCacheRebuildTime, lfd, ufd, &RFds);
 
 	n = select(MaxFds, &rfds, NULL, NULL, &tv);
 
@@ -1687,7 +1714,8 @@ authenticate:
 
 		delaylen = FeedInDelay(HLabel);
 
-		if((curtime - dt) < delaylen) {
+		/* curtime < dt: the clock was set back since the start */
+		if (curtime >= dt && (curtime - dt) < delaylen) {
 			FILE *fo = fdopen(fd, "w");
 
 			if (DOpts.DisplayAdminVersion && DOpts.NewsAdmin != NULL)
