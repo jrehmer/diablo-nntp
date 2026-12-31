@@ -16,7 +16,7 @@ import (
 // The open session then has no rights: GROUP gets 480, POST 440, and a POST that has its 340
 // gets 441. The clients of DEFAULT keep their rights, and so does an unchanged readerdef. Fails
 // before the fix: the session got the rights of DEFAULT, 211 for a group that is not in its
-// groups, 340 for POST and 240 for the article.
+// groups, 340 for POST and 240 for the article. Its commands and its group stay in the log.
 func TestReaderRemovedReaderdef(t *testing.T) {
 	const old = "readerdef members\n    read yes\n    post yes\n    groups own\nend\n" +
 		"readerdef guests\n    read yes\n    groups own\nend\n" +
@@ -53,12 +53,18 @@ func TestReaderRemovedReaderdef(t *testing.T) {
 			})
 
 			guest.ExpectCmd(480, "GROUP e2e.other")
-			guest.ExpectCmd(480, "GROUP e2e.test")
+			guest.ExpectCmd(480, "GROUP e2e.logged")
 			guest.ExpectCmd(440, "POST")
 			member.MustSend(strings.Replace(requeuePostHead(msgID(t), "x"), "e2e.test", "e2e.other", 1) + "x\r\n.\r\n")
 			member.ExpectStatus(441, "the article of the open POST")
 			if n := len(sink.got()); n != 0 {
 				t.Errorf("the post server got %d articles, want none", n)
+			}
+			// vstats counts the harness's first connection and the one above until they are closed
+			for _, ip := range []string{"127.0.0.1", "127.0.0.2"} {
+				testkit.WaitFor(t, 20*time.Second, "the end of the connection from "+ip, func() bool {
+					return strings.Contains(generalLog(s), "closed from "+ip+" ")
+				})
 			}
 			stats := s.Run(t, "drcmd", "vstats")
 			for _, want := range []string{"reader (none)=2 vs DEFAULT=2", "reader DEFAULT=1 vs", "reader same=1 vs"} {
@@ -75,16 +81,23 @@ func TestReaderRemovedReaderdef(t *testing.T) {
 			same.ExpectCmd(211, "GROUP e2e.test")
 			same.ExpectCmd(411, "GROUP e2e.other")
 
+			// the log of the open session, before another connection from its address
+			guest.ExpectCmd(205, "QUIT")
+			testkit.WaitFor(t, 20*time.Second, "the closed-from line of the open session", func() bool {
+				return strings.Contains(generalLog(s), "closed from 127.0.0.3 ")
+			})
+			for _, want := range []string{"< GROUP e2e.logged", "$ group e2e.test articles 0"} {
+				if !strings.Contains(generalLog(s), want) {
+					t.Errorf("no %q in general.log", want)
+				}
+			}
+
 			// a new connection has the readerdef of the new file
 			nc, _, line, err := rawDialFrom(t, s.Addr, "127.0.0.3", 5*time.Second)
 			nc.Close()
 			if err != nil || !strings.HasPrefix(line, c.greeting) {
 				t.Errorf("new connection: %q (%v), want %s", line, err, c.greeting)
 			}
-			guest.ExpectCmd(205, "QUIT")
-			testkit.WaitFor(t, 10*time.Second, "the closed-from line of the open session", func() bool {
-				return strings.Contains(generalLog(s), "closed from 127.0.0.3 ")
-			})
 		})
 	}
 }
