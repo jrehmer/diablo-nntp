@@ -253,12 +253,48 @@ fwCallBack(const char *hlabel, const char *msgid, const char *path, const char *
     return(1);
 }
 
+/*
+ * pathLine() - the value of a Path: line, or a continuation line of it (fold),
+ *		as pathAdd() in diablo copies it: no white space next to a "!"
+ *		or at the end of a line, and a fold separates two elements.
+ */
+static void
+pathLine(const char *s, int fold)
+{
+    static char d[65536];
+    static int n;
+    int ws = 0;
+
+    if (!fold)
+	n = 0;
+    for (; *s && n < (int)sizeof(d) - 2; ++s) {
+	if (*s == '\r')
+	    continue;
+	if (*s == ' ' || *s == '\t') {
+	    ++ws;
+	    continue;
+	}
+	if (*s != '!' && n > 0 && d[n - 1] != '!') {
+	    if (fold)
+		d[n++] = '!';
+	    else
+		for (; ws > 0 && n < (int)sizeof(d) - 2; --ws)
+		    d[n++] = ' ';
+	}
+	fold = ws = 0;
+	d[n++] = *s;
+    }
+    d[n] = 0;
+    NumPath = d;
+}
+
 void
 LoadArt(void)
 {
     char buf[65536];
     int arttype = ARTTYPE_DEFAULT;
     int inHeader = 1;
+    int inPath = 0;
     int size = 0;
 
     /* as LoadArticle() in diablo does: a binary in a text article is measured */
@@ -295,6 +331,10 @@ LoadArt(void)
 	buf[len - 1] = 0;
 
 	if (inHeader) {
+	    if (*buf != ' ' && *buf != '\t')
+		inPath = 0;
+	    else if (inPath)
+		pathLine(buf, 1);
 	    if (strncasecmp(buf, "Message-ID:", 11) == 0)
 		MessageId = strdup(MsgId(buf + 11, NULL));
 	    if (strncasecmp(buf, "Newsgroups:", 11) == 0)
@@ -302,9 +342,8 @@ LoadArt(void)
 	    else if (strncasecmp(buf, "Distribution:", 13) == 0)
 		Dist = strdup(buf + 13);
 	    else if (strncasecmp(buf, "Path:", 5) == 0) {
-		char *p = buf + 5 + strspn(buf + 5, " \t");
-		p[strcspn(p, "\r")] = 0;
-		NumPath = strdup(p);	/* the value, as for -p (D-714) */
+		pathLine(buf + 5, 0);	/* the value, as for -p (D-714) */
+		inPath = 1;
 	    }
 	}
 

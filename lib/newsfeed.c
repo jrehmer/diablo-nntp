@@ -92,6 +92,7 @@ typedef struct NewsFeed {
     int			nf_WhereIs;
     int			nf_IncomingPriority;	/* nice() value of process */
     int			nf_PrecommitReject;	/* reject precommit hits */
+    int			nf_GroupDef;		/* a groupdef, not a label */
     HashFeed_MatchList	*nf_HashFeed;		/* hashfeed */
     ArtTypeList		*nf_ArtTypes;		/* What type of articles */
     /*
@@ -2303,6 +2304,7 @@ LoadNewsFeed(time_t t, int force, const char *hlabel)
 static void
 closeFeed(NewsFeed *nf, int inGroupDef, FILE **paltFi)
 {
+    nf->nf_GroupDef = inGroupDef;
     if (inGroupDef || strcmp(nf->nf_Label, "GLOBAL") == 0) {
 	nf->nf_Next = GRBase;
 	GRBase = nf;
@@ -2354,7 +2356,8 @@ resolveFeedGroupLists(NewsFeed *nf)
  *
  *	With a label and a groupdef of the name GLOBAL the last one in the
  *	file is taken, but for spamalias always the groupdef (D-711):
- *	recursiveScan() applies the label itself.
+ *	recursiveScan() applies the last label itself, and one above it
+ *	does not count.
  */
 static void
 resolveGroupList(NewsFeed *nf, Node *scan, int logSelf)
@@ -2367,7 +2370,7 @@ resolveGroupList(NewsFeed *nf, Node *scan, int logSelf)
 
 	    for (gl = GRBase; gl; gl = gl->nf_Next) {
 		if (strcmp(scan->no_Name, gl->nf_Label) == 0 &&
-						!(spamAlias && gl == NFGlob))
+						(!spamAlias || gl->nf_GroupDef))
 		    break;
 	    }
 	    if (gl == NULL && NFGlob && strcmp(scan->no_Name, "GLOBAL") == 0)

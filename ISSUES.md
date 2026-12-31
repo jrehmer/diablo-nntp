@@ -3954,7 +3954,7 @@ Test: `TestReaderRateLimitPipelined` and `TestReaderRateLimitReloadNoSpin` (`tes
 ### D-711 spamalias in groupdef GLOBAL does nothing
 `samples/dnewsfeeds` shows `spamalias` in a groupdef GLOBAL. Such a groupdef is reached only through the implicit groupref to GLOBAL that `LoadNewsFeed()` (`lib/newsfeed.c:1551` at main d89f4fc52) puts into the lists of each label, and the `spamalias` list did not get it. Nothing was matched, and no message said so.
 Triggering input: `spamalias` in a groupdef GLOBAL, as documented. Who: any peer that sends articles with such a site in the Path. Effect: articles that the admin wants to stop go to all peers. Crash: none. Effort: S.
-Fixed (this PR): the `spamalias` list gets the implicit groupref too, and it leads to the groupdef also when a label GLOBAL stands below it.
+Fixed (this PR): the `spamalias` list gets the implicit groupref too, and it leads to the groupdef also when a label GLOBAL stands below it, never to a label.
 Test: `TestDnewsfeedsGroupdefGlobalSpamalias` (`tests/e2e/dnewsfeeds_rules_test.go`).
 
 ### D-712 A second arttypes line in a label or groupdef is dropped without a message
@@ -3973,7 +3973,8 @@ Test: `TestFeederNoPrecomReject` (`tests/e2e/dnewsfeeds_rules_test.go`).
 ### D-714 dfeedtest shows other labels than diablo would feed
 `dfeedtest` matched `hashfeed` labels with an empty Message-ID, also with `-M` or `-a` (`util/dfeedtest.c:238` at main d89f4fc52). With `-a` it passed the number of Path elements where the Path belongs (`util/dfeedtest.c:315`), so `alias` and `spamalias` never matched, and `minpath` and `maxpath` counted one element.
 Triggering input: `dfeedtest -M` with a `hashfeed` label, or `dfeedtest -a`. Who: the admin. Effect: a wrong answer when a configuration is tested. Crash: none. Effort: S.
-Fixed (this PR): the Message-ID and the Path of the article are used.
+Fixed (this PR): the Message-ID and the Path of the article are used, the Path with its continuation lines and by the rules of `pathAdd()` in `util/diablo.c` (found by jesse/chatgpt-1 in the review of #818).
+Left open: of a folded Newsgroups or Distribution header `-a` still takes the first line only.
 Test: `TestDfeedtestMessageIDAndPath` (`tests/e2e/dnewsfeeds_rules_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes

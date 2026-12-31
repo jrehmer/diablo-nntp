@@ -492,21 +492,27 @@ func TestDnewsfeedsGrouprefSelf(t *testing.T) {
 // TestDnewsfeedsGroupdefGlobalSpamalias (D-711): "spamalias" in "groupdef GLOBAL", the form that
 // samples/dnewsfeeds shows, keeps an article with that site or user at the end of its Path from
 // every label, also when the groupdef takes it from another groupdef or stands beside a label
-// GLOBAL. Fails before the fix: the label is fed.
+// GLOBAL. Of two labels GLOBAL only the last one counts, as before. Fails before the fix: the
+// label is fed.
 func TestDnewsfeedsGroupdefGlobalSpamalias(t *testing.T) {
+	const old = "label GLOBAL\n    spamalias old.example\nend\n"
 	for _, c := range []struct{ name, global string }{
 		{"groupdef", "groupdef GLOBAL\n    spamalias spam.example\nend\n"},
 		{"groupref in the groupdef", "groupdef SPAM\n    spamalias spam.example\nend\ngroupdef GLOBAL\n    groupref SPAM\nend\n"},
 		{"below label GLOBAL", GlobalLabel + "groupdef GLOBAL\n    spamalias spam.example\nend\n"},
 		{"above label GLOBAL", "groupdef GLOBAL\n    spamalias spam.example\nend\n" + GlobalLabel},
+		{"below two labels GLOBAL", old + GlobalLabel + "groupdef GLOBAL\n    spamalias spam.example\nend\n"},
+		{"two labels GLOBAL", old + "label GLOBAL\n    spamalias spam.example\nend\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: c.global + outLabel("out", "    addgroup *\n")})
 			if got := matched(t, s, "e2e.test", 100, "a!spam.example!x"); len(got) != 0 {
 				t.Errorf("Path through spam.example: matched %v, want none", got)
 			}
-			if got := matched(t, s, "e2e.test", 100, "a!good.example!x"); !slices.Equal(got, []string{"out"}) {
-				t.Errorf("other Path: matched %v, want [out]", got)
+			for _, path := range []string{"a!good.example!x", "a!old.example!x"} {
+				if got := matched(t, s, "e2e.test", 100, path); !slices.Equal(got, []string{"out"}) {
+					t.Errorf("Path %s: matched %v, want [out]", path, got)
+				}
 			}
 		})
 	}
@@ -550,7 +556,8 @@ func TestFeederNoPrecomReject(t *testing.T) {
 		{"precomreject", GlobalLabel, "    precomreject\n", "", 438},
 		{"noprecomreject", GlobalLabel, "    noprecomreject\n", "", 431},
 		{"over GLOBAL", yes, "    noprecomreject\n", "", 431},
-		{"in a groupdef", GlobalLabel, "    groupref N\n", "groupdef N\n    noprecomreject\nend\n", 431},
+		{"in GLOBAL", yes, "", "", 438},
+		{"in a groupdef over GLOBAL", yes, "    groupref N\n", "groupdef N\n    noprecomreject\nend\n", 431},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{Newsfeeds: c.global + c.defs +
@@ -574,12 +581,13 @@ func TestDfeedtestMessageIDAndPath(t *testing.T) {
 	s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: GlobalLabel +
 		outLabel("one", "    addgroup *\n    hashfeed 1/2\n") + outLabel("two", "    addgroup *\n    hashfeed 2/2\n") +
 		outLabel("short", "    addgroup *\n    maxpath 2\n")})
-	article := func(path, id, eol string) []string {
+	spam := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: "label GLOBAL\n    spamalias spam.example\nend\n" + outLabel("out", "    addgroup *\n")})
+	article := func(s *Site, path, id, eol string) []string {
 		t.Helper()
 		cmd := exec.Command(filepath.Join(s.Bin, "dfeedtest"), "-a")
 		cmd.Dir = s.Dir
 		cmd.Env = append(os.Environ(), s.Env...)
-		cmd.Stdin = strings.NewReader(strings.Join([]string{"Path: " + path, "Newsgroups: e2e.test", "Message-ID: " + id, "", "body", ""}, eol))
+		cmd.Stdin = strings.NewReader(strings.Join([]string{"Path: " + strings.ReplaceAll(path, "\n", eol), "Newsgroups: e2e.test", "Message-ID: " + id, "", "body", ""}, eol))
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("dfeedtest -a: %v\n%s", err, out)
@@ -604,10 +612,20 @@ func TestDfeedtestMessageIDAndPath(t *testing.T) {
 				"a!not-for-mail":         {bucket, "short"},
 				"a!b!not-for-mail":       {bucket},
 				"e2e.short!not-for-mail": {bucket},
+				"a ! not-for-mail":       {bucket, "short"},
+				"a!\n not-for-mail":      {bucket, "short"},
+				"a!b\n !not-for-mail":    {bucket},
+				"a\n\tb\n not-for-mail":  {bucket},
+				"e2e.short\n !x":         {bucket},
 			} {
 				slices.Sort(want)
-				if got := article(path, id, eol); !slices.Equal(got, want) {
-					t.Errorf("-a, Path %s, %s, line end %q: matched %v, want %v", path, id, eol, got, want)
+				if got := article(s, path, id, eol); !slices.Equal(got, want) {
+					t.Errorf("-a, Path %q, %s, line end %q: matched %v, want %v", path, id, eol, got, want)
+				}
+			}
+			for path, want := range map[string]int{"a!good.example!x": 1, "a!spam.example !x": 0, "a\n spam.example\n !x": 0} {
+				if got := article(spam, path, id, eol); len(got) != want {
+					t.Errorf("-a, Path %q, line end %q, spamalias spam.example: matched %v, want %d", path, eol, got, want)
 				}
 			}
 		}
