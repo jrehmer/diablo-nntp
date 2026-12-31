@@ -99,6 +99,7 @@ Prototype const char *NNRetrieveHead(Connection *conn, int *povlen, const char *
 Prototype const OverArt *GetOverArt(OverInfo *ov, artno_t artNo, off_t *ppos);
 int AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char *xref, int approved, const char *art, int artLen, const char *msgid);
 static int ArtNumAssigned(const ArtNumAss *an, const char *group);
+static void ReturnArticleNo(const ArtNumAss *an, const char *group);
 static int OverNameTooLong(const char *group, int gftype, artno_t artBase, int iter);
 static void SkipLongGroup(Connection *conn, const char *group, char *logbuf);
 int WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xref, const char *art, int artLen, const char *msgid);
@@ -624,6 +625,7 @@ NNFeedOverview(Connection *conn)
 	int skipped = 0;	/* groups skipped for a long name (D-334) */
 	int numbered = 0;	/* groups that gave the article a number,
 				   or would but for a long name */
+	int overviewLen = (conn->co_Flags & COF_WASCONTROL) ? (int)(line - art) : artLen;
 	int large = 0;		/* the record would be too long to be read */
 
 
@@ -709,7 +711,7 @@ NNFeedOverview(Connection *conn)
 	     * a repeat of a group skipped for its long name (LongBase).
 	     */
 	    if (!ArtNumAssigned(ANABase, group) && !ArtNumAssigned(LongBase, group) &&
-		AssignArticleNo(conn, &ANABase, group, xref, appr, art, artLen, msgid) == OVER_SKIPPED_LONG) {
+		AssignArticleNo(conn, &ANABase, group, xref, appr, art, overviewLen, msgid) == OVER_SKIPPED_LONG) {
 		ArtNumAss *an = zalloc(&conn->co_MemPool, sizeof(ArtNumAss));
 
 		an->an_Next = LongBase;
@@ -742,7 +744,7 @@ NNFeedOverview(Connection *conn)
 	 */
 	if (ANABase != NULL && DOpts.ReaderXOverMode == 1) {
 	    ArtNumAss *an;
-	    long long recLen = (conn->co_Flags & COF_WASCONTROL) ? line - art : artLen;
+	    long long recLen = overviewLen;
 
 	    if (xref == NULL) {
 		recLen += strlen("Xref: \r\n") +
@@ -790,6 +792,8 @@ NNFeedOverview(Connection *conn)
 	    }
 
 	    r = WriteOverview(conn, ANABase, group, xref, art, artLen, msgid);
+	    if (r != 0)
+		ReturnArticleNo(ANABase, group);
 	    if (r == OVER_SKIPPED_LONG)
 		++skipped;
 	    else
@@ -807,6 +811,8 @@ NNFeedOverview(Connection *conn)
 	while (ANABase) {
 	    ArtNumAss *an = ANABase;
 	    ANABase = an->an_Next;
+	    if (large)
+		ReturnArticleNo(an, an->an_GroupName);
 	    zfree(&conn->co_MemPool, an, sizeof(ArtNumAss));
 	    ++numbered;
 	}
@@ -860,15 +866,18 @@ NNFeedOverview(Connection *conn)
 
 #ifdef SQLITE_READER_ENABLED
 	if (DOpts.ReaderOverLive && !large) {
+	    int ordinary = !control && !supers;
 	    int result = OvWriterFinish(conn, art,
 		(conn->co_Flags & COF_WASCONTROL) ? (int)(line - art) : artLen,
-		msgid, !control && !supers);
+		msgid, ordinary);
 
 	    zfreeStr(&conn->co_MemPool, &newsgroups);
 	    zfreeStr(&conn->co_MemPool, &xref);
 	    zfreeStr(&conn->co_MemPool, &control);
 	    zfreeStr(&conn->co_MemPool, &supers);
-	    MBFree(&conn->co_ArtBuf);
+	    /* a cancel can need it again: complete() in ovwriter.c */
+	    if (ordinary || result)
+		MBFree(&conn->co_ArtBuf);
 	    if (result)
 		OvArticleDone(conn, msgid, result);
 	    return;
@@ -881,9 +890,9 @@ NNFeedOverview(Connection *conn)
 	     * not wanted, do not offer it again (RFC 3977 section 6.3.2, 437;
 	     * RFC 4644 section 2.5, 439).  A crosspost with a group written
 	     * is taken (235/239).  A group whose over file name is too long
-	     * got no number in pass 1; the numbers given to groups whose data
-	     * file name was too long in pass 2 stay used, and so do those of
-	     * an article whose record would be too long (large).
+	     * got no number in pass 1.  The numbers of groups whose data file
+	     * name was too long in pass 2, and of an article that adding Xref
+	     * made too long, went back where they could (ReturnArticleNo()).
 	     */
 	    const char *why = large ? "headers too large for overview" :
 		"group name too long for overview";
@@ -937,8 +946,9 @@ NNFeedOverview(Connection *conn)
 }
 
 #ifdef SQLITE_READER_ENABLED
-/* The article buffer is gone. Keep only the two IDs and any NoCeM copy
- * on the paused connection until the writer confirms or fails. */
+/* Until the writer confirms or fails, the paused connection keeps only
+ * the two IDs, any NoCeM copy and the article of a cancel. Here that
+ * article is gone too. */
 void
 OvArticleDone(Connection *conn, char *msgid, int result)
 {
@@ -1002,6 +1012,7 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
     const char *rec;
     int recLen;
     int groupLen = strlen(group);
+    int activeOff;
     artno_t activeArtBeg;
     artno_t activeArtEnd;
     int aabegchanged = 0;
@@ -1107,32 +1118,26 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
      * assign article number.  Locate Xref: line if Xref's are enabled
      */
 
+    activeOff = rec - KDBActive->kp_MapBase;	/* a write below can remap */
     activeArtEnd = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL,10);
     activeArtBeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL,10);
     ts = (int)strtoul(KPDBGetField(rec, recLen, "LMTS", NULL, "0"), NULL, 16);
     artNo = 0;
 
     if (xref) {
-	const char *test;
+	const char *number = XrefLocator(xref, group, groupLen);
 
-	for (test = strchr(xref, ' '); test; test = strchr(test, ' ')) {
-	    ++test;
-	    if (strncmp(test, group, groupLen) == 0 && test[groupLen] == ':') {
-		const char *number = test + groupLen + 1;
-		char *end;
-		artno_t parsed;
+	/* A locator is one positive decimal article number, not a prefix. */
+	if (number && *number >= '0' && *number <= '9') {
+	    char *end;
+	    artno_t parsed;
 
-		/* A locator is one positive decimal article number, not a prefix. */
-		if (*number >= '0' && *number <= '9') {
-		    errno = 0;
-		    parsed = strtoll(number, &end, 10);
-		    if (errno != ERANGE && parsed > 0 &&
-			    (*end == ' ' || *end == '\t' || *end == 0)) {
-			artNo = parsed;
-			foundXRef = 1;
-		    }
-		}
-		break;
+	    errno = 0;
+	    parsed = strtoll(number, &end, 10);
+	    if (errno != ERANGE && parsed > 0 &&
+		    (*end == ' ' || *end == '\t' || *end == 0)) {
+		artNo = parsed;
+		foundXRef = 1;
 	    }
 	}
     }
@@ -1162,8 +1167,6 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
 	KPDBUnlock(KDBActive, rec);
 	goto assigned;
     }
-    if (foundXRef == 0)
-	artNo = activeArtEnd + 1;
 
     /*
      * D-334: a group whose over file name is too long for the reader
@@ -1177,6 +1180,18 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
 	return(OVER_SKIPPED_LONG);
     }
 
+    if (!foundXRef) {
+	/*
+	 * D-671: keep the group for the usual refusal, but do not use
+	 * a local number if the record is too large even without Xref.
+	 * NNFeedOverview checks the final size before writing the record.
+	 */
+	if (DOpts.ReaderXOverMode == 1 && artLen > OVER_HMAPSIZE / 2) {
+	    KPDBUnlock(KDBActive, rec);
+	    goto assigned;
+	}
+	artNo = activeArtEnd + 1;
+    }
     if (artNo < 1)
 	artNo = 1;
 
@@ -1219,9 +1234,55 @@ assigned:
 	*pan = an;
 	an->an_GroupName = group;
 	an->an_GroupLen = strlen(group);
+	an->an_ActiveOff = activeOff;
 	an->an_ArtNo = artNo;
     }
     return(0);
+}
+
+/*
+ * ReturnArticleNo() - D-671: group (its pointer in the list an) has no
+ *		       record for the number that AssignArticleNo() gave it.
+ *		       Lower NE by one again: else each new offer of the
+ *		       article takes another number, and the oldest articles
+ *		       fall out of the range of the index.
+ *
+ *	The number stays used, without a record, when another process has
+ *	given a higher one meanwhile, when dexpireover has raised NB above
+ *	it (NE stays at NB - 1 or higher), and in xref-slave mode, where the
+ *	master has given it.  Also when the group's record is no longer
+ *	where it was: the group was removed and made again, and NE can be
+ *	the number of an article of the new one.  (A write that changes the
+ *	length of the record moves it too.  That costs one number.)  LMTS
+ *	keeps the time of the attempt: a later time only makes
+ *	dexpireover -O keep the group longer.
+ */
+static void
+ReturnArticleNo(const ArtNumAss *an, const char *group)
+{
+    const char *rec;
+    int recLen;
+    artno_t artBeg;
+    artno_t artEnd;
+    char name[MAXGNAME + 1];		/* an_GroupName is not terminated */
+    char buf[20];
+
+    while (an != NULL && an->an_GroupName != group)
+	an = an->an_Next;
+    if (an == NULL || an->an_ArtNo < 1 || DOpts.ReaderXRefSlaveHost != NULL)
+	return;
+    snprintf(name, sizeof(name), "%.*s", an->an_GroupLen, an->an_GroupName);
+    if ((rec = KPDBReadRecord(KDBActive, name, KP_LOCK, &recLen)) == NULL)
+	return;
+    artBeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
+    artEnd = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
+    if (rec - KDBActive->kp_MapBase != an->an_ActiveOff ||
+	artEnd != an->an_ArtNo || artBeg > artEnd) {
+	KPDBUnlock(KDBActive, rec);
+	return;
+    }
+    snprintf(buf, sizeof(buf), "%010lld", artEnd - 1);
+    KPDBWrite(KDBActive, name, "NE", buf, KP_UNLOCK);
 }
 
 /*

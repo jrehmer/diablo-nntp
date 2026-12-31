@@ -214,6 +214,10 @@ deleted records out of the dactive.kp database, making it smaller.
 .B \-B bindhost[:port]
 .PP
 Connect from this local address.
+An IPv6 address without brackets is taken as a whole.
+To specify a local port with IPv6, put the address in brackets,
+for example
+.BR "\-B '[2001:db8::5]:8000'" .
 .PP
 .B \-U username, \-u password
 .PP

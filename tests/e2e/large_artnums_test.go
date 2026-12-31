@@ -224,6 +224,73 @@ func TestReaderLargeArtnums(t *testing.T) {
 	}
 }
 
+// D-444: in rfc3977 mode the last number stands for at most one article.
+// Even when that slot is empty, no higher article can take its place.
+func TestReaderListgroupLimit(t *testing.T) {
+	const limit = 2147483647
+	for _, tc := range []struct {
+		name      string
+		nb, first int64
+		low       int64 // first number in the client's view
+		want      []int // article indexes visible in that view
+	}{
+		{"across", limit - 1, limit - 1, limit - 1, []int{0, 1}},
+		{"at", limit, limit, limit, []int{0}},
+		{"above", limit + 2, limit + 2, limit, []int{0}},
+		{"hole", limit, limit + 1, limit, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ls := newLargeSiteNB(t, tc.nb, tc.first, 3, "")
+			check := func(t *testing.T) {
+				c := ls.conn(t)
+				defer c.Close()
+				c.ExpectCmd(203, "XNUMBERING rfc3977")
+				view := &largeSite{first: tc.low, ids: ls.ids}
+				list := func(cmd string, want ...int) {
+					t.Helper()
+					line := c.ExpectCmd(211, "%s", cmd)
+					wantLine := fmt.Sprintf("211 %d %d %d e2e.test list follows", limit-tc.low+1, tc.low, limit)
+					if line != wantLine {
+						t.Errorf("%s: %q, want %q", cmd, line, wantLine)
+					}
+					view.wantNumbers(t, cmd, c.ReadDotLines(), want...)
+				}
+				list("LISTGROUP", tc.want...)
+				list("LISTGROUP e2e.test", tc.want...)
+				list("LISTGROUP e2e.test 1-", tc.want...)
+				list("LISTGROUP e2e.test 1-2147483647", tc.want...)
+				if tc.low < limit {
+					list("LISTGROUP e2e.test 1-2147483646", 0)
+				} else {
+					list("LISTGROUP e2e.test 1-2147483646")
+				}
+				if len(tc.want) == 0 {
+					list("LISTGROUP e2e.test 2147483647-")
+					c.ExpectCmd(423, "STAT 2147483647")
+				} else {
+					last := tc.want[len(tc.want)-1]
+					list("LISTGROUP e2e.test 2147483647-", last)
+					list("LISTGROUP e2e.test 2147483647", last)
+					view.wantStat(t, c, "STAT 2147483647", last)
+					c.ExpectCmd(224, "OVER 1-")
+					view.wantOver(t, "OVER 1-", c.ReadDotLines(), tc.want...)
+				}
+				c.ExpectCmd(203, "XNUMBERING rfc977")
+				c.ExpectCmd(211, "LISTGROUP")
+				ls.wantNumbers(t, "LISTGROUP rfc977", c.ReadDotLines(), 0, 1, 2)
+				c.ExpectCmd(205, "QUIT")
+			}
+			t.Run("native", check)
+			if os.Getenv("E2E_SQLITE_READER") == "1" {
+				ls.s.Proc.Stop()
+				useSnapshot(t, ls.s)
+				startReader(t, ls.s, ls.s.Addr)
+				t.Run("sqlite", check)
+			}
+		})
+	}
+}
+
 // TestReaderLargeArtnumsTop: the articles 2^63-2 and 2^63-1, the last numbers of artno_t. Every
 // list ends with its "." within largeWait. **Fails** on ad439cb5: OVER, XOVER, HDR, XHDR, XPAT
 // and NEWNEWS sent their lines and no "." (the next number after 2^63-1 wrapped negative and the

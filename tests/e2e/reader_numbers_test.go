@@ -324,33 +324,31 @@ func TestReaderHdrTab(t *testing.T) {
 
 // TestReaderFullGroupLowMark (D-635): a group with two articles more than its index has slots (8):
 // the last two have overwritten the first two.
-// Setup: the articles from 1 on, and from 2147483649 on; the same again with one more article, which
-// gets a number and is then refused, as its headers are too large for the overview: the third article
-// stays in the slot of both; and once more with the third article cancelled before that.
+// Setup: the articles from 1 on, and from 2147483649 on; the same again with NE advanced by one
+// to leave a number without a record, so the third article stays in that slot; and once more
+// with the third article cancelled before the gap.
 // Input: GROUP, LISTGROUP, OVER 1- and STAT without a number, of the low mark and of the number
 // below it; STAT of the low mark with XNUMBERING window; in the groups above 2147483647 OVER 1- with
 // XNUMBERING rfc3977 too, where the low mark is the only article that the client can read. Then
 // OVER, HDR and XOVER below the low mark, and up to it and without a range once one more article
-// has come, which takes the slot of the current one, or with only the refused article that of the
-// one after it.
+// has come, which takes the slot of the current one, or with only the gap that of the one after it.
 // Expected: the articles that are there, and the low mark is the first of them. doverstore-export
 // writes the same one (wantExportedLow). OVER and HDR answer 423, or 420 without a range, where no
 // article is left, XOVER an empty list (D-669). An article that is still in its slot is listed.
-// **Fails** without the fix: without the refused article GROUP counts from the second article on,
+// **Fails** without the fix: without the gap GROUP counts from the second article on,
 // and STAT and OVER of that number find nothing. Without the one of D-669 OVER and HDR give an empty
 // list too.
 func TestReaderFullGroupLowMark(t *testing.T) {
 	const slots, n = 8, 10
 	for _, tc := range []struct {
 		first     int64
-		refused   int
+		gap       int
 		cancelled int
 	}{{1, 0, 0}, {1, 1, 0}, {1, 1, 1}, {2147483649, 0, 0}, {2147483649, 1, 0}, {2147483649, 1, 1}} {
-		first, refused, low := tc.first, tc.refused, n-slots+tc.cancelled
-		t.Run(fmt.Sprintf("%d_refused_%d_cancelled_%d", first, refused, tc.cancelled), func(t *testing.T) {
+		first, gap, low := tc.first, tc.gap, n-slots+tc.cancelled
+		t.Run(fmt.Sprintf("%d_gap_%d_cancelled_%d", first, gap, tc.cancelled), func(t *testing.T) {
 			st, spool := spoolStore(t)
-			s := NewReaderSite(t, ReaderOptions{Spool: spool, Files: map[string]string{"dexpire.ctl": fmt.Sprintf("*:x30:a%d\n", slots)},
-				Config: map[string]string{"readermaxartsize": "10m"}})
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Files: map[string]string{"dexpire.ctl": fmt.Sprintf("*:x30:a%d\n", slots)}})
 			s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "="+strconv.FormatInt(first-1, 10))
 			s.Run(t, "dgrpctl", "adjust", "e2e.test", "NB", "="+strconv.FormatInt(first, 10))
 			ls := &largeSite{s: s, first: first}
@@ -369,19 +367,14 @@ func TestReaderFullGroupLowMark(t *testing.T) {
 					t.Fatalf("cancel of the third article: %v\n%s", err, out)
 				}
 			}
-			if refused > 0 {
-				p := s.dialFrom(t, PeerIP)
-				id := msgID(t)
-				p.ExpectCmd(335, "IHAVE %s", id)
-				p.MustSend(client.Stuff(append([]string{"X-Long: " + numberedLine(524288)}, newArticle(id, "e2e.test", "refused", "body")...)))
-				p.ExpectStatus(437, "IHAVE with headers too large for the overview")
-				p.ExpectCmd(205, "QUIT")
+			if gap > 0 {
+				s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "+1")
 			}
-			largeGroupHigh(t, s, ls.no(n-1+refused))
+			largeGroupHigh(t, s, ls.no(n-1+gap))
 
 			c := ls.conn(t)
 			defer c.Close()
-			group := fmt.Sprintf("211 %d %d %d e2e.test", n+refused-low, ls.no(low), ls.no(n-1+refused))
+			group := fmt.Sprintf("211 %d %d %d e2e.test", n+gap-low, ls.no(low), ls.no(n-1+gap))
 			if _, line := c.Cmd("GROUP e2e.test"); line != group {
 				t.Errorf("GROUP e2e.test: %q, want %q", line, group)
 			}
@@ -428,9 +421,9 @@ func TestReaderFullGroupLowMark(t *testing.T) {
 			none(423, fmt.Sprintf("1-%d", ls.no(low-1)))
 			c.ExpectCmd(211, "GROUP e2e.test")
 			feedReader(t, s, st, "e2e.test", newArticle(msgID(t), "e2e.test", subjectOf(n), "body"))
-			largeGroupHigh(t, s, ls.no(n+refused))
+			largeGroupHigh(t, s, ls.no(n+gap))
 			upto := fmt.Sprintf("1-%d", ls.no(low))
-			if tc.cancelled == refused {
+			if tc.cancelled == gap {
 				none(423, upto)
 				none(420, "")
 			} else {

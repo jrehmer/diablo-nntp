@@ -127,6 +127,7 @@ typedef struct Group {
     artno_t	gr_EndNo;
     artno_t	gr_GapThrough;	/* highest known old receipt in this run */
     artno_t	gr_CheckedStart; /* floor of the prefix checked in this run */
+    int		gr_DryMaxArts;	/* index capacity after a simulated resize */
     int		gr_CTS;
     int		gr_LMTS;
     int		gr_Iter;
@@ -827,6 +828,15 @@ expiredReceiptNo(const OverArt *oa)
 	   (-1 - oa->oa_Lines));
 }
 
+static void
+markExpired(OverArt *oa, artno_t receipt)
+{
+    if (OA_ARTVALID(oa))
+	oa->oa_ArtNo = -2;
+    if (receipt > 0)
+	tagReceipt(oa, receipt);
+}
+
 /*
  * expireOverArt() - mark a live slot expired or tag a cancellation or
  * legacy expiry, if it still holds the complete row we checked. The
@@ -842,6 +852,11 @@ expireOverArt(int fd, off_t pos, OverArt *snapshot, artno_t receipt)
     OverArt cur;
     int marked = 0;
 
+    /* In a dry run only the local copy used by stepExpiredPrefix changes. */
+    if (!ForReal) {
+	markExpired(snapshot, receipt);
+	return(1);
+    }
     if (hflock(fd, 0, XLOCK_EX) < 0) {
 	printf("overview lock failed: %s\n", strerror(errno));
 	return(0);
@@ -849,10 +864,7 @@ expireOverArt(int fd, off_t pos, OverArt *snapshot, artno_t receipt)
     if (pread(fd, &cur, sizeof(cur), pos) != sizeof(cur)) {
 	printf("overview read failed: %s\n", strerror(errno));
     } else if (memcmp(&cur, snapshot, sizeof(cur)) == 0) {
-	if (OA_ARTVALID(&cur))
-	    cur.oa_ArtNo = -2;
-	if (receipt > 0)
-	    tagReceipt(&cur, receipt);
+	markExpired(&cur, receipt);
 	if (lseek(fd, pos, SEEK_SET) != pos ||
 	    WriteAll(fd, &cur, sizeof(OverArt)) < 0)
 	    printf("overview write failed: %s\n", strerror(errno));
@@ -1022,6 +1034,17 @@ advancePastExpired(int fd, const OverHead *oh, const Group *group,
 	    (ssize_t)(count * sizeof(slots[0])))
 	    return(-1);
 	for (i = 0; i < count; ++i, ++*begin) {
+	    /* With -n use the prefix as of the index scan. Its slots
+	     * still look live on disk, even those due for expiry. */
+	    if (!ForReal && group->gr_CheckedStart > 0 &&
+		*begin >= group->gr_CheckedStart && *begin < group->gr_StartNo)
+		continue;
+	    /* A larger index starts empty below the copied range.  An
+	     * old slot there cannot fill a gap, but a recent gap must
+	     * still wait for an old receipt above it. */
+	    if (!ForReal && group->gr_DryMaxArts > oh->oh_MaxArts &&
+		*begin < group->gr_CheckedStart && *begin < group->gr_GapThrough)
+		continue;
 	    /* Protect a slot that became live since the expiry pass. Below
 	     * the checked interval only a proven old higher receipt lets
 	     * us pass a missing number. */
@@ -2593,7 +2616,8 @@ again:
 	 * check to see if we might want to compress this file; the per-file
 	 * lines only with -v or -n (VerboseOpt is -1 without them)
 	 */
-	if (CompressDataOpt && strcmp(path + strlen(path) - 3, ".gz")) {
+	if (CompressDataOpt && (ForReal || !stale) &&
+	    strcmp(path + strlen(path) - 3, ".gz")) {
 	    OverExpire save;
 	    /*
 	     * -R replaces the data files under the exclusive lock of the index
@@ -2771,7 +2795,7 @@ static int
 dataFileStale(Group *group, artno_t artBase, const char *path, int *dataEntries,
 		int removeFile)
 {
-    int fd, dataFd = -1, recLen, de, r = -1;
+    int fd, dataFd = -1, recLen, de, maxArts, r = -1;
     struct stat opened;
     OverHead oh;
     const char *rec;
@@ -2807,8 +2831,14 @@ dataFileStale(Group *group, artno_t artBase, const char *path, int *dataEntries,
     begin = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
     end = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
     group->gr_EndNo = end;
-    if (end >= begin && (unsigned long long)end - begin >= (unsigned int)oh.oh_MaxArts)
-	begin = end - oh.oh_MaxArts + 1;
+
+    /* With -n use the new capacity for the range, but keep the old
+     * one in oh for slot reads from the index still on disk. */
+    maxArts = oh.oh_MaxArts;
+    if (!ForReal && group->gr_DryMaxArts > 0)
+	maxArts = group->gr_DryMaxArts;
+    if (end >= begin && (unsigned long long)end - begin >= (unsigned int)maxArts)
+	begin = end - maxArts + 1;
 
     if (!removeFile) {
 	/* Keep the full-prefix check for the shared-name exception. */
@@ -3481,7 +3511,7 @@ slotReceiptNo(ReceiptScan *scan, const OverArt *oa, long long index)
 static void
 saveMarker(ReceiptScan *scan, int fd, long long index, OverArt *oa)
 {
-    if (ForReal && (oa->oa_ArtNo == -1 || oa->oa_ArtNo == -2) &&
+    if ((oa->oa_ArtNo == -1 || oa->oa_ArtNo == -2) &&
 	oa->oa_Lines >= 0 && oa->oa_Bytes >= 0) {
 	artno_t no = slotReceiptNo(scan, oa, index);
 
@@ -3612,9 +3642,8 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
 		    (dt > expireSecs || dt < -(60 * 60 * 24))
 		) {
 		    expiredart = 1;
-		    if (ForReal)
-			marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
-					     &snapshot, slotReceiptNo(&scan, oa, i));
+		    marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
+					    &snapshot, slotReceiptNo(&scan, oa, i));
 		    ++count;
 		}
 
@@ -3722,9 +3751,8 @@ ExpireBySpool(Group *group, int fd, OverHead *oh)
 		 */
 		if ((HistoryLookupByHash(dh, &dh_lookup) == -1) ||
 						H_EXPIRED(dh_lookup.exp)) {
-		    if (ForReal)
-			marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
-					     &snapshot, slotReceiptNo(&scan, oa, i));
+		    marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
+					    &snapshot, slotReceiptNo(&scan, oa, i));
 		    ++count;
 		}
 	    }
@@ -3829,9 +3857,8 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
 		    ((expireSecs > 0) && 
 		     (dt > expireSecs || dt < -(60 * 60 * 24)))
 		) {
-		    if (ForReal)
-			marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
-					     &snapshot, slotReceiptNo(&scan, oa, i));
+		    marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
+					    &snapshot, slotReceiptNo(&scan, oa, i));
 		    ++count;
 		}
 	    }
@@ -3863,6 +3890,15 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
 	);
     }
     xunmap((void *)oaBase, n * sizeof(OverArt));
+}
+
+/* -R removes the originals next: a crash must find the new files' data on disk */
+static int
+syncClose(int fd)
+{
+    int r = fsync(fd);
+
+    return((close(fd) < 0) ? -1 : r);
 }
 
 /*
@@ -4263,7 +4299,7 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 		ok = 0;
 	    if (x64write(ovFd, oaBaseNew, n*sizeof(OverArt)) != n*sizeof(OverArt))
 		ok = 0;
-	    if (close(ovFd) < 0)
+	    if (syncClose(ovFd) < 0)
 		ok = 0;
 	    if (ok == 0)
 		printf("Rewrite of %s over. file failed, group left as it was\n",
@@ -4504,7 +4540,7 @@ rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverAr
 	if (VerboseOpt > 2)
 	    printf("End of rewrite: %s\n", group->gr_GroupName);
 	if (fc != NULL && fc->fc_Fd != -1) {
-	    if (close(fc->fc_Fd) < 0) {
+	    if (syncClose(fc->fc_Fd) < 0) {
 		printf("Error writing data file of %s: %s\n",
 				group->gr_GroupName, strerror(errno));
 		failed = 1;
@@ -4537,7 +4573,7 @@ rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverAr
     if (fc->fc_ArtBase != newArtBase || fc->fc_Fd == -1) {
 	char path[PATH_MAX];
 
-	if (fc->fc_Fd != -1 && close(fc->fc_Fd) < 0) {
+	if (fc->fc_Fd != -1 && syncClose(fc->fc_Fd) < 0) {
 	    printf("Error writing data file of %s: %s\n",
 				group->gr_GroupName, strerror(errno));
 	    failed = 1;
@@ -4940,6 +4976,8 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 	return(-1);
     }
     *fdl = replaced && rewriteFd != NULL;
+    if (!ForReal)
+	group->gr_DryMaxArts = newSize;
     ++ResizedGroups;
 
     if (VerboseOpt && oldSize != newSize) {
@@ -4978,7 +5016,10 @@ ReadDExpOverList(void)
 	logit(LOG_ERR, "dexpover list path too long");
 	return;
     }
-    rename(PatDbExpand(DExpireOverListPat), path);
+    if (ForReal)
+	rename(PatDbExpand(DExpireOverListPat), path);
+    else if (access(PatDbExpand(DExpireOverListPat), F_OK) == 0)
+	path[strlen(path) - 4] = 0;	/* -n: the new list, where it is */
     DExpOverList = fopen(path, "r");
 
     if(DExpOverList == NULL) return;

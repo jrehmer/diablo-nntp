@@ -419,17 +419,16 @@ func TestDnewslinkIhaveTryAgainLaterRealtime(t *testing.T) {
 				t.Errorf("the log of the realtime dnewslink has no %q", want)
 			}
 
-			// The batch run: the peer takes the even articles again (a real one would refuse
-			// them, 435), so only the odd ones are checked.
+			// The batch run offers only the odd articles: the lines of the even ones, which the
+			// peer has taken, are marked (D-757).
 			p.takeAll()
 			laterRun(t, s, p, "rt")
-			p.mu.Lock()
-			for i := 1; i <= total; i += 2 {
-				if n := p.taken[laterID(i)]; n != 1 {
-					t.Errorf("after the batch run article %d was taken %d times, want 1", i, n)
+			p.check(t, "batch run", total, func(i int) (int, int) {
+				if i%2 == 0 {
+					return 1, 1
 				}
-			}
-			p.mu.Unlock()
+				return 3, 1
+			})
 			laterGone(t, s, "rt.S00000")
 		})
 	}
