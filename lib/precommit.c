@@ -164,7 +164,7 @@ PreCommit(const char *msgid, int flags)
 		write(PCFd, &npc, sizeof(npc));
 #endif
 	    }
-	} else if (pc->pc_Hash.h1 == hv.h1 && 
+	} else if (pc->pc_Hash.h1 == hv.h1 &&
 	    pc->pc_Hash.h2 == hv.h2 &&
 	    dt >= 0 && 
 	    ((dt < PCExpire && pc->pc_Pid != PCPid) ||
