@@ -659,6 +659,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-738](#d-738-with-a-dontstore-metaspool-the-result-of-the-history-write-is-ignored) | Low | With a dontstore metaspool the result of the history write is ignored | fixed (this PR) |
 | [D-739](#d-739-a-session-that-loses-the-main-process-can-cut-off-its-last-article) | Low | A session that loses the main process can cut off its last article | fixed (this PR) |
 | [D-741](#d-741-a-command-sent-early-changes-the-ratelimit-of-the-reply-before-it) | Low | A command sent early changes the ratelimit of the reply before it | fixed (this PR) |
+| [D-747](#d-747-diablo-does-not-raise-a-low-soft-limit-of-open-files) | Low | diablo does not raise a low soft limit of open files | fixed (this PR) |
 | [D-711](#d-711-spamalias-in-groupdef-global-does-nothing) | Low | spamalias in groupdef GLOBAL does nothing | fixed (this PR) |
 | [D-712](#d-712-a-second-arttypes-line-in-a-label-or-groupdef-is-dropped-without-a-message) | Low | A second arttypes line in a label or groupdef is dropped without a message | fixed (this PR) |
 | [D-713](#d-713-noprecomreject-turns-the-refusal-of-precommit-hits-on) | Low | noprecomreject turns the refusal of precommit hits on | fixed (this PR) |
@@ -3903,7 +3904,7 @@ Test: `TestOverviewRewriteExpiresBeforeLock`, `TestOverviewRewriteKeepsLateArtic
 `dexpire -o` writes the hashes of expired articles to `dexpover.dat`, each only once. `dexpireover -o` renamed this list to `dexpover.dat.bak` before it had applied it (`ReadDExpOverList()`, `util/dexpireover.c:4981` at main d89f4fc52), also with `-n`, and the next run renamed the newer list over it.
 Triggering input: `dexpireover -o -n`, or a run with `-o` that is stopped. Who: the admin. Effect: the articles of that list stay in the overview, though they are gone from the spool, until their age reaches the `x` value of dexpire.ctl. Crash: none. Effort: S.
 Partly fixed (this PR): `-n` renames nothing. It reads the list that a real run would read. Test: `TestDexpireoverDryRunKeepsList` (`tests/e2e/deeprev_dexpire_dryrun_list_test.go`).
-Left open: a run that is stopped, or that could not expire a group (its index locked for longer than `-l`, a failed resize without `-R`, a read or write error) or read the list, exits with 0 in most of these cases, and the next run renames the newer list over the `.bak`. When the renaming of the list fails, a real run reads the old `.bak` without a word, while the dry run counts the new list. What a `dexpire -o` that still runs writes after `dexpireover` has read the list is lost. The cases were found by jesse/chatgpt-1 and jesse/cc-1 in the review of #805.
+Left open: a run that is stopped, or that could not expire a group (its index locked for longer than `-l`, a failed resize without `-R`, or with `-R` for an index that is to grow, a read or write error) or read the list, exits with 0 in most of these cases, and the next run renames the newer list over the `.bak`. When the renaming of the list fails, a real run reads the old `.bak` without a word, while the dry run counts the new list. What a `dexpire -o` that still runs writes after `dexpireover` has read the list is lost. The cases were found by jesse/chatgpt-1 and jesse/cc-1 in the review of #805.
 Plan: a run applies one list, the `.bak`, and removes it only when all groups were expired; a list that fails twice is kept for the admin under a name that is free (`dexpover.dat.failed`), never over an older one. The man page then has to say that `-w` can replace a `.bak`. Then also: make the path of the list absolute before the change of directory, look at two runs at the same time, and use a larger hash table (16 million entries took ten minutes to load). The pass over the data files waits for the lock of an index without a limit, so `-l` does not help there.
 
 ### D-721 dexpireover -R removes the old overview files before the new ones are on the disk
@@ -3928,7 +3929,7 @@ Test: `TestReservedIDFilteredOffer` (`tests/e2e/feeder_reserved_ids_test.go`).
 ### D-737 An article that ends in the middle keeps its Message-ID reserved
 When the connection ended before the end of an article, `LoadArticle()` (`util/diablo.c:4719` at main d89f4fc52) refused it, and the reservation of its CHECK or IHAVE stayed.
 Triggering input: a connection that ends in the middle of an article. Who: any peer. Effect: until the reservation runs out, other connections are told to try again, or are refused, although the article has not arrived. Crash: none. Effort: S.
-Fixed (this PR): the reservation is given free, but not one that another connection holds. `PreCommit()` with `PC_DELCOMM` (`lib/precommit.c`) now frees only a reservation of the connection that calls it, and no entry of an article in the history. This holds for every article that `LoadArticle()` refuses. Before, a refused TAKETHIS without a CHECK took away the reservation of another connection.
+Fixed (this PR): the reservation is given free, but not one that another connection holds. `PreCommit()` with `PC_DELCOMM` (`lib/precommit.c`) now frees only a reservation of the connection that calls it, and no live reservation of another one or live entry of an article in the history. (One that has run out can be cleared; it no longer blocks a CHECK.) This holds for every article that `LoadArticle()` refuses. Before, a refused TAKETHIS without a CHECK took away the reservation of another connection.
 Test: `TestReservedIDArticleIncomplete`, `TestReservedIDOfAnotherConnection` and `TestReservedIDSameSlot` (`tests/e2e/feeder_reserved_ids_test.go`), `TestPrecommitDelcommLeavesOtherSlot` (`tests/e2e/history_batch2_test.go`).
 
 ### D-738 With a dontstore metaspool the result of the history write is ignored
@@ -3950,6 +3951,12 @@ Triggering input: ARTICLE and a second command sent together, with a `ratelimit`
 Fixed (this PR): with a `ratelimit` that is not the same for all commands, the next command is read when the queued article or list is written.
 Left open: replies of the class `other`, also the text of HELP and CAPABILITIES, do not hold the next command back, and their rest can go out at its limit. Found by jesse/chatgpt-1 in the review of #813.
 Test: `TestReaderRateLimitPipelined` and `TestReaderRateLimitReloadNoSpin` (`tests/e2e/reader_bytelimit_test.go`).
+
+### D-747 diablo does not raise a low soft limit of open files
+The main process of `diablo` holds a pipe for each session, but took the soft limit of open files as it was, also when the hard limit allows more. `dreaderd` raises it at the start (`DnsQInitLimits()` in `dreaderd/main.c`).
+Triggering input: a start with a low soft limit, and more connections than it allows. Who: any peers. Effect: further connections are closed without a reply, with `pipe() failed` in the log. Crash: none. Effort: S.
+Fixed (this PR): `diablo` raises the soft limit to the hard limit, but not past what `select()` takes: 1024 on Linux, so nothing changes there with the usual soft limit of 1024.
+Test: `TestFeederRaisesDescriptorLimit` (`tests/e2e/feeder_nofile_test.go`).
 
 ### D-711 spamalias in groupdef GLOBAL does nothing
 `samples/dnewsfeeds` shows `spamalias` in a groupdef GLOBAL. Such a groupdef is reached only through the implicit groupref to GLOBAL that `LoadNewsFeed()` (`lib/newsfeed.c:1551` at main d89f4fc52) puts into the lists of each label, and the `spamalias` list did not get it. Nothing was matched, unless a label had an explicit `groupref GLOBAL`, and no message said so.
