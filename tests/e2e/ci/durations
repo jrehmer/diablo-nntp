@@ -374,6 +374,8 @@ TestDexpirecacheReplace 0.15
 TestDexpireMaxsizeSpooldirs 10.40
 TestDexpireMaxsizeSpooldirsOwnSize 0.02
 TestDexpireoverBadMaxArts 0.04
+TestDexpireoverBusyGroup 1.30
+TestDexpireoverIndexInUse 10.00
 TestDexpireoverCompressionFailure 0.07
 TestDexpireoverCrcDataEntries 0.05
 TestDexpireoverCrcHashCollision 0.15

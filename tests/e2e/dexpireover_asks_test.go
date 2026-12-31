@@ -1,0 +1,207 @@
+package e2e
+
+// dexpireover asks dreaderd for a group it cannot lock (D-762): lockIndexAlone() in
+// util/dexpireover.c, YieldOverCache() in dreaderd/group.c.
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/go-while/nntp-testkit/client"
+)
+
+// indexLock is a lock at an offset of an over.* index (OVLOCK_ASK is 8), as hflock() takes it.
+func indexLock(f *os.File, cmd int, typ int16, offset int64) (syscall.Flock_t, error) {
+	lk := syscall.Flock_t{Type: typ, Start: offset, Len: 4}
+	err := syscall.FcntlFlock(f.Fd(), cmd, &lk)
+	return lk, err
+}
+
+// indexAsked tells whether a dexpireover waits for the index and asks dreaderd for it.
+func indexAsked(t *testing.T, f *os.File) bool {
+	t.Helper()
+	lk, err := indexLock(f, syscall.F_GETLK, syscall.F_WRLCK, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lk.Type != syscall.F_UNLCK
+}
+
+// holdIndex opens an index and locks it, as a program does that uses the group.
+func holdIndex(t *testing.T, path string) *os.File {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	if _, err := indexLock(f, syscall.F_SETLK, syscall.F_RDLCK, 4); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// askFeed sends an article to e2e.test and returns the time it took.
+func askFeed(p *client.Conn, id string) (time.Duration, error) {
+	start := time.Now()
+	if code, line := p.Cmd("IHAVE %s", id); code != 335 {
+		return 0, errors.New(line)
+	}
+	p.MustSend(client.Stuff(newArticle(id, "e2e.test", "busy group", "body")))
+	code, line, err := p.ReadStatus()
+	if err == nil && code != 235 {
+		err = errors.New(line)
+	}
+	return time.Since(start), err
+}
+
+// TestDexpireoverBusyGroup: two feed processes get articles for a group all the time and a
+// client reads it. dexpireover resizes its index (-s) and rewrites it (-R), and every article
+// that was accepted is in the overview. Before, dreaderd kept the group open, and dexpireover
+// left it out.
+func TestDexpireoverBusyGroup(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Files: map[string]string{"dexpire.ctl": "*:x30:a4096:i4096:j4096\n"}})
+	stop := make(chan struct{})
+	var feeds sync.WaitGroup
+	var fed atomic.Int64
+	for i := range 4 {
+		p := s.dialFrom(t, PeerIP)
+		feeds.Add(1)
+		go func() {
+			defer feeds.Done()
+			for n := 0; ; n++ {
+				select {
+				case <-stop:
+					return
+				case <-time.After(20 * time.Millisecond):
+				}
+				if _, err := askFeed(p, fmt.Sprintf("<busy.%d.%d@e2e.test>", i, n)); err != nil {
+					t.Errorf("article %d of feed %d: %v", n, i, err)
+					return
+				}
+				fed.Add(1)
+			}
+		}()
+	}
+	reader := s.Reader(t)
+	feeds.Add(1)
+	go func() {
+		defer feeds.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+			if code, line := reader.Cmd("GROUP e2e.test"); code != 211 {
+				t.Errorf("GROUP: %s", line)
+				return
+			}
+		}
+	}()
+	expiryEventually(30, func() bool { return fed.Load() > 40 })
+
+	s.WriteFile(t, "dexpire.ctl", "*:x30:a8192:i8192:j8192\n")
+	out, err := s.TryRun("dexpireover", "-s", "-v", "-l20")
+	if err != nil || !strings.Contains(out, "resized maxArts from 4096 to 8192 grp=e2e.test") {
+		t.Errorf("dexpireover -s: %v\n%s", err, out)
+	}
+	out, err = s.TryRun("dexpireover", "-R", "-v", "-l20")
+	if err != nil || !strings.Contains(out, "Rebuilt ") {
+		t.Errorf("dexpireover -R: %v\n%s", err, out)
+	}
+	close(stop)
+	feeds.Wait()
+
+	c := s.Reader(t)
+	c.ExpectCmd(211, "GROUP e2e.test")
+	c.ExpectCmd(224, "OVER 1-")
+	if got := int64(len(c.ReadDotLines())); got != fed.Load() {
+		t.Errorf("OVER lists %d articles, %d were accepted", got, fed.Load())
+	}
+}
+
+// TestDexpireoverIndexInUse: another program (here the test) has the index of a group open, as
+// dcancel or a dreaderd of an older version. dreaderd goes on meanwhile. dexpireover waits once
+// for the group, says how many groups it left out and ends with exit status 1, also with -v0
+// and with -p. A dexpireover that is killed while it waits leaves no lock.
+func TestDexpireoverIndexInUse(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool})
+	p := s.dialFrom(t, PeerIP)
+	n := 0
+	feed := func() {
+		t.Helper()
+		n++
+		if took, err := askFeed(p, fmt.Sprintf("<inuse.%d@e2e.test>", n)); err != nil || took > 3*time.Second {
+			t.Errorf("article %d: %v, %v; dreaderd must not wait for dexpireover", n, took, err)
+		}
+	}
+	feed()
+	index := holdIndex(t, overFile(t, s, "e2e.test"))
+	asked := func() bool { return indexAsked(t, index) }
+	// start runs dexpireover and returns when it asks for the group
+	start := func(args ...string) (*exec.Cmd, *strings.Builder) {
+		t.Helper()
+		cmd := exec.Command(filepath.Join(s.Bin, "dexpireover"), args...)
+		cmd.Dir, cmd.Env = s.Dir, append(os.Environ(), s.Env...)
+		out := new(strings.Builder)
+		cmd.Stdout, cmd.Stderr = out, out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if !expiryEventually(30, asked) {
+			cmd.Process.Kill()
+			cmd.Wait()
+			t.Fatalf("dexpireover %v does not ask for the group:\n%s", args, out)
+		}
+		return cmd, out
+	}
+
+	cmd, _ := start("-R", "-l600")
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		feed()
+	}
+	cmd.Process.Kill()
+	cmd.Wait()
+	if asked() {
+		t.Error("the lock of a killed dexpireover is still there")
+	}
+
+	for _, args := range [][]string{{"-R", "-v", "-l4"}, {"-R", "-v0", "-l1"}, {"-R", "-p2", "-l1"}} {
+		begin := time.Now()
+		cmd, out := start(args...)
+		feed()
+		err := cmd.Wait()
+		if cmd.ProcessState.ExitCode() != 1 || !strings.Contains(out.String(), "\n1 group(s) left out, index in use") ||
+			strings.Contains(out.String(), "did not") {
+			t.Errorf("dexpireover %v: %v, want exit status 1 and one group left out\n%s", args, err, out)
+		}
+		if took := time.Since(begin); args[2] == "-l4" && took >= 8*time.Second {
+			t.Errorf("dexpireover %v took %v: it waited twice for one group", args, took)
+		}
+	}
+
+	if _, err := indexLock(index, syscall.F_SETLK, syscall.F_UNLCK, 4); err != nil {
+		t.Fatal(err)
+	}
+	feed()
+	if out := s.Run(t, "dexpireover", "-R", "-v"); !strings.Contains(out, "Rebuilt ") {
+		t.Errorf("dexpireover -R after the index was closed:\n%s", out)
+	}
+	feed()
+	line, over := expiryOver(t, s, "e2e.test", 1, n)
+	if len(over) != n {
+		t.Errorf("%q: %d of %d articles in OVER", line, len(over), n)
+	}
+}

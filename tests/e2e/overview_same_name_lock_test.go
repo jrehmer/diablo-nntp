@@ -57,12 +57,16 @@ func sameNameSite(t *testing.T, c sameNameCase) (s *Site, openB func(f func())) 
 	}
 }
 
-// sameNameRewrite runs dexpireover -a -R while dreaderd has the index of a group open. When
-// dreaderd holds its lock, dexpireover gives up after a second ("file in use"); when dreaderd
-// has closed the group by itself before that, the group is rewritten. Both are right.
+// sameNameRewrite runs dexpireover -a -R while dreaderd has the index of a group open. dreaderd
+// closes the group for it (D-762) and the group is rewritten, or dexpireover gives up after a
+// second ("file in use", exit status 1). Both are right.
 func sameNameRewrite(t *testing.T, s *Site) {
 	t.Helper()
-	t.Logf("dexpireover -a -R -l1 -v:\n%s", s.Run(t, "dexpireover", "-a", "-R", "-l1", "-v"))
+	out, err := s.TryRun("dexpireover", "-a", "-R", "-l1", "-v")
+	if err != nil && !strings.Contains(out, "left out, index in use") {
+		t.Fatalf("dexpireover -a -R -l1 -v: %v\n%s", err, out)
+	}
+	t.Logf("dexpireover -a -R -l1 -v:\n%s", out)
 }
 
 // TestOverviewSameNameFeed (D-613): the feed process has the overview index of group A open and
