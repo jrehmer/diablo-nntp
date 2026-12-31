@@ -2602,6 +2602,8 @@ DoSession(int fd, int count)
 #endif  /* DO_PCOMMIT_POSTCACHE */
 #if USE_OFFER_FILTER
 	    } else if (OfferIsFiltered(HLabel, msgid)) {
+		/* reserved just above: give it free for the other connections */
+		(void)PreCommit(msgid, PC_DELCOMM);
 		xfprintf(fo, "435 %s Unwanted\r\n", ReplyEcho(msgidbuf));
 		DoArtStats(STATS_REFUSED, STATS_REF_BADMSGID, 0);
 #endif  /* USE_OFFER_FILTER */
@@ -2725,6 +2727,8 @@ DoSession(int fd, int count)
 #endif  /* DO_PCOMMIT_POSTCACHE */
 #if USE_OFFER_FILTER
 	    } else if (OfferIsFiltered(HLabel, msgid)) {
+		/* reserved just above: give it free for the other connections */
+		(void)PreCommit(msgid, PC_DELCOMM);
 		xfprintf(fo, "438 %s Unwanted\r\n", ReplyEcho(msgidbuf));
 		DoArtStats(STATS_REFUSED, STATS_REF_BADMSGID, 0);
 #endif  /* USE_OFFER_FILTER */
@@ -4788,6 +4792,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		DEBUGLOG(msgid, "PostDuplicate2");
 		SETREJECT("PostDuplicate2");
 	    } else if (artError & LAERR_ARTINCOMPL) {
+		/* our CHECK or IHAVE reservation, not another connection's */
+		(void)PreCommit(msgid, PC_DELCOMM);
 		DoArtStats(STATS_REJECTED, STATS_REJ_ARTINCOMPL, size);
 		DEBUGLOG(msgid, "ArtIncomplete");
 		SETREJECT("ArtIncomplete");
@@ -5027,9 +5033,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	    }
 
 	    rhist = HistoryAdd(msgid, &h);
-	    (void)PreCommit(msgid, PC_POSTCOMM);
+	    /* postcommit only what the history has: it is refused for that */
+	    if (rhist == RCOK || rhist == RCALREADY)
+		(void)PreCommit(msgid, PC_POSTCOMM);
 
-	    if (artFd == -1) {
+	    if (artFd == -1 && rhist == RCOK) {
 		SETREJECT("DontStore");
 		LogIncoming("%s + %s %s", HLabel, msgid, rejBuf);
 	    } else if (rhist == RCOK) {
@@ -5069,8 +5077,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 					headerOnly ? -1 : artLines,
 					tbSize, tbAlt, cSize) < 0) {
 		    /*
-		     * If we lose our pipe, exit immediately.
+		     * If we lose our pipe, exit immediately.  The article is
+		     * in the history: note the size, else the close can cut
+		     * it off.
 		     */
+		    ArticleFileSetSize(artFd);
 		    ArticleFileCloseAll();
 		    LogSession();
 		    ClosePathLog(1);

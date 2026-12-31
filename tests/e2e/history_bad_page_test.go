@@ -92,6 +92,11 @@ func TestHistoryBadPage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true})
 			hist := tableHistory(t, s)
+			// an empty directory in the spool: dexpire leaves the records of a
+			// spool object without any directory as they are (D-675)
+			if err := os.Mkdir(filepath.Join(s.Dir, "spool", "news", "D.00000001"), 0755); err != nil {
+				t.Fatal(err)
+			}
 			read := func() []byte {
 				b, err := os.ReadFile(hist)
 				if err != nil {

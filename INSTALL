@@ -276,6 +276,8 @@ an existing one:
 	three setups; copy the one that matches over the defaults and
 	edit it.  On a feeder+reader machine the feeder listens on port
 	120 and the reader on 119 (see samples/feeder+reader/README).
+	/news/samples/archive has the changes to feeder+reader for an
+	archive that keeps all articles.
 
 	(1): The dsyncgroups program can be used to generate an initial
 	  dactive.kp database, see the manual page for dsyncgroups.

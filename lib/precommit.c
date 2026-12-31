@@ -162,15 +162,12 @@ PreCommit(const char *msgid, int flags)
 	    else
 		r = -2;
 	    /*
-	     * If we are removing from precommit, then set pid to 0
-	     * This stops any future cache hits for the Message-ID
-	     * We don't care about the return code
+	     * PC_DELCOMM gives only our own reservation free (below).  This
+	     * one is another connection's, which still has the article to
+	     * send, or a postcommit entry: the article is in the history.
 	     */
-	    if (flags & PC_DELCOMM) {
-		pc->pc_Time = 0;
-		pc->pc_Pid = 0;
+	    if (flags & PC_DELCOMM)
 		r = 0;
-	    }
 #if USE_PCOMMIT_RW_MAP && DO_PCOMMIT_POSTCACHE
 	    if ((flags & PC_POSTCOMM) && pc->pc_Pid != (pid_t)-1) {
 		pc->pc_Pid = (pid_t)-1;
