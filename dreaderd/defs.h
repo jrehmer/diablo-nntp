@@ -901,6 +901,7 @@ typedef struct OverInfo {
     struct OverInfo *ov_LruPrev;	/* more recently used		*/
     struct OverInfo *ov_LruNext;	/* less recently used		*/
     int		ov_Refs;
+    int		ov_Asked;	/* dexpireover waits for it (OVLOCK_ASK) */
     char        *ov_Group;
     int         ov_MaxArts;     /* maximum number of articles in group  */
     OverData	*ov_HData;	/* hdata file reference linked list	*/

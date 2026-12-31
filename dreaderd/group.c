@@ -83,6 +83,7 @@ gzHeaderLen(const unsigned char *p, size_t n)
 
 Prototype void NNFeedOverview(Connection *conn);
 Prototype void FlushOverCache(void);
+Prototype int YieldOverCache(void);
 Prototype int OverCacheLimit(void);
 Prototype void OverCacheFdPressure(void);
 Prototype OverInfo *GetOverInfo(const char *group);
@@ -118,6 +119,7 @@ OverData *MakeOverHFile(OverInfo *ov, artno_t artNo, int create);
 void FreeOverInfo(OverInfo *ov);
 void FreeOverData(OverData *od);
 static OverInfo *OpenOverInfo(const char *group, int create);
+static void YieldOverPause(OverInfo *ov);
 static int artGap(artno_t a, artno_t b, long long n);
 static int artNext(artno_t *artNo, long long step, artno_t last);
 static int OverDataCurrent(OverInfo *ov, OverData *od);
@@ -210,6 +212,7 @@ int	  NumOverInfo;
 static OverInfo *OvLruHead;
 static OverInfo *OvLruTail;
 static int	OvCacheMax;
+static int	OvAsked;	/* the number of them with ov_Asked */
 
 /*
  * The descriptors left for the clients: an overview file that gets a
@@ -257,6 +260,7 @@ OvCacheDrop(OverInfo *ov)
 	pov = &(*pov)->ov_Next;
     *pov = ov->ov_Next;
     OvLruUnlink(ov);
+    OvAsked -= ov->ov_Asked;
     FreeOverInfo(ov);
     --NumOverInfo;
 }
@@ -1744,6 +1748,59 @@ void FlushOverCache(void)
 }
 
 /*
+ * YieldOverCache() - close the groups dexpireover waits for.  Called in each
+ * pass of the process, when no group is held.  The next article or reader can
+ * open such a group again (OpenOverInfo() marks it), until dexpireover meets
+ * a moment without a lock.  One look a second at the open groups costs a
+ * system call for each; it is ten a second for 5 seconds after dexpireover
+ * asked, as it goes on to the next group.  Returns 1 in that time: the
+ * process must not sleep long.
+ */
+int
+YieldOverCache(void)
+{
+    static double nextLook;
+    static double alertEnd;
+    double now = MonoMs();
+    int look = (now >= nextLook);
+    OverInfo *ov;
+    OverInfo *next;
+
+    for (ov = (look || OvAsked) ? OvLruHead : NULL; ov; ov = next) {
+	next = ov->ov_LruNext;
+	if (look && !ov->ov_Asked && hflockheld(ov->ov_OFd, OVLOCK_ASK)) {
+	    ov->ov_Asked = 1;
+	    ++OvAsked;
+	}
+	if (ov->ov_Asked) {
+	    alertEnd = now + 5000;
+	    if (ov->ov_Refs == 0)
+		OvCacheDrop(ov);
+	}
+    }
+    if (look)
+	nextLook = now + (now < alertEnd ? 100 : 1000);
+    return(now < alertEnd);
+}
+
+/*
+ * YieldOverPause() - no process opens a group dexpireover waits for in the
+ * first 50 ms of a second.  Else, with many busy processes, there may be no
+ * moment in which all have closed it.
+ */
+static void
+YieldOverPause(OverInfo *ov)
+{
+    struct timeval tv;
+
+    if (hflockheld(ov->ov_OFd, OVLOCK_ASK)) {
+	gettimeofday(&tv, NULL);
+	if (tv.tv_usec < 50000)
+	    usleep(50000 - tv.tv_usec);
+    }
+}
+
+/*
  * GetOverInfo() - the overview index of group for the read and cancel
  *		   paths (GROUP, LISTGROUP, overview, article and cancel
  *		   lookups), or NULL when the group has no index file.  The
@@ -1886,6 +1943,7 @@ again:
 	     * we have to re-open it.
 	     */
 
+	    YieldOverPause(ov);
 	    if (hflock(ov->ov_OFd, 4, XLOCK_SH) < 0) {
 		logit(LOG_ERR, "error locking overview index for %s: %s (%s)",
 		    group, path, strerror(errno));
@@ -2029,6 +2087,8 @@ again:
 	    } else {
 		xadvise(ov->ov_Head, ov->ov_Size, XADV_SEQUENTIAL);
 		++NumOverInfo;
+		ov->ov_Asked = hflockheld(ov->ov_OFd, OVLOCK_ASK);
+		OvAsked += ov->ov_Asked;
 		pov = &OvHash[shash(group) & OVHMASK];
 		ov->ov_Next = *pov;
 		*pov = ov;

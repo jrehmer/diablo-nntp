@@ -225,7 +225,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-209](#d-209-the-feeder-reads-only-the-first-piece-of-a-newsgroups-line-longer-than-its-buffer) | Low | The feeder reads only the first piece of a Newsgroups line longer than its buffer | fixed (#442) |
 | [D-210](#d-210-the-crc-history-hash-loses-a-bit-so-neighbouring-message-ids-collide) | Medium | The crc history hash loses a bit, so neighbouring Message-IDs collide | fixed (`msgidhash siphash`) |
 | [D-211](#d-211-the-reader-takes-a-message-id-hash-match-for-the-article) | Medium | The reader takes a Message-ID hash match for the article | partly fixed (#464: the reader cache; the overview lookups: this change; the spool lookups and the pre-cancel cache are open) |
-| [D-212](#d-212-a-busy-group-in-a-large-readerovcache-stays-locked-until-the-feed-only-flush) | Low | A busy group in a large `readerovcache` stays locked until the feed-only flush: dexpireover skips it or waits | open |
+| [D-212](#d-212-a-busy-group-in-a-large-readerovcache-stays-locked-until-the-feed-only-flush) | Low | A busy group in a large `readerovcache` stays locked until the feed-only flush: dexpireover skips it or waits | fixed (this PR) |
 | [D-213](#d-213-dnewslink-waits-for-the-read-timeout-after-a-stream-reply-that-matches-no-pending-article) | Low | dnewslink waits for the read timeout after a stream reply that matches no pending article | fixed (#498) |
 | [D-214](#d-214-dnewslink-drops-an-article-the-peer-answers-431-after-takethis-while-the-deferred-articles-are-sent) | Low | dnewslink drops an article the peer answers 431 after TAKETHIS while the deferred articles are sent | fixed (#498: batch feeds; #570: realtime feeds) |
 | [D-215](#d-215-a-deferred-article-that-is-pending-at-a-lost-connection-can-be-deferred-again) | Low | A deferred article that is pending at a lost connection can be deferred again | fixed (#498) |
@@ -638,8 +638,9 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-759](#d-759-dexpireover--n-prints-a-wrong-number-of-expired-articles-when-the-index-is-resized) | Low | dexpireover -n prints a wrong number of expired articles when the index is resized | open |
 | [D-760](#d-760-the-control-log-says-ok-after-a-checkgroups-with-a-bad-signature) | Low | The control log says ok after a checkgroups with a bad signature | open |
 | [D-761](#d-761-a-login-with-an-empty-readerdef-name-gets-the-readerdef-default) | Low | A login with an empty readerdef name gets the readerdef DEFAULT | fixed (this PR) |
-| [D-762](#d-762-dexpireover-leaves-a-group-out-while-dreaderd-holds-its-index-with-exit-status-0) | Medium | dexpireover leaves a group out while dreaderd holds its index, with exit status 0 | open |
+| [D-762](#d-762-dexpireover-leaves-a-group-out-while-dreaderd-holds-its-index-with-exit-status-0) | Medium | dexpireover leaves a group out while dreaderd holds its index, with exit status 0 | fixed (this PR) |
 | [D-763](#d-763-a-control-article-over-512-kib-gets-no-overview-line-on-the-reader) | Low | A control article over 512 KiB gets no overview line on the reader | open |
+| [D-764](#d-764-dexpireover-can-miss-groups-while-it-renames-files-in-the-directory-that-it-reads) | Medium | dexpireover can miss groups while it renames files in the directory that it reads | open |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
 | [D-730](#d-730-a-diablohosts-that-cannot-be-read-empties-the-host-cache-of-its-hosts) | Low | A diablo.hosts that cannot be read empties the host cache of its hosts | fixed (this PR) |
@@ -661,6 +662,10 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-741](#d-741-a-command-sent-early-changes-the-ratelimit-of-the-reply-before-it) | Low | A command sent early changes the ratelimit of the reply before it | fixed (this PR) |
 | [D-747](#d-747-diablo-does-not-raise-a-low-soft-limit-of-open-files) | Low | diablo does not raise a low soft limit of open files | fixed (this PR) |
 | [D-743](#d-743-the-path-and-the-article-log-lose-their-lines-when-their-program-reads-no-more) | Low | The path and the article log lose their lines when their program reads no more | fixed (this PR) |
+| [D-711](#d-711-spamalias-in-groupdef-global-does-nothing) | Low | spamalias in groupdef GLOBAL does nothing | fixed (this PR) |
+| [D-712](#d-712-a-second-arttypes-line-in-a-label-or-groupdef-is-dropped-without-a-message) | Low | A second arttypes line in a label or groupdef is dropped without a message | fixed (this PR) |
+| [D-713](#d-713-noprecomreject-turns-the-refusal-of-precommit-hits-on) | Low | noprecomreject turns the refusal of precommit hits on | fixed (this PR) |
+| [D-714](#d-714-dfeedtest-shows-other-labels-than-diablo-would-feed) | Low | dfeedtest shows other labels than diablo would feed | fixed (this PR) |
 | [D-722](#d-722-dfeedinfo-clears-the-counters-when-its-snapshot-could-not-be-written) | Low | dfeedinfo clears the counters when its snapshot could not be written | fixed (this PR) |
 | [D-723](#d-723-a-dfeedinfo-snapshot-of-one-label-cannot-be-read) | Low | A dfeedinfo snapshot of one label cannot be read | fixed (this PR) |
 | [D-724](#d-724-tested-in-the-totals-of-diablo-is-always-0) | Low | tested= in the totals of diablo is always 0 | fixed (this PR) |
@@ -1844,7 +1849,7 @@ Partly fixed (#464): `NNArticleRetrieveByMessageId()` (`dreaderd/server.c`) maps
 
 ### D-212 A busy group in a large readerovcache stays locked until the feed-only flush
 `dreaderd/group.c`, `dreaderd/reader.c`, `util/dexpireover.c`: a group in a dreaderd process's overview cache keeps a shared lock on its `over.*` index (offset 4). Since `readerovcache` (#413) the cache closes the group used least recently when it is full; with a large number, a group that gets articles all the time never becomes the least recently used one, so only `FlushOverCache()` closes it: every 30 seconds in reader processes (`reader.c:307`), every 300 seconds in feed-only ones (`reader.c:350`). `dexpireover -s` and `-R` need the exclusive lock and try each group once per run, waiting at most `-l` seconds (`alarm(LockWaitTime)`: `dexpireover.c:2564` for `-s`, `:1897` for `-R`). With the default `-l 1` such a group is skipped ("file in use"), so a busy group's index is not resized (`-s`, also part of `-a`) and its data is not rewritten (`-R`); with `-l` longer than 300 each such group can add up to 5 minutes to the run. With the default `readerovcache 8` a group stays locked too, when the process opens no more than 7 other groups before its flush (D-762). The behaviour is documented in `samples/diablo.config` (#413). Found by go-while/cc-1 in council r2 of #413; shown from the code, not run.
-Possible fix (to be decided): flush more often in feed-only processes, or let dexpireover ask the processes to close a group (there is no channel for that today). Test: a feed-only process with a large `readerovcache` and one group fed all the time; `dexpireover -s` with a short `-l` resizes that group's index within one run.
+Fixed (this PR): with D-762. dexpireover asks for the group, and the process closes it, whatever `readerovcache` is.
 
 ### D-213 dnewslink waits for the read timeout after a stream reply that matches no pending article
 `util/dnewslink.c:2971-3137`, the reply switch of `StreamTransact()` (`:2885`): each reply is matched to a pending article by Message-ID and state. A reply in the wrong state (238 or 438 for an article sent with TAKETHIS, 239 or 439 for one still at CHECK) or for a Message-ID that is not pending is read and dropped; no entry is resolved and `StreamPend` stays. The reply the pending article waits for does not come, so the connection hangs until the read timeout (`-t`, 600 s by default), fails and reconnects; the pending entries go back through `RefilePendingStreams()` (`:3231`) and are offered again, so after an unmatched 239 the article is sent twice. Found by the round-0 reviewers (Haiku, Sonnet) of the dnewslink reply codes (#410), checked by go-while/cc-1; re-checked at main 1c80d48f by go-while/opus-high-B, shown from the code, not run.
@@ -3824,11 +3829,18 @@ Test: `TestReaderBackendEmptyReaderdef` (`tests/e2e/authinfo_unknown_readerdef_t
 
 ### D-762 dexpireover leaves a group out while dreaderd holds its index, with exit status 0
 `dreaderd/reader.c`, `dreaderd/group.c`, `util/dexpireover.c`: a dreaderd process keeps a shared lock on the `over.*` index of a group it has used until its next flush: every 30 seconds in a reader process, every 300 seconds in a feed-only one (measured up to 315). The default `readerovcache 8` does not prevent this (D-212). `dexpireover -s` and `-R` wait `-l` seconds for the lock, say "file in use", leave the group out and end with exit status 0. With `-R` one group can take twice `-l`. `adm/daily.reader` uses `-l180` and `adm/weekly.reader` `-l720`. A longer `-l` helps with one quiet feed process. It does not help reliably with two feed processes (the default of `readerfeedforks`), with readers that use the group all the time, or with a fast steady feed. Triggering input: a group that gets articles by `IHAVE` while `adm/daily.reader` runs. Who: sites with a reader feed. Crash: none. Effect: the index is not resized and the data files are not rewritten, and the job reports no error. A group that fills its index drops its oldest articles from the listing; they stay on the spool. Seen in runs. Effort: M.
-Plan: dreaderd should give way: a process lets an index go when dexpireover waits for it. A longer `-l` or another cron time is not enough.
+Fixed (this PR): while dexpireover waits for an index, it holds a second lock on it (offset 8, `OVLOCK_ASK` in `lib/defs.h`). dreaderd looks for this lock once a second and closes the group after each pass (`YieldOverCache()`). In the first 50 ms of a second it does not open such a group (`YieldOverPause()`): with 16 busy processes on 4 CPUs there was often no other moment in which all had closed it. dexpireover tries the lock again and again, but does not wait in the system call: on illumos a dreaderd that opens the group would then wait as long as dexpireover does. The default of `-l` is 30 seconds. `-R` waits once for a group: the pass over the data files does not wait again for a group that was left out. Only one dexpireover asks for a group: another one that needs it at that time leaves it out at once, else the two would wait for each other. A dry run (`-n`) does not ask. Groups that are left out are counted, also over the workers of `-p`, and give exit status 1.
+Left open: a dreaderd that needs a group while it is rewritten stands still until that is done. An old dreaderd does not hear the request. When another dexpireover begins to rewrite a group only after the first pass of a run, the pass over the data files still waits until that rewrite is done, without a limit.
+Test: `TestDexpireoverBusyGroup`, `TestDexpireoverIndexInUse`, `TestDexpireoverIndexLocked` and `TestDexpireoverTwoRuns` (`tests/e2e/dexpireover_asks_test.go`).
 
 ### D-763 A control article over 512 KiB gets no overview line on the reader
 `dreaderd/feed.c`, `dreaderd/group.c`: dreaderd puts the whole of a control article, headers and body, into its overview record. With the default `readermaxartsize` (524288) it answers a longer one fed by `IHAVE` with `437 Rejected, too big`: the article gets no number and the control message is not run on the reader. With a larger `readermaxartsize`, or 0, it takes the article, numbers it and runs it, but `OVER` does not list it and `STAT` with its number answers 423: `GetOverRecord()` reads no record longer than 512 KiB (`OVER_HMAPSIZE / 2`). `STAT` with the Message-ID finds it. The feeder takes it (`feedermaxartsize` default 10000000). Triggering input: a checkgroups of 600 KiB. Who: sites that carry a hierarchy with a large checkgroups. Crash: none. Seen in runs. Effort: S.
 Possible fix (to be decided): put only the headers into the record.
+
+### D-764 dexpireover can miss groups while it renames files in the directory that it reads
+`scanFiles()` (`util/dexpireover.c`) reads a directory with `readdir()`, and for each index it finds, `ProcessOverviewFile()` can rename a new file into the same directory. POSIX leaves open whether `readdir()` then returns such a file. On NetBSD the listing can end early or return the same group again and again.
+Triggering input: `dexpireover -R` on NetBSD, with many groups in one directory. With the overview on a tmpfs one run is enough: with 300 groups, 249 were never rebuilt, at main 1f9ef967 too. On a disk it was seen only with two runs at the same time, which `plock` in the shipped scripts prevents. Who: the admin's own cron job. Effect: groups are not expired, resized or rewritten, with exit status 0 and no message; or the run resizes the same groups over and over. Not seen on Debian 13 and FreeBSD 15.1. Crash: none. Effort: S. Found and measured by go-while in the review of #819.
+Plan: read all names of a directory first, then work on them, in both passes. Then take the skip out of `TestDexpireoverTwoRuns` (`tests/e2e/dexpireover_asks_test.go`).
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
 `dsyncgroups` reads the local groups first, then the lists of the remote host, and then writes. NE and NX were written with the numbers of the first step (`util/dsyncgroups.c:993` and `:1001` at main d89f4fc52), also with `-NX` and `-XX`, which only go up. Articles that came in meanwhile were hidden from readers for a while, or their numbers were given out twice. A group that was removed meanwhile was made again with a part of its fields.
@@ -3964,6 +3976,32 @@ Test: `TestFeederRaisesDescriptorLimit` (`tests/e2e/feeder_nofile_test.go`).
 Triggering input: `path_pathlog |program` or `path_artlog |program`, and the program closes its input but does not end. Who: nobody from outside; the admin's own log program. Effect: the lines of this log are lost, and nothing says so. Crash: none. Effort: S.
 Fixed (this PR): syslog has one line that names the program. The lines are still dropped until the program is started again, by itself after it has ended or with `dicmd flush`.
 Test: `TestFeederLogProgramReadsNoMore` (`tests/e2e/feeder_log_program_test.go`).
+
+### D-711 spamalias in groupdef GLOBAL does nothing
+`samples/dnewsfeeds` shows `spamalias` in a groupdef GLOBAL. `LoadNewsFeed()` (`lib/newsfeed.c:1551` at main d89f4fc52) puts an automatic groupref to GLOBAL into the lists of each label, but not into the `spamalias` list. Only a label with a groupref of its own to GLOBAL, directly or through another groupdef, got these lines. For all others nothing was matched, and no message said so.
+Triggering input: `spamalias` in a groupdef GLOBAL, as documented. Who: any peer that sends articles with such a site in the Path. Effect: articles that the admin wants to stop go to all peers. Crash: none. Effort: S.
+Fixed (this PR): the `spamalias` list gets the implicit groupref too, and it leads to the groupdef also when a label GLOBAL stands below it, never to a label.
+Test: `TestDnewsfeedsGroupdefGlobalSpamalias` (`tests/e2e/dnewsfeeds_rules_test.go`).
+
+### D-712 A second arttypes line in a label or groupdef is dropped without a message
+Each `arttypes` line in dnewsfeeds built a list of its own (`lib/newsfeed.c:2050` at main d89f4fc52), and only the first list was attached to the label.
+Triggering input: a label or groupdef with two `arttypes` lines. Who: the admin. Effect: the feed gets articles that the second line excludes, or misses those that it adds. Crash: none. Effort: S.
+Fixed (this PR): a further line adds to the first one.
+Left open: `arttypes` in dspool.ctl (`lib/spool.c`) has the same fault. Found by reading.
+Test: `TestDnewsfeedsArttypesLines` (`tests/e2e/dnewsfeeds_rules_test.go`).
+
+### D-713 noprecomreject turns the refusal of precommit hits on
+`noprecomreject` in dnewsfeeds is stored as -1, so that it wins over a `precomreject` of a groupdef or GLOBAL. `FeedPrecommitReject()` (`lib/newsfeed.c:1082` at main d89f4fc52) returned that value, and -1 counts as true.
+Triggering input: a label with `noprecomreject`, its own or from a groupdef or GLOBAL, and an article that two peers offer at the same time. Who: any peer. Effect: the peer gets 438 (IHAVE: 435) and does not offer the article again. When the other peer then fails to send it, the article is lost for the site. Crash: none. Effort: S.
+Fixed (this PR): the peer gets 431 (IHAVE: 436), try again later.
+Test: `TestFeederNoPrecomReject` (`tests/e2e/dnewsfeeds_rules_test.go`).
+
+### D-714 dfeedtest shows other labels than diablo would feed
+`dfeedtest` matched `hashfeed` labels with an empty Message-ID, also with `-M` or `-a` (`util/dfeedtest.c:238` at main d89f4fc52). With `-a` it passed the number of Path elements where the Path belongs (`util/dfeedtest.c:315`), so `alias` and `spamalias` never matched, and `minpath` and `maxpath` counted one element.
+Triggering input: `dfeedtest -M` with a `hashfeed` label, or `dfeedtest -a`. Who: the admin. Effect: a wrong answer when a configuration is tested. Crash: none. Effort: S.
+Fixed (this PR): the Message-ID and the Path of the article are used, the Path with its continuation lines and by the rules of `pathAdd()` in `util/diablo.c` (found by jesse/chatgpt-1 in the review of #818).
+Left open: of a folded Newsgroups or Distribution header `-a` still takes the first line only. A Message-ID that is not on the first line of its header counts as `<>`; diablo refuses such an article.
+Test: `TestDfeedtestMessageIDAndPath` (`tests/e2e/dnewsfeeds_rules_test.go`).
 
 ### D-722 dfeedinfo clears the counters when its snapshot could not be written
 `FeedStatsSnapShot()` (`lib/stats.c`) only printed a failure. `dfeedinfo -P -z` (`util/dfeedinfo.c:138` at main d89f4fc52) then cleared the counters all the same and ended with exit status 0.

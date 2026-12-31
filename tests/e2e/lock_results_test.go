@@ -246,7 +246,8 @@ end
 // again when a signal interrupts it, except where the caller asks a signal
 // to end it. dexpireover gives up on a group's over.* lock after
 // LockWaitTime (an alarm); the test holds that lock, and dexpireover -s must
-// still give up on the resize and finish instead of waiting for ever.
+// still give up on the resize and finish instead of waiting for ever, with
+// exit status 1 and the number of groups it left out (D-762).
 func TestDexpireoverLockTimeoutKept(t *testing.T) {
 	s, home := overSite(t, map[string]string{"readergrouphash": "hierarchy"})
 	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "=1000")
@@ -267,17 +268,17 @@ func TestDexpireoverLockTimeoutKept(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dexpireover"), "-a", "-s", "-y", "-v")
+	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dexpireover"), "-a", "-s", "-y", "-v", "-l1")
 	cmd.Dir = s.Dir
 	cmd.Env = append(os.Environ(), s.Env...)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("dexpireover still waited for the over.* lock after 60 s:\n%s", out)
 	}
-	if err != nil {
-		t.Fatalf("dexpireover: %v\n%s", err, out)
+	if cmd.ProcessState.ExitCode() != 1 {
+		t.Errorf("dexpireover: %v, want exit status 1\n%s", err, out)
 	}
-	if !strings.Contains(string(out), "file in use") {
+	if !strings.Contains(string(out), "file in use") || !strings.Contains(string(out), "1 group(s) left out") {
 		t.Errorf("dexpireover did not give up on the held over.* lock:\n%s", out)
 	}
 	if b, err := os.ReadFile(over); err != nil || !bytes.Equal(b, index) {
