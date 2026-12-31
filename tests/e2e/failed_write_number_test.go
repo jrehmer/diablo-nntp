@@ -238,17 +238,25 @@ func TestFailedWriteKeepsNumber(t *testing.T) {
 	})
 }
 
-// offerWaits makes data, the overview data file of article n of e2e.test, takes its lock and offers
-// art on a new connection. It returns when the article has the number n: dreaderd now waits for the
-// lock, until unlock is called.
-func offerWaits(t *testing.T, s *Site, data string, n int, id string, art []string) (p *client.Conn, unlock func()) {
+// offerWaits offers the article id to e2e.other and e2e.test on a new connection and returns when it
+// has the number n in e2e.test. dreaderd first gives the numbers and then writes to the groups in
+// their order. The test holds the lock of the data file in e2e.other, so nothing is written to
+// e2e.test, and none of its files is opened, until unlock is called.
+func offerWaits(t *testing.T, s *Site, n int, id string) (p *client.Conn, unlock func()) {
 	t.Helper()
+	data := overDataPath(t, s, "e2e.other", 1)
+	if err := os.MkdirAll(filepath.Dir(data), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(data), 0o777); err != nil { // dreaderd can run as another user
+		t.Fatal(err)
+	}
 	f, err := os.OpenFile(data, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { f.Close() })
-	if err := os.Chmod(data, 0o666); err != nil { // dreaderd can run as another user
+	if err := os.Chmod(data, 0o666); err != nil {
 		t.Fatal(err)
 	}
 	lock := syscall.Flock_t{Type: syscall.F_WRLCK, Len: 4}
@@ -257,7 +265,7 @@ func offerWaits(t *testing.T, s *Site, data string, n int, id string, art []stri
 	}
 	p = s.dialFrom(t, PeerIP)
 	p.ExpectCmd(335, "IHAVE %s", id)
-	p.MustSend(client.Stuff(art))
+	p.MustSend(client.Stuff(newArticle(id, "e2e.other,e2e.test", "first", "body")))
 	testkit.WaitFor(t, testkit.Deadline(), fmt.Sprintf("the number %d for %s", n, id), func() bool {
 		return kpFields(t, s, "e2e.test")["NE"] == fmt.Sprintf("%010d", n)
 	})
@@ -272,28 +280,22 @@ func offerWaits(t *testing.T, s *Site, data string, n int, id string, art []stri
 // TestFailedWriteKeepsHigherNumber (D-671): a write fails after another feed process has given the
 // next number. That number is not taken back.
 //
-// Setup: failedWriteSite with two feed processes. The test holds the lock of the data file of
-// article 11. Input: the first connection offers an article, gets the number 11 and waits for that
-// lock; the second one offers another article, which is stored as 12. Then a directory takes the
-// place of the data file, and the test lets go of the lock: 400 for the first article. Expected: NE
-// is 12, article 12 is there, and the first article is taken as 13 when it is offered again.
+// Setup: failedWriteSite with two feed processes; a directory stands where the data file of article
+// 11 would be. Input: the first connection offers an article, which gets the number 11 and is held
+// (offerWaits); the second one offers another article, which is stored as 12. Then the first one
+// goes on and cannot write: 400. Expected: NE is 12, article 12 is there, and the first article is
+// taken as 13 when it is offered again.
 func TestFailedWriteKeepsHigherNumber(t *testing.T) {
 	s, ids := failedWriteSite(t, map[string]string{"readerfeedforks": "2"})
+	blockData(t, s, "e2e.test", 11, 11)
 	first, second := msgID(t), msgID(t)
-	data := overDataPath(t, s, "e2e.test", 11)
-	slow, unlock := offerWaits(t, s, data, 11, first, newArticle(first, "e2e.test", "first", "body"))
+	slow, unlock := offerWaits(t, s, 11, first)
 	defer slow.Close()
 	p := s.dialFrom(t, PeerIP)
 	defer p.Close()
 	expiryIhave(t, p, second, newArticle(second, "e2e.test", "second", "body"))
 	wantNE(t, s, "e2e.test", 12)
 
-	if err := os.Remove(data); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(data, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	unlock()
 	if code, line, err := slow.ReadStatus(); err != nil || line != "400 Error writing data" {
 		t.Fatalf("the first article: %d %q %v, want 400 Error writing data", code, line, err)
@@ -313,11 +315,10 @@ func TestFailedWriteKeepsHigherNumber(t *testing.T) {
 // TestFailedWriteRecreatedGroup (D-671): a write fails after the group has been removed and made
 // again. The new group has given the same number to another article, and keeps it.
 //
-// Setup: two feed processes; the test holds the lock of the data file of article 1. Input: the
-// first connection offers an article, gets the number 1 and waits for that lock. dgrpctl removes
-// the group and makes it again. The data file is taken away, and the second connection offers
-// another article, which is stored as 1 in a new one. Then a directory stands in the place of the
-// data file while the first write goes on: 400. Expected: NE stays 1, and the next article is 2.
+// Setup: two feed processes. Input: the first connection offers an article, which gets the number 1
+// and is held (offerWaits). dgrpctl removes the group and makes it again, and the second connection
+// offers another article, which is stored as 1. Then a directory stands in the place of the data
+// file while the first article goes on: 400. Expected: NE stays 1, and the next article is 2.
 //
 // **Fails** when only the name of the group and NE are compared: NE goes back to 0, and the next
 // article takes the number 1 and the slot of the one that is there.
@@ -326,29 +327,19 @@ func TestFailedWriteRecreatedGroup(t *testing.T) {
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readerfeedforks": "2"},
 		Files: map[string]string{"dexpire.ctl": "*:x30:a8:i8:j8:e1\n"}})
-	data := overDataPath(t, s, group, 1)
-	if err := os.MkdirAll(filepath.Dir(data), 0o777); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(filepath.Dir(data), 0o777); err != nil { // dreaderd can run as another user
-		t.Fatal(err)
-	}
 	old, second, third := msgID(t), msgID(t), msgID(t)
-	slow, unlock := offerWaits(t, s, data, 1, old, newArticle(old, group, "old", "body"))
+	slow, unlock := offerWaits(t, s, 1, old)
 	defer slow.Close()
 
 	s.Run(t, "dgrpctl", "rmgroup", group)
 	s.Run(t, "dgrpctl", "newgroup", group, "y")
 	wantFresh(t, s, group, "dgrpctl")
-	if err := os.Remove(data); err != nil {
-		t.Fatal(err)
-	}
 	p := s.dialFrom(t, PeerIP)
 	defer p.Close()
 	expiryIhave(t, p, second, newArticle(second, group, "second", "body"))
 	wantArticles(t, s, 1, 1, []string{second}, 1)
 
-	aside := filepath.Join(s.Dir, "aside")
+	data, aside := overDataPath(t, s, group, 1), filepath.Join(s.Dir, "aside")
 	if err := os.Rename(data, aside); err != nil {
 		t.Fatal(err)
 	}
