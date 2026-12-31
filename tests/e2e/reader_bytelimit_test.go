@@ -288,12 +288,14 @@ func TestReaderRateLimitPipelined(t *testing.T) {
 				t.Fatalf("greeting %q, %v", g, err)
 			}
 			defer nc.Close()
-			if err := nc.(*net.TCPConn).SetReadBuffer(8192); err != nil && tc.second == "HEAD" {
-				t.Fatal(err)
-			}
 			second := tc.second
 			if second == "HEAD" {
 				second += " " + id
+				// not in the others: a BSD sends the rest of a ratelimit's portion for such a
+				// buffer only after 5 seconds (the persist timer of TCP)
+				if err := nc.(*net.TCPConn).SetReadBuffer(8192); err != nil {
+					t.Fatal(err)
+				}
 			}
 			start := time.Now()
 			nc.SetDeadline(start.Add(10 * time.Second))
