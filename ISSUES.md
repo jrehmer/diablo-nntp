@@ -641,6 +641,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-732](#d-732-after-the-clock-is-set-back-changes-of-the-host-files-are-not-seen) | Low | After the clock is set back, changes of the host files are not seen | fixed (this PR) |
 | [D-733](#d-733-the-host-cache-rebuild-keeps-the-session-pipes-open) | Low | The host cache rebuild keeps the session pipes open | fixed (this PR) |
 | [D-735](#d-735-all-peers-are-refused-when-the-clock-is-set-back-to-before-the-start-of-diablo) | Medium | All peers are refused when the clock is set back to before the start of diablo | fixed (this PR) |
+| [D-709](#d-709-a-session-can-go-on-taking-articles-after-the-main-diablo-process-is-gone) | Medium | A session can go on taking articles after the main diablo process is gone | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3818,6 +3819,13 @@ Test: `TestHostCacheRebuildHoldsNoSessionPipe` (`tests/e2e/hostcache_listeners_t
 Triggering input: the clock of the machine is set back to a time before the start of diablo, for example when diablo starts at boot before time synchronisation corrects a clock that is ahead. Who: the admin or time synchronisation. Effect: each new connection gets "400 ... System starting up" until the clock has passed the time of the start again. Crash: none. Effort: S.
 Fixed (this PR): the delay applies only when the time is not before the start. When the clock passes the time of the start later, a peer with `delayinfeed` is refused for that long, as before.
 Test: `TestHostCacheClockSetBack` (`tests/e2e/hostcache_test.go`).
+
+### D-709 A session can go on taking articles after the main diablo process is gone
+A session (`DoAccept()` in `util/diablo.c`, main d89f4fc52) closes the descriptors that it got from the main process in a loop up to `MaxFds`. For its own pipe `MaxFds` is raised only after the fork, so a session whose pipe had a new highest descriptor kept the read end. When the main process was killed or crashed, writing to the pipe gave no error then: the session went on answering 239 and 235, and its articles were in the history but in no queue file, until the pipe was full, and it hung then.
+Triggering input: the main process is killed or crashes while such sessions are open. Who: no peer; for example the system when memory runs out. Effect: some hundred articles for each such session never reach the peers fed by this server. Crash: none. Effort: S.
+Fixed (this PR): the session closes the read end itself, so it ends at the next article it stores. That article gets no answer.
+The process that rebuilds the host cache held the read ends of all sessions too; that part is D-733.
+Test: `TestFeederSessionEndsWithoutMaster` (`tests/e2e/feeder_pipe_maxfds_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
