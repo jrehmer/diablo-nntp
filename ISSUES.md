@@ -643,6 +643,8 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-735](#d-735-all-peers-are-refused-when-the-clock-is-set-back-to-before-the-start-of-diablo) | Medium | All peers are refused when the clock is set back to before the start of diablo | fixed (this PR) |
 | [D-701](#d-701-the-limits-per-vserver-count-all-vservers-without-an-interface-as-one) | Medium | The limits per vserver count all vservers without an interface as one | fixed (this PR) |
 | [D-709](#d-709-a-session-can-go-on-taking-articles-after-the-main-diablo-process-is-gone) | Medium | A session can go on taking articles after the main diablo process is gone | fixed (this PR) |
+| [D-720](#d-720-dexpireover--o-loses-the-list-of-expired-articles-in-a-dry-or-stopped-run) | Low | dexpireover -o loses the list of expired articles in a dry or stopped run | fixed (this PR) |
+| [D-721](#d-721-dexpireover--r-removes-the-old-overview-files-before-the-new-ones-are-on-the-disk) | Medium | dexpireover -R removes the old overview files before the new ones are on the disk | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -3833,6 +3835,19 @@ Triggering input: the main process is killed or crashes while such sessions are 
 Fixed (this PR): the session closes the read end itself. Once the last read end of the pipe is closed, the session ends without a reply on its next queue write. That article can still be in the history without reaching the outgoing queue. A new session holds the read ends of the others for a moment, until it has closed them; an article stored in that moment can be lost too (both limits found by jesse/chatgpt-1 in the review of #803).
 The process that rebuilds the host cache held the read ends of all sessions too; that part is D-733.
 Test: `TestFeederSessionEndsWithoutMaster` (`tests/e2e/feeder_pipe_maxfds_test.go`).
+
+### D-720 dexpireover -o loses the list of expired articles in a dry or stopped run
+`dexpire -o` writes the hashes of expired articles to `dexpover.dat`, each only once. `dexpireover -o` renamed this list to `dexpover.dat.bak` before it had applied it (`ReadDExpOverList()`, `util/dexpireover.c:4981` at main d89f4fc52), also with `-n`, and the next run renamed the newer list over it.
+Triggering input: `dexpireover -o -n`, or a run with `-o` that is stopped. Who: the admin. Effect: the articles of that list stay in the overview, though they are gone from the spool, until their age reaches the `x` value of dexpire.ctl. Crash: none. Effort: S.
+Fixed (this PR): `-n` renames nothing, a `.bak` that is there is read together with the new list, and a full run removes it at its end.
+Left open: what a `dexpire -o` that still runs writes after `dexpireover` has read the list is lost, as before. Found by reading.
+Tests: `TestDexpireoverListKeptUntilApplied` (`tests/e2e/deeprev_dexpire_dryrun_list_test.go`), `TestDexpireoverListRewriteFails` (`tests/e2e/deeprev_dexpireover_rewrite_fail_test.go`).
+
+### D-721 dexpireover -R removes the old overview files before the new ones are on the disk
+`dexpireover -R` wrote new data files and a new index, removed the old data files and renamed the new ones into their names, without an `fsync()` of any of them (`util/dexpireover.c:4266`, `:4507` and `:4540` at main d89f4fc52).
+Triggering input: a crash of the system or a power loss soon after a run with `-R`. Who: nobody; bad luck. Effect: the overview of a group can have empty or cut files while the old ones are gone. Crash: none. Effort: S.
+Fixed (this PR): each new file is synced before it is closed. When that fails, the group is left as it was.
+Test: `TestDeepRevDexpireoverRewriteFault` (`tests/e2e/deeprev_dexpireover_rewrite_fail_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.
