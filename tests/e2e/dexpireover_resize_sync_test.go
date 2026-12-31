@@ -281,6 +281,24 @@ func TestOverviewRewriteExpiresBeforeLock(t *testing.T) {
 	}
 }
 
+// TestOverviewRewriteShrinksPastLive (D-744): 1 and 64 are fresh, 2 to 63 are older than x30, and
+// dexpire.ctl now allows 32 places. The expiry of "dexpireover -a -R" stops at 1, and the resize
+// leaves 1 out: the group then begins at 64, not at 33, where nothing is left.
+func TestOverviewRewriteShrinksPastLive(t *testing.T) {
+	s, index := overviewGapSite(t, "*:x30:a64:i64:j64")
+	feedOverviewGap(t, s, expiryRange(1, 63)...)
+	id := feedOverviewGap(t, s, 64)
+	s.Proc.Stop()
+	hfxAge(t, index, expiryRange(2, 63), time.Now().Add(-40*24*time.Hour))
+	s.WriteFile(t, "dexpire.ctl", "*:x30:a32:i32:j32\n")
+	out := s.Run(t, "dexpireover", "-a", "-R", "-v")
+	restartReader(t, s)
+	checkOverviewGapRange(t, s, 64, 64, out)
+	if line, over := expiryOver(t, s, "e2e.test", 1, 100); over[64] != id || len(over) != 1 {
+		t.Errorf("%s; OVER has %v, want 64 %s\n%s", line, over, id, out)
+	}
+}
+
 // TestOverviewRewriteKeepsLateArticle (D-744): of a group on an Xref slave 1-20 are 40 days old
 // (x30), 22 is two days old and 21 has not arrived. The expiry of "dexpireover -a -R" passes 21, and
 // the rewrite waits for dreaderd, which has the group open. Then 21 arrives. It must be in OVER

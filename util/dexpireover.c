@@ -2565,9 +2565,18 @@ again:
 				fd = rewriteFd;
 				/* ResizeGroup() has read NB again: on to where
 				 * the expiry got, or to an article that came
-				 * in between. */
-				(void)advancePastExpired(fd, &oh, group,
-						&group->gr_StartNo, start);
+				 * in between.  When the new size leaves out the
+				 * article where the expiry stopped, expire again:
+				 * what follows it can be expired too. */
+				if (group->gr_StartNo > start)
+				    expired = 0;
+				else if (advancePastExpired(fd, &oh, group,
+						&group->gr_StartNo, start) < 0) {
+				    fprintf(stderr, "Cannot recheck overview for %s before rewrite\n",
+						group->gr_GroupName);
+				    ++RewriteFailed;
+				    gone = 1;
+				}
 			    } else if (rr > 0) {
 				/* Replacement committed: drop the old inode's
 				 * lock, reopen and validate the current one. */
