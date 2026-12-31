@@ -1,0 +1,1 @@
+- diablo raises its soft limit of open files to the hard limit at the start, but not past what `select()` takes (1024 on Linux), as dreaderd does (D-747). It needs one descriptor for each connection, so a low soft limit turned peers away. To keep a lower limit, set `DIABLO_NOFILE` in diablo-ctl.conf or lower the hard limit.
