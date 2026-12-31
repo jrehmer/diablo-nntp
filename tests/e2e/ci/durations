@@ -354,7 +354,7 @@ TestDeepRevXrefDuplicateGroup 0.04
 TestDeepRevXrefDuplicateGroupLongList 0.06
 TestDexpire 12.05
 TestDexpirecacheDefaultDir 0.01
-TestDexpirecacheMarkers 0.90
+TestDexpirecacheMarkers 3.00
 TestDexpireCtlIndent 0.18
 TestDexpireCtlLongComment 0.14
 TestDexpireCtlLongPattern 0.12
@@ -1684,6 +1684,8 @@ TestReaderListHeadersForms 0.04
 TestSpoolReadNotMapped 1
 TestDexpireoverCleanupNextCompression 0.15
 TestDexpireoverCompressAlone 1.49
+TestDexpireoverCompressDryRunGrowth 0.12
+TestDexpireoverCompressDryRunSkipsStale 0.26
 TestDexpireoverCompressDryRunNameTaken 0.05
 TestDexpireoverCompressShortFile 0.08
 TestDexpireoverCompressLargeFile 1.50
@@ -1841,6 +1843,7 @@ TestFeederForkFailReply 0.03
 TestFeederPipeAboveMaxFdsLogged 0.04
 TestFeederReplyEchoControlBytes 0.01
 TestFeederRootStartLogsAsNews 0.00
+TestFeederSessionEndsWithoutMaster 0.08
 TestFeederSessionLogsPeerAddress 0.05
 TestFeederSignalAfterHistorySwap 0.04
 TestFilterWireDotAfterBareLF 5.07
