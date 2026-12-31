@@ -3891,7 +3891,7 @@ HandleDnsThread(ForkDesc *desc)
 
         /*
          * The status line only for a client that is let in: a refused one
-         * whose readerdef (DEFAULT, for an unknown name) asks for the
+         * whose readerdef (DEFAULT, for an empty name) asks for the
          * status gets its refusal
          */
         if (error1 == NULL && (dres.dr_Flags & DF_STATUS)) {
