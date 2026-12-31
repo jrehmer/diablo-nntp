@@ -80,6 +80,21 @@ func TestReaderRemovedReaderdef(t *testing.T) {
 			same.ExpectCmd(211, "GROUP e2e.test")
 			same.ExpectCmd(411, "GROUP e2e.other")
 
+			// the log of a session that ends while its readerdef is gone, the only one from its address
+			guest.ExpectCmd(205, "QUIT")
+			testkit.WaitFor(t, 20*time.Second, "the closed-from line of the open session", func() bool {
+				return strings.Contains(generalLog(s), "closed from 127.0.0.3 ")
+			})
+			for _, want := range []string{"< GROUP e2e.logged", "$ group e2e.test articles 0"} {
+				found := false
+				for l := range strings.Lines(generalLog(s)) {
+					found = found || strings.Contains(l, " 127.0.0.3 [") && strings.Contains(l, want)
+				}
+				if !found {
+					t.Errorf("no %q of 127.0.0.3 in general.log", want)
+				}
+			}
+
 			// a new connection has the readerdef of the new file
 			nc, _, line, err := rawDialFrom(t, s.Addr, "127.0.0.4", 5*time.Second)
 			nc.Close()
@@ -89,20 +104,9 @@ func TestReaderRemovedReaderdef(t *testing.T) {
 
 			// the readerdefs are back under their names; 127.0.0.10 is let in by this file only
 			installAccess(t, s, rest+"access 127.0.0.1,127.0.0.10 DEFAULT\n"+old, "127.0.0.10")
-			for _, c := range []*client.Conn{guest, login} {
+			for _, c := range []*client.Conn{member, login} {
 				c.ExpectCmd(211, "GROUP e2e.test")
 				c.ExpectCmd(411, "GROUP e2e.other")
-			}
-
-			// the log of the open session, the only connection from its address
-			guest.ExpectCmd(205, "QUIT")
-			testkit.WaitFor(t, 20*time.Second, "the closed-from line of the open session", func() bool {
-				return strings.Contains(generalLog(s), "closed from 127.0.0.3 ")
-			})
-			for _, want := range []string{"< GROUP e2e.logged", "$ group e2e.test articles 0"} {
-				if !strings.Contains(generalLog(s), want) {
-					t.Errorf("no %q in general.log", want)
-				}
 			}
 		})
 	}
@@ -128,8 +132,25 @@ func installAccess(t *testing.T, s *Site, access, ip string) {
 
 // TestReaderRemovedReaderdefVserver (D-365): a session whose readerdef is removed from
 // dreader.access has the vserver of the readerdef DEFAULT, here va. It is counted there and leaves
-// the only place of the vserver DEFAULT (maxconnpervs 1) to a client of that vserver.
+// the only place of the vserver DEFAULT (maxconnpervs 1) to a client of that vserver. A vserver
+// that the interface has selected, vb, stays.
 func TestReaderRemovedReaderdefVserver(t *testing.T) {
+	t.Run("interface", func(t *testing.T) {
+		const rest = "vserverdef va\n    hostname va.example\nend\nvserverdef vb\n    hostname vb.example\n    interface 127.0.0.1\nend\n" +
+			"readerdef DEFAULT\n    read yes\n    vserver va\nend\n"
+		_, spool := spoolStore(t)
+		s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readerthreads": "16"},
+			Access: rest + "access 127.0.0.1 DEFAULT\nreaderdef members\n    read yes\nend\naccess 127.0.0.3 members\n"})
+		member := openSessions(t, s, "127.0.0.3", 1)[0]
+		installAccess(t, s, rest+"access 127.0.0.1,127.0.0.2 DEFAULT\n", "127.0.0.2")
+		if stats, want := s.Run(t, "drcmd", "vstats"), "reader (none)=1 vs vb=1"; !strings.Contains(stats, want) {
+			t.Errorf("vstats %q, want %q", stats, want)
+		}
+		if code, line := member.Cmd("MODE READER"); code != 502 || !strings.HasPrefix(line, "502 vb.example: ") {
+			t.Errorf("MODE READER in the open session: %q, want 502 vb.example", line)
+		}
+	})
+
 	const rest = "vserverdef DEFAULT\n    hostname " + PathHost + "\nend\nvserverdef va\n    hostname va.example\nend\n" +
 		"readerdef DEFAULT\n    read yes\n    vserver va\nend\n" +
 		"readerdef plain\n    read yes\n    vserver DEFAULT\n    maxconnpervs 1\nend\naccess 127.0.0.4 plain\n"
