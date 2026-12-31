@@ -1170,6 +1170,7 @@ TestOverviewLargeForwardJumpStored 0.06
 TestOverviewLateBacklogKeepsNewest 2.61
 TestOverviewLateSlotAfterCancel 0.07
 TestOverviewLateSlotKeepsNewest 0.40
+TestOverviewLowMark 0.25
 TestOverviewMsgIdCollisionCancel 0.07
 TestOverviewMsgIdCollisionXhdr 0.06
 TestOverviewMsgIdTwoHeaders 0.06

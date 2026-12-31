@@ -1,0 +1,1 @@
+- The reader now sends the Message-ID immediately after the single `340` reply code when inviting a client to send an article with `POST`. The description stays `(desired)` or `(forced)`.
