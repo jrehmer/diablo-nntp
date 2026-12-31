@@ -72,7 +72,8 @@ func askFeed(p *client.Conn, id string) (time.Duration, error) {
 // left it out.
 func TestDexpireoverBusyGroup(t *testing.T) {
 	_, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Files: map[string]string{"dexpire.ctl": "*:x30:a4096:i4096:j4096\n"}})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Files: map[string]string{"dexpire.ctl": "*:x30:a4096:i4096:j4096\n"},
+		Config: map[string]string{"readerfeedforks": "2", "readerthreads": "2"}}) // two of the four feeds in each
 	stop := make(chan struct{})
 	var feeds sync.WaitGroup
 	var fed atomic.Int64
@@ -263,9 +264,9 @@ func TestDexpireoverIndexLocked(t *testing.T) {
 	}
 }
 
-// twoRuns is a site without dreaderd whose groups all need a rewrite, for two dexpireover -R at
-// once. The time limit of a run is its own, as -l0 has none: a hang fails here.
-func twoRuns(t *testing.T, n int) (s *Site, groups []string, run func(args ...string) func() (string, int)) {
+// twoRuns is a site without dreaderd whose groups have an article each, for two dexpireover -R at
+// once. check starts dreaderd again and looks for the articles.
+func twoRuns(t *testing.T, n int) (s *Site, groups []string, check func()) {
 	t.Helper()
 	for i := range n {
 		groups = append(groups, fmt.Sprintf("e2e.two%02d", i))
@@ -273,29 +274,24 @@ func twoRuns(t *testing.T, n int) (s *Site, groups []string, run func(args ...st
 	_, spool := spoolStore(t)
 	s = NewReaderSite(t, ReaderOptions{Spool: spool, Groups: groups})
 	p := s.dialFrom(t, PeerIP)
+	ids := map[string]string{}
 	for i := 0; i < n; i += 10 {
 		id := msgID(t)
-		expiryIhave(t, p, id, newArticle(id, strings.Join(groups[i:min(i+10, n)], ","), "two runs", "body"))
+		some := groups[i:min(i+10, n)]
+		expiryIhave(t, p, id, newArticle(id, strings.Join(some, ","), "two runs", "body"))
+		for _, g := range some {
+			ids[g] = id
+		}
 	}
 	p.ExpectCmd(205, "QUIT")
 	s.Proc.Stop()
-	return s, groups, func(args ...string) func() (string, int) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dexpireover"), args...)
-		cmd.Dir, cmd.Env = s.Dir, append(os.Environ(), s.Env...)
-		out := new(strings.Builder)
-		cmd.Stdout, cmd.Stderr = out, out
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		return func() (string, int) {
-			t.Helper()
-			defer cancel()
-			cmd.Wait()
-			if ctx.Err() != nil {
-				t.Errorf("dexpireover %v did not end within 20 s", args)
+	return s, groups, func() {
+		t.Helper()
+		restartReader(t, s)
+		for _, g := range groups {
+			if line, over := expiryOver(t, s, g, 1, 1); over[1] != ids[g] {
+				t.Errorf("%s: %q, OVER has %v, want %s", g, line, over, ids[g])
 			}
-			return out.String(), cmd.ProcessState.ExitCode()
 		}
 	}
 }
@@ -306,13 +302,13 @@ func twoRuns(t *testing.T, n int) (s *Site, groups []string, run func(args ...st
 func TestDexpireoverTwoRuns(t *testing.T) {
 	// the test holds the index until the first run asks for it and the second one has met it
 	t.Run("one after the other", func(t *testing.T) {
-		s, groups, run := twoRuns(t, 1)
+		s, groups, check := twoRuns(t, 1)
 		index := holdIndex(t, overFile(t, s, groups[0]), syscall.F_RDLCK)
-		first := run("-R", "-v", "-l0")
+		first := startExpiry(t, s, "-R", "-v", "-l0")
 		if !expiryEventually(15, func() bool { return indexAsked(t, index) }) {
 			t.Error("the first dexpireover does not ask for the group")
 		}
-		out, code := run("-R", "-v", "-l0")()
+		out, code := startExpiry(t, s, "-R", "-v", "-l0")()
 		if code != 1 || !strings.Contains(out, "\n1 group(s) left out, index in use") {
 			t.Errorf("the second run: exit status %d, want 1 and one group left out\n%s", code, out)
 		}
@@ -320,18 +316,31 @@ func TestDexpireoverTwoRuns(t *testing.T) {
 		if out, code := first(); code != 0 || !strings.Contains(out, "Rebuilt ") {
 			t.Errorf("the first run: exit status %d, want 0 and the group rebuilt\n%s", code, out)
 		}
+		check()
 	})
 	t.Run("together", func(t *testing.T) {
-		_, groups, run := twoRuns(t, 60)
+		s, groups, check := twoRuns(t, 60)
 		for round := 0; round < 10 && !t.Failed(); round++ {
-			a, b := run("-R", "-v", "-l0"), run("-R", "-v", "-l0")
-			outA, _ := a()
-			outB, _ := b()
+			a, b := startExpiry(t, s, "-R", "-v", "-l0"), startExpiry(t, s, "-R", "-v", "-l0")
+			var all string
+			for _, wait := range []func() (string, int){a, b} {
+				out, code := wait()
+				all += out
+				want := 0
+				if strings.Contains(out, " group(s) left out, index in use") {
+					want = 1
+				}
+				// "Rebuilt" comes after a failed rewrite too
+				if code != want || strings.Contains(out, "Rewrite ") {
+					t.Errorf("round %d: exit status %d, want %d and no failed rewrite\n%s", round, code, want, out)
+				}
+			}
 			for _, g := range groups {
-				if line := " for " + g + "\n"; !strings.Contains(outA, line) && !strings.Contains(outB, line) {
+				if !strings.Contains(all, " for "+g+"\n") {
 					t.Errorf("round %d: neither run rebuilt %s", round, g)
 				}
 			}
 		}
+		check()
 	})
 }
