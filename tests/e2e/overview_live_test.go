@@ -3,12 +3,17 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"cmp"
+	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -1084,5 +1089,203 @@ print(json.dumps(out, sort_keys=True))`, db)
 	if !strings.Contains(got, `"e2e.long.one": ["<keep-e2e.long.one@t.invalid>", "<cross-3d-10y@t.invalid>"]`) ||
 		strings.Contains(got, "<old-") {
 		t.Fatalf("writer physical rows mismatch: %s", got)
+	}
+}
+
+// initSortSource gives doverwriter's SQLite a page cache of 1 KiB in place of 128 MiB, so that a
+// sort of a small store does not fit in it, and marks each temporary file of SQLite with its mode:
+// one that it removes (right after the open), or one opened without a name (O_TMPFILE, Linux, as
+// SQLite 3.54 does). INITSORT_UNNAMED makes files without a name of an older SQLite's too, and with
+// INITSORT_FULL they have no room.
+const initSortSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+/*MARK*/
+#define FILL(fd) (getenv("INITSORT_FULL") != NULL && dup2(open("/dev/full", O_RDWR), fd) < 0)
+
+int
+sqlite3_exec(void *db, const char *sql, void *cb, void *arg, char **err)
+{
+    static int (*real)(void *, const char *, void *, void *, char **);
+    char *copy = strdup(sql), *p;
+    int rc;
+
+    if (real == NULL)
+	real = (int (*)(void *, const char *, void *, void *, char **))dlsym(RTLD_NEXT, "sqlite3_exec");
+    if (copy == NULL || real == NULL)
+	abort();
+    if ((p = strstr(copy, "cache_size=-131072")) != NULL) {
+	int (*option)(const char *) = (int (*)(const char *))dlsym(RTLD_NEXT, "sqlite3_compileoption_used");
+	memcpy(p, "cache_size=-000001", 18);
+	shim_mark("small cache");
+	if (option != NULL && option("TEMP_STORE=3"))
+	    shim_mark("sorts in memory only");
+    }
+    rc = real(db, copy, cb, arg, err);
+    free(copy);
+    return rc;
+}
+
+int
+unlink(const char *path)
+{
+    static int (*real)(const char *);
+    struct stat st, f;
+
+    if (real == NULL)
+	real = (int (*)(const char *))dlsym(RTLD_NEXT, "unlink");
+    if (strstr(path, "etilqs_") != NULL && stat(path, &st) == 0) {
+	shim_mark("temporary %o %s", (unsigned)(st.st_mode & 07777), path);
+	for (int fd = 3; fd < 256; fd++)
+	    if (fstat(fd, &f) == 0 && f.st_ino == st.st_ino && f.st_dev == st.st_dev && FILL(fd))
+		abort();
+    }
+    return real(path);
+}
+
+#ifdef O_TMPFILE
+static int
+open_mark(const char *name, const char *path, int flags, mode_t mode)
+{
+    int (*real)(const char *, int, ...) = (int (*)(const char *, int, ...))dlsym(RTLD_NEXT, name);
+    char dir[4096];
+    struct stat st;
+    int fd = -1;
+
+    if (getenv("INITSORT_UNNAMED") != NULL && (flags & O_CREAT) && strstr(path, "/etilqs_") != NULL) {
+	int unnamed = (flags & ~(O_CREAT | O_EXCL | O_NOFOLLOW)) | O_TMPFILE;
+	snprintf(dir, sizeof(dir), "%.*s", (int)(strstr(path, "/etilqs_") - path), path);
+	if ((fd = real(dir, unnamed, mode)) >= 0)
+	    path = dir, flags = unnamed;
+	else
+	    shim_mark("no O_TMPFILE in %s", dir);
+    }
+    if (fd < 0)
+	fd = real(path, flags, mode);
+    if (fd >= 0 && (flags & O_TMPFILE) == O_TMPFILE && fstat(fd, &st) == 0) {
+	shim_mark("temporary %o %s/ unnamed", (unsigned)(st.st_mode & 07777), path);
+	if (FILL(fd))
+	    abort();
+    }
+    return fd;
+}
+
+#undef open64
+#define OPEN(name) int name(const char *path, int flags, ...) { va_list ap; mode_t mode; \
+    va_start(ap, flags); mode = (flags & (O_CREAT | O_TMPFILE)) ? va_arg(ap, mode_t) : 0; \
+    va_end(ap); return open_mark(#name, path, flags, mode); }
+OPEN(open)
+OPEN(open64)
+#endif
+`
+
+// TestSQLiteInitSortsOnDisk (D-746): doverwriter init sorts the rows of the store in files beside
+// the new database, or in SQLITE_TMPDIR, not on the heap and not in TMPDIR, which can be a RAM disk.
+// The files are private and have no name after the open, so that nothing is left of them after a
+// kill. An empty SQLITE_TMPDIR counts as not set, and one that cannot be used is refused.
+func TestSQLiteInitSortsOnDisk(t *testing.T) {
+	tool := os.Getenv("DIABLO_OVERVIEW_TOOL")
+	if os.Getenv("E2E_SQLITE_READER") != "1" || tool == "" {
+		t.Skip("requires SQLite and offline converter")
+	}
+	writer := filepath.Join(bin(t), "doverwriter")
+	so := preloadShim(t, "initsort", withMark(initSortSource))
+	private := func(t *testing.T) string {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	snap := filepath.Join(private(t), "snapshot")
+	if out, err := exec.Command("python3", "-c", `import sqlite3, sys
+sys.path.insert(0, sys.argv[1])
+import doverstore
+db = sqlite3.connect(sys.argv[2])
+db.executescript(doverstore.SCHEMA)
+rows = range(1, 100001)
+db.execute("INSERT INTO snapshot VALUES (1,0)")
+db.execute("INSERT INTO newsgroup VALUES (1,?,1,100000,1,0)", (b"e2e.test",))
+db.executemany("INSERT INTO article VALUES (?,?,?,?)",
+    ((n, n.to_bytes(32, "big"), b"<%d@e2e.invalid>" % n, b"Subject: s\r\n") for n in rows))
+db.executemany("INSERT INTO membership VALUES (1,?,?,1700000000,120,4)", ((n, n) for n in rows))
+db.commit()`, filepath.Dir(tool), snap).CombinedOutput(); err != nil {
+		t.Fatalf("snapshot: %v %s", err, out)
+	}
+	other, denied := private(t), private(t)
+	file := filepath.Join(private(t), "file")
+	if err := errors.Join(os.Chmod(denied, 0500), os.WriteFile(file, nil, 0600)); err != nil {
+		t.Fatal(err)
+	}
+	environ := slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, "SQLITE_TMPDIR=") })
+	for _, tc := range []struct {
+		name  string
+		env   []string
+		sorts string // where the files have to be, "" beside the new database
+		fails string
+	}{
+		{name: "default"},
+		{name: "empty", env: []string{"SQLITE_TMPDIR="}},
+		{name: "override", env: []string{"SQLITE_TMPDIR=" + other}, sorts: other},
+		{name: "unnamed", env: []string{"INITSORT_UNNAMED=1"}},
+		{name: "missing", env: []string{"SQLITE_TMPDIR=" + other + "/none"}, fails: "cannot use SQLITE_TMPDIR " + other + "/none: "},
+		{name: "denied", env: []string{"SQLITE_TMPDIR=" + denied}, fails: "cannot use SQLITE_TMPDIR " + denied + ": "},
+		{name: "no_directory", env: []string{"SQLITE_TMPDIR=" + file}, fails: "cannot use SQLITE_TMPDIR " + file + ": no directory"},
+		{name: "full", env: []string{"SQLITE_TMPDIR=" + other, "INITSORT_FULL=1"}, fails: "or, for the sorts, in " + other + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "unnamed" && runtime.GOOS != "linux" || tc.name == "denied" && os.Geteuid() == 0 {
+				t.Skip("O_TMPFILE is Linux only, and root may write everywhere")
+			}
+			dir, mark := private(t), filepath.Join(t.TempDir(), "mark")
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, writer, "init", snap, filepath.Join(dir, "live"))
+			cmd.Env = append(append(slices.Clone(environ), lockFaultEnv(so), "SHIM_MARK="+mark, "TMPDIR="+t.TempDir()), tc.env...)
+			out, err := cmd.CombinedOutput()
+			entries, _ := os.ReadDir(dir)
+			if len(shimMarked(mark, "sorts in memory only")) != 0 {
+				t.Skip("this SQLite library is built with SQLITE_TEMP_STORE=3")
+			}
+			if tc.fails != "" {
+				if err == nil || !strings.Contains(string(out), tc.fails) || len(entries) != 0 {
+					t.Errorf("init: %v, files %v, want a refusal with %q\n%s", err, entries, tc.fails, out)
+				}
+				return
+			}
+			if err != nil || len(shimMarked(mark, "small cache")) == 0 {
+				t.Fatalf("init, or the injector did not change the size of the cache: %v %s", err, out)
+			}
+			if m := shimMarked(mark, "no O_TMPFILE"); len(m) != 0 {
+				t.Skipf("the file system does not have it: %s", m[0])
+			}
+			sorts := cmp.Or(tc.sorts, dir)
+			files := shimMarked(mark, "temporary ")
+			// the two indexes, the lookup table and the numbers waiting in each group
+			if len(files) < 4 {
+				t.Errorf("init sorted 100,000 rows four times with %d temporary files, the rest was in memory: %q", len(files), files)
+			}
+			for _, f := range files {
+				if !strings.Contains(f, "temporary 600 "+sorts+"/") {
+					t.Errorf("temporary file %q, want mode 600 in %s", f, sorts)
+				}
+				if tc.name == "unnamed" && !strings.HasSuffix(f, " unnamed") {
+					t.Errorf("temporary file %q, want one without a name", f)
+				}
+			}
+			if len(entries) != 2 {
+				t.Errorf("init left more than live and live.blocks: %v", entries)
+			}
+			if left, err := os.ReadDir(other); err != nil || len(left) != 0 {
+				t.Errorf("init left files in SQLITE_TMPDIR: %v, %v", left, err)
+			}
+		})
 	}
 }
