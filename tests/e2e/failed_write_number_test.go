@@ -1,7 +1,9 @@
 package e2e
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -82,8 +84,14 @@ func offerFails(t *testing.T, s *Site, cmd, id string, art []string) {
 	if code, line, err := p.ReadStatus(); err != nil || line != "400 Error writing data" {
 		t.Errorf("%s, no write possible: %d %q %v, want 400 Error writing data", cmd, code, line, err)
 	}
-	if code, line, err := p.ReadStatus(); err == nil {
-		t.Errorf("%s: %d %q after the 400, want the connection closed", cmd, code, line)
+	wantClosed(t, p, cmd)
+}
+
+// wantClosed: dreaderd has closed the connection; no reply for a while is not enough.
+func wantClosed(t *testing.T, p *client.Conn, what string) {
+	t.Helper()
+	if code, line, err := p.ReadStatus(); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+		t.Errorf("%s: %d %q %v after the 400, want the connection closed", what, code, line, err)
 	}
 }
 
@@ -230,6 +238,37 @@ func TestFailedWriteKeepsNumber(t *testing.T) {
 	})
 }
 
+// offerWaits makes data, the overview data file of article n of e2e.test, takes its lock and offers
+// art on a new connection. It returns when the article has the number n: dreaderd now waits for the
+// lock, until unlock is called.
+func offerWaits(t *testing.T, s *Site, data string, n int, id string, art []string) (p *client.Conn, unlock func()) {
+	t.Helper()
+	f, err := os.OpenFile(data, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	if err := os.Chmod(data, 0o666); err != nil { // dreaderd can run as another user
+		t.Fatal(err)
+	}
+	lock := syscall.Flock_t{Type: syscall.F_WRLCK, Len: 4}
+	if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lock); err != nil {
+		t.Fatal(err)
+	}
+	p = s.dialFrom(t, PeerIP)
+	p.ExpectCmd(335, "IHAVE %s", id)
+	p.MustSend(client.Stuff(art))
+	testkit.WaitFor(t, testkit.Deadline(), fmt.Sprintf("the number %d for %s", n, id), func() bool {
+		return kpFields(t, s, "e2e.test")["NE"] == fmt.Sprintf("%010d", n)
+	})
+	return p, func() {
+		t.Helper()
+		if err := f.Close(); err != nil { // lets go of the lock
+			t.Fatal(err)
+		}
+	}
+}
+
 // TestFailedWriteKeepsHigherNumber (D-671): a write fails after another feed process has given the
 // next number. That number is not taken back.
 //
@@ -240,28 +279,10 @@ func TestFailedWriteKeepsNumber(t *testing.T) {
 // is 12, article 12 is there, and the first article is taken as 13 when it is offered again.
 func TestFailedWriteKeepsHigherNumber(t *testing.T) {
 	s, ids := failedWriteSite(t, map[string]string{"readerfeedforks": "2"})
-	data := overDataPath(t, s, "e2e.test", 11)
-	f, err := os.OpenFile(data, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if err := os.Chmod(data, 0o666); err != nil { // dreaderd can run as another user
-		t.Fatal(err)
-	}
-	lock := syscall.Flock_t{Type: syscall.F_WRLCK, Len: 4}
-	if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lock); err != nil {
-		t.Fatal(err)
-	}
-
 	first, second := msgID(t), msgID(t)
-	slow := s.dialFrom(t, PeerIP)
+	data := overDataPath(t, s, "e2e.test", 11)
+	slow, unlock := offerWaits(t, s, data, 11, first, newArticle(first, "e2e.test", "first", "body"))
 	defer slow.Close()
-	slow.ExpectCmd(335, "IHAVE %s", first)
-	slow.MustSend(client.Stuff(newArticle(first, "e2e.test", "first", "body")))
-	testkit.WaitFor(t, testkit.Deadline(), "the number 11 for the first article", func() bool {
-		return kpFields(t, s, "e2e.test")["NE"] == "0000000011"
-	})
 	p := s.dialFrom(t, PeerIP)
 	defer p.Close()
 	expiryIhave(t, p, second, newArticle(second, "e2e.test", "second", "body"))
@@ -273,13 +294,11 @@ func TestFailedWriteKeepsHigherNumber(t *testing.T) {
 	if err := os.Mkdir(data, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	lock.Type = syscall.F_UNLCK
-	if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lock); err != nil {
-		t.Fatal(err)
-	}
+	unlock()
 	if code, line, err := slow.ReadStatus(); err != nil || line != "400 Error writing data" {
 		t.Fatalf("the first article: %d %q %v, want 400 Error writing data", code, line, err)
 	}
+	wantClosed(t, slow, "the first article")
 	wantNE(t, s, "e2e.test", 12)
 	ids = append(ids, "", second)
 	// 3 can still be read: article 11 did not take its slot
@@ -289,6 +308,68 @@ func TestFailedWriteKeepsHigherNumber(t *testing.T) {
 	p.ExpectCmd(205, "QUIT")
 	wantNE(t, s, "e2e.test", 13)
 	wantArticles(t, s, 6, 13, append(ids, first), 3, 6, 7, 8, 9, 10, 12, 13)
+}
+
+// TestFailedWriteRecreatedGroup (D-671): a write fails after the group has been removed and made
+// again. The new group has given the same number to another article, and keeps it.
+//
+// Setup: two feed processes; the test holds the lock of the data file of article 1. Input: the
+// first connection offers an article, gets the number 1 and waits for that lock. dgrpctl removes
+// the group and makes it again. The data file is taken away, and the second connection offers
+// another article, which is stored as 1 in a new one. Then a directory stands in the place of the
+// data file while the first write goes on: 400. Expected: NE stays 1, and the next article is 2.
+//
+// **Fails** when only the name of the group and NE are compared: NE goes back to 0, and the next
+// article takes the number 1 and the slot of the one that is there.
+func TestFailedWriteRecreatedGroup(t *testing.T) {
+	const group = "e2e.test"
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readerfeedforks": "2"},
+		Files: map[string]string{"dexpire.ctl": "*:x30:a8:i8:j8:e1\n"}})
+	data := overDataPath(t, s, group, 1)
+	if err := os.MkdirAll(filepath.Dir(data), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(data), 0o777); err != nil { // dreaderd can run as another user
+		t.Fatal(err)
+	}
+	old, second, third := msgID(t), msgID(t), msgID(t)
+	slow, unlock := offerWaits(t, s, data, 1, old, newArticle(old, group, "old", "body"))
+	defer slow.Close()
+
+	s.Run(t, "dgrpctl", "rmgroup", group)
+	s.Run(t, "dgrpctl", "newgroup", group, "y")
+	wantFresh(t, s, group, "dgrpctl")
+	if err := os.Remove(data); err != nil {
+		t.Fatal(err)
+	}
+	p := s.dialFrom(t, PeerIP)
+	defer p.Close()
+	expiryIhave(t, p, second, newArticle(second, group, "second", "body"))
+	wantArticles(t, s, 1, 1, []string{second}, 1)
+
+	aside := filepath.Join(s.Dir, "aside")
+	if err := os.Rename(data, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if code, line, err := slow.ReadStatus(); err != nil || line != "400 Error writing data" {
+		t.Fatalf("the old article: %d %q %v, want 400 Error writing data", code, line, err)
+	}
+	wantClosed(t, slow, "the old article")
+	if err := os.Remove(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(aside, data); err != nil {
+		t.Fatal(err)
+	}
+	expiryIhave(t, p, third, newArticle(third, group, "third", "body"))
+	p.ExpectCmd(205, "QUIT")
+	wantNE(t, s, group, 2)
+	wantArticles(t, s, 1, 2, []string{second, third}, 1, 2)
 }
 
 // TestRefusedRecordKeepsNumber (D-671): dreaderd refuses an article for good after it has given it

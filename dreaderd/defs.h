@@ -920,6 +920,7 @@ typedef struct ArtNumAss {
     struct ArtNumAss *an_Next;
     const char	     *an_GroupName;	/* NOT TERMINATED	*/
     int	 	     an_GroupLen;
+    int		     an_ActiveOff;	/* active record at assignment */
     artno_t	     an_ArtNo;
 } ArtNumAss;
 

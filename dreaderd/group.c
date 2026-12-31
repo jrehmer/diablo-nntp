@@ -1008,6 +1008,7 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
     const char *rec;
     int recLen;
     int groupLen = strlen(group);
+    int activeOff;
     artno_t activeArtBeg;
     artno_t activeArtEnd;
     int aabegchanged = 0;
@@ -1113,6 +1114,7 @@ AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char
      * assign article number.  Locate Xref: line if Xref's are enabled
      */
 
+    activeOff = rec - KDBActive->kp_MapBase;	/* a write below can remap */
     activeArtEnd = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL,10);
     activeArtBeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL,10);
     ts = (int)strtoul(KPDBGetField(rec, recLen, "LMTS", NULL, "0"), NULL, 16);
@@ -1228,6 +1230,7 @@ assigned:
 	*pan = an;
 	an->an_GroupName = group;
 	an->an_GroupLen = strlen(group);
+	an->an_ActiveOff = activeOff;
 	an->an_ArtNo = artNo;
     }
     return(0);
@@ -1243,8 +1246,12 @@ assigned:
  *	The number stays used, without a record, when another process has
  *	given a higher one meanwhile, when dexpireover has raised NB above
  *	it (NE stays at NB - 1 or higher), and in xref-slave mode, where the
- *	master has given it.  LMTS keeps the time of the attempt: a later
- *	time only makes dexpireover -O keep the group longer.
+ *	master has given it.  Also when the group's record is no longer
+ *	where it was: the group was removed and made again, and NE can be
+ *	the number of an article of the new one.  (A write that changes the
+ *	length of the record moves it too.  That costs one number.)  LMTS
+ *	keeps the time of the attempt: a later time only makes
+ *	dexpireover -O keep the group longer.
  */
 static void
 ReturnArticleNo(const ArtNumAss *an, const char *group)
@@ -1265,7 +1272,8 @@ ReturnArticleNo(const ArtNumAss *an, const char *group)
 	return;
     artBeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
     artEnd = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
-    if (artEnd != an->an_ArtNo || artBeg > artEnd) {
+    if (rec - KDBActive->kp_MapBase != an->an_ActiveOff ||
+	artEnd != an->an_ArtNo || artBeg > artEnd) {
 	KPDBUnlock(KDBActive, rec);
 	return;
     }
