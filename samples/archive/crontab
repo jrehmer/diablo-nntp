@@ -11,4 +11,4 @@
 40 2 * * *	/news/dbin/djoblog daily.atrim /news/adm/daily.atrim
 #
 # Every hour: enlarge the overview indexes that are getting full.
-15 * * * *	/news/dbin/djoblog daily.reader /news/adm/daily.reader
+15 * * * *	/news/dbin/djoblog dexpireover /news/dbin/plock -t /news/.dexpireover /news/dbin/dexpireover -a -l400

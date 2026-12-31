@@ -7,8 +7,20 @@ crontab here, not adm/crontab.sample.
 
 - Create the groups before you import articles.  An article gets its
   numbers when it arrives, and articles without a known group are dropped.
+- Create control.cancel, control.checkgroups, control.newgroup and
+  control.rmgroup too.  Without them, control messages are not listed.
+- Give every group the status y.  A moderated group refuses articles
+  without an Approved header.
 - Set 'a' and 'i' in dexpire.ctl for the large groups before the import.
   An overview index that is full loses its lowest article numbers.
+- The hourly dexpireover enlarges an index only if it can lock it.  It
+  cannot while clients keep reading the group.  The log then says
+  "file in use".  To enlarge all indexes, stop dreaderd, run
+  dbin/dexpireover -a, and start dreaderd.
 - Do not run dexpire (adm/hourly.expire).
 - Nothing makes room: watch the free disk space.
 - On ZFS, let the dataset compress (zstd) and leave compresslvl at 0.
+- A refused article stays refused, as the history keeps the refusal.  To
+  import it again, remove the cause, wait a minute, and run:
+	/news/dbin/dhisexpire -r 1m -a /news/dhistory
+	/news/adm/diablo-ctl restart diablo

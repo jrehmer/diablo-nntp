@@ -86,7 +86,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.mode.outputs.full == 'true' && '[{"name":"ubuntu-24.04","os":"ubuntu-24.04","no_canlock":"0"},{"name":"ubuntu-22.04","os":"ubuntu-22.04","no_canlock":"0","netremote":"1"},{"name":"ubuntu-24.04-arm","os":"ubuntu-24.04-arm","no_canlock":"0"},{"name":"ubuntu-24.04-no-canlock","os":"ubuntu-24.04","no_canlock":"1"},{"name":"ubuntu-24.04-sqlite","os":"ubuntu-24.04","no_canlock":"0","sqlite":"1"}]' || '[{"name":"ubuntu-24.04","os":"ubuntu-24.04","no_canlock":"0"}]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

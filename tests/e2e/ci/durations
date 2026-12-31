@@ -59,7 +59,7 @@ TestAdmRotKeepLowered 0.44
 TestAdmRotMethods 0.32
 TestAdmRotSample 0.04
 TestArchiveSampleFeeder 0.05
-TestArchiveSampleReader 2.22
+TestArchiveSampleReader 4.50
 TestArticleTypeBase64FlowedReply 0.00
 TestArticleTypeBodyMimeLiterals 0.06
 TestArticleTypeReviewSamples 0.06
@@ -356,7 +356,7 @@ TestDeepRevXrefDuplicateGroup 0.04
 TestDeepRevXrefDuplicateGroupLongList 0.06
 TestDexpire 12.05
 TestDexpirecacheDefaultDir 0.01
-TestDexpirecacheMarkers 0.90
+TestDexpirecacheMarkers 3.00
 TestDexpireCtlIndent 0.18
 TestDexpireCtlLongComment 0.14
 TestDexpireCtlLongPattern 0.12
@@ -394,6 +394,7 @@ TestDexpireoverHierarchyGzOneReadingCovers 0.15
 TestDexpireoverHierarchyGzWild 0.10
 TestDexpireoverHierarchyIter 0.05
 TestDexpireOverListUnwritable 12.04
+TestDexpireoverDryRunKeepsList 0.05
 TestDexpireoverLockTimeoutKept 1.02
 TestDexpireoverMaintenanceWait 1.12
 TestDexpireoverMd564SignSymlink 0.11
@@ -803,6 +804,9 @@ TestDsyncgroupsRangeOption 0.01
 TestDsyncgroupsShortActiveLine 0.01
 TestDsyncgroupsUpwardPreview 0.01
 TestEarlyCancelNewsgroupsSpace 1.50
+TestFailedWriteKeepsHigherNumber 0.10
+TestFailedWriteKeepsNumber 1.00
+TestFailedWriteRecreatedGroup 0.20
 TestFeederAgeRefusalReleasesArticle 4.51
 TestFeederArticleKeepsSpoolLock 0.04
 TestFeederBareLFDotIsData 0.06
@@ -978,13 +982,18 @@ TestHistoryReopenAfterSwap 0.03
 TestHistoryUpdateDuringDhisexpire 2.37
 TestHistoryUpdateLockFailure 1.12
 TestHistoryWriterWaitsForCreator 0.03
+TestHostCacheClockSetBack 5.79
 TestHostCacheDiabloHostsForms 0.01
+TestHostCacheDiabloHostsUnreadable 0.01
+TestHostCacheDiabloHostsUnreadableRunning 5.06
 TestHostCacheDNSFailureAfterFreshLookup 11.16
 TestHostCacheDNSFailureKeepsPeers 67.44
 TestHostCacheDNSFailureNoDuplicates 27.27
 TestHostCacheEndEndsLabel 0.01
 TestHostCacheLongLabel 0.01
 TestHostCacheNoLockFile 0.02
+TestHostCacheRebuildHoldsNoSessionPipe 10.08
+TestHostCacheRebuildLockHeld 20.15
 TestHostCacheRebuildReleasesListeners 0.14
 TestHtpasswdAuthCache 0.05
 TestIncomingFilterTextBinary 1.44
@@ -1112,6 +1121,10 @@ TestNocemTriggerReaderNoSignatureInBlock 1.68
 TestNocemTriggerReaderRepeatedNewsgroup 2.55
 TestNulTakethisFraming 0.12
 TestOfflineOverviewSQLite 8.00
+TestReaderLimitsVserverReload 0.11
+TestReaderLimitsVserversWithoutInterface 0.11
+TestRefusedRecordKeepsNumber 0.20
+TestSQLiteInitSortsOnDisk 9.00
 TestSQLiteLiveOverview 11.17
 TestSQLiteLiveRetry 0.85
 TestSQLiteLiveReusedNumber 2.00
@@ -1678,6 +1691,8 @@ TestReaderListHeadersForms 0.04
 TestSpoolReadNotMapped 1
 TestDexpireoverCleanupNextCompression 0.15
 TestDexpireoverCompressAlone 1.49
+TestDexpireoverCompressDryRunGrowth 0.12
+TestDexpireoverCompressDryRunSkipsStale 0.26
 TestDexpireoverCompressDryRunNameTaken 0.05
 TestDexpireoverCompressShortFile 0.08
 TestDexpireoverCompressLargeFile 1.50
@@ -1835,6 +1850,7 @@ TestFeederForkFailReply 0.03
 TestFeederPipeAboveMaxFdsLogged 0.04
 TestFeederReplyEchoControlBytes 0.01
 TestFeederRootStartLogsAsNews 0.00
+TestFeederSessionEndsWithoutMaster 0.08
 TestFeederSessionLogsPeerAddress 0.05
 TestFeederSignalAfterHistorySwap 0.04
 TestFilterWireDotAfterBareLF 5.07

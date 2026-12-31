@@ -1,9 +1,11 @@
 package e2e
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -71,18 +73,32 @@ func TestArchiveSampleFeeder(t *testing.T) {
 	p.ExpectCmd(205, "QUIT")
 }
 
-// TestArchiveSampleReader: with readercanlock, dexpire.ctl and dcontrol.ctl of samples/archive,
-// 600 articles of 2001 stay in the overview (the default index has 512 places), before and after
-// adm/daily.reader. An old cancel, an old rmgroup and an old Supersedes remove nothing.
+// TestArchiveSampleReader: with dexpire.ctl of samples/archive 600 articles of 2001 stay in the
+// overview (the default index has 512 places), before and after the dexpireover of its crontab.
+// An old cancel, an old rmgroup and an old Supersedes with matching keys remove nothing, with
+// readercanlock of the sample alone and with its dcontrol.ctl alone.
 func TestArchiveSampleReader(t *testing.T) {
-	src := admSource(t)
+	// The age counts from the arrival, so no article here is old enough for x, l or j.
+	for _, l := range strings.Split(archiveSample(t, "dexpire.ctl"), "\n") {
+		if f := strings.Split(l, ":"); !strings.HasPrefix(l, "#") && slices.ContainsFunc(f[1:], func(o string) bool { return strings.ContainsAny(o, "xlj") }) {
+			t.Errorf("dexpire.ctl limits the overview: %s", l)
+		}
+	}
+	t.Run("readercanlock", func(t *testing.T) {
+		archiveReader(t, archiveSetting(t, "readercanlock"), "cancel:*:*:doit,break\n")
+	})
+	t.Run("dcontrol", func(t *testing.T) { archiveReader(t, "all", archiveSample(t, "dcontrol.ctl")) })
+}
+
+func archiveReader(t *testing.T, canlock, dcontrol string) {
 	st, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{
 		Spool:  spool,
-		Config: map[string]string{"readercanlock": archiveSetting(t, "readercanlock")},
-		Files:  map[string]string{"dexpire.ctl": archiveSample(t, "dexpire.ctl"), "dcontrol.ctl": archiveSample(t, "dcontrol.ctl")},
+		Config: map[string]string{"readercanlock": canlock},
+		Files:  map[string]string{"dexpire.ctl": archiveSample(t, "dexpire.ctl"), "dcontrol.ctl": dcontrol},
 	})
-	withAdm(src)(t, s)
+	key := func(id string) string { return "sha256:" + canKey(sha256.New, "secret", "", id) }
+	lock := func(id string) string { return "sha256:" + canLock(sha256.New, canKey(sha256.New, "secret", "", id)) }
 	// The cancel and the replacement name both groups: a target is looked up in these only.
 	const n = 600
 	const all = n + 1 // with the replacement
@@ -91,13 +107,13 @@ func TestArchiveSampleReader(t *testing.T) {
 	for i := 0; i < n; i++ {
 		id := msgID(t)
 		ids = append(ids, id)
-		arts = append(arts, archiveOld(newArticle(id, "e2e.test", "old article", "body")))
+		arts = append(arts, archiveOld(newArticle(id, "e2e.test", "old article", "body"), "Cancel-Lock: "+lock(id)))
 	}
 	feedReader(t, s, st, "e2e.test", arts...)
 	feedReader(t, s, st, "e2e.other",
-		archiveOld(newArticle(msgID(t), "e2e.other,e2e.test", "cmsg cancel "+ids[0], "body"), "Control: cancel "+ids[0]),
+		archiveOld(newArticle(msgID(t), "e2e.other,e2e.test", "cmsg cancel "+ids[0], "body"), "Control: cancel "+ids[0], "Cancel-Key: "+key(ids[0])),
 		archiveOld(newArticle(msgID(t), "e2e.other", "cmsg rmgroup e2e.test", "body"), "Control: rmgroup e2e.test"),
-		archiveOld(newArticle(msgID(t), "e2e.other,e2e.test", "replacement", "body"), "Supersedes: "+ids[1]),
+		archiveOld(newArticle(msgID(t), "e2e.other,e2e.test", "replacement", "body"), "Supersedes: "+ids[1], "Cancel-Key: "+key(ids[1])),
 		archiveOld(newArticle(msgID(t), "e2e.other", "the last one", "body")))
 
 	check := func(when string) {
@@ -125,6 +141,11 @@ func TestArchiveSampleReader(t *testing.T) {
 	// give a wrong removal time to show
 	time.Sleep(2 * time.Second)
 	check("after the import")
-	runAdm(t, s, "daily.reader")
-	check("after adm/daily.reader")
+	_, args, ok := strings.Cut(archiveSample(t, "crontab"), "/news/dbin/dexpireover ")
+	if !ok {
+		t.Fatal("samples/archive/crontab runs no dexpireover")
+	}
+	args, _, _ = strings.Cut(args, "\n")
+	s.Run(t, "dexpireover", strings.Fields(args)...)
+	check("after the dexpireover of the crontab")
 }

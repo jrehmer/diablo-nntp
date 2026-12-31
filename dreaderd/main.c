@@ -2958,7 +2958,7 @@ SlotQSameHost(const DnsQ *dq, const ForkDesc *desc, const DnsRes *dres)
 {
     return(DnsCacheSameAddr((const struct sockaddr *)&dq->dq_RSin,
 			    (const struct sockaddr *)&desc->d_SaveRSin) &&
-	    strcmp(dq->dq_Res.dr_VServer, dres->dr_VServer) == 0);
+	    strcmp(dq->dq_Res.dr_VServer, dres->dr_VServerDef->vs_Name) == 0);
 }
 
 /*
@@ -3048,7 +3048,8 @@ SlotQAdd(ForkDesc *desc, const DnsRes *dres)
     res.dr_Lookup = dres->dr_Lookup;
     memcpy(res.dr_RevHost, dres->dr_RevHost, sizeof(res.dr_RevHost));
     res.dr_LookupAddr = dres->dr_LookupAddr;
-    memcpy(res.dr_VServer, dres->dr_VServer, sizeof(res.dr_VServer));
+    snprintf(res.dr_VServer, sizeof(res.dr_VServer), "%s",
+	dres->dr_VServerDef->vs_Name);
     last = SlotQ.ql_Tail;
     if (!DnsQAdd(&SlotQ, desc->d_FdPend, (void *)&desc->d_SaveRSin, &res,
 			(res.dr_Lookup & DL_MASK) != DL_NONE))
@@ -3223,8 +3224,9 @@ ForkPipe(int *pfd, void (*task)(int fd, const char *id), const char *description
     }
 
     /*
-     * Raise the IPC socketpair buffers above FreeBSD's 8 KiB AF_UNIX default
-     * so a readerthreads-sized burst of DnsRes messages does not stall.
+     * Raise the IPC socketpair buffers above FreeBSD's AF_UNIX default (8 KiB
+     * up to 14.5, 64 KiB since 15.0) so a readerthreads-sized burst of DnsRes
+     * messages does not stall.
      */
     {
 	int i;
@@ -3838,8 +3840,25 @@ HandleDnsThread(ForkDesc *desc)
         SetAuthDetails(&dres, dres.dr_ReaderName);
         vsname = dres.dr_VServerDef->vs_Name;
         dres.dr_TimeStart = time(NULL);
-        if (r == 1)
+	if (r == 1) {
+	    int i;
+
+	    /* Keep the interface selection in dr_VServer. A readerdef can
+	     * move a live session when the access map changes. Refresh the
+	     * pointers before unmapping, keeping the flags from admission.
+	     */
+	    for (i = 0; i < DRHSIZE; ++i) {
+		DnsRes *active;
+
+		for (active = DnsResHash[i]; active; active = active->dr_HNext) {
+		    int flags = active->dr_Flags;
+
+		    SetAuthDetails(active, active->dr_ReaderName);
+		    active->dr_Flags = flags;
+		}
+	    }
 	    ClearOldAccessMap();
+	}
 
 	/*
 	 * A name that starts with three digits is a readerdef ("100mbit")
@@ -3975,7 +3994,7 @@ HandleDnsThread(ForkDesc *desc)
 	    char *ipname = NetAddrToSt(0, (struct sockaddr *)&dr->dr_Addr, 1, 0, 0);
 	    /* we count per-vserver, not global! */
 	    if (ipname != NULL && strcmp(tmpaddr, ipname) == 0 &&
-			strcmp(dres.dr_VServer, dr->dr_VServer) == 0) {
+			strcmp(vsname, dr->dr_VServerDef->vs_Name) == 0) {
 		/*
 		 * the connections of the feed-only processes and those
 		 * of the readers are counted apart for maxconnperhost: a
@@ -3996,7 +4015,7 @@ HandleDnsThread(ForkDesc *desc)
 	    for (hmi=0; hmi < DRHSIZE; hmi++) 
 		for (dr = DnsResHash[hmi]; dr; dr = dr->dr_HNext) {
 		    /* we count per-vserver, not global! */
-		    if (strcmp(dres.dr_VServer, dr->dr_VServer) == 0) {
+		    if (strcmp(vsname, dr->dr_VServerDef->vs_Name) == 0) {
 			++vcount;
 			if (*dres.dr_AuthUser && *dr->dr_AuthUser &&
 			    ((dres.dr_Flags ^ dr->dr_Flags) &
@@ -4320,6 +4339,7 @@ deleteDnsResHash(DnsRes *dres, ForkDesc *desc)
 
 	while ((dr = *pdr) != NULL) {
 	    if (dr->dr_ReaderPid == desc->d_Pid &&
+		strcmp(dr->dr_VServer, dres->dr_VServer) == 0 &&
 		memcmp(&dr->dr_Addr, &dres->dr_Addr, sizeof(dr->dr_Addr)) == 0
 	    ) {
 		if ((dr->dr_Flags & DF_QUIET) == 0) {
@@ -4343,7 +4363,7 @@ deleteDnsResHash(DnsRes *dres, ForkDesc *desc)
 			dres->dr_PostCount,
 			dres->dr_PostBytes,
 			dres->dr_PostFailCount,
-			dres->dr_VServer,
+			dr->dr_VServerDef->vs_Name,
 #ifdef	DREADER_CLIENT_TIMING
 			time(NULL) - dres->dr_TimeStart,
 			desc->d_stime/ticksPerSecond,

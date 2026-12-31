@@ -2,16 +2,19 @@ package e2e
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	testkit "github.com/go-while/nntp-testkit"
+	"github.com/go-while/nntp-testkit/client"
 )
 
 // readCRLFLine reads one reply line, which must arrive complete, ended by CRLF, within d.
@@ -159,5 +162,37 @@ func TestFeederPipeAboveMaxFdsLogged(t *testing.T) {
 
 	if err := peerSessionQuit(t, s); err != nil {
 		t.Errorf("after the refused pipe: %v", err)
+	}
+}
+
+// TestFeederSessionEndsWithoutMaster (D-709): four peers have a session open when the master
+// is killed (SIGKILL), as when it crashed. Nobody writes queue lines then, so no session may
+// answer an article with 235: each must end without a reply to the first one it stores, so
+// that the peer does not go on sending to it. Four, because each takes a new highest
+// descriptor of the master for its pipe, once the gaps below are used up.
+func TestFeederSessionEndsWithoutMaster(t *testing.T) {
+	s := NewSite(t, SiteOptions{})
+	peers := make([]*client.Conn, 4)
+	for i := range peers {
+		peers[i] = s.Peer(t)
+		feedQueueArticle(t, peers[i])
+	}
+	master := s.Proc.Pid()
+	if err := syscall.Kill(master, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WaitFor(t, testkit.Deadline(), "the end of the master", func() bool {
+		return errors.Is(syscall.Kill(master, 0), syscall.ESRCH)
+	})
+	for i, p := range peers {
+		id := msgID(t)
+		p.ExpectCmd(335, "IHAVE %s", id)
+		p.MustSend(client.Stuff(newArticle(id, "e2e.test", "no master", "body")))
+		if line, err := p.ReadLine(); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+			t.Errorf("session %d, article after the master was killed: %q, %v; want the end of the connection", i+1, line, err)
+		}
+	}
+	if n := strings.Count(s.logOutput(), "lost backchannel to master server"); n != len(peers) {
+		t.Errorf("%d of %d sessions logged the lost pipe", n, len(peers))
 	}
 }
