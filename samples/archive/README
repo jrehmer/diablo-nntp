@@ -9,6 +9,7 @@ crontab here, not adm/crontab.sample.
   numbers when it arrives, and articles without a known group are dropped.
 - Create control.cancel, control.checkgroups, control.newgroup and
   control.rmgroup too.  Without them, control messages are not listed.
+  Old archives can have other types, such as control.sendsys.
 - Give every group the status y.  A moderated group refuses articles
   without an Approved header.
 - Set 'a' and 'i' in dexpire.ctl for the large groups before the import.
@@ -21,6 +22,6 @@ crontab here, not adm/crontab.sample.
 - Nothing makes room: watch the free disk space.
 - On ZFS, let the dataset compress (zstd) and leave compresslvl at 0.
 - A refused article stays refused, as the history keeps the refusal.  To
-  import it again, remove the cause, wait a minute, and run:
+  import it again, remove the cause, wait two minutes, and run:
 	/news/dbin/dhisexpire -r 1m -a /news/dhistory
 	/news/adm/diablo-ctl restart diablo
