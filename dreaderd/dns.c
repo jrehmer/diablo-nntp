@@ -2741,16 +2741,17 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	    MatchedDenied = Denied;
 	    /*
 	     * The readerdef that a backend of this line named, or else the
-	     * one of the line.  Copied now: the backend of a later line that
-	     * does not match may answer in the same static buffer.
+	     * one of the line, also when the name is empty ("110 ", as for
+	     * "user:password:" in a password file).  Copied now: the backend
+	     * of a later line that does not match may answer in the same
+	     * static buffer.
 	     */
 	    MatchedByBackend = (AuthReader != NULL &&
 				strncmp(AuthReader, "110 ", 4) == 0 && AuthReader[4]);
 	    if (MatchedByBackend && strlen(AuthReader + 4) >= sizeof(MatchedReader))
 		MatchedByBackend = -1;
 	    snprintf(MatchedReader, sizeof(MatchedReader), "%s",
-		    (AuthReader != NULL && strncmp(AuthReader, "110 ", 4) == 0) ?
-				AuthReader + 4 : matchedalp->ad_Reader);
+		    MatchedByBackend ? AuthReader + 4 : matchedalp->ad_Reader);
 	    /*
 	     * "|readerdef" ends the search when the line matches and its auth,
 	     * if it has one, does too.  An auth that says nothing about this
