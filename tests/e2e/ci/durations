@@ -506,6 +506,7 @@ TestDiabloCtlZeroWaitAllowsOneStatusRequest 2.11
 TestDiabloCtlZeroWaitDoesNotRetryHungStartup 2.08
 TestDicmdConfig 0.04
 TestDicmdConfigInternalFilter 0.15
+TestDicmdConfigListUnchanged 0.04
 TestDicmdConfigRejectArtsWithBareCR 0.03
 TestDicmdDescriptor0 0.15
 TestDicmdDumphistBackground 11.09
@@ -735,6 +736,8 @@ TestDoverctlConvertSymlinkReplaced 0.28
 TestDoverctlConvertTopRange 0.07
 TestDoverctlConvertUnreadableSource 0.20
 TestDoverctlUnknownActionPreservesOverview 0.49
+TestDrcmdConfig 0.24
+TestDrcmdConfigCancelMode 0.30
 TestDreadartLongDumpLine 0.04
 TestDreadartOldGzip 0.05
 TestDreadartShortSize 0.30
