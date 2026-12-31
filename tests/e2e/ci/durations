@@ -58,6 +58,8 @@ TestAdmRotConfigErrors 0.07
 TestAdmRotKeepLowered 0.44
 TestAdmRotMethods 0.32
 TestAdmRotSample 0.04
+TestArchiveSampleFeeder 0.05
+TestArchiveSampleReader 4.50
 TestArticleTypeBase64FlowedReply 0.00
 TestArticleTypeBodyMimeLiterals 0.06
 TestArticleTypeReviewSamples 0.06
@@ -1128,6 +1130,9 @@ TestNulTakethisFraming 0.12
 TestOfflineOverviewSQLite 8.00
 TestReaderLimitsVserverReload 0.11
 TestReaderLimitsVserversWithoutInterface 0.11
+TestReaderRemovedReaderdef 0.15
+TestReaderRemovedReaderdefTimeout 13.00
+TestReaderRemovedReaderdefVserver 0.10
 TestReaderRateLimitPipelined 14.00
 TestRefusedRecordKeepsNumber 0.20
 TestSQLiteInitSortsOnDisk 9.00
@@ -1266,6 +1271,7 @@ TestReaderAuthinfoNotLogged 0.10
 TestReaderAuthRejectKeepsMaster 4.50
 TestReaderBackendLongReaderdef 0.10
 TestReaderBackendUnknownReaderdef 0.10
+TestReaderBackendEmptyReaderdef 0.35
 TestReaderBindHostPort 0.05
 TestReaderBodyByMessageIdNumber 0.07
 TestReaderBusySpoolServerIsAsked 13.00
