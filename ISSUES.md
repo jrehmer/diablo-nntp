@@ -3963,7 +3963,7 @@ Fixed (this PR): syslog has one line that names the program. The lines are still
 Test: `TestFeederLogProgramReadsNoMore` (`tests/e2e/feeder_log_program_test.go`).
 
 ### D-708 dhisexpire syncs the new history only when the old one is marked dead
-`dhisexpire` appended the records of the new history without a sync. The first `fsync()` came in `HistoryClose()`, when the old history was marked dead already. Every process that looks up or adds an article waited until everything that was still in memory was on the disk.
+`dhisexpire` appended the records of the new history without a sync. The first `fsync()` of the copied records came in `HistoryClose()`, when the old history was marked dead already. Every process that looks up or adds an article waited until everything that was still in memory was on the disk.
 Triggering input: a run of `dhisexpire` on a large history. Who: cron. Effect: the feed stands still for longer than needed, above all with a large history on a slow disk. Crash: none. Effort: S.
 Fixed (this PR): the new history is synced once at the end of the first pass, and new records are looked for again before the dead mark. The hash table is still written while the old history is dead.
 Test: `TestDhisexpireSyncBeforeDead` (`tests/e2e/dhisexpire_late_backup_test.go`).

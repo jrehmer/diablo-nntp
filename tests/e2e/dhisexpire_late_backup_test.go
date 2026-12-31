@@ -34,7 +34,7 @@ import (
 //	LATEBAK_ENOSPC=1   every write() from the second on fails with ENOSPC
 //	LATEBAK_CLOSE=1    the first close() of the file reports EIO
 //	LATEBAK_LOCK=n     the lock number n that is asked for on path.tmp fails with EIO
-//	LATEBAK_SYNC=n     the first fsync() of a file with at least n bytes is the step sync
+//	LATEBAK_SYNC=n     the first fsync() of LATEBAK_SYNCFILE with at least n bytes is the step sync
 //	LATEBAK_SYNCFAIL=1 that fsync() fails with EIO; later ones succeed, as on Linux
 //	LATEBAK_UNBUFFERED=1  each output line is written at once, as when the buffer is full
 //
@@ -195,9 +195,12 @@ fsync(int fd)
     int (*real)(int) = (int (*)(int))dlsym(RTLD_NEXT, "fsync");
     static int calls;
     const char *size = getenv("LATEBAK_SYNC");
-    struct stat st;
+    const char *file = getenv("LATEBAK_SYNCFILE");
+    struct stat st, new;
 
-    if (size == NULL || fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) ||
+    /* of the new history, and not before the first record is in it */
+    if (size == NULL || file == NULL || fstat(fd, &st) < 0 || stat(file, &new) < 0 ||
+	st.st_dev != new.st_dev || st.st_ino != new.st_ino ||
 	st.st_size < atol(size) || ++calls != 1)
 	return real(fd);
     hold("sync");
@@ -818,7 +821,7 @@ func TestDhisexpireSyncBeforeDead(t *testing.T) {
 			}
 			run := &lateBackup{hold: t.TempDir()}
 			env := []string{lockFaultEnv(so), "LATEBAK_HOLD=" + run.hold, "LATEBAK_AT=sync",
-				"LATEBAK_SYNC=" + strconv.FormatInt(st.Size(), 10)}
+				"LATEBAK_SYNC=" + strconv.FormatInt(st.Size(), 10), "LATEBAK_SYNCFILE=" + hist + ".new"}
 			if tc.fail {
 				env = append(env, "LATEBAK_SYNCFAIL=1")
 			}
