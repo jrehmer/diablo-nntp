@@ -94,8 +94,9 @@ func TestFeedBesideCompress(t *testing.T) {
 	if len(got) != 13 || !slices.Equal(got[:12], rows) {
 		t.Fatalf("OVER beside a compression: %d rows, want the 12 of before and the new one:\n%q", len(got), got)
 	}
-	if out, err := s.TryRun("dexpireover", "-a", "-v", "-l1"); err != nil && !strings.Contains(out, "failed, file in use") {
-		t.Errorf("dexpireover -a beside a compression: %v\n%s", err, out)
+	if out, err := s.TryRun("dexpireover", "-a", "-v", "-l1"); err == nil || !strings.Contains(out, "failed, file in use") ||
+		!strings.Contains(out, "1 group(s) left out") {
+		t.Errorf("dexpireover -a beside a compression: %v, want exit 1 and the resize left out\n%s", err, out)
 	}
 	if out, err := resume(); err != nil || !strings.Contains(out, "Compressed 1 files") {
 		t.Errorf("the held compression: %v\n%s", err, out)

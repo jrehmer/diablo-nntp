@@ -135,7 +135,8 @@ func TestDexpireoverBusyGroup(t *testing.T) {
 // TestDexpireoverIndexInUse: another program (here the test) has the index of a group open, as
 // dcancel or a dreaderd of an older version. dreaderd goes on meanwhile. dexpireover waits once
 // for the group, says how many groups it left out and ends with exit status 1, also with -v0
-// and with -p. A dexpireover that is killed while it waits leaves no lock.
+// and with -p. A dexpireover that is killed while it waits leaves no lock. A dry run (-n) does
+// not wait and does not ask, and ends with exit status 0.
 func TestDexpireoverIndexInUse(t *testing.T) {
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool})
@@ -191,6 +192,13 @@ func TestDexpireoverIndexInUse(t *testing.T) {
 		if took := time.Since(begin); args[2] == "-l4" && took >= 8*time.Second {
 			t.Errorf("dexpireover %v took %v: it waited twice for one group", args, took)
 		}
+	}
+
+	begin := time.Now()
+	out, err := s.TryRun("dexpireover", "-n", "-R", "-l20")
+	if took := time.Since(begin); err != nil || took >= 10*time.Second || !strings.Contains(out, "failed, file in use") ||
+		strings.Contains(out, "left out") {
+		t.Errorf("dexpireover -n took %v: %v, want exit status 0 without a wait\n%s", took, err, out)
 	}
 
 	if _, err := indexLock(index, syscall.F_SETLK, syscall.F_UNLCK, 4); err != nil {

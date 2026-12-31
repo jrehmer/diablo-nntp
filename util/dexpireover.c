@@ -990,11 +990,14 @@ groupGone(Group *group, const char *what)
     group->gr_State &= ~GRF_MODIFIED;
 }
 
-/* The index of the group is in use: count the group, once, for the end of the run. */
+/*
+ * The index of the group is in use: count the group, once, for the end of
+ * the run.  With -n nothing is left out.
+ */
 static void
 leaveOut(Group *group)
 {
-    if ((group->gr_State & GRF_INUSE) == 0)
+    if (ForReal && (group->gr_State & GRF_INUSE) == 0)
 	++LeftOut;
     group->gr_State |= GRF_INUSE;
 }
@@ -1022,6 +1025,8 @@ lockIndexAlone(Group *group, int fd)
 	return(-1);
     if (hflock(fd, 4, XLOCK_EX|XLOCK_NB) == 0)
 	return(0);
+    if (!ForReal)	/* a dry run closes no group of dreaderd */
+	return(-1);
     if (hflock(fd, OVLOCK_ASK, XLOCK_EX|XLOCK_NB) < 0) {	/* another run asks */
 	leaveOut(group);
 	return(-1);
