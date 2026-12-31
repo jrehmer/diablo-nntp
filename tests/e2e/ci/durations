@@ -695,6 +695,7 @@ TestDoverctlCleanSignalDuringActiveScan 1.30
 TestDoverctlCleanSignalDuringDirectoryScan 0.16
 TestDoverctlFourthSignalStdoutStalled 0.25
 TestDoverctlCleanSkipsNewNameSymlink 0.30
+TestDoverctlCleanTopRestore 0.05
 TestDoverctlConversionActionOrder 1.49
 TestDoverctlConversionEmptyWithoutIndex 0.15
 TestDoverctlConversionMissingSource 1.18

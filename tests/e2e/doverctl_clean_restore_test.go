@@ -327,6 +327,88 @@ func TestDoverctlCleanKeepsRestoreFile(t *testing.T) {
 	}
 }
 
+// TestDoverctlCleanTopRestore (D-639): clean recognizes restore temporaries at the
+// top of a hierarchy group home, honoring the file's lock and the dry-run flag.
+func TestDoverctlCleanTopRestore(t *testing.T) {
+	for _, layout := range []string{"hierarchy", "hierarchy-full", "crc"} {
+		t.Run(layout, func(t *testing.T) {
+			s, home := overSite(t, map[string]string{"readergrouphash": layout})
+			abandoned := filepath.Join(home, ".over-restore.abcdef")
+			writeOver(t, abandoned, []byte("abandoned"))
+			checkExists := func(path, out string) {
+				t.Helper()
+				if _, err := os.Lstat(path); err != nil {
+					t.Errorf("clean did not keep %s: %v\n%s", path, err, out)
+				}
+			}
+			checkGone := func(path, out string) {
+				t.Helper()
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Errorf("clean did not remove %s: %v\n%s", path, err, out)
+				}
+			}
+			if layout == "crc" {
+				out := s.Run(t, "doverctl", "-v", "clean")
+				checkExists(abandoned, out)
+				return
+			}
+
+			locked := filepath.Join(home, ".over-restore.Ab1._d")
+			writeOver(t, locked, []byte("in use"))
+			f, err := os.OpenFile(locked, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			lk := syscall.Flock_t{Type: syscall.F_WRLCK, Whence: 0, Start: 0, Len: 4}
+			if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lk); err != nil {
+				t.Fatal(err)
+			}
+
+			nearMisses := []string{".over-restore.backups", ".over-restore.abcde", ".over-restore.ab-cde"}
+			for _, name := range nearMisses {
+				writeOver(t, filepath.Join(home, name), []byte("unrelated"))
+			}
+			target := filepath.Join(t.TempDir(), "target")
+			writeOver(t, target, []byte("unrelated"))
+			link := filepath.Join(home, ".over-restore.SyM123")
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+
+			out := s.Run(t, "doverctl", "-v", "-n", "clean")
+			if !strings.Contains(out, "Deleting old temp file: "+abandoned) {
+				t.Errorf("dry run did not report the abandoned restore file:\n%s", out)
+			}
+			checkExists(abandoned, out)
+			checkExists(locked, out)
+
+			out = s.Run(t, "doverctl", "-v", "clean")
+			checkGone(abandoned, out)
+			checkExists(locked, out)
+			if !strings.Contains(out, "Temporary files in use, keeping "+locked) {
+				t.Errorf("clean did not report keeping the locked restore file:\n%s", out)
+			}
+
+			lk.Type = syscall.F_UNLCK
+			if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lk); err != nil {
+				t.Fatal(err)
+			}
+			out = s.Run(t, "doverctl", "-v", "clean")
+			checkGone(locked, out)
+			for _, name := range nearMisses {
+				checkExists(filepath.Join(home, name), out)
+			}
+			if got, err := os.Readlink(link); err != nil || got != target {
+				t.Errorf("clean changed the restore-named symlink: target %q, err %v\n%s", got, err, out)
+			}
+			if data, err := os.ReadFile(target); err != nil || string(data) != "unrelated" {
+				t.Errorf("clean changed the symlink target: data %q, err %v\n%s", data, err, out)
+			}
+		})
+	}
+}
+
 // TestDoverctlCleanRestoreNameReused (D-592): clean has opened an abandoned .over-restore file.
 // Before it locks the file, a preloaded library puts another file at that name, which the test
 // holds locked as dreaderd does. Expected: clean exits 0 and the new file is still there.
