@@ -245,8 +245,25 @@ main(int ac, char **av)
 		addFreeSpaceTarget(*ptr ? ptr : av[++n]);
 		break;
 	    case 'S':
-		SinglePart = (uint16 *)malloc(sizeof(uint16));
-		*SinglePart = (uint16)strtol((*ptr ? ptr : av[++n]), NULL, 10);
+		{
+		    const char *arg = (*ptr) ? ptr : av[++n];
+		    char *end;
+		    long num;
+
+		    /*
+		     * The whole argument is the number: a part of it could
+		     * name another spool object ("0x08" would be 0).
+		     */
+		    if (arg == NULL || !isdigit((unsigned char)*arg) ||
+			(num = strtol(arg, &end, 10)) >= MAX_SPOOL_OBJECTS ||
+			*end != 0) {
+			fprintf(stderr, "-S needs the number of a spool object (0 to %d), not \"%s\"\n",
+			    MAX_SPOOL_OBJECTS - 1, (arg != NULL) ? arg : "");
+			exit(1);
+		    }
+		    SinglePart = (uint16 *)malloc(sizeof(uint16));
+		    *SinglePart = (uint16)num;
+		}
 		break;
 	    case 's':
 		if (*ptr) {

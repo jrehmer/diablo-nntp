@@ -122,51 +122,80 @@ func TestDexpireEmptySpool(t *testing.T) {
 	}
 }
 
-// TestDexpireSpoolNumberDecimal (D-675): the number of -S is decimal, as in dspool.ctl. Read as
-// octal, "08" was spool 0: with the spools 00 and 08 empty, dexpire -a -h1 -S 08, which is meant
-// for spool 8, marked the articles of spool 00 expired.
+// TestDexpireSpoolNumberDecimal (D-675): the number of -S is a whole decimal number, as in
+// dspool.ctl. Read as octal, "08" was spool 0, and of "0x08" or "8x" only a part is read: with the
+// spools 00 and 08 empty, dexpire -a -h1 -S 0x08, which is meant for spool 8, marked the articles
+// of spool 00 expired.
 //
-// Fails before the fix: the record of spool 00 is expired and the one of spool 08 is valid.
+// 8, 08 and 0008, apart and attached, select spool 8. Anything else (and no argument at all) is
+// refused with a message and exit status 1, before a spool is scanned: both records stay, and so
+// does an A.* directory, which a run removes when it scans.
+//
+// Fails before the fix: refused input is taken, and with "0x08" or "8x" records are expired.
 func TestDexpireSpoolNumberDecimal(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		args []string
-	}{
-		{"apart", []string{"-S", "08"}},
-		{"attached", []string{"-S08"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := NewSite(t, SiteOptions{
-				SpoolCtl: "spool 00\n    minfree 1m\nend\nspool 08\n    minfree 1m\nend\n" +
-					"metaspool m0\n    spool 00\nend\nmetaspool m8\n    spool 08\nend\n" +
-					"expire e2e.zero m0\nexpire e2e.eight m8\n",
-				Setup: func(tb testing.TB, s *Site) {
-					if err := os.MkdirAll(filepath.Join(s.Dir, "spool", "news", "P.08"), 0o755); err != nil {
-						tb.Fatal(err)
-					}
-				},
-			})
-			zero := s.Inject(t, "e2e.zero", 1)[0]
-			eight := s.Inject(t, "e2e.eight", 1)[0]
-			s.Dicmd(t, "exit")
-			news := filepath.Join(s.Dir, "spool", "news")
-			for _, p := range []string{"D.*", "P.08/D.*"} {
-				dirs, _ := filepath.Glob(filepath.Join(news, p))
-				if len(dirs) == 0 {
-					t.Fatalf("test setup: no %s", p)
+	// site has the spools 00 and 08, both empty, each with a record of one article
+	site := func(t *testing.T) (s *Site, zero, eight string) {
+		s = NewSite(t, SiteOptions{
+			SpoolCtl: "spool 00\n    minfree 1m\nend\nspool 08\n    minfree 1m\nend\n" +
+				"metaspool m0\n    spool 00\nend\nmetaspool m8\n    spool 08\nend\n" +
+				"expire e2e.zero m0\nexpire e2e.eight m8\n",
+			Setup: func(tb testing.TB, s *Site) {
+				if err := os.MkdirAll(filepath.Join(s.Dir, "spool", "news", "P.08"), 0o755); err != nil {
+					tb.Fatal(err)
 				}
-				for _, d := range dirs {
-					if err := os.RemoveAll(d); err != nil {
-						t.Fatal(err)
-					}
+			},
+		})
+		zero = s.Inject(t, "e2e.zero", 1)[0]
+		eight = s.Inject(t, "e2e.eight", 1)[0]
+		s.Dicmd(t, "exit")
+		news := filepath.Join(s.Dir, "spool", "news")
+		for _, p := range []string{"D.*", "P.08/D.*"} {
+			dirs, _ := filepath.Glob(filepath.Join(news, p))
+			if len(dirs) == 0 {
+				t.Fatalf("test setup: no %s", p)
+			}
+			for _, d := range dirs {
+				if err := os.RemoveAll(d); err != nil {
+					t.Fatal(err)
 				}
 			}
-			out := s.Run(t, "dexpire", append([]string{"-a", "-h1"}, tc.args...)...)
+		}
+		return s, zero, eight
+	}
+	t.Run("refused", func(t *testing.T) {
+		s, zero, eight := site(t)
+		left := filepath.Join(s.Dir, "spool", "news", "P.08", "A.00000001")
+		if err := os.Mkdir(left, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{
+			{"-S", "0x08"}, {"-S0x08"}, {"-S", "8x"}, {"-S8x"}, {"-S", ""}, {"-S"},
+			{"-S", "-1"}, {"-S-1"}, {"-S", " 8"}, {"-S", "+8"}, {"-S", "100"},
+			{"-S", "99999999999999999999"},
+		} {
+			out, err := s.TryRun("dexpire", append([]string{"-a", "-h1"}, args...)...)
+			if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 1 || !strings.Contains(out, "-S needs the number of a spool object") {
+				t.Errorf("dexpire -a -h1 %q: %v, want exit status 1 and the message\n%s", args, err, out)
+			}
+			for _, id := range []string{zero, eight} {
+				if ex := unreadableDirHistoryEx(t, s, id); ex != "valid" {
+					t.Fatalf("after -a -h1 %q: %s is %s, want valid\n%s", args, id, ex, out)
+				}
+			}
+			if _, err := os.Stat(left); err != nil {
+				t.Fatalf("after -a -h1 %q: the spool was scanned: %v\n%s", args, err, out)
+			}
+		}
+	})
+	for _, args := range [][]string{{"-S", "8"}, {"-S8"}, {"-S", "08"}, {"-S08"}, {"-S", "0008"}, {"-S0008"}} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			s, zero, eight := site(t)
+			out := s.Run(t, "dexpire", append([]string{"-a", "-h1"}, args...)...)
 			if ex := unreadableDirHistoryEx(t, s, zero); ex != "valid" {
-				t.Errorf("after -a -h1 %v: the article of spool 00 is %s, want valid\n%s", tc.args, ex, out)
+				t.Errorf("after -a -h1 %v: the article of spool 00 is %s, want valid\n%s", args, ex, out)
 			}
 			if ex := unreadableDirHistoryEx(t, s, eight); ex != "expired" {
-				t.Errorf("after -a -h1 %v: the article of spool 08 is %s, want expired\n%s", tc.args, ex, out)
+				t.Errorf("after -a -h1 %v: the article of spool 08 is %s, want expired\n%s", args, ex, out)
 			}
 		})
 	}
