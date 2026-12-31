@@ -15,9 +15,8 @@ crontab here, not adm/crontab.sample.
 - Set 'a' and 'i' in dexpire.ctl for the large groups before the import.
   An overview index that is full loses its lowest article numbers.
 - The hourly dexpireover enlarges an index only if it can lock it.  It
-  cannot while clients keep reading the group.  The log then says
-  "file in use".  To enlarge all indexes, stop dreaderd, run
-  dbin/dexpireover -a, and start dreaderd.
+  asks dreaderd to close the group.  If it cannot lock the group within
+  30 seconds, the log says "file in use".  The next run tries it again.
 - Do not run dexpire (adm/hourly.expire).
 - Nothing makes room: watch the free disk space.
 - On ZFS, let the dataset compress (zstd) and leave compresslvl at 0.

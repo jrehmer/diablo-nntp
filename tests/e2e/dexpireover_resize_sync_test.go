@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"sync"
 	"testing"
 	"time"
@@ -344,12 +345,9 @@ func TestOverviewRewriteGrowsFirst(t *testing.T) {
 
 // TestOverviewRewriteKeepsLateArticle (D-744): of a group on an Xref slave 1-20 are 40 days old
 // (x30), 22 is two days old and 21 has not arrived. The expiry of "dexpireover -a -R" passes 21, and
-// the rewrite waits for dreaderd, which has the group open. Then 21 arrives. It must be in OVER
+// the rewrite waits for the test, which has the index open. Then 21 arrives. It must be in OVER
 // after the run. On main the wait comes before the expiry: the test stops at its setup check there.
 func TestOverviewRewriteKeepsLateArticle(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("synchronization requires Linux /proc/locks")
-	}
 	s, index := overviewGapSite(t, "*:x30:a512:i512:j512")
 	feedOverviewGap(t, s, expiryRange(1, 20)...)
 	id22 := feedOverviewGap(t, s, 22)
@@ -359,12 +357,14 @@ func TestOverviewRewriteKeepsLateArticle(t *testing.T) {
 	restartReader(t, s)
 	expiryOver(t, s, "e2e.test", 1, 22)
 
+	held := holdIndex(t, index, syscall.F_RDLCK)
 	wait := expiryStart(t, s, "dexpireover", "-a", "-R", "-v", "-l60")
-	if !expiryEventually(20, func() bool { return expiryWaits(t, index) }) {
+	if !expiryEventually(20, func() bool { return indexAsked(t, held) }) {
 		t.Fatal("dexpireover -R does not wait for the index")
 	}
 	id21 := feedOverviewGap(t, s, 21)
 	s.Proc.Stop()
+	held.Close()
 	out, err := wait()
 	if err != nil || !strings.Contains(out, "Rebuilt 1 data file(s) for e2e.test") {
 		t.Fatalf("dexpireover -a -R: %v\n%s", err, out)

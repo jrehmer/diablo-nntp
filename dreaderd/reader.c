@@ -303,6 +303,8 @@ ReaderTask(int fd, const char *id)
 
 	if (TerminatePending)
 	    NextTimeout(&tv, 50);
+	else if (YieldOverCache())
+	    NextTimeout(&tv, 100);	/* dexpireover waits for groups */
 	else if (RTStatusPending() || InitialPending)
 	    NextTimeout(&tv, 1000);	/* readerinitialtimeout: see below */
 	else
