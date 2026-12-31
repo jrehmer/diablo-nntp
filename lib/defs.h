@@ -774,6 +774,16 @@ typedef struct OverExpire {
 #define XLOCK_NB	0x10
 #define XLOCK_INTR	0x20	/* a signal ends a blocking wait (alarm timeout) */
 
+/*
+ * The hflock() offsets of a group's over.* index (D-762):
+ *   0	the slots: exclusive to write one
+ *   4	the file: shared while it is open, exclusive to replace it
+ *   8	exclusive while dexpireover waits for offset 4: dreaderd then closes
+ *	the group after each pass (YieldOverCache()).  Nobody waits for this
+ *	lock, and it goes with a dexpireover that dies.
+ */
+#define OVLOCK_ASK	8
+
 #define MAXFEEDTABLE	256
 
 /*

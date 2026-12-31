@@ -147,6 +147,7 @@ typedef struct Group {
 #define GRF_MODIFIED    0x00008000
 #define GRF_EDITEDBEG   0x00010000
 #define GRF_GONE        0x00020000	/* left dactive.kp during the run */
+#define GRF_INUSE       0x00040000	/* left out: its index is in use */
 
 #define GHSIZE		1024
 #define GHMASK		(GHSIZE-1)
@@ -244,6 +245,10 @@ static int dataFileStale(Group *group, artno_t artBase, const char *path,
 static void removeStaleDataFile(Group *group, artno_t artBase, const char *path);
 static int gzNameTaken(Group *group, const char *path, artno_t artBase, int hier, char *why, size_t whySize);
 
+static void reportLeftOut(void);
+static void leaveOut(Group *group);
+static int lockIndexAlone(Group *group, int fd);
+
 int nearestPower(int n);
 void ReadDExpOverList(void);
 int expOverListCheckExpired(hash_t *hv);
@@ -271,13 +276,16 @@ int UseExpireBySpool = 0;
 int UseExpireFromFile = 0;
 int ParallelCount = 0;
 int FactorExpire = 0;
-int LockWaitTime= 1;
+int LockWaitTime= 30;
+static volatile sig_atomic_t LockWaitOver = 0;	/* -l seconds are over */
 int MustExit = 0;
 int CompressDataOpt = 0;
 int CompressedFiles = 0;
 int CompressFailed = 0;
 int CompressEligible = 0;
 int RewriteFailed = 0;		/* groups whose -R rewrite failed */
+static int LeftOut = 0;		/* groups left out: their index was in use */
+static int LeftOutPipe[2];	/* -p: the workers tell the master */
 char *Wild;
 bucket_t *dexpover_msgid_hash;
 static int GroupHomeFd = AT_FDCWD;
@@ -298,12 +306,13 @@ sigInt(int sigNo)
 }
 
 /*
- * We use alarms to cancel a lock wait, so just ignore the alarm
+ * We use alarms to cancel a lock wait: the signal ends a blocking one, and
+ * lockIndexAlone() looks at LockWaitOver.
  */
 void
 sigAlarm(int sigNo)
 {
- ;;
+    LockWaitOver = 1;
 }
 
 void Usage(char *progname)
@@ -470,6 +479,10 @@ main(int ac, char **av)
 	int started = 0;
 	int failed = 0;
 
+	if (pipe(LeftOutPipe) < 0) {
+	    perror("pipe");
+	    exit(1);
+	}
 	for (ParallelIdx=0; ParallelIdx < ParallelCount; ParallelIdx++) {
 	    int pid;
 
@@ -522,7 +535,11 @@ main(int ac, char **av)
 	    if (failed)
 		printf("%d of %d parallel workers did not run to completion\n",
 						failed, ParallelCount);
-	    exit(failed ? 1 : 0);
+	    close(LeftOutPipe[1]);
+	    while (read(LeftOutPipe[0], &i, sizeof(i)) == sizeof(i))
+		LeftOut += i;
+	    reportLeftOut();
+	    exit((failed || LeftOut) ? 1 : 0);
 	}
     }
 
@@ -703,7 +720,19 @@ main(int ac, char **av)
 
     if (RewriteFailed)
 	printf("Rewrite failed for %d group(s)\n", RewriteFailed);
-    return((CompressFailed || RewriteFailed) ? 1 : 0);
+    /* a worker of -p: the master reports the groups of all workers */
+    if (ParallelCount > 0 &&
+	write(LeftOutPipe[1], &LeftOut, sizeof(LeftOut)) == sizeof(LeftOut))
+	LeftOut = 0;
+    reportLeftOut();
+    return((CompressFailed || RewriteFailed || LeftOut) ? 1 : 0);
+}
+
+static void
+reportLeftOut(void)
+{
+    if (LeftOut)
+	printf("%d group(s) left out, index in use (see -l)\n", LeftOut);
 }
 
 /*
@@ -961,6 +990,60 @@ groupGone(Group *group, const char *what)
     group->gr_State &= ~GRF_MODIFIED;
 }
 
+/*
+ * The index of the group is in use: count the group, once, for the end of
+ * the run.  With -n nothing is left out.
+ */
+static void
+leaveOut(Group *group)
+{
+    if (ForReal && (group->gr_State & GRF_INUSE) == 0)
+	++LeftOut;
+    group->gr_State |= GRF_INUSE;
+}
+
+/*
+ * lockIndexAlone() - make our shared lock of an index (offset 4) the
+ * exclusive one.  While others have it open, ask dreaderd to close it
+ * (OVLOCK_ASK in lib/defs.h) and try again, for -l seconds.  Not with a
+ * blocking wait: on illumos a dreaderd that opens the group would then wait
+ * for us, with all its connections, for as long as another program has the
+ * index open.  On failure we still have the shared lock and the group is
+ * left out: -R does not wait a second time for it.
+ *
+ * Only one dexpireover asks for a group.  Another one that needs it too gives
+ * way at once: both have the shared lock, so each would wait for the other.
+ * It expires the group (the one that asks holds no lock for that) and closes
+ * it, and the one that asks goes on.
+ */
+static int
+lockIndexAlone(Group *group, int fd)
+{
+    int r;
+
+    if (group->gr_State & GRF_INUSE)
+	return(-1);
+    if (hflock(fd, 4, XLOCK_EX|XLOCK_NB) == 0)
+	return(0);
+    if (!ForReal)	/* a dry run closes no group of dreaderd */
+	return(-1);
+    if (hflock(fd, OVLOCK_ASK, XLOCK_EX|XLOCK_NB) < 0) {	/* another run asks */
+	leaveOut(group);
+	return(-1);
+    }
+    LockWaitOver = 0;
+    nrsignal(SIGALRM, sigAlarm);
+    alarm(LockWaitTime);
+    while ((r = hflock(fd, 4, XLOCK_EX|XLOCK_NB)) < 0 &&
+	(errno == EAGAIN || errno == EACCES) && !LockWaitOver && !MustExit)
+	usleep(1000);
+    nrsignal(SIGALRM, SIG_IGN);
+    (void)hflock(fd, OVLOCK_ASK, XLOCK_UN);
+    if (r < 0)
+	leaveOut(group);
+    return(r);
+}
+
 /* How many article numbers one data file of the index holds. */
 static int
 overDataEntries(const OverHead *oh)
@@ -970,10 +1053,15 @@ overDataEntries(const OverHead *oh)
     return((de <= 0 || (de & (de - 1)) != 0) ? OD_HARTS : de);
 }
 
-/* Open the current index under the structural lock. The caller closes it. */
+/*
+ * Open the current index under the structural lock. The caller closes it.
+ * A group that was left out has had its wait: do not wait for it again when
+ * it is locked exclusively. The callers then change nothing of the group.
+ */
 static int
 openGroupOverview(Group *group, OverHead *oh)
 {
+    int nb = (group->gr_State & GRF_INUSE) ? XLOCK_NB : 0;
     char name[PATH_MAX];
     char path[PATH_MAX];
     int fd;
@@ -987,7 +1075,7 @@ openGroupOverview(Group *group, OverHead *oh)
     fd = open(path, O_RDONLY);
     if (fd < 0)
 	return(-1);
-    if (hflock(fd, 4, XLOCK_SH) < 0 ||
+    if (hflock(fd, 4, XLOCK_SH | nb) < 0 ||
 	fstat(fd, &st) < 0 || st.st_nlink == 0 ||
 	pread(fd, oh, sizeof(*oh), 0) != sizeof(*oh) ||
 	oh->oh_Version > OH_VERSION || oh->oh_ByteOrder != OH_BYTEORDER ||
@@ -2330,6 +2418,7 @@ again:
 	    alarm(LockWaitTime);
 	    if (hflock(fd, 4, XLOCK_SH|XLOCK_INTR) < 0) {
 		nrsignal(SIGALRM, SIG_IGN);
+		leaveOut(group);
 		if (VerboseOpt)
 		    printf("over file in use, skipped grp=%s\n",
 						group->gr_GroupName);
@@ -2343,6 +2432,7 @@ again:
 		    goto again;
 		printf("over file of %s keeps being replaced, skipped\n",
 						group->gr_GroupName);
+		leaveOut(group);
 		return;
 	    }
 
@@ -3978,16 +4068,12 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
      */
 
     if (*fdl==0) {
-	nrsignal(SIGALRM, sigAlarm);
-	alarm(LockWaitTime);
-	if (hflock(fd, 4, XLOCK_EX|XLOCK_INTR) < 0) {
-	    nrsignal(SIGALRM, SIG_IGN);
+	if (lockIndexAlone(group, fd) < 0) {
 	    if (VerboseOpt > 2)
 		printf("unable to rewrite data for grp=%s - file in use\n",
 							group->gr_GroupName);
 	    return(0);
 	}
-	nrsignal(SIGALRM, SIG_IGN);
         *fdl=1;
     }
 
@@ -4712,17 +4798,13 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
     struct stat st;
 
     if (*fdl==0) {
-	nrsignal(SIGALRM, sigAlarm);
-	alarm(LockWaitTime);
-	if (hflock(fd, 4, XLOCK_EX|XLOCK_INTR) < 0) {
-	    nrsignal(SIGALRM, SIG_IGN);
+	if (lockIndexAlone(group, fd) < 0) {
 	    ++NoResizedGroups;
 	    if (VerboseOpt)
 		printf("resize maxArts from %d to %d failed, file in use grp=%s\n",
 					oldSize, newSize, group->gr_GroupName);
 	    return(0);
 	}
-	nrsignal(SIGALRM, SIG_IGN);
 	*fdl=1;
     }
 

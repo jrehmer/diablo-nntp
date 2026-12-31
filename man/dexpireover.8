@@ -119,10 +119,24 @@ Specify a different active file (KP database).  The default is
 .B \-l lockwait
 .PP
 Specify the amount of time (in seconds) to wait for a lock when resizing
-or rewriting files. The default is to not resize/rewrite if the file is
-locked. A value of greater than 30 seconds will have a much better chance
-of being able to resize/rewrite groups because reader processes flush
-their lock cache every 30 seconds (approx).
+or rewriting files. The default is 30 seconds.
+With \-l0 there is no time limit.
+.PP
+While dexpireover waits for a group, it asks dreaderd to close it.
+dreaderd closes the group at the end of its current round of work.
+In most cases the lock is free within two seconds, also for a group that
+gets articles and readers all the time.
+.PP
+A dreaderd of version 7.0.2-REL or older does not hear this request.
+Restart dreaderd with the new version before you run a new dexpireover.
+Otherwise each group that the old dreaderd has open can add the whole
+lock wait to the run.
+.PP
+A group that is still locked after this time is left out.
+A group that another dexpireover is waiting for is left out at once.
+At its end dexpireover prints how many groups it left out, also with \-v0.
+It then exits with status 1.
+The next run tries these groups again.
 .PP
 .B \-NB
 .PP
@@ -201,6 +215,12 @@ if none of the articles residing in them are referenced any longer.  This
 suffices for a daily expiration, but 'dexpireover -R -a' should be used once
 a week to clean up the tailings.   See samples/adm/weekly.reader
 .PP
+A dreaderd process that needs a group while \-R rewrites it waits until
+the group is done.
+All connections of this process wait with it.
+The time grows with the size of the group.
+In a test, a group of 500,000 articles took up to 24 seconds.
+.PP
 With readergrouphash hierarchy or hierarchy-full, a group X and the group
 X.gz are not rewritten when the compressed data name of X, d.<n>.X.gz, is
 also the plain data file of X.gz, by name or through a directory symlink
@@ -219,11 +239,10 @@ has no effect on over.* files that are already properly sized, unlike -R which
 rewrites the over.* files whether they are properly sized or not.
 .PP
 Overview index files may only be resized if no dreaderd's have them open.
-If any do, the resize will fail (dexpireover will not be able to obtain the
-lock).  Since dexpireover is typically run once an hour, the resize will be
-retried on each run until it succeeds.  If you need to resize a group in
-realtime and you cant due to existing locks, you must unfortunately kill 
-dreaderd, do the operation, then restart dreaderd.
+dexpireover asks dreaderd to close them (see \-l).
+If one stays open, the resize will fail (dexpireover will not be able to
+obtain the lock).  Since dexpireover is typically run once an hour, the resize
+will be retried on each run until it succeeds.
 .PP
 .B \-U
 .PP
@@ -309,7 +328,7 @@ It prints "Unable to compress" and exits with status 1.
 To remove both files, run dexpireover \-a \-R.
 It rewrites the group.
 Like every run with \-a, it also expires and resizes.
-A group that dreaderd has open is not rewritten.
+A group that stays locked is not rewritten (see \-l).
 Run the command again later.
 .PP
 While a file is compressed, the index of its group is locked.
@@ -318,14 +337,20 @@ So must a resize with \-s or \-a.
 Header expiry does not need to wait for it.
 Each wait lasts at most as long as \-l says.
 With \-l0 there is no time limit.
-\-R can wait twice: for the resize and for the data files.
+\-R waits only once for a group.
 What cannot be locked in that time is left for a later run.
+There is one exception.
+A group can be free when this run comes to it first, and another dexpireover
+resizes or rewrites it afterwards.
+When this run then needs the group once more, for its data files or its first
+article number, it waits until the other one is done, even if that takes longer
+than \-l says.
 Headers are still expired in such a run if \-a or \-y is given.
 For a resize that is left, dexpireover prints "file in use".
 With \-v0 it does not print this.
 For data files that are left, it prints "file in use" only with \-v3 or
 higher.
-The exit status stays 0 in these cases.
+The exit status is 1 in these cases (see \-l).
 
 .SH INTERRUPTING
 Generally speaking, you should not interrupt a running dexpireover.  Doing
