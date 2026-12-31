@@ -643,6 +643,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-735](#d-735-all-peers-are-refused-when-the-clock-is-set-back-to-before-the-start-of-diablo) | Medium | All peers are refused when the clock is set back to before the start of diablo | fixed (this PR) |
 | [D-701](#d-701-the-limits-per-vserver-count-all-vservers-without-an-interface-as-one) | Medium | The limits per vserver count all vservers without an interface as one | fixed (this PR) |
 | [D-709](#d-709-a-session-can-go-on-taking-articles-after-the-main-diablo-process-is-gone) | Medium | A session can go on taking articles after the main diablo process is gone | fixed (this PR) |
+| [D-744](#d-744-dexpireover--r-keeps-dreaderd-waiting-while-it-expires-a-group) | Medium | dexpireover -R keeps dreaderd waiting while it expires a group | fixed (this PR) |
 | [D-720](#d-720-dexpireover--o-loses-the-list-of-expired-articles-in-a-dry-or-stopped-run) | Low | dexpireover -o loses the list of expired articles in a dry or stopped run | partly fixed (this PR) |
 | [D-721](#d-721-dexpireover--r-removes-the-old-overview-files-before-the-new-ones-are-on-the-disk) | Medium | dexpireover -R removes the old overview files before the new ones are on the disk | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
@@ -3835,6 +3836,13 @@ Triggering input: the main process is killed or crashes while such sessions are 
 Fixed (this PR): the session closes the read end itself. Once the last read end of the pipe is closed, the session ends without a reply on its next queue write. That article can still be in the history without reaching the outgoing queue. A new session holds the read ends of the others for a moment, until it has closed them; an article stored in that moment can be lost too (both limits found by jesse/chatgpt-1 in the review of #803).
 The process that rebuilds the host cache held the read ends of all sessions too; that part is D-733.
 Test: `TestFeederSessionEndsWithoutMaster` (`tests/e2e/feeder_pipe_maxfds_test.go`).
+
+### D-744 dexpireover -R keeps dreaderd waiting while it expires a group
+With `-R`, `dexpireover` (`util/dexpireover.c`, main d89f4fc52) locked the index of a group exclusively before it expired the group, and kept the lock until the data files were written again. `OpenOverInfo()` in `dreaderd/group.c` waits for this lock.
+Triggering input: `dexpireover -a -R`, as in `samples/adm/weekly.reader`, on a large group, while a reader opens the group or an article for it arrives. Who: the admin's weekly job, with any reader or peer. Effect: this process of `dreaderd` stands still with all its connections. Crash: none. Effort: M.
+Fixed (this PR): the group is expired before the lock is taken, as in a run without `-R`.
+Left open: the wait while the data files are written again.
+Test: `TestOverviewRewriteExpiresBeforeLock` and `TestOverviewRewriteKeepsLateArticle` (`tests/e2e/dexpireover_resize_sync_test.go`).
 
 ### D-720 dexpireover -o loses the list of expired articles in a dry or stopped run
 `dexpire -o` writes the hashes of expired articles to `dexpover.dat`, each only once. `dexpireover -o` renamed this list to `dexpover.dat.bak` before it had applied it (`ReadDExpOverList()`, `util/dexpireover.c:4981` at main d89f4fc52), also with `-n`, and the next run renamed the newer list over it.
