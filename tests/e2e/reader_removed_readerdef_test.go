@@ -88,3 +88,39 @@ func TestReaderRemovedReaderdef(t *testing.T) {
 		})
 	}
 }
+
+// TestReaderRemovedReaderdefTimeout (D-365): a session whose readerdef is removed from
+// dreader.access has the idletimeout and sessiontimeout of the readerdef DEFAULT in the new
+// file: it gets the 400 and the close. The start of a line, without its end, makes dreaderd look
+// at the session at once, not in its pass over all sessions every 30 seconds.
+func TestReaderRemovedReaderdefTimeout(t *testing.T) {
+	for _, c := range []struct{ option, want string }{
+		{"idletimeout", "Idle timeout."},
+		{"sessiontimeout", "Session timeout."},
+	} {
+		t.Run(c.option, func(t *testing.T) {
+			_, spool := spoolStore(t)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readerthreads": "16"},
+				Access: "readerdef DEFAULT\n    read yes\nend\nreaderdef guests\n    read yes\nend\n" +
+					"access 127.0.0.1 DEFAULT\naccess 127.0.0.3 guests\n"})
+			nc, br, line, err := rawDialFrom(t, s.Addr, "127.0.0.3", 10*time.Second)
+			if err != nil || !strings.HasPrefix(line, "201") {
+				t.Fatalf("greeting %q (%v), want 201", line, err)
+			}
+			writeAccessAtomic(t, s, "readerdef DEFAULT\n    read yes\n    "+c.option+" 2\nend\naccess 127.0.0.1,127.0.0.2 DEFAULT\n")
+			testkit.WaitFor(t, 20*time.Second, "the new dreader.access", func() bool {
+				nc, _, line, err := rawDialFrom(t, s.Addr, "127.0.0.2", 5*time.Second)
+				nc.Close()
+				return err == nil && strings.HasPrefix(line, "201")
+			})
+			time.Sleep(4 * time.Second)
+			if _, err := nc.Write([]byte("DA")); err != nil {
+				t.Fatal(err)
+			}
+			lines, closed := readToClose(nc, br, 15*time.Second)
+			if len(lines) != 1 || !strings.HasPrefix(lines[0], "400 ") || !strings.HasSuffix(lines[0], c.want) || !closed {
+				t.Errorf("after 4 seconds: %q, closed %v; want one 400 with %q and the close", lines, closed, c.want)
+			}
+		})
+	}
+}

@@ -189,14 +189,18 @@ AccessMap oldaccessmap;
  * Fallbacks for an empty access map - e.g. a fresh start where dreader.access
  * could not be read, so no cache was ever installed and ReadAccessCache() left every
  * list NULL.  SetAuthDetails() points the dr_*Def pointers at these instead of
- * NULL: every rd_* flag is off and the names are empty, so the reader gets no
- * service (deny, like an unknown client) rather than crashing the daemon.
+ * NULL: no rd_* flag gives a right and the names are empty, so the reader gets
+ * no service (deny, like an unknown client) rather than crashing the daemon.
  * EmptyReaderDef and EmptyGroupDef are also for a session whose readerdef is
- * not in the map any more.  What it had begun goes on: the list of
- * EmptyGroupDef matches no group (NULL would be every group), and with
- * rd_CheckPostGroups a POST is held against that list.
+ * not in the map any more.  What it had begun when its process loaded the new
+ * map goes on: the list of EmptyGroupDef matches no group (NULL would be every
+ * group), and with rd_CheckPostGroups a POST is held against that list.  The
+ * two log options are as in a readerdef that does not set them, and
+ * SetAuthDetails() sets the two timeouts.
  */
-static ReaderDef EmptyReaderDef = { .rd_CheckPostGroups = 1 };
+static ReaderDef EmptyReaderDef = {
+    .rd_CheckPostGroups = 1, .rd_GroupLog = 1, .rd_LogCmd = -1
+};
 static Vserver   EmptyVserver;
 static AuthDef   EmptyAuthDef;
 static char      EmptyGroupName[1] = "";
@@ -5986,14 +5990,21 @@ SetAuthDetails(DnsRes *dres, char *which)
     /*
      * A name that is not in the map: an access reload removed or renamed the
      * readerdef of an open session.  It has no rights, also when
-     * dreader.access has a readerdef DEFAULT with some.  An empty name is a
-     * client that no access line matches: the first readerdef, DEFAULT, gives
-     * the vserver for the text of its refusal.
+     * dreader.access has a readerdef DEFAULT with some.  It only has the
+     * idletimeout and sessiontimeout of the first readerdef, DEFAULT, as
+     * before.  All such sessions of a process share EmptyReaderDef, and each
+     * reload comes here for each of them, so it has the timeouts of the map in
+     * use.  An empty name takes the first readerdef, DEFAULT, as before.
      */
     if (i >= accessmap.ReaderCount) {
         if (DebugOpt)
 	    printf("Unable to locate %s in accessmap\n", which);
-	rdp = *which ? &EmptyReaderDef : accessmap.ReaderList;
+	rdp = accessmap.ReaderList;
+	if (*which && rdp != NULL) {
+	    EmptyReaderDef.rd_IdleTimeout = rdp->rd_IdleTimeout;
+	    EmptyReaderDef.rd_SessionTimeout = rdp->rd_SessionTimeout;
+	    rdp = &EmptyReaderDef;
+	}
     }
     if (rdp == NULL)	/* empty access map: deny, do not crash */
 	rdp = &EmptyReaderDef;
