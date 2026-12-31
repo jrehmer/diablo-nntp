@@ -129,7 +129,7 @@ func hasDnewslinkStatsField(out, want string) bool {
 // it as a reject, which counted the article's bytes (D-216, #468).
 //
 // Input: a realtime dnewslink and 85 articles of 99 octets; the first 82 get 431 to their first
-// CHECK (the replay of the deferred ones starts after 80 defers, MAXDEFER less 20, without a
+// CHECK (the replay of the deferred ones starts after 80 defers, MAXDEFER - MAXSTREAM, without a
 // rotation), every TAKETHIS of those 82 gets 431. Expected: the replayed ones are logged "kept",
 // none "rejected", and the statistics read after dnewslink has ended (SIGTERM) say rej=0 and
 // rejbytes=0. Fails on 8a90d420: they were rejects.

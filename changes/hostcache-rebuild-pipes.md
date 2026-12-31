@@ -1,0 +1,1 @@
+- diablo: the process that rebuilds the host cache no longer holds the pipes on which feed connections send their queue lines. If the main process was killed or crashed during a rebuild, these connections got no error from their pipe and could go on taking articles that reached no outgoing queue, until the rebuild ended (D-733).

@@ -160,12 +160,12 @@ def convert(args):
         with closing(sqlite3.connect(temporary)) as database:
             if database.execute("PRAGMA journal_mode=WAL").fetchone() != ("wal",):
                 raise ValueError("could not enable SQLite WAL")
-            database.execute("PRAGMA synchronous=FULL")
+            # Only checkpoints need a sync while the WAL is private. Keep
+            # per-group transactions even when the spool is very large.
+            database.execute("PRAGMA synchronous=NORMAL")
             database.execute("PRAGMA foreign_keys=ON")
             database.executescript(SCHEMA)
             with native_stream(args, as_of) as stream:
-                # Store an unfinished file in private scratch, committing per group
-                # to keep the import transaction from spanning the entire spool.
                 for group, membership in native_groups(stream):
                     with database:
                         group_id = database.execute(
@@ -186,7 +186,19 @@ def convert(args):
                 raise ValueError("could not checkpoint finished SQLite snapshot")
             if database.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
                 raise ValueError("could not close SQLite snapshot in rollback journal mode")
-        # Publish a closed, checkpointed file without replacing an existing file.
+        # Sync the closed, checkpointed file and its directory before making
+        # the snapshot visible. Then persist the new link in the parent.
+        for what, path, flags in (("the file", temporary, os.O_RDWR),
+                                  ("its scratch directory", scratch, os.O_RDONLY | os.O_DIRECTORY)):
+            descriptor = os.open(path, flags)
+            try:
+                os.fsync(descriptor)
+            except OSError as error:
+                raise OSError(error.errno,
+                              f"no snapshot published at {target}. Could not sync {what}: "
+                              f"{error.strerror}") from error
+            finally:
+                os.close(descriptor)
         check_destination(target)
         directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:

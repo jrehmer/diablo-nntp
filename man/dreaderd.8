@@ -147,6 +147,11 @@ With an error in dreader.access dreaderd does not start: it prints and
 logs what is wrong, with the line, and its exit status is 1.
 A running dreaderd that finds an error in a changed dreader.access logs
 it and keeps the rules it has.
+A changed file without an error applies to new connections and logins.
+Clients that are connected get only a part of the changes, and a connected
+feed goes on until it disconnects or a timeout ends it.
+A restart of dreaderd applies all changes to every client.
+See CHANGES WHILE DREADERD RUNS in samples/dreader.access.
 
 .PP
 The dreaderd cache is optional but usually used, even if only a
@@ -200,11 +205,14 @@ dreaderd forks off a number of processes to handle DNS authentication,
 allowing several incoming connections to be resolved in parallel.
 They spend their time waiting for replies, so size them by lookup
 latency, not by CPUs: numdnsprocs = peak logins per second x lookups
-per login x latency.  A login does 2 lookups (1 without a reverse
+per login x latency + 1.  A login does 2 lookups (1 without a reverse
 name), a client found in the DNS cache (below) none.  For
-example, 5 processes with 75 ms DNS serve about 33 logins per second
-(5 / (2 x 0.075)).  This option will override its diablo.config
-counterpart.
+example, 5 processes with 75 ms DNS serve about 27 logins per second
+(4 / (2 x 0.075)).  With 2 processes or more, lookups use at most all
+but one.  The last one (the + 1) stays free for requests that need no
+lookup: clients found in the DNS cache, and AUTHINFO logins that reuse
+the lookup result of their connection.  This option will override its
+diablo.config counterpart.
 .PP
 The main process caches the lookup results per client address, so a
 client that reconnects within the TTL costs no lookup.  The diablo.config
@@ -229,16 +237,24 @@ seconds old.  An AUTHINFO login reuses the result of its own connection,
 whatever the TTLs and also after a flush, so it does no further lookups;
 only a lookup that failed temporarily is done again.
 .PP
-When every DNS process is busy, a new connection (or the first lookup
-of a client behind a PROXY or useproxied proxy) waits in a queue.  It
-is queued only while its expected wait (the worker time of the requests
-ahead of it and its own, over the number of DNS processes) is within
-half of
+A new connection (or the first lookup of a client behind a PROXY or
+useproxied proxy) waits in a queue when every DNS process is busy.
+With 2 processes or more, one that needs a lookup also waits when lookups
+have all processes but one.
+It is queued only while its expected wait (the worker time of the requests
+ahead of it and its own, over the number of DNS processes: all but one
+for lookups) is within half of
 .BR readerdnswait ,
 and only up to
 .B readerdnsqueue
 connections (default 256) and three quarters of the descriptor limit
 dreaderd uses (the smaller of MAXFDS and RLIMIT_NOFILE).
+With 2 processes or more, a connection that needs no lookup counts only
+others like it, for
+.B readerdnsqueue
+and for its expected wait.  So up to twice
+.B readerdnsqueue
+connections can wait.
 Worker times are kept apart for requests with and without lookups, as
 the larger of a moving average and the median of the last three; a
 request with lookups counts at least 50 ms.  A queued connection that a

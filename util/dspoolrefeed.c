@@ -159,7 +159,7 @@ main(int ac, char **av)
 	exit(1);
 
     now = time(NULL) / 60;
-    while ((n = read(fd, hbuf, rsize * 4096)) > 0) {
+    while ((n = HistoryReadRecords(fd, hbuf, rsize * 4096, rsize)) > 0) {
 	n /= rsize;
 	for (i = 0; i < n; ++i) {
 	    History h;

@@ -2498,10 +2498,12 @@ CleanSpool(char *cleanDir)
 }
 
 /* A temporary file of RestoreOverviewData(). */
+static const char RestorePrefix[] = ".over-restore.";
+
 static int
 RestoreTempName(const char *name)
 {
-    return(strncmp(name, ".over-restore.", 14) == 0);
+    return(strncmp(name, RestorePrefix, sizeof(RestorePrefix) - 1) == 0);
 }
 
 /*
@@ -2586,8 +2588,8 @@ DeleteTemp(const char *dirPath, const char *name, int top)
  * an admin's own files, so unlike scanDirectory() only the hierarchy names
  * (HierName()) of regular files are looked at, by ProcessFile() with top
  * set, which acts only on the files of groups whose directory is the top;
- * and the temporary names of dexpireover -R and -z that TopTempName()
- * accepts are removed.  Two passes: the over files first, so that a data
+ * and TopTempName() recognizes the temporary files of dexpireover and
+ * dreaderd.  Two passes: the over files first, so that a data
  * file of a removed group is judged after its over file (TopGone()).  Main
  * never looked at the files there, so as for the trees #515 added no
  * symlink is followed, opened or removed (lstat(), a dangling one too),
@@ -2715,7 +2717,8 @@ TopGone(const char *name)
 
 /*
  * TopTempName() - name, at the top of the group home, is a temporary file
- * of dexpireover -R or -z (D-338): a '.' and exactly the over or data file
+ * of RestoreOverviewData() (D-639) or dexpireover -R or -z (D-338).
+ * For dexpireover: a '.' and exactly the over or data file
  * name GFName() gives a group in the table whose directory is the top, or
  * such a data file name and ".gz" (both readings of a hierarchy ".gz" name,
  * D-318), as dexpireover's tempRewriteName() takes them.  Not by the name
@@ -2735,6 +2738,15 @@ TopTempName(const char *name)
 
     if (name[0] != '.')
 	return(0);
+    /* Admin files can share the prefix here.  Match the six characters
+     * of mkstemp() only.  On illumos they can include '.' and '_'. */
+    if (RestoreTempName(name)) {
+	const char *suffix = name + (sizeof(RestorePrefix) - 1);
+
+	return(strlen(suffix) == 6 &&
+	    strspn(suffix, "abcdefghijklmnopqrstuvwxyz"
+			   "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._") == 6);
+    }
     /* ResizeGroup shortens .o.0.<group> when the live name fills NAME_MAX. */
     if (strncmp(name, ".r0.", 4) == 0 && strlen(name) == HIER_FILE_NAME_MAX) {
 	char expanded[HIER_FILE_NAME_MAX + 2];
