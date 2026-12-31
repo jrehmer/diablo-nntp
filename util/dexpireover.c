@@ -127,6 +127,7 @@ typedef struct Group {
     artno_t	gr_EndNo;
     artno_t	gr_GapThrough;	/* highest known old receipt in this run */
     artno_t	gr_CheckedStart; /* floor of the prefix checked in this run */
+    artno_t	gr_DryStart;	/* first number kept by a simulated index shrink */
     int		gr_CTS;
     int		gr_LMTS;
     int		gr_Iter;
@@ -1033,7 +1034,8 @@ advancePastExpired(int fd, const OverHead *oh, const Group *group,
 	    (ssize_t)(count * sizeof(slots[0])))
 	    return(-1);
 	for (i = 0; i < count; ++i, ++*begin) {
-	    /* With -n the checked prefix still looks live on disk. */
+	    /* With -n use the prefix as of the index scan. Its slots
+	     * still look live on disk, even those due for expiry. */
 	    if (!ForReal && group->gr_CheckedStart > 0 &&
 		*begin >= group->gr_CheckedStart && *begin < group->gr_StartNo)
 		continue;
@@ -2825,6 +2827,10 @@ dataFileStale(Group *group, artno_t artBase, const char *path, int *dataEntries,
     group->gr_EndNo = end;
     if (end >= begin && (unsigned long long)end - begin >= (unsigned int)oh.oh_MaxArts)
 	begin = end - oh.oh_MaxArts + 1;
+
+    /* With -n the index on disk still has its old capacity. */
+    if (!ForReal && group->gr_DryStart > 0 && group->gr_DryStart > begin)
+	begin = group->gr_DryStart;
 
     if (!removeFile) {
 	/* Keep the full-prefix check for the shared-name exception. */
@@ -4827,6 +4833,8 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 				group->gr_EndNo,
 				newSize);
 	    group->gr_StartNo = group->gr_EndNo - newSize + 1;
+	    if (!ForReal)
+		group->gr_DryStart = group->gr_StartNo;
 	    group->gr_State |= GRF_EDITEDBEG | GRF_MODIFIED;
 	}
 

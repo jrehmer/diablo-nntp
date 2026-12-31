@@ -1,1 +1,1 @@
-- `dexpireover -z -n` now excludes stale overview data files from the compression count when the same run would remove them.
+- When estimating how many overview data files to compress, `dexpireover -z -n` now accounts for article expiry and a smaller index. The estimate uses the articles present when the index is scanned.

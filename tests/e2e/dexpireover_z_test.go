@@ -220,53 +220,51 @@ func TestDexpireoverCompressDryRunNameTaken(t *testing.T) {
 	}
 }
 
-// TestDexpireoverCompressDryRunSkipsStale (D-617): ages articles 1-3 so that -y removes
-// data.0. In already_stale, an earlier expiry advances NB, then the old data file is put
-// back. The dry run should count only data.4 in either case, leave the index, active file,
-// and data untouched, and match the real run, which deletes data.0 and compresses data.4.
-// Before the fix the dry run counts both files.
+// TestDexpireoverCompressDryRunSkipsStale (D-617): data.0 expires now, is already
+// below the first article number, or falls below it when the index shrinks to eight
+// slots. Only data.4 should count for compression. Before the fix both files count.
 func TestDexpireoverCompressDryRunSkipsStale(t *testing.T) {
-	for _, tc := range []struct {
-		name         string
-		alreadyStale bool
-	}{
-		{name: "expires_now"},
-		{name: "already_stale", alreadyStale: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, scenario := range []string{"expires_now", "already_stale", "shrink"} {
+		t.Run(scenario, func(t *testing.T) {
 			s, home, plain, restore := compressTwoSite(t)
-			s.WriteFile(t, "dexpire.ctl", "e2e.*:x1:e4:F1:Z1\n")
-			hfxAge(t, overFilePath(t, s), []int{1, 2, 3}, time.Now().Add(-48*time.Hour))
-			if tc.alreadyStale {
-				s.Run(t, "dexpireover", "-y", "-NB")
-				restore(plain[0])
+			mode := "-y"
+			if scenario == "shrink" {
+				mode = "-a"
+				s.WriteFile(t, "dexpire.ctl", "e2e.*:x30:e4:i8:j8:F1:Z1\n")
+			} else {
+				s.WriteFile(t, "dexpire.ctl", "e2e.*:x1:e4:F1:Z1\n")
+				hfxAge(t, overFilePath(t, s), []int{1, 2, 3}, time.Now().Add(-48*time.Hour))
+				if scenario == "already_stale" {
+					s.Run(t, "dexpireover", "-y", "-NB")
+					restore(plain[0])
+				}
 			}
 			before := compressState(t, s, home)
 
-			dry := s.Run(t, "dexpireover", "-y", "-z", "-n")
+			dry := s.Run(t, "dexpireover", mode, "-z", "-n")
 			if !slices.Contains(strings.Split(dry, "\n"), "1 files would be compressed") {
-				t.Errorf("dexpireover -y -z -n: want one file to be compressed:\n%s", dry)
+				t.Errorf("dexpireover %s -z -n: want one file to be compressed:\n%s", mode, dry)
 			}
 			if got := compressDiffer(before, compressState(t, s, home)); len(got) != 0 {
-				t.Errorf("dexpireover -y -z -n changed %q", got)
+				t.Errorf("dexpireover %s -z -n changed %q", mode, got)
 			}
 
-			out := s.Run(t, "dexpireover", "-y", "-z")
+			out := s.Run(t, "dexpireover", mode, "-z")
 			if !slices.Contains(strings.Split(out, "\n"), "Compressed 1 files") {
-				t.Errorf("dexpireover -y -z: want one compressed file:\n%s", out)
+				t.Errorf("dexpireover %s -z: want one compressed file:\n%s", mode, out)
 			}
 			after := compressState(t, s, home)
 			for _, name := range []string{plain[0], plain[0] + ".gz", plain[1]} {
 				if _, ok := after[name]; ok {
-					t.Errorf("dexpireover -y -z left %q on disk", name)
+					t.Errorf("dexpireover %s -z left %q on disk", mode, name)
 				}
 			}
 			for _, name := range plain[2:] {
 				if got, ok := after[name]; !ok || got != before[name] {
-					t.Errorf("dexpireover -y -z changed protected data file %q", name)
+					t.Errorf("dexpireover %s -z changed protected data file %q", mode, name)
 				}
 				if _, ok := after[name+".gz"]; ok {
-					t.Errorf("dexpireover -y -z compressed protected data file %q", name)
+					t.Errorf("dexpireover %s -z compressed protected data file %q", mode, name)
 				}
 			}
 			zr, err := gzip.NewReader(bytes.NewReader([]byte(after[plain[1]+".gz"])))
