@@ -844,6 +844,7 @@ TestFeederLogFrequency 3.11
 TestFeederLogFrequencyDicmd 1.09
 TestFeederLogProgramNoHistory 0.07
 TestFeederLogProgramPidAgain 12.80
+TestFeederLogProgramReadsNoMore 1.00
 TestFeederLogProgramsStartedAgain 11.39
 TestFeederLogsPrivate 0.03
 TestFeederLoneCRFirstHeaderLine 0.12
