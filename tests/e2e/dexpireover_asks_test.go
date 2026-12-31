@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -265,14 +266,15 @@ func TestDexpireoverIndexLocked(t *testing.T) {
 }
 
 // twoRuns is a site without dreaderd whose n groups have an article each, for dexpireover -R, one
-// or two at once. check starts dreaderd again and looks for the articles.
-func twoRuns(t *testing.T, n int) (s *Site, groups []string, check func()) {
+// or two at once. The names come from formats, by turns. check starts dreaderd again and looks for
+// the articles.
+func twoRuns(t *testing.T, n int, config map[string]string, formats ...string) (s *Site, groups []string, check func()) {
 	t.Helper()
 	for i := range n {
-		groups = append(groups, fmt.Sprintf("e2e.two%02d", i))
+		groups = append(groups, fmt.Sprintf(formats[i%len(formats)], i))
 	}
 	_, spool := spoolStore(t)
-	s = NewReaderSite(t, ReaderOptions{Spool: spool, Groups: groups})
+	s = NewReaderSite(t, ReaderOptions{Spool: spool, Groups: groups, Config: config})
 	p := s.dialFrom(t, PeerIP)
 	ids := map[string]string{}
 	for i := 0; i < n; i += 10 {
@@ -298,19 +300,47 @@ func twoRuns(t *testing.T, n int) (s *Site, groups []string, check func()) {
 
 // TestDexpireoverEveryGroupOnce (D-764): dexpireover -R of 300 groups, many in each directory, rebuilds
 // each of them once, while it renames their new files into the directory. On tmpfs of NetBSD the listing
-// ended early before the fix: 198 of them were left out, with exit status 0.
+// ended early before the fix: 198 of them were left out, with exit status 0. With -p2 worker 0 renames
+// files at the top of the group home, where the other worker finds the directories b<n> or c<n>.
 func TestDexpireoverEveryGroupOnce(t *testing.T) {
-	s, groups, check := twoRuns(t, 300)
-	out, code := startExpiry(t, s, "-R", "-v")()
-	if code != 0 {
-		t.Errorf("exit status %d, want 0\n%s", code, out)
+	run := func(t *testing.T, config map[string]string, args []string, formats ...string) {
+		s, groups, check := twoRuns(t, 300, config, formats...)
+		out, code := startExpiry(t, s, args...)()
+		if code != 0 {
+			t.Errorf("exit status %d, want 0\n%s", code, out)
+		}
+		for _, g := range groups {
+			if n := strings.Count(out, " data file(s) for "+g+"\n"); n != 1 {
+				t.Errorf("%s was rebuilt %d times, want once", g, n)
+			}
+		}
+		check()
 	}
-	for _, g := range groups {
-		if n := strings.Count(out, " data file(s) for "+g+"\n"); n != 1 {
-			t.Errorf("%s was rebuilt %d times, want once", g, n)
+	t.Run("one", func(t *testing.T) { run(t, nil, []string{"-R", "-v"}, "e2e.two%02d") })
+	t.Run("workers", func(t *testing.T) {
+		run(t, map[string]string{"readergrouphash": "hierarchy"}, []string{"-R", "-v", "-p2"},
+			"x.two%03d", "b%03d.two", "c%03d.two")
+	})
+}
+
+// TestDexpireoverDirReadError (D-764): a directory cannot be opened or read to the end (dirFailSource).
+// dexpireover names it and exits 1, also with -p2. Before, it ended with exit status 0 and no message.
+func TestDexpireoverDirReadError(t *testing.T) {
+	so := preloadShim(t, "dirfail", dirFailSource)
+	s, _, _ := twoRuns(t, 3, nil, "e2e.two%02d")
+	home := filepath.Dir(filepath.Dir(overFile(t, s, "e2e.two00")))
+	env := s.Env
+	for _, name := range []string{filepath.Base(home), "."} {
+		for _, fail := range [][]string{{"DIRFAIL_MODE=open"}, {"DIRFAIL_MODE=read", "DIRFAIL_AFTER=2"}} {
+			for _, args := range [][]string{{"-a"}, {"-a", "-p2"}} {
+				s.Env = append(append(slices.Clone(env), lockFaultEnv(so), "DIRFAIL_NAME="+name), fail...)
+				out, code := startExpiry(t, s, args...)()
+				if code != 1 || !strings.Contains(out, "Unable to read all of directory "+home) {
+					t.Errorf("%s of %s, %v: exit status %d, want 1 and a message\n%s", fail, name, args, code, out)
+				}
+			}
 		}
 	}
-	check()
 }
 
 // TestDexpireoverTwoRuns: two dexpireover -R need the same group. Each has the shared lock that
@@ -319,7 +349,7 @@ func TestDexpireoverEveryGroupOnce(t *testing.T) {
 func TestDexpireoverTwoRuns(t *testing.T) {
 	// the test holds the index until the first run asks for it and the second one has met it
 	t.Run("one after the other", func(t *testing.T) {
-		s, groups, check := twoRuns(t, 1)
+		s, groups, check := twoRuns(t, 1, nil, "e2e.two%02d")
 		index := holdIndex(t, overFile(t, s, groups[0]), syscall.F_RDLCK)
 		first := startExpiry(t, s, "-R", "-v", "-l0")
 		if !expiryEventually(15, func() bool { return indexAsked(t, index) }) {
@@ -336,7 +366,7 @@ func TestDexpireoverTwoRuns(t *testing.T) {
 		check()
 	})
 	t.Run("together", func(t *testing.T) {
-		s, groups, check := twoRuns(t, 60)
+		s, groups, check := twoRuns(t, 60, nil, "e2e.two%02d")
 		for round := 0; round < 10 && !t.Failed(); round++ {
 			a, b := startExpiry(t, s, "-R", "-v", "-l0"), startExpiry(t, s, "-R", "-v", "-l0")
 			var all string
