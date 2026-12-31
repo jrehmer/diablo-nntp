@@ -1,0 +1,1 @@
+- `dexpireover -o -n`: a dry run no longer renames the dexpover list, so the next run still applies it (D-720).

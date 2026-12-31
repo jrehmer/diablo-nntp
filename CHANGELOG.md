@@ -2,9 +2,102 @@
 
 All notable changes to this Diablo 6 portability and correctness effort are documented here.
 
-This changelog uses the categories **Added**, **Changed**, **Fixed**, and **Verified**. From 7.0-REL on it also uses **Removed**, for features, options and files that were taken out. The current tested build identifies itself as **`7.0.1-REL`** (`VERS=7.0.1`, `SUBREV=REL`); the release before it was `7.0-REL`. This is the project build/release identifier; the release is tagged `7.0.1-REL` in Git when it is published.
+This changelog uses the categories **Added**, **Changed**, **Fixed**, and **Verified**. From 7.0-REL on it also uses **Removed**, for features, options and files that were taken out. The current tested build identifies itself as **`7.0.2-REL`** (`VERS=7.0.2`, `SUBREV=REL`); the release before it was `7.0.1-REL`. This is the project build/release identifier; the release is tagged `7.0.2-REL` in Git when it is published.
 
 For installation instructions, see [`INSTALL`](INSTALL) and [`README.md`](README.md).
+
+## [7.0.2-REL] - 2026-12-30
+
+This release fixes a security problem in the installer ([GHSA-hh6w-qh29-w7x8](https://github.com/jrehmer/diablo-nntp/security/advisories/GHSA-hh6w-qh29-w7x8), High): when root ran it, it followed paths that the user news can change. An attacker needs the rights of the user news on the host. NNTP alone is not enough. 6-CUR-20261024-BWH, 7.0-REL and 7.0.1-REL are affected.
+
+It also corrects faults of 7.0.1-REL. Every line that 7.0.1-REL accepts in the configuration files still works. `ISSUES.md` has the details of the faults.
+
+### Upgrade notes from 7.0.1-REL
+
+If you run an older version, read the upgrade notes of 7.0.1-REL first, further down in this file.
+
+#### The installer
+
+- As root, use only the installer of 7.0.2-REL or newer from now on.
+- Run `make show-owners` in the new source tree (`gmake` on illumos). If there is nothing to change, go on with the next part.
+- If it shows a list, two steps of the upgrade below are different. The numbers in brackets are those in [INSTALL](INSTALL) under "Who owns the files".
+  - Step 2: let the user news stop the daemons, not root (1). End all other processes of news too (3).
+  - Step 4: read the files that root will use (4), run `make set-owners` (5), then `make install` (6). `make set-owners` changes nothing while a process of the user news is running.
+- While news still owns the programs or `/news`, `make install`, `make bininstall` and `make uninstall` as root stop with an error and do nothing. At a terminal, `make install` and `make bininstall` ask first whether to change the owners. This replaces step 4 of the upgrade notes of 7.0.1-REL.
+- The installer also stops at an ACL, and at a symbolic link that others than root can change. It names what to correct.
+
+#### Before you upgrade
+
+- **Linux with ZFS: check the active file.** Groups could disappear from it, or lose their article numbers, when one program added a record while another one read the file. This must print 0:
+
+  ```sh
+  tr -dc '\000' < /news/dactive.kp | wc -c
+  ```
+
+  This is the default path. `dpath server_dactive reader_dactive` shows the files that the feeder and the reader use; check both if they differ.
+
+  If it prints more, or if groups or article numbers are missing, stop the daemons and their cron jobs. Run no `dkp` command, and follow [the steps in ISSUES.md](ISSUES.md#d-715-on-zfs-on-linux-groups-can-disappear-from-the-active-file). The new version does not repair the file.
+- **dnewsfeeds, `maxstream`:** values up to 128 count now. 7.0.1-REL cut a value above 16 to 16 without a message. The default stays 16.
+- **Peers with several addresses:** dnewslink tries the addresses of one family (IPv6 or IPv4) in random order. If a peer should be reached at one address only, write that address in dnewsfeeds. An address that accepts the connection but sends no greeting costs up to `greettimeout` (default 600 seconds).
+- **`readerdns` 2 or more** (the default is 5): name lookups leave one DNS worker free, so that logins and clients in the DNS cache do not wait behind them. If you need all workers for lookups, raise `readerdns` by one. Up to twice `readerdnsqueue` connections can wait now.
+- **FreeBSD, a file system that is more than full** (`df` shows a negative number for "Avail"): `dexpire` now deletes articles there for `minfree`, and `dexpirecache -f` deletes cache files. Before, both deleted nothing.
+- **`dicmd dumphist`:** diablo no longer stands still while the history is copied, so the copy can lack the newest articles. For a complete copy, for example before a shutdown, give `dicmd pause` first.
+- **Your own scripts:**
+  - `dhisexpire` ends with exit status 1 and keeps the old history when the disk cannot give a part of it. 7.0.1-REL could put a history without the later records in place, with exit status 0.
+  - `dspoolout` ends with exit status 1, and starts no sender for a label, when it cannot read its sequence file (`.<label>.seq`) or check its queue files.
+  - While a copy is running, a second `dicmd dumphist` gets `400 dumphist is already running` and makes no copy. `dicmd` still ends with exit status 0. The new `adm/histbackup` ends with exit status 1 then.
+  - feeder-stats: the ratio column of the outgoing feeds is in : out, such as `1 : 2.7`, and no longer a percentage. A peer is found by its label in dnewsfeeds.
+
+#### The upgrade
+
+1. Build the new version, and go through the points above.
+2. Take out the crontab of the news user, wait until its jobs have ended, and stop the daemons. Check with `ps` that none of Diablo's programs is left.
+3. Make a copy of `dbin`, `adm`, the configuration files, `dhistory` and `dactive.kp`.
+4. Run `make install` as root (`gmake install` on illumos).
+5. If you use `adm/histbackup`, move `histbackup.new` over it. Add your own changes first. `dumphist.new` and `hourly.expire.new` differ only in comments.
+6. Start the daemons, and put in the crontab last.
+
+#### Going back to 7.0.1-REL
+
+The history, the spool, the active file, the overview files and the queue files have the same format in both versions.
+
+1. Take out the crontab and stop the daemons, as in step 2 above.
+2. Take `readeroverstore` and `readeroverdb` out of diablo.config if you have set them. The programs of 7.0.1-REL that read diablo.config do not start with them. If dreaderd used a SQLite overview, first follow the way back in [doverwriter.md](util/doverwriter.md) or [doverstore.md](util/doverstore.md).
+3. As root, copy the programs of 7.0.1-REL into `dbin`, from a fresh build. You can use your copy from the upgrade only if root owned `dbin` when you made it: otherwise news could have changed the programs in it. Do not use the installer of 7.0.1-REL. Then run `make show-owners` of 7.0.2-REL. If it shows a list, run `make set-owners` before you start the daemons. The scripts in `adm` can stay.
+4. **Keep the history, the spool and `dqueue` as they are now.** Keep the active file and the overview too, unless the way back from a SQLite overview replaces them. With an old copy of the active file, article numbers would be given out a second time.
+5. Start the daemons, and put in the crontab last.
+
+`maxstream` above 16 counts as 16 again. With `hsize 512m` on Linux, dhisexpire fails again. **On ZFS, run dexpire of 7.0.1-REL with `-s4`, as the sample `hourly.expire` does.** Without `-s` or `-z`, `minfree` can delete all directories of a spool but the newest. On Linux with ZFS, groups can also disappear from the active file again: repeat the check from "Before you upgrade" from time to time.
+
+### Fixed
+
+The upgrade notes above have the other fixes.
+
+#### Feeder
+
+- External filter (`feederfilter`): when an answer comes in parts within 5 seconds, the next article no longer gets the rest of it as its answer. For this, diablo waits up to 5 seconds when an answer does not end with a line feed.
+- External filter: the pause after a failure no longer grows when failures are 5 minutes or more apart.
+- dspoolout no longer replaces an unsent queue file when the sequence file is lost or old, and reports it when it cannot start a dnewslink for one.
+- dnewslink sends nothing more after an article that was cut because dnewslink was stopped.
+- dnewslink no longer loses an article that gets a 431 while deferred articles are sent again.
+- dnewslink and a peer no longer wait for each other when both have something to send.
+
+#### History and expire
+
+- `dexpire` says when it could not read the history to its end. After a passing read error, `dexpire` and `dspoolrefeed` go on at the right record.
+- `hsize 512m` on Linux: `dhisexpire`, `diload -f` and `diloadfromspool -f` work.
+- `dexpire` on ZFS, without `-s` or `-z`: `minfree` no longer deletes almost the whole spool when a few directories are enough.
+- `dexpirecache -f` takes numbers above 2147483647 on 64-bit systems.
+- `didump`, `dhisctl` and `dhisbench` give the right results, also with a large `hsize`.
+
+#### Reader
+
+- In a build with `USE_OVER_MADVISE` (off by default), `OVER` and `HDR` give an empty list, not 423, for more than 10000 article numbers below the low mark of a full group.
+- `doverstore.py convert` no longer waits for the disk after each group.
+
+### Added
+
+- dreaderd can read its overview from a SQLite database (off by default, needs `./configure --with-sqlite`). `readeroverstore sqlite` serves a [converted copy](util/doverstore.md), without posts and feeds. `readeroverstore sqlite-live` takes feeds through the new program [doverwriter](util/doverwriter.md), but no posts.
 
 ## [7.0.1-REL] - 2026-12-26
 

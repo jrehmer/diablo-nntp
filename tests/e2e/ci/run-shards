@@ -69,6 +69,7 @@ grep -Ev '^[[:space:]]*(#|$)' "$here/serial-tests" > "$out/serial-pats"
 grep -Ef "$out/serial-pats" "$out/names" > "$out/serial" || true
 grep -vEf "$out/serial-pats" "$out/names" > "$out/parallel" || true
 
+rm -f "$out"/part.*	# of a killed run with the same process number
 # longest first, each to the part with the least time so far
 "$AWK" -v n="$n" -v out="$out" '
     FNR == NR { d[$1] = $2; next }
@@ -87,6 +88,16 @@ grep -vEf "$out/serial-pats" "$out/names" > "$out/parallel" || true
 	}
 	for (s = 1; s <= n; s++) printf "run-shards: part %d: about %d s\n", s, load[s] > "/dev/stderr"
     }' "$here/durations" "$out/parallel"
+
+# A part without tests passes, so a plan that failed (an error of grep or awk,
+# an empty durations file) would pass too: each test must be in it once.
+cat "$out"/part.* "$out/serial" 2>/dev/null | LC_ALL=C sort > "$out/planned"
+LC_ALL=C sort "$out/names" > "$out/wanted"
+if [ ! -s "$out/wanted" ] || [ "$(cat "$out/wanted")" != "$(cat "$out/planned")" ]; then	# no cmp in some images
+    echo "run-shards: the plan has $(wc -l < "$out/planned" | tr -d ' ') tests, the binary $(wc -l < "$out/wanted" | tr -d ' '), or not the same ones" >&2
+    rm -rf "$out"
+    exit 1
+fi
 
 runpart() {	# runpart listfile logfile [test flags...]
     list=$1 log=$2

@@ -34,7 +34,11 @@ static int passwork;
 int select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *tv) {
     static int (*real)(int, fd_set *, fd_set *, fd_set *, struct timeval *);
 
+#ifdef __NetBSD__
+    if (!real) real = dlsym(RTLD_NEXT, "__select50");	/* <sys/select.h> renames select() to it */
+#else
     if (!real) real = dlsym(RTLD_NEXT, "select");
+#endif
     passrows = passwork = 0;
     return real(n, r, w, e, tv);
 }

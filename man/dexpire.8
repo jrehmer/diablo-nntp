@@ -159,13 +159,17 @@ instances of dexpire on different spools.
 .B \-s[#]
 .PP
 This option tells dexpire that it is expiring on a softupdates-mounted 
-filesystem and that it needs to sync/sleep/sync/sleep after removing each
+filesystem, or another one that shows freed space late (ZFS), and that it
+needs to sync/sleep/sync/sleep after removing each
 directory in order for statfs() to return reasonable values.   The sleep
 time inbetween sync's may be specified.  If no number is specified, a sleep
 of 1 is used.  -s2 is suggested for softupdates-mounted partitions.
 If the sleep time has :10 appended, the sync's are only done after
 that number of filesystems space checks (usually after that number of
 file deletes).
+With or without this option, dexpire counts the space of the files it has
+removed as free for the rest of the pass, even if the filesystem does not
+show it yet.
 .PP
 .B \-u
 This option marks all expired entries in dhistory as unexpired. It should

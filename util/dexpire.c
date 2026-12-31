@@ -54,9 +54,11 @@
  * or Partition = /news/spool/news/P.nn/N.nn
  *
  */
+#define SPACE_UNKNOWN	(-1e18)	/* free space not known; UFS can report less than 0 */
+#define ftos(d)		((d) == SPACE_UNKNOWN ? "unknown" : ftos(d))
 typedef struct FileSystem {
     dev_t		dev;		/* The unique filesystem ID */
-    double		fsfree;		/* Space free on filesystem  (MB), < 0: unknown */
+    double		fsfree;		/* Space free on filesystem, or SPACE_UNKNOWN */
     long		fsfreefiles;	/* Inodes free on filesystem, < 0: unknown */
     int			fswarned;	/* said that they are unknown */
     struct FileSystem	*next;
@@ -119,6 +121,7 @@ int UnexpireOpt = 0;
 int DoCleanup = 1;
 int TestOpt = 0;
 int UpdateHistory = 0;		/* Do we run the history update */
+static int HistoryReadFailed;	/* this pass */
 char **UnsureParts = NULL;	/* spools with an unclassified entry ... */
 int UnsureCount = 0;		/* ... in this run (all passes) */
 uint16 *ScanFailSpool = NULL;	/* directories that could not be read in */
@@ -139,7 +142,7 @@ int CleanAllSpools(void);
 int spoolEntSort(const void *s1, const void *s2);
 void addFreeSpaceTarget(char *which);
 int cleanupDirectories(void);
-long removeDirectory(char *partname, char *dirname, int *count, int *ccount, double *size, int *gone);
+long removeDirectory(char *partname, char *dirname, int *count, int *ccount, double *size, double *disk, int *gone);
 void scanDirectory(Partition *scanpart);
 double findSize(char *pathname, char *dirname);
 void printPartition(Partition *p);
@@ -472,8 +475,10 @@ CleanAllSpools(void)
     if (UpdateHistory || UnexpireOpt) {
 	int n;
 	printf("DExpire updating history file\n");
+	HistoryReadFailed = 0;
 	n = updateHistory();
-	printf("DExpire history file update complete, %d articles %smarked %sexpired\n",
+	printf("DExpire history file update %s, %d articles %smarked %sexpired\n",
+					HistoryReadFailed ? "incomplete" : "complete",
 					n,
 					NotForReal ? "would be " : "",
 					UnexpireOpt ? "un" : "");
@@ -547,13 +552,15 @@ addFreeSpaceTarget(char *which)
 /*
  * removeDirectory() - remove the files of a spool directory and the directory
  * (renamed from D.* to A.* first).  Returns the number of things removed.
+ * The bytes in the files removed are added to *size, and what these files took
+ * on the disk to *disk (both or neither are given).
  * *gone (if given) is set to 1 when the directory is out of the way: it was
  * renamed (the articles in it are unreachable then, whatever is left in it is
  * removed by the next run), and 0 when it is still there under its name, so
  * that its history entries must not be expired.
  */
 long
-removeDirectory(char *partname, char *dirname, int *count, int *ccount, double *size, int *gone)
+removeDirectory(char *partname, char *dirname, int *count, int *ccount, double *size, double *disk, int *gone)
 {
     DIR *dir;
     char pwd[PATH_MAX];
@@ -594,8 +601,10 @@ removeDirectory(char *partname, char *dirname, int *count, int *ccount, double *
 					den->d_name, strerror(errno));
 		    continue;
 		}
-		if (havesize)
+		if (havesize) {
 		    *size += sb.st_size;
+		    *disk += sb.st_blocks * 512.0;
+		}
 		if (count)
 		    ++*count;
 		c++;
@@ -610,8 +619,10 @@ removeDirectory(char *partname, char *dirname, int *count, int *ccount, double *
 					den->d_name, strerror(errno));
 		    continue;
 		}
-		if (havesize)
+		if (havesize) {
 		    *size += sb.st_size;
+		    *disk += sb.st_blocks * 512.0;
+		}
 		if (ccount)
 		    ++*ccount;
 		c++;
@@ -685,6 +696,7 @@ cleanupDirectories(void)
 	double spacefree;
 	long freefiles;
 	double remsize = 0.0;
+	double remdisk = 0.0;
 	long c;
 	int j;
 
@@ -722,23 +734,23 @@ cleanupDirectories(void)
 
 	}
 	/*
-	 * A failed statfs() leaves the free space unknown (< 0): that is not
+	 * A failed statfs() leaves the free space unknown: that is not
 	 * "full", and must not make dexpire remove directories down to the
 	 * newest one.  The limits on size and age still apply.  So does a
 	 * file system without a fixed number of inodes (btrfs): its free
 	 * files are unknown, while its free space is known.
 	 */
-	if ((part->minfree && spacefree < 0) ||
+	if ((part->minfree && spacefree == SPACE_UNKNOWN) ||
 				(part->minfreefiles && freefiles < 0)) {
 	    if (!part->filesys->fswarned) {
-		if (spacefree < 0)
+		if (spacefree == SPACE_UNKNOWN)
 		    fprintf(stderr, "dexpire: free space of %s is unknown: not expiring for minfree there\n", part->partname);
 		else
 		    fprintf(stderr, "dexpire: %s reports no inode count: not expiring for minfreefiles there\n", part->partname);
 		part->filesys->fswarned = 1;
 	    }
 	}
-	if (part->minfree && spacefree >= 0 && spacefree < part->minfree)
+	if (part->minfree && spacefree != SPACE_UNKNOWN && spacefree < part->minfree)
 	    spaceok = 0;
 	if (part->minfreefiles && freefiles >= 0 && freefiles < part->minfreefiles)
 	    filesok = 0;
@@ -799,7 +811,7 @@ cleanupDirectories(void)
 	    int gone = 0;
 
 	    c = removeDirectory(part->partname, SpoolEntries[i]->dirname,
-						&count, &ccount, &remsize, &gone);
+					&count, &ccount, &remsize, &remdisk, &gone);
 	    tremsize += remsize;
 	    if (gone) {
 		++dircount;
@@ -817,7 +829,7 @@ cleanupDirectories(void)
 					part->partname, SpoolEntries[i]->dirname);
 	    }
 	}
-	if (part->filesys->fsfree >= 0)
+	if (part->filesys->fsfree != SPACE_UNKNOWN)
 	    part->filesys->fsfree += remsize;
 	if (part->filesys->fsfreefiles >= 0)
 	    part->filesys->fsfreefiles += c;
@@ -837,9 +849,18 @@ cleanupDirectories(void)
 	    part->partsize -= size;
 	    if (part->object != part)
 		part->object->partsize -= size;
-	} else if (!NotForReal && (part->minfree || part->minfreefiles))
+	} else if (!NotForReal && (part->minfree || part->minfreefiles)) {
 	    part->filesys->fsfree = freeSpaceOn(part->partname, 1,
 					&part->filesys->fsfreefiles);
+	    /*
+	     * ZFS shows the space of a removed file as free some seconds
+	     * later.  Count it as free until then, or all directories but
+	     * the newest go.  The next pass asks the file system again.
+	     */
+	    if (part->filesys->fsfree != SPACE_UNKNOWN &&
+			part->filesys->fsfree < spacefree + remdisk)
+		part->filesys->fsfree = spacefree + remdisk;
+	}
 	/*
 	 * j is the next directory of this spool (found above).  The next
 	 * entry of the sorted list may belong to another spool.
@@ -978,7 +999,7 @@ scanDirectory(Partition *scanpart)
 					scanpart->partname, den->d_name);
 		break;
 	    case 'A':
-		removeDirectory(scanpart->partname, den->d_name, NULL, NULL, NULL, NULL);
+		removeDirectory(scanpart->partname, den->d_name, NULL, NULL, NULL, NULL, NULL);
 		break;
 	    case 'D':
 		/*
@@ -1420,7 +1441,7 @@ updateHistory(void)
 	}
 
 	npos = lseek(HistoryFd, 0L, 1);
-	while ((n = read(HistoryFd, hist, sizeof(hist))) > 0) {
+	while ((n = HistoryReadRecords(HistoryFd, hist, sizeof(hist), sizeof(History))) > 0) {
 	    int i;
 
 	    /*
@@ -1532,6 +1553,11 @@ updateHistory(void)
 		    ++countExp;
 		}
 	    }
+	}
+	if (n < 0) {
+	    HistoryReadFailed = 1;
+	    fprintf(stderr, "dexpire: error reading history %s: %s: the records from offset %lld on were not checked\n",
+		HistoryFile, strerror(errno), (long long)npos);
 	}
     }
 
@@ -1682,8 +1708,8 @@ getAge(char *dirname)
 }
 
 /*
- * freeSpaceOn() - return the space free (MB) in a directory/partition, or
- * -1 when it cannot be found out (*freefiles is then -1 too).  *freefiles
+ * freeSpaceOn() - return the space free (bytes) in a directory/partition, or
+ * SPACE_UNKNOWN when it cannot be found out (*freefiles is then -1).  *freefiles
  * is also -1 when the file system reports no inode count (f_files 0).
  *
  */
@@ -1724,7 +1750,7 @@ freeSpaceOn(char *path, int syncit, long *freefiles)
 #endif
 	fprintf(stderr, "dexpire: unable to statfs %s (%s)\n", path,
 						strerror(errno));
-	return(-1.0);		/* unknown: callers must not read it as "full" */
+	return(SPACE_UNKNOWN);	/* callers must not read it as "full" */
     }
     avail = stmp.f_bavail * 1.0 * stmp.f_bsize;
     /*

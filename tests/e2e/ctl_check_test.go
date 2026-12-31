@@ -833,14 +833,19 @@ func TestAdmHistbackupDicmdFails(t *testing.T) {
 	if _, err := os.Stat(p); err != nil {
 		t.Skip("no samples/adm/histbackup")
 	}
-	bin := fakeBin(t, s, map[string]string{"dicmd": "case $1 in status) exit 0;; *) echo 'dicmd: broken'; exit 1;; esac\n"})
-	cmd := exec.Command("/bin/sh", p)
-	cmd.Dir = t.TempDir()
-	cmd.Env = append(append(os.Environ(), s.Env...), "DIABLO_BIN="+bin)
-	out, err := cmd.CombinedOutput()
-	ee, ok := err.(*exec.ExitError)
-	if !ok || ee.ExitCode() != 1 || !strings.Contains(string(out), "dicmd dumphist failed") {
-		t.Errorf("histbackup with a failing dicmd: %v\n%s", err, out)
+	for _, c := range [][2]string{
+		{"echo 'dicmd: broken'; exit 1", "dicmd dumphist failed"},
+		{"echo '400 dumphist is already running'", "already running"}, // D-703
+	} {
+		bin := fakeBin(t, s, map[string]string{"dicmd": "case $1 in status) exit 0;; *) " + c[0] + ";; esac\n"})
+		cmd := exec.Command("/bin/sh", p)
+		cmd.Dir = t.TempDir()
+		cmd.Env = append(append(os.Environ(), s.Env...), "DIABLO_BIN="+bin)
+		out, err := cmd.CombinedOutput()
+		ee, ok := err.(*exec.ExitError)
+		if !ok || ee.ExitCode() != 1 || !strings.Contains(string(out), c[1]) {
+			t.Errorf("histbackup with a dicmd that does %q: %v\n%s", c[0], err, out)
+		}
 	}
 }
 
