@@ -308,7 +308,7 @@ TestDeepRevEmptyGzDataFileLeaksDescriptor 0.37
 TestDeepRevEmptyPath 0.06
 TestDeepRevExitListenerSpin 3.62
 TestDeepRevExitPassedListener 4.59
-TestDeepRevFeedrsetRepeated 0.22
+TestDeepRevFeedrsetRepeated 1.10
 TestDeepRevFilterCloseWaits 3.13
 TestDeepRevForkPipeMaxFds 0.68
 TestDeepRevGroupMapEnd 0.58
@@ -844,6 +844,7 @@ TestFeederLogFrequency 3.11
 TestFeederLogFrequencyDicmd 1.09
 TestFeederLogProgramNoHistory 0.07
 TestFeederLogProgramPidAgain 12.80
+TestFeederLogProgramReadsNoMore 1.00
 TestFeederLogProgramsStartedAgain 11.39
 TestFeederLogsPrivate 0.03
 TestFeederLoneCRFirstHeaderLine 0.12
@@ -1133,6 +1134,8 @@ TestReaderLimitsVserversWithoutInterface 0.11
 TestReaderRemovedReaderdef 0.15
 TestReaderRemovedReaderdefTimeout 13.00
 TestReaderRemovedReaderdefVserver 0.10
+TestReaderRateLimitPipelined 14.00
+TestReaderRateLimitReloadNoSpin 13.00
 TestRefusedRecordKeepsNumber 0.20
 TestSQLiteInitSortsOnDisk 9.00
 TestSQLiteLiveOverview 11.17
