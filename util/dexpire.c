@@ -127,7 +127,8 @@ int UnsureCount = 0;		/* ... in this run (all passes) */
 uint16 *ScanFailSpool = NULL;	/* directories that could not be read in */
 char **ScanFailPath = NULL;	/* this pass (spool, name as in the history */
 int ScanFailCount = 0;		/* update): their records are left alone */
-char SpoolEmpty[MAX_SPOOL_OBJECTS];	/* no D.* directory in this pass ... */
+char SpoolEmpty[MAX_SPOOL_OBJECTS];	/* no D.* directory in this pass (2: and one
+					 * could not be read) ... */
 char SpoolEmptySaid[MAX_SPOOL_OBJECTS];	/* ... and said so in this run */
 int ExitStatus = 0;
 int HistoryUpdateOpt = -1;	/* Do we actually update the history entry 
@@ -404,6 +405,7 @@ CleanAllSpools(void)
 	long keeptime = 0;
 	int expmethod = EXM_SYNC;
 	int found;
+	int failed;
 	
 	for (i = GetFirstSpool(&spoolnum, &path, &maxsize, &minfree, &minfreefiles, &keeptime, &expmethod); i;
 		i = GetNextSpool(&spoolnum, &path, &maxsize, &minfree, &minfreefiles, &keeptime, &expmethod))  {
@@ -448,13 +450,14 @@ CleanAllSpools(void)
 		if (FreeSpaceTargetList[spoolnum] > 0.0)
 		    p->minfree = FreeSpaceTargetList[spoolnum];
 		found = entryIdx;
+		failed = ScanFailCount;
 		scanDirectory(p);
 		/*
 		 * -S with -h1 names the spool and asks for the update: the
 		 * way to go on when the admin has emptied it.
 		 */
 		if (entryIdx == found && !(SinglePart && HistoryUpdateOpt > 0))
-		    SpoolEmpty[spoolnum] = 1;
+		    SpoolEmpty[spoolnum] = (ScanFailCount > failed) ? 2 : 1;
 	    }
 	}
     }
@@ -1195,7 +1198,9 @@ inFailedDir(uint16 spoolnum, const char *path)
  * inEmptySpool() - whether spool spoolnum, which has a record in the history,
  * has no D.* directory at all.  dexpire always leaves the newest one, so it
  * has not done that: the disk may not be mounted.  Said once in a run, and
- * the exit status is 1.
+ * the exit status is 1.  When a directory of the spool could not be read, it
+ * is not known to be empty: the records stay all the same, and the message
+ * says what is known.
  */
 static int
 inEmptySpool(uint16 spoolnum)
@@ -1209,8 +1214,12 @@ inEmptySpool(uint16 spoolnum)
 	    if (p->spoolnum == spoolnum && p->object == p)
 		break;
 	}
-	fprintf(stderr, "dexpire: spool %d (%s) is empty.  The history has articles for this spool.  dexpire did not change them.  Check that its disk is mounted.  If you emptied the spool yourself, run: dexpire -a -h1 -S %d\n",
-	    spoolnum, (p != NULL) ? p->partname : "", spoolnum);
+	if (SpoolEmpty[spoolnum] == 2)
+	    fprintf(stderr, "dexpire: spool %d (%s): a directory of this spool could not be read, and no spool directory was found in the rest.  The history has articles for this spool.  dexpire did not change them.\n",
+		spoolnum, (p != NULL) ? p->partname : "");
+	else
+	    fprintf(stderr, "dexpire: spool %d (%s) is empty.  The history has articles for this spool.  dexpire did not change them.  Check that its disk is mounted.  If you emptied the spool yourself, run: dexpire -a -h1 -S %d\n",
+		spoolnum, (p != NULL) ? p->partname : "", spoolnum);
 	SpoolEmptySaid[spoolnum] = 1;
 	ExitStatus = 1;
     }
