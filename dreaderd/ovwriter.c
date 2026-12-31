@@ -159,6 +159,7 @@ complete(Connection *conn)
 	zfreeStr(&conn->co_MemPool, &id);
 	repeating = 1;
 	NNFeedOverview(conn);
+	repeating = 0;		/* it can end before OvWriterBegin() */
 	return;
     }
     release(r);
