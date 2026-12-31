@@ -801,6 +801,9 @@ TestDsyncgroupsRangeOption 0.01
 TestDsyncgroupsShortActiveLine 0.01
 TestDsyncgroupsUpwardPreview 0.01
 TestEarlyCancelNewsgroupsSpace 1.50
+TestFailedWriteKeepsHigherNumber 0.10
+TestFailedWriteKeepsNumber 1.00
+TestFailedWriteRecreatedGroup 0.20
 TestFeederAgeRefusalReleasesArticle 4.51
 TestFeederArticleKeepsSpoolLock 0.04
 TestFeederBareLFDotIsData 0.06
@@ -1117,6 +1120,7 @@ TestNulTakethisFraming 0.12
 TestOfflineOverviewSQLite 8.00
 TestReaderLimitsVserverReload 0.11
 TestReaderLimitsVserversWithoutInterface 0.11
+TestRefusedRecordKeepsNumber 0.20
 TestSQLiteInitSortsOnDisk 9.00
 TestSQLiteLiveOverview 11.17
 TestSQLiteLiveRetry 0.85

@@ -77,7 +77,7 @@ func sameNameRewrite(t *testing.T, s *Site) {
 //
 // When the stat() fails, dreaderd may answer the article for B with 400 and close, as when it
 // cannot open an index. It is then offered again on a new connection, as a feeder does, and gets
-// number 2: the first offer has used number 1.
+// the number 1, which the first offer has given back (D-671).
 func TestOverviewSameNameFeed(t *testing.T) {
 	for _, c := range sameNameCases {
 		t.Run(c.name, func(t *testing.T) {
@@ -89,7 +89,7 @@ func TestOverviewSameNameFeed(t *testing.T) {
 				return id
 			}
 			ids := []string{feed(c.a)}
-			b, bNo := msgID(t), 1
+			b := msgID(t)
 			openB(func() {
 				art := newArticle(b, c.b, "same name", "body")
 				p.ExpectCmd(335, "IHAVE %s", b)
@@ -98,7 +98,6 @@ func TestOverviewSameNameFeed(t *testing.T) {
 				if c.statFails && code == 400 {
 					p = s.dialFrom(t, PeerIP)
 					expiryIhave(t, p, b, art)
-					bNo = 2
 				} else if code != 235 {
 					t.Fatalf("IHAVE for %s: %q (%v), want 235", c.b, line, err)
 				}
@@ -110,8 +109,8 @@ func TestOverviewSameNameFeed(t *testing.T) {
 			if miss, n := expiryMissing(over, 1, ids); n != 0 {
 				t.Errorf("%s: %q, not in OVER: %s", c.a, line, miss)
 			}
-			line, over = expiryOver(t, s, c.b, bNo, bNo)
-			if miss, n := expiryMissing(over, bNo, []string{b}); n != 0 {
+			line, over = expiryOver(t, s, c.b, 1, 1)
+			if miss, n := expiryMissing(over, 1, []string{b}); n != 0 {
 				t.Errorf("%s: %q, not in OVER: %s", c.b, line, miss)
 			}
 		})

@@ -1095,7 +1095,8 @@ print(json.dumps(out, sort_keys=True))`, db)
 // initSortSource gives doverwriter's SQLite a page cache of 1 KiB in place of 128 MiB, so that a
 // sort of a small store does not fit in it, and marks each temporary file of SQLite with its mode:
 // one that it removes (right after the open), or one opened without a name (O_TMPFILE, Linux, as
-// SQLite 3.54 does). INITSORT_UNNAMED makes files without a name of an older SQLite's too.
+// SQLite 3.54 does). INITSORT_UNNAMED makes files without a name of an older SQLite's too, and with
+// INITSORT_FULL they have no room.
 const initSortSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #include <dlfcn.h>
@@ -1107,6 +1108,8 @@ const initSortSource = `#define _GNU_SOURCE
 #include <sys/stat.h>
 #include <unistd.h>
 /*MARK*/
+#define FILL(fd) (getenv("INITSORT_FULL") != NULL && dup2(open("/dev/full", O_RDWR), fd) < 0)
+
 int
 sqlite3_exec(void *db, const char *sql, void *cb, void *arg, char **err)
 {
@@ -1120,7 +1123,6 @@ sqlite3_exec(void *db, const char *sql, void *cb, void *arg, char **err)
 	abort();
     if ((p = strstr(copy, "cache_size=-131072")) != NULL) {
 	int (*option)(const char *) = (int (*)(const char *))dlsym(RTLD_NEXT, "sqlite3_compileoption_used");
-
 	memcpy(p, "cache_size=-000001", 18);
 	shim_mark("small cache");
 	if (option != NULL && option("TEMP_STORE=3"))
@@ -1135,12 +1137,16 @@ int
 unlink(const char *path)
 {
     static int (*real)(const char *);
-    struct stat st;
+    struct stat st, f;
 
     if (real == NULL)
 	real = (int (*)(const char *))dlsym(RTLD_NEXT, "unlink");
-    if (strstr(path, "etilqs_") != NULL && stat(path, &st) == 0)
+    if (strstr(path, "etilqs_") != NULL && stat(path, &st) == 0) {
 	shim_mark("temporary %o %s", (unsigned)(st.st_mode & 07777), path);
+	for (int fd = 3; fd < 256; fd++)
+	    if (fstat(fd, &f) == 0 && f.st_ino == st.st_ino && f.st_dev == st.st_dev && FILL(fd))
+		abort();
+    }
     return real(path);
 }
 
@@ -1155,18 +1161,19 @@ open_mark(const char *name, const char *path, int flags, mode_t mode)
 
     if (getenv("INITSORT_UNNAMED") != NULL && (flags & O_CREAT) && strstr(path, "/etilqs_") != NULL) {
 	int unnamed = (flags & ~(O_CREAT | O_EXCL | O_NOFOLLOW)) | O_TMPFILE;
-
 	snprintf(dir, sizeof(dir), "%.*s", (int)(strstr(path, "/etilqs_") - path), path);
-	if ((fd = real(dir, unnamed, mode)) >= 0) {
-	    path = dir;
-	    flags = unnamed;
-	} else
+	if ((fd = real(dir, unnamed, mode)) >= 0)
+	    path = dir, flags = unnamed;
+	else
 	    shim_mark("no O_TMPFILE in %s", dir);
     }
     if (fd < 0)
 	fd = real(path, flags, mode);
-    if (fd >= 0 && (flags & O_TMPFILE) == O_TMPFILE && fstat(fd, &st) == 0)
+    if (fd >= 0 && (flags & O_TMPFILE) == O_TMPFILE && fstat(fd, &st) == 0) {
 	shim_mark("temporary %o %s/ unnamed", (unsigned)(st.st_mode & 07777), path);
+	if (FILL(fd))
+	    abort();
+    }
     return fd;
 }
 
@@ -1213,8 +1220,8 @@ db.commit()`, filepath.Dir(tool), snap).CombinedOutput(); err != nil {
 		t.Fatalf("snapshot: %v %s", err, out)
 	}
 	other, denied := private(t), private(t)
-	program := filepath.Join(private(t), "program") // may be written and run, as a directory
-	if err := errors.Join(os.Chmod(denied, 0500), os.WriteFile(program, nil, 0700)); err != nil {
+	file := filepath.Join(private(t), "file")
+	if err := errors.Join(os.Chmod(denied, 0500), os.WriteFile(file, nil, 0600)); err != nil {
 		t.Fatal(err)
 	}
 	environ := slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, "SQLITE_TMPDIR=") })
@@ -1230,7 +1237,8 @@ db.commit()`, filepath.Dir(tool), snap).CombinedOutput(); err != nil {
 		{name: "unnamed", env: []string{"INITSORT_UNNAMED=1"}},
 		{name: "missing", env: []string{"SQLITE_TMPDIR=" + other + "/none"}, fails: "cannot use SQLITE_TMPDIR " + other + "/none: "},
 		{name: "denied", env: []string{"SQLITE_TMPDIR=" + denied}, fails: "cannot use SQLITE_TMPDIR " + denied + ": "},
-		{name: "no_directory", env: []string{"SQLITE_TMPDIR=" + program}, fails: "cannot use SQLITE_TMPDIR " + program + ": no directory"},
+		{name: "no_directory", env: []string{"SQLITE_TMPDIR=" + file}, fails: "cannot use SQLITE_TMPDIR " + file + ": no directory"},
+		{name: "full", env: []string{"SQLITE_TMPDIR=" + other, "INITSORT_FULL=1"}, fails: "or, for the sorts, in " + other + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.name == "unnamed" && runtime.GOOS != "linux" || tc.name == "denied" && os.Geteuid() == 0 {
@@ -1243,20 +1251,17 @@ db.commit()`, filepath.Dir(tool), snap).CombinedOutput(); err != nil {
 			cmd.Env = append(append(slices.Clone(environ), lockFaultEnv(so), "SHIM_MARK="+mark, "TMPDIR="+t.TempDir()), tc.env...)
 			out, err := cmd.CombinedOutput()
 			entries, _ := os.ReadDir(dir)
+			if len(shimMarked(mark, "sorts in memory only")) != 0 {
+				t.Skip("this SQLite library is built with SQLITE_TEMP_STORE=3")
+			}
 			if tc.fails != "" {
 				if err == nil || !strings.Contains(string(out), tc.fails) || len(entries) != 0 {
 					t.Errorf("init: %v, files %v, want a refusal with %q\n%s", err, entries, tc.fails, out)
 				}
 				return
 			}
-			if err != nil {
-				t.Fatalf("init: %v %s", err, out)
-			}
-			if len(shimMarked(mark, "small cache")) == 0 {
-				t.Fatal("the injector did not change the size of the cache")
-			}
-			if len(shimMarked(mark, "sorts in memory only")) != 0 {
-				t.Skip("this SQLite library is built with SQLITE_TEMP_STORE=3")
+			if err != nil || len(shimMarked(mark, "small cache")) == 0 {
+				t.Fatalf("init, or the injector did not change the size of the cache: %v %s", err, out)
 			}
 			if m := shimMarked(mark, "no O_TMPFILE"); len(m) != 0 {
 				t.Skipf("the file system does not have it: %s", m[0])
