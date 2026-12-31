@@ -1122,7 +1122,8 @@ TestOfflineOverviewSQLite 8.00
 TestReaderLimitsVserverReload 0.11
 TestReaderLimitsVserversWithoutInterface 0.11
 TestReaderRemovedReaderdef 0.15
-TestReaderRemovedReaderdefTimeout 8.30
+TestReaderRemovedReaderdefTimeout 13.00
+TestReaderRemovedReaderdefVserver 0.10
 TestRefusedRecordKeepsNumber 0.20
 TestSQLiteInitSortsOnDisk 9.00
 TestSQLiteLiveOverview 11.17

@@ -196,7 +196,7 @@ AccessMap oldaccessmap;
  * map goes on: the list of EmptyGroupDef matches no group (NULL would be every
  * group), and with rd_CheckPostGroups a POST is held against that list.  The
  * two log options are as in a readerdef that does not set them, and
- * SetAuthDetails() sets the two timeouts.
+ * SetAuthDetails() sets the vserver and the limits.
  */
 static ReaderDef EmptyReaderDef = {
     .rd_CheckPostGroups = 1, .rd_GroupLog = 1, .rd_LogCmd = -1
@@ -5992,16 +5992,23 @@ SetAuthDetails(DnsRes *dres, char *which)
      * A name that is not in the map: an access reload removed or renamed the
      * readerdef of an open session.  It has no rights, also when
      * dreader.access has a readerdef DEFAULT with some.  It only has the
-     * idletimeout and sessiontimeout of the first readerdef, DEFAULT, as
-     * before.  All such sessions of a process share EmptyReaderDef, and each
-     * reload comes here for each of them, so it has the timeouts of the map in
-     * use.  An empty name takes the first readerdef, DEFAULT, as before.
+     * vserver and the limits that apply to an open session (ratelimit,
+     * bytelimit, the timeouts) of the first readerdef, DEFAULT, as before.
+     * All such sessions of a process share EmptyReaderDef, and each reload
+     * comes here for each of them, so it has the values of the map in use.
+     * An empty name takes the first readerdef, DEFAULT, as before.
      */
     if (i >= accessmap.ReaderCount) {
         if (DebugOpt)
 	    printf("Unable to locate %s in accessmap\n", which);
 	rdp = accessmap.ReaderList;
 	if (*which && rdp != NULL) {
+	    memcpy(EmptyReaderDef.rd_Vserver, rdp->rd_Vserver, sizeof(rdp->rd_Vserver));
+	    memcpy(EmptyReaderDef.rd_RateLimit, rdp->rd_RateLimit, sizeof(rdp->rd_RateLimit));
+	    EmptyReaderDef.rd_RateLimitTax = rdp->rd_RateLimitTax;
+	    EmptyReaderDef.rd_RateLimitRangeLow = rdp->rd_RateLimitRangeLow;
+	    EmptyReaderDef.rd_RateLimitRangeHigh = rdp->rd_RateLimitRangeHigh;
+	    EmptyReaderDef.rd_ByteLimit = rdp->rd_ByteLimit;
 	    EmptyReaderDef.rd_IdleTimeout = rdp->rd_IdleTimeout;
 	    EmptyReaderDef.rd_SessionTimeout = rdp->rd_SessionTimeout;
 	    rdp = &EmptyReaderDef;
