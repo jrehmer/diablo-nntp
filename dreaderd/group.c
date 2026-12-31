@@ -946,9 +946,9 @@ NNFeedOverview(Connection *conn)
 }
 
 #ifdef SQLITE_READER_ENABLED
-/* The article buffer is gone. Only the two IDs, any NoCeM copy and the
- * article of a cancel are on the paused connection until the writer
- * confirms or fails. */
+/* Until the writer confirms or fails, the paused connection keeps only
+ * the two IDs, any NoCeM copy and the article of a cancel. Here that
+ * article is gone too. */
 void
 OvArticleDone(Connection *conn, char *msgid, int result)
 {
