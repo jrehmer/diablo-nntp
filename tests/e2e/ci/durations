@@ -1674,6 +1674,7 @@ TestReaderListHeadersForms 0.04
 TestSpoolReadNotMapped 1
 TestDexpireoverCleanupNextCompression 0.15
 TestDexpireoverCompressAlone 1.49
+TestDexpireoverCompressDryRunGrowth 0.12
 TestDexpireoverCompressDryRunSkipsStale 0.26
 TestDexpireoverCompressDryRunNameTaken 0.05
 TestDexpireoverCompressShortFile 0.08

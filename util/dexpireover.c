@@ -127,7 +127,7 @@ typedef struct Group {
     artno_t	gr_EndNo;
     artno_t	gr_GapThrough;	/* highest known old receipt in this run */
     artno_t	gr_CheckedStart; /* floor of the prefix checked in this run */
-    artno_t	gr_DryStart;	/* first number kept by a simulated index shrink */
+    int		gr_DryMaxArts;	/* index capacity after a simulated resize */
     int		gr_CTS;
     int		gr_LMTS;
     int		gr_Iter;
@@ -2789,7 +2789,7 @@ static int
 dataFileStale(Group *group, artno_t artBase, const char *path, int *dataEntries,
 		int removeFile)
 {
-    int fd, dataFd = -1, recLen, de, r = -1;
+    int fd, dataFd = -1, recLen, de, maxArts, r = -1;
     struct stat opened;
     OverHead oh;
     const char *rec;
@@ -2825,12 +2825,14 @@ dataFileStale(Group *group, artno_t artBase, const char *path, int *dataEntries,
     begin = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
     end = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
     group->gr_EndNo = end;
-    if (end >= begin && (unsigned long long)end - begin >= (unsigned int)oh.oh_MaxArts)
-	begin = end - oh.oh_MaxArts + 1;
 
-    /* With -n the index on disk still has its old capacity. */
-    if (!ForReal && group->gr_DryStart > 0 && group->gr_DryStart > begin)
-	begin = group->gr_DryStart;
+    /* With -n use the new capacity for the range, but keep the old
+     * one in oh for slot reads from the index still on disk. */
+    maxArts = oh.oh_MaxArts;
+    if (!ForReal && group->gr_DryMaxArts > 0)
+	maxArts = group->gr_DryMaxArts;
+    if (end >= begin && (unsigned long long)end - begin >= (unsigned int)maxArts)
+	begin = end - maxArts + 1;
 
     if (!removeFile) {
 	/* Keep the full-prefix check for the shared-name exception. */
@@ -4833,8 +4835,6 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 				group->gr_EndNo,
 				newSize);
 	    group->gr_StartNo = group->gr_EndNo - newSize + 1;
-	    if (!ForReal)
-		group->gr_DryStart = group->gr_StartNo;
 	    group->gr_State |= GRF_EDITEDBEG | GRF_MODIFIED;
 	}
 
@@ -4961,6 +4961,8 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 	return(-1);
     }
     *fdl = replaced && rewriteFd != NULL;
+    if (!ForReal)
+	group->gr_DryMaxArts = newSize;
     ++ResizedGroups;
 
     if (VerboseOpt && oldSize != newSize) {

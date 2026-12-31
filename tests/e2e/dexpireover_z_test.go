@@ -278,3 +278,55 @@ func TestDexpireoverCompressDryRunSkipsStale(t *testing.T) {
 		})
 	}
 }
+
+// TestDexpireoverCompressDryRunGrowth (D-617): when 40 articles make an index
+// of 32 slots grow, the oldest data files still count for compression.
+func TestDexpireoverCompressDryRunGrowth(t *testing.T) {
+	st, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Files: map[string]string{"dexpire.ctl": "e2e.*:x30:e4:a32:j512:F1:Z1\n"}})
+	var arts [][]string
+	for n := 1; n <= 40; n++ {
+		arts = append(arts, newArticle(msgID(t), "e2e.test", fmt.Sprintf("growth %02d", n), "body"))
+	}
+	feedReader(t, s, st, "e2e.test", arts...)
+	s.Proc.Stop()
+
+	home := strings.TrimSpace(s.Run(t, "dpath", "group"))
+	var plain []string
+	old := time.Now().Add(-3 * time.Hour)
+	for n := 0; n <= 40; n += 4 {
+		m, err := filepath.Glob(filepath.Join(home, "*", fmt.Sprintf("data.%d.*", n)))
+		if err != nil || len(m) != 1 {
+			t.Fatalf("data file %d: %q (%v), want one name", n, m, err)
+		}
+		if err := os.Chtimes(m[0], old, old); err != nil {
+			t.Fatal(err)
+		}
+		plain = append(plain, strings.TrimPrefix(m[0], home))
+	}
+	before := compressState(t, s, home)
+	dry := s.Run(t, "dexpireover", "-a", "-z", "-n")
+	if !slices.Contains(strings.Split(dry, "\n"), "9 files would be compressed") {
+		t.Errorf("dexpireover -a -z -n: want nine files to be compressed:\n%s", dry)
+	}
+	if got := compressDiffer(before, compressState(t, s, home)); len(got) != 0 {
+		t.Fatalf("dexpireover -a -z -n changed %q", got)
+	}
+
+	out := s.Run(t, "dexpireover", "-a", "-z")
+	if !slices.Contains(strings.Split(out, "\n"), "Compressed 9 files") {
+		t.Errorf("dexpireover -a -z: want nine compressed files:\n%s", out)
+	}
+	after := compressState(t, s, home)
+	for i, name := range plain {
+		data, isPlain := after[name]
+		_, isGzip := after[name+".gz"]
+		if i < 9 {
+			if isPlain || !isGzip {
+				t.Errorf("dexpireover -a -z: want %q replaced by its gzip file", name)
+			}
+		} else if !isPlain || isGzip || data != before[name] {
+			t.Errorf("dexpireover -a -z: want protected data file %q unchanged", name)
+		}
+	}
+}
