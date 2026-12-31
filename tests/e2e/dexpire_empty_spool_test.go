@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -205,62 +204,90 @@ func TestDexpireSpoolNumberDecimal(t *testing.T) {
 
 // TestDexpireEmptySpoolUnreadable (D-675): with spooldirs, one N.xx of a spool cannot be read
 // (opendir() fails) and the others have no directory. The spool is not known to be empty, so
-// dexpire does not say that it is. The records below the other N.xx stay as they are all the
-// same, the message says why, and the exit status is 1.
+// dexpire does not say that it is. The records stay as they are.
 //
-// Fails before the fix: the message says that the spool is empty.
+// When the article lies below a readable N.xx, the message says that a directory could not be
+// read and the exit status is 1. When it lies below the unreadable one, only the error for that
+// directory is given and the exit status is 0, as for an unreadable spool directory
+// (TestDexpireUnreadableSpoolDir).
+//
+// "readable" fails before the fix: the message says that the spool is empty. "unreadable" passes
+// before and after.
 func TestDexpireEmptySpoolUnreadable(t *testing.T) {
 	so := preloadShim(t, "dirfail", dirFailSource)
-	s := NewSite(t, SiteOptions{
-		SpoolCtl: "spool 01\n    minfree 1m\n    spooldirs 3\nend\nmetaspool m\n    spool 01\nend\nexpire * m\n",
-		Setup: func(tb testing.TB, s *Site) {
-			if err := os.MkdirAll(filepath.Join(s.Dir, "spool", "news", "P.01"), 0o755); err != nil {
-				tb.Fatal(err)
+	for _, tc := range []struct {
+		name     string
+		under    bool // the unreadable N.xx is the one of the article
+		status   int
+		messages int
+	}{
+		{"readable", false, 1, 1},
+		{"unreadable", true, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{
+				SpoolCtl: "spool 01\n    minfree 1m\n    spooldirs 3\nend\nmetaspool m\n    spool 01\nend\nexpire * m\n",
+				Setup: func(tb testing.TB, s *Site) {
+					if err := os.MkdirAll(filepath.Join(s.Dir, "spool", "news", "P.01"), 0o755); err != nil {
+						tb.Fatal(err)
+					}
+				},
+			})
+			id := s.Inject(t, "e2e.test", 1)[0]
+			s.Dicmd(t, "exit")
+			p01 := filepath.Join(s.Dir, "spool", "news", "P.01")
+			files, _ := filepath.Glob(filepath.Join(p01, "N.*", "D.*", "*"))
+			if len(files) != 1 {
+				t.Fatalf("test setup: files of the article: %v", files)
 			}
-		},
-	})
-	id := s.Inject(t, "e2e.test", 1)[0]
-	s.Dicmd(t, "exit")
-	dirs, _ := filepath.Glob(filepath.Join(s.Dir, "spool", "news", "P.01", "N.*", "D.*"))
-	if len(dirs) == 0 {
-		t.Fatal("test setup: no directory of the article")
-	}
-	for _, d := range dirs {
-		if err := os.RemoveAll(d); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// an N.xx without the article (two directories when a new ten minutes began meanwhile)
-	other := ""
-	for _, n := range []string{"N.00", "N.01", "N.02"} {
-		if !slices.ContainsFunc(dirs, func(d string) bool { return filepath.Base(filepath.Dir(d)) == n }) {
-			other = n
-			break
-		}
-	}
-	if other == "" {
-		t.Fatalf("test setup: every N.xx has the article: %v", dirs)
-	}
+			fail := filepath.Base(filepath.Dir(filepath.Dir(files[0]))) // the article's N.xx
+			dirs, _ := filepath.Glob(filepath.Join(p01, "N.*", "D.*"))
+			if !tc.under {
+				// an N.xx without the article (two have a directory when a new ten
+				// minutes began meanwhile)
+				for _, n := range []string{"N.00", "N.01", "N.02"} {
+					if n != fail {
+						fail = n
+						break
+					}
+				}
+			}
+			for _, d := range dirs {
+				if err := os.RemoveAll(d); err != nil {
+					t.Fatal(err)
+				}
+			}
 
-	mark := filepath.Join(t.TempDir(), "dirfail")
-	base := s.Env
-	s.Env = dirFailEnv(base, so, mark, "open", other)
-	out, err := s.TryRun("dexpire", "-a", "-h1")
-	s.Env = base
-	if b, err := os.ReadFile(mark); err != nil || len(b) == 0 {
-		t.Fatalf("the fault was never hit (%v):\n%s", err, out)
-	}
-	if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 1 {
-		t.Errorf("dexpire -a -h1: %v, want exit status 1", err)
-	}
-	if strings.Contains(out, "is empty.") {
-		t.Errorf("dexpire says that a spool it could not read is empty:\n%s", out)
-	}
-	if n := strings.Count(out, "a directory of this spool could not be read"); n != 1 {
-		t.Errorf("%d messages that a directory could not be read, want 1:\n%s", n, out)
-	}
-	if ex := unreadableDirHistoryEx(t, s, id); ex != "valid" {
-		t.Errorf("the article below a readable N.xx is %s, want valid\n%s", ex, out)
+			mark := filepath.Join(t.TempDir(), "dirfail")
+			base := s.Env
+			s.Env = dirFailEnv(base, so, mark, "open", fail)
+			out, err := s.TryRun("dexpire", "-a", "-h1")
+			s.Env = base
+			if b, err := os.ReadFile(mark); err != nil || len(b) == 0 {
+				t.Fatalf("the fault was never hit (%v):\n%s", err, out)
+			}
+			status := 0
+			if e, ok := err.(*exec.ExitError); ok {
+				status = e.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if status != tc.status {
+				t.Errorf("dexpire -a -h1: exit status %d, want %d\n%s", status, tc.status, out)
+			}
+			if !strings.Contains(out, "Unable to scan directory") {
+				t.Errorf("no error for the directory:\n%s", out)
+			}
+			if strings.Contains(out, "is empty.") {
+				t.Errorf("dexpire says that a spool it could not read is empty:\n%s", out)
+			}
+			if n := strings.Count(out, "a directory of this spool could not be read"); n != tc.messages {
+				t.Errorf("%d messages that a directory could not be read, want %d:\n%s", n, tc.messages, out)
+			}
+			if ex := unreadableDirHistoryEx(t, s, id); ex != "valid" {
+				t.Errorf("the article is %s, want valid\n%s", ex, out)
+			}
+		})
 	}
 }
 
@@ -312,7 +339,7 @@ func TestDexpireEmptySpoolNotStored(t *testing.T) {
 		t.Fatalf("diload: %v\n%s", err, b)
 	}
 	s.Run(t, "dexpire", "-a", "-u")
-	out, err = s.TryRun("dexpire", "-a", "-h1", "-v", "-v")
+	out, err = s.TryRun("dexpire", "-a", "-h1", "-v2")
 	if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 1 || !strings.Contains(out, "spool 0 (") {
 		t.Errorf("dexpire -a -h1 with records of spool 00: %v, want the message and exit status 1\n%s", err, out)
 	}
