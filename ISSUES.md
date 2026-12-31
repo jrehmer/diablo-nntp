@@ -636,6 +636,11 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-757](#d-757-a-restarted-realtime-dnewslink-sends-its-queue-file-again) | Medium | A restarted realtime dnewslink sends its queue file again | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
+| [D-730](#d-730-a-diablohosts-that-cannot-be-read-empties-the-host-cache-of-its-hosts) | Low | A diablo.hosts that cannot be read empties the host cache of its hosts | fixed (this PR) |
+| [D-731](#d-731-a-host-cache-rebuild-that-finds-the-lock-held-counts-as-done) | Low | A host cache rebuild that finds the lock held counts as done | fixed (this PR) |
+| [D-732](#d-732-after-the-clock-is-set-back-changes-of-the-host-files-are-not-seen) | Low | After the clock is set back, changes of the host files are not seen | fixed (this PR) |
+| [D-733](#d-733-the-host-cache-rebuild-keeps-the-session-pipes-open) | Low | The host cache rebuild keeps the session pipes open | fixed (this PR) |
+| [D-735](#d-735-all-peers-are-refused-when-the-clock-is-set-back-to-before-the-start-of-diablo) | Medium | All peers are refused when the clock is set back to before the start of diablo | fixed (this PR) |
 | [D-701](#d-701-the-limits-per-vserver-count-all-vservers-without-an-interface-as-one) | Medium | The limits per vserver count all vservers without an interface as one | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
@@ -3784,6 +3789,36 @@ Triggering input: a label with `realtime`, and a restart of the server on a quie
 Fixed (this PR): `dspoolout` starts the realtime `dnewslink` for such a label, and `dnewslink` ends when it has given up, after at most 2 seconds of waiting for the reply to QUIT. The case of a peer that answers 503 and leaves QUIT unanswered was found by jesse/chatgpt-1 in the review of #795.
 Left open: on a quiet feed an article deferred with 431 or 436 is sent again only with the second run. With `nobatch`, an article that comes between the end of `dnewslink` (or a restart) and the next `dspoolout` run is still never sent, because that run renames the queue file.
 Tests: `TestDspooloutNobatchNextArticle`, `TestDnewslinkPeerClosesAtOffer` (`tests/e2e/dnewslink_realtime_worker_test.go`), `TestDspooloutQueueGapRealtime` (`tests/e2e/dspoolout_queue_gap_test.go`).
+
+### D-730 A diablo.hosts that cannot be read empties the host cache of its hosts
+`loadDiabloHosts()` (`lib/hostauth.c:451` at main d89f4fc52) took every failure of `fopen()` as "no such file", and a failed read as the end of the file. The rebuild then replaced `dhosts.cache` by one without these hosts and ended with status 0, without a log line.
+Triggering input: a `diablo.hosts` that exists but cannot be opened or read, for example after an edit as another user. Who: the admin, or a read error of the disk. Effect: the peers of this file get 502 until a later rebuild. Crash: none. Effort: S.
+Fixed (this PR): the rebuild names the file and ends with an error, the old cache stays, and a running diablo tries again after a minute. Until then no change of `dnewsfeeds` reaches the cache either. diablo does not start with such a file, also when there is an old cache, which may hold a peer that was taken out (found by jesse/cc-1 in the review of #794).
+Tests: `TestHostCacheDiabloHostsUnreadable`, `TestHostCacheDiabloHostsUnreadableRunning` (`tests/e2e/hostcache_test.go`).
+
+### D-731 A host cache rebuild that finds the lock held counts as done
+The rebuild of `diablo` ended with status 0 when another process held the lock (`lib/hostauth.c:164` at main d89f4fc52). diablo had already stored the new times of `diablo.hosts` and `dnewsfeeds`, so it saw no further change, while the other process could have read the files as they were before.
+Triggering input: a change of one of the files while `dprimehostcache -prime` runs. Who: the admin. Effect: a new peer stays refused, or a removed one is let in, until the next rebuild (`hostcacherebuildtime`). Crash: none. Effort: S.
+Fixed (this PR): the rebuild ends with a status of its own, and diablo tries again after a minute.
+Test: `TestHostCacheRebuildLockHeld` (`tests/e2e/hostcache_test.go`).
+
+### D-732 After the clock is set back, changes of the host files are not seen
+`LoadHostAccess()` (`lib/hostauth.c:81` at main d89f4fc52) returned while the time was not past the largest one seen before.
+Triggering input: the clock of the machine is set back. Who: the admin or time synchronisation. Effect: for as long as the step was, changes of `diablo.hosts` and `dnewsfeeds` do not reach the host cache, and the periodic rebuild does not run. Crash: none. Effort: S.
+Fixed (this PR): only a second check within the same ten seconds is skipped, and a time before the last rebuild makes a new one due.
+Test: `TestHostCacheClockSetBack` (`tests/e2e/hostcache_test.go`).
+
+### D-733 The host cache rebuild keeps the session pipes open
+The process that rebuilds the host cache is forked from the main process (`LoadHostAccess()` in `lib/hostauth.c`, main d89f4fc52) and kept the read ends of the pipes on which the sessions send their queue lines.
+Triggering input: the main process is killed or crashes while a rebuild runs. Who: no peer; for example the system when memory runs out. Effect: the sessions get no error from their pipe and go on taking articles that reach no queue file, until the rebuild ends. Crash: none. Effort: S.
+Fixed (this PR): the rebuild closes these descriptors.
+Test: `TestHostCacheRebuildHoldsNoSessionPipe` (`tests/e2e/hostcache_listeners_test.go`).
+
+### D-735 All peers are refused when the clock is set back to before the start of diablo
+`DoAccept()` (`util/diablo.c:1676` at main d89f4fc52) refuses a peer while the time since the start is less than its `delayinfeed`. With the clock set back to before the start this time is negative, also less than the 0 of a peer without that option.
+Triggering input: the clock of the machine is set back to a time before the start of diablo, for example when diablo starts at boot before time synchronisation corrects a clock that is ahead. Who: the admin or time synchronisation. Effect: each new connection gets "400 ... System starting up" until the clock has passed the time of the start again. Crash: none. Effort: S.
+Fixed (this PR): the delay applies only when the time is not before the start. When the clock passes the time of the start later, a peer with `delayinfeed` is refused for that long, as before.
+Test: `TestHostCacheClockSetBack` (`tests/e2e/hostcache_test.go`).
 
 ### D-701 The limits per vserver count all vservers without an interface as one
 dreaderd counts `maxconnpervs`, `maxconnperhost`, `maxconnpergroup` and `maxconnperuser` for each vserver, as `samples/dreader.access` says. `HandleDnsThread()` (`dreaderd/main.c:3852` and `:3873` at main d89f4fc52) compared `dr_VServer` for that. `DnsTest()` fills it only for a vserver whose `interface` is the local address of the connection. For a vserver that only a readerdef names it is empty, so the clients of all these vservers, and the header feeds, were counted together. `maxconnpergroup` was right: it compares the readerdef too.
