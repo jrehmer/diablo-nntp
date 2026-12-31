@@ -1882,6 +1882,21 @@ DrcmdReadLine(int fd, char *buf, int size)
     return(n);
 }
 
+/*
+ * RunTimeOption() - can "drcmd config" change this directive?  Only those
+ * that the main process alone uses: the reader, feed and DNS processes that
+ * run keep the values they were forked with (D-412).  The answer in
+ * DoCommand() and drcmd(8) name the same directives.
+ */
+static int
+RunTimeOption(const char *cmd)
+{
+    return(strcasecmp(cmd, "readerdnscachettl") == 0 ||
+	    strcasecmp(cmd, "readerdnscachenegttl") == 0 ||
+	    strcasecmp(cmd, "readerdnsqueue") == 0 ||
+	    strcasecmp(cmd, "readerdnswait") == 0);
+}
+
 void
 DoCommand(int ufd)
 {
@@ -2010,20 +2025,17 @@ DoCommand(int ufd)
 		    if (s2 != NULL) {
 			char *opt;
 			char *cmd;
-			int cmdErr = 0;
 			if ((cmd = strtok(s2, " \t\n")) != NULL &&
 			    (opt = strtok(NULL, " \t\n")) != NULL) {
 			    if (DOpts.ReaderOverLive) {
 				fprintf(fo, "sqlite-live: restart to change configuration\n");
-			    } else if (SetCommand(fo, cmd, opt, &cmdErr) == 0 && cmdErr == 0) {
+			    } else if (!RunTimeOption(cmd)) {
+				fprintf(fo, "Not changed: '%s'.\n", cmd);
+				fprintf(fo, "While dreaderd is running, drcmd config can change only readerdnscachettl, readerdnscachenegttl, readerdnsqueue and readerdnswait.\n");
+				fprintf(fo, "To change another reader directive, edit diablo.config and restart dreaderd.\n");
+			    } else if (SetCommand(fo, cmd, opt, NULL) == 0) {
 				CheckConfigOptions(1);
-				/* readerthreads may have changed */
-				MaxConnects = DOpts.ReaderThreads * DOpts.ReaderForks;
 				fprintf(fo, "Set '%s' to '%s'\n", cmd, opt);
-			    } else if (cmdErr == 1) {
-				fprintf(fo, "Invalid config command: %s %s\n",
-								cmd, opt);
-				fprintf(fo, "Usage: config command option\n");
 			    } else {
 				fprintf(fo, "Invalid option for config command: %s %s\n",
 								 cmd, opt);
