@@ -133,6 +133,7 @@ Otherwise each group that the old dreaderd has open can add the whole
 lock wait to the run.
 .PP
 A group that is still locked after this time is left out.
+A group that another dexpireover is waiting for is left out at once.
 At its end dexpireover prints how many groups it left out, also with \-v0.
 It then exits with status 1.
 The next run tries these groups again.
@@ -217,7 +218,8 @@ a week to clean up the tailings.   See samples/adm/weekly.reader
 A dreaderd process that needs a group while \-R rewrites it waits until
 the group is done.
 All connections of this process wait with it.
-For a very large group this can take some seconds.
+The time grows with the size of the group.
+In a test, a group of 500,000 articles took up to 24 seconds.
 .PP
 With readergrouphash hierarchy or hierarchy-full, a group X and the group
 X.gz are not rewritten when the compressed data name of X, d.<n>.X.gz, is
