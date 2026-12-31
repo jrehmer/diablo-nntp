@@ -1067,10 +1067,35 @@ DiabloServer(int lfd)
     if (NewsFeedFailed)
 	StartFailed("dnewsfeeds, or a file it includes, cannot be read");
 
+    /*
+     * Nor with a diablo.hosts that is there and cannot be read: the old
+     * host cache may let in a peer that was taken out of it.  Only a
+     * diablo that runs already goes on with that cache.
+     */
+    {
+	const char *path = PatLibExpand(DiabloHostsPat);
+	struct stat st;
+
+	/* not a FIFO: it is for the rebuild, and we would wait for a writer */
+	if (stat(path, &st) < 0 || !S_ISFIFO(st.st_mode)) {
+	    FILE *fi = fopen(path, "r");
+	    char line[256];
+
+	    /* to its end: an error behind the first block counts too */
+	    while (fi != NULL && fgets(line, sizeof(line), fi) != NULL)
+		;
+	    if (fi == NULL ? errno != ENOENT : ferror(fi))
+		StartFailed("diablo.hosts cannot be read: %s", strerror(errno));
+	    if (fi != NULL)
+		fclose(fi);
+	}
+    }
+
     {
 	struct stat st;
 
-	HostCachePid = LoadHostAccess(time(NULL), 1, DOpts.HostCacheRebuildTime, lfd, ufd);
+	HostCachePid = LoadHostAccess(time(NULL), 1,
+			DOpts.HostCacheRebuildTime, lfd, ufd, &RFds);
 	if (stat(PatDbExpand(DHostsCachePat), &st) < 0) {
 	    int status = -1;	/* no child, or its status is not known */
 
@@ -1078,8 +1103,10 @@ DiabloServer(int lfd)
 	    while (HostCachePid > 0 &&
 			waitpid(HostCachePid, &status, 0) < 0 && errno == EINTR)
 		;
-	    if (status != 0)
+	    if (status != 0 && !(WIFEXITED(status) &&
+				WEXITSTATUS(status) == HOSTCACHE_BUSY))
 		StartFailed("no host cache, and it cannot be made");
+	    HostCacheFailed = status;
 	    HostCachePid = 0;	/* reaped here; let the main loop rebuild again */
 	    /* if not, another process makes it now; the main loop looks again */
 	    if (stat(PatDbExpand(DHostsCachePat), &st) == 0)
@@ -1138,7 +1165,7 @@ DiabloServer(int lfd)
 	if (HostCachePid == 0)
 	    HostCachePid = LoadHostAccess(t, 0,
 		(HostCacheFailed && DOpts.HostCacheRebuildTime > 60) ?
-					60 : DOpts.HostCacheRebuildTime, lfd, ufd);
+					60 : DOpts.HostCacheRebuildTime, lfd, ufd, &RFds);
 
 	n = select(MaxFds, &rfds, NULL, NULL, &tv);
 
@@ -1585,6 +1612,14 @@ DoAccept(int lfd)
 		closelog();
 		CloseRetain();
 
+		/*
+		 * Not left to the loop below: MaxFds is raised for this pipe
+		 * only after the fork.  A session that keeps the read end
+		 * gets no error from FeedAdd() when the master is gone, and
+		 * takes articles that reach no queue file.
+		 */
+		close(fds[0]);
+
 		for (i = 0; i < MaxFds; ++i) {
 		    if (i > 2 && i != fds[1] && i != fd && i != ZoneFd && i != BodyFilterFd && i != NphFilterFd) {
 			if (PipeAry[i] != NULL) {
@@ -1687,7 +1722,8 @@ authenticate:
 
 		delaylen = FeedInDelay(HLabel);
 
-		if((curtime - dt) < delaylen) {
+		/* curtime < dt: the clock was set back since the start */
+		if (curtime >= dt && (curtime - dt) < delaylen) {
 			FILE *fo = fdopen(fd, "w");
 
 			if (DOpts.DisplayAdminVersion && DOpts.NewsAdmin != NULL)
@@ -6195,11 +6231,15 @@ QueueRange(const char *label, int *pqnum, int *pqarts, int *pqrun)
 		    FILE *fj = xfopen("r", "%s/%s.S%05d", PatExpand(DQueueHomePat), label, i);
 		    if (fj) {
 			char buf[256];
+			int begin = 1;	/* buf has the beginning of a line */
 
 			struct flock fl = { 0 };
 
+			/* a # line is a comment or was sent (dnewslink) */
 			while (fgets(buf, sizeof(buf), fj) != NULL) {
-			    ++*pqarts;
+			    if (begin && buf[0] != '#')
+				++*pqarts;
+			    begin = (strchr(buf, '\n') != NULL);
 			}
 			/*
 			 * A dnewslink working on the file holds a write lock

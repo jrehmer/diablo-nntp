@@ -191,7 +191,7 @@ func TestDnewslinkCheck431Twice(t *testing.T) {
 }
 
 // TestDnewslinkCheck431DuringReplay: the peer answers the first CHECK of every article with 431.
-// After 80 defers (MAXDEFER 100 less 20) dnewslink starts sending the deferred ones while other
+// After 80 defers (MAXDEFER - MAXSTREAM) dnewslink starts sending the deferred ones while other
 // articles still wait for their reply; a 431 to one of those comes while the defers are sent.
 // It is deferred as well and offered again (D-693): the peer gets no TAKETHIS without a 238 to
 // the CHECK before it, which it would answer 439, and all 300 articles reach it. Before D-693 the
