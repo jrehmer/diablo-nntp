@@ -219,3 +219,161 @@ func TestDexpireoverCompressDryRunNameTaken(t *testing.T) {
 		t.Errorf("dexpireover -y -z -v changed %q, want %q", got, changed)
 	}
 }
+
+// TestDexpireoverCompressDryRunSkipsStale (D-617): data.0 expires now, is already
+// below the first article number, or falls below it when the index shrinks to eight
+// slots. Only data.4 should count for compression. Before the fix both files count.
+func TestDexpireoverCompressDryRunSkipsStale(t *testing.T) {
+	for _, scenario := range []string{"expires_now", "already_stale", "shrink"} {
+		t.Run(scenario, func(t *testing.T) {
+			s, home, plain, restore := compressTwoSite(t)
+			mode := "-y"
+			if scenario == "shrink" {
+				mode = "-a"
+				s.WriteFile(t, "dexpire.ctl", "e2e.*:x30:e4:i8:j8:F1:Z1\n")
+			} else {
+				s.WriteFile(t, "dexpire.ctl", "e2e.*:x1:e4:F1:Z1\n")
+				hfxAge(t, overFilePath(t, s), []int{1, 2, 3}, time.Now().Add(-48*time.Hour))
+				if scenario == "already_stale" {
+					s.Run(t, "dexpireover", "-y", "-NB")
+					restore(plain[0])
+				}
+			}
+			before := compressState(t, s, home)
+
+			dry := s.Run(t, "dexpireover", mode, "-z", "-n")
+			if !slices.Contains(strings.Split(dry, "\n"), "1 files would be compressed") {
+				t.Errorf("dexpireover %s -z -n: want one file to be compressed:\n%s", mode, dry)
+			}
+			if got := compressDiffer(before, compressState(t, s, home)); len(got) != 0 {
+				t.Errorf("dexpireover %s -z -n changed %q", mode, got)
+			}
+
+			out := s.Run(t, "dexpireover", mode, "-z")
+			if !slices.Contains(strings.Split(out, "\n"), "Compressed 1 files") {
+				t.Errorf("dexpireover %s -z: want one compressed file:\n%s", mode, out)
+			}
+			after := compressState(t, s, home)
+			for _, name := range []string{plain[0], plain[0] + ".gz", plain[1]} {
+				if _, ok := after[name]; ok {
+					t.Errorf("dexpireover %s -z left %q on disk", mode, name)
+				}
+			}
+			for _, name := range plain[2:] {
+				if got, ok := after[name]; !ok || got != before[name] {
+					t.Errorf("dexpireover %s -z changed protected data file %q", mode, name)
+				}
+				if _, ok := after[name+".gz"]; ok {
+					t.Errorf("dexpireover %s -z compressed protected data file %q", mode, name)
+				}
+			}
+			zr, err := gzip.NewReader(bytes.NewReader([]byte(after[plain[1]+".gz"])))
+			if err != nil {
+				t.Fatalf("read surviving compressed data file: %v\n%s", err, out)
+			}
+			defer zr.Close()
+			if got, err := io.ReadAll(zr); err != nil || string(got) != before[plain[1]] {
+				t.Errorf("compressed data does not match %q: %v", plain[1], err)
+			}
+		})
+	}
+}
+
+// TestDexpireoverCompressDryRunGrowth (D-617): when 40 articles make an index
+// of 32 slots grow, the oldest data files still count for compression.
+func TestDexpireoverCompressDryRunGrowth(t *testing.T) {
+	st, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Files: map[string]string{"dexpire.ctl": "e2e.*:x30:e4:a32:j512:F1:Z1\n"}})
+	var arts [][]string
+	for n := 1; n <= 40; n++ {
+		arts = append(arts, newArticle(msgID(t), "e2e.test", fmt.Sprintf("growth %02d", n), "body"))
+	}
+	feedReader(t, s, st, "e2e.test", arts...)
+	s.Proc.Stop()
+
+	home := strings.TrimSpace(s.Run(t, "dpath", "group"))
+	var plain []string
+	old := time.Now().Add(-3 * time.Hour)
+	for n := 0; n <= 40; n += 4 {
+		m, err := filepath.Glob(filepath.Join(home, "*", fmt.Sprintf("data.%d.*", n)))
+		if err != nil || len(m) != 1 {
+			t.Fatalf("data file %d: %q (%v), want one name", n, m, err)
+		}
+		if err := os.Chtimes(m[0], old, old); err != nil {
+			t.Fatal(err)
+		}
+		plain = append(plain, strings.TrimPrefix(m[0], home))
+	}
+	before := compressState(t, s, home)
+	dry := s.Run(t, "dexpireover", "-a", "-z", "-n")
+	if !slices.Contains(strings.Split(dry, "\n"), "9 files would be compressed") {
+		t.Errorf("dexpireover -a -z -n: want nine files to be compressed:\n%s", dry)
+	}
+	if got := compressDiffer(before, compressState(t, s, home)); len(got) != 0 {
+		t.Fatalf("dexpireover -a -z -n changed %q", got)
+	}
+
+	out := s.Run(t, "dexpireover", "-a", "-z")
+	if !slices.Contains(strings.Split(out, "\n"), "Compressed 9 files") {
+		t.Errorf("dexpireover -a -z: want nine compressed files:\n%s", out)
+	}
+	after := compressState(t, s, home)
+	for i, name := range plain {
+		data, isPlain := after[name]
+		_, isGzip := after[name+".gz"]
+		if i < 9 {
+			if isPlain || !isGzip {
+				t.Errorf("dexpireover -a -z: want %q replaced by its gzip file", name)
+			}
+		} else if !isPlain || isGzip || data != before[name] {
+			t.Errorf("dexpireover -a -z: want protected data file %q unchanged", name)
+		}
+	}
+
+	// No 33 overwrote slot 1. Growth copies only 9 through 40, so the
+	// old slot must not protect d.0 once a receipt proves the gap is old.
+	for _, tc := range []struct {
+		name string
+		want int
+	}{
+		{"old_receipt", 1},
+		{"fresh_receipt", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, index := overviewGapSite(t, "*:x30:e4:a32:j512:F1:Z1")
+			feedOverviewGap(t, s, 1, 10, 40)
+			s.Proc.Stop()
+			if tc.name == "old_receipt" {
+				hfxAge(t, index, []int{40}, time.Now().Add(-48*time.Hour))
+			}
+			home := strings.TrimSpace(s.Run(t, "dpath", "group"))
+			first := filepath.Join(filepath.Dir(index), "d.0.e2e.test")
+			second := filepath.Join(filepath.Dir(index), "d.8.e2e.test")
+			ageFile(t, first)
+			ageFile(t, second)
+			before := compressState(t, s, home)
+			dry := s.Run(t, "dexpireover", "-a", "-z", "-n")
+			if !slices.Contains(strings.Split(dry, "\n"), fmt.Sprintf("%d files would be compressed", tc.want)) {
+				t.Errorf("dexpireover -a -z -n: want %d files to be compressed:\n%s", tc.want, dry)
+			}
+			if got := compressDiffer(before, compressState(t, s, home)); len(got) != 0 {
+				t.Fatalf("dexpireover -a -z -n changed %q", got)
+			}
+
+			out := s.Run(t, "dexpireover", "-a", "-z")
+			if !slices.Contains(strings.Split(out, "\n"), fmt.Sprintf("Compressed %d files", tc.want)) {
+				t.Errorf("dexpireover -a -z: want %d compressed files:\n%s", tc.want, out)
+			}
+			after := compressState(t, s, home)
+			for _, path := range []string{first, second} {
+				name := strings.TrimPrefix(path, home)
+				_, plain := after[name]
+				_, gz := after[name+".gz"]
+				wantGzip := path == second || tc.want == 2
+				if plain || gz != wantGzip {
+					t.Errorf("%s: plain=%t gzip=%t, want plain=false gzip=%t", name, plain, gz, wantGzip)
+				}
+			}
+		})
+	}
+}

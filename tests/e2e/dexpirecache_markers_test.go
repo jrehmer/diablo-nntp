@@ -141,6 +141,9 @@ func TestDexpirecacheMarkers(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				// dexpirecache leaves out a file newer than its start, and time() can still give
+				// the second before the one in the inode.
+				time.Sleep(time.Until(original.ModTime().Truncate(time.Second).Add(1100 * time.Millisecond)))
 				s.Env = append(s.Env, lockFaultEnv(so), "STATFSZERO_BAVAIL=0", "STATFSZERO_FFREE=0",
 					"TMPSWAP_SUFFIX=/live.tmp", "TMPSWAP_ON_OPEN="+tc.swapOpen)
 				out := s.Run(t, "dexpirecache", append([]string{"-d", cache}, tc.args...)...)

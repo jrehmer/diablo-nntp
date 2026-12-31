@@ -934,7 +934,7 @@ func TestDsyncgroupsNextAddress(t *testing.T) {
 		{name: "silent", addrs: []string{"::1", "127.0.0.1"}, silent: true, say: "Unable to connect to " + dualName + ":%d at ::1 (", next: 1},
 		{name: "bind", addrs: []string{"::1", "127.0.0.1"}, args: []string{"-B", "127.0.0.1"}},
 		{name: "bind, last left out", addrs: []string{"127.0.0.1", "::1"}, args: []string{"-B", "127.0.0.1"}, down: true, say: "Unable to connect to " + dualName + ":%d (Connection refused)\n"},
-		{name: "bind, silent", addrs: []string{"::1", "127.0.0.1"}, args: []string{"-B", "[::1]:0"}, silent: true, waits: true}, // -B ::1 is read as host ":", port 1
+		{name: "bind, silent", addrs: []string{"::1", "127.0.0.1"}, args: []string{"-B", "[::1]:0"}, silent: true, waits: true},
 		{name: "all down", addrs: []string{"::1", "127.0.0.1"}, down: true, say: "Unable to connect to " + dualName + ":%d (Connection refused)\n", next: 1},
 		{name: "one address", addrs: []string{"127.0.0.1"}},
 		{name: "one address down", addrs: []string{"127.0.0.1"}, down: true, say: "Unable to connect to " + dualName + ":%d (Connection refused)\n"},

@@ -262,7 +262,7 @@ DoIt(int Action, int count, ForkMap *smap)
 			random(), random(), random(), random(), random());
 	hv = msgidhash(msgid);
 	if (Action == 1) {
-	    HistoryLookupByHash(hv, NULL);
+	    HistoryLookupByHash(hv, &h);
 	} else if (Action == 2) {
 	    h.hv = hv;
 	    h.gmt = 1;
