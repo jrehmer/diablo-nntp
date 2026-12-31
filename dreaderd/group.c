@@ -792,7 +792,7 @@ NNFeedOverview(Connection *conn)
 	    }
 
 	    r = WriteOverview(conn, ANABase, group, xref, art, artLen, msgid);
-	    if (r == 1)
+	    if (r != 0)
 		ReturnArticleNo(ANABase, group);
 	    if (r == OVER_SKIPPED_LONG)
 		++skipped;
@@ -811,6 +811,8 @@ NNFeedOverview(Connection *conn)
 	while (ANABase) {
 	    ArtNumAss *an = ANABase;
 	    ANABase = an->an_Next;
+	    if (large)
+		ReturnArticleNo(an, an->an_GroupName);
 	    zfree(&conn->co_MemPool, an, sizeof(ArtNumAss));
 	    ++numbered;
 	}
@@ -885,9 +887,9 @@ NNFeedOverview(Connection *conn)
 	     * not wanted, do not offer it again (RFC 3977 section 6.3.2, 437;
 	     * RFC 4644 section 2.5, 439).  A crosspost with a group written
 	     * is taken (235/239).  A group whose over file name is too long
-	     * got no number in pass 1; the numbers given to groups whose data
-	     * file name was too long in pass 2 stay used, as do numbers from
-	     * the feeder or assigned before adding Xref made the record too long.
+	     * got no number in pass 1.  The numbers of groups whose data file
+	     * name was too long in pass 2, and of an article that adding Xref
+	     * made too long, went back where they could (ReturnArticleNo()).
 	     */
 	    const char *why = large ? "headers too large for overview" :
 		"group name too long for overview";

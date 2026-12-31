@@ -290,3 +290,60 @@ func TestFailedWriteKeepsHigherNumber(t *testing.T) {
 	wantNE(t, s, "e2e.test", 13)
 	wantArticles(t, s, 6, 13, append(ids, first), 3, 6, 7, 8, 9, 10, 12, 13)
 }
+
+// TestRefusedRecordKeepsNumber (D-671): dreaderd refuses an article for good after it has given it
+// a number. That number is free again too.
+//
+// Input: (1) three articles for a group whose name is so long that the data files from article 12
+// on (e4 in dexpire.ctl) cannot be named; the group was made under another layout and has 11
+// articles. (2) the same as crossposts to e2e.test, which are stored there. (3) an article whose
+// record is too long only with the Xref line that dreaderd adds, twice. Expected: 437, or 235 for
+// the crossposts; NE of the long group stays 11, and NE of e2e.test counts the stored articles.
+//
+// **Fails** without the fix: each article uses a number, NE of the long group is 17, and NE of
+// e2e.test is 2 instead of 0.
+func TestRefusedRecordKeepsNumber(t *testing.T) {
+	refused := func(t *testing.T, s *Site, id, want string, art []string) {
+		t.Helper()
+		p := s.dialFrom(t, PeerIP)
+		defer p.Close()
+		p.ExpectCmd(335, "IHAVE %s", id)
+		p.MustSend(client.Stuff(art))
+		if code, line, err := p.ReadStatus(); err != nil || !strings.HasPrefix(line, want) {
+			t.Errorf("IHAVE: %d %q %v, want %q", code, line, err, want)
+		}
+	}
+	t.Run("data file name", func(t *testing.T) {
+		long := longName(251, 'y') // d.12.<name> has 256 characters
+		_, spool := spoolStore(t)
+		s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", long}, NoStart: true,
+			Files: map[string]string{"dexpire.ctl": "*:x30:a16:i16:j16:e4\n"}})
+		s.WriteFile(t, "diablo.config", s.ReadFile(t, "diablo.config")+"readergrouphash\thierarchy\n")
+		restartReader(t, s)
+		expiryFeed(t, s, long, 11)
+		for range 3 {
+			id := msgID(t)
+			refused(t, s, id, "437 Rejected, group name too long for overview", newArticle(id, long, "x", "body"))
+		}
+		wantNE(t, s, long, 11)
+		for range 3 {
+			id := msgID(t)
+			refused(t, s, id, "235", newArticle(id, "e2e.test,"+long, "x", "body"))
+		}
+		wantNE(t, s, long, 11)
+		wantNE(t, s, "e2e.test", 3)
+	})
+	t.Run("own Xref line", func(t *testing.T) {
+		_, spool := spoolStore(t)
+		s := NewReaderSite(t, ReaderOptions{Spool: spool})
+		for range 2 {
+			id := msgID(t)
+			art := newArticle(id, "e2e.test", "x", "body")
+			head, _ := splitArticle(art)
+			size := len(strings.Join(head, "\r\n")) + len("\r\n")
+			art = append([]string{"X-Long: " + numberedLine(512<<10-size-len("X-Long: \r\n"))}, art...)
+			refused(t, s, id, "437 Rejected, headers too large for overview", art)
+		}
+		wantNE(t, s, "e2e.test", 0)
+	})
+}
