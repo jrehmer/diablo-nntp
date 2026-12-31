@@ -1,0 +1,1 @@
+- diablo: when the program of `path_pathlog |program` or `path_artlog |program` closes its input but runs on, syslog now has one line that says so. Before, the lines of that log were lost and nothing said it. They are still dropped until the program is started again: ten seconds after it has ended, or with the next `dicmd flush`, which stops it as before (D-743).
