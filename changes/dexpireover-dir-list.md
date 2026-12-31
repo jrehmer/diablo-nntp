@@ -1,0 +1,1 @@
+- `dexpireover`: on NetBSD, with the overview on a tmpfs, a run could leave out most groups of a directory without a word, or work on the same groups again and again, because it renames files in the directory that it is reading. It reads all names first now (D-764).

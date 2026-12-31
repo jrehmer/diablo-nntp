@@ -1298,6 +1298,54 @@ EntryIsLink(const char *name)
     return(lstat(name, &lst) == 0 && S_ISLNK(lst.st_mode));
 }
 
+/* The names of a directory: readNames(). */
+typedef struct DirName {
+    struct DirName *next;
+    char d_name[1];
+} DirName;
+
+/*
+ * readNames() - all names in the current directory.  The loops below work on
+ * this list and not on readdir(): meanwhile new files are renamed into the
+ * directory, and on tmpfs of NetBSD readdir() then ended early, so that
+ * groups were left out, or gave the same groups again and again (D-764).
+ */
+static DirName *
+readNames(void)
+{
+    DirName *names = NULL;
+    DirName **end = &names;
+    DIR *dir;
+    den_t *den;
+
+    if ((dir = opendir(".")) == NULL)
+	return(NULL);
+    while ((den = readdir(dir)) != NULL) {
+	size_t len = strlen(den->d_name);
+
+	if ((*end = malloc(sizeof(DirName) + len)) == NULL) {
+	    fprintf(stderr, "Out of memory for the names of a directory\n");
+	    exit(1);
+	}
+	memcpy((*end)->d_name, den->d_name, len + 1);
+	(*end)->next = NULL;
+	end = &(*end)->next;
+    }
+    closedir(dir);
+    return(names);
+}
+
+static void
+freeNames(DirName *names)
+{
+    DirName *next;
+
+    for (; names != NULL; names = next) {
+	next = names->next;
+	free(names);
+    }
+}
+
 void
 ScanDirectories(void)
 {
@@ -1324,12 +1372,13 @@ ScanDirectories(void)
     home.df_Ino = hst.st_ino;
     home.df_Up = NULL;
     if ((dir = opendir(".")) != NULL) {
-	den_t *den;
+	DirName *names = readNames();	/* -p: worker 0 renames files here */
+	DirName *den;
 	struct stat st;
 	DirFrame top;
 
 	GroupHomeFd = dirfd(dir);
-	while ((den = readdir(dir)) != NULL) {
+	for (den = names; den != NULL; den = den->next) {
 	    /*
 	     * The first character of a layout directory is alphanumeric,
 	     * but for md5-64 "\N" it can also be '+' or '-' (the base64
@@ -1403,6 +1452,7 @@ ScanDirectories(void)
 		scanDirectory(PatExpand(GroupHomePat), den->d_name, &level, signDir, &top);
 	    }
 	}
+	freeNames(names);
 	closedir(dir);
     }
 
@@ -1542,14 +1592,14 @@ static void
 scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 								int top)
 {
-    DIR *dir2;
+    DirName *names;
 
-    if ((dir2 = opendir(".")) != NULL) {
-	den_t *den2;
+    if ((names = readNames()) != NULL) {
+	DirName *den2;
 	struct stat st;
 	DirFrame sub;
 
-	while ((den2 = readdir(dir2)) != NULL) {
+	for (den2 = names; den2 != NULL; den2 = den2->next) {
 	    if (strcmp(den2->d_name, ".") == 0 || strcmp(den2->d_name, "..") == 0)
 		continue;
 	    if (top && !hierName(den2->d_name))
@@ -1578,8 +1628,9 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 	    if (MustExit)
 		exit(1);
 	}
-	rewinddir(dir2);
-	while ((den2 = readdir(dir2)) != NULL) {
+	freeNames(names);
+	names = readNames();
+	for (den2 = names; den2 != NULL; den2 = den2->next) {
 	    const char *temp = den2->d_name;
 	    const char *live;
 	    char expanded[HIER_FILE_NAME_MAX + 2];
@@ -1660,7 +1711,7 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 	    if (MustExit)
 		exit(1);
 	}
-	closedir(dir2);
+	freeNames(names);
     }
 }
 

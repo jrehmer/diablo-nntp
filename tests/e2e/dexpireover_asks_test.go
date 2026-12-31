@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -265,8 +264,8 @@ func TestDexpireoverIndexLocked(t *testing.T) {
 	}
 }
 
-// twoRuns is a site without dreaderd whose groups have an article each, for two dexpireover -R at
-// once. check starts dreaderd again and looks for the articles.
+// twoRuns is a site without dreaderd whose n groups have an article each, for dexpireover -R, one
+// or two at once. check starts dreaderd again and looks for the articles.
 func twoRuns(t *testing.T, n int) (s *Site, groups []string, check func()) {
 	t.Helper()
 	for i := range n {
@@ -297,6 +296,23 @@ func twoRuns(t *testing.T, n int) (s *Site, groups []string, check func()) {
 	}
 }
 
+// TestDexpireoverEveryGroupOnce (D-764): dexpireover -R of 300 groups, many in each directory, rebuilds
+// each of them once, while it renames their new files into the directory. On tmpfs of NetBSD the listing
+// ended early before the fix: 198 of them were left out, with exit status 0.
+func TestDexpireoverEveryGroupOnce(t *testing.T) {
+	s, groups, check := twoRuns(t, 300)
+	out, code := startExpiry(t, s, "-R", "-v")()
+	if code != 0 {
+		t.Errorf("exit status %d, want 0\n%s", code, out)
+	}
+	for _, g := range groups {
+		if n := strings.Count(out, " data file(s) for "+g+"\n"); n != 1 {
+			t.Errorf("%s was rebuilt %d times, want once", g, n)
+		}
+	}
+	check()
+}
+
 // TestDexpireoverTwoRuns: two dexpireover -R need the same group. Each has the shared lock that
 // the other one waits for, so the second one leaves the group out at once (exit status 1) and
 // the first one rewrites it. With -l0 they waited for each other for ever.
@@ -320,9 +336,6 @@ func TestDexpireoverTwoRuns(t *testing.T) {
 		check()
 	})
 	t.Run("together", func(t *testing.T) {
-		if runtime.GOOS == "netbsd" {
-			t.Skip("scanFiles() of dexpireover renames files into the directory that it reads, and on NetBSD the listing can then miss groups or repeat them; take this out when it lists the directory first (D-764)")
-		}
 		s, groups, check := twoRuns(t, 60)
 		for round := 0; round < 10 && !t.Failed(); round++ {
 			a, b := startExpiry(t, s, "-R", "-v", "-l0"), startExpiry(t, s, "-R", "-v", "-l0")
