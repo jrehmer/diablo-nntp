@@ -191,12 +191,18 @@ AccessMap oldaccessmap;
  * list NULL.  SetAuthDetails() points the dr_*Def pointers at these instead of
  * NULL: every rd_* flag is off and the names are empty, so the reader gets no
  * service (deny, like an unknown client) rather than crashing the daemon.
+ * EmptyReaderDef and EmptyGroupDef are also for a session whose readerdef is
+ * not in the map any more.  What it had begun goes on: the list of
+ * EmptyGroupDef matches no group (NULL would be every group), and with
+ * rd_CheckPostGroups a POST is held against that list.
  */
-static ReaderDef EmptyReaderDef;
+static ReaderDef EmptyReaderDef = { .rd_CheckPostGroups = 1 };
 static Vserver   EmptyVserver;
 static AuthDef   EmptyAuthDef;
 static char      EmptyGroupName[1] = "";
-static GroupDef  EmptyGroupDef = { EmptyGroupName, 0, NULL, NULL };
+static char      NoGroupPattern[3] = "!*";
+static GroupList NoGroupList = { .group = NoGroupPattern };
+static GroupDef  EmptyGroupDef = { EmptyGroupName, 1, &NoGroupList, NULL };
 
 int DnsTerminate = 0;
 
@@ -1433,9 +1439,10 @@ netRemoteAccounting(DnsReq *dreq)
     dreq->dr_ReaderName[sizeof(dreq->dr_ReaderName) - 1] = 0;
     SetAuthDetails(&adres, dreq->dr_ReaderName);
     /*
-     * SetAuthDetails() falls back to the first readerdef for a name it
-     * does not find (empty, or renamed or removed by a reload during the
-     * session): that one's netremote is not this session's.
+     * SetAuthDetails() takes another readerdef for a name it does not
+     * find: the first one for an empty name, an empty one for a readerdef
+     * that a reload renamed or removed during the session.  That one's
+     * netremote is not this session's.
      */
     if (dreq->dr_ReaderName[0] == 0 || adres.dr_ReaderDef == NULL ||
 	    strcmp(adres.dr_ReaderDef->rd_Name, dreq->dr_ReaderName) != 0)
@@ -2778,8 +2785,8 @@ authtimeout:
     }
 
     /*
-     * SetAuthDetails() takes the first readerdef, DEFAULT, for a name
-     * that is not one: a backend that names such a readerdef gets the
+     * SetAuthDetails() gives no rights for a name that is not a
+     * readerdef: a backend that names such a readerdef gets the
      * login refused.  A name that starts with three digits can be a
      * refusal of the backend ("NNN text"), which the main process
      * handles.  A name that was cut to fit can be a defined one, so it
@@ -5976,11 +5983,17 @@ SetAuthDetails(DnsRes *dres, char *which)
 		printf("Found %s in accessmap\n", which);
 	    break;
 	}
-    /* The first reader access line is the default */
+    /*
+     * A name that is not in the map: an access reload removed or renamed the
+     * readerdef of an open session.  It has no rights, also when
+     * dreader.access has a readerdef DEFAULT with some.  An empty name is a
+     * client that no access line matches: the first readerdef, DEFAULT, gives
+     * the vserver for the text of its refusal.
+     */
     if (i >= accessmap.ReaderCount) {
         if (DebugOpt)
 	    printf("Unable to locate %s in accessmap\n", which);
-	rdp = accessmap.ReaderList;
+	rdp = *which ? &EmptyReaderDef : accessmap.ReaderList;
     }
     if (rdp == NULL)	/* empty access map: deny, do not crash */
 	rdp = &EmptyReaderDef;
@@ -6068,7 +6081,11 @@ SetAuthDetails(DnsRes *dres, char *which)
     if (gdp == NULL)
 	gdp = &EmptyGroupDef;
     dres->dr_PostGroupDef = gdp;
-    
+
+    /* no readerdef: no groups, not the first list (see EmptyReaderDef) */
+    if (rdp == &EmptyReaderDef)
+	dres->dr_GroupDef = dres->dr_ListGroupDef = dres->dr_PostGroupDef = &EmptyGroupDef;
+
     for (adp = accessmap.AuthList, i = 0; i < accessmap.AuthCount; i++, adp++)
 	if (strcmp(rdp->rd_Auth, adp->au_Name) == 0) {
 	    if (DebugOpt)

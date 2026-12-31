@@ -3864,8 +3864,8 @@ HandleDnsThread(ForkDesc *desc)
 	 * A name that starts with three digits is a readerdef ("100mbit")
 	 * only when this readerdef exists.  Anything else is a backend
 	 * answer that is no refusal in the form IsAuthRefusal() knows
-	 * ("502-Go away", "502:x", "123abc"): SetAuthDetails() took the
-	 * first readerdef for it, so refuse the client instead.
+	 * ("502-Go away", "502:x", "123abc"): SetAuthDetails() found no
+	 * readerdef for it, so refuse the client.
 	 */
 	if (isdigit((unsigned char)dres.dr_ReaderName[0]) &&
 		isdigit((unsigned char)dres.dr_ReaderName[1]) &&
@@ -4725,7 +4725,9 @@ getVStats(FILE *fo)
     for (rd = rdlist; rd != NULL; prd = rd, rd = rd->next) {
 	for (vs = rd->vslist; vs != NULL; vs = vs->next)
 	    fprintf(fo, "reader %s=%d vs %s=%d\n",
-			rd->reader->rd_Name, rd->count,
+			/* no name: a reload removed the readerdef */
+			*rd->reader->rd_Name ? rd->reader->rd_Name : "(none)",
+			rd->count,
 			vs->vserver->vs_Name, vs->count);
 	rcount++;
     }
