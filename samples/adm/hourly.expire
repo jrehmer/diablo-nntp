@@ -5,8 +5,8 @@
 # crontab.sample.  plock -t skips the run when another expire or history
 # trim holds the lock.
 #
-# The -s option syncs before the disk free space checks; only really needed
-# on softupdates file systems, harmless elsewhere.
+# The -s option syncs and waits before the disk free space checks, for file
+# systems that show freed space late (softupdates, ZFS); harmless elsewhere.
 
 # The directory with dpath, dexpire, ...: DIABLO_BIN, else dbin next to this
 # script's directory (<path_home>/adm -> <path_home>/dbin; samples/adm in a source

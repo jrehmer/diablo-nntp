@@ -235,6 +235,9 @@ typedef struct GroupHashType {
 #define ACTIVE_OFF	0
 #define ACTIVE_ON	1
 
+/* exit status of a host cache rebuild that found another one at work */
+#define HOSTCACHE_BUSY	2
+
 typedef struct PathListType {
     char *pathent;
     int pathtype;
