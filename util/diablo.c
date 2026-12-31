@@ -6195,11 +6195,15 @@ QueueRange(const char *label, int *pqnum, int *pqarts, int *pqrun)
 		    FILE *fj = xfopen("r", "%s/%s.S%05d", PatExpand(DQueueHomePat), label, i);
 		    if (fj) {
 			char buf[256];
+			int begin = 1;	/* buf has the beginning of a line */
 
 			struct flock fl = { 0 };
 
+			/* a # line is a comment or was sent (dnewslink) */
 			while (fgets(buf, sizeof(buf), fj) != NULL) {
-			    ++*pqarts;
+			    if (begin && buf[0] != '#')
+				++*pqarts;
+			    begin = (strchr(buf, '\n') != NULL);
 			}
 			/*
 			 * A dnewslink working on the file holds a write lock

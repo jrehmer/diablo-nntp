@@ -60,6 +60,10 @@ file into a temporary file named
 in the group directory.
 It locks the temporary file before it unpacks into it.
 In group subdirectories, clean removes such a file only if it can lock it.
+With hierarchy and hierarchy-full, the same rule applies at the top of
+the group home.  Reserve names there consisting of
+.I .over\-restore.
+followed by exactly six ASCII letters, digits, dots or underscores.
 If the file is still there but clean cannot open it for reading and
 writing, clean keeps it and reports the error.
 Clean does the same if it cannot check the name of the file after it has
