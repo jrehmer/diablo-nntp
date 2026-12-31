@@ -98,6 +98,8 @@ The ``-h1'' option can be used to forcibly update the history file,
 even if no directories were removed by dexpire. This can be useful
 if you have another program/script that removes directories, or if
 you do it by hand.
+When you have removed all directories of a spool object yourself, add
+\-S as well, see below.
 .PP
 .B \-k
 .PP
@@ -156,6 +158,13 @@ This option is used to limit which spool objects dexpire works on. It
 can be used to reduce memory requirements and run multiple, concurrent
 instances of dexpire on different spools.
 .PP
+A spool object is empty when it has no D.xxxxxxxx directory at all.
+When it is empty and the history has articles for it, its disk may not
+be mounted. DExpire says so and does not change the history for that
+spool object. If you have emptied it yourself, run:
+.PP
+dexpire \-a \-h1 \-Snn
+.PP
 .B \-s[#]
 .PP
 This option tells dexpire that it is expiring on a softupdates-mounted 
@@ -203,6 +212,10 @@ directory and then update the history file in place.  This is relatively
 self repairing, so you can remove spool files manually without getting things
 out of synch.  However, to be completely safe you should rename a D.xxxxxxxx
 directory to A.xxxxxxxx prior to rm -rf'ing it if diablo is running.
+.PP
+The exit status is 1 when DExpire found an empty spool object as
+described under \-S, or when an error stopped it. Otherwise it is 0,
+also when DExpire has reported a problem and gone on.
 .PP
 .B \-d[#]
 .PP
