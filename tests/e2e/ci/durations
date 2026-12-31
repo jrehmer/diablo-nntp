@@ -766,6 +766,7 @@ TestDserverHostsNumbers 0.05
 TestDspaminfoClearNeedsCache 0.00
 TestDspoolHashfeedSelectsSpoolByMessageID 0.31
 TestDspooloutFirstQueueFileStat 1.00
+TestFeederQueueOpenFailsSaysLost 0.12
 TestDspooloutGroupdefOptions 0.03
 TestDspooloutGrouprefNoGlobal 0.03
 TestDspooloutGrouprefOptions 0.22
