@@ -244,6 +244,7 @@
 # a specific user to match this definition based on the response
 # from the ident lookup. Note that you can specify an ident user
 # in the access line.
+# A default build (with INET6) does no ident lookups.
 #
 # The ident option is an integer to specify the timeout to be
 # used when doing ident lookups for this authdef. The default of
@@ -580,7 +581,7 @@ end
 #   The login then gets 481, unless that readerdef has ignoreauthinfo.
 # - Otherwise last matching pattern applies
 #   A line with an auth is an exception.  Before a login it applies only
-#   when no line before it applies.
+#   when no line before it applies, or when ident returns its auth's "user".
 #
 #access [identuser@]hostpattern		areader
 #access [identuser@]db:[type_]dbfile	areader
