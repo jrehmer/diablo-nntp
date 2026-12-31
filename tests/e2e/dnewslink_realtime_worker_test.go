@@ -35,6 +35,7 @@ type idlePeer struct {
 	stream  bool // takes MODE STREAM
 	hold    chan struct{}
 	later   bool
+	reject  chan struct{} // answer 503, then leave QUIT unanswered
 
 	mu     sync.Mutex
 	conns  int // accepted
@@ -104,11 +105,21 @@ func (p *idlePeer) serve(c net.Conn) {
 			continue
 		}
 		cmd := strings.ToUpper(f[0])
-		if p.atOffer && (cmd == "CHECK" || cmd == "IHAVE") {
-			return
-		}
-		if p.hold != nil && (cmd == "CHECK" || cmd == "IHAVE") {
-			<-p.hold
+		if cmd == "CHECK" || cmd == "IHAVE" {
+			if p.hold != nil {
+				<-p.hold
+			}
+			if p.atOffer {
+				return
+			}
+			if p.reject != nil {
+				fmt.Fprint(c, "503 unavailable\r\n")
+				select {
+				case p.reject <- struct{}{}:
+				default:
+				}
+				continue
+			}
 		}
 		later := false
 		if cmd == "CHECK" || cmd == "IHAVE" {
@@ -137,6 +148,9 @@ func (p *idlePeer) serve(c net.Conn) {
 			}
 			fmt.Fprint(c, "235 ok\r\n")
 		case cmd == "QUIT":
+			if p.reject != nil {
+				continue
+			}
 			fmt.Fprint(c, "205 bye\r\n")
 			return
 		default:
@@ -280,10 +294,13 @@ func TestDnewslinkPeerClosesAtOffer(t *testing.T) {
 	}{{"streaming", true, false}, {"IHAVE", false, false}, {"streaming, rotated", true, true}, {"IHAVE, rotated", false, true}} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			hold := make(chan struct{})
+			release := sync.OnceFunc(func() { close(hold) })
+			defer release()
+			p := newIdlePeer(t, &idlePeer{atOffer: true, stream: c.stream, hold: hold})
 			s := NewSite(t, SiteOptions{NoStart: true, Setup: linkBin, Newsfeeds: strings.ReplaceAll(
-				d425Feeds(9, "", "    realtime on\n"), "label "+OutLabel, "label rt")})
+				d425Feeds(p.port, "", "    realtime on\n"), "label "+OutLabel, "label rt")})
 			q := newRtQueue(t, s)
-			p := newIdlePeer(t, &idlePeer{atOffer: true, stream: c.stream})
 			out, done := rtLink(t, s, p.port, nil, "-N", "1")
 			outqKillLinks(t, s) // before rtLink's cleanup, which waits for all that write to out
 			testkit.WaitFor(t, 10*time.Second, "dnewslink to connect", func() bool { n, _, _ := p.count(); return n == 1 })
@@ -292,6 +309,7 @@ func TestDnewslinkPeerClosesAtOffer(t *testing.T) {
 			if c.rotated {
 				q.rotate()
 			}
+			release()
 			select {
 			case <-done:
 			case <-time.After(20 * time.Second):
@@ -307,7 +325,7 @@ func TestDnewslinkPeerClosesAtOffer(t *testing.T) {
 			if pids := append(sitePids(t, s, "dnewslink"), sitePids(t, s, "dspoolout")...); len(pids) != 0 {
 				t.Errorf("dnewslink gave up on its peer and started a replacement: %v", pids)
 			}
-			if b := dnlQueue(t, s, "rt.S00000"); !strings.Contains(b, id) {
+			if b := dnlQueue(t, s, "rt.S00000"); b != "D.00000001/B.0001 "+id+" 100,99\n" {
 				t.Errorf("the rotated queue file does not have the article that was not sent: %q\n%s", b, out.String())
 			}
 		})
@@ -315,26 +333,42 @@ func TestDnewslinkPeerClosesAtOffer(t *testing.T) {
 }
 
 // TestDspooloutNobatchNextArticle (D-699): a realtime feed with nobatch and no dnewslink that sends:
-// none has run yet, or the one before gave up on its peer ("gave up", as above). dspoolout runs, and
+// none has run yet, or the one before gave up on its peer ("gave up", as above; "503": the peer
+// answers the offer with 503, stays connected and does not answer QUIT). dspoolout runs, and
 // then an article comes. The realtime dnewslink of that run has to send it.
 //
 // Fails on main: dspoolout started none ("none yet"), or found the queue file still locked ("gave up").
 // The next run renamed the queue file with the article, and with nobatch nothing sent it.
 func TestDspooloutNobatchNextArticle(t *testing.T) {
-	for _, gaveUp := range []bool{false, true} {
-		t.Run(map[bool]string{false: "none yet", true: "gave up"}[gaveUp], func(t *testing.T) {
+	for _, name := range []string{"none yet", "gave up", "503 streaming", "503 IHAVE"} {
+		t.Run(name, func(t *testing.T) {
 			peer, got := newPeer(t, &fakeserver.PeerOptions{})
 			s, _ := d425Site(t, peer, "    realtime on\n    nobatch on\n")
 			q := newRtQueue(t, s, OutLabel)
-			if gaveUp {
-				p := newIdlePeer(t, &idlePeer{atOffer: true, stream: true})
+			if name != "none yet" {
+				p := &idlePeer{atOffer: name == "gave up", stream: name != "503 IHAVE"}
+				if !p.atOffer {
+					p.reject = make(chan struct{}, 1)
+				}
+				newIdlePeer(t, p)
 				_, _, done := startDnewslink(t, s, nil, "-h", "127.0.0.1", "-b", OutLabel,
 					"-P", strconv.Itoa(p.port), "-r-1", "-w", "1", "-N", "100")
 				testkit.WaitFor(t, 10*time.Second, "dnewslink to connect", func() bool { n, _, _ := p.count(); return n == 1 })
-				q.add("B.0001")
+				first := q.add("B.0001")
+				if p.reject != nil {
+					select {
+					case <-p.reject:
+					case <-time.After(10 * time.Second):
+						t.Fatal("peer did not receive the offer")
+					}
+				}
 				select {
 				case <-done:
-				case <-time.After(10 * time.Second): // it still waits: see what that does to the next article
+				case <-time.After(10 * time.Second):
+					t.Error("dnewslink did not exit after giving up on the peer")
+				}
+				if b := dnlQueue(t, s, OutLabel); b != "D.00000001/B.0001 "+first+" 100,99\n" {
+					t.Errorf("want the unsent queue entry unchanged, got %q", b)
 				}
 			}
 			out := s.Run(t, "dspoolout")

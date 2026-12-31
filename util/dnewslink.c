@@ -1409,6 +1409,9 @@ main(int ac, char **av)
 
 			NumBatches = 0;
 			lastBatch = 0;
+			/* the queue file is locked until the end: no long wait for the reply to QUIT */
+			if (Timeout <= 0 || Timeout > 2)
+			    Timeout = 2;
 
 			if (RealTimeOpt == 0) {
 			    if (fo == NULL)

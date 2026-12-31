@@ -190,8 +190,8 @@ func TestDspooloutQueueStatMaxqueue(t *testing.T) {
 // whose stat() fails with another error than "no such file" counts too: the feed is behind, and
 // the two connections of maxparallel are left for the queue files. "no file" (D-699): nothing is
 // queued at all, and the dnewslink must be there before the first article.
-// Fails on main but for the control: more than two numbers in use counted as behind, and a label
-// with nothing in its queue was left out.
+// Before D-586, more than two numbers in use counted as behind. Before D-699, only the no-file
+// case still failed: a label with nothing in its queue was left out.
 func TestDspooloutQueueGapRealtime(t *testing.T) {
 	for _, c := range []struct {
 		name  string

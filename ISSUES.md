@@ -3780,8 +3780,8 @@ Tests: `TestDsyncgroupsLiveGroup`, `TestDsyncgroupsLiveRange`, `TestDsyncgroupsU
 `dspoolout` started no realtime `dnewslink` for a label with nothing in its queue: `spool_file()` (`util/dspoolout.c:822` at main d89f4fc52) put it on the list of labels that the second pass skips. And a realtime `dnewslink` that had given up on its peer waited in `readline()` (`util/dnewslink.c`) for the next article or rotation, and kept the queue file locked meanwhile.
 In both cases the next article went out one or two `dspoolout` runs later than possible. With `nobatch` it was never sent: the next run renames the queue file, and nothing sends the renamed one.
 Triggering input: a label with `realtime`, and a restart of the server on a quiet feed; or a peer that closes the connection and is not back at the reconnect, or answers with 400, 502 or 503. Who: any peer that is down for a while. Crash: none. Effort: S.
-Fixed (this PR): `dspoolout` starts the realtime `dnewslink` for such a label, and `dnewslink` ends at once when it has given up.
-Left open: on a quiet feed an article deferred with 431 or 436 is sent again only with the second run.
+Fixed (this PR): `dspoolout` starts the realtime `dnewslink` for such a label, and `dnewslink` ends when it has given up, after at most 2 seconds of waiting for the reply to QUIT. The case of a peer that answers 503 and leaves QUIT unanswered was found by jesse/chatgpt-1 in the review of #795.
+Left open: on a quiet feed an article deferred with 431 or 436 is sent again only with the second run. With `nobatch`, an article that comes between the end of `dnewslink` (or a restart) and the next `dspoolout` run is still never sent, because that run renames the queue file.
 Tests: `TestDspooloutNobatchNextArticle`, `TestDnewslinkPeerClosesAtOffer` (`tests/e2e/dnewslink_realtime_worker_test.go`), `TestDspooloutQueueGapRealtime` (`tests/e2e/dspoolout_queue_gap_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
