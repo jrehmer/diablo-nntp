@@ -161,6 +161,11 @@ func overTakenBack(t *testing.T, itself bool) {
 	c := s.Reader(t)
 	feedReader(t, s, st, "e2e.test", art(1), art(2))
 	groupLast(t, c, "2")
+	index := overIndexPath(t, s, "e2e.test")
+	before, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if err := os.WriteFile(arm, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -184,6 +189,10 @@ func overTakenBack(t *testing.T, itself bool) {
 	p.ExpectStatus(400, "IHAVE "+id(3))
 	if len(shimMarked(mark, "failed")) != 1 {
 		t.Fatalf("the index write did not fail once: %q", shimMarks(mark))
+	}
+	// HEAD 3 is 423 also when only the high mark is back at 2
+	if after, err := os.ReadFile(index); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("the index is not as before the failed write (%v)", err)
 	}
 	if itself {
 		if code, line := c.Cmd("HEAD 3"); code != 423 {
