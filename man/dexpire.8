@@ -165,6 +165,10 @@ spool object. If you have emptied it yourself, run:
 .PP
 dexpire \-a \-h1 \-Snn
 .PP
+DExpire checks this when it goes through the history: after it has
+removed a directory (with \-n: would remove one), or with \-h1 or \-k.
+It does not check with \-h0, \-t, \-u or \-S.
+.PP
 .B \-s[#]
 .PP
 This option tells dexpire that it is expiring on a softupdates-mounted 
