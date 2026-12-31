@@ -118,12 +118,6 @@ dnewsfeeds, for all labels or the one given.
 with a directive, prints that one; with a directive and a value, changes it
 in the running server.  Options shown with a '*' cannot be changed while
 the server is running.
-A new value applies to new connections.
-A connection that is already open keeps the old value.
-maxconnect and hostcacherebuildtime apply at once.
-A new feederfilter program is used only after the running one has ended.
-To use a new value for all connections, run "dicmd pause" and then "dicmd go".
-This closes all incoming connections, and the peers connect again.
 .PP
 .B debug
 [
