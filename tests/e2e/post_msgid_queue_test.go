@@ -114,7 +114,7 @@ func TestPostQueuedKeepsMessageID(t *testing.T) {
 }
 
 // TestPostRefusedThenNewMessageID: a POST without a Message-ID header gets the id dreaderd made
-// for it ("340 340 <id> (desired)"). When the outgoing server refuses it at IHAVE with 435, the next
+// for it immediately after the 340 (D-372). When the outgoing server refuses it at IHAVE with 435, the next
 // POST without a Message-ID on the same connection gets a new id, not the refused one again
 // (NNTPPost() makes one for every POST).
 func TestPostRefusedThenNewMessageID(t *testing.T) {
@@ -159,15 +159,16 @@ func TestPostRefusedThenNewMessageID(t *testing.T) {
 	c := s.Reader(t)
 	defer c.Close()
 	c.Deadline = 20 * time.Second
-	// the id of dreaderd's "340 340 <id> (desired)"
 	offered := func(line string) string {
-		for _, f := range strings.Fields(line) {
-			if strings.HasPrefix(f, "<") && strings.HasSuffix(f, ">") {
-				return f
-			}
+		t.Helper()
+		t.Logf("POST: %q", line)
+		f := strings.Fields(line)
+		if len(f) != 3 || f[0] != "340" || len(f[1]) < 3 ||
+			!strings.HasPrefix(f[1], "<") || !strings.HasSuffix(f[1], ">") ||
+			(f[2] != "(desired)" && f[2] != "(forced)") {
+			t.Fatalf("POST: %q, want 340 <id> (desired) or 340 <id> (forced)", line)
 		}
-		t.Fatalf("POST: %q has no Message-ID", line)
-		return ""
+		return f[1]
 	}
 	article := client.Stuff([]string{
 		"From: E2E Poster <poster@example.invalid>",

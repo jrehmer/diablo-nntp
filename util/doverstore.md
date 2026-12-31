@@ -28,10 +28,11 @@ python3 util/doverstore.py verify --layout crc \
 The exporter opens its source files read-only. Use a fresh destination
 outside the group tree and reserve it for the converter until publication.
 The command refuses existing database, WAL, shared memory, or journal files
-at the destination. Conversion uses WAL and `synchronous=FULL`.
+at the destination. Conversion uses WAL and `synchronous=NORMAL`.
 It commits groups in a private temporary database, then records completion,
-checkpoints, switches back to rollback journal mode, closes and publishes
-the self-contained file without replacing an existing destination. The
+checkpoints, switches back to rollback journal mode and closes the file.
+It syncs the file and its directory before publishing the self-contained
+file without replacing an existing destination. The
 destination directory must support hard links. If syncing that directory
 fails after publication, conversion reports the error and the path at
 which the finished snapshot remains available for verification.

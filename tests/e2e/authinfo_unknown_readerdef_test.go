@@ -9,9 +9,8 @@ import (
 
 // TestReaderBackendUnknownReaderdef (D-681): a password file names the readerdef of a user in its
 // third field. When dreader.access does not define that name, the login is refused and the name is
-// logged. A name that is defined and a user without a third field log in, and so does one with an
-// empty third field, with the rights of the readerdef DEFAULT, as before. **Fails** before: the
-// user logged in with the rights of DEFAULT, and nothing was logged.
+// logged. A name that is defined, a user without a third field and one with an empty third field
+// log in. **Fails** before: the user logged in with the rights of DEFAULT, and nothing was logged.
 func TestReaderBackendUnknownReaderdef(t *testing.T) {
 	users := filepath.Join(t.TempDir(), "users")
 	if err := os.WriteFile(users, []byte("pat:pw:nosuchdef\nsam:pw:named\nkim:pw\nlee:pw:\n"), 0o600); err != nil {
@@ -35,6 +34,72 @@ func TestReaderBackendUnknownReaderdef(t *testing.T) {
 	if log := generalLog(s); !strings.Contains(log, want) {
 		t.Errorf("no %q in the log:\n%s", want, log)
 	}
+}
+
+// TestReaderBackendEmptyReaderdef (D-761): a login whose backend names no readerdef gets the one of
+// its access line, also when the place for the name is there but empty: "user:password:" in a
+// password file, or the answer "110 " of a Perl script. The readerdef DEFAULT of dreader.access has
+// post and all groups here, the one of the line has neither. A name that is defined still counts,
+// and one that is not is still refused, also when it is only a blank or the CR of a file with CR LF
+// line ends. **Fails** before: the user with the empty name had 340 for POST and 211 for e2e.other.
+func TestReaderBackendEmptyReaderdef(t *testing.T) {
+	const line, named, refused = "line", "named", ""
+	run := func(t *testing.T, backend string, users map[string]string) {
+		t.Helper()
+		s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Access: accessRulesHead +
+			"authdef backend\n    " + backend + "\nend\ngroupdef own\n    group e2e.test\nend\n" +
+			"readerdef DEFAULT\n    read yes\n    post yes\nend\n" +
+			"readerdef named\n    read yes\n    post yes\n    groups own\n    auth backend\nend\n" +
+			"readerdef line\n    read yes\n    groups own\n    auth backend\nend\naccess 127.0.0.1 line\n"})
+		for user, want := range users {
+			c := s.Reader(t)
+			c.ExpectCmd(381, "AUTHINFO USER %s", user)
+			if want == refused {
+				c.ExpectCmd(481, "AUTHINFO PASS pw")
+				c.Close()
+				continue
+			}
+			c.ExpectCmd(281, "AUTHINFO PASS pw")
+			if code, l := c.Cmd("GROUP e2e.test"); code != 211 {
+				t.Errorf("%s: GROUP e2e.test: %q, want 211", user, l)
+			}
+			if code, l := c.Cmd("GROUP e2e.other"); code != 411 {
+				t.Errorf("%s: GROUP e2e.other: %q, want 411", user, l)
+			}
+			post := 440
+			if want == named {
+				post = 340
+			}
+			if code, l := c.Cmd("POST"); code != post {
+				t.Errorf("%s: POST: %q, want %d", user, l, post)
+			}
+			c.Close()
+		}
+	}
+	t.Run("file", func(t *testing.T) {
+		f := filepath.Join(t.TempDir(), "users")
+		if err := os.WriteFile(f, []byte("empty:pw:\nnone:pw\nmore:pw::x\nnamed:pw:named\nunknown:pw:nosuch\n"+
+			"blank:pw: \ncr:pw:\r\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run(t, "file "+f, map[string]string{"empty": line, "none": line, "more": line, "named": named,
+			"unknown": refused, "blank": refused, "cr": refused})
+	})
+	t.Run("perl", func(t *testing.T) {
+		builtWith(t, "PERL auth request", "Perl support (PERL_ENABLED)")
+		f := filepath.Join(t.TempDir(), "auth.pl")
+		if err := os.WriteFile(f, []byte(`my %ans = ("empty" => "110 ", "none" => "100 Success", "named" => "110 named", "unknown" => "110 nosuch");
+sub checkuser {
+    my ($user, $pass) = @_;
+    return "0" unless $pass eq "pw" && exists $ans{$user};
+    return $ans{$user};
+}
+1;
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run(t, "perl "+f, map[string]string{"empty": line, "none": line, "named": named, "unknown": refused})
+	})
 }
 
 // TestReaderBackendLongReaderdef (D-681): a readerdef name has at most 127 characters. A backend's

@@ -40,6 +40,8 @@ Prototype int HistoryClose(void);
 Prototype int HistorySync(void);
 Prototype void HistoryCloseReplaced(void);
 Prototype int HistoryShareLock(int fd, const char *fileName);
+Prototype int HistoryReadAt(int fd, void *buf, size_t len, off_t offset);
+Prototype ssize_t HistoryReadRecords(int fd, void *buf, size_t len, int rsize);
 Prototype int HistoryLookup(const char *msgid, History *h);
 Prototype int HistoryLookupByHash(hash_t hv, History *h);
 Prototype HistIndex HistoryPosLookupByHash(hash_t hv, History *h);
@@ -101,6 +103,74 @@ HistoryWriteAt(int fd, const void *buf, size_t len, off_t offset)
         }
     }
     return(0);
+}
+
+/*
+ * Read an entire buffer at a fixed offset, in pieces like HistoryWriteAt():
+ * one read() on Linux gives at most 0x7ffff000 bytes, less than the hash
+ * table of hsize 512m.
+ */
+int
+HistoryReadAt(int fd, void *buf, size_t len, off_t offset)
+{
+    char *ptr = buf;
+
+    while (len) {
+	size_t chunk = (len > 1024 * 1024) ? 1024 * 1024 : len;
+	ssize_t n = pread(fd, ptr, chunk, offset);
+
+	if (n > 0) {
+	    ptr += n;
+	    offset += n;
+	    len -= (size_t)n;
+	} else if (n == 0 || errno != EINTR) {
+	    if (n == 0)
+		errno = EIO;
+	    return(-1);
+	}
+    }
+    return(0);
+}
+
+/*
+ * read() for whole records of rsize bytes: 0 is the end of the file, -1 an
+ * error.  One read() can end inside a record, before a page that cannot be
+ * read or in a record that is being written: only the next one tells which.
+ * A part at the end of the file stays unread, the next call begins with it.
+ * After -1 the position can be inside a record: the caller must stop.  A
+ * buffer for less than one record gives 0, like the end of the file.
+ */
+ssize_t
+HistoryReadRecords(int fd, void *buf, size_t len, int rsize)
+{
+    size_t have = 0;
+    int part;
+    int split = 0;
+
+    while (have < (size_t)rsize) {
+	ssize_t n = read(fd, (char *)buf + have, len - have);
+
+	if (n > 0) {
+	    if (have != 0)
+		split = 1;
+	    have += n;
+	} else if (n == 0)
+	    break;
+	else if (errno != EINTR)
+	    return(-1);
+    }
+    if (split && have >= (size_t)rsize) {
+	/* HistoryAdd may have rolled back or cleared the prefix while
+	 * we read the rest. Fetch the first record again in place. */
+	off_t end = lseek(fd, 0, SEEK_CUR);
+
+	if (end < 0 || HistoryReadAt(fd, buf, rsize, end - (off_t)have) < 0)
+	    return(-1);
+    }
+    part = have % rsize;
+    if (part != 0 && lseek(fd, -(off_t)part, SEEK_CUR) < 0)
+	return(-1);
+    return(have - part);
 }
 
 /* An incomplete history write cannot safely be treated as success. */
@@ -582,8 +652,7 @@ HistoryOpen(const char *fileName, int hflags)
 	    perror("calloc");
 	    exit(1);
 	}
-	lseek(fd, HHead.headSize, 0);
-	if (read(fd, HAry, (size_t)HSize * sizeof(HistIndex)) != (size_t)HSize * sizeof(HistIndex)) {
+	if (HistoryReadAt(fd, HAry, (size_t)HSize * sizeof(HistIndex), HHead.headSize) < 0) {
 	    perror("read");
 	    exit(1);
 	}

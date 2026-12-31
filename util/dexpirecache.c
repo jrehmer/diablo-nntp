@@ -34,7 +34,8 @@
 #endif
 
 char *basepath=NULL;
-int freeblocks=0, freeinodes=0;
+long long freeblocks=0;
+int freeinodes=0;
 long long needblocks=0, treeblocks=0;	/* in 512-byte blocks, as st_blocks */
 time_t oldest,oldestremoved,newestremoved=0, now=0;
 int unread=0,reread=0,unreadremoved=0,readremoved=0,filled=0,lazy=0,lazyremoved=0,cleaned=0;
@@ -717,9 +718,10 @@ main(int ac, char **av)
 			fprintf(stderr, "Can not stat fs (%s).\n",strerror(errno));
 			exit(1);
 		}
-		/* in 64 bits: an int overflows above 2 TB free */
-		fb = (long long)fs.f_bavail * fs.f_bsize / 1024;
-		if (fb<freeblocks) {
+		/* in 64 bits: an int overflows above 2 TB free; signed: below
+		   0 on FreeBSD's UFS once root has used the reserve */
+		fb = (long long)fs.f_bavail * (long long)fs.f_bsize / 1024;
+		if (freeblocks > 0 && fb < freeblocks) {	/* only with -f */
 			freeblocks -= fb;
 		} else {
 			freeblocks = 0;
@@ -754,7 +756,7 @@ main(int ac, char **av)
 		}
 	}
 	if (freeblocks || freeinodes) {
-		if (verbose) printf("Base path %s\nFree Space needed : %i\nFree inodes needed : %i\n", basepath, freeblocks, freeinodes);
+		if (verbose) printf("Base path %s\nFree Space needed : %lld\nFree inodes needed : %i\n", basepath, freeblocks, freeinodes);
 		parseDir(".");
 		removeFiles(fileBeg,markerBlocks);
 		removeLinks();

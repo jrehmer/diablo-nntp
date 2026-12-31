@@ -58,7 +58,9 @@ closed and reopened as well.
 \- asks diablo to kill its children and increment a pause counter.  You
 must match each pause with a
 .B go
-later on.  The reply comes once all children have exited.  This also has
+later on.  The reply comes once all children have exited and a running
+.B dumphist
+has ended.  This also has
 the effect of closing all diablo server references
 to the history file for the duration of the pause, allowing programs such
 as the weekly history cleaning run to freely operate on the history file.
@@ -125,9 +127,17 @@ the server is running.
 argument.
 .PP
 .B dumphist
-\- asks the parent diablo process to call the configured dumphist program
-in a blocking manner.  New connections are not accepted and articles are not
-written to history for the duration of the program run.  This is intended to
+\- asks the parent diablo process to run the configured dumphist program.
+The server goes on with its work while the program runs, and
+.B dicmd
+returns when it has ended.  An exit of the server waits for the program.
+While one runs, a second
+.B dumphist
+makes no new copy: it is answered with 400, and
+.B dicmd
+still exits with 0.  For a complete copy, for example before a shutdown, give
+.B pause
+first.  This is intended to
 help those with memory filesystems for history make periodic history file
 snapshots without a lot of extra pausing and scripting.
 .PP
