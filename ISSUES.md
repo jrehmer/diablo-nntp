@@ -3631,7 +3631,7 @@ Three places are out of date (lines at main 55c74b8a):
 - `samples/diablo.config:425` gives 16 bytes for a slot of `hiscachesize`. On a 64-bit system it is 24 (`pchash_t`, `lib/precommit.c`).
 
 Triggering input: none, only the texts are wrong. Who: an admin who plans the memory with them. Crash: none. Effect: a site without an `hsize` line has a hash table of 64 MB, not 16 MB, and the message-id cache needs half as much again as the sample says. 7.0-REL has the same lines in the sample and in the program. By reading. Effort: S.
-Fixed (this PR): the sample, diloadfromspool(8), diablo(8) and TUNING_NOTES give 16 million entries (64 MB) for `hsize`, and the sample 24 bytes for a slot of `hiscachesize` on a 64-bit system, both checked by runs. No setting changes. To be decided by Jesse: whether the sample should also set a larger `hsize`, and name larger values for `hiscachesize`, for a server with a full feed.
+Fixed (this PR): the sample, diloadfromspool(8) and diablo(8) give 16 million entries (64 MB) as the default of `hsize`, TUNING_NOTES calls the 4 million the value of the sample, and the sample gives 24 bytes for a slot of `hiscachesize` on a 64-bit system, both checked by runs. No setting changes. To be decided by Jesse: whether the sample should also set a larger `hsize`, and name larger values for `hiscachesize`, for a server with a full feed.
 
 ### D-689 The ratio column of feeder-stats is empty or wrong for many peers
 The tables of the outgoing feeds in `contrib/feeder-stats/feeder-stats.pl` have a column "% Ratio (Out/In)" (`PrintOutgoingFeeds()`; at main 30c0b03d). Four things were wrong with it:
@@ -3786,7 +3786,6 @@ After the number of articles in a data file (`e` in dexpire.ctl) has been raised
 
 ### D-759 dexpireover -n prints a wrong number of expired articles when the index is resized
 With `-n`, the "expired" count of a group can differ from the count of the real run when the same run also changes the size of its index (`-a`, `-s`, `-R`). By reading, the dry run counts entries of the old index that the resize would drop. Shown by a random test at main 3008dc67: 90 of 1216 dry runs, all with one of these options. Who: an admin who tries `dexpireover -n`. Effect: a wrong number in the output; nothing is changed. Crash: none. Found by jesse/cc-1 in the review of #798. Effort: S.
-
 
 ### D-760 The control log says ok after a checkgroups with a bad signature
 When the signature of a checkgroups cannot be verified, dreaderd does nothing with it and writes ">> Checkgroups: skipped (newsgroups ...): pgp signature bad, or signer key not in keyring" to the control log. The log of the message can still end with ">> processing completed ok", as another line of `dcontrol.ctl` matched and only logged it (`dreaderd/control.c:415` at main e9fa86f1; `samples/dcontrol.ctl` has such a line, `checkgroups:*:*:log=checkgroups.other`).
