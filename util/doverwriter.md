@@ -24,7 +24,7 @@ The paths below are examples. Run the conversion and `doverwriter` as the user t
 
 2. **Convert the overview** with `doverstore.py convert` and check it with `doverstore.py verify`, as in [doverstore.md](doverstore.md). When a missing index is reported, find out why before you go on.
 
-3. **Make a directory** for the database that only this user can read (mode 0700). Use a short path: a socket is made beside the database, and `init` refuses a path that is too long for it (about 100 characters). The disk needs room for the converted file, for the live files made from it, and for growth. On ZFS set `recordsize=64K` for the dataset containing the directory.
+3. **Make a directory** for the database that only this user can read (mode 0700). Use a short path: a socket is made beside the database, and `init` refuses a path that is too long for it (about 100 characters). The disk needs room for the converted file, for the live files made from it, and for growth. `init` also sorts in temporary files in this directory (or in `SQLITE_TMPDIR`, if that is set): they need less room than `live.db` and are gone when it ends. A SQLite library built with `SQLITE_TEMP_STORE=3` sorts in memory instead. On ZFS set `recordsize=64K` for the dataset containing the directory.
 
 4. **Make the live database.** This leaves the converted file as it is.
 
