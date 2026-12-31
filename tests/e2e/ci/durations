@@ -392,6 +392,7 @@ TestDexpireoverHierarchyGzOneReadingCovers 0.15
 TestDexpireoverHierarchyGzWild 0.10
 TestDexpireoverHierarchyIter 0.05
 TestDexpireOverListUnwritable 12.04
+TestDexpireoverDryRunKeepsList 0.05
 TestDexpireoverLockTimeoutKept 1.02
 TestDexpireoverMaintenanceWait 1.12
 TestDexpireoverMd564SignSymlink 0.11
@@ -1123,6 +1124,7 @@ TestReaderLimitsVserversWithoutInterface 0.11
 TestReaderRemovedReaderdef 0.15
 TestReaderRemovedReaderdefTimeout 8.30
 TestRefusedRecordKeepsNumber 0.20
+TestSQLiteInitSortsOnDisk 9.00
 TestSQLiteLiveOverview 11.17
 TestSQLiteLiveRetry 0.85
 TestSQLiteLiveReusedNumber 2.00
