@@ -361,6 +361,7 @@ TestDexpireCtlLongPattern 0.12
 TestDexpireCtlWhitespaceBeforeComment 0.17
 TestDexpireHistorySwappedMidScan 0.21
 TestDexpireEmptySpool 0.19
+TestDexpireSpoolNumberDecimal 0.2
 TestDexpireKeepsHistoryOfUnremovedDir 2.04
 TestDexpireKeepsNewestDir 2.05
 TestDexpireKeeptimeTwoSpools 10.01

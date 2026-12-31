@@ -245,7 +245,7 @@ main(int ac, char **av)
 		break;
 	    case 'S':
 		SinglePart = (uint16 *)malloc(sizeof(uint16));
-		*SinglePart = (uint16)strtol((*ptr ? ptr : av[++n]), NULL, 0);
+		*SinglePart = (uint16)strtol((*ptr ? ptr : av[++n]), NULL, 10);
 		break;
 	    case 's':
 		if (*ptr) {

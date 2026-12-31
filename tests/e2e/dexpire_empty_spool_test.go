@@ -120,3 +120,53 @@ func TestDexpireEmptySpool(t *testing.T) {
 		})
 	}
 }
+
+// TestDexpireSpoolNumberDecimal (D-675): the number of -S is decimal, as in dspool.ctl. Read as
+// octal, "08" was spool 0: with the spools 00 and 08 empty, dexpire -a -h1 -S 08, which is meant
+// for spool 8, marked the articles of spool 00 expired.
+//
+// Fails before the fix: the record of spool 00 is expired and the one of spool 08 is valid.
+func TestDexpireSpoolNumberDecimal(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"apart", []string{"-S", "08"}},
+		{"attached", []string{"-S08"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{
+				SpoolCtl: "spool 00\n    minfree 1m\nend\nspool 08\n    minfree 1m\nend\n" +
+					"metaspool m0\n    spool 00\nend\nmetaspool m8\n    spool 08\nend\n" +
+					"expire e2e.zero m0\nexpire e2e.eight m8\n",
+				Setup: func(tb testing.TB, s *Site) {
+					if err := os.MkdirAll(filepath.Join(s.Dir, "spool", "news", "P.08"), 0o755); err != nil {
+						tb.Fatal(err)
+					}
+				},
+			})
+			zero := s.Inject(t, "e2e.zero", 1)[0]
+			eight := s.Inject(t, "e2e.eight", 1)[0]
+			s.Dicmd(t, "exit")
+			news := filepath.Join(s.Dir, "spool", "news")
+			for _, p := range []string{"D.*", "P.08/D.*"} {
+				dirs, _ := filepath.Glob(filepath.Join(news, p))
+				if len(dirs) == 0 {
+					t.Fatalf("test setup: no %s", p)
+				}
+				for _, d := range dirs {
+					if err := os.RemoveAll(d); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			out := s.Run(t, "dexpire", append([]string{"-a", "-h1"}, tc.args...)...)
+			if ex := unreadableDirHistoryEx(t, s, zero); ex != "valid" {
+				t.Errorf("after -a -h1 %v: the article of spool 00 is %s, want valid\n%s", tc.args, ex, out)
+			}
+			if ex := unreadableDirHistoryEx(t, s, eight); ex != "expired" {
+				t.Errorf("after -a -h1 %v: the article of spool 08 is %s, want expired\n%s", tc.args, ex, out)
+			}
+		})
+	}
+}
