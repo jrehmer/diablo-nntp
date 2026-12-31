@@ -218,22 +218,23 @@ func TestReaderFullSlotsNoFeedForks(t *testing.T) {
 	w.greeted(t)
 }
 
-// TestReaderWaitingSlotChanges: readers wait for the only slot while the server changes. A
-// second slot (drcmd config readerthreads 2) goes to the first of them. One that a new
+// TestReaderWaitingSlotChanges: both slots are taken and readers wait while the server changes.
+// The first slot that is free goes to the first of them. One that a new
 // dreader.access does not let in any more gets its 502 when it is its turn, and the next one is
 // greeted. When the reader process dies, the one that takes its place serves the next. When
 // dreaderd exits, the last one gets a 400 and is disconnected.
 func TestReaderWaitingSlotChanges(t *testing.T) {
 	_, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: limitsAccess, Config: oneSlot(nil)})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: limitsAccess, Config: oneSlot(map[string]string{"readerthreads": "2"})})
 
-	idle := openSessions(t, s, "127.0.0.1", 1)[0]
+	open := openSessions(t, s, "127.0.0.1", 2)
+	idle := open[0]
 	w3 := noGreeting(t, s, "127.0.0.3", 300*time.Millisecond)
 	w4 := noGreeting(t, s, "127.0.0.4", 300*time.Millisecond)
 	w5 := noGreeting(t, s, "127.0.0.5", 300*time.Millisecond)
 	w6 := noGreeting(t, s, "127.0.0.6", 300*time.Millisecond)
 
-	s.Run(t, "drcmd", "config", "readerthreads", "2")
+	open[1].ExpectCmd(205, "QUIT")
 	w3.greeted(t)
 	w4.stillWaiting(t, 300*time.Millisecond)
 	slotStatus(t, s, "2/2")

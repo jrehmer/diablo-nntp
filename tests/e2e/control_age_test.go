@@ -156,7 +156,8 @@ func TestControlCancelAge(t *testing.T) {
 // starts and dnewslink sends the queue. Expected: drcmd reports no change and still shows
 // "*readercontrolagecheck: 1", and the cancel of article 1 is refused; after the restart article
 // 2 is gone, article 1 is still there (a skipped cancel does not act later), and no more cancel is
-// logged as refused. Fails when a live change is taken: drcmd says "Set" and shows 0.
+// logged as refused. Fails when a live change is taken: drcmd says "Set" and shows 0, and before
+// D-412: drcmd says "Invalid config command".
 func TestControlAgeCheckRestart(t *testing.T) {
 	p := newAgePair(t, map[string]string{"readercontrolagecheck": "yes"})
 	ids := []string{msgID(t), msgID(t)}
@@ -184,7 +185,7 @@ func TestControlAgeCheckRestart(t *testing.T) {
 	send(newArticle(ids[0], "e2e.test", "target", "body"), newArticle(ids[1], "e2e.test", "target", "body")).ExpectCmd(205, "QUIT")
 
 	out, _ := p.reader.TryRun("drcmd", "config", "readercontrolagecheck", "off")
-	if strings.Contains(out, "Set ") || !strings.Contains(out, "Invalid config command: readercontrolagecheck off") {
+	if out != notChanged("readercontrolagecheck") {
 		t.Errorf("drcmd config readercontrolagecheck off: %q", out)
 	}
 	if out := p.reader.Run(t, "drcmd", "config", "readercontrolagecheck"); !strings.Contains(out, "*readercontrolagecheck: 1") {
