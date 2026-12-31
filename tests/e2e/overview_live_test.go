@@ -1179,7 +1179,7 @@ open_mark(const char *name, const char *path, int flags, mode_t mode)
 
 #undef open64
 #define OPEN(name) int name(const char *path, int flags, ...) { va_list ap; mode_t mode; \
-    va_start(ap, flags); mode = (flags & (O_CREAT | O_TMPFILE)) ? va_arg(ap, mode_t) : 0; \
+    va_start(ap, flags); mode = (flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE ? va_arg(ap, mode_t) : 0; \
     va_end(ap); return open_mark(#name, path, flags, mode); }
 OPEN(open)
 OPEN(open64)
@@ -1241,6 +1241,13 @@ db.commit()`, filepath.Dir(tool), snap).CombinedOutput(); err != nil {
 		{name: "full", env: []string{"SQLITE_TMPDIR=" + other, "INITSORT_FULL=1"}, fails: "or, for the sorts, in " + other + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "full" {
+				f, err := os.OpenFile("/dev/full", os.O_RDWR, 0)
+				if err != nil {
+					t.Skip(err)
+				}
+				f.Close()
+			}
 			if tc.name == "unnamed" && runtime.GOOS != "linux" || tc.name == "denied" && os.Geteuid() == 0 {
 				t.Skip("O_TMPFILE is Linux only, and root may write everywhere")
 			}
