@@ -1816,6 +1816,7 @@ TestDhisexpireNewHistoryGone 0.04
 TestDhisexpireNewHistoryStat 0.05
 TestDhisexpireSignalAfterSwap 0.11
 TestDhisexpireSignalBeforeSwap 0.06
+TestDhisexpireSyncBeforeDead 0.35
 TestDhistorySaveOtherFilesystem 0.08
 TestDiabloCtlConfOwner 0.00
 TestDiabloCtlRootOldSite 0.00

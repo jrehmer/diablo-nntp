@@ -666,6 +666,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-712](#d-712-a-second-arttypes-line-in-a-label-or-groupdef-is-dropped-without-a-message) | Low | A second arttypes line in a label or groupdef is dropped without a message | fixed (this PR) |
 | [D-713](#d-713-noprecomreject-turns-the-refusal-of-precommit-hits-on) | Low | noprecomreject turns the refusal of precommit hits on | fixed (this PR) |
 | [D-714](#d-714-dfeedtest-shows-other-labels-than-diablo-would-feed) | Low | dfeedtest shows other labels than diablo would feed | fixed (this PR) |
+| [D-708](#d-708-dhisexpire-syncs-the-new-history-only-when-the-old-one-is-marked-dead) | Low | dhisexpire syncs the new history only when the old one is marked dead | fixed (this PR) |
 | [D-722](#d-722-dfeedinfo-clears-the-counters-when-its-snapshot-could-not-be-written) | Low | dfeedinfo clears the counters when its snapshot could not be written | fixed (this PR) |
 | [D-723](#d-723-a-dfeedinfo-snapshot-of-one-label-cannot-be-read) | Low | A dfeedinfo snapshot of one label cannot be read | fixed (this PR) |
 | [D-724](#d-724-tested-in-the-totals-of-diablo-is-always-0) | Low | tested= in the totals of diablo is always 0 | fixed (this PR) |
@@ -2135,7 +2136,7 @@ Plan: mark the spool unsure on such a failure and update no history entries for 
 Fixed (#437): `scanDirectory()` (`util/dexpire.c`) records a directory that `opendir()` cannot open (other than ENOENT, ENOTDIR) or whose `readdir()` fails (`scanFailed()`), and `updateHistory()` leaves the records below it alone for that pass. After a `readdir()` error nothing more is removed from that directory, and `cleanupDirectories()` skips the `N.xx` directories below it. Tests: `TestDexpireUnreadableSpoolDir`, `TestDexpireReadErrorNoRemoval`.
 
 ### D-269 Record updates during the dhisexpire copy pass are lost
-`util/dhisexpire.c:401-420` and `:448-507`: a record changed in place during the copy pass before the history is marked dead (for example by `dcancel -h`, or by diloadfromspool when it puts a wrong place right, D-570) is copied in its old state into the new history; updates after the dead mark are done again (`:479-484`). Who: the local admin (`dcancel -h` or diloadfromspool during dhisexpire). Crash: none. Effect: wrong data. Conditions: the two tools at the same time. Found in go-while's deep review round 2 of main 1c80d48f; shown from the code. For diloadfromspool the review of #691 showed it in runs: with five loads at once and four `dhisexpire -a` in a row, 13 to 266 of 1500 entries stayed wrong in 15 of 24 tries; a second load put them right. Effort: L.
+`util/dhisexpire.c:401-420` and `:448-507`: a record changed in place during the copy pass before the history is marked dead (for example by `dcancel -h`, or by diloadfromspool when it puts a wrong place right, D-570) is copied in its old state into the new history; updates after the dead mark are done again (`:479-484`). Since D-708 the sync of the new history belongs to this time too: before, it came after the dead mark. Who: the local admin (`dcancel -h` or diloadfromspool during dhisexpire), and with `feedernocem on` diablo itself: it starts `dnocem -h`, which marks records in the same way, so a NoCeM notice handled in this time has no effect in the new history (by reading; found by jesse/cc-1 in the review of #820). Crash: none. Effect: wrong data. Conditions: the two tools at the same time. Found in go-while's deep review round 2 of main 1c80d48f; shown from the code. For diloadfromspool the review of #691 showed it in runs: with five loads at once and four `dhisexpire -a` in a row, 13 to 266 of 1500 entries stayed wrong in 15 of 24 tries; a second load put them right. Effort: L.
 Plan: mark records dead before copying records that can change in place, or copy changed records again.
 
 ### D-270 An unreadable dexpire.ctl at its reload stops every reader process
@@ -4002,6 +4003,12 @@ Triggering input: `dfeedtest -M` with a `hashfeed` label, or `dfeedtest -a`. Who
 Fixed (this PR): the Message-ID and the Path of the article are used, the Path with its continuation lines and by the rules of `pathAdd()` in `util/diablo.c` (found by jesse/chatgpt-1 in the review of #818).
 Left open: of a folded Newsgroups or Distribution header `-a` still takes the first line only. A Message-ID that is not on the first line of its header counts as `<>`; diablo refuses such an article.
 Test: `TestDfeedtestMessageIDAndPath` (`tests/e2e/dnewsfeeds_rules_test.go`).
+
+### D-708 dhisexpire syncs the new history only when the old one is marked dead
+`dhisexpire` appended the records of the new history without a sync. The first `fsync()` of the copied records came in `HistoryClose()`, when the old history was marked dead already. Every process that looks up or adds an article waited until everything that was still in memory was on the disk.
+Triggering input: a run of `dhisexpire` on a large history. Who: cron. Effect: the feed stands still for longer than needed, above all with a large history on a slow disk. Crash: none. Effort: S.
+Fixed (this PR): the new history is synced once at the end of the first pass, and new records are looked for again before the dead mark. The hash table is still written while the old history is dead, and with `-m` to another file system the whole copy. A record that is changed in place during the new sync is not changed in the new history (D-269).
+Test: `TestDhisexpireSyncBeforeDead` (`tests/e2e/dhisexpire_late_backup_test.go`).
 
 ### D-722 dfeedinfo clears the counters when its snapshot could not be written
 `FeedStatsSnapShot()` (`lib/stats.c`) only printed a failure. `dfeedinfo -i -P -z` (`util/dfeedinfo.c:138` at main d89f4fc52) then cleared the counters all the same and ended with exit status 0.
