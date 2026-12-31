@@ -293,7 +293,7 @@ online readers or more.
     in contention with each other.
 
     Full feeds are getting big enough that you may want to seriously consider
-    increasing the default dhistory hash table size from 4m to 8m in 
+    increasing the sample's dhistory hash table size from 4m to 8m in 
     diablo.config.  This will reduce disk I/O on the dhistory file at the
     cost of another 16MB (32MB total) of memory dedicated to caching the
     dhistory file's hash table.  Note: the hash table size must be a power
