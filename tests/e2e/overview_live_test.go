@@ -486,6 +486,16 @@ func writerPressure(t *testing.T, s *Site, db string) {
 	reply(frame(""), "O")
 	first.ExpectStatus(238, "pipelined probe after refusal")
 	first.ExpectCmd(205, "QUIT")
+	// D-745: only a refusal ('T') of an article whose target was not found gives a second run, and only one.
+	for _, answers := range [][]string{{"?"}, {""}, {"T", "T"}} {
+		c, mid := s.Peer(t), msgID(t)
+		c.MustSend("TAKETHIS " + mid + "\r\n" + client.Stuff(withHeaders(newArticle(mid, "e2e.test", "early", "body"), "Supersedes: "+msgID(t))))
+		for _, a := range answers {
+			reply(frame(mid), a)
+		}
+		c.ExpectStatus(400, "refused article")
+		c.Close()
+	}
 
 	// Establish all peers before starting the deadlines.
 	peers := make([]*client.Conn, 32)
@@ -825,7 +835,7 @@ int sqlite3_exec(sqlite3 *db, const char *sql, callback cb, void *arg, char **er
 	binary.BigEndian.PutUint64(hdr[12:], uint64(st.Ino))
 	q.ExpectCmd(238, "CHECK %s", msgID(t))
 	start := time.Now()
-	hold()
+	stays := hold()
 	if _, err := probe.Write(hdr[:]); err != nil {
 		t.Fatal(err)
 	}
@@ -846,11 +856,14 @@ int sqlite3_exec(sqlite3 *db, const char *sql, callback cb, void *arg, char **er
 	// D-745: a cancel, or a Supersedes, of the article that is being saved.
 	for _, header := range []string{"Control: cancel ", "Supersedes: "} {
 		target := hold()
-		offer(q, header+target)
+		cancel := offer(q, header+target)
 		p.ExpectStatus(239, "article")
 		q.ExpectStatus(239, header+"of an article that is being saved")
-		if _, rows := overviewList(t, reader, "OVER 1-"); strings.Contains(strings.Join(rows, "\n"), target) {
-			t.Errorf("%s did not remove %s: %q", header, target, rows)
+		code, rows := overviewList(t, reader, "OVER 1-")
+		list := strings.Join(rows, "\n")
+		if code != 224 || strings.Count(list, stays) != 1 || strings.Contains(list, target) ||
+			header == "Supersedes: " && strings.Count(list, cancel) != 1 {
+			t.Errorf("%s%s by %s, stays %s: OVER %d %q", header, target, cancel, stays, code, rows)
 		}
 	}
 	hold()

@@ -152,7 +152,7 @@ complete(Connection *conn)
 	    NNCommand(conn);
 	return;
     }
-    if (result == 'T' && r->got && r->early && !r->again) {
+    if (r->replies[0] == 'T' && r->early && !r->again && !TerminatePending) {
 	/* The writer refuses a cancel that found no target when the target
 	 * has come in since. It is saved now: run the cancel once more. */
 	release(r);
