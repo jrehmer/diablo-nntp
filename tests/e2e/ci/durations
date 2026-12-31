@@ -1134,7 +1134,7 @@ TestReaderRemovedReaderdef 0.15
 TestReaderRemovedReaderdefTimeout 13.00
 TestReaderRemovedReaderdefVserver 0.10
 TestReaderRateLimitPipelined 14.00
-TestReaderRateLimitReloadNoSpin 5.00
+TestReaderRateLimitReloadNoSpin 13.00
 TestRefusedRecordKeepsNumber 0.20
 TestSQLiteInitSortsOnDisk 9.00
 TestSQLiteLiveOverview 11.17
