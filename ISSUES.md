@@ -4006,7 +4006,7 @@ Test: `TestDfeedtestMessageIDAndPath` (`tests/e2e/dnewsfeeds_rules_test.go`).
 ### D-722 dfeedinfo clears the counters when its snapshot could not be written
 `FeedStatsSnapShot()` (`lib/stats.c`) only printed a failure. `dfeedinfo -i -P -z` (`util/dfeedinfo.c:138` at main d89f4fc52) then cleared the counters all the same and ended with exit status 0.
 Triggering input: `dfeedinfo -i -P -z` with a full disk or a snapshot name that cannot be written. Who: the admin or cron. Effect: the statistics of that time are lost without an error for the script. Crash: none. Effort: S.
-Fixed (this PR): exit status 1, no part of a snapshot is left, and nothing is cleared. The snapshot is synced before the counters are cleared. A name without room for the extension and an incomplete record are errors too, and a record that comes in two reads is no longer left out (found by jesse/chatgpt-1 in the review of #823).
+Fixed (this PR): exit status 1, no part of a snapshot is left, and nothing is cleared. The snapshot is synced before the counters are cleared. A name without room for the extension and an incomplete record are errors too, and a record that comes in two reads is no longer left out (found by jrehmer in the review of #823).
 Tests: `TestFeedStatsSnapShotFailsNotCleared`, `TestFeedStatsSnapShotFaults` (`tests/e2e/feedstats_lock_test.go`), `TestFeedStatsLockFailure` (`tests/e2e/lock_paths_test.go`).
 
 ### D-723 A dfeedinfo snapshot of one label cannot be read
