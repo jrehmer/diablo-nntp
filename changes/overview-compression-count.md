@@ -1,0 +1,1 @@
+- `dexpireover -z -n` now excludes stale overview data files from the compression count when the same run would remove them.

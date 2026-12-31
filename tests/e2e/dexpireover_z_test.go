@@ -219,3 +219,64 @@ func TestDexpireoverCompressDryRunNameTaken(t *testing.T) {
 		t.Errorf("dexpireover -y -z -v changed %q, want %q", got, changed)
 	}
 }
+
+// TestDexpireoverCompressDryRunSkipsStale (D-617): ages articles 1-3 so that -y removes
+// data.0. In already_stale, an earlier expiry advances NB, then the old data file is put
+// back. The dry run should count only data.4 in either case, leave the index, active file,
+// and data untouched, and match the real run, which deletes data.0 and compresses data.4.
+// Before the fix the dry run counts both files.
+func TestDexpireoverCompressDryRunSkipsStale(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		alreadyStale bool
+	}{
+		{name: "expires_now"},
+		{name: "already_stale", alreadyStale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, home, plain, restore := compressTwoSite(t)
+			s.WriteFile(t, "dexpire.ctl", "e2e.*:x1:e4:F1:Z1\n")
+			hfxAge(t, overFilePath(t, s), []int{1, 2, 3}, time.Now().Add(-48*time.Hour))
+			if tc.alreadyStale {
+				s.Run(t, "dexpireover", "-y", "-NB")
+				restore(plain[0])
+			}
+			before := compressState(t, s, home)
+
+			dry := s.Run(t, "dexpireover", "-y", "-z", "-n")
+			if !slices.Contains(strings.Split(dry, "\n"), "1 files would be compressed") {
+				t.Errorf("dexpireover -y -z -n: want one file to be compressed:\n%s", dry)
+			}
+			if got := compressDiffer(before, compressState(t, s, home)); len(got) != 0 {
+				t.Errorf("dexpireover -y -z -n changed %q", got)
+			}
+
+			out := s.Run(t, "dexpireover", "-y", "-z")
+			if !slices.Contains(strings.Split(out, "\n"), "Compressed 1 files") {
+				t.Errorf("dexpireover -y -z: want one compressed file:\n%s", out)
+			}
+			after := compressState(t, s, home)
+			for _, name := range []string{plain[0], plain[0] + ".gz", plain[1]} {
+				if _, ok := after[name]; ok {
+					t.Errorf("dexpireover -y -z left %q on disk", name)
+				}
+			}
+			for _, name := range plain[2:] {
+				if got, ok := after[name]; !ok || got != before[name] {
+					t.Errorf("dexpireover -y -z changed protected data file %q", name)
+				}
+				if _, ok := after[name+".gz"]; ok {
+					t.Errorf("dexpireover -y -z compressed protected data file %q", name)
+				}
+			}
+			zr, err := gzip.NewReader(bytes.NewReader([]byte(after[plain[1]+".gz"])))
+			if err != nil {
+				t.Fatalf("read surviving compressed data file: %v\n%s", err, out)
+			}
+			defer zr.Close()
+			if got, err := io.ReadAll(zr); err != nil || string(got) != before[plain[1]] {
+				t.Errorf("compressed data does not match %q: %v", plain[1], err)
+			}
+		})
+	}
+}

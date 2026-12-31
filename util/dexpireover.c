@@ -827,6 +827,15 @@ expiredReceiptNo(const OverArt *oa)
 	   (-1 - oa->oa_Lines));
 }
 
+static void
+markExpired(OverArt *oa, artno_t receipt)
+{
+    if (OA_ARTVALID(oa))
+	oa->oa_ArtNo = -2;
+    if (receipt > 0)
+	tagReceipt(oa, receipt);
+}
+
 /*
  * expireOverArt() - mark a live slot expired or tag a cancellation or
  * legacy expiry, if it still holds the complete row we checked. The
@@ -842,6 +851,11 @@ expireOverArt(int fd, off_t pos, OverArt *snapshot, artno_t receipt)
     OverArt cur;
     int marked = 0;
 
+    /* In a dry run only the local copy used by stepExpiredPrefix changes. */
+    if (!ForReal) {
+	markExpired(snapshot, receipt);
+	return(1);
+    }
     if (hflock(fd, 0, XLOCK_EX) < 0) {
 	printf("overview lock failed: %s\n", strerror(errno));
 	return(0);
@@ -849,10 +863,7 @@ expireOverArt(int fd, off_t pos, OverArt *snapshot, artno_t receipt)
     if (pread(fd, &cur, sizeof(cur), pos) != sizeof(cur)) {
 	printf("overview read failed: %s\n", strerror(errno));
     } else if (memcmp(&cur, snapshot, sizeof(cur)) == 0) {
-	if (OA_ARTVALID(&cur))
-	    cur.oa_ArtNo = -2;
-	if (receipt > 0)
-	    tagReceipt(&cur, receipt);
+	markExpired(&cur, receipt);
 	if (lseek(fd, pos, SEEK_SET) != pos ||
 	    WriteAll(fd, &cur, sizeof(OverArt)) < 0)
 	    printf("overview write failed: %s\n", strerror(errno));
@@ -1022,6 +1033,10 @@ advancePastExpired(int fd, const OverHead *oh, const Group *group,
 	    (ssize_t)(count * sizeof(slots[0])))
 	    return(-1);
 	for (i = 0; i < count; ++i, ++*begin) {
+	    /* With -n the checked prefix still looks live on disk. */
+	    if (!ForReal && group->gr_CheckedStart > 0 &&
+		*begin >= group->gr_CheckedStart && *begin < group->gr_StartNo)
+		continue;
 	    /* Protect a slot that became live since the expiry pass. Below
 	     * the checked interval only a proven old higher receipt lets
 	     * us pass a missing number. */
@@ -2593,7 +2608,8 @@ again:
 	 * check to see if we might want to compress this file; the per-file
 	 * lines only with -v or -n (VerboseOpt is -1 without them)
 	 */
-	if (CompressDataOpt && strcmp(path + strlen(path) - 3, ".gz")) {
+	if (CompressDataOpt && (ForReal || !stale) &&
+	    strcmp(path + strlen(path) - 3, ".gz")) {
 	    OverExpire save;
 	    /*
 	     * -R replaces the data files under the exclusive lock of the index
@@ -3481,7 +3497,7 @@ slotReceiptNo(ReceiptScan *scan, const OverArt *oa, long long index)
 static void
 saveMarker(ReceiptScan *scan, int fd, long long index, OverArt *oa)
 {
-    if (ForReal && (oa->oa_ArtNo == -1 || oa->oa_ArtNo == -2) &&
+    if ((oa->oa_ArtNo == -1 || oa->oa_ArtNo == -2) &&
 	oa->oa_Lines >= 0 && oa->oa_Bytes >= 0) {
 	artno_t no = slotReceiptNo(scan, oa, index);
 
@@ -3612,9 +3628,8 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
 		    (dt > expireSecs || dt < -(60 * 60 * 24))
 		) {
 		    expiredart = 1;
-		    if (ForReal)
-			marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
-					     &snapshot, slotReceiptNo(&scan, oa, i));
+		    marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
+					    &snapshot, slotReceiptNo(&scan, oa, i));
 		    ++count;
 		}
 
@@ -3722,9 +3737,8 @@ ExpireBySpool(Group *group, int fd, OverHead *oh)
 		 */
 		if ((HistoryLookupByHash(dh, &dh_lookup) == -1) ||
 						H_EXPIRED(dh_lookup.exp)) {
-		    if (ForReal)
-			marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
-					     &snapshot, slotReceiptNo(&scan, oa, i));
+		    marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
+					    &snapshot, slotReceiptNo(&scan, oa, i));
 		    ++count;
 		}
 	    }
@@ -3829,9 +3843,8 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
 		    ((expireSecs > 0) && 
 		     (dt > expireSecs || dt < -(60 * 60 * 24)))
 		) {
-		    if (ForReal)
-			marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
-					     &snapshot, slotReceiptNo(&scan, oa, i));
+		    marked = expireOverArt(fd, (off_t)oh->oh_HeadSize + i * sizeof(OverArt),
+					    &snapshot, slotReceiptNo(&scan, oa, i));
 		    ++count;
 		}
 	    }
