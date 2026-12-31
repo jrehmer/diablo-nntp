@@ -380,6 +380,10 @@ func TestDoverctlCleanTopRestore(t *testing.T) {
 			if !strings.Contains(out, "Deleting old temp file: "+abandoned) {
 				t.Errorf("dry run did not report the abandoned restore file:\n%s", out)
 			}
+			if !strings.Contains(out, "Temporary files in use, keeping "+locked) ||
+				strings.Contains(out, "Deleting old temp file: "+locked) {
+				t.Errorf("dry run must report the locked restore file only as kept:\n%s", out)
+			}
 			checkExists(abandoned, out)
 			checkExists(locked, out)
 
