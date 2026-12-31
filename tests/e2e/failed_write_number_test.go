@@ -179,7 +179,7 @@ func TestFailedWriteKeepsNumber(t *testing.T) {
 
 	// The group that was written keeps its number, before and after the one that was not.
 	for _, groups := range []string{"e2e.test,e2e.other", "e2e.other,e2e.test", "e2e.test,e2e.other,e2e.test"} {
-		t.Run("crosspost "+groups, func(t *testing.T) {
+		t.Run("crosspost "+strings.ReplaceAll(groups, "e2e.", ""), func(t *testing.T) {
 			s, ids := failedWriteSite(t, nil)
 			blockData(t, s, "e2e.test", 11, 12)
 			id := msgID(t)
