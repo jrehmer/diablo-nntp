@@ -372,7 +372,7 @@ main(int ac, char **av)
 	say(add("<b@x>") == RCALREADY, "re-add b refused");
 	say(HistoryLookup("<never@x>", NULL) < 0, "never added is a miss");
 	stat(file, &st);
-	say((st.st_size - HEntryOff) % sizeof(History) == 0, "file is whole records");
+	say((st.st_size - HEntryOff) % 28 == 0, "file is whole records");
 	HistoryClose();
 	return 0;
     }
@@ -380,7 +380,7 @@ main(int ac, char **av)
 	History h, junk;
 	HistHead hh;
 	hash_t hz = hhash("<z@x>"), ha = hhash("<a@x>");
-	HistIndex bad = 0x7ffffff0;
+	uint32 bad = 0x7ffffff0;
 	int fd;
 	off_t pos;
 	off_t size0;
@@ -392,7 +392,7 @@ main(int ac, char **av)
 	    printf("header read failed\n");
 	    return 1;
 	}
-	pos = hh.headSize + (off_t)((hz.h1 ^ hz.h2) & (hh.hashSize - 1)) * sizeof(HistIndex);
+	pos = hh.headSize + (off_t)((hz.h1 ^ hz.h2) & (hh.hashSize - 1)) * sizeof(bad);
 	if (pwrite(fd, &bad, sizeof(bad), pos) != sizeof(bad)) {
 	    printf("index write failed\n");
 	    return 1;

@@ -18,7 +18,7 @@ bad_args() { echo "probe: unexpected arguments: $*" >&2; exit 2; }
 case $1 in
     -test.list) cat "$LIST" ;;
     -test.run)
-        # the selector, the caller's flags and the time limit of quick-trial
+        # the selector, the caller's flags and the time limit of quick-worker
         [ "$#" = 4 ] && [ "$3" = "one argument" ] || bad_args "$@"
         case "$4" in
             -test.timeout=*s) value=${4#-test.timeout=} ;;

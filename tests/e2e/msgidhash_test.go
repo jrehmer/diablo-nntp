@@ -223,7 +223,7 @@ func TestMsgIdHashMismatch(t *testing.T) {
 		{"siphash", "hash", "3", "0xa1b2c3d5"},
 	} {
 		t.Run(c.method, func(t *testing.T) {
-			s := NewSite(t, SiteOptions{Config: map[string]string{"msgidhash": c.method}})
+			s := NewSite(t, SiteOptions{Config: map[string]string{"historyindex": "32", "msgidhash": c.method}})
 			id := msgID(t)
 			p := s.Peer(t)
 			if code := offer(t, p, id, newArticle(id, "e2e.test", "mismatch", "body")); code != 235 {
@@ -317,7 +317,7 @@ func TestMsgIdHashDumpLoad(t *testing.T) {
 		{"siphash", "hash", "3"},
 	} {
 		t.Run(c.method, func(t *testing.T) {
-			s := NewSite(t, SiteOptions{Config: map[string]string{"msgidhash": c.method}})
+			s := NewSite(t, SiteOptions{Config: map[string]string{"historyindex": "32", "msgidhash": c.method}})
 			id := msgID(t)
 			p := s.Peer(t)
 			if code := offer(t, p, id, newArticle(id, "e2e.test", "dump", "body")); code != 235 {
@@ -381,7 +381,7 @@ func TestMsgIdHashDumpLoad(t *testing.T) {
 // header themselves, refuse it too, instead of reading the file as the version it says (and
 // dhisexpire marking it dead and making it live again with the magic of its version).
 func TestMsgIdHashMagicVersion(t *testing.T) {
-	s := NewSite(t, SiteOptions{Config: map[string]string{"msgidhash": "siphash"}})
+	s := NewSite(t, SiteOptions{Config: map[string]string{"historyindex": "32", "msgidhash": "siphash"}})
 	id := msgID(t)
 	p := s.Peer(t)
 	if code := offer(t, p, id, newArticle(id, "e2e.test", "magic", "body")); code != 235 {
@@ -471,7 +471,7 @@ func histMagic(t *testing.T, hist string) uint32 {
 // there and adds the next one to it.
 func TestMsgIdHashDhisexpire(t *testing.T) {
 	const hmagic3, hdead uint32 = 0xa1b2c3d5, 0xdeadf5e6
-	s := NewSite(t, SiteOptions{Config: map[string]string{"msgidhash": "siphash"}})
+	s := NewSite(t, SiteOptions{Config: map[string]string{"historyindex": "32", "msgidhash": "siphash"}})
 	hist := filepath.Join(s.Dir, "dhistory")
 	ids := []string{msgID(t), msgID(t)}
 	p := s.Peer(t)
