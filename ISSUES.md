@@ -643,6 +643,8 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-764](#d-764-dexpireover-can-miss-groups-while-it-renames-files-in-the-directory-that-it-reads) | Medium | dexpireover can miss groups while it renames files in the directory that it reads | fixed (this PR) |
 | [D-765](#d-765-dhisctl--e-can-put-back-an-old-spool-number) | Low | dhisctl -e can put back an old spool number | open |
 | [D-766](#d-766-the-control-log-says-ok-after-a-newgroup-or-rmgroup-that-did-nothing) | Low | The control log says ok after a newgroup or rmgroup that did nothing | open |
+| [D-773](#d-773-dexpireover--r-ends-with-sigbus-when-tmp-is-full) | Low | dexpireover -R ends with SIGBUS when /tmp is full | fixed (this PR) |
+| [D-774](#d-774-dexpireover--r-drops-the-records-of-a-data-file-over-2-gb) | Low | dexpireover -R drops the records of a data file over 2 GB | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
 | [D-730](#d-730-a-diablohosts-that-cannot-be-read-empties-the-host-cache-of-its-hosts) | Low | A diablo.hosts that cannot be read empties the host cache of its hosts | fixed (this PR) |
@@ -3872,6 +3874,18 @@ Plan: change only the flag, under the lock, as `HistoryExpire()` does.
 `dreaderd/control.c` (lines at main ee0ea4f0): `CtlNewGroup()` (`:1889`) and `CtlRmGroup()` (`:2045`) return no error when they do nothing, so the control log and the control mail end with ">> processing completed ok". Three cases, by reading. The group name is not valid: the log has ">> Newgroup: Illegal newsgroup name" or ">> Rmgroup: Illegal newsgroup name" before the last line. A newgroup for a name that is too long for the reader's files: the log has "not created" and the reason. An rmgroup for a group that does not exist: no line says so.
 Triggering input: such a control message that a `doit` or `verify-` line of `dcontrol.ctl` carries out. Who: the admin who reads the log. Effect: the last line looks as if a group had been made or removed. No group changes. Crash: none. Effort: S.
 Plan: return an error for an invalid or too long name, so that the log ends with ">> processing failed"; for an rmgroup, write that the group does not exist.
+
+### D-773 dexpireover -R ends with SIGBUS when /tmp is full
+`RewriteData()` (`util/dexpireover.c`) unpacked a compressed data file (`dexpireover -z`) into a file in `/tmp`, through a mapping of a file that had its length but no blocks yet. With no space for them the process gets SIGBUS. The reader had the same fault (D-497).
+Triggering input: `dexpireover -R` with compressed data files and a full `/tmp`. Who: the admin's cron job. Crash: the run ends there. Effect: the groups after this one are not expired; the group itself keeps its old files. Conditions: `Z` in `dexpire.ctl`. Found in go-while's security review.
+Fixed (this PR): it unpacks in memory, as the reader does, and uses no file in `/tmp`. The unpacked size was limited to 64 MB before too.
+Test: `TestDexpireoverRewriteFullTemp` (`tests/e2e/dexpireover_rewrite_source_test.go`), Linux only.
+
+### D-774 dexpireover -R drops the records of a data file over 2 GB
+The index has 32 bits for the place of a record in its data file (D-251), and `RewriteData()` (`util/dexpireover.c`) kept the size of the file in an `int` as well. For a file over 2 GB it was negative, each record looked as if it was outside the file, and after that the file was removed.
+Triggering input: `dexpireover -R` and a data file over 2 GB. Who: the admin's cron job. Crash: none. Effect: all articles of this file are gone from the overview, also those below 2 GB that could be read until then. Conditions: a data file holds the overview of 256 articles by default, and a record has at most 512 KB, so this needs an `e` in `dexpire.ctl` of 4096 or more, and very large headers. Found in go-while's security review.
+Fixed (this PR): the group is left as it is, with a message and exit status 1.
+Test: `TestDexpireoverRewriteLargeData` (`tests/e2e/dexpireover_rewrite_source_test.go`).
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
 `dsyncgroups` reads the local groups first, then the lists of the remote host, and then writes. NE and NX were written with the numbers of the first step (`util/dsyncgroups.c:993` and `:1001` at main d89f4fc52), also with `-NX` and `-XX`, which only go up. Articles that came in meanwhile were hidden from readers for a while, or their numbers were given out twice. A group that was removed meanwhile was made again with a part of its fields.
