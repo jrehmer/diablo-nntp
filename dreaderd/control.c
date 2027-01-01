@@ -3321,8 +3321,9 @@ CgOpenLog(const char *name, const char *art, int artLen)
  * verify line is then skipped as for a bad signature, and pgpverify is not run.
  * ctlMsg is the value of the Control: header, "checkgroups" and the scope of the
  * message (CgParseScope()).  When such a verify line had groups of the message to
- * act on and no doit or verify line checked any, nothing was done: that is an
- * error, also when a log line reported the groups (D-760).
+ * act on (local groups do not count) and no doit or verify line checked any,
+ * nothing was done: that is an error, also when a log line reported the groups
+ * (D-760).
  */
 const char *
 CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *body, int bodyLen, const char *sender, const char *from, int hasPGP, const char *pgpUnlisted, int hasDGP, const char *ctlMsg)
@@ -3451,12 +3452,16 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
 		cannot = 1;
 #endif
 	    }
-	    if (vbad) {
+	    if (vbad && !refused) {
 		FILE *fo = ctl->ct_LogFo;
+		char *skip;		/* the local groups, which CgCheck() leaves alone, and exclude */
 
 		ctl->ct_LogFo = NULL;		/* only count them */
-		if (CgReport(ctl, body, bodyLen, rule->cr_Groups, exclude, drop, &scope) > 0)
+		if (CgLocalGroups(&skip) < 0 || (exclude && CgAppend(&skip, exclude) < 0))
+		    bad = "checkgroups: out of memory\n";
+		else if (CgReport(ctl, body, bodyLen, rule->cr_Groups, skip, drop, &scope) > 0)
 		    refused = 1;
+		free(skip);
 		ctl->ct_LogFo = fo;
 	    }
 	    if (vbad && cannot) {

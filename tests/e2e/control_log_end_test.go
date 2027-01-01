@@ -90,6 +90,51 @@ func TestControlLogEndCheckgroups(t *testing.T) {
 		cgWant(t, s, log, []string{"e2e.test"}, []string{"e2e.new"})
 		ctlEndWant(t, log, true, false)
 	})
+	// A group of the file localgroups is left alone with a good signature too, so a verify line
+	// refuses nothing when it has only such groups of the message. A stand-in pgpverify takes
+	// the signature of a signed message for that of the key e2e-key.
+	sig := []string{"X-PGP-Sig: 1.0 Subject,Control,Message-ID,Date,From,Sender e2e"}
+	for _, c := range []struct {
+		name   string
+		rules  string
+		extra  []string
+		body   []string
+		want   []string // in the control log
+		failed bool
+	}{
+		{"local", verify, nil, []string{"e2e.local.a\tLocal."},
+			[]string{">> Checkgroups: skipped (newsgroups e2e.*)"}, false},
+		{"local, two verify", "checkgroups:*:e2e.local.a:verify-e2e-key\ncheckgroups:*:e2e.local.b:" + ctlEndVerify + "\n", sig,
+			[]string{"e2e.local.a\tLocal.", "e2e.local.b\tLocal."},
+			[]string{">> Checkgroups: verified (newsgroups e2e.local.a)", ">> Checkgroups: skipped (newsgroups e2e.local.b)"}, false},
+		{"local and other", verify, nil, []string{"e2e.local.a\tLocal.", "e2e.new\tNew."},
+			[]string{">> Checkgroups: skipped (newsgroups e2e.*)"}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st, spool := spoolStore(t)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test"}, NoStart: true,
+				Files: map[string]string{"dcontrol.ctl": cgLogLine + "checkgroups:*:*:log\n" + c.rules + cgGroupLines,
+					"localgroups": "e2e.local.*\n"}})
+			if err := os.MkdirAll(filepath.Join(s.Dir, "dbin"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			s.WriteFile(t, "dbin/pgpverify", "#!/bin/sh\ncat > /dev/null\n"+pgpvEchoSigner+"\nexit 0\n")
+			if err := os.Chmod(filepath.Join(s.Dir, "dbin", "pgpverify"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			_, port, _ := strings.Cut(s.Addr, ":")
+			startReader(t, s, "[127.0.0.1]:"+port)
+			feedReader(t, s, st, "e2e.test", cgArticle(t, "", c.extra, c.body...))
+			log := cgDone(t, s)
+			cgWant(t, s, log, []string{"e2e.test"}, []string{"e2e.local.a", "e2e.local.b", "e2e.new"})
+			for _, w := range c.want {
+				if !strings.Contains(log, w) {
+					t.Errorf("control log without %q:\n%s", w, log)
+				}
+			}
+			ctlEndWant(t, log, c.failed, c.failed)
+		})
+	}
 }
 
 // TestControlLogEndOthers: for a newgroup, rmgroup or cancel only the last matching line counts:
