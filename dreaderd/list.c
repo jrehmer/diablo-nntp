@@ -124,7 +124,8 @@ ListPatTooLong(Connection *conn, const char *wc)
  * of the name; the patterns of a wildmat with commas add up to no more
  * than that), so a pass is bounded by about LIST_PASS_PATBYTES times the
  * longest group name it looks at, and by LIST_PASS_RECORDS records.  A
- * wildmat of 497 bytes made of many patterns comes near that bound, one
+ * longer wildmat (readerlistmaxlen 0, or set that high) still gets one
+ * record in each pass.  A wildmat of 497 bytes made of many patterns comes near that bound, one
  * pattern of that length does not: each try ends where the name ends.  It
  * then returns to the reader loop, which serves the other clients of this
  * process before it calls the scan again.  Groups that do not match write
