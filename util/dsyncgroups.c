@@ -388,6 +388,15 @@ main(int ac, char **av)
 	}
 	ptr += 2;
 	/*
+	 * An option that takes no argument, with more after its letter: -Dz
+	 * would be -D alone, and delete where -z was meant too.  Refused
+	 * like an unknown option (D-779).
+	 */
+	if (ptr[-1] != 0 && *ptr != 0 && strchr("aDgimoVvz", ptr[-1]) != NULL) {
+	    fprintf(stderr, "Unknown option: %s\n", av[i]);
+	    exit(1);
+	}
+	/*
 	 * An option that takes an argument, as the last word: without this
 	 * -w, -f or -u would be as if not given, and -p crashes (D-779).
 	 * -B, -n, -P and -C check theirs themselves.

@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -10,7 +11,8 @@ import (
 // carried out the command. It stops now, names the option and prints the usage on standard
 // error, status 1, and the active file is unchanged. Arguments after the command word that
 // start with "-" work as before. listgrouphash with an unknown hash name is refused. Fails
-// before: the group is removed.
+// before: the group is removed. Letters after -s or -V are refused the same way; a file
+// name after -C in the same word works.
 func TestDgrpctlUnknownOption(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Groups: []string{"e2e.test"}, NoStart: true})
 	for _, args := range [][]string{
@@ -18,6 +20,9 @@ func TestDgrpctlUnknownOption(t *testing.T) {
 		{"-s", "--dry-run", "rmgroup", "e2e.test"},
 		{"-", "rmgroup", "e2e.test"},
 		{"-x"},
+		{"-sxyz", "rmgroup", "e2e.test"},
+		{"-sV", "rmgroup", "e2e.test"},
+		{"-Vx", "rmgroup", "e2e.test"},
 	} {
 		before := s.ReadFile(t, "dactive.kp")
 		stdout, stderr, err := runWithStdin(s, "", "dgrpctl", args...)
@@ -35,6 +40,11 @@ func TestDgrpctlUnknownOption(t *testing.T) {
 		if after := s.ReadFile(t, "dactive.kp"); after != before {
 			t.Errorf("dgrpctl %q changed the active file:\n%s", args, after)
 		}
+	}
+
+	conf := "-C" + filepath.Join(s.Dir, "diablo.config")
+	if out := s.Run(t, "dgrpctl", conf, "groupinfo", "e2e.test"); !strings.Contains(out, "e2e.test") {
+		t.Errorf("dgrpctl %s groupinfo:\n%s", conf, out)
 	}
 
 	s.Run(t, "dgrpctl", "adjust", "e2e.test", "NE", "=10")
@@ -62,6 +72,8 @@ func TestDgrpctlUnknownOption(t *testing.T) {
 // TestDsyncgroupsUnknownOption (D-779): dsyncgroups said "Unknown option" and went on, and an
 // option without its argument at the end was taken as not given (-p crashed). It stops now
 // with status 1, before a list is read. Fails before: the group of the list is made.
+// Letters after an option without an argument are refused too (-Dz was -D and deleted);
+// a value in the same word works.
 func TestDsyncgroupsUnknownOption(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Groups: []string{"e2e.test"}, NoStart: true})
 	s.WriteFile(t, "list.txt", "e2e.made 10 1 y\n.\n")
@@ -71,10 +83,23 @@ func TestDsyncgroupsUnknownOption(t *testing.T) {
 	for _, o := range []string{"-f", "-F", "-G", "-h", "-M", "-p", "-U", "-u", "-w"} {
 		cases[o] = []string{o}
 	}
+	joined := []string{"-ax", "-Dz", "-gz", "-iz", "-mz", "-oz", "-Vx", "-vz", "-zD"}
+	for _, o := range joined {
+		cases[o] = []string{o}
+	}
+	// -Dz without another -D or -g: it was -D, which deletes e2e.test
+	active := s.ReadFile(t, "dactive.kp")
+	out, err := s.TryRun("dsyncgroups", "-G", list, "-Dz")
+	if got := exitCode(t, out, err); got != 1 || out != "Unknown option: -Dz\n" {
+		t.Errorf("dsyncgroups -Dz: exit status %d, want 1:\n%s", got, out)
+	}
+	if after := s.ReadFile(t, "dactive.kp"); after != active {
+		t.Errorf("dsyncgroups -Dz changed the active file:\n%s", after)
+	}
 	for option, extra := range cases {
 		before := s.ReadFile(t, "dactive.kp")
 		want := "Missing argument: " + option + "\n"
-		if option == "-q" || option == "--dry-run" || option == "-" {
+		if option == "-q" || option == "--dry-run" || option == "-" || slices.Contains(joined, option) {
 			want = "Unknown option: " + option + "\n"
 		}
 		out, err := s.TryRun("dsyncgroups", append(append([]string{}, base...), extra...)...)
@@ -84,5 +109,11 @@ func TestDsyncgroupsUnknownOption(t *testing.T) {
 		if after := s.ReadFile(t, "dactive.kp"); after != before {
 			t.Errorf("dsyncgroups %s changed the active file:\n%s", option, after)
 		}
+	}
+
+	args := []string{"-C" + filepath.Join(s.Dir, "diablo.config"), "-G" + list, "-g", "-we2e.m*", "-d1", "-NBX", "-P50", "-n0"}
+	s.Run(t, "dsyncgroups", args...)
+	if after := s.ReadFile(t, "dactive.kp"); !strings.Contains(after, "e2e.made") {
+		t.Errorf("dsyncgroups %q: e2e.made is not in the active file:\n%s", args, after)
 	}
 }

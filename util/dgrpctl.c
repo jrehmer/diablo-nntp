@@ -125,7 +125,12 @@ main(int ac, char **av)
     activefile = PatDbExpand(ReaderDActivePat);
 
     while (av[i] && av[i][0] == '-') {
-	switch (av[i][1]) {
+	int opt = av[i][1];
+
+	/* -s and -V take no argument: -sxyz is unknown, not -s (D-779) */
+	if ((opt == 's' || opt == 'V') && av[i][2] != 0)
+	    opt = 0;
+	switch (opt) {
 	    case 'C':
 		/* read by LoadDiabloConfig() above */
 		if (av[i][2] == 0 && av[i + 1])
