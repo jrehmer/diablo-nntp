@@ -146,6 +146,9 @@ ReadListLine(char *buf, int size, int *plen)
 	return(1);
     while (c != EOF && c != '\n')
 	c = getc(Fi);
+    /* the rest of the line must not be read on as a line of its own */
+    if (c == EOF && ferror(Fi))
+	return(0);
     {
 	/* the first word shows which line it was; it is the remote's text */
 	char name[41];

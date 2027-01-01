@@ -421,6 +421,8 @@ GrpCtlMassCancel(char *group)
 				    OutAppend(&out, &outLen, &outCap, ">> masscancel: overview write failed: %s\n",
 							strerror(errno));
 				    ExitStatus = 1;
+				    hflock(ov->ov_OFd, 0, XLOCK_UN);
+				    break;	/* not cancelled */
 				}
 				hflock(ov->ov_OFd, 0, XLOCK_UN);
 
@@ -1064,13 +1066,12 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	free(lines);
 	return(NULL);
     }
-    buf = NULL;
-    while (free(buf), li < nLines && (buf = lines[li++]) != NULL) {
+    for (li = 0; li < nLines; ++li) {
 	char *newsgroup;
 	char *description = NULL;
 	char *flags = "y";
 
-	if ((newsgroup = strtok(buf, " \t\r\n")) == NULL)
+	if ((newsgroup = strtok(lines[li], " \t\r\n")) == NULL)
 	    continue;
 	if (ValidGroupName(newsgroup) < 0)              /* valid group name */
 	    continue;
@@ -1247,6 +1248,8 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 				DgrpctlArgs(newsgroup, flags[0], description));
 	}
     }
+    for (li = 0; li < nLines; ++li)
+	free(lines[li]);
     free(lines);
     if (hierarchy == NULL) {
 	/* no usable group in the list: nothing to check for deleted groups */
@@ -1428,8 +1431,22 @@ again:
 		 * re-initializing it would lose the overview (D-351).
 		 */
 		n = -1;
-		if (fstat(ov->ov_OFd, &st) == 0 && lseek(ov->ov_OFd, 0L, 0) == 0)
-		    n = read(ov->ov_OFd, &oh, sizeof(oh));
+		if (fstat(ov->ov_OFd, &st) == 0 && lseek(ov->ov_OFd, 0L, 0) == 0) {
+		    size_t got = 0;
+
+		    /* a read can give less than was asked for */
+		    while (got < sizeof(oh) &&
+			    (n = read(ov->ov_OFd, (char *)&oh + got, sizeof(oh) - got)) > 0)
+			got += n;
+		    if (got == sizeof(oh) || n == 0)
+			n = got;
+		    /* room for a header, but less was given: not read either */
+		    if (n >= 0 && n < (ssize_t)sizeof(oh) &&
+					st.st_size >= (off_t)sizeof(oh)) {
+			errno = EIO;
+			n = -1;
+		    }
+		}
 		if (n < 0) {
 		    int error = errno;
 

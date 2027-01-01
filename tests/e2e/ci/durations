@@ -2027,6 +2027,8 @@ TestDgrpctlCheckgroupsNoMemory 0.15
 TestDgrpctlCheckgroupsReadError 0.20
 TestDgrpctlExitStatus 0.12
 TestDgrpctlMasscancelReadError 0.05
+TestDgrpctlMasscancelWriteError 0.30
 TestDgrpctlOverviewReadError 0.30
 TestDsyncgroupsExitStatus 0.12
 TestDsyncgroupsFileReadError 0.10
+TestDsyncgroupsLongLineReadError 0.10
