@@ -65,6 +65,18 @@ apart from a short pause at the end while the history file is
 switched over (if the ``-a'' option is used). Incoming connections
 are not closed, unless an error is detected.
 .PP
+The new file uses historyindex from diablo.config.  Upgrade all programs
+before using historyindex 64.  Older versions cannot open the result.
+To convert in either direction, set historyindex to 64 or 32, keep
+msgidhash unchanged and run dhisexpire with
+.BR \-a .
+If more than 4,294,967,294 records would remain in a 32-bit history,
+the rebuild fails and the old history stays in place.
+Before you install an older version, remove the historyindex line from
+diablo.config: older programs do not start with it.
+Going back to 32 can fail while a very busy feed is connected; the old
+history then stays in use.  Run it again with less traffic.
+.PP
 Note that if the ``-a'' option is not used, the new history file
 could become stale immediately and should not be used if the
 diablo server is accepting incoming articles, otherwise some articles

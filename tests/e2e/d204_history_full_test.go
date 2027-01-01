@@ -24,7 +24,7 @@ import (
 // again, and the one before it is still found. Fails on main: the next article is taken (235)
 // under number 2^32 - 1 (and on the first version of #350, which refused only from 2^32).
 func TestHistoryFullRefused(t *testing.T) {
-	s := NewSite(t, SiteOptions{Config: map[string]string{"path_generallog": "%s/general.log"}})
+	s := NewSite(t, SiteOptions{Config: map[string]string{"historyindex": "32", "path_generallog": "%s/general.log"}})
 	path := strings.TrimSpace(s.Run(t, "dpath", "dhistory"))
 
 	// diablo creates the history with the first article

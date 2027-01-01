@@ -154,7 +154,7 @@ long removeDirectory(char *partname, char *dirname, int *count, int *ccount, dou
 void scanDirectory(Partition *scanpart);
 double findSize(char *pathname, char *dirname);
 void printPartition(Partition *p);
-int updateHistory(void);
+long long updateHistory(void);
 int findNode(const char *path, int createMe);
 static int unsurePart(const char *partname, int add);
 static int underUnsure(const char *partname);
@@ -511,11 +511,11 @@ CleanAllSpools(void)
     }
 
     if (UpdateHistory || UnexpireOpt) {
-	int n;
+	long long n;
 	printf("DExpire updating history file\n");
 	HistoryReadFailed = 0;
 	n = updateHistory();
-	printf("DExpire history file update %s, %d articles %smarked %sexpired\n",
+	printf("DExpire history file update %s, %lld articles %smarked %sexpired\n",
 					HistoryReadFailed ? "incomplete" : "complete",
 					n,
 					NotForReal ? "would be " : "",
@@ -1392,26 +1392,29 @@ static int
 setExpired(const HistHead *hh, off_t pos, const History *h, int expired)
 {
     off_t chainlock = hh->headSize + (off_t)((h->hv.h1 ^ h->hv.h2) &
-	(hh->hashSize - 1)) * sizeof(HistIndex);
+	(hh->hashSize - 1)) * HistSlotSize(hh->version);
     History cur;
+    unsigned char raw[sizeof(History)];
     ssize_t n;
     int error = 0;
 
     if (hflock(HistoryFd, chainlock, XLOCK_EX) < 0)
 	return(-1);
-    n = pread(HistoryFd, &cur, sizeof(cur), pos);
+    n = pread(HistoryFd, raw, hh->henSize, pos);
+    if (n == hh->henSize)
+	HistoryDecode(&cur, raw, hh->version);
     /* a record moved since the spool scan (dcancel -s) is left alone */
-    if (n == sizeof(cur) && cur.hv.h1 == h->hv.h1 && cur.hv.h2 == h->hv.h2 &&
+    if (n == hh->henSize && cur.hv.h1 == h->hv.h1 && cur.hv.h2 == h->hv.h2 &&
 	cur.iter == h->iter && cur.boffset == h->boffset) {
 	if (expired)
 	    cur.exp |= EXPF_EXPIRED;
 	else
 	    cur.exp &= ~EXPF_EXPIRED;
 	n = pwrite(HistoryFd, &cur.exp, sizeof(cur.exp),
-	    pos + offsetof(History, exp));
+	    pos + HistExpOffset(hh->version));
 	if (n != sizeof(cur.exp))
 	    error = (n < 0) ? errno : EIO;
-    } else if (n != sizeof(cur)) {
+    } else if (n != hh->henSize) {
 	error = (n < 0) ? errno : EIO;
     }
     if (hflock(HistoryFd, chainlock, XLOCK_UN) < 0 && error == 0)
@@ -1420,11 +1423,11 @@ setExpired(const HistHead *hh, off_t pos, const History *h, int expired)
     return(error ? -1 : 0);
 }
 
-int
+long long
 updateHistory(void)
 {
-    uint32 countExp = 0;
-    uint32 numEnt = 0;
+    long long countExp = 0;
+    long long numEnt = 0;
     off_t countEnt = 0;
     off_t countTestSpool = 0;
     off_t countTestHistory = 0;
@@ -1438,7 +1441,7 @@ updateHistory(void)
     int spoolHomeLen;
     off_t npos = -1;
     off_t bpos = -1;
-    History *h;
+    History entry, *h = &entry;
 
     /*
      * Write expired article msgid hashes to a file if requested.  Not
@@ -1522,7 +1525,7 @@ updateHistory(void)
     {
 	int n;
 	HistHead hh;
-	History hist[65536];
+	unsigned char hist[65536 * 28];
 
 	/*
 	 * Not while dhisexpire copies the history: a record marked after
@@ -1555,7 +1558,7 @@ updateHistory(void)
 	    fprintf(stderr, "corrupted history file or old version of history file: %x : %x\n", hh.hmagic, HLIVEMAGIC(&hh));
 	    exit(1);
 	}
-	if (hh.version > HVERSION) {
+	if (hh.version > HVERSION || hh.henSize != HistRecSize(hh.version)) {
 	    fprintf(stderr, "wrong dhistory file version (%d), expected %d\n",
 		hh.version,
 		HVERSION
@@ -1568,18 +1571,18 @@ updateHistory(void)
 	    exit(1);
 	}
 
-	lseek(HistoryFd, hh.headSize + sizeof(HistIndex) * hh.hashSize, 0);
-
-	numEnt = (HistoryEnd -
-			(hh.headSize + sizeof(HistIndex) * hh.hashSize)) /
-					sizeof(History);
+	npos = lseek(HistoryFd, hh.headSize + (off_t)hh.hashSize * HistSlotSize(hh.version), 0);
+	if (npos < 0 || npos > HistoryEnd) {
+	    fprintf(stderr, "invalid history table size\n");
+	    exit(1);
+	}
+	numEnt = (HistoryEnd - npos) / hh.henSize;
 	if (VerboseOpt) {
-	    printf("History contains %d entries ....\n", numEnt);
+	    printf("History contains %lld entries ....\n", numEnt);
 	    fflush(stdout);
 	}
 
-	npos = lseek(HistoryFd, 0L, 1);
-	while ((n = HistoryReadRecords(HistoryFd, hist, sizeof(hist), sizeof(History))) > 0) {
+	while ((n = HistoryReadRecords(HistoryFd, hist, sizeof(hist), hh.henSize)) > 0) {
 	    int i;
 
 	    /*
@@ -1592,26 +1595,26 @@ updateHistory(void)
 
 	    bpos = npos;
 	    npos += n;
-	    n /= sizeof(History);
+	    n /= hh.henSize;
 
 	    for (i = 0; i < n; ++i) {
 		/*
 		 * Don't scan beyond the stored history position
 		 */
-		if (bpos + i * sizeof(History) >= HistoryEnd)
+		if (bpos + (off_t)i * hh.henSize >= HistoryEnd)
 		    break;
 
 		countEnt++;
 		if (VerboseOpt && numEnt > 0 &&
 				countEnt * 100 / numEnt >= lastPerc + 10) {
 		    lastPerc = countEnt * 100 / numEnt;
-		    printf("\t%-10lld of %-10d (%d%%) complete  %lld  %u   \n",
+		    printf("\t%-10lld of %-10lld (%d%%) complete  %lld  %lld   \n",
 					(long long)countEnt, numEnt, lastPerc,
 					(long long)bpos, countExp);
 		    fflush(stdout);
 		}
 
-		h = &hist[i];
+		HistoryDecode(h, hist + i * hh.henSize, hh.version);
 		path[0] = 0;
 
 		if (TestOpt) {
@@ -1625,7 +1628,7 @@ updateHistory(void)
 			    countTestSpool++;
 			    printf("%08x.%08x expired @%lld (index=%lld) but on spool (%s)\n",
 				h->hv.h1, h->hv.h2,
-				(long long)(npos + i * sizeof(History)),
+				(long long)(bpos + (off_t)i * hh.henSize),
 				(long long)countEnt, path);
 			    findNode(path, 0);
 			} else {
@@ -1638,7 +1641,7 @@ updateHistory(void)
 			    countTestHistory++;
 			    printf("%08x.%08x not expired @%lld (index=%llu) and not on spool (%s)\n",
 				h->hv.h1, h->hv.h2,
-				(long long)(npos + i * sizeof(History)),
+				(long long)(bpos + (off_t)i * hh.henSize),
 				(long long)countEnt, path);
 			}
 		    }
@@ -1687,7 +1690,7 @@ updateHistory(void)
 		    }
 		    if (UnexpireOpt || HistoryUpdateOpt != 2) {
 			if (!NotForReal && setExpired(&hh,
-			    bpos + sizeof(History) * i, h, !UnexpireOpt) < 0) {
+			    bpos + (off_t)i * hh.henSize, h, !UnexpireOpt) < 0) {
 			    fprintf(stderr, "history write failed: %s\n",
 							strerror(errno));
 			    ExitStatus = 1;

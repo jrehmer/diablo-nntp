@@ -67,7 +67,7 @@ __read_chk(int fd, void *buf, size_t len, size_t buflen)
 #endif
 `
 
-// TestHistoryBadPage (D-753): the disk gives no more than 10 of the 28 bytes of the second of three
+// TestHistoryBadPage (D-753): the disk gives no more than 10 bytes of the second of three
 // records. dhisexpire -a keeps the old history as it is and exits with 1. Fails before the fix: it
 // took the short read for the end of the file, put a history with one record in place and exited
 // with 0. dexpire says that it has not checked the rest and exits with 1 (D-782); before, it said nothing.
@@ -76,6 +76,10 @@ __read_chk(int fd, void *buf, size_t len, size_t buflen)
 // fault, and dspoolrefeed looks at all three. Before, both went on inside the second record, and
 // dexpire set its mark in the link of the third one.
 func TestHistoryBadPage(t *testing.T) {
+	size := 28
+	if os.Getenv("E2E_HISTORYINDEX") == "64" {
+		size = 32
+	}
 	so := preloadShim(t, "badpage", withMark(badPageSource))
 	for _, tc := range []struct {
 		name string
@@ -113,7 +117,7 @@ func TestHistoryBadPage(t *testing.T) {
 				}
 				if !tc.once {
 					// Only the first complete record can be marked.
-					second := len(before) - 2*28
+					second := len(before) - 2*size
 					copy(want[second:], before[second:])
 					if bytes.Equal(want, before) {
 						t.Fatal("the first record was not marked in the control run")
@@ -125,7 +129,7 @@ func TestHistoryBadPage(t *testing.T) {
 			}
 			mark := filepath.Join(t.TempDir(), "mark")
 			env := []string{lockFaultEnv(so), "SHIM_MARK=" + mark, "BADPAGE_FILE=/" + filepath.Base(hist),
-				"BADPAGE_AT=" + strconv.Itoa(len(before)-2*28+10)}
+				"BADPAGE_AT=" + strconv.Itoa(len(before)-2*size+10)}
 			if tc.once {
 				env = append(env, "BADPAGE_ONCE=1")
 			}
@@ -139,7 +143,7 @@ func TestHistoryBadPage(t *testing.T) {
 				t.Errorf("exit status %d, want %d and %q\n%s", c, tc.code, tc.says, out.String())
 			}
 			if tc.name == "dexpire" {
-				offset := "from offset " + strconv.Itoa(len(before)-2*28) + " on"
+				offset := "from offset " + strconv.Itoa(len(before)-2*size) + " on"
 				if !strings.Contains(out.String(), offset) || !strings.Contains(out.String(), "history file update incomplete") ||
 					strings.Contains(out.String(), "history file update complete") {
 					t.Errorf("want an incomplete scan %s:\n%s", offset, out.String())
@@ -160,7 +164,7 @@ func TestHistoryBadPage(t *testing.T) {
 		}
 		mark := filepath.Join(t.TempDir(), "mark")
 		env := []string{lockFaultEnv(so), "SHIM_MARK=" + mark, "BADPAGE_FILE=/dhistory",
-			"BADPAGE_AT=" + strconv.FormatInt(st.Size()-2*28+10, 10), "BADPAGE_ONCE=1"}
+			"BADPAGE_AT=" + strconv.FormatInt(st.Size()-2*int64(size)+10, 10), "BADPAGE_ONCE=1"}
 		_, in, out, done := histCmd(t, s, env, "dspoolrefeed", "-o", "dqueue/refeed", "dhistory")
 		in.Close()
 		if err := <-done; err != nil || len(shimMarked(mark, "bad page")) == 0 {

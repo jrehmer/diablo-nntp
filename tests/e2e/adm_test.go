@@ -128,7 +128,11 @@ func TestAdmHourlyExpireHistoryError(t *testing.T) {
 			if err := os.WriteFile(flag, nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			env := []string{lockFaultEnv(so), "HISTFAIL_FLAG=" + flag, "SHIM_MARK=" + flag + ".mark", "BADPAGE_FILE=/dhistory", fmt.Sprintf("BADPAGE_AT=%d", st.Size()-2*28+10)}
+			rec := int64(28)
+			if os.Getenv("E2E_HISTORYINDEX") == "64" {
+				rec = 32
+			}
+			env := []string{lockFaultEnv(so), "HISTFAIL_FLAG=" + flag, "SHIM_MARK=" + flag + ".mark", "BADPAGE_FILE=/dhistory", fmt.Sprintf("BADPAGE_AT=%d", st.Size()-2*rec+10)}
 			cmd, in, out, done := histCmd(t, s, env, "djoblog", "hourly.expire", filepath.Join(s.Dir, "adm", "hourly.expire"))
 			in.Close()
 			<-done
