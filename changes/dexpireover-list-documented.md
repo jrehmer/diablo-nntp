@@ -1,0 +1,1 @@
+- dexpireover(8) says when the list of `-o` is used up, and what to do after a run that was stopped (D-720).
