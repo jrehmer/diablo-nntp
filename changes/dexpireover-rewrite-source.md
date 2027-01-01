@@ -1,0 +1,2 @@
+- dexpireover -R: unpacks compressed data files in memory; a full `/tmp` ended the run (D-773).
+- dexpireover -R: keeps the articles in the first 2 GB of a larger data file, they were dropped from the overview; and does not make such a file itself, with a message and exit status 1 (D-774).
