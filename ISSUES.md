@@ -640,7 +640,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-760](#d-760-the-control-log-says-ok-after-a-checkgroups-with-a-bad-signature) | Low | The control log says ok after a checkgroups with a bad signature | fixed (this PR) |
 | [D-761](#d-761-a-login-with-an-empty-readerdef-name-gets-the-readerdef-default) | Low | A login with an empty readerdef name gets the readerdef DEFAULT | fixed (this PR) |
 | [D-762](#d-762-dexpireover-leaves-a-group-out-while-dreaderd-holds-its-index-with-exit-status-0) | Medium | dexpireover leaves a group out while dreaderd holds its index, with exit status 0 | fixed (this PR) |
-| [D-763](#d-763-a-control-article-over-512-kib-gets-no-overview-line-on-the-reader) | Low | A control article over 512 KiB gets no overview line on the reader | open |
+| [D-763](#d-763-a-control-article-over-512-kib-gets-no-overview-line-on-the-reader) | Low | A control article over 512 KiB gets no overview line on the reader | fixed (this PR) |
 | [D-764](#d-764-dexpireover-can-miss-groups-while-it-renames-files-in-the-directory-that-it-reads) | Medium | dexpireover can miss groups while it renames files in the directory that it reads | fixed (this PR) |
 | [D-765](#d-765-dhisctl--e-can-put-back-an-old-spool-number) | Low | dhisctl -e can put back an old spool number | open |
 | [D-766](#d-766-the-control-log-says-ok-after-a-newgroup-or-rmgroup-that-did-nothing) | Low | The control log says ok after a newgroup or rmgroup that did nothing | fixed (this PR) |
@@ -3877,8 +3877,12 @@ Left open: a dreaderd that needs a group while it is rewritten stands still unti
 Test: `TestDexpireoverBusyGroup`, `TestDexpireoverIndexInUse`, `TestDexpireoverIndexLocked` and `TestDexpireoverTwoRuns` (`tests/e2e/dexpireover_asks_test.go`).
 
 ### D-763 A control article over 512 KiB gets no overview line on the reader
-`dreaderd/feed.c`, `dreaderd/group.c`: with the default overview store (`readeroverstore legacy`) dreaderd puts the whole of a control article, headers and body, into its overview record. With the default `readermaxartsize` (524288) it answers a longer one fed by `IHAVE` with `437 Rejected, too big`: the article gets no number and the control message is not run on the reader. With a larger `readermaxartsize`, or 0, it takes the article, numbers it and runs it, but `OVER` does not list it and `STAT` with its number answers 423: `GetOverRecord()` reads no record longer than 512 KiB (`OVER_HMAPSIZE / 2`). `STAT` with the Message-ID finds it. The feeder takes it (`feedermaxartsize` default 10000000). Triggering input: a checkgroups of 600 KiB. Who: sites that carry a hierarchy with a large checkgroups. Crash: none. Seen in runs. Effort: S.
-Possible fix (to be decided): put only the headers into the record.
+`dreaderd/feed.c`, `dreaderd/group.c`: with the default overview store (`readeroverstore legacy`) dreaderd put the whole of a control article, headers and body, into its overview record. `GetOverRecord()` reads no record longer than 512 KiB (`OVER_HMAPSIZE / 2`). So a longer one that dreaderd had taken got a number and was carried out, but `OVER` did not list it, and `STAT`, `HEAD` and `ARTICLE` with its number answered 423. With the Message-ID it was found. With a `readercanlock` that checks keys it could not be cancelled on the reader, as its Cancel-Lock was not read.
+Triggering input: a checkgroups of 600 KiB with `readermaxartsize` larger than the default, or 0. With the default (524288) also one at the limit or just below it, for example of 524288 octets: dreaderd adds its Xref line, and the record is then longer than 512 KiB. Who: sites that carry a hierarchy with a very large checkgroups. None was seen: of 2360 articles in control.checkgroups of an archive server the largest checkgroups has 194,799 octets. Crash: none. Seen in runs. Effort: S.
+The store `sqlite-live` was not affected: it refuses every control article but `cancel`, and its records have the headers only. `sqlite` takes no feed.
+Fixed (this PR): only the headers go into the record, as for any other article. The body was not read from there. `dreadover -v` shows the headers of such an article only. The size and the line count in `OVER` are still those of the whole article. Records written before stay as they are, and 7.0.2-REL reads the new ones.
+Not changed: a control article counts for `readermaxartsize` with its body. One over the limit gets `437 Rejected, too big` (`439` after `TAKETHIS`), has no number and is not carried out on the reader. `samples/diablo.config` says so now.
+Test: `TestReaderControlOverviewSize`, `TestReaderControlOverviewForms` and `TestReaderControlOverviewCancel` (`tests/e2e/control_overview_headers_test.go`), and `TestReaderFeedControlLongLine`.
 
 ### D-764 dexpireover can miss groups while it renames files in the directory that it reads
 `scanFiles()` (`util/dexpireover.c`) reads a directory with `readdir()`, and for each index it finds, `ProcessOverviewFile()` can rename a new file into the same directory. POSIX leaves open whether `readdir()` then returns such a file. On NetBSD the listing can end early or return the same group again and again.
@@ -4723,7 +4727,8 @@ Status: (1) fixed (#304). (2) fixed (#313). (3) fixed (#319). (4) the Message-ID
 ### F-08 Smaller overview: overview fields only, one copy per article
 dreaderd stores the whole header block of every article in the overview data files (`data.*`), once
 for each group the article is in (`dreaderd/group.c`, `WriteOverview()`: the header block, plus the
-Xref it adds, is appended to each group's data file). Only control messages also keep their body.
+Xref it adds, is appended to each group's data file). Only control messages
+also kept their body, up to 7.0.2-REL (D-763).
 INN stores one overview line per group (the overview fields, a few hundred bytes). This is why
 HDR and XPAT work on any header in Diablo, but it makes the overview large: on Jesse's archive
 test zone (2026-11-07) the overview is 122 GB on ZFS at a compression ratio of 2x, so about 244 GB

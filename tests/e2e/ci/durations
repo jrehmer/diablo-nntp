@@ -1958,6 +1958,9 @@ TestPgpverifyStatusLineBoundaries 0.01
 TestPgpverifyV3KeyMD5Refused 0.13
 TestPgpverifyWaitStatusUnreadable 0.17
 TestReaderAccessLegacytraceRefused 0.01
+TestReaderControlOverviewCancel 0.30
+TestReaderControlOverviewForms 1.00
+TestReaderControlOverviewSize 4.00
 TestReaderDirectClientProxyReaderdefLogin 0.28
 TestReaderDirectClientProxyReaderdefReload 0.07
 TestReaderFeedHeaderMsgIdControlByte 0.02
