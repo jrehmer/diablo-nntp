@@ -1,0 +1,1 @@
+- dreaderd: `NEWGROUPS` with a date after 2038-01-19 03:14:07 UTC now lists only the groups created after that date. Before, a date such as `NEWGROUPS 21000101 000000 GMT` could list every group. Creation times after 2038 in the active file are compared correctly too. There is nothing to set (D-382).

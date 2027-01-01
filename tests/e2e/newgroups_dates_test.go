@@ -101,7 +101,7 @@ func TestNewnewsLegacyDistributions(t *testing.T) {
 
 // TestNewgroupsDates: invalid months, days and times are 501 (they were rolled over into the
 // next month or year), and so is second 61 (60 is a leap second and valid); yyyymmdd works for any year (19990101 was 501); the groups made just
-// now show for an old date and not for a future one (before 2038: NEWGROUPS compares 32 bit).
+// now show for an old date and not for a future one (after 2038: TestNewgroupsAfter2038).
 func TestNewgroupsDates(t *testing.T) {
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool})
