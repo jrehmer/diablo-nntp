@@ -563,6 +563,7 @@ TestDlockhistoryWaitsForEmptyReplacement 4.08
 TestDlockhistoryStatFails 1.10
 TestDnewsfeedsConnTimers 0.02
 TestDfeedtestMessageIDAndPath 0.03
+TestFeederMaxAgeClockBack 0.15
 TestFeederNoPrecomReject 0.09
 TestDnewsfeedsArttypesLines 0.02
 TestDnewsfeedsGroupdefGlobalSpamalias 0.02
