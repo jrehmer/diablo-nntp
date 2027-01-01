@@ -672,6 +672,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-723](#d-723-a-dfeedinfo-snapshot-of-one-label-cannot-be-read) | Low | A dfeedinfo snapshot of one label cannot be read | fixed (this PR) |
 | [D-724](#d-724-tested-in-the-totals-of-diablo-is-always-0) | Low | tested= in the totals of diablo is always 0 | fixed (this PR) |
 | [D-725](#d-725-the-rejstats-log-line-does-not-name-articles-that-are-too-big) | Low | The rejstats log line does not name articles that are too big | fixed (this PR) |
+| [D-710](#d-710-the-log-does-not-say-that-articles-are-lost-when-a-queue-file-cannot-be-opened) | Low | The log does not say that articles are lost when a queue file cannot be opened | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -4042,6 +4043,12 @@ Test: `TestFeederTestedTotal` (`tests/e2e/feederlogfrequency_test.go`).
 Triggering input: a peer that sends such an article. Who: any peer. Effect: the reasons do not add up to `rej=`, and the admin does not see why. Crash: none. Effort: S.
 Fixed (this PR): the line has a field `toobig=` before `addr=`.
 Test: `TestFeederRejstatsTooBig` (`tests/e2e/feederlogfrequency_test.go`).
+
+### D-710 The log does not say that articles are lost when a queue file cannot be opened
+When the queue file of a feed cannot be opened for its first line after a flush, `writeFeedOut()` (`util/diablo.c:2021` at main d89f4fc52) drops this line and all later ones of the feed until the next flush, also when the file could be opened again before. The log line gave only the reason of the failed open.
+Triggering input: wrong owner of `path_dqueue`, a full disk, or no free descriptors. Who: the admin. Crash: none. Effect: the admin does not see that articles are missing in the feed. Effort: S.
+Fixed (this PR): the log line says that the articles of this feed are lost until the next flush. What happens is unchanged.
+Test: `TestFeederQueueOpenFailsSaysLost` (`tests/e2e/d461_queue_open_fail_stdin_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.

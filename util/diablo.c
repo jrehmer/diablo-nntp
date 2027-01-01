@@ -2098,7 +2098,7 @@ writeFeedOut(const char *label, const char *file, const char *msgid, const char 
 	    }
 #endif
 	} else {
-	    logit(LOG_ERR, "Unable to open/create dqueue entry for %s (%s)",
+	    logit(LOG_ERR, "Unable to open/create dqueue entry for %s (%s), its articles are lost for this feed until the next flush",
 							label, strerror(errno));
 	}
 	fe->fe_Next = FeBase;
