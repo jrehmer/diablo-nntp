@@ -105,7 +105,12 @@ func TestReservedIDSameSlot(t *testing.T) {
 // dontstoreSite is a site whose metaspool for e2e.test stores nothing.
 func dontstoreSite(t *testing.T) *Site {
 	t.Helper()
-	return NewSite(t, SiteOptions{SpoolCtl: `spool 00
+	return dontstoreConfig(t, nil)
+}
+
+func dontstoreConfig(t *testing.T, conf map[string]string) *Site {
+	t.Helper()
+	return NewSite(t, SiteOptions{Config: conf, SpoolCtl: `spool 00
     minfree 1m
 end
 metaspool trash
@@ -144,7 +149,7 @@ func TestDontstoreDuplicate(t *testing.T) {
 // precommit cache after that. The history is full as in TestHistoryFullRefused. An article that comes
 // without a CHECK of its own leaves the reservation that another connection holds.
 func TestDontstoreHistoryFailed(t *testing.T) {
-	s := dontstoreSite(t)
+	s := dontstoreConfig(t, map[string]string{"historyindex": "32"})
 	path := strings.TrimSpace(s.Run(t, "dpath", "dhistory"))
 
 	p := s.Peer(t)

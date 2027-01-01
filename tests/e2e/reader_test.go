@@ -100,6 +100,9 @@ func NewReaderSite(tb testing.TB, o ReaderOptions) *Site {
 		// Log into the site's own log directory, not the host's syslog (the default).
 		"path_generallog": "%s/general.log",
 	}
+	if os.Getenv("E2E_HISTORYINDEX") == "64" {
+		conf["historyindex"] = "64"
+	}
 	for k, v := range o.Config {
 		conf[k] = s.expand(v)
 	}

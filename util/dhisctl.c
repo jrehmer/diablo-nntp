@@ -125,11 +125,12 @@ main(int ac, char **av)
     }
 
     if (StructSizes) {
+	int version = DOpts.History64 ? 4 : 2;
 	printf("History Header           : %2d bytes\n", (int)sizeof(HistHead));
-	printf("History Hash Entry       : %2d bytes\n", (int)sizeof(uint32));
-	printf("History Entry            : %2d bytes\n", (int)sizeof(History));
+	printf("History Hash Entry       : %2d bytes\n", (int)HistSlotSize(version));
+	printf("History Entry            : %2d bytes\n", (int)HistRecSize(version));
 	printf("Hash Table Entries       : %d\n", DOpts.HashSize);
-	printf("Expected hash table size : %lld bytes\n", (long long)DOpts.HashSize * (int)sizeof(uint32));
+	printf("Expected hash table size : %lld bytes\n", (long long)DOpts.HashSize * (int)HistSlotSize(version));
 	exit(0);
     }
 
@@ -166,7 +167,7 @@ DumpHeader(int fd)
 	exit(1);
     }
     printf("Magic     : 0x%x\n", hh.hmagic);
-    printf("HashSize  : %d\n", hh.hashSize);
+    printf("HashSize  : %u\n", hh.hashSize);
     printf("Version   : %d\n", hh.version);
     printf("EntrySize : %d\n", hh.henSize);
     printf("HeaderSize: %d\n", hh.headSize);
@@ -178,11 +179,11 @@ DumpHeader(int fd)
 	printf("Total Size      : %.0f Bytes (%s)\n", (double)sb.st_size,
 						ftos((double)sb.st_size));
 	printf("Hash Table Size : %lld Bytes (%s)\n",
-				(long long)hh.hashSize * (int)sizeof(HistIndex),
-				ftos((double)hh.hashSize * sizeof(HistIndex)));
+				(long long)hh.hashSize * (int)HistSlotSize(hh.version),
+				ftos((double)hh.hashSize * HistSlotSize(hh.version)));
 	printf("Total Entries   : %.0f\n",
 	    ((double)sb.st_size - (double)hh.headSize -
-				(double)hh.hashSize * sizeof(HistIndex)) /
+				(double)hh.hashSize * HistSlotSize(hh.version)) /
 								hh.henSize);
     }
     exit(0);
@@ -223,7 +224,7 @@ DoEntry(char *msgid)
 {
     History h;
     hash_t hv;
-    int32 pos;
+    HistIndex pos;
     char *p;
 
     if (msgid[0] == '<' && (p = strchr(msgid, '>')) != NULL)
@@ -238,12 +239,12 @@ DoEntry(char *msgid)
 	exit(1);
     }
     pos = HistoryPosLookupByHash(hv, &h);
-    if (pos == -1) {
+    if (pos == (HistIndex)-1) {
 	fprintf(stderr, "History lookup failed for %s\n", msgid);
 	HistoryUnlockUpdates();
 	return;
     }
-    if (FixEntry(&h, msgid) && ForReal && HistoryStoreExp(&h, (HistIndex)pos) < 0) {
+    if (FixEntry(&h, msgid) && ForReal && HistoryStoreExp(&h, pos) < 0) {
 	fprintf(stderr, "Unable to update the history entry for %s: %s\n",
 						msgid, strerror(errno));
 	exit(1);
