@@ -31,10 +31,69 @@ void NNStartListActiveScan(Connection *conn, const char *wc, TimeRestrict *tr, i
 void NNListActiveScan(Connection *conn);
 void NNListGroup(Connection *conn);
 
+/*
+ * ListPatFree() - forget the wildmat of a LIST that is done
+ */
+static void
+ListPatFree(Connection *conn)
+{
+    zfreeStr(&conn->co_MemPool, &conn->co_ListPat);
+    if (conn->co_ListPats != NULL) {
+	zfree(&conn->co_MemPool, conn->co_ListPats, conn->co_ListPatsSize);
+	conn->co_ListPats = NULL;
+    }
+}
+
+/*
+ * ListPatSet() - keep the wildmat of a LIST in co_ListPat and its patterns in
+ *		  co_ListPats.  NULL: no wildmat, every group matches.
+ *
+ * A wildmat is one or more patterns with commas between them (RFC 3977 4.1).
+ * A '!' before a pattern excludes the groups it matches, and the last pattern
+ * that matches a group decides (4.2): GroupFindWild() does that.
+ *
+ * An empty pattern ("a,,b", "a,") is left out, as in NEWNEWS
+ * (ListActiveGroups()).  With nothing but commas co_ListPats stays NULL, and
+ * no group matches.  The patterns are one allocation: with readerlistmaxlen 0
+ * there can be some 500000 of them.
+ */
+static void
+ListPatSet(Connection *conn, const char *wc)
+{
+    GroupList *gl;
+    GroupList *last = NULL;
+    const char *p;
+    char *buf;
+    char *ng;
+    int n = 1;
+
+    ListPatFree(conn);
+    if (wc == NULL)
+	return;
+    conn->co_ListPat = zallocStr(&conn->co_MemPool, wc);
+    if (wc[strspn(wc, ",")] == 0)
+	return;
+    for (p = wc; (p = strchr(p, ',')) != NULL; ++p)
+	++n;
+
+    /* room for n patterns, then the copy of the wildmat that strtok() cuts */
+    conn->co_ListPatsSize = n * sizeof(GroupList) + strlen(wc) + 1;
+    gl = zalloc(&conn->co_MemPool, conn->co_ListPatsSize);
+    conn->co_ListPats = gl;
+    buf = (char *)(gl + n);
+    strcpy(buf, wc);
+    for (ng = strtok(buf, ","); ng != NULL; ng = strtok(NULL, ",")) {
+	gl->group = ng;
+	if (last != NULL)
+	    last->next = gl;
+	last = gl++;
+    }
+}
+
 static int
 ListActiveMatch(Connection *conn, const char *group, struct GroupList *groups)
 {
-    return (conn->co_ListPat == NULL || WildCmp(conn->co_ListPat, group) == 0) &&
+    return (conn->co_ListPat == NULL || GroupFindWild(group, conn->co_ListPats)) &&
 	(groups == NULL || GroupFindWild(group, groups));
 }
 
@@ -62,8 +121,11 @@ ListPatTooLong(Connection *conn, const char *wc)
  * record, about LIST_PASS_PATBYTES bytes of pattern in all.  A match costs
  * more than the pattern's length: up to about that length times the length
  * of the group name (WildCmp() retries the part after a '*' at each place
- * of the name), so a pass is bounded by about LIST_PASS_PATBYTES times the
- * longest group name it looks at, and by LIST_PASS_RECORDS records.  It
+ * of the name; the patterns of a wildmat with commas add up to no more
+ * than that), so a pass is bounded by about LIST_PASS_PATBYTES times the
+ * longest group name it looks at, and by LIST_PASS_RECORDS records.  A
+ * wildmat of 497 bytes made of many patterns comes near that bound, one
+ * pattern of that length does not: each try ends where the name ends.  It
  * then returns to the reader loop, which serves the other clients of this
  * process before it calls the scan again.  Groups that do not match write
  * nothing, so the output buffer alone would not end a pass before the end
@@ -85,7 +147,7 @@ ListPatTooLong(Connection *conn, const char *wc)
  * looked at in co_ListRec, and the next pass goes on after it.
  */
 #define LIST_PASS_RECORDS	1000
-#define LIST_PASS_PATBYTES	(1024 * 1024)
+#define LIST_PASS_PATBYTES	(128 * 1024)
 #define LIST_PASS_SKIPBYTES	(1024 * 1024)
 
 /*
@@ -238,9 +300,7 @@ NNStartListActiveScan(Connection *conn, const char *wc, TimeRestrict *tr, int mo
      * Setup list pattern
      */
 
-    zfreeStr(&conn->co_MemPool, &conn->co_ListPat);
-    if (wc)
-	conn->co_ListPat = zallocStr(&conn->co_MemPool, wc);
+    ListPatSet(conn, wc);
     if (tr)
 	conn->co_TimeRestrict = *tr;
 
@@ -268,10 +328,11 @@ NNStartListActiveScan(Connection *conn, const char *wc, TimeRestrict *tr, int mo
     }
 
     /*
-     * Initiate active file scan, but optimize if specific group requested
+     * Initiate active file scan, but optimize if specific group requested:
+     * one pattern that is a plain name.
      */
 
-    if (wc == NULL || strchr(wc, '*') || strchr(wc, '?')) {
+    if (wc == NULL || *wc == '!' || strpbrk(wc, "*?,") != NULL) {
 	int skip = LIST_PASS_SKIPBYTES;	/* deleted rows before the first record */
 
 	conn->co_ListRec = (conn->co_ListCacheMode == ACMODE_READ) ? 0 :
@@ -543,7 +604,7 @@ next:
      */
     if ((conn->co_ListCacheMode == ACMODE_NONE) && (conn->co_ListRec == 0)) {
 	MBPrintf(&conn->co_TMBuf, ".\r\n");
-	zfreeStr(&conn->co_MemPool, &conn->co_ListPat);
+	ListPatFree(conn);
 	NNCommand(conn);
 	if (DebugOpt)
 	    printf("done\n");
@@ -553,7 +614,7 @@ next:
 	ActiveCacheReadUnlock();
 	conn->co_ListCacheMode = ACMODE_NONE;
 	MBPrintf(&conn->co_TMBuf, ".\r\n");
-	zfreeStr(&conn->co_MemPool, &conn->co_ListPat);
+	ListPatFree(conn);
 	NNCommand(conn);
 	if (DebugOpt)
 	    printf("done\n");
@@ -562,7 +623,7 @@ next:
 	ActiveCacheWriteUnlock();
 	conn->co_ListCacheMode = ACMODE_NONE;
 	MBPrintf(&conn->co_TMBuf, ".\r\n");
-	zfreeStr(&conn->co_MemPool, &conn->co_ListPat);
+	ListPatFree(conn);
 	NNCommand(conn);
 	if (DebugOpt)
 	    printf("done\n");
