@@ -3889,13 +3889,13 @@ Fixed (this PR): a name over 497 octets, the longest argument of RFC 3977 sectio
 
 ### D-773 dexpireover -R ends with SIGBUS when /tmp is full
 `RewriteData()` (`util/dexpireover.c`) unpacked a compressed data file (`dexpireover -z`) into a file in `/tmp`, through a mapping of a file that had its length but no blocks yet. With no space for them the process gets SIGBUS. The reader had the same fault (D-497).
-Triggering input: `dexpireover -R` with compressed data files and a full `/tmp`. Who: the admin's cron job. Crash: the run ends there. Effect: the groups after this one are not expired; the group itself keeps its old files. Conditions: `Z` in `dexpire.ctl`. Found in go-while's security review.
+Triggering input: `dexpireover -R` with compressed data files and a full `/tmp`. Who: the admin's cron job. Crash: the run ends there. Effect: the groups after this one are not expired; the group itself keeps its old data files. Conditions: `Z` in `dexpire.ctl`. Found in go-while's security review.
 Fixed (this PR): it unpacks in memory, as the reader does, and uses no file in `/tmp`. The unpacked size was limited to 64 MB before too.
 Test: `TestDexpireoverRewriteFullTemp` (`tests/e2e/dexpireover_rewrite_source_test.go`), Linux only.
 
 ### D-774 dexpireover -R drops the records of a data file over 2 GB
 The index has 32 bits for the place of a record in its data file (D-251), and `RewriteData()` (`util/dexpireover.c`) kept the size of the file in an `int` as well. For a file from 2 to 4 GB it was negative, each record looked as if it was outside the file, and after that the file was removed. Over 4 GB the number was too small.
-Triggering input: `dexpireover -R` and a data file over 2 GB. Who: the admin's cron job. Crash: none. Effect: all articles of this file are gone from the overview, also those below 2 GB that could be read until then. Conditions: a data file holds the overview of 256 articles by default, and a record has at most 512 KB, so this needs an `e` in `dexpire.ctl` of 4096 or more, and very large headers. Found in go-while's security review.
+Triggering input: `dexpireover -R` and a data file of 2 GiB or more. Who: the admin's cron job. Crash: none. Effect: all articles of this file are gone from the overview, also those below 2 GB that could be read until then. Conditions: a data file holds the overview of 256 articles by default, and a record has at most 512 KB, so with ordinary articles this needs an `e` in `dexpire.ctl` of 4096 or more, and very large headers. Control articles can take more, as their body was part of the record until D-763. Found in go-while's security review.
 Fixed (this PR): the data files of this group are not rewritten, with a message and exit status 1. Its index is expired and resized as usual. The file goes when all its articles have expired.
 Test: `TestDexpireoverRewriteLargeData` (`tests/e2e/dexpireover_rewrite_source_test.go`).
 

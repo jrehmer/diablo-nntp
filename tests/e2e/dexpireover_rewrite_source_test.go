@@ -58,7 +58,10 @@ func TestDexpireoverRewriteFullTemp(t *testing.T) {
 	if out, err := exec.Command(un, "-Urm", "true").CombinedOutput(); err != nil {
 		t.Skipf("user and mount namespaces unavailable: %v %s", err, out)
 	}
-	// the site must stay visible under the new /tmp
+	// the programs and the site must stay visible under the new /tmp
+	if strings.HasPrefix(bin(t), "/tmp/") {
+		t.Skip("the programs are below /tmp")
+	}
 	base, err := os.MkdirTemp(filepath.Dir(bin(t)), "dt-")
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +80,8 @@ func TestDexpireoverRewriteFullTemp(t *testing.T) {
 	if err != nil {
 		t.Errorf("dexpireover -R with a full /tmp: %v\n%s", err, out)
 	}
-	if ok, why := found(); !ok {
-		t.Errorf("after the run: %s", why)
+	// packed: the record was behind 10 bytes that belong to none
+	if ok, why := found(); !ok || why != "record at offset 0" {
+		t.Errorf("after the run: %s, want the record at offset 0\n%s", why, out)
 	}
 }
