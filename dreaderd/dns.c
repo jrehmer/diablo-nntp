@@ -2014,6 +2014,7 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
     char MatchedReader[DEFNAMELEN] = "";	/* readerdef of matchedalp */
     /* 1: a backend named MatchedReader; -1: with a name too long for it */
     int MatchedByBackend = 0;
+    int MatchedIgnoreAuth = 0;		/* ignoreauthinfo of matchedalp */
     Vserver *vsp = NULL;
     AccessDef *alp;
     AccessDef *matchedalp = NULL;
@@ -2739,6 +2740,7 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 		MatchedAuthNeeded = AuthNeeded;
 	    }
 	    MatchedDenied = Denied;
+	    MatchedIgnoreAuth = dres->dr_ReaderDef->rd_IgnoreAuthInfo;
 	    /*
 	     * The readerdef that a backend of this line named, or else the
 	     * one of the line, also when the name is empty ("110 ", as for
@@ -2781,8 +2783,8 @@ authtimeout:
 	dres->dr_Code = 0;
 	return;
     }
-    if (!dres->dr_ReaderDef->rd_IgnoreAuthInfo && *dreq->dr_AuthPass &&
-						MatchedAuthenticated <= 0) {
+    /* dr_ReaderDef can be that of a later line, which did not match */
+    if (!MatchedIgnoreAuth && *dreq->dr_AuthPass && MatchedAuthenticated <= 0) {
 	if (DebugOpt)
 	    printf("Authentication failed\n");
 	dres->dr_Code = 0;

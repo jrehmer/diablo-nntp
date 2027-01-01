@@ -648,6 +648,9 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-769](#d-769-on-a-full-zfs-dataset-dexpire-leaves-the-history-entries-of-removed-articles) | Low | On a full ZFS dataset dexpire leaves the history entries of removed articles | open |
 | [D-773](#d-773-dexpireover--r-ends-with-sigbus-when-tmp-is-full) | Low | dexpireover -R ends with SIGBUS when /tmp is full | fixed (this PR) |
 | [D-774](#d-774-dexpireover--r-drops-the-records-of-a-data-file-over-2-gb) | Low | dexpireover -R drops the records of a data file over 2 GB | fixed (this PR) |
+| [D-770](#d-770-a-post-with-an-empty-from-or-no-group-passes-the-checks) | Low | A post with an empty From or no group passes the checks | fixed (this PR) |
+| [D-771](#d-771-ignoreauthinfo-is-taken-from-an-access-line-that-did-not-apply) | Low | ignoreauthinfo is taken from an access line that did not apply | fixed (this PR) |
+| [D-772](#d-772-430-in-the-middle-of-a-list-when-the-article-goes-away) | Low | 430 in the middle of a list when the article goes away | fixed (this PR) |
 | [D-775](#d-775-dicmd-debug-with-a-label-turns-debugging-off) | Low | dicmd debug with a label turns debugging off | fixed (this PR) |
 | [D-776](#d-776-without-a-spool-directory-each-connection-stops-the-feeder-for-two-seconds) | Low | Without a spool directory each connection stops the feeder for two seconds | fixed (this PR) |
 | [D-777](#d-777-dcanlock-cancel-reads-the-article-with-the-default-diabloconfig) | Low | dcanlock cancel reads the article with the default diablo.config | fixed (this PR) |
@@ -3927,6 +3930,24 @@ The index has 32 bits for the place of a record in its data file (D-251), and `R
 Triggering input: `dexpireover -R` and a data file of 2 GiB or more, or a larger `e` that makes one. Who: the admin's cron job. Crash: SIGSEGV of this run, the groups after it are not done. Effect: articles are gone from the overview, also those below 2 GiB that could be read until then. Conditions: a data file holds the overview of 256 articles by default, and a record has at most 512 KB, so with ordinary articles this needs an `e` of 4096 or more, and very large headers. Control articles can take more where their body is in the record too (D-763). Found in go-while's security review; the new file over 2 GiB and the SIGSEGV by jrehmer in the review of #839, by runs.
 Fixed (this PR): the sizes have 64 bits. `-R` copies each record of a plain data file that the index can name, and with a smaller `e` it divides the file. When a new data file would reach 2 GiB, the group keeps its data files, with a message and exit status 1. Its index is expired and resized as usual. Records above 2 GiB were not readable before either (D-251).
 Tests: `TestDexpireoverRewriteLargeData`, `TestDexpireoverRewriteMakesLargeData` (`tests/e2e/dexpireover_rewrite_source_test.go`).
+
+### D-770 A post with an empty From or no group passes the checks
+`NNPostBuffer()` (`dreaderd/post.c`) looked whether the headers are there, not whether they hold anything. With `Newsgroups: ` or `Newsgroups: , ,` no name is left for the group checks (`postgroups`, `checkpostgroups`, moderation), and they all passed. An empty `From: ` passed too.
+Triggering input: a post with such a header. Who: a reader that may post. Effect: an article with an empty `From` gets 240 and goes out to the peers, though RFC 5536 requires an address there. One without a group is offered to the post server; a Diablo feeder refuses it, and the poster gets 441 with the feeder's text. One with a `Control` header gets the group `control.<name>` from the feeder and can be taken. What another post server does with it was not looked at. No group is reached that the poster may not post to. Crash: none.
+Fixed (this PR): 441, with the texts that were there already for a bad group line and for a missing `From`.
+Test: `TestReaderPostEmptyHeader` (`tests/e2e/reader_small_fixes_test.go`).
+
+### D-771 ignoreauthinfo is taken from an access line that did not apply
+`DnsTest()` (`dreaderd/dns.c`) sets the readerdef of each line of `dreader.access` that has the client's address. After the last line it asked that readerdef for `ignoreauthinfo`, also when the auth of its line did not fit and an earlier line was the one that applies.
+Triggering input: two lines with the same address, one of them with an auth, and a login that does not fit this auth. Who: a reader that logs in. Effect: when the line that applies has `ignoreauthinfo`, 481 in place of 281; when only the later line has it, 281 for a wrong password. Crash: none.
+Fixed (this PR): the option of the line that applies is kept, as its readerdef is.
+Test: `TestAccessIgnoreAuthInfoLine` (`tests/e2e/reader_small_fixes_test.go`).
+
+### D-772 430 in the middle of a list when the article goes away
+`OVER`, `XOVER`, `HDR`, `XHDR`, `XPAT` and `XZVER` with a Message-ID looked the article up, sent 221, 224 or 225, and only then read its overview record (`dreaderd/xover.c`). When the record was gone by then, the line `430 No such article` came inside the list, and the list had no end.
+Triggering input: a cancel or an expiry between the two steps. Who: nobody on purpose; the time between is very short. Effect: that client waits for the end of the list, until it or the server gives up. Crash: none. Shown by runs of jrehmer in the review of #838.
+Fixed (this PR): the record is read before the answer starts. When it is gone, the command goes on as for an article that was not found. With the SQLite store an error at this read now gives 403; before, the connection was closed after the 224, 225 or 221.
+Test: `TestSQLiteReaderError` has the 403. The moment of a cancel cannot be hit from outside.
 
 ### D-775 dicmd debug with a label turns debugging off
 `DoCommand()` (`util/diablo.c`) had taken the rest of the line already when the code for `debug` asked for the next word. So it never saw the label.

@@ -927,6 +927,13 @@ NNPostBuffer(Connection *conn)
 	    if (haveFrom && errMsg == NULL)
 		errMsg = "441 More than one From header\r\n";
 	    haveFrom = 1;
+	    {
+		char *ptr = zallocStrTrim(&conn->co_MemPool, base + 5, l - 5);
+
+		if (*ptr == 0 && errMsg == NULL)	/* as good as none */
+		    errMsg = "441 Required \"From\" header is missing\r\n";
+		zfreeStr(&conn->co_MemPool, &ptr);
+	    }
 	} else if (HeaderCmp(base, "Approved", &errMsg) == 0) {
 	    haveApproved = 1;
 	} else if (HeaderCmp(base, "Newsgroups", &errMsg) == 0) {
@@ -1187,7 +1194,7 @@ NNPostBuffer(Connection *conn)
 
     if (haveNewsgroups == 0) {
 	errMsg = "441 Required \"Newsgroups\" header is missing\r\n";
-    } else if (badNgLine) {
+    } else if (badNgLine || *newsGrps2 == 0) {	/* or no name in it */
 	errMsg = "441 Invalid newsgroup(s) line\r\n";
     } else if (vs->vs_Rfc5537 &&
 	       (refused = PostReservedGroup(newsGrps2, controlPurpose, pointPurpose)) != NULL) {
