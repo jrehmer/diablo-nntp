@@ -1,8 +1,6 @@
 package e2e
 
 import (
-	"bytes"
-	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,40 +9,78 @@ import (
 	"testing"
 )
 
-// TestDexpireoverRewriteLargeData (D-774): the index has 32 bits for the place of a record in its
-// data file (D-251). dexpireover -R took the size of a larger file for a negative number, found
-// no record in it and removed the file. Its data files are left alone now, with exit status 1.
+// TestDexpireoverRewriteLargeData (D-774): dexpireover -R took the size of a data file of 2 GiB or
+// more for a negative number, found no record in it and removed the file. It copies the records
+// that the index can name (below 2 GiB, D-251).
 func TestDexpireoverRewriteLargeData(t *testing.T) {
-	s, home, rec, _ := rewriteFixture(t)
+	s, home, _, found := rewriteFixture(t)
 	data := filepath.Join(home, "e2e", "d.0.e2e.test")
-	const size = 1<<31 + 1<<20
-	if err := os.Truncate(data, size); err != nil { // sparse
+	if err := os.Truncate(data, 1<<31+1<<20); err != nil { // sparse
 		t.Skipf("no file of 2 GB here: %v", err)
 	}
 	out, err := s.TryRun("dexpireover", "-R", "-v")
-	if !rewriteExit1(err) || !strings.Contains(out, "is larger than 2 GB, group e2e.test not rewritten") {
-		t.Errorf("dexpireover -R with a data file over 2 GB: %v, want exit status 1 and a message\n%s", err, out)
-	}
-	if st, err := os.Stat(data); err != nil || st.Size() != size {
-		t.Fatalf("the data file is not the old one: %v, %v", st, err)
-	}
-	ix, err := os.ReadFile(filepath.Join(home, "e2e", "o.0.e2e.test"))
 	if err != nil {
-		t.Fatal(err)
+		t.Errorf("dexpireover -R with a data file over 2 GB: %v\n%s", err, out)
 	}
-	o := binary.NativeEndian
-	slot := ix[int(o.Uint32(ix[8:]))+(1%int(o.Uint32(ix[12:])))*32:]
-	if o.Uint32(slot) != 1 {
-		t.Fatalf("article 1 is not in the index any more")
+	if st, err := os.Stat(data); err != nil || st.Size() > 1<<20 {
+		t.Fatalf("the data file is not packed: %v, %v\n%s", st, err, out)
 	}
-	f, err := os.Open(data)
-	if err != nil {
-		t.Fatal(err)
+	if ok, why := found(); !ok || why != "record at offset 0" {
+		t.Errorf("after the run: %s, want the record at offset 0\n%s", why, out)
 	}
-	defer f.Close()
-	got := make([]byte, len(rec))
-	if _, err := f.ReadAt(got, int64(o.Uint32(slot[4:]))); err != nil || !bytes.Equal(got, rec) {
-		t.Errorf("the index does not point to the record any more (%v)", err)
+}
+
+// bigDataSource says that the next record of a new data file goes to 2 GiB - 16.
+const bigDataSource = `#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <fcntl.h>
+/*FDPATH*/
+static int
+big(int fd, off_t off, int whence)
+{
+    char path[4096];
+
+    if (off != 0 || whence != SEEK_CUR)
+	return 0;
+    fdpath(fd, path, sizeof(path));
+    return strstr(path, "/.d.0.") != NULL;
+}
+
+off_t
+lseek(int fd, off_t off, int whence)
+{
+    off_t (*real)(int, off_t, int) = (off_t (*)(int, off_t, int))dlsym(RTLD_NEXT, "lseek");
+
+    return big(fd, off, whence) ? 0x7FFFFFF0 : real(fd, off, whence);
+}
+
+#ifndef __sun	/* 64-bit illumos names lseek64 lseek */
+off_t
+lseek64(int fd, off_t off, int whence)
+{
+    off_t (*real)(int, off_t, int) = (off_t (*)(int, off_t, int))dlsym(RTLD_NEXT, "lseek64");
+
+    return big(fd, off, whence) ? 0x7FFFFFF0 : real(fd, off, whence);
+}
+#endif
+`
+
+// TestDexpireoverRewriteMakesLargeData (D-774): a larger "e" in dexpire.ctl can put so many records
+// into one new data file that it passes 2 GiB. The index then got negative places, without a
+// message. The group keeps its files now, with exit status 1.
+func TestDexpireoverRewriteMakesLargeData(t *testing.T) {
+	s, _, _, found := rewriteFixture(t)
+	s.Env = append(s.Env, lockFaultEnv(preloadShim(t, "bigdata", bigDataSource)))
+	out, err := s.TryRun("dexpireover", "-R", "-v")
+	if !rewriteExit1(err) || !strings.Contains(out, "the new data file of e2e.test would be larger than 2 GB") {
+		t.Errorf("dexpireover -R: %v, want exit status 1 and a message\n%s", err, out)
+	}
+	if ok, why := found(); !ok || why != "record at offset 10" {
+		t.Errorf("after the run: %s, want the record where it was, at offset 10", why)
 	}
 }
 

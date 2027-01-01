@@ -216,7 +216,7 @@ void ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs);
 void ExpireBySpool(Group *group, int fd, OverHead *oh);
 void ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs);
 int RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldDataEntries, int newDataEntries, int *fdl);
-int rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverArt *oa, OverArt *ob, const char *dirPath, int oldDataEntriesMask, int newDataEntriesMask, artno_t artNo);
+int rewriteDataFile(Group *group, const char *cacheBase, off_t cacheSize, const OverArt *oa, OverArt *ob, const char *dirPath, int oldDataEntriesMask, int newDataEntriesMask, artno_t artNo);
 int ResizeGroup(Group *group, int fd, OverHead *oh, int maxArts, int OldDataEntries, int *fdl, int *rewriteFd);
 static int rangeHasRecords(const OverArt *oa, long long n, artno_t base, int entries, artno_t startNo, artno_t endNo);
 static int rangeHasData(const OverArt *oa, long long n, artno_t base, int entries, artno_t startNo, artno_t endNo);
@@ -4238,7 +4238,7 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 
     {
 	const char *cacheBase = NULL;
-	int cacheSize = 0;
+	off_t cacheSize = 0;
 	artno_t cacheArtBase = -1;
 	ReceiptScan scan = RECEIPT_SCAN(group, oh);
 
@@ -4287,11 +4287,10 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 		    printf("Opening: %s\n", path);
 		/*
 		 * A source that is there but cannot be read (open, stat,
-		 * map or unpack fails, or it is too large) stops the
-		 * group, like a failure to write: its records would be
-		 * left out and the original removed.  Only a data. file
-		 * that does not exist (ENOENT, plain and .gz) is a range
-		 * without data.
+		 * map or unpack fails) stops the group, like a failure to
+		 * write: its records would be left out and the original
+		 * removed.  Only a data. file that does not exist (ENOENT,
+		 * plain and .gz) is a range without data.
 		 */
 		cfd = dataOpen(path);
 		if (cfd < 0 && errno != ENOENT) {
@@ -4300,11 +4299,6 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 		} else if (cfd >= 0) {
 		    if (fstat(cfd, &st) != 0) {
 			printf("Unable to stat %s: %s\n", path, strerror(errno));
-			ok = 0;
-		    } else if (st.st_size > 0x7FFFFFFF) {
-			/* the index has 32 bits for the place in the file (D-251) */
-			printf("%s is larger than 2 GB, group %s not rewritten\n",
-						path, group->gr_GroupName);
 			ok = 0;
 		    } else if (st.st_size > 0) {
 			cacheBase = xmap(NULL, st.st_size, PROT_READ, MAP_SHARED, cfd, 0);
@@ -4694,7 +4688,7 @@ rangeHasRecords(const OverArt *oa, long long n, artno_t base, int entries, artno
  */
 
 int
-rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverArt *oa, OverArt *ob, const char *dirPath, int oldDataEntriesMask, int newDataEntriesMask, artno_t artNo)
+rewriteDataFile(Group *group, const char *cacheBase, off_t cacheSize, const OverArt *oa, OverArt *ob, const char *dirPath, int oldDataEntriesMask, int newDataEntriesMask, artno_t artNo)
 {
     artno_t oldArtBase, newArtBase;
     static FileCacheList *fc = NULL;
@@ -4771,13 +4765,22 @@ rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverAr
 	fc->fc_Fd >= 0 && 
 	oa->oa_SeekPos >= 0 &&
 	oa->oa_Bytes > 0 &&
-	oa->oa_SeekPos + oa->oa_Bytes < cacheSize &&
-	cacheBase[oa->oa_SeekPos + oa->oa_Bytes] == 0 && 	  /* guard */
+	(off_t)oa->oa_SeekPos + oa->oa_Bytes < cacheSize &&
+	cacheBase[(off_t)oa->oa_SeekPos + oa->oa_Bytes] == 0 && 	  /* guard */
 	(oa->oa_SeekPos == 0 || cacheBase[oa->oa_SeekPos-1] == 0) /* guard */
 
     ) {
+	off_t pos = lseek(fc->fc_Fd, 0L, 1);
+
+	/* the index has 32 bits for the place in the file (D-251) */
+	if (pos < 0 || pos + oa->oa_Bytes >= 0x7FFFFFFF) {
+	    printf("the new data file of %s would be larger than 2 GB (see 'e' in dexpire.ctl)\n",
+							group->gr_GroupName);
+	    failed = 1;
+	    return(-1);
+	}
 	*ob = *oa;
-	ob->oa_SeekPos = lseek(fc->fc_Fd, 0L, 1);
+	ob->oa_SeekPos = pos;
 	if (write(fc->fc_Fd, cacheBase + oa->oa_SeekPos, oa->oa_Bytes + 1) != oa->oa_Bytes + 1) {
 	    lseek(fc->fc_Fd, ob->oa_SeekPos, 0);
 	    if (ftruncate(fc->fc_Fd, ob->oa_SeekPos) < 0)
@@ -4803,7 +4806,7 @@ rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverAr
 	    ((cacheBase == NULL) ? "source-missing" :
 	    (fc->fc_Fd < 0) ? "dest-failure" :
 	    (oa->oa_Bytes <= 0) ? "source-bounds1" :
-	    (oa->oa_SeekPos + oa->oa_Bytes >= cacheSize) ? "source-bounds2" :
+	    ((off_t)oa->oa_SeekPos + oa->oa_Bytes >= cacheSize) ? "source-bounds2" :
 	    "source-corrupt")
 	);
 	ob->oa_ArtNo = -2;
@@ -4816,7 +4819,7 @@ rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverAr
 	    ((cacheBase == NULL) ? "source-missing" :
 	    (fc->fc_Fd < 0) ? "dest-failure" :
 	    (oa->oa_Bytes <= 0) ? "source-bounds1" :
-	    (oa->oa_SeekPos + oa->oa_Bytes >= cacheSize) ? "source-bounds2" :
+	    ((off_t)oa->oa_SeekPos + oa->oa_Bytes >= cacheSize) ? "source-bounds2" :
 	    "source-corrupt")
 	);
     }

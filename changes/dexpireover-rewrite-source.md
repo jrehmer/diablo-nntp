@@ -1,2 +1,2 @@
 - dexpireover -R: unpacks compressed data files in memory; a full `/tmp` ended the run (D-773).
-- dexpireover -R: does not rewrite the data files of a group that has one over 2 GB, and exits 1; the articles of that file were dropped from the overview (D-774).
+- dexpireover -R: keeps the articles of a data file over 2 GB, they were dropped from the overview; and does not make such a file itself, with a message and exit status 1 (D-774).
