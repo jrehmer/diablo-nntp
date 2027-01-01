@@ -543,6 +543,11 @@ func TestHistoryLostRecords(t *testing.T) {
 				wantOffer(t, p, id, 435)
 			}
 			p.ExpectCmd(205, "QUIT")
+			for _, id := range ids { // on the disk, not only in the cache of the last articles
+				if _, ok := histExp(t, s, filepath.Join(s.Dir, "dhistory"), id); !ok {
+					t.Errorf("%s is not in the history", id)
+				}
+			}
 		})
 	}
 }
