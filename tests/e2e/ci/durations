@@ -1845,6 +1845,7 @@ TestDnewslinkStatOptionUnknown 0.00
 TestDnewslinkWriteTimeoutWithAnswers 5.00
 TestDnocemCtlReadError 0.05
 TestDnocemFeeder 0.06
+TestDnocemFeederWaits 0.60
 TestDnocemGpgvGoodsigExitNonzero 0.05
 TestDnocemIssuerName 0.11
 TestDnocemIssuerUid 0.26
