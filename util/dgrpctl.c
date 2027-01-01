@@ -1036,7 +1036,7 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
      */
     while (err == 0 && (buf = ReadWholeLine(f)) != NULL) {
 	if (ferror(f))
-	    err = errno;
+	    err = errno ? errno : EIO;
 	if (nLines == maxLines) {
 	    char **nl;
 
@@ -1052,7 +1052,7 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
     }
     /* ReadWholeLine() also returns NULL without memory: not at the end then */
     if (err == 0 && (ferror(f) || !feof(f)))
-	err = errno;
+	err = errno ? errno : EIO;
     if (err != 0) {
 	printf(">> checkgroups: cannot read %s: %s, nothing changed\n",
 						filename, strerror(err));
