@@ -3889,13 +3889,13 @@ Test: `TestReaderPostEmptyHeader` (`tests/e2e/reader_small_fixes_test.go`).
 
 ### D-771 ignoreauthinfo is taken from an access line that did not apply
 `DnsTest()` (`dreaderd/dns.c`) sets the readerdef of each line of `dreader.access` that has the client's address. After the last line it asked that readerdef for `ignoreauthinfo`, also when the auth of its line did not fit and an earlier line was the one that applies.
-Triggering input: two lines with the same address, one of them with an auth, and a login that does not fit this auth. Who: a reader that logs in. Effect: when the line that applies has `ignoreauthinfo`, 481 in place of 281; when only the later line has it, 281 for a wrong password. The rights are those of the line that applies each time, so nobody gets more than without a login. Crash: none.
+Triggering input: two lines with the same address, one of them with an auth, and a login that does not fit this auth. Who: a reader that logs in. Effect: when the line that applies has `ignoreauthinfo`, 481 in place of 281; when only the later line has it, 281 for a wrong password. Crash: none.
 Fixed (this PR): the option of the line that applies is kept, as its readerdef is.
 Test: `TestAccessIgnoreAuthInfoLine` (`tests/e2e/reader_small_fixes_test.go`).
 
 ### D-772 430 in the middle of a list when the article goes away
 `OVER`, `XOVER`, `HDR`, `XHDR`, `XPAT` and `XZVER` with a Message-ID looked the article up, sent 221, 224 or 225, and only then read its overview record (`dreaderd/xover.c`). When the record was gone by then, the line `430 No such article` came inside the list, and the list had no end.
-Triggering input: a cancel or an expiry between the two steps. Who: nobody on purpose; the time between is very short. Effect: that client waits for the end of the list, until it or the server gives up. Crash: none. By reading, not seen.
+Triggering input: a cancel or an expiry between the two steps. Who: nobody on purpose; the time between is very short. Effect: that client waits for the end of the list, until it or the server gives up. Crash: none. Shown by runs of jrehmer in the review of #838.
 Fixed (this PR): the record is read before the answer starts. When it is gone, the command goes on as for an article that was not found. With the SQLite store an error at this read now gives 403; before, the connection was closed after the 224, 225 or 221.
 Test: `TestSQLiteReaderError` has the 403. The moment of a cancel cannot be hit from outside.
 
