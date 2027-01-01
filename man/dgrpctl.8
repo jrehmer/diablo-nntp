@@ -188,28 +188,21 @@ example, a compressed block), it reports the record without a number.
 .SH WILDMAT PATTERNS
 Similar to those found in the \fBfind\fR(1) command.  Patterns are
 anchored to the beginning and end of each item that is to be compared.
-Five special pattern matching characters allow for none or more characters
-to be matched with certain or any values.  The special characters are:
+Two special pattern matching characters allow for none or more characters
+to be matched with any values.  The special characters are:
 .P
 .in +0.5i
 .ti -0.5i
 *	Matches zero or more characters at this position.
 .ti -0.5i
 ?	Matches a single character at this position.
-.ti -0.5i
-[]	One or more sets or ranges of characters may be described that will
-match a single character in this position.  \fB[a-cXYZA-Cq0-3]\fR will
-match any of the characters a, b, c, X, Y, Z, A, B, C, q, 0, 1, 2,
-and 3 in this position.  [] must appear in pairs.
-.ti -0.5i
-^	In front of a range of characters matches all but the
-specified characters or ranges of characters.  \fB^[A-Z]\fR will match
-any character except the upper-case letters A through Z.
-.ti -0.5i
-\\	Means the following character is to be matched literally.  So
-\fB\\?\fR means the question-mark character must be found in
-the indicated position.
 .in -0.5i
+.P
+Any other character matches only itself, also [ ] ^ \e ! and the comma.
+dgrpctl takes one pattern.
+For \fBLIST ACTIVE\fR, \fBLIST NEWSGROUPS\fR and \fBLIST ACTIVE.TIMES\fR,
+dreaderd takes several patterns with commas between them, and a ! before
+a pattern excludes groups.
 .P
 The \fIwildmat\fR pattern is accepted by a NNTP/NNRP server in the
 \fBLIST\fR, \fBLIST ACTIVE\fR, \fBLIST NEWSGROUPS\fR, in any other
@@ -217,7 +210,7 @@ The \fIwildmat\fR pattern is accepted by a NNTP/NNRP server in the
 \fBXPAT\fR command.
 .P
 Additional information on the \fIwildmat\fR format can be found in
-\fBRFC 2980, section 3.3.\fR
+\fBRFC 3977, section 4.\fR
 
 .PP
 .B \-s
