@@ -1807,9 +1807,9 @@ dumpNodeTable(void)
  *   one as well.  When they are not, too little is removed in this pass.
  *   Each pass asks again and adds only what it has removed itself, and there
  *   is another pass after each one that has removed something from them (see
- *   allclean in cleanupDirectories()).  With -O the run can end before that: the rest
- *   is then left to the next run.  -n makes one pass only, and can tell too
- *   few.
+ *   allclean in cleanupDirectories()).  With -O the run can end before that:
+ *   the rest is then left to the next run.  -n makes one pass only, and can
+ *   tell too few.
  */
 static int
 sameFreeSpace(const char *known, const char *path)
