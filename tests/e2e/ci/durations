@@ -1762,6 +1762,10 @@ TestCancelLockEachCopy 0.26
 TestCancelLockEachCopyXref 0.20
 TestCheckgroupsMaxcheckgroupsLeftover 0.02
 TestControlCRLFBlankLineIndentedBody 0.24
+TestControlLogEndCheckgroups 0.54
+TestControlLogEndMail 1.12
+TestControlLogEndOthers 0.29
+TestControlLogEndSigned 0.10
 TestControlLongHeaderLine 0.13
 TestControlSignedHeadersActedOn 0.13
 TestControlSignedIndentedBody 0.07
