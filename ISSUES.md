@@ -3947,8 +3947,8 @@ Test: `TestSQLiteReaderError` has the 403. The moment of a cancel cannot be hit 
 
 ### D-782 dexpire ends with 0 when the history cannot be read or written
 `updateHistory()` (`util/dexpire.c:1687-1702` at main 7db8d45a3) reports a failed write of an expired mark, and a history that cannot be read to its end, and goes on. The exit status stayed 0.
-Triggering input: a disk or network file system with errors, or a full ZFS dataset (D-769). Who: nobody on purpose. Effect: articles that are gone from the spool stay valid in the history, and a cron job does not see it. Crash: none. Effort: S.
-Fixed (this PR): exit status 1 in both cases, as Jesse decided. `adm/hourly.expire` passes it on. All other problems that dexpire reports and goes on from stay at 0, as dexpire(8) says.
+Triggering input: a disk or network file system with errors, or a full one where a write in place needs room (ZFS). Who: nobody on purpose. Effect: articles that are gone from the spool stay valid in the history, and a cron job does not see it. Crash: none. Effort: S.
+Fixed (this PR): exit status 1 in both cases, as Jesse decided, also when only `close()` reports the failed write. `adm/hourly.expire` passes it on. The other cases with status 1 are in dexpire(8); any other problem that dexpire reports and goes on from stays at 0.
 Tests: `TestDexpireHistoryWriteFails`, `TestHistoryBadPage`.
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran

@@ -231,6 +231,7 @@ and when DExpire could not read the history to its end or could not write
 to it.
 Articles that are gone from the spool may then still be valid in the
 history; a later run with \-h1 marks them expired.
+After such an error with \-u, run it again with \-u.
 Otherwise it is 0,
 also when DExpire has reported a problem and gone on.
 .PP

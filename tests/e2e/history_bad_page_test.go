@@ -211,5 +211,10 @@ func TestDexpireHistoryWriteFails(t *testing.T) {
 		if bytes.Equal(after, before) != fault {
 			t.Errorf("fault %v: history changed: %v", fault, !bytes.Equal(after, before))
 		}
+		for _, r := range tableRecords {
+			if exp, ok := histExp(t, s, hist, r.id); !ok || (exp&0x4000 == 0) != fault {
+				t.Errorf("fault %v: record %s: found %v, ex=%d", fault, r.id, ok, exp)
+			}
+		}
 	}
 }

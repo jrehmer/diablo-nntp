@@ -524,8 +524,11 @@ CleanAllSpools(void)
 	printf("DExpire history file will not be updated\n");
     }
 
-    if (HistoryUpdateOpt != 0 || UnexpireOpt)
-	close(HistoryFd);
+    /* a network file system can report a failed write only here */
+    if ((HistoryUpdateOpt != 0 || UnexpireOpt) && close(HistoryFd) < 0) {
+	fprintf(stderr, "history write failed: %s\n", strerror(errno));
+	ExitStatus = 1;
+    }
 
     /*
      * Cleanup all the allocated space
