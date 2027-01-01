@@ -15,7 +15,7 @@ import (
 // show that it is whole too: its last line that is not blank must be a "." line (LF, CR LF or no
 // line end; empty lines and lines of blanks after it do not matter), and it must have been read
 // to its end without an error. Otherwise a note is printed, nothing is deleted, and the creates
-// and updates go on; the exit status is 0.
+// and updates go on; the exit status is 1 (D-351).
 // The whole file is read in every case, as before, and a "." line is no group: a "." in the
 // middle does not end the read (without -D nothing differs from main), but any line that is not
 // blank after it means the file does not end there, so with -D nothing is deleted. A "." in the
@@ -66,8 +66,13 @@ func TestDsyncgroupsFileDelete(t *testing.T) {
 		}
 		a := append([]string{"-G", list, "-f", db}, args...)
 		out, err := s.TryRun("dsyncgroups", a...)
-		if err != nil {
-			t.Fatalf("dsyncgroups %v: %v\n%s", a, err, out)
+		// 1 when a line was skipped or -D was not done (D-351)
+		want := 0
+		if strings.Contains(out, "not deleting groups") || strings.Contains(out, "skipping") {
+			want = 1
+		}
+		if got := exitCode(t, out, err); got != want {
+			t.Fatalf("dsyncgroups %v: exit status %d, want %d\n%s", a, got, want, out)
 		}
 		return out
 	}

@@ -56,6 +56,7 @@ int SyncDeleteOpt = 0;	/* delete local info not present on remote	*/
 int ListLinesDropped = 0; /* overlong or malformed list lines	*/
 int GFileNoDot = 0;	/* the -G file's last non-blank line is no "." (D-328) */
 int GFileReadErr = 0;	/* errno of a read error on the -G file (D-328)	*/
+static int Refused = 0;	/* something was refused: exit status 1 (D-351)	*/
 int SyncGroupsOpt = 0;	/* synchronize newsgroup names 			*/
 int SyncDescrOpt = 0;	/* synchronize newsgroup descriptions		*/
 int SyncModStatusOpt = 0; /* synchronize newsgroup moderation status	*/
@@ -997,11 +998,13 @@ main(int ac, char **av)
 	    printf("-G file %s: read error (%s): not deleting groups (-D)\n",
 		grpfile, strerror(GFileReadErr));
 	    SyncDeleteOpt = 0;
+	    Refused = 1;
 	}
 	if (SyncDeleteOpt && GFileNoDot) {
 	    printf("-G file %s has no \".\" line at its end: not deleting groups (-D)\n",
 		grpfile);
 	    SyncDeleteOpt = 0;
+	    Refused = 1;
 	}
 
 	/*
@@ -1015,6 +1018,7 @@ main(int ac, char **av)
 	    printf("%d list lines were skipped: not deleting groups (-D)\n",
 		ListLinesDropped);
 	    SyncDeleteOpt = 0;
+	    Refused = 1;
 	}
 
 	for (i = 0; i < GHSIZE; ++i) {
@@ -1060,6 +1064,7 @@ main(int ac, char **av)
 			/* the reader layout cannot name its files (D-334) */
 			if (why != NULL) {
 			    printf("Not creating %s: %s\n", group->gr_GroupName, why);
+			    Refused = 1;
 			    continue;
 			}
 			printf("Creating %s", group->gr_GroupName);
@@ -1118,7 +1123,11 @@ main(int ac, char **av)
 	}
     }
 
-    return(0);
+    /*
+     * 1 when a list line was skipped, a group was not created or not given
+     * a number, or -D was not done (D-351).
+     */
+    return((Refused || ListLinesDropped) ? 1 : 0);
 }
 
 void
@@ -1257,6 +1266,7 @@ EnterGroup(int pass, const char *groupName, artno_t begNo, artno_t endNo, artno_
 	 * is, -D included.
 	 */
 	printf("Article number out of range - skipping : %s\n", groupName);
+	Refused = 1;
 	if (pass == 1 && group == NULL) {
 	    *pgroup = group = calloc(sizeof(Group) + strlen(groupName) + 1, 1);
 	    group->gr_State = GRF_BADNUM;
@@ -1314,6 +1324,7 @@ EnterGroup(int pass, const char *groupName, artno_t begNo, artno_t endNo, artno_
 		    if (nv < 0 || nv > DSYNC_ARTNO_MAX) {
 			/* -n took it out of range: refused as such a remote number */
 			printf("Article number out of range - skipping NX : %s\n", groupName);
+			Refused = 1;
 			group->gr_SynDiff = 0;
 		    } else {
 			group->gr_SynNo = nv;
@@ -1353,6 +1364,7 @@ EnterGroup(int pass, const char *groupName, artno_t begNo, artno_t endNo, artno_
 		    if (nv < 0 || nv > DSYNC_ARTNO_MAX) {
 			/* -n took it out of range: refused as such a remote number */
 			printf("Article number out of range - skipping NE : %s\n", groupName);
+			Refused = 1;
 			group->gr_EndDiff = 0;
 		    } else {
 			group->gr_EndNo = nv;
