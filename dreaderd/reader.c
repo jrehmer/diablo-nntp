@@ -303,6 +303,8 @@ ReaderTask(int fd, const char *id)
 
 	if (TerminatePending)
 	    NextTimeout(&tv, 50);
+	else if (YieldOverCache())
+	    NextTimeout(&tv, 100);	/* dexpireover waits for groups */
 	else if (RTStatusPending() || InitialPending)
 	    NextTimeout(&tv, 1000);	/* readerinitialtimeout: see below */
 	else
@@ -1694,6 +1696,32 @@ NNCommand2(Connection *conn)
      */
     if (conn->co_TMBuf.mh_Bytes > (256*1024) && !conn->co_TMBuf.mh_WError)
 	return;
+
+    /*
+     * An article or a list still to be written goes out before the next
+     * command is read, if the readerdef does not have one ratelimit for all
+     * commands: MBFlush() limits all that waits by the type of the command
+     * that runs, so the next one would change the limit of these bytes.
+     * Replies of the class "other" (DRBC_NONE) hold nothing up: status
+     * lines, but also the text of HELP and CAPABILITIES.
+     */
+    if (conn->co_ByteCountType != DRBC_NONE && conn->co_TMBuf.mh_MBuf != NULL &&
+	    !conn->co_TMBuf.mh_WError) {
+	int i;
+
+	for (i = 1; i < DRBC_XXXX; ++i) {
+	    if (conn->co_Auth.dr_ReaderDef->rd_RateLimit[i] !=
+				conn->co_Auth.dr_ReaderDef->rd_RateLimit[0]) {
+		/*
+		 * Set when this readerdef had one limit, before a new
+		 * dreader.access: select() would return for each command
+		 * that waits.  MBReadLine() sets it again.
+		 */
+		FD_CLR(conn->co_Desc->d_Fd, &RFds);
+		return;
+	    }
+	}
+    }
 
     /*
      * get command.  The connection can stay open for days: it does not keep

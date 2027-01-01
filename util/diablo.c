@@ -32,6 +32,7 @@
 
 #include "defs.h"
 #include <poll.h>	/* lib/defs.h includes it only when USE_POLL is set */
+#include <sys/resource.h>	/* getrlimit() */
 
 #if NEED_TERMIOS
 #include <sys/termios.h>
@@ -95,6 +96,7 @@ void DoSession(int fd, int count);
 void LogSession(void);
 void LogSession2(void);
 void DoCommand(int ufd);
+static void DumpHistEnded(int status);
 void DoFeedNotify(FILE *fo, char *info);
 void DoListNotify(FILE *fo, char *l);
 void DoStats(FILE *fo, int dt, int raw);
@@ -187,6 +189,7 @@ int	ReadOnlyCxn = 0;		/* Read-only client connection */
 int	ReadOnlyMode = 0;		/* Server switched to RO mode */
 pid_t	HostCachePid = 0;
 int	HostCacheFailed = 0;	/* exit status of the last rebuild */
+static pid_t DumpHistPid = 0;	/* runs "dicmd dumphist" */
 time_t	SpoolAllocTime = 0;
 
 FILE	*PathFd = NULL;
@@ -507,7 +510,9 @@ Kill(pid_t pid, int sig)
  * LoadArticle()'s buffer, kept from one article to the next: a feeder
  * child has one connection.  NULL: none kept.
  */
+#define ARTICLE_BUFFER_LIMIT (1024 * 1024)
 static Buffer *ArticleBuffer;
+static int NextArticleSize;
 
 /*
  * A feeder child's session socket, for sigHup() (-1: none), the request to
@@ -717,6 +722,28 @@ StartFailed(const char *ctl, ...)
     va_end(va);
     (void)BecomeNews();
     NotStarted(why);
+}
+
+/*
+ * RaiseDescriptorLimit() - raise the soft RLIMIT_NOFILE up to the hard limit,
+ * as dreaderd does (DnsQInitLimits()), but not past MAXFDS (at most
+ * FD_SETSIZE): the master select()s on a pipe from each session (D-747).
+ * RLIM_INFINITY is larger than any number.
+ */
+static void
+RaiseDescriptorLimit(void)
+{
+    struct rlimit rl;
+    rlim_t old;
+
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0 ||
+		rl.rlim_cur >= (rlim_t)MAXFDS || rl.rlim_cur >= rl.rlim_max)
+	return;
+    old = rl.rlim_cur;
+    rl.rlim_cur = rl.rlim_max < (rlim_t)MAXFDS ? rl.rlim_max : (rlim_t)MAXFDS;
+    if (setrlimit(RLIMIT_NOFILE, &rl) == 0)
+	logit(LOG_NOTICE, "raised the descriptor limit from %lu to %lu",
+	    (unsigned long)old, (unsigned long)rl.rlim_cur);
 }
 
 void
@@ -954,6 +981,8 @@ DiabloServer(int lfd)
 	    NotStarted(err);	/* no second try: it would hide this reason */
     }
 
+    RaiseDescriptorLimit();
+
     if (DOpts.FeederBindHost != NULL &&
 				strchr(DOpts.FeederBindHost, ':') != NULL)
 	logit(LOG_INFO, "Listening on [%s]:%s",
@@ -1063,10 +1092,35 @@ DiabloServer(int lfd)
     if (NewsFeedFailed)
 	StartFailed("dnewsfeeds, or a file it includes, cannot be read");
 
+    /*
+     * Nor with a diablo.hosts that is there and cannot be read: the old
+     * host cache may let in a peer that was taken out of it.  Only a
+     * diablo that runs already goes on with that cache.
+     */
+    {
+	const char *path = PatLibExpand(DiabloHostsPat);
+	struct stat st;
+
+	/* not a FIFO: it is for the rebuild, and we would wait for a writer */
+	if (stat(path, &st) < 0 || !S_ISFIFO(st.st_mode)) {
+	    FILE *fi = fopen(path, "r");
+	    char line[256];
+
+	    /* to its end: an error behind the first block counts too */
+	    while (fi != NULL && fgets(line, sizeof(line), fi) != NULL)
+		;
+	    if (fi == NULL ? errno != ENOENT : ferror(fi))
+		StartFailed("diablo.hosts cannot be read: %s", strerror(errno));
+	    if (fi != NULL)
+		fclose(fi);
+	}
+    }
+
     {
 	struct stat st;
 
-	HostCachePid = LoadHostAccess(time(NULL), 1, DOpts.HostCacheRebuildTime, lfd, ufd);
+	HostCachePid = LoadHostAccess(time(NULL), 1,
+			DOpts.HostCacheRebuildTime, lfd, ufd, &RFds);
 	if (stat(PatDbExpand(DHostsCachePat), &st) < 0) {
 	    int status = -1;	/* no child, or its status is not known */
 
@@ -1074,8 +1128,10 @@ DiabloServer(int lfd)
 	    while (HostCachePid > 0 &&
 			waitpid(HostCachePid, &status, 0) < 0 && errno == EINTR)
 		;
-	    if (status != 0)
+	    if (status != 0 && !(WIFEXITED(status) &&
+				WEXITSTATUS(status) == HOSTCACHE_BUSY))
 		StartFailed("no host cache, and it cannot be made");
+	    HostCacheFailed = status;
 	    HostCachePid = 0;	/* reaped here; let the main loop rebuild again */
 	    /* if not, another process makes it now; the main loop looks again */
 	    if (stat(PatDbExpand(DHostsCachePat), &st) == 0)
@@ -1092,12 +1148,16 @@ DiabloServer(int lfd)
      * Main Loop
      */
 
-    while (NumForks || Exiting == 0) {
+    /* an exit waits for a dumphist too: a shutdown may count on its copy */
+    while (NumForks || DumpHistPid || Exiting == 0) {
 	fd_set rfds = RFds;
 	int i;
 	int n;
 	struct timeval tv = { 5, 0 };
 	time_t t;
+
+	if (DumpHistPid && (Exiting || PausedCount))
+	    tv.tv_sec = 1;	/* its end does not wake select() */
 
 	/*
 	 * A pipe DoPipe() left with lines in its buffer: select() cannot
@@ -1112,7 +1172,9 @@ DiabloServer(int lfd)
 	    }
 	}
 
-	if ((ReadOnlyMode || PausedCount) && (NumForks == ReadOnlyCount)) {
+	/* after a pause the history is free: a dumphist still reads it */
+	if ((ReadOnlyMode || PausedCount) && NumForks == ReadOnlyCount &&
+				    !(PausedCount && DumpHistPid)) {
 	    FinishRetain(RET_PAUSE);
 	}
 
@@ -1128,7 +1190,7 @@ DiabloServer(int lfd)
 	if (HostCachePid == 0)
 	    HostCachePid = LoadHostAccess(t, 0,
 		(HostCacheFailed && DOpts.HostCacheRebuildTime > 60) ?
-					60 : DOpts.HostCacheRebuildTime, lfd, ufd);
+					60 : DOpts.HostCacheRebuildTime, lfd, ufd, &RFds);
 
 	n = select(MaxFds, &rfds, NULL, NULL, &tv);
 
@@ -1173,6 +1235,10 @@ DiabloServer(int lfd)
 		if (pid == HostCachePid) {
 		    HostCachePid = 0;
 		    HostCacheFailed = status;
+		    continue;
+		}
+		if (pid == DumpHistPid) {
+		    DumpHistEnded(status);
 		    continue;
 		}
 
@@ -1571,6 +1637,14 @@ DoAccept(int lfd)
 		closelog();
 		CloseRetain();
 
+		/*
+		 * Not left to the loop below: MaxFds is raised for this pipe
+		 * only after the fork.  A session that keeps the read end
+		 * gets no error from FeedAdd() when the master is gone, and
+		 * takes articles that reach no queue file.
+		 */
+		close(fds[0]);
+
 		for (i = 0; i < MaxFds; ++i) {
 		    if (i > 2 && i != fds[1] && i != fd && i != ZoneFd && i != BodyFilterFd && i != NphFilterFd) {
 			if (PipeAry[i] != NULL) {
@@ -1673,7 +1747,8 @@ authenticate:
 
 		delaylen = FeedInDelay(HLabel);
 
-		if((curtime - dt) < delaylen) {
+		/* curtime < dt: the clock was set back since the start */
+		if (curtime >= dt && (curtime - dt) < delaylen) {
 			FILE *fo = fdopen(fd, "w");
 
 			if (DOpts.DisplayAdminVersion && DOpts.NewsAdmin != NULL)
@@ -1912,6 +1987,11 @@ DoPipe(int fd)
 		WritePath(npath);
 		WriteArtLog(npath, bytes, artType, nglist);
 	    }
+	} else if (strcmp(s1, "TESTED") == 0) {
+	    char *n = strtok(NULL, "\t\n");
+
+	    if (n != NULL)
+		TtlStats.ArtsTested += strtod(n, NULL);
 	} else if (strncmp(s1, "FLUSH", 5) == 0) {
 	    flushFeeds(0);
 	}
@@ -2018,7 +2098,7 @@ writeFeedOut(const char *label, const char *file, const char *msgid, const char 
 	    }
 #endif
 	} else {
-	    logit(LOG_ERR, "Unable to open/create dqueue entry for %s (%s)",
+	    logit(LOG_ERR, "Unable to open/create dqueue entry for %s (%s), its articles are lost for this feed until the next flush",
 							label, strerror(errno));
 	}
 	fe->fe_Next = FeBase;
@@ -2504,7 +2584,6 @@ DoSession(int fd, int count)
 	    const char *msgid = MsgId(msgarg, &msgidbuf);
 	    int pre = 0;
 
-	    TtlStats.ArtsTested += 1.0;
 	    DoArtStats(STATS_OFFERED, STATS_IHAVE, 0);
 
 	    /*
@@ -2552,6 +2631,8 @@ DoSession(int fd, int count)
 #endif  /* DO_PCOMMIT_POSTCACHE */
 #if USE_OFFER_FILTER
 	    } else if (OfferIsFiltered(HLabel, msgid)) {
+		/* reserved just above: give it free for the other connections */
+		(void)PreCommit(msgid, PC_DELCOMM);
 		xfprintf(fo, "435 %s Unwanted\r\n", ReplyEcho(msgidbuf));
 		DoArtStats(STATS_REFUSED, STATS_REF_BADMSGID, 0);
 #endif  /* USE_OFFER_FILTER */
@@ -2625,7 +2706,6 @@ DoSession(int fd, int count)
 	    const char *msgid = MsgId(msgarg, &msgidbuf);
 	    int pre = 0;
 
-	    TtlStats.ArtsTested += 1.0;
 	    DoArtStats(STATS_OFFERED, STATS_CHECK, 0);
 
 	    /*
@@ -2675,6 +2755,8 @@ DoSession(int fd, int count)
 #endif  /* DO_PCOMMIT_POSTCACHE */
 #if USE_OFFER_FILTER
 	    } else if (OfferIsFiltered(HLabel, msgid)) {
+		/* reserved just above: give it free for the other connections */
+		(void)PreCommit(msgid, PC_DELCOMM);
 		xfprintf(fo, "438 %s Unwanted\r\n", ReplyEcho(msgidbuf));
 		DoArtStats(STATS_REFUSED, STATS_REF_BADMSGID, 0);
 #endif  /* USE_OFFER_FILTER */
@@ -2711,7 +2793,6 @@ DoSession(int fd, int count)
 		alreadyResponded = 1;
 	    }
 	    if (!alreadyResponded) {
-		TtlStats.ArtsTested += 1.0;
 		DoArtStats(0, STATS_TAKETHIS, 0);
 		if (ArtHashIsFiltered(msgid)) {
 		    LogIncoming("%s - %s %s", HLabel, msgid, "IFILTER");
@@ -3251,6 +3332,7 @@ DoSession(int fd, int count)
     SessionFd = -1;		/* before the descriptor is closed */
     bclose(ArticleBuffer, 0);
     ArticleBuffer = NULL;
+    NextArticleSize = 0;
     bclose(bi, 1);
     fclose(fo);
     ArticleFileCloseAll();
@@ -3591,6 +3673,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 
     {
 	Buffer *buffer = NULL;
+	int nextSize = 0;
 	char *p;
 	int inHeader = 1;
 	int lastNl = 0;
@@ -3701,8 +3784,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	if (noWrite == 0) {
 	    buffer = ArticleBuffer;
 	    ArticleBuffer = NULL;
-	    if (buffer == NULL)
-		buffer = bopen(-1, DOpts.FeederBufferSize);
+	    if (buffer == NULL) {
+		buffer = bopen(-1, NextArticleSize ? NextArticleSize :
+						DOpts.FeederBufferSize);
+		NextArticleSize = 0;
+	    }
 	    if (buffer == NULL) {
 		logit(LOG_CRIT, "Unable to allocate memory buffer for incoming article");
 		LogSession();
@@ -4693,6 +4779,22 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		}
 		lseek(artFd, filePos, SEEK_SET);
 	    }
+	    /*
+	     * Look before the terminator can flush the extension. Allow
+	     * room for the buffer bookkeeping. If even the larger buffer
+	     * would need extending, use the configured size again.
+	     */
+	    if (buffer->bu_Data != buffer->bu_Buf && !headerOnly &&
+		    DOpts.WireFormat && !DOpts.FeederArtTypes &&
+		    DOpts.FeederBufferSize >= 128 * 1024 &&
+		    DOpts.FeederBufferSize < ARTICLE_BUFFER_LIMIT) {
+		/* Same capacity as bopen(): bu_Buf itself holds article data. */
+		int capacity = ARTICLE_BUFFER_LIMIT -
+		    (int)(offsetof(Buffer, bu_Buf[0]) + sizeof(int));
+
+		nextSize = bsize(buffer) < capacity
+		    ? ARTICLE_BUFFER_LIMIT : DOpts.FeederBufferSize;
+	    }
 	    bwrite(buffer, &z, 1);		/* terminator (sanity check) */
 	    bflush(buffer);
 	    if (DebugOpt > 1)
@@ -4717,6 +4819,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		DEBUGLOG(msgid, "PostDuplicate2");
 		SETREJECT("PostDuplicate2");
 	    } else if (artError & LAERR_ARTINCOMPL) {
+		/* our CHECK or IHAVE reservation, not another connection's */
+		(void)PreCommit(msgid, PC_DELCOMM);
 		DoArtStats(STATS_REJECTED, STATS_REJ_ARTINCOMPL, size);
 		DEBUGLOG(msgid, "ArtIncomplete");
 		SETREJECT("ArtIncomplete");
@@ -4899,7 +5003,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	     */
 	    bflush(buffer);
 	    if (retcode == RCOK && !zstore && !berror(buffer) &&
-				buffer->bu_BufSize <= 1024 * 1024) {
+				buffer->bu_BufSize <= ARTICLE_BUFFER_LIMIT) {
 		/* keep it, without the extension a larger article needed */
 		bclear(buffer);
 		bsetfd(buffer, -1);
@@ -4956,13 +5060,25 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	    }
 
 	    rhist = HistoryAdd(msgid, &h);
-	    (void)PreCommit(msgid, PC_POSTCOMM);
+	    /* postcommit only what the history has: it is refused for that */
+	    if (rhist == RCOK || rhist == RCALREADY)
+		(void)PreCommit(msgid, PC_POSTCOMM);
 
-	    if (artFd == -1) {
+	    if (artFd == -1 && rhist == RCOK) {
 		SETREJECT("DontStore");
 		LogIncoming("%s + %s %s", HLabel, msgid, rejBuf);
 	    } else if (rhist == RCOK) {
 		char cSize[20];
+
+		/*
+		 * Change size only after storage and history succeeded.
+		 * Allocate on the next write, leaving socket input alone.
+		 */
+		if (nextSize && ArticleBuffer && ArticleBuffer->bu_BufSize != nextSize) {
+		    bclose(ArticleBuffer, 0);
+		    ArticleBuffer = NULL;
+		    NextArticleSize = nextSize;
+		}
 
 		/*
 		 * Stored and in the history: a NoCeM notice is queued now.
@@ -4988,8 +5104,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 					headerOnly ? -1 : artLines,
 					tbSize, tbAlt, cSize) < 0) {
 		    /*
-		     * If we lose our pipe, exit immediately.
+		     * If we lose our pipe, exit immediately.  The article is
+		     * in the history: note the size, else the close can cut
+		     * it off.
 		     */
+		    ArticleFileSetSize(artFd);
 		    ArticleFileCloseAll();
 		    LogSession();
 		    ClosePathLog(1);
@@ -5414,6 +5533,15 @@ LogSession(void)
     time_t t = time(NULL);
     int32 dt = t - SessionMark;
     int32 nuse;
+    int tested = Stats.RecStats.Stats[STATS_IHAVE] +
+		    Stats.RecStats.Stats[STATS_CHECK] +
+		    Stats.RecStats.Stats[STATS_TAKETHIS];
+
+    /* the total is kept and printed by the master, not by this child */
+    if (FeedFo != NULL && tested > 0) {
+	fprintf(FeedFo, "TESTED\t%d\n", tested);
+	fflush(FeedFo);
+    }
 
     nuse = Stats.RecStats.Stats[STATS_CHECK] +
 					Stats.RecStats.Stats[STATS_IHAVE];
@@ -5469,7 +5597,7 @@ LogSession(void)
 		HAddr
     );
     if (Stats.RecStats.Stats[STATS_REJECTED] > 0)
-	logit(LOG_INFO, "%-20s rejstats rej=%d failsafe=%d misshdrs=%d tooold=%d grpfilt=%d intspamfilt=%d extspamfilt=%d incfilter=%d nospool=%d ioerr=%d notinactv=%d pathtab=%d ngtab=%d posdup=%d hdrerr=%d toosmall=%d incompl=%d nul=%d nobytes=%d proto=%d msgidmis=%d nohdrend=%d bighdr=%d barecr=%d err=%d addr=%s",
+	logit(LOG_INFO, "%-20s rejstats rej=%d failsafe=%d misshdrs=%d tooold=%d grpfilt=%d intspamfilt=%d extspamfilt=%d incfilter=%d nospool=%d ioerr=%d notinactv=%d pathtab=%d ngtab=%d posdup=%d hdrerr=%d toosmall=%d incompl=%d nul=%d nobytes=%d proto=%d msgidmis=%d nohdrend=%d bighdr=%d barecr=%d err=%d toobig=%d addr=%s",
 	HName,
 	Stats.RecStats.Stats[STATS_REJECTED],
 	Stats.RecStats.Stats[STATS_REJ_FAILSAFE],
@@ -5496,6 +5624,7 @@ LogSession(void)
 	Stats.RecStats.Stats[STATS_REJ_BIGHEADER],
 	Stats.RecStats.Stats[STATS_REJ_BARECR],
 	Stats.RecStats.Stats[STATS_REJ_ERR],
+	Stats.RecStats.Stats[STATS_REJ_TOOBIG],
 	HAddr
     );
     bzero(&Stats, sizeof(Stats));
@@ -5547,11 +5676,41 @@ DoStats(FILE *fo, int dt, int raw)
 
 #define DICMD_TIMEOUT	5	/* seconds to wait for a command */
 
+static void
+DumpHistEnded(int status)
+{
+    DumpHistPid = 0;
+    if (status != 0)
+	logit(LOG_ERR, "dumphist %s failed", PatDbExpand(DumpHistPat));
+}
+
+/*
+ * The child of "dicmd dumphist": the copy can take minutes, and the master
+ * must go on with its work meanwhile.  It keeps only the dicmd connection
+ * and ends the reply when the program is done, so dicmd returns then, as
+ * before.  Listen sockets and session pipes must not stay open here.  With
+ * DidFork set the master's signal handlers do nothing here, so the child
+ * waits for the program also when all processes named diablo get a SIGTERM.
+ */
+static void
+RunDumpHist(const char *prog, int cfd)
+{
+    int fd;
+    int r;
+
+    for (fd = 3; fd < MAXFDS; ++fd) {
+	if (fd != cfd)
+	    close(fd);
+    }
+    r = system(prog);
+    send(cfd, ".\n", 2, 0);
+    _exit(r != 0);
+}
+
 void
 DoCommand(int ufd)
 {
     int fd;
-    int retain = 0;
     struct sockaddr_in asin;
     ACCEPT_ARG3_TYPE alen = sizeof(asin);
     int count = 20;
@@ -5564,6 +5723,7 @@ DoCommand(int ufd)
     while (--count > 0) {
 	FILE *fi;
 	FILE *fo;
+	int retain = 0;		/* of this connection only */
 
 	/* -1 is the error; 0 is a connection like any other (D-461) */
 	if ((fd = accept(ufd, (struct sockaddr *)&asin, &alen)) < 0)
@@ -5743,14 +5903,43 @@ DoCommand(int ufd)
 			fprintf(fo, "200 Debugging turned off\n");
 		    }
 		} else if (strcmp(s1, "dumphist") == 0) {
-		    /* There's a better way to do this JG200103050847 */
-		    const char *f1 = PatDbExpand(DumpHistPat);
+		    const char *f1;
+		    int status;
 
-		    if (f1 && (strcmp(f1, "NONE") != 0)) {
-			if (system(f1) != 0)
-			    logit(LOG_ERR, "dumphist %s failed", f1);
-		    } else {
+		    /* one that has ended may not be reaped yet */
+		    if (DumpHistPid > 0 &&
+			waitpid(DumpHistPid, &status, WNOHANG) == DumpHistPid)
+			DumpHistEnded(status);
+		    f1 = PatDbExpand(DumpHistPat);
+
+		    if (f1 == NULL || strcmp(f1, "NONE") == 0) {
 			fprintf(fo, "400 No dumphist program configured\n");
+		    } else if (DumpHistPid > 0) {
+			fprintf(fo, "400 dumphist is already running\n");
+		    } else {
+			sigset_t blocked, saved;
+			int masked;
+
+			fflush(fo);
+			/* no sigHup() in a child without DidFork */
+			sigemptyset(&blocked);
+			sigaddset(&blocked, SIGHUP);
+			sigaddset(&blocked, SIGINT);
+			sigaddset(&blocked, SIGTERM);
+			masked = (sigprocmask(SIG_BLOCK, &blocked, &saved) == 0);
+			DumpHistPid = fork();
+			if (DumpHistPid == 0)
+			    DidFork = 1;
+			if (masked)
+			    sigprocmask(SIG_SETMASK, &saved, NULL);
+			if (DumpHistPid == 0)
+			    RunDumpHist(f1, fileno(fo));
+			if (DumpHistPid > 0)
+			    break;	/* the child sends the "." */
+			DumpHistPid = 0;
+			logit(LOG_ERR, "dumphist %s: fork failed: %s", f1,
+							strerror(errno));
+			fprintf(fo, "400 dumphist: fork failed\n");
 		    }
 		} else if (strcmp(s1, "config") == 0) {
 		    if (s2 != NULL) {
@@ -6090,11 +6279,15 @@ QueueRange(const char *label, int *pqnum, int *pqarts, int *pqrun)
 		    FILE *fj = xfopen("r", "%s/%s.S%05d", PatExpand(DQueueHomePat), label, i);
 		    if (fj) {
 			char buf[256];
+			int begin = 1;	/* buf has the beginning of a line */
 
 			struct flock fl = { 0 };
 
+			/* a # line is a comment or was sent (dnewslink) */
 			while (fgets(buf, sizeof(buf), fj) != NULL) {
-			    ++*pqarts;
+			    if (begin && buf[0] != '#')
+				++*pqarts;
+			    begin = (strchr(buf, '\n') != NULL);
 			}
 			/*
 			 * A dnewslink working on the file holds a write lock

@@ -832,6 +832,14 @@ NNTPListGroup(Connection *conn, char **pptr)
     /* the range, in the client's numbering: n, n- or n-m */
     beg = artno_low(artBeg, artEnd, conn->co_Numbering);
     end = artEnd;
+    if (conn->co_Numbering == CON_RFC3977) {
+	/* As in OVER, the largest client number selects just one article.
+	 * For a group entirely above the limit it selects the low mark. */
+	artno_t top = artno_input(artBeg, artEnd, 0x7FFFFFFFLL, CON_RFC3977);
+
+	if (end > top)
+	    end = top;
+    }
     if (range != NULL) {
 	char *p;
 	artno_t lo = strtoll(range, &p, 10);

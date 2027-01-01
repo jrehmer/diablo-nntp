@@ -1,1 +1,0 @@
-- The live overview writer (`readeroverstore sqlite-live`): with `--expire-ctl`, a busy group no longer keeps its place at the front of the expiry queue just because it has a backlog. Quiet groups could previously wait for minutes (D-690).

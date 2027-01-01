@@ -2,6 +2,8 @@ package e2e
 
 import (
 	"fmt"
+	"maps"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -24,16 +26,83 @@ var transitConfig = map[string]string{
 // over the limit is refused after buffering. Neither may affect the articles after it. Checked
 // are the replies, the bodies and the line counts in the queue.
 func TestTransitWireBuffer(t *testing.T) {
-	s := NewSite(t, SiteOptions{Newsfeeds: OutNewsfeeds, Config: transitConfig})
+	t.Run("near-1m", testTransitWireBufferSize)
+	for _, size := range []string{"1m", "128k", "256k", "512k"} {
+		t.Run(size, func(t *testing.T) {
+			cfg := maps.Clone(transitConfig)
+			cfg["feederbuffersize"] = size
+			testTransitWireBuffer(t, cfg)
+		})
+	}
+	t.Run("outgrow-1m", func(t *testing.T) {
+		cfg := maps.Clone(transitConfig)
+		cfg["feederbuffersize"] = "256k"
+		cfg["feedermaxartsize"] = "2m"
+		testTransitWireBuffer(t, cfg)
+	})
+}
+
+// A small article after a large one needs no extension. Any new 1 MiB
+// mapping for it is the new base buffer. Reuse the pool mapping counter.
+func testTransitWireBufferSize(t *testing.T) {
+	src := strings.ReplaceAll(poolMapSource, "len == 65536", "len == 1048576")
+	so := preloadShim(t, "articlemap", withMark(src))
+	mark := filepath.Join(t.TempDir(), "maps")
+	cfg := maps.Clone(transitConfig)
+	cfg["feederbuffersize"] = "128k"
+	cfg["feedermaxartsize"] = "2m"
+	s := NewSite(t, SiteOptions{
+		Config: cfg,
+		Setup: func(tb testing.TB, s *Site) {
+			s.Env = append(s.Env, lockFaultEnv(so), "SHIM_MARK="+mark)
+		},
+	})
+	p := s.Peer(t)
+	p.ExpectCmd(203, "MODE STREAM")
+	send := func(size int) int {
+		t.Helper()
+		id := msgID(t)
+		header := strings.Join(newArticle(id, "e2e.test", "buffer"), "\r\n") + "\r\n"
+		fill := size - len(header) - len("\r\n.\r\n")
+		line := strings.Repeat("x", 126) + "\r\n"
+		body := strings.Repeat(line, fill/len(line)) + strings.Repeat("z", fill%len(line)) + "\r\n"
+		before := len(shimMarked(mark, "pool"))
+		p.MustSend("TAKETHIS " + id + "\r\n" + header + body + ".\r\n")
+		p.ExpectStatus(239, "stored article")
+		return len(shimMarked(mark, "pool")) - before
+	}
+	const near = (1 << 20) - 512 // fits, including the local Path and buffer bookkeeping
+	if send(near) == 0 {
+		t.Fatal("did not observe the first extension to 1 MiB")
+	}
+	if send(2048) == 0 {
+		t.Fatal("no 1 MiB article buffer allocated after a fitting article")
+	}
+	if send(near) != 0 {
+		t.Fatal("another fitting article needed a new allocation")
+	}
+	send(1100 << 10)
+	if send(near) == 0 {
+		t.Fatal("no extension after outgrowing 1 MiB and returning to 128k")
+	}
+	p.ExpectCmd(205, "QUIT")
+}
+
+func testTransitWireBuffer(t *testing.T, cfg map[string]string) {
+	s := NewSite(t, SiteOptions{Newsfeeds: OutNewsfeeds, Config: cfg})
 	p := s.Peer(t)
 	p.ExpectCmd(203, "MODE STREAM")
 
-	// At 128 wire bytes per line, 8192 lines alone fill the article limit.
+	// At 128 wire bytes per line, 8192 lines alone fill 1 MiB.
 	lines := make([]string, 8192)
 	for i := range lines {
 		lines[i] = fmt.Sprintf("%04d", i) + strings.Repeat("x", 122)
 	}
 	large := append(lines[:6184:6184], ".", "..last", "")
+	tooBig := lines
+	if cfg["feedermaxartsize"] == "2m" {
+		tooBig = append(lines, lines...)
+	}
 	first := msgID(t)
 	type offer struct {
 		id   string
@@ -42,12 +111,17 @@ func TestTransitWireBuffer(t *testing.T) {
 	}
 	offers := []offer{
 		{first, large, 239},
+		{msgID(t), lines[200:6000], 239},
 		{msgID(t), []string{".", "", ".short"}, 239},
 		{first, []string{"duplicate", ".", "discard"}, 439},
-		{msgID(t), lines, 439},
+		{msgID(t), tooBig, 439},
 		{msgID(t), nil, 239},
 		{msgID(t), lines[100:5100], 239},
 		{msgID(t), []string{"after", "..", "", "last"}, 239},
+	}
+	if cfg["feedermaxartsize"] == "2m" {
+		// Outgrow the larger buffer, then store a fitting article again.
+		offers = append(offers, offer{msgID(t), lines, 239}, offer{msgID(t), large, 239})
 	}
 	var batch strings.Builder
 	var accepted []offer

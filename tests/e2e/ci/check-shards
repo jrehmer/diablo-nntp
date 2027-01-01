@@ -88,4 +88,26 @@ for phase in parallel serial; do
         fi
     done
 done
+# The runner without --worker: each test once, and a plan that failed is no pass.
+mkdir "$tmp/ci"
+cp "$here/run-shards" "$here/serial-tests" "$here/durations" "$tmp/ci"
+cat > "$tmp/probe2" <<'EOF'
+#!/bin/sh
+case $1 in
+    -test.list) cat "$LIST" ;;
+    -test.run) grep -E "$2" "$LIST" | sed 's/^/--- PASS: /' ;;
+esac
+EOF
+chmod +x "$tmp/probe2"
+"$tmp/ci/run-shards" "$tmp/probe2" 3 > "$tmp/worker" 2>&1 || { cat "$tmp/worker" >&2; exit 1; }
+awk '/^--- PASS: Test/ {print $3}' "$tmp/worker" | sort | diff -u "$tmp/want" -
+: > "$tmp/ci/durations"			# awk takes the tests for durations
+for how in durations serial-tests; do
+    if "$tmp/ci/run-shards" "$tmp/probe2" 3 > /dev/null 2>&1; then
+        echo "check-shards: a plan with a bad $how file passed" >&2
+        exit 1
+    fi
+    cp "$here/durations" "$tmp/ci"
+    echo '^(' > "$tmp/ci/serial-tests"	# grep refuses it
+done
 echo "check-shards: $(wc -l < "$tmp/want") tests, $(wc -l < "$tmp/serial") serial, checked once each on $((2 * $2)) workers"

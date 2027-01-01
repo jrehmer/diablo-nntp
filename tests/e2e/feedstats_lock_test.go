@@ -21,13 +21,17 @@ package e2e
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/binary"
+	"errors"
 	testkit "github.com/go-while/nntp-testkit"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -173,5 +177,131 @@ func TestFeedStatsHostLock(t *testing.T) {
 		if err != nil || st.Size() != size {
 			t.Errorf("snapshot file: %v, size want %d", err, size)
 		}
+	})
+}
+
+// TestFeedStatsSnapShotFailsNotCleared: "dfeedinfo -P -z" cleared the counters and exited 0
+// also when the snapshot could not be written, so they were in neither file. A directory at
+// the snapshot's name makes it fail: exit status 1, and the connection count stays.
+func TestFeedStatsSnapShotFailsNotCleared(t *testing.T) {
+	s := NewSite(t, SiteOptions{Config: map[string]string{"feederrtstats": "label"}})
+	feedOne(t, s)
+	testkit.WaitFor(t, 10*time.Second, "the peer's feedstats record", func() bool {
+		out, _ := s.TryRun("dfeedinfo", "-i", "-r", "peer")
+		return strings.Contains(out, " con=1 ")
+	})
+	if err := os.Mkdir(filepath.Join(s.Dir, "feedstats.full"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.TryRun("dfeedinfo", "-i", "-z", "-Pfull")
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+		t.Errorf("dfeedinfo -P with no snapshot written: %v, want exit status 1\n%s", err, out)
+	}
+	if n := feedStatsCon(t, s, "-i", "peer"); n != 1 {
+		t.Errorf("con=%d after a failed snapshot with -z, want 1: the counters were cleared", n)
+	}
+}
+
+// feedStatsTwo is a site whose feedstats file has the first record, peer's, and a copy of that one for
+// the label zpeer (struct FeedStats: hostname at 4, region at 260).
+func feedStatsTwo(t *testing.T) (s *Site, path string, stats []byte, rec int) {
+	t.Helper()
+	s = NewSite(t, SiteOptions{Config: map[string]string{"feederrtstats": "label"}})
+	feedOne(t, s)
+	testkit.WaitFor(t, 10*time.Second, "the peer's feedstats record", func() bool {
+		out, _ := s.TryRun("dfeedinfo", "-i", "-r", "peer")
+		return strings.Contains(out, " con=1 ")
+	})
+	path = filepath.Join(s.Dir, "feedstats")
+	stats, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = len(stats) / 2
+	z := bytes.Clone(stats[rec:])
+	copy(z[4:], "zpeer\x00")
+	binary.NativeEndian.PutUint32(z[260:], 2)
+	stats = append(stats, z...)
+	path += "2"
+	if err := os.WriteFile(path, stats, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return s, path, stats, rec
+}
+
+// TestFeedStatsSnapShotOfLabel: "dfeedinfo -P<ext> label" left out the first record, which
+// holds the version, so "dfeedinfo -f" refused the file; and it did not truncate a file that
+// was there, so records of an older, longer snapshot stayed behind. The new one has the first
+// record and zpeer's, which knows its new place (region 1, not 2: LockFeedRegion() locks there).
+func TestFeedStatsSnapShotOfLabel(t *testing.T) {
+	s, path, stats, rec := feedStatsTwo(t)
+	snap := path + ".lab"
+	if err := os.WriteFile(snap, bytes.Repeat([]byte{'x'}, len(stats)+rec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out := s.Run(t, "dfeedinfo", "-f", path, "-Plab", "zpeer"); !strings.Contains(out, "2 records written") {
+		t.Errorf("dfeedinfo -P of zpeer, want 2 records written:\n%s", out)
+	}
+	want := append(bytes.Clone(stats[:rec]), stats[2*rec:]...)
+	binary.NativeEndian.PutUint32(want[rec+260:], 1)
+	if got, err := os.ReadFile(snap); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("snapshot of zpeer: %v, %d bytes, want the first record and zpeer's, %d bytes", err, len(got), len(want))
+	}
+	out, err := s.TryRun("dfeedinfo", "-f", snap, "-i", "-r")
+	if err != nil || !strings.Contains(out, " zpeer ") || !strings.Contains(out, " con=1 ") {
+		t.Errorf("dfeedinfo -f on the snapshot of zpeer: %v\n%s", err, out)
+	}
+}
+
+// TestFeedStatsSnapShotFaults: a record that comes in two reads is in the snapshot. With a name that
+// has no room for the extension, an incomplete last record or a failing fsync() dfeedinfo exits 1,
+// leaves no snapshot and changes nothing in the stats file, also with -z.
+func TestFeedStatsSnapShotFaults(t *testing.T) {
+	s, path, stats, _ := feedStatsTwo(t)
+	run := func(t *testing.T, file, content string, want int, env ...string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runWith(t, s, "", env, "dfeedinfo", "-f", file, "-i", "-z", "-Pf")
+		code := 0
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			code = ee.ExitCode()
+		}
+		if code != want {
+			t.Errorf("exit status %d (%v), want %d\n%s", code, err, want, out)
+		}
+		snap, serr := os.ReadFile(path + ".f")
+		if want == 0 {
+			if string(snap) != content {
+				t.Errorf("snapshot: %v, %d bytes, want the %d of the stats file", serr, len(snap), len(content))
+			}
+			return
+		}
+		if serr == nil {
+			t.Error("a snapshot file is left")
+		}
+		if got, _ := os.ReadFile(path); string(got) != content {
+			t.Errorf("the stats file has changed (%d bytes, before %d)", len(got), len(content))
+		}
+	}
+	t.Run("long name", func(t *testing.T) {
+		max := 1023 // PATH_MAX - 1
+		if runtime.GOOS == "linux" {
+			max = 4095
+		}
+		dir, name := filepath.Split(path)
+		run(t, dir+strings.Repeat("/", max-len(dir)-len(name))+name, string(stats), 1)
+	})
+	t.Run("incomplete record", func(t *testing.T) { run(t, path, string(stats)+"peer", 1) })
+	t.Run("fsync", func(t *testing.T) {
+		so := preloadShim(t, "fsyncfail", fsyncFailSource)
+		run(t, path, string(stats), 1, lockFaultEnv(so), "FSYNCFAIL_FILE="+filepath.Base(path)+".f")
+	})
+	t.Run("short read", func(t *testing.T) {
+		so := preloadShim(t, "readfail", readFailSource)
+		run(t, path, string(stats), 0, lockFaultEnv(so), "READFAIL_PATH="+filepath.Base(path), "READFAIL_CALL=99", "READFAIL_SHORT=1")
 	})
 }

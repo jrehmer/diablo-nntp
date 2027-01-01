@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -226,5 +227,156 @@ func TestDeepRevDsyncgroupsAdditionBound(t *testing.T) {
 	}
 	if ne := deepRevField(t, db, "beta", "NE"); ne != "0000000000" {
 		t.Errorf("beta: NE=%s after a refused update, want 0000000000\n%s", ne, out)
+	}
+}
+
+// setNumbers writes NB, NE and NX of group into the KP database db.
+func setNumbers(t *testing.T, s *Site, db, group string, nb, ne, nx int) {
+	t.Helper()
+	for _, f := range []struct {
+		name string
+		n    int
+	}{{"NB", nb}, {"NE", ne}, {"NX", nx}} {
+		s.Run(t, "dkp", "-w", db, group, fmt.Sprintf("%s=%010d", f.name, f.n))
+	}
+}
+
+// TestDsyncgroupsRangeOption (D-698): -NR sets the low number so that the group has as many
+// article numbers as on the remote. It did nothing without -NB, -NE or -NX. A group without
+// articles, and the high number, stay as they are.
+func TestDsyncgroupsRangeOption(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	db := filepath.Join(s.Dir, "dactive.kp")
+	setNumbers(t, s, db, "e2e.range", 1, 1000, 7)
+	setNumbers(t, s, db, "e2e.expired", 1001, 1000, 7)
+	list := []string{"e2e.range 500 401 y", "e2e.expired 500 401 y", "e2e.new 500 401 y"}
+	out := deepRevSync(t, s, list, "-f", db, "-g", "-NR", "-v")
+	for group, want := range map[string][2]string{
+		"e2e.range":   {"0000000901", "0000001000"},
+		"e2e.expired": {"0000001001", "0000001000"},
+		"e2e.new":     {"0000000001", "0000000000"},
+	} {
+		if nb, ne := deepRevField(t, db, group, "NB"), deepRevField(t, db, group, "NE"); nb != want[0] || ne != want[1] {
+			t.Errorf("%s: NB=%s NE=%s after -NR, want %s %s\n%s", group, nb, ne, want[0], want[1], out)
+		}
+	}
+}
+
+// TestDsyncgroupsOneArticle (D-698): the number that is stored is the remote's plus -n. A
+// difference of 0 was raised to 1, so a new group with one article got 2, and a group that
+// had the sum already went one up in each second run. Only -P still raises its step to 1.
+func TestDsyncgroupsOneArticle(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	db := filepath.Join(s.Dir, "dactive.kp")
+	check := func(want, out string) {
+		t.Helper()
+		if ne, nx := deepRevField(t, db, "alpha", "NE"), deepRevField(t, db, "alpha", "NX"); ne != want || nx != want {
+			t.Errorf("NE=%s NX=%s, want %s\n%s", ne, nx, want, out)
+		}
+	}
+	check("0000000001", deepRevSync(t, s, []string{"alpha 1 1 y"}, "-F", db, "-g", "-NE", "-X"))
+	check("0000000002", deepRevSync(t, s, []string{"alpha 9 1 y"}, "-f", db, "-NE", "-X", "-P", "10"))
+	check("0000000012", deepRevSync(t, s, []string{"alpha 9 1 y"}, "-f", db, "-NE", "-X", "-n", "3"))
+	check("0000000012", deepRevSync(t, s, []string{"alpha 9 1 y"}, "-f", db, "-NE", "-X", "-n", "3"))
+}
+
+// TestDsyncgroupsLiveGroup (D-698): dsyncgroups reads the local groups before it asks the
+// remote, and wrote NE and NX back from that. While the remote sends its list, articles come
+// in (NE and NX go from 100 to 105) and a group is removed. -NX and -XX must not lower the
+// numbers, with a remote number below or above the 100, and still raise them to a number above
+// the 105; the removed group must not come back.
+func TestDsyncgroupsLiveGroup(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	db := filepath.Join(s.Dir, "dactive.kp")
+	groups := []string{"e2e.same", "e2e.between", "e2e.higher"}
+	for _, g := range append([]string{"e2e.gone"}, groups...) {
+		setNumbers(t, s, db, g, 1, 100, 100)
+	}
+	port := dsyncPeer{
+		Active: []string{"e2e.gone 103 50 y", "e2e.same 100 50 y", "e2e.between 103 50 y", "e2e.higher 110 50 y"},
+		BeforeDot: func() {
+			cmds := [][]string{{"-x", db, "e2e.gone"}}
+			for _, g := range groups {
+				cmds = append(cmds, []string{"-w", db, g, "NE=0000000105"}, []string{"-w", db, g, "NX=0000000105"})
+			}
+			for _, c := range cmds {
+				if out, err := s.TryRun("dkp", c...); err != nil {
+					t.Errorf("dkp %v: %v\n%s", c, err, out)
+				}
+			}
+		},
+	}.listen(t)
+	out := s.Run(t, "dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-f", db, "-NBX", "-XX", "-v")
+	for i, want := range []string{"0000000105", "0000000105", "0000000110"} {
+		g := groups[i]
+		if nb := deepRevField(t, db, g, "NB"); nb != "0000000050" {
+			t.Errorf("%s: NB=%s, want 0000000050", g, nb)
+		}
+		if ne, nx := deepRevField(t, db, g, "NE"), deepRevField(t, db, g, "NX"); ne != want || nx != want {
+			t.Errorf("%s: NE=%s NX=%s, want %s", g, ne, nx, want)
+		}
+	}
+	if live, _, _ := kpRecords(t, db, "e2e.gone"); len(live) != 0 {
+		t.Errorf("the removed group is back: %q", live)
+	}
+	if !strings.Contains(out, "Updating e2e.gone: removed meanwhile, not updated\n") || t.Failed() {
+		t.Errorf("output of dsyncgroups:\n%s", out)
+	}
+}
+
+// TestDsyncgroupsLiveRange: -NR uses the range that is current when the
+// record is locked. Never undo expiry, even when the group has emptied.
+func TestDsyncgroupsLiveRange(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	db := filepath.Join(s.Dir, "dactive.kp")
+	for _, group := range []string{"e2e.arrived", "e2e.expired", "e2e.advanced", "e2e.same"} {
+		setNumbers(t, s, db, group, 1, 1000, 7)
+	}
+	port := dsyncPeer{
+		Active: []string{"e2e.arrived 500 401 y", "e2e.expired 500 401 y",
+			"e2e.advanced 500 401 y", "e2e.same 1000 1 y"},
+		BeforeDot: func() {
+			for group, field := range map[string]string{
+				"e2e.arrived":  "NE=0000001005",
+				"e2e.expired":  "NB=0000001001",
+				"e2e.advanced": "NB=0000000951",
+				"e2e.same":     "NE=0000001005",
+			} {
+				if out, err := s.TryRun("dkp", "-w", db, group, field); err != nil {
+					t.Errorf("dkp %s: %v\n%s", group, err, out)
+				}
+			}
+		},
+	}.listen(t)
+	out := s.Run(t, "dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-f", db, "-NR", "-v")
+	for group, want := range map[string][2]string{
+		"e2e.arrived":  {"0000000906", "0000001005"},
+		"e2e.expired":  {"0000001001", "0000001000"},
+		"e2e.advanced": {"0000000951", "0000001000"},
+		"e2e.same":     {"0000000006", "0000001005"},
+	} {
+		nb, ne := deepRevField(t, db, group, "NB"), deepRevField(t, db, group, "NE")
+		if nb != want[0] || ne != want[1] {
+			t.Errorf("%s: NB=%s NE=%s after -NR, want %s %s\n%s", group, nb, ne, want[0], want[1], out)
+		}
+	}
+}
+
+// A downward adjustment must also be refused in the preview.
+func TestDsyncgroupsUpwardPreview(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	db := filepath.Join(s.Dir, "dactive.kp")
+	setNumbers(t, s, db, "e2e.up", 1, 100, 100)
+	args := []string{"-f", db, "-NX", "-XX", "-n", "-10", "-v"}
+	for _, opts := range [][]string{append(args, "-z"), args} {
+		out := deepRevSync(t, s, []string{"e2e.up 105 1 y"}, opts...)
+		if strings.Contains(out, "NE=0000000095") || strings.Contains(out, "NX=0000000095") {
+			t.Errorf("%v: announced a decrease\n%s", opts, out)
+		}
+		for _, field := range []string{"NE", "NX"} {
+			if got := deepRevField(t, db, "e2e.up", field); got != "0000000100" {
+				t.Errorf("%v: %s=%s, want 100", opts, field, got)
+			}
+		}
 	}
 }
