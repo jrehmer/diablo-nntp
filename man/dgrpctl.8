@@ -231,9 +231,9 @@ Print the version and exit.
 
 .SH EXIT STATUS
 .B dgrpctl
-exits with status 1 when it refuses a command or cannot do it: a usage
-error, an illegal group name, flag or field, a new group that is not
-created or added, a group that \fBgroupinfo\fR, \fBadjust\fR or
+exits with status 1 when it refuses a command or cannot do it: an unknown
+command, a missing name, an illegal group name, flag or field, a new group
+that is not created or added, a group that \fBgroupinfo\fR, \fBadjust\fR or
 \fBmasscancel\fR does not find, a list that \fBcheckgroups\fR cannot
 open, or an error on a file.
 For \fBmasscancel\fR, an input line that is not a message-id also gives
