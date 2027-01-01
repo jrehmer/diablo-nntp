@@ -76,8 +76,8 @@ apt() {
 # aptopt PKG: an optional package. Without it a feature and its tests are left out, so a
 # mirror that stands still ends the build; a package that does not exist does not.
 aptopt() {
-    _rc=0; apt 60 install -y -d "$1" >/dev/null 2>&1 || _rc=$?
-    case $_rc in
+    apt 60 install -y -d "$1" >/dev/null 2>&1 && _dl=0 || _dl=$?
+    case $_dl in
         0) apt-get -qq install -y "$1" >/dev/null 2>&1 || true ;;
         124|137) echo "build-on-host: the download of $1 does not end" >&2; exit 1 ;;
     esac

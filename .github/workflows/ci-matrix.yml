@@ -584,8 +584,7 @@ jobs:
             echo "$job: $result"
             case "$job:$result" in
               *:success) ;;
-              illumos:skipped|netbsd:skipped) rc=1 ;;
-              illumos:*|netbsd:*) ;;
+              illumos:failure|netbsd:failure) ;;
               *) rc=1 ;;
             esac
           done
