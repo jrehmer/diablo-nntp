@@ -355,7 +355,7 @@ Usage(void)
     fprintf(stderr, "  -XE           = sync NX field - feeder sync\n");
     fprintf(stderr, "  -XX           = sync NX but only upwards\n");
     fprintf(stderr, "  -n#           = add # to the remote end number when updating NE or NX\n");
-    fprintf(stderr, "  -N#           = don't sync end number  more than #\n");
+    fprintf(stderr, "  -P#           = don't sync end number  more than #\n");
     fprintf(stderr, "  -v            = be more verbose about what is being done\n");
     fprintf(stderr, "  -z            = don't actually make changes\n");
     exit(1);
