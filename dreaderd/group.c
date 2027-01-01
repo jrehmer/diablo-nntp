@@ -103,6 +103,7 @@ static int ArtNumAssigned(const ArtNumAss *an, const char *group);
 static void ReturnArticleNo(const ArtNumAss *an, const char *group);
 static int OverNameTooLong(const char *group, int gftype, artno_t artBase, int iter);
 static void SkipLongGroup(Connection *conn, const char *group, char *logbuf);
+static void NoOverIndex(Connection *conn, const char *group, const char *msgid, char *logbuf);
 int WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xref, const char *art, int artLen, const char *msgid);
 /*
  * WriteOverview() returns 0 (the record is written; or the group has no
@@ -631,6 +632,7 @@ NNFeedOverview(Connection *conn)
 				   or would but for a long name */
 	int overviewLen = (conn->co_Flags & COF_WASCONTROL) ? (int)(line - art) : artLen;
 	int large = 0;		/* the record would be too long to be read */
+	int noIndex = 0;	/* a group's index cannot be had (D-781) */
 	char endCh;		/* the byte of art behind the record's part */
 
 
@@ -765,11 +767,36 @@ NNFeedOverview(Connection *conn)
 	 */
 
 	err = 0;
+
+	/*
+	 * D-781: before anything is written, open the index of each group
+	 * that gave a number.  When one cannot be opened or read, no record
+	 * is written at all: the article is answered 400 and offered again,
+	 * and each offer would write it again to the groups whose index is
+	 * good.  (An error that comes only with the write is not seen here.)
+	 */
+	if (!large && !DOpts.ReaderOverLive && DOpts.ReaderXOverMode != 0) {
+	    ArtNumAss *an;
+
+	    for (an = ANABase; an && !noIndex; an = an->an_Next) {
+		char name[MAXGNAME + 1];	/* an_GroupName is not terminated */
+		char logbuf[1024];
+		OverInfo *ov;
+
+		snprintf(name, sizeof(name), "%.*s", an->an_GroupLen, an->an_GroupName);
+		if ((ov = OpenOverInfo(name, 1)) == NULL) {
+		    snprintf(logbuf, sizeof(logbuf), "%s %s:%lld", msgid, name, an->an_ArtNo);
+		    NoOverIndex(conn, name, msgid, logbuf);
+		    noIndex = err = 1;
+		}
+		PutOverInfo(ov);
+	    }
+	}
 #ifdef SQLITE_READER_ENABLED
 	if (DOpts.ReaderOverLive && !large)
 	    OvWriterBegin(conn, ANABase, xref, msgid);
 #endif
-	for (group = newsgroups; *group && !large && !DOpts.ReaderOverLive; group = ngroup) {
+	for (group = newsgroups; *group && !large && !noIndex && !DOpts.ReaderOverLive; group = ngroup) {
 	    char c;
 	    char whspc = 0;
 	    char *whspptr;
@@ -825,7 +852,7 @@ NNFeedOverview(Connection *conn)
 	while (ANABase) {
 	    ArtNumAss *an = ANABase;
 	    ANABase = an->an_Next;
-	    if (large)
+	    if (large || noIndex)
 		ReturnArticleNo(an, an->an_GroupName);
 	    zfree(&conn->co_MemPool, an, sizeof(ArtNumAss));
 	    ++numbered;
@@ -1419,6 +1446,22 @@ OverviewSlotNewer(OverInfo *ov, artno_t artNo, artno_t endNo)
 	stored % ov->ov_MaxArts == artNo % ov->ov_MaxArts);
 }
 
+/*
+ * NoOverIndex() - the index of group cannot be had for the article msgid
+ *		   (logbuf: "<msgid> <group>:<artno>"): log it, answer 400
+ *		   and end the connection.
+ */
+static void
+NoOverIndex(Connection *conn, const char *group, const char *msgid, char *logbuf)
+{
+    logit(LOG_ERR, "Error in GetOverInfo(%s) msgid=%s", group, msgid);
+    LogCmd(conn, '-', logbuf);
+    if (DRIncomingLogPat != NULL)
+	LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
+    MBLogPrintf(conn, &conn->co_TMBuf, "400 Error writing data\r\n");
+    NNTerminate(conn);
+}
+
 int
 WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xref, const char *art, int artLen, const char *msgid)
 {
@@ -1506,12 +1549,7 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	    return(OVER_SKIPPED_LONG);
 	}
 	if ((ov = OpenOverInfo(group, 1)) == NULL) {
-	    logit(LOG_ERR, "Error in GetOverInfo(%s) msgid=%s", group, msgid);
-	    LogCmd(conn, '-', logbuf);
-	    if (DRIncomingLogPat != NULL)
-		LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
-	    MBLogPrintf(conn, &conn->co_TMBuf, "400 Error writing data\r\n");
-	    NNTerminate(conn);
+	    NoOverIndex(conn, group, msgid, logbuf);
 	    return(1);
 	}
 	prealloc_ov = (ov->ov_MaxArts * sizeof(OverArt)) / 8;
@@ -1813,8 +1851,10 @@ YieldOverPause(OverInfo *ov)
 /*
  * GetOverInfo() - the overview index of group for the read and cancel
  *		   paths (GROUP, LISTGROUP, overview, article and cancel
- *		   lookups), or NULL when the group has no index file.  The
- *		   callers take NULL as a group without articles.  The feed
+ *		   lookups), or NULL when the group has no index file, or
+ *		   it cannot be opened or read: a file that cannot be read
+ *		   is left as it is (D-781).  The callers take NULL as a
+ *		   group without articles.  The feed
  *		   (WriteOverview(), the caller of OpenOverInfo() with
  *		   create) creates a missing index file, so
  *		   selecting a group that never had an article leaves no

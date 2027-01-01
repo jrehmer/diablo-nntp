@@ -689,11 +689,12 @@ NNTPLast(Connection *conn, char **pptr)
 	return;
     }
 #endif
-    if (conn->co_ArtNo > conn->co_ArtEnd &&
-	(ov = GetOverInfo(conn->co_GroupName)) != NULL) {
+    /* no index, no article: look for it once, not again for each number */
+    if ((ov = GetOverInfo(conn->co_GroupName)) == NULL)
+	window = -1;
+    else if (conn->co_ArtNo > conn->co_ArtEnd)
 	maxArts = ov->ov_Head->oh_MaxArts;
-	PutOverInfo(ov);
-    }
+    PutOverInfo(ov);
     while (artno_art(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_ArtNo, conn->co_Numbering) > artno_nb(conn->co_ArtBeg, conn->co_ArtEnd, conn->co_Numbering)) {
 	const char *ovdata;
 	const char *msgid;
