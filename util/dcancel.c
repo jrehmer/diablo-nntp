@@ -783,11 +783,8 @@ again:
 	    }
 	    filepos += recLen;
 	} else {
-	    if (HistoryLookup(msgid, &h) != 0) {
-		fprintf(stderr, "Cannot find %s in history - leaving %s unchanged\n",
-							msgid, opath);
-		break;
-	    }
+	    /* dhisexpire can have dropped the entry since: the article goes too */
+	    h = old;
 	    printf("Skipped article at offset %lld in old, currently at %d in new\n",
 					(long long)filepos, h.boffset);
 	    filepos += recLen;

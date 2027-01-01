@@ -320,9 +320,9 @@ rename(const char *from, const char *to)
 }
 `
 
-// moveRecord gives the record of id in hist another file number and offset, as if the article had been
-// stored again. It returns where the record is, from its hash on, and its bytes (struct History).
-func moveRecord(t *testing.T, s *Site, hist, id string) (at int, rec []byte) {
+// editRecord changes the record of id in hist: the bytes at change, counted from the hash on (struct History:
+// hash 0, iter 8, boffset 12). It returns where the hash is, and the new bytes from there.
+func editRecord(t *testing.T, s *Site, hist, id string, change ...int) (at int, rec []byte) {
 	t.Helper()
 	m := regexp.MustCompile(`hv=([0-9a-f]+)\.([0-9a-f]+) `).FindStringSubmatch(s.Run(t, "dilookup", "-h", hist, id))
 	if m == nil {
@@ -338,8 +338,9 @@ func moveRecord(t *testing.T, s *Site, hist, id string) (at int, rec []byte) {
 		t.Fatalf("no record of %s (%v)", id, err)
 	}
 	rec = bytes.Clone(b[at : at+20])
-	rec[8] ^= 0x55  // iter
-	rec[12] ^= 0x55 // boffset
+	for _, i := range change {
+		rec[i] ^= 0x55
+	}
 	f, err := os.OpenFile(hist, os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -385,7 +386,7 @@ func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 				dcancelRun(t, s, ids[0]+"\n", "-h")
 				xdone <- nil
 			case "moved":
-				movedAt, moved = moveRecord(t, s, hist, ids[2])
+				movedAt, moved = editRecord(t, s, hist, ids[2], 8, 12) // stored again at another place
 				xdone <- nil
 			case "swapped":
 				var xcmd *exec.Cmd
@@ -438,6 +439,40 @@ func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDcancelEntryGoneMeanwhile (D-269): dcancel -s of the last two articles of a spool file waits for the
+// lock that dhisexpire has (the test holds it), and meanwhile the history loses the entry of one of them, as
+// by dhisexpire for an old one. Both articles are removed, and the exit status is 0. Fails when dcancel
+// looks the entry up again after the wait: it left the whole file as it was.
+func TestDcancelEntryGoneMeanwhile(t *testing.T) {
+	s := NewSite(t, SiteOptions{})
+	ids := s.Inject(t, "e2e.test", 3)
+	waitSpoolClosed(t, s)
+	hist := filepath.Join(s.Dir, "dhistory")
+	release := holdHistLock(t, hist, 12, 4)
+	defer release()
+	cmd, in, out, done := histCmd(t, s, nil, "dcancel", "-s")
+	io.WriteString(in, ids[1]+"\n"+ids[2]+"\n")
+	in.Close()
+	if err := waitLockWaiter(cmd.Process.Pid, done); err != nil {
+		t.Errorf("dcancel does not wait: %v", err)
+	}
+	editRecord(t, s, hist, ids[2], 0) // another hash: no entry for this article
+	release()
+	if err := <-done; err != nil {
+		t.Errorf("dcancel -s: %v\n%s", err, out.String())
+	}
+	for i, id := range ids {
+		if has := spoolHas(t, s, "body of "+id); has != (i == 0) {
+			t.Errorf("article %d in the spool: %t\n%s", i+1, has, out.String())
+		}
+	}
+	p := s.Peer(t)
+	if code, line := p.Cmd("ARTICLE %s", ids[1]); code != 430 {
+		t.Errorf("ARTICLE of the other removed article: %s, want 430", line)
+	}
+	p.ExpectCmd(205, "QUIT")
 }
 
 // cpuTicks is the user+system CPU time of process pid in clock ticks (Linux
