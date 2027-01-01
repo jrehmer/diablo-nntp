@@ -451,7 +451,6 @@ func letGo(s *Site, from int, tag string) bool {
 // once, whole, a half-closed client still reads its 240, and the reader process serves other
 // clients meanwhile.
 func TestPostClientCloseKeepsPost(t *testing.T) {
-	t.Fatal("planted failure, goes with the next push")
 	for _, tc := range []struct {
 		name string
 		half bool

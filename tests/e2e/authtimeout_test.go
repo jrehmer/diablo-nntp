@@ -228,7 +228,6 @@ func TestAuthTimeoutNetRemoteSilent(t *testing.T) {
 // TestAuthTimeoutNetRemoteNoAccept: a NetRemote server whose connects hang (about 127 s per
 // address before, the kernel's SYN retries).
 func TestAuthTimeoutNetRemoteNoAccept(t *testing.T) {
-	t.Fatal("planted failure, goes with the next push")
 	builtWith(t, "NetRemote socket connect", "NetRemote support (NETREMOTE_ENABLED in lib/vendor.h)")
 	port := deafServer(t)
 	s := authTimeoutSite(t, slowAuthAccess("netremote secret@127.0.0.1:"+strconv.Itoa(port)))
@@ -251,7 +250,6 @@ func perlSite(t *testing.T, script string) *Site {
 // TestAuthTimeoutPerlSleep: a checkuser that sleeps is cut off at the limit; the next worker
 // loads the script again and serves the next logins.
 func TestAuthTimeoutPerlSleep(t *testing.T) {
-	t.Fatal("planted failure, goes with the next push")
 	s := perlSite(t, `sub checkuser {
     my ($user, $pass) = @_;
     sleep 60 if $user eq "x";
@@ -413,7 +411,6 @@ pam_end(void *pamh, int status)
 // library) is cut off by the worker's alarm; main replaces the worker, and the new one serves
 // the next logins.
 func TestAuthTimeoutPAM(t *testing.T) {
-	t.Fatal("planted failure, goes with the next push")
 	builtWith(t, "Unable to release PAM authentication", "PAM support (PAM_ENABLED)")
 	so := preloadShim(t, "pamshim", pamShimSource)
 	s := authTimeoutSite(t, slowAuthAccess("pam diablo"), lockFaultEnv(so))
