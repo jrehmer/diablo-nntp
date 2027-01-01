@@ -101,6 +101,52 @@ func TestFeederLogProgramsStartedAgain(t *testing.T) {
 	logged(30*time.Second, "after the programs have ended")
 }
 
+// TestFeederLogProgramReadsNoMore (D-743): the path and the article log are programs that close their
+// input after one line and run on. Syslog must have one line for each, at a later article. After
+// "dicmd flush" the program is started again and gets the next line. **Fails** on main: the lines of
+// both logs are lost and nothing says so.
+func TestFeederLogProgramReadsNoMore(t *testing.T) {
+	so, dir := preloadShim(t, "syslogfile", syslogFileSource), t.TempDir()
+	sys, conf, logs := filepath.Join(dir, "syslog"), map[string]string{}, []string{"path", "art"}
+	for _, l := range logs {
+		file := filepath.Join(dir, l)
+		conf["path_"+l+"log"] = "|" + pgpvScript(t, dir, l+"prog", "echo $$ >> "+file+".starts",
+			"read -r l", "echo \"$l\" >> "+file, "exec <&-", "echo closed >> "+file+".closed", "exec sleep 60")
+	}
+	s := NewSite(t, SiteOptions{Env: []string{lockFaultEnv(so), "SYSLOG_FILE=" + sys}, Config: conf})
+	p := s.Peer(t)
+	read := func(file string) string { b, _ := os.ReadFile(filepath.Join(dir, file)); return string(b) }
+	both := func(within time.Duration, ok func(l string) bool) bool {
+		return outqWithin(within, func() bool { return ok(logs[0]) && ok(logs[1]) })
+	}
+	feedQueueArticle(t, p)
+	if !both(10*time.Second, func(l string) bool { return read(l+".closed") != "" }) {
+		t.Fatal("the log programs have not read a line")
+	}
+	report := map[string]string{}
+	for _, l := range logs {
+		report[l] = fmt.Sprintf("log program %s (pid %s) reads no more lines, they are dropped until it is started again",
+			filepath.Join(dir, l+"prog"), strings.TrimSpace(read(l+".starts")))
+	}
+	for i := 0; i < 3; i++ {
+		feedQueueArticle(t, p)
+	}
+	if !both(10*time.Second, func(l string) bool { return strings.Contains(read("syslog"), report[l]) }) {
+		t.Errorf("syslog does not have %q:\n%s", report, read("syslog"))
+	}
+	feedQueueArticle(t, p)
+	s.Dicmd(t, "flush")
+	for _, l := range logs {
+		if n := strings.Count(read("syslog"), report[l]); n > 1 {
+			t.Errorf("syslog has %q %d times, want once", report[l], n)
+		}
+	}
+	feedQueueArticle(t, p)
+	if !both(10*time.Second, func(l string) bool { return strings.Count(read(l), "\n") == 2 }) {
+		t.Errorf("no line in both logs after dicmd flush: %q, %q", read(logs[0]), read(logs[1]))
+	}
+}
+
 // pidAgainSource is preloaded into diablo: the first child it starts after one that ended with exit
 // status 7 has the pid of that one, for all that fork(), wait3() and waitpid() tell diablo. A
 // waitpid() for this pid takes the end of that child, as one just at its end does.

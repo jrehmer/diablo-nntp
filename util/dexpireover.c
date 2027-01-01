@@ -147,6 +147,7 @@ typedef struct Group {
 #define GRF_MODIFIED    0x00008000
 #define GRF_EDITEDBEG   0x00010000
 #define GRF_GONE        0x00020000	/* left dactive.kp during the run */
+#define GRF_INUSE       0x00040000	/* left out: its index is in use */
 
 #define GHSIZE		1024
 #define GHMASK		(GHSIZE-1)
@@ -244,6 +245,17 @@ static int dataFileStale(Group *group, artno_t artBase, const char *path,
 static void removeStaleDataFile(Group *group, artno_t artBase, const char *path);
 static int gzNameTaken(Group *group, const char *path, artno_t artBase, int hier, char *why, size_t whySize);
 
+/* The names of a directory: readNames(). */
+typedef struct DirName {
+    struct DirName *next;
+    char d_name[1];
+} DirName;
+
+static DirName *readNames(DIR *dir, const char *path);
+static void reportLeftOut(void);
+static void leaveOut(Group *group);
+static int lockIndexAlone(Group *group, int fd);
+
 int nearestPower(int n);
 void ReadDExpOverList(void);
 int expOverListCheckExpired(hash_t *hv);
@@ -271,16 +283,22 @@ int UseExpireBySpool = 0;
 int UseExpireFromFile = 0;
 int ParallelCount = 0;
 int FactorExpire = 0;
-int LockWaitTime= 1;
+int LockWaitTime= 30;
+static volatile sig_atomic_t LockWaitOver = 0;	/* -l seconds are over */
 int MustExit = 0;
 int CompressDataOpt = 0;
 int CompressedFiles = 0;
 int CompressFailed = 0;
 int CompressEligible = 0;
 int RewriteFailed = 0;		/* groups whose -R rewrite failed */
+static int LeftOut = 0;		/* groups left out: their index was in use */
+static int LeftOutPipe[2];	/* -p: the workers tell the master */
 char *Wild;
 bucket_t *dexpover_msgid_hash;
 static int GroupHomeFd = AT_FDCWD;
+static DIR *HomeDir;		/* the group home, */
+static DirName *HomeNames;	/* and its names, read before -p forks */
+static int DirFailed = 0;	/* directories not read to the end */
 static int TempLockFd = -1;
 int ParallelIdx = 0;
 int ActiveCTS0 = 0;		/* time of the dactive.kp scan */
@@ -298,12 +316,13 @@ sigInt(int sigNo)
 }
 
 /*
- * We use alarms to cancel a lock wait, so just ignore the alarm
+ * We use alarms to cancel a lock wait: the signal ends a blocking one, and
+ * lockIndexAlone() looks at LockWaitOver.
  */
 void
 sigAlarm(int sigNo)
 {
- ;;
+    LockWaitOver = 1;
 }
 
 void Usage(char *progname)
@@ -461,6 +480,13 @@ main(int ac, char **av)
 	ReadDExpOverList();
 
     /*
+     * Worker 0 of -p renames files at the top of the group home (D-338)
+     * while the others look for their directories there: one list for all.
+     */
+    HomeDir = opendir(PatExpand(GroupHomePat));
+    HomeNames = readNames(HomeDir, PatExpand(GroupHomePat));
+
+    /*
      * fork off parallel copies of dexpireover at this point
      */
 
@@ -470,6 +496,10 @@ main(int ac, char **av)
 	int started = 0;
 	int failed = 0;
 
+	if (pipe(LeftOutPipe) < 0) {
+	    perror("pipe");
+	    exit(1);
+	}
 	for (ParallelIdx=0; ParallelIdx < ParallelCount; ParallelIdx++) {
 	    int pid;
 
@@ -522,7 +552,11 @@ main(int ac, char **av)
 	    if (failed)
 		printf("%d of %d parallel workers did not run to completion\n",
 						failed, ParallelCount);
-	    exit(failed ? 1 : 0);
+	    close(LeftOutPipe[1]);
+	    while (read(LeftOutPipe[0], &i, sizeof(i)) == sizeof(i))
+		LeftOut += i;
+	    reportLeftOut();
+	    exit((failed || LeftOut) ? 1 : 0);
 	}
     }
 
@@ -703,7 +737,19 @@ main(int ac, char **av)
 
     if (RewriteFailed)
 	printf("Rewrite failed for %d group(s)\n", RewriteFailed);
-    return((CompressFailed || RewriteFailed) ? 1 : 0);
+    /* a worker of -p: the master reports the groups of all workers */
+    if (ParallelCount > 0 &&
+	write(LeftOutPipe[1], &LeftOut, sizeof(LeftOut)) == sizeof(LeftOut))
+	LeftOut = 0;
+    reportLeftOut();
+    return((CompressFailed || RewriteFailed || LeftOut || DirFailed) ? 1 : 0);
+}
+
+static void
+reportLeftOut(void)
+{
+    if (LeftOut)
+	printf("%d group(s) left out, index in use (see -l)\n", LeftOut);
 }
 
 /*
@@ -961,6 +1007,60 @@ groupGone(Group *group, const char *what)
     group->gr_State &= ~GRF_MODIFIED;
 }
 
+/*
+ * The index of the group is in use: count the group, once, for the end of
+ * the run.  With -n nothing is left out.
+ */
+static void
+leaveOut(Group *group)
+{
+    if (ForReal && (group->gr_State & GRF_INUSE) == 0)
+	++LeftOut;
+    group->gr_State |= GRF_INUSE;
+}
+
+/*
+ * lockIndexAlone() - make our shared lock of an index (offset 4) the
+ * exclusive one.  While others have it open, ask dreaderd to close it
+ * (OVLOCK_ASK in lib/defs.h) and try again, for -l seconds.  Not with a
+ * blocking wait: on illumos a dreaderd that opens the group would then wait
+ * for us, with all its connections, for as long as another program has the
+ * index open.  On failure we still have the shared lock and the group is
+ * left out: -R does not wait a second time for it.
+ *
+ * Only one dexpireover asks for a group.  Another one that needs it too gives
+ * way at once: both have the shared lock, so each would wait for the other.
+ * It expires the group (the one that asks holds no lock for that) and closes
+ * it, and the one that asks goes on.
+ */
+static int
+lockIndexAlone(Group *group, int fd)
+{
+    int r;
+
+    if (group->gr_State & GRF_INUSE)
+	return(-1);
+    if (hflock(fd, 4, XLOCK_EX|XLOCK_NB) == 0)
+	return(0);
+    if (!ForReal)	/* a dry run closes no group of dreaderd */
+	return(-1);
+    if (hflock(fd, OVLOCK_ASK, XLOCK_EX|XLOCK_NB) < 0) {	/* another run asks */
+	leaveOut(group);
+	return(-1);
+    }
+    LockWaitOver = 0;
+    nrsignal(SIGALRM, sigAlarm);
+    alarm(LockWaitTime);
+    while ((r = hflock(fd, 4, XLOCK_EX|XLOCK_NB)) < 0 &&
+	(errno == EAGAIN || errno == EACCES) && !LockWaitOver && !MustExit)
+	usleep(1000);
+    nrsignal(SIGALRM, SIG_IGN);
+    (void)hflock(fd, OVLOCK_ASK, XLOCK_UN);
+    if (r < 0)
+	leaveOut(group);
+    return(r);
+}
+
 /* How many article numbers one data file of the index holds. */
 static int
 overDataEntries(const OverHead *oh)
@@ -970,10 +1070,15 @@ overDataEntries(const OverHead *oh)
     return((de <= 0 || (de & (de - 1)) != 0) ? OD_HARTS : de);
 }
 
-/* Open the current index under the structural lock. The caller closes it. */
+/*
+ * Open the current index under the structural lock. The caller closes it.
+ * A group that was left out has had its wait: do not wait for it again when
+ * it is locked exclusively. The callers then change nothing of the group.
+ */
 static int
 openGroupOverview(Group *group, OverHead *oh)
 {
+    int nb = (group->gr_State & GRF_INUSE) ? XLOCK_NB : 0;
     char name[PATH_MAX];
     char path[PATH_MAX];
     int fd;
@@ -987,7 +1092,7 @@ openGroupOverview(Group *group, OverHead *oh)
     fd = open(path, O_RDONLY);
     if (fd < 0)
 	return(-1);
-    if (hflock(fd, 4, XLOCK_SH) < 0 ||
+    if (hflock(fd, 4, XLOCK_SH | nb) < 0 ||
 	fstat(fd, &st) < 0 || st.st_nlink == 0 ||
 	pread(fd, oh, sizeof(*oh), 0) != sizeof(*oh) ||
 	oh->oh_Version > OH_VERSION || oh->oh_ByteOrder != OH_BYTEORDER ||
@@ -1210,10 +1315,53 @@ EntryIsLink(const char *name)
     return(lstat(name, &lst) == 0 && S_ISLNK(lst.st_mode));
 }
 
+/*
+ * readNames() - all names in the directory path, which dir reads.  The loops
+ * below work on this list and not on readdir(): meanwhile new files are
+ * renamed into the directory, and on tmpfs of NetBSD readdir() then ended
+ * early, so that groups were left out, or gave the same groups again and
+ * again (D-764).  dir is NULL when opendir() failed.  After an error the run
+ * goes on with the names it has, and its exit status is 1.
+ */
+static DirName *
+readNames(DIR *dir, const char *path)
+{
+    DirName *names = NULL;
+    DirName **end = &names;
+    den_t *den;
+
+    while (dir != NULL && (errno = 0, den = readdir(dir)) != NULL) {
+	size_t len = strlen(den->d_name);
+
+	if ((*end = malloc(sizeof(DirName) + len)) == NULL) {
+	    fprintf(stderr, "Out of memory for the names of a directory\n");
+	    exit(1);
+	}
+	memcpy((*end)->d_name, den->d_name, len + 1);
+	(*end)->next = NULL;
+	end = &(*end)->next;
+    }
+    if (errno != 0 && errno != ENOENT) {	/* ENOENT: removed meanwhile */
+	fprintf(stderr, "Unable to read all of directory %s: %s\n", path, strerror(errno));
+	++DirFailed;
+    }
+    return(names);
+}
+
+static void
+freeNames(DirName *names)
+{
+    DirName *next;
+
+    for (; names != NULL; names = next) {
+	next = names->next;
+	free(names);
+    }
+}
+
 void
 ScanDirectories(void)
 {
-    DIR *dir;
     int level = 0;
     DirFrame home;
     struct stat hst;
@@ -1235,13 +1383,13 @@ ScanDirectories(void)
     home.df_Dev = hst.st_dev;
     home.df_Ino = hst.st_ino;
     home.df_Up = NULL;
-    if ((dir = opendir(".")) != NULL) {
-	den_t *den;
+    if (HomeDir != NULL) {
+	DirName *den;
 	struct stat st;
 	DirFrame top;
 
-	GroupHomeFd = dirfd(dir);
-	while ((den = readdir(dir)) != NULL) {
+	GroupHomeFd = dirfd(HomeDir);
+	for (den = HomeNames; den != NULL; den = den->next) {
 	    /*
 	     * The first character of a layout directory is alphanumeric,
 	     * but for md5-64 "\N" it can also be '+' or '-' (the base64
@@ -1315,7 +1463,8 @@ ScanDirectories(void)
 		scanDirectory(PatExpand(GroupHomePat), den->d_name, &level, signDir, &top);
 	    }
 	}
-	closedir(dir);
+	freeNames(HomeNames);
+	closedir(HomeDir);
     }
 
     /*
@@ -1454,14 +1603,15 @@ static void
 scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 								int top)
 {
-    DIR *dir2;
+    DIR *dir2 = opendir(".");
+    DirName *names = readNames(dir2, path);
 
-    if ((dir2 = opendir(".")) != NULL) {
-	den_t *den2;
+    if (dir2 != NULL) {
+	DirName *den2;
 	struct stat st;
 	DirFrame sub;
 
-	while ((den2 = readdir(dir2)) != NULL) {
+	for (den2 = names; den2 != NULL; den2 = den2->next) {
 	    if (strcmp(den2->d_name, ".") == 0 || strcmp(den2->d_name, "..") == 0)
 		continue;
 	    if (top && !hierName(den2->d_name))
@@ -1490,8 +1640,10 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 	    if (MustExit)
 		exit(1);
 	}
+	freeNames(names);
 	rewinddir(dir2);
-	while ((den2 = readdir(dir2)) != NULL) {
+	names = readNames(dir2, path);
+	for (den2 = names; den2 != NULL; den2 = den2->next) {
 	    const char *temp = den2->d_name;
 	    const char *live;
 	    char expanded[HIER_FILE_NAME_MAX + 2];
@@ -1572,6 +1724,7 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 	    if (MustExit)
 		exit(1);
 	}
+	freeNames(names);
 	closedir(dir2);
     }
 }
@@ -2083,6 +2236,17 @@ resizeFloor(const Group *group, int oldSize)
     return(span < oldSize ? (int)span : oldSize);
 }
 
+static void
+expireGroup(Group *group, int fd, OverHead *oh, int expireSecs)
+{
+    if (UseExpireBySpool)
+	ExpireBySpool(group, fd, oh);
+    else if (UseExpireFromFile)
+	ExpireFromFile(group, fd, oh, expireSecs);
+    else if (UseExpireByDays)
+	ExpireByDays(group, fd, oh, expireSecs);
+}
+
 /*
  * ProcessOverviewFile() - process over. and data. files.  All over. files
  *			   are processed first. 
@@ -2319,6 +2483,7 @@ again:
 	    alarm(LockWaitTime);
 	    if (hflock(fd, 4, XLOCK_SH|XLOCK_INTR) < 0) {
 		nrsignal(SIGALRM, SIG_IGN);
+		leaveOut(group);
 		if (VerboseOpt)
 		    printf("over file in use, skipped grp=%s\n",
 						group->gr_GroupName);
@@ -2332,6 +2497,7 @@ again:
 		    goto again;
 		printf("over file of %s keeps being replaced, skipped\n",
 						group->gr_GroupName);
+		leaveOut(group);
 		return;
 	    }
 
@@ -2358,6 +2524,7 @@ again:
 		OverExpire save;
 		int recLen;
 		int gone = 0;
+		int expired = 0;	/* the expiry is done, before the resize */
 		int rewrite;		/* -R for this group */
 		const char *rec = KPDBReadRecord(KDBActive, group->gr_GroupName,
                                                         KP_LOCK, &recLen);
@@ -2529,7 +2696,23 @@ again:
 				needResize = 1;
 			if (needResize) {
 			    int rewriteFd = -1;
-			    int rr = ResizeGroup(group, fd, &oh, numArts,
+			    artno_t start;
+			    int rr;
+
+			    /*
+			     * -R holds the exclusive lock from the resize to
+			     * its end, and a dreaderd that opens the group
+			     * waits.  So expire first, with the shared lock.
+			     * Not when the index is to grow: in the old size
+			     * an article that came during the expiry could
+			     * take the place of the oldest one.
+			     */
+			    if (rewrite && ForReal && numArts <= maxArts) {
+				expireGroup(group, fd, &oh, expireSecs);
+				expired = 1;
+			    }
+			    start = group->gr_StartNo;
+			    rr = ResizeGroup(group, fd, &oh, numArts,
 					OldDataEntries, &fdLocked,
 					rewrite ? &rewriteFd : NULL);
 			    if (rr < 0)
@@ -2538,6 +2721,20 @@ again:
 				/* The new index is already locked for -R. */
 				close(fd);
 				fd = rewriteFd;
+				/* ResizeGroup() has read NB again: on to where
+				 * the expiry got, or to an article that came
+				 * in between.  When the new size leaves out the
+				 * article where the expiry stopped, expire again:
+				 * what follows it can be expired too. */
+				if (group->gr_StartNo > start)
+				    expired = 0;
+				else if (expired && advancePastExpired(fd, &oh, group,
+						&group->gr_StartNo, start) < 0) {
+				    fprintf(stderr, "Cannot recheck overview for %s before rewrite\n",
+						group->gr_GroupName);
+				    ++RewriteFailed;
+				    gone = 1;
+				}
 			    } else if (rr > 0) {
 				/* Replacement committed: drop the old inode's
 				 * lock, reopen and validate the current one. */
@@ -2554,12 +2751,8 @@ again:
 		 * for the over.* lock: no expire and no rewrite for it.
 		 */
 		if (gone == 0) {
-		    if (UseExpireBySpool)
-			ExpireBySpool(group, fd, &oh);
-		    else if (UseExpireFromFile)
-			ExpireFromFile(group, fd, &oh, expireSecs);
-		    else if (UseExpireByDays)
-			ExpireByDays(group, fd, &oh, expireSecs);
+		    if (!expired)
+			expireGroup(group, fd, &oh, expireSecs);
 
 		    /*
 		     * Rewrite data files associated with over. file if -R.
@@ -3940,16 +4133,12 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
      */
 
     if (*fdl==0) {
-	nrsignal(SIGALRM, sigAlarm);
-	alarm(LockWaitTime);
-	if (hflock(fd, 4, XLOCK_EX|XLOCK_INTR) < 0) {
-	    nrsignal(SIGALRM, SIG_IGN);
+	if (lockIndexAlone(group, fd) < 0) {
 	    if (VerboseOpt > 2)
 		printf("unable to rewrite data for grp=%s - file in use\n",
 							group->gr_GroupName);
 	    return(0);
 	}
-	nrsignal(SIGALRM, SIG_IGN);
         *fdl=1;
     }
 
@@ -4674,17 +4863,13 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
     struct stat st;
 
     if (*fdl==0) {
-	nrsignal(SIGALRM, sigAlarm);
-	alarm(LockWaitTime);
-	if (hflock(fd, 4, XLOCK_EX|XLOCK_INTR) < 0) {
-	    nrsignal(SIGALRM, SIG_IGN);
+	if (lockIndexAlone(group, fd) < 0) {
 	    ++NoResizedGroups;
 	    if (VerboseOpt)
 		printf("resize maxArts from %d to %d failed, file in use grp=%s\n",
 					oldSize, newSize, group->gr_GroupName);
 	    return(0);
 	}
-	nrsignal(SIGALRM, SIG_IGN);
 	*fdl=1;
     }
 
@@ -4956,7 +5141,7 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 		group->gr_StartNo = oldStart;
 		group->gr_State = oldState;
 		++RewriteFailed;
-		return(-1);	/* no expiry or rewrite of this group */
+		return(-1);	/* nothing more is done for this group */
 	    }
 	    *oh = next;
 	    replaced = 1;

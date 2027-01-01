@@ -676,6 +676,45 @@ func TestDnocemFeeder(t *testing.T) {
 	p.ExpectCmd(205, "QUIT")
 }
 
+// TestDnocemFeederWaits (D-269): dnocem -h -p has a notice with an article that is in the history and two
+// that are not, one before and one after it in the order of the Message-IDs. The test holds the lock that
+// dhisexpire has during its run. dnocem waits for it, but the unknown articles are refused already.
+// The known one is marked when the lock is free. Fails when it goes through the list only once.
+func TestDnocemFeederWaits(t *testing.T) {
+	k := newNocemKeys(t)
+	s := NewSite(t, SiteOptions{})
+	k.install(t, s, nocemCtl)
+	known := s.Inject(t, "e2e.test", 1)[0]
+	unseen := []string{"<!a." + known[1:], "<zz." + known[1:]}
+	notice := filepath.Join(s.Dir, "notice.waits")
+	if err := os.WriteFile(notice, []byte(nocemArticle(k.clearsign(t, nocemIssuer, nocemText(nocemFields{},
+		unseen[0]+" e2e.test", known+" e2e.test", unseen[1]+" e2e.test")))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	release := holdHistLock(t, filepath.Join(s.Dir, "dhistory"), 12, 4)
+	defer release()
+	cmd, in, out, done := histCmd(t, s, nil, "dnocem", "-G", k.gpgv, "-h", "-p", "-v", notice)
+	in.Close()
+	if err := waitLockWaiter(cmd.Process.Pid, done); err != nil {
+		t.Errorf("dnocem does not wait: %v", err)
+	}
+	p := s.Peer(t)
+	for _, id := range unseen {
+		if code, line := p.Cmd("CHECK %s", id); code != 438 {
+			t.Errorf("CHECK %s while dnocem waits: %s, want 438", id, line)
+		}
+	}
+	p.ExpectCmd(223, "STAT %s", known)
+	release()
+	if err := <-done; err != nil || !strings.Contains(out.String(), "history: 1 expired, 2 not in history, 2 refused ahead") {
+		t.Errorf("dnocem: %v\n%s", err, out.String())
+	}
+	if code, line := p.Cmd("STAT %s", known); code != 430 {
+		t.Errorf("STAT %s after dnocem -h: %s, want 430", known, line)
+	}
+	p.ExpectCmd(205, "QUIT")
+}
+
 // TestDnocemUsage: no action, a missing nocem.ctl or keyring are errors (exit 1).
 func TestDnocemUsage(t *testing.T) {
 	k := newNocemKeys(t)

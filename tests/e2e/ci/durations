@@ -203,6 +203,9 @@ TestDcancelReaderNewArticle 1
 TestDcancelReaderNumber 1
 TestDcancelReaderStaleRecord 1
 TestDcancelRewriteStoresLatestRecord 0.34
+TestDcancelEntryGoneMeanwhile 0.30
+TestDcancelSameFileAgain 0.60
+TestHistoryUpdatesWait 0.50
 TestDcancelSpoolFileFault 0.21
 TestDcancelSpoolFileGone 12.64
 TestDcancelSpoolFileInUse 0.11
@@ -308,7 +311,7 @@ TestDeepRevEmptyGzDataFileLeaksDescriptor 0.37
 TestDeepRevEmptyPath 0.06
 TestDeepRevExitListenerSpin 3.62
 TestDeepRevExitPassedListener 4.59
-TestDeepRevFeedrsetRepeated 0.22
+TestDeepRevFeedrsetRepeated 1.10
 TestDeepRevFilterCloseWaits 3.13
 TestDeepRevForkPipeMaxFds 0.68
 TestDeepRevGroupMapEnd 0.58
@@ -374,6 +377,12 @@ TestDexpirecacheReplace 0.15
 TestDexpireMaxsizeSpooldirs 10.40
 TestDexpireMaxsizeSpooldirsOwnSize 0.02
 TestDexpireoverBadMaxArts 0.04
+TestDexpireoverBusyGroup 1.30
+TestDexpireoverIndexInUse 10.00
+TestDexpireoverIndexLocked 2.20
+TestDexpireoverTwoRuns 2.00
+TestDexpireoverEveryGroupOnce 2.00
+TestDexpireoverDirReadError 1.00
 TestDexpireoverCompressionFailure 0.07
 TestDexpireoverCrcDataEntries 0.05
 TestDexpireoverCrcHashCollision 0.15
@@ -467,6 +476,10 @@ TestDhisexpireTrialLinkTwoRuns 0.20
 TestDhisexpireHistoryStatFails 0.30
 TestDhisexpirePartialLastRecord 0.34
 TestDhisexpireTwoRuns 0.45
+TestDhisexpireUpdateWaits 0.40
+TestDhisexpireUpdateTimeout 10.05
+TestDhisexpireEarlyStatFails 0.05
+TestDcancelWaitsDeadHistory 2.00
 TestDhistorySaveBiweeklyAtrim 0.09
 TestDhistorySaveDumphist 0.12
 TestDhistorySaveDumphistNoDir 0.04
@@ -547,6 +560,10 @@ TestDlockhistoryWaitsForMovedHistory 4.06
 TestDlockhistoryWaitsForEmptyReplacement 4.08
 TestDlockhistoryStatFails 1.10
 TestDnewsfeedsConnTimers 0.02
+TestDfeedtestMessageIDAndPath 0.03
+TestFeederNoPrecomReject 0.09
+TestDnewsfeedsArttypesLines 0.02
+TestDnewsfeedsGroupdefGlobalSpamalias 0.02
 TestDnewsfeedsConnTimersBadValues 0.05
 TestDnewsfeedsConnTimersEdited 0.02
 TestDnewsfeedsConnTimersExec 0.02
@@ -766,6 +783,7 @@ TestDserverHostsNumbers 0.05
 TestDspaminfoClearNeedsCache 0.00
 TestDspoolHashfeedSelectsSpoolByMessageID 0.31
 TestDspooloutFirstQueueFileStat 1.00
+TestFeederQueueOpenFailsSaysLost 0.12
 TestDspooloutGroupdefOptions 0.03
 TestDspooloutGrouprefNoGlobal 0.03
 TestDspooloutGrouprefOptions 0.22
@@ -844,6 +862,7 @@ TestFeederLogFrequency 3.11
 TestFeederLogFrequencyDicmd 1.09
 TestFeederLogProgramNoHistory 0.07
 TestFeederLogProgramPidAgain 12.80
+TestFeederLogProgramReadsNoMore 1.00
 TestFeederLogProgramsStartedAgain 11.39
 TestFeederLogsPrivate 0.03
 TestFeederLoneCRFirstHeaderLine 0.12
@@ -894,6 +913,11 @@ TestFeedLFOnlyBodyControl 0.06
 TestFeedNoXrefLongXRefHost 0.12
 TestFeedSpamAliasLongPathElements 0.24
 TestFeedStatsHostLock 3.06
+TestFeedStatsSnapShotOfLabel 0.02
+TestFeedStatsSnapShotFaults 0.50
+TestFeedStatsSnapShotFailsNotCleared 0.03
+TestFeederRejstatsTooBig 0.06
+TestFeederTestedTotal 0.03
 TestFeedStatsLockFailure 0.26
 TestFeedWriteLongFirstPathElement 0.68
 TestFeederNewPeerBrokenQueue 0.14
@@ -1130,6 +1154,11 @@ TestNulTakethisFraming 0.12
 TestOfflineOverviewSQLite 8.00
 TestReaderLimitsVserverReload 0.11
 TestReaderLimitsVserversWithoutInterface 0.11
+TestReaderRemovedReaderdef 0.15
+TestReaderRemovedReaderdefTimeout 13.00
+TestReaderRemovedReaderdefVserver 0.10
+TestReaderRateLimitPipelined 14.00
+TestReaderRateLimitReloadNoSpin 13.00
 TestRefusedRecordKeepsNumber 0.20
 TestSQLiteInitSortsOnDisk 9.00
 TestSQLiteLiveOverview 11.17
@@ -1204,7 +1233,11 @@ TestOverviewResizeFailureRetainsIndex 2.13
 TestOverviewResizeKeepsLiveRange 1.69
 TestOverviewResizeReleasesExclusiveLock 0.43
 TestOverviewRewriteContinuesAfterNumberAssigned 0.51
+TestOverviewRewriteExpiresBeforeLock 0.17
+TestOverviewRewriteGrowsFirst 0.30
 TestOverviewRewriteKeepsDataDuringExpiry 1.25
+TestOverviewRewriteKeepsLateArticle 0.14
+TestOverviewRewriteShrinksPastLive 0.30
 TestOverWideRangeDoesNotBlock 0.82
 TestOverviewSameNameFeed 16.22
 TestOverviewSameNameReader 8.32
@@ -1267,6 +1300,7 @@ TestReaderAuthinfoNotLogged 0.10
 TestReaderAuthRejectKeepsMaster 4.50
 TestReaderBackendLongReaderdef 0.10
 TestReaderBackendUnknownReaderdef 0.10
+TestReaderBackendEmptyReaderdef 0.35
 TestReaderBindHostPort 0.05
 TestReaderBodyByMessageIdNumber 0.07
 TestReaderBusySpoolServerIsAsked 13.00
@@ -1727,6 +1761,10 @@ TestCancelLockEachCopy 0.26
 TestCancelLockEachCopyXref 0.20
 TestCheckgroupsMaxcheckgroupsLeftover 0.02
 TestControlCRLFBlankLineIndentedBody 0.24
+TestControlLogEndCheckgroups 0.54
+TestControlLogEndMail 1.12
+TestControlLogEndOthers 0.29
+TestControlLogEndSigned 0.10
 TestControlLongHeaderLine 0.13
 TestControlSignedHeadersActedOn 0.13
 TestControlSignedIndentedBody 0.07
@@ -1792,6 +1830,7 @@ TestDhisexpireNewHistoryGone 0.04
 TestDhisexpireNewHistoryStat 0.05
 TestDhisexpireSignalAfterSwap 0.11
 TestDhisexpireSignalBeforeSwap 0.06
+TestDhisexpireSyncBeforeDead 0.35
 TestDhistorySaveOtherFilesystem 0.08
 TestDiabloCtlConfOwner 0.00
 TestDiabloCtlRootOldSite 0.00
@@ -1813,6 +1852,7 @@ TestDnewslinkStatOptionUnknown 0.00
 TestDnewslinkWriteTimeoutWithAnswers 5.00
 TestDnocemCtlReadError 0.05
 TestDnocemFeeder 0.06
+TestDnocemFeederWaits 0.60
 TestDnocemGpgvGoodsigExitNonzero 0.05
 TestDnocemIssuerName 0.11
 TestDnocemIssuerUid 0.26
@@ -1839,6 +1879,8 @@ TestDnocemSpoolRemoveFailure 0.06
 TestDnocemTrailingWhiteSpaceFeeder 0.06
 TestDnocemTrailingWhiteSpaceReader 0.11
 TestDnocemUsage 0.05
+TestDontstoreDuplicate 0.03
+TestDontstoreHistoryFailed 0.03
 TestDoverctlConvertHierGzGroups 0.79
 TestDoverctlConvertHierGzGroupsClean 0.13
 TestDoverctlConvertHierGzGroupsHint 0.23
@@ -1869,6 +1911,7 @@ TestInstallSkipsRemovedPrograms 1.52
 TestLocalspoolDiabloLostGzipBit 0.04
 TestLogFormat 0.25
 TestLogFormatBad 0.00
+TestLostMasterKeepsArticle 0.20
 TestMakeDryRun 0.11
 TestMaxParallelCountsBusy 1.05
 TestNewsgroupsListLimitBoundary 0.04
@@ -1936,10 +1979,15 @@ TestReaderSpoolHeadersIgnored 0.02
 TestReaderSpoolReplyMsgIdMismatch 7.20
 TestReaderXrefSlaveDuplicate 1.10
 TestReaderXrefSlaveFolded 0.75
+TestReaderSpoolServerRemovedMidArticle 10.79
 TestReaderXrefSlaveNumber 0.20
 TestReaderXrefSlaveNumberTabSeparator 0.02
 TestReplacedConfigKeywordsRefused 0.01
 TestReplyEchoControlBytes 0.03
+TestReservedIDArticleIncomplete 0.03
+TestReservedIDFilteredOffer 0.03
+TestReservedIDOfAnotherConnection 0.03
+TestReservedIDSameSlot 0.03
 TestSanitizeReport 0.00
 TestSpamFilterDecayRestartsFromNow 0.03
 TestSpamFilterResizeKeepsMappedCache 0.03

@@ -290,6 +290,37 @@ func TestFeederOtherLabelsBrokenQueue(t *testing.T) {
 	}
 }
 
+// TestFeederQueueOpenFailsSaysLost (D-710): the log line about a queue file that cannot be
+// opened says what follows from it, and that is what happens: the articles for the label are
+// lost until the next flush, also those that come once the file could be opened. The first one
+// after the flush is queued.
+func TestFeederQueueOpenFailsSaysLost(t *testing.T) {
+	s := brokenQueueSite(t, nil, "", "broken")
+	p := s.Peer(t)
+	feedBrokenQueue(t, s, p, 1)
+	const want = "), its articles are lost for this feed until the next flush\n"
+	if l := generalLog(s); !strings.Contains(l, want) {
+		t.Errorf("no log line that ends in %q:\n%s", want, l)
+	}
+
+	if err := os.Remove(filepath.Join(s.Dir, "dqueue", "broken")); err != nil {
+		t.Fatal(err)
+	}
+	var last string
+	for n := 2; n <= 3; n++ {
+		last = feedQueueArticle(t, p)
+		testkit.WaitFor(t, 10*time.Second, "the master has every article", func() bool { return masterArticles(t, s) == n })
+		flushQueues(t, s)
+	}
+	b, err := os.ReadFile(filepath.Join(s.Dir, "dqueue", "broken"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := queueHasArticles(string(b), []string{last}); err != nil {
+		t.Errorf("dqueue/broken, want only the article after the flush: %v\n%s", err, b)
+	}
+}
+
 var rawArticlesRE = regexp.MustCompile(` arts=(\d+) `)
 
 // masterArticles is the number of articles the master has written to the queues of their

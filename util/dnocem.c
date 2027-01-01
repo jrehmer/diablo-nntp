@@ -1594,11 +1594,15 @@ ProcessNotice(char *buf, size_t len, const char *source)
  *		     article when it is offered, until dhisexpire drops the
  *		     entry after "remember" days; -s hands the Message-IDs
  *		     whose entry has a spool location to dcancel -s.
+ *		     -h can wait for a dhisexpire, so the Message-IDs not in
+ *		     the history come first: -p for them does not wait.
  */
 static void
 FeederActions(Notice *n, NcmStats *st)
 {
     int i;
+    int k;
+    char *known = NULL;		/* -h: those in the history, for the second pass */
     char **spool = NULL;
     int nspool = 0;
 
@@ -1616,11 +1620,21 @@ FeederActions(Notice *n, NcmStats *st)
 	HistoryOpen(NULL, DryRun ? HGF_READONLY : 0);
 	HistoryIsOpen = 1;
     }
-    for (i = 0; i < n->n_NIds; ++i) {
-	const char *id = n->n_Ids[i].ni_Id;
+    if (HistoryOpt && !DryRun && n->n_NIds > 0)
+	known = xrealloc(NULL, n->n_NIds);
+    for (k = 0; k < (known ? 2 : 1) * n->n_NIds; ++k) {
+	const char *id;
 	History h = { 0 };
 	int found;
 
+	i = k % n->n_NIds;
+	id = n->n_Ids[i].ni_Id;
+	if (known && k < n->n_NIds) {
+	    if ((known[i] = (HistoryLookup(id, &h) == 0)))
+		continue;
+	} else if (known && !known[i]) {
+	    continue;
+	}
 	if (DryRun || !HistoryOpt) {
 	    found = (HistoryLookup(id, &h) == 0);
 	    if (found && HistoryOpt) {
@@ -1628,6 +1642,8 @@ FeederActions(Notice *n, NcmStats *st)
 		if (VerboseOpt)
 		    printf("would expire history entry: %s\n", id);
 	    }
+	} else if (!known[i]) {
+	    found = 0;
 	} else {
 	    int r = HistoryExpire(id, &h, 0);
 
@@ -1670,6 +1686,10 @@ FeederActions(Notice *n, NcmStats *st)
 			 * gets it too when it has a spool location
 			 */
 			--st->hi_Missing;
+			if (known && k < n->n_NIds) {
+			    known[i] = 1;	/* -h in the second pass */
+			    continue;
+			}
 			if (HistoryOpt) {
 			    int r2 = HistoryExpire(id, &h, 0);
 
@@ -1712,6 +1732,7 @@ FeederActions(Notice *n, NcmStats *st)
     if (nspool > 0 && SpoolRemove(spool, nspool, &st->sp_Handed, &st->sp_Status) < 0)
 	st->sp_Failed = 1;
     free(spool);
+    free(known);
 }
 
 /*

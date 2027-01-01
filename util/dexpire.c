@@ -1327,6 +1327,16 @@ historySwapped(void)
     return(a.st_dev != b.st_dev || a.st_ino != b.st_ino);
 }
 
+static void
+replacedExit(void)
+{
+    fprintf(stderr,
+	"history %s was replaced (by dhisexpire) during the scan; run dexpire again%s\n",
+	HistoryFile, (NotForReal || TestOpt || UnexpireOpt || HistoryUpdateOpt == 2) ? "" :
+	", with -c0 -h1 added, to expire the removed articles in the new history");
+    exit(1);
+}
+
 /*
  * Set or clear the expired flag of the record at pos from the flags on
  * disk now, under its hash chain lock as lib/history.c updates records.
@@ -1468,6 +1478,19 @@ updateHistory(void)
 	HistHead hh;
 	History hist[65536];
 
+	/*
+	 * Not while dhisexpire copies the history: a record marked after
+	 * its copy would be live in the new one (D-269).
+	 */
+	if (!NotForReal && !TestOpt && (UnexpireOpt || HistoryUpdateOpt != 2)) {
+	    if (HistoryUpdateLock(HistoryFd, HistoryFile) < 0) {
+		fprintf(stderr, "Unable to lock history(%s): %s\n",
+						HistoryFile, strerror(errno));
+		exit(1);
+	    }
+	    if (historySwapped())
+		replacedExit();
+	}
 	if ((n = read(HistoryFd, &hh, sizeof(hh))) != sizeof(hh)) {
 	    if (n == -1)
 		fprintf(stderr, "Unable to read history header from %s (%s)\n",
@@ -1476,6 +1499,10 @@ updateHistory(void)
 		fprintf(stderr, "Read %d bytes from history %s, expected %d\n",
 					n, HistoryFile, (int)sizeof(hh));
 
+	    exit(1);
+	}
+	if (hh.hmagic == HDEADMAGIC) {
+	    fprintf(stderr, "history %s is marked dead, as dhisexpire without -a leaves it: see dhisexpire -u\n", HistoryFile);
 	    exit(1);
 	}
 	if (!HistHeadMagicOK(&hh)) {
@@ -1514,12 +1541,8 @@ updateHistory(void)
 	     * every setExpired write below would go to the dead .bak.  The
 	     * next dexpire run opens the new file and repairs the flags.
 	     */
-	    if (historySwapped()) {
-		fprintf(stderr,
-		    "history %s was replaced (by dhisexpire) during the scan; run dexpire again to expire the removed articles in the new history\n",
-		    HistoryFile);
-		exit(1);
-	    }
+	    if (historySwapped())
+		replacedExit();
 
 	    bpos = npos;
 	    npos += n;
@@ -1634,6 +1657,7 @@ updateHistory(void)
 	    fprintf(stderr, "dexpire: error reading history %s: %s: the records from offset %lld on were not checked\n",
 		HistoryFile, strerror(errno), (long long)npos);
 	}
+	hflock(HistoryFd, HUPDLOCK, XLOCK_UN);
     }
 
     if (WriteHashesToFileOpt == 1 && DExpOverList != NULL)

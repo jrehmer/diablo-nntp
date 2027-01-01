@@ -3,11 +3,13 @@ package e2e
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	testkit "github.com/go-while/nntp-testkit"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -319,18 +321,51 @@ rename(const char *from, const char *to)
 }
 `
 
+// editRecord changes the record of id in hist: the bytes at change, counted from the hash on (struct History:
+// hash 0, iter 8, boffset 12). It returns where the hash is, and the new bytes from there.
+func editRecord(t *testing.T, s *Site, hist, id string, change ...int) (at int, rec []byte) {
+	t.Helper()
+	m := regexp.MustCompile(`hv=([0-9a-f]+)\.([0-9a-f]+) `).FindStringSubmatch(s.Run(t, "dilookup", "-h", hist, id))
+	if m == nil {
+		t.Fatalf("no hash for %s", id)
+	}
+	hash := make([]byte, 8)
+	for i := range 2 {
+		n, _ := strconv.ParseUint(m[i+1], 16, 32)
+		binary.NativeEndian.PutUint32(hash[4*i:], uint32(n))
+	}
+	b, err := os.ReadFile(hist)
+	if at = bytes.LastIndex(b, hash); err != nil || at < 0 {
+		t.Fatalf("no record of %s (%v)", id, err)
+	}
+	rec = bytes.Clone(b[at : at+20])
+	for _, i := range change {
+		rec[i] ^= 0x55
+	}
+	f, err := os.OpenFile(hist, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteAt(rec, int64(at)); err != nil {
+		t.Fatal(err)
+	}
+	return at, rec
+}
+
 // TestDcancelRewriteStoresLatestRecord: remove the last article so that
 // the two retained articles keep their original offsets. The shim stops
 // dcancel -s at rename, before HistoryStore updates the records.
 //
 //	expired  dcancel -h expires a retained article during the rewrite.
-//	swapped  dhisexpire -a installs a new history during the rewrite.
+//	swapped  dhisexpire -a starts during the rewrite: it waits for it (D-269).
+//	moved    the entry of the last article names another copy by then: it stays as it is.
 //
 // The store must preserve the concurrent expiry and mark the removed
 // article expired in the current history, even after a swap.
 func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 	so := preloadShim(t, "renamehold", renameHoldSource)
-	for _, mode := range []string{"expired", "swapped"} {
+	for _, mode := range []string{"expired", "swapped", "moved"} {
 		t.Run(mode, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{})
 			ids := s.Inject(t, "e2e.test", 3)
@@ -344,10 +379,24 @@ func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 			testkit.WaitFor(t, 30*time.Second, "dcancel -s at its rename", func() bool {
 				return fileExists(filepath.Join(hold, "reached"))
 			})
-			if mode == "expired" {
+			xdone := make(chan error, 1)
+			var moved []byte // the record of ids[2] with another place
+			movedAt := 0
+			switch mode {
+			case "expired":
 				dcancelRun(t, s, ids[0]+"\n", "-h")
-			} else {
-				s.Run(t, "dhisexpire", "-a", hist)
+				xdone <- nil
+			case "moved":
+				movedAt, moved = editRecord(t, s, hist, ids[2], 8, 12) // stored again at another place
+				xdone <- nil
+			case "swapped":
+				var xcmd *exec.Cmd
+				var xin io.WriteCloser
+				xcmd, xin, _, xdone = histCmd(t, s, nil, "dhisexpire", "-a", hist)
+				xin.Close()
+				if err := waitLockWaiter(xcmd.Process.Pid, xdone); err != nil {
+					t.Errorf("dhisexpire does not wait for the rewrite: %v", err)
+				}
 			}
 			if err := os.WriteFile(filepath.Join(hold, "go"), nil, 0o644); err != nil {
 				t.Fatal(err)
@@ -355,8 +404,15 @@ func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 			if err := <-done; err != nil {
 				t.Fatalf("dcancel -s: %v\n%s", err, out.String())
 			}
+			if err := <-xdone; err != nil {
+				t.Fatalf("dhisexpire: %v", err)
+			}
 
-			if exp, found := histExp(t, s, hist, ids[2]); !found || exp&expfExpired == 0 {
+			if mode == "moved" {
+				if b, err := os.ReadFile(hist); err != nil || !bytes.Equal(b[movedAt:movedAt+len(moved)], moved) {
+					t.Errorf("the entry that names another copy has changed (%v)\n%s", err, out.String())
+				}
+			} else if exp, found := histExp(t, s, hist, ids[2]); !found || exp&expfExpired == 0 {
 				t.Errorf("tail cancellation missing in current history: found=%t exp=%#x\n%s", found, exp, out.String())
 			}
 			p := s.Peer(t)
@@ -384,6 +440,159 @@ func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 			}
 		})
 	}
+}
+
+// lockAndCopy does what dhisexpire -a does: it takes the lock for updates and copies hist to hist.n.
+// install puts the copy in place, marks the old history dead and gives the lock back. The test
+// process must not open hist in between: the close would give back the lock.
+func lockAndCopy(t *testing.T, hist string) (install func()) {
+	t.Helper()
+	b, err := os.ReadFile(hist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hist+".n", b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.OpenFile(hist, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { old.Close() })
+	release := holdHistLock(t, hist, 12, 4)
+	t.Cleanup(release)
+	return func() {
+		t.Helper()
+		setMagic(t, old, 0xDEADF5E6)
+		if err := os.Rename(hist+".n", hist); err != nil {
+			t.Fatal(err)
+		}
+		release()
+	}
+}
+
+// TestHistoryUpdatesWait (D-269): dcancel -h (HistoryExpire()) and a diloadfromspool that puts a wrong
+// place right (HistoryStore()) wait for the lock of dhisexpire, and their change is in the new history.
+// Fails when the function does not take the lock.
+func TestHistoryUpdatesWait(t *testing.T) {
+	wait := func(t *testing.T, s *Site, hist, stdin, prog string, args ...string) {
+		t.Helper()
+		install := lockAndCopy(t, hist)
+		cmd, in, out, done := histCmd(t, s, nil, prog, args...)
+		io.WriteString(in, stdin)
+		in.Close()
+		if err := waitLockWaiter(cmd.Process.Pid, done); err != nil {
+			t.Errorf("%s does not wait: %v", prog, err)
+		}
+		install()
+		if err := <-done; err != nil {
+			t.Errorf("%s: %v\n%s", prog, err, out.String())
+		}
+	}
+	t.Run("dcancel", func(t *testing.T) {
+		s := NewSite(t, SiteOptions{})
+		id := s.Inject(t, "e2e.test", 1)[0]
+		hist := filepath.Join(s.Dir, "dhistory")
+		wait(t, s, hist, id+"\n", "dcancel", "-h")
+		if exp, found := histExp(t, s, hist, id); !found || exp&expfExpired == 0 {
+			t.Errorf("the cancel is not in the new history (found %t, exp %#x)", found, exp)
+		}
+	})
+	t.Run("diloadfromspool", func(t *testing.T) {
+		s := NewSite(t, SiteOptions{NoStart: true, Setup: PrimeHostCache})
+		ids, hist := rebuildIDs(t, 2), filepath.Join(s.Dir, "dhistory")
+		dir := fmt.Sprintf("D.%08x/", rebuildSlot())
+		os.Remove(hist)
+		rebuildWrite(t, s, dir+"B.0001", rebuildArt(rebuildText(ids[0]), false))
+		rebuildRun(t, s, s.Dir, "-a", "-q", "-F", hist)
+		rebuildWrite(t, s, dir+"B.0001", rebuildArt(rebuildText(ids[1], "X-Fill: x"), false))
+		rebuildWrite(t, s, dir+"B.0003", rebuildArt(rebuildText(ids[0]), false))
+		in := *s // the same site, started in the spool
+		in.Dir = filepath.Join(s.Dir, "spool", "news")
+		wait(t, &in, hist, "", "diloadfromspool", "-q", "-F", hist, dir+"B.0003")
+		if l := rebuildLookup(s, hist, ids[0]); !strings.Contains(l, "B.0003") {
+			t.Errorf("the right place is not in the new history: %s", l)
+		}
+	})
+}
+
+// TestDcancelEntryGoneMeanwhile (D-269): dcancel -s of the last two articles of a spool file waits for the
+// lock that dhisexpire has. The test holds it, and puts a new history in place that lacks the entry of one of
+// them, as dhisexpire does for an old one. Both articles are removed, and the exit status is 0. Fails when dcancel
+// looks the entry up again after the wait: it left the whole file as it was.
+func TestDcancelEntryGoneMeanwhile(t *testing.T) {
+	s := NewSite(t, SiteOptions{})
+	ids := s.Inject(t, "e2e.test", 3)
+	waitSpoolClosed(t, s)
+	hist := filepath.Join(s.Dir, "dhistory")
+	install := lockAndCopy(t, hist)
+	editRecord(t, s, hist+".n", ids[2], 0) // another hash: no entry for this article
+	cmd, in, out, done := histCmd(t, s, nil, "dcancel", "-s")
+	io.WriteString(in, ids[1]+"\n"+ids[2]+"\n")
+	in.Close()
+	if err := waitLockWaiter(cmd.Process.Pid, done); err != nil {
+		t.Errorf("dcancel does not wait: %v", err)
+	}
+	install()
+	if err := <-done; err != nil {
+		t.Errorf("dcancel -s: %v\n%s", err, out.String())
+	}
+	for i, id := range ids {
+		if has := spoolHas(t, s, "body of "+id); has != (i == 0) {
+			t.Errorf("article %d in the spool: %t\n%s", i+1, has, out.String())
+		}
+	}
+	p := s.Peer(t)
+	if code, line := p.Cmd("ARTICLE %s", ids[1]); code != 430 {
+		t.Errorf("ARTICLE of the other removed article: %s, want 430", line)
+	}
+	p.ExpectCmd(205, "QUIT")
+}
+
+// TestDcancelSameFileAgain (D-269): dcancel -s of the last article of a spool file waits for dhisexpire. The
+// new history has no entry for the article, which comes again and is stored in the same file, behind the old
+// copy. To remove only the old copy would move the new one: dcancel leaves the file as it is and exits
+// with 2, and the new copy is served. Fails when dcancel goes by the Message-ID alone: both copies went.
+func TestDcancelSameFileAgain(t *testing.T) {
+	s := NewSite(t, SiteOptions{Config: map[string]string{"precommittime": "0"}})
+	ids := []string{msgID(t), msgID(t)}
+	p := s.Peer(t) // one connection: all in one spool file, which stays open until QUIT
+	for _, id := range ids {
+		ihave(t, p, newArticle(id, "e2e.test", "first", "first copy"))
+	}
+	hist := filepath.Join(s.Dir, "dhistory")
+	install := lockAndCopy(t, hist)
+	editRecord(t, s, hist+".n", ids[1], 0) // another hash: no entry for this article
+	cmd, in, out, done := histCmd(t, s, nil, "dcancel", "-s")
+	io.WriteString(in, ids[1]+"\n")
+	in.Close()
+	if err := waitLockWaiter(cmd.Process.Pid, done); err != nil {
+		t.Errorf("dcancel does not wait: %v", err)
+	}
+	release := holdHistLock(t, hist+".n", 12, 4)
+	defer release()
+	install()
+	ihave(t, p, newArticle(ids[1], "e2e.test", "again", "second copy"))
+	p.ExpectCmd(205, "QUIT")
+	waitSpoolClosed(t, s)
+	file := onlySpoolFile(t, s)
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if got := lateExitStatus(t, <-done); got != 2 {
+		t.Errorf("dcancel -s: exit status %d, want 2\n%s", got, out.String())
+	}
+	if after, err := os.ReadFile(file); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the spool file has changed (%v)\n%s", err, out.String())
+	}
+	p = s.Peer(t)
+	p.ExpectCmd(220, "ARTICLE %s", ids[1])
+	if body := p.ReadDotLines(); !containsLine(body, "second copy") {
+		t.Errorf("the new copy: %q", body)
+	}
+	p.ExpectCmd(205, "QUIT")
 }
 
 // cpuTicks is the user+system CPU time of process pid in clock ticks (Linux

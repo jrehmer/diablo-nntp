@@ -343,3 +343,60 @@ func TestAdmRotArguments(t *testing.T) {
 		}
 	}
 }
+
+// TestAdmWeeklyReaderWaits (D-729): weekly.reader that finds the daily run still at work waits
+// for it and then rewrites, instead of giving up until the next week.
+func TestAdmWeeklyReaderWaits(t *testing.T) {
+	src := admSource(t)
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true})
+	withAdm(src)(t, s)
+	mark := filepath.Join(s.Dir, "rewritten")
+	bin := fakeBin(t, s, map[string]string{"dexpireover": "echo > '" + mark + "'\n"})
+
+	// the lock of the daily run, held until the file release appears
+	held, release := filepath.Join(s.Dir, "held"), filepath.Join(s.Dir, "release")
+	holder := exec.Command(filepath.Join(s.Bin, "plock"), filepath.Join(s.Dir, ".dexpireover"),
+		"echo > '"+held+"'; n=0; while [ ! -f '"+release+"' ] && [ $n -lt 60 ]; do sleep 1; n=$((n+1)); done")
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, nil, 0o644)
+		_ = holder.Wait()
+	})
+	testkit.WaitFor(t, testkit.Deadline(), "the lock", func() bool {
+		_, err := os.Stat(held)
+		return err == nil
+	})
+	log := filepath.Join(s.Dir, "weekly.out")
+	w, err := os.Create(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*testkit.Deadline())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(s.Dir, "adm", "weekly.reader"))
+	cmd.Dir, cmd.Stdout, cmd.Stderr = s.Dir, w, w
+	cmd.Env = append(os.Environ(), append(s.Env, "HOME="+t.TempDir(), "DIABLO_BIN="+bin)...)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waits := testkit.Poll(testkit.Deadline(), func() bool {
+		b, _ := os.ReadFile(log)
+		return strings.Contains(string(b), "waiting on lock")
+	})
+	if _, err := os.Stat(mark); err == nil || !waits {
+		t.Errorf("weekly.reader does not wait for the lock (waits %t, dexpireover ran: %t)", waits, err == nil)
+	}
+	_ = os.WriteFile(release, nil, 0o644)
+	err = cmd.Wait()
+	out, _ := os.ReadFile(log)
+	if err != nil {
+		t.Errorf("weekly.reader: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Errorf("dexpireover did not run\n%s", out)
+	}
+}

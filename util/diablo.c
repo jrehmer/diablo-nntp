@@ -32,6 +32,7 @@
 
 #include "defs.h"
 #include <poll.h>	/* lib/defs.h includes it only when USE_POLL is set */
+#include <sys/resource.h>	/* getrlimit() */
 
 #if NEED_TERMIOS
 #include <sys/termios.h>
@@ -723,6 +724,28 @@ StartFailed(const char *ctl, ...)
     NotStarted(why);
 }
 
+/*
+ * RaiseDescriptorLimit() - raise the soft RLIMIT_NOFILE up to the hard limit,
+ * as dreaderd does (DnsQInitLimits()), but not past MAXFDS (at most
+ * FD_SETSIZE): the master select()s on a pipe from each session (D-747).
+ * RLIM_INFINITY is larger than any number.
+ */
+static void
+RaiseDescriptorLimit(void)
+{
+    struct rlimit rl;
+    rlim_t old;
+
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0 ||
+		rl.rlim_cur >= (rlim_t)MAXFDS || rl.rlim_cur >= rl.rlim_max)
+	return;
+    old = rl.rlim_cur;
+    rl.rlim_cur = rl.rlim_max < (rlim_t)MAXFDS ? rl.rlim_max : (rlim_t)MAXFDS;
+    if (setrlimit(RLIMIT_NOFILE, &rl) == 0)
+	logit(LOG_NOTICE, "raised the descriptor limit from %lu to %lu",
+	    (unsigned long)old, (unsigned long)rl.rlim_cur);
+}
+
 void
 DiabloServer(int lfd)
 {
@@ -957,6 +980,8 @@ DiabloServer(int lfd)
 	if (err != NULL)
 	    NotStarted(err);	/* no second try: it would hide this reason */
     }
+
+    RaiseDescriptorLimit();
 
     if (DOpts.FeederBindHost != NULL &&
 				strchr(DOpts.FeederBindHost, ':') != NULL)
@@ -1962,6 +1987,11 @@ DoPipe(int fd)
 		WritePath(npath);
 		WriteArtLog(npath, bytes, artType, nglist);
 	    }
+	} else if (strcmp(s1, "TESTED") == 0) {
+	    char *n = strtok(NULL, "\t\n");
+
+	    if (n != NULL)
+		TtlStats.ArtsTested += strtod(n, NULL);
 	} else if (strncmp(s1, "FLUSH", 5) == 0) {
 	    flushFeeds(0);
 	}
@@ -2068,7 +2098,7 @@ writeFeedOut(const char *label, const char *file, const char *msgid, const char 
 	    }
 #endif
 	} else {
-	    logit(LOG_ERR, "Unable to open/create dqueue entry for %s (%s)",
+	    logit(LOG_ERR, "Unable to open/create dqueue entry for %s (%s), its articles are lost for this feed until the next flush",
 							label, strerror(errno));
 	}
 	fe->fe_Next = FeBase;
@@ -2554,7 +2584,6 @@ DoSession(int fd, int count)
 	    const char *msgid = MsgId(msgarg, &msgidbuf);
 	    int pre = 0;
 
-	    TtlStats.ArtsTested += 1.0;
 	    DoArtStats(STATS_OFFERED, STATS_IHAVE, 0);
 
 	    /*
@@ -2602,6 +2631,8 @@ DoSession(int fd, int count)
 #endif  /* DO_PCOMMIT_POSTCACHE */
 #if USE_OFFER_FILTER
 	    } else if (OfferIsFiltered(HLabel, msgid)) {
+		/* reserved just above: give it free for the other connections */
+		(void)PreCommit(msgid, PC_DELCOMM);
 		xfprintf(fo, "435 %s Unwanted\r\n", ReplyEcho(msgidbuf));
 		DoArtStats(STATS_REFUSED, STATS_REF_BADMSGID, 0);
 #endif  /* USE_OFFER_FILTER */
@@ -2675,7 +2706,6 @@ DoSession(int fd, int count)
 	    const char *msgid = MsgId(msgarg, &msgidbuf);
 	    int pre = 0;
 
-	    TtlStats.ArtsTested += 1.0;
 	    DoArtStats(STATS_OFFERED, STATS_CHECK, 0);
 
 	    /*
@@ -2725,6 +2755,8 @@ DoSession(int fd, int count)
 #endif  /* DO_PCOMMIT_POSTCACHE */
 #if USE_OFFER_FILTER
 	    } else if (OfferIsFiltered(HLabel, msgid)) {
+		/* reserved just above: give it free for the other connections */
+		(void)PreCommit(msgid, PC_DELCOMM);
 		xfprintf(fo, "438 %s Unwanted\r\n", ReplyEcho(msgidbuf));
 		DoArtStats(STATS_REFUSED, STATS_REF_BADMSGID, 0);
 #endif  /* USE_OFFER_FILTER */
@@ -2761,7 +2793,6 @@ DoSession(int fd, int count)
 		alreadyResponded = 1;
 	    }
 	    if (!alreadyResponded) {
-		TtlStats.ArtsTested += 1.0;
 		DoArtStats(0, STATS_TAKETHIS, 0);
 		if (ArtHashIsFiltered(msgid)) {
 		    LogIncoming("%s - %s %s", HLabel, msgid, "IFILTER");
@@ -4788,6 +4819,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		DEBUGLOG(msgid, "PostDuplicate2");
 		SETREJECT("PostDuplicate2");
 	    } else if (artError & LAERR_ARTINCOMPL) {
+		/* our CHECK or IHAVE reservation, not another connection's */
+		(void)PreCommit(msgid, PC_DELCOMM);
 		DoArtStats(STATS_REJECTED, STATS_REJ_ARTINCOMPL, size);
 		DEBUGLOG(msgid, "ArtIncomplete");
 		SETREJECT("ArtIncomplete");
@@ -5027,9 +5060,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	    }
 
 	    rhist = HistoryAdd(msgid, &h);
-	    (void)PreCommit(msgid, PC_POSTCOMM);
+	    /* postcommit only what the history has: it is refused for that */
+	    if (rhist == RCOK || rhist == RCALREADY)
+		(void)PreCommit(msgid, PC_POSTCOMM);
 
-	    if (artFd == -1) {
+	    if (artFd == -1 && rhist == RCOK) {
 		SETREJECT("DontStore");
 		LogIncoming("%s + %s %s", HLabel, msgid, rejBuf);
 	    } else if (rhist == RCOK) {
@@ -5069,8 +5104,11 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 					headerOnly ? -1 : artLines,
 					tbSize, tbAlt, cSize) < 0) {
 		    /*
-		     * If we lose our pipe, exit immediately.
+		     * If we lose our pipe, exit immediately.  The article is
+		     * in the history: note the size, else the close can cut
+		     * it off.
 		     */
+		    ArticleFileSetSize(artFd);
 		    ArticleFileCloseAll();
 		    LogSession();
 		    ClosePathLog(1);
@@ -5495,6 +5533,15 @@ LogSession(void)
     time_t t = time(NULL);
     int32 dt = t - SessionMark;
     int32 nuse;
+    int tested = Stats.RecStats.Stats[STATS_IHAVE] +
+		    Stats.RecStats.Stats[STATS_CHECK] +
+		    Stats.RecStats.Stats[STATS_TAKETHIS];
+
+    /* the total is kept and printed by the master, not by this child */
+    if (FeedFo != NULL && tested > 0) {
+	fprintf(FeedFo, "TESTED\t%d\n", tested);
+	fflush(FeedFo);
+    }
 
     nuse = Stats.RecStats.Stats[STATS_CHECK] +
 					Stats.RecStats.Stats[STATS_IHAVE];
@@ -5550,7 +5597,7 @@ LogSession(void)
 		HAddr
     );
     if (Stats.RecStats.Stats[STATS_REJECTED] > 0)
-	logit(LOG_INFO, "%-20s rejstats rej=%d failsafe=%d misshdrs=%d tooold=%d grpfilt=%d intspamfilt=%d extspamfilt=%d incfilter=%d nospool=%d ioerr=%d notinactv=%d pathtab=%d ngtab=%d posdup=%d hdrerr=%d toosmall=%d incompl=%d nul=%d nobytes=%d proto=%d msgidmis=%d nohdrend=%d bighdr=%d barecr=%d err=%d addr=%s",
+	logit(LOG_INFO, "%-20s rejstats rej=%d failsafe=%d misshdrs=%d tooold=%d grpfilt=%d intspamfilt=%d extspamfilt=%d incfilter=%d nospool=%d ioerr=%d notinactv=%d pathtab=%d ngtab=%d posdup=%d hdrerr=%d toosmall=%d incompl=%d nul=%d nobytes=%d proto=%d msgidmis=%d nohdrend=%d bighdr=%d barecr=%d err=%d toobig=%d addr=%s",
 	HName,
 	Stats.RecStats.Stats[STATS_REJECTED],
 	Stats.RecStats.Stats[STATS_REJ_FAILSAFE],
@@ -5577,6 +5624,7 @@ LogSession(void)
 	Stats.RecStats.Stats[STATS_REJ_BIGHEADER],
 	Stats.RecStats.Stats[STATS_REJ_BARECR],
 	Stats.RecStats.Stats[STATS_REJ_ERR],
+	Stats.RecStats.Stats[STATS_REJ_TOOBIG],
 	HAddr
     );
     bzero(&Stats, sizeof(Stats));
