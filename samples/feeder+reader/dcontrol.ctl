@@ -18,13 +18,12 @@
 ##  line acts on; see the checkgroups notes in samples/dcontrol.ctl.
 ##	<message>	Control message or "all" if it applies
 ##			to all control messages.
-##	<from>		Pattern that must match the sender's address.
-##			This is the address in the Sender line, or in the
-##			From line when there is no Sender or an empty one.
-##			Upper and lower case are the same.  A pattern with a
-##			character that is not used in addresses, such as a
-##			space or "<", is also compared with the whole From
-##			line, except in checkgroups lines.
+##	<from>		Pattern that must match the sender's address: the
+##			one in the Sender line, or in the From line when there
+##			is no Sender, in upper or lower case.  A pattern with
+##			a space, "<" or another character that addresses do
+##			not have is also compared with the whole From line
+##			(not for checkgroups).
 ##	<newsgroups>	Pattern that must match the newsgroup being
 ##			newgroup'd or rmgroup'd.  For checkgroups it limits
 ##			the groups that may be changed; it is ignored
