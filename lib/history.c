@@ -40,6 +40,9 @@ Prototype int HistoryClose(void);
 Prototype int HistorySync(void);
 Prototype void HistoryCloseReplaced(void);
 Prototype int HistoryShareLock(int fd, const char *fileName);
+Prototype int HistoryUpdateLock(int fd, const char *fileName);
+Prototype int HistoryLockUpdates(void);
+Prototype void HistoryUnlockUpdates(void);
 Prototype int HistoryReadAt(int fd, void *buf, size_t len, off_t offset);
 Prototype ssize_t HistoryReadRecords(int fd, void *buf, size_t len, int rsize);
 Prototype int HistoryLookup(const char *msgid, History *h);
@@ -64,6 +67,7 @@ HistIndex 	*HAry;
 int		HFd = -1;
 int		LoggedDHistCorrupt;
 int		HFlags;
+static int	UpdatesHeld;		/* HistoryLockUpdates() calls not given back */
 uint32		HSize;
 uint32		HMask;
 off_t		HEntryOff;		/* Start of actual history records */
@@ -730,6 +734,7 @@ HistoryClose(void)
 	    close(HFd);
 	}
 	HFd = -1;
+	UpdatesHeld = 0;	/* the lock went with the file */
     }
     return(r);
 }
@@ -1058,6 +1063,93 @@ lockChain(hash_t hv)
 }
 
 /*
+ * dhisexpire holds HUPDLOCK exclusive while it copies the history fd.  Who
+ * changes a record in place has it shared: else a change of a record that
+ * is copied already would be lost (D-269).  Adds and lookups do not take it.
+ */
+int
+HistoryUpdateLock(int fd, const char *fileName)
+{
+    if (hflock(fd, HUPDLOCK, XLOCK_SH|XLOCK_NB) == 0)
+	return(0);
+    if (errno != EAGAIN && errno != EACCES)
+	return(-1);
+    logit(LOG_NOTICE, "dhisexpire copies %s, waiting to change it", fileName);
+    fprintf(stderr, "dhisexpire copies %s, waiting to change it\n", fileName);
+    return(hflock(fd, HUPDLOCK, XLOCK_SH));
+}
+
+/*
+ * HistoryLockUpdates() - keep dhisexpire from copying the open history until
+ * HistoryUnlockUpdates(); waits for one at work, then the history at the name
+ * is open.  Before any chain lock.  The functions below that change a record
+ * do this themselves; a caller holds it over several changes that belong
+ * together.  Returns 0, or -1 when the lock failed (errno).
+ */
+int
+HistoryLockUpdates(void)
+{
+    int tries = 0;
+
+    for (;;) {
+	if (HHeadMap == NULL || HHeadMap->hmagic != HMagic)
+	    historyReOpen();
+	if (UpdatesHeld > 0 || (HFlags & HGF_FAST) != 0) {
+	    ++UpdatesHeld;
+	    return(0);
+	}
+	while (HistoryUpdateLock(HFd, HistoryFileName) < 0) {
+	    int error = errno;
+
+	    if (error == ENOLCK && ++tries < HIST_LOCK_TRIES) {
+		usleep(100000);
+		continue;
+	    }
+	    logit(LOG_ERR, "Unable to lock dhistory for updates: %s",
+		strerror(error));
+	    errno = error;
+	    return(-1);
+	}
+	if (HHeadMap->hmagic == HMagic) {
+	    UpdatesHeld = 1;
+	    return(0);
+	}
+	hflock(HFd, HUPDLOCK, XLOCK_UN);	/* replaced while we waited */
+    }
+}
+
+void
+HistoryUnlockUpdates(void)
+{
+    if (UpdatesHeld > 0 && --UpdatesHeld == 0 && (HFlags & HGF_FAST) == 0)
+	hflock(HFd, HUPDLOCK, XLOCK_UN);
+}
+
+/* lockChain() and unlockChain() for the change of a record in place. */
+static off_t
+lockUpdate(hash_t hv)
+{
+    off_t chainlock;
+
+    if (HistoryLockUpdates() < 0)
+	return(-1);
+    if ((chainlock = lockChain(hv)) < 0) {
+	int error = errno;
+
+	HistoryUnlockUpdates();
+	errno = error;
+    }
+    return(chainlock);
+}
+
+static void
+unlockUpdate(off_t chainlock)
+{
+    unlockChain(chainlock);
+    HistoryUnlockUpdates();
+}
+
+/*
  * This is a new and simplifed HistoryAdd that locks an append lock
  * (pos 4) and just appends the single history record and unlocks.
  * It then updates the hash chain (already locked) by adding the
@@ -1265,7 +1357,7 @@ HistoryStore(History *h, const History *old)
     int lost;
 
     do {
-	if ((chainlock = lockChain(h->hv)) < 0)
+	if ((chainlock = lockUpdate(h->hv)) < 0)
 	    return(-1);
 	index = HistoryPosLookupByHash(h->hv, &th);
 	if (index != (HistIndex)-1 && old != NULL &&
@@ -1281,7 +1373,7 @@ HistoryStore(History *h, const History *old)
 		HistoryFatalIO("record update");
 	}
 	lost = updateLost();
-	unlockChain(chainlock);
+	unlockUpdate(chainlock);
     } while (lost);
     return(index != (HistIndex)-1);
 }
@@ -1309,7 +1401,7 @@ HistoryStoreExp(History *h, HistIndex index)
     int lost;
 
     do {
-	if ((chainlock = lockChain(h->hv)) < 0)
+	if ((chainlock = lockUpdate(h->hv)) < 0)
 	    return(-1);
 	if (pread(HFd, &th, sizeof(th), recordOffset(index)) != sizeof(th) ||
 	    th.hv.h1 != h->hv.h1 || th.hv.h2 != h->hv.h2)
@@ -1317,7 +1409,7 @@ HistoryStoreExp(History *h, HistIndex index)
 	if (index != (HistIndex)-1)
 	    storeExp(h->exp, index);
 	lost = updateLost();
-	unlockChain(chainlock);
+	unlockUpdate(chainlock);
     } while (lost);
     return(index != (HistIndex)-1);
 }
@@ -1342,7 +1434,7 @@ HistoryExpire(const char *msgid, History *h, int unexp)
     else
 	hv = msgidhash(msgid);
     do {
-	if ((chainlock = lockChain(hv)) < 0)
+	if ((chainlock = lockUpdate(hv)) < 0)
 	    return(-1);
 	index = HistoryPosLookupByHash(hv, h);
 	if (index != (HistIndex)-1) {
@@ -1356,7 +1448,7 @@ HistoryExpire(const char *msgid, History *h, int unexp)
 	    }
 	}
 	lost = updateLost();
-	unlockChain(chainlock);
+	unlockUpdate(chainlock);
     } while (lost);
     if (index == (HistIndex)-1)
 	return(found ? 2 : 0);

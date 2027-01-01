@@ -798,6 +798,15 @@ again:
 	SpoolFailed = 1;
     }
     empty = (stat(npath, &sb) == 0 && sb.st_size == 0);
+    /*
+     * Wait for a dhisexpire here, not between the rename and the history
+     * entries: they would have the old offsets meanwhile.
+     */
+    if (eof == 1 && ForReal && HistoryLockUpdates() < 0) {
+	fprintf(stderr, "Unable to lock the history: %s\n", strerror(errno));
+	eof = 0;
+	SpoolFailed = 1;
+    }
     if (eof == 1 && ForReal && !StillOurs(oldf, opath))
 	eof = 0;
     if (eof == 1) {
@@ -846,6 +855,7 @@ again:
 	else
 	    SpoolFailed = 1;
     }
+    HistoryUnlockUpdates();
     close(oldf);		/* and the lock with it */
 }
 

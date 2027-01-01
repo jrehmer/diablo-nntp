@@ -324,7 +324,7 @@ rename(const char *from, const char *to)
 // dcancel -s at rename, before HistoryStore updates the records.
 //
 //	expired  dcancel -h expires a retained article during the rewrite.
-//	swapped  dhisexpire -a installs a new history during the rewrite.
+//	swapped  dhisexpire -a starts during the rewrite: it waits for it (D-269).
 //
 // The store must preserve the concurrent expiry and mark the removed
 // article expired in the current history, even after a swap.
@@ -344,16 +344,27 @@ func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 			testkit.WaitFor(t, 30*time.Second, "dcancel -s at its rename", func() bool {
 				return fileExists(filepath.Join(hold, "reached"))
 			})
+			xdone := make(chan error, 1)
 			if mode == "expired" {
 				dcancelRun(t, s, ids[0]+"\n", "-h")
+				xdone <- nil
 			} else {
-				s.Run(t, "dhisexpire", "-a", hist)
+				var xcmd *exec.Cmd
+				var xin io.WriteCloser
+				xcmd, xin, _, xdone = histCmd(t, s, nil, "dhisexpire", "-a", hist)
+				xin.Close()
+				if err := waitLockWaiter(xcmd.Process.Pid, xdone); err != nil {
+					t.Errorf("dhisexpire does not wait for the rewrite: %v", err)
+				}
 			}
 			if err := os.WriteFile(filepath.Join(hold, "go"), nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
 			if err := <-done; err != nil {
 				t.Fatalf("dcancel -s: %v\n%s", err, out.String())
+			}
+			if err := <-xdone; err != nil {
+				t.Fatalf("dhisexpire: %v", err)
 			}
 
 			if exp, found := histExp(t, s, hist, ids[2]); !found || exp&expfExpired == 0 {
