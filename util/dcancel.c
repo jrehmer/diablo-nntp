@@ -504,16 +504,11 @@ static void
 HistoryStoreQueue(HistoryList *pl, int installed)
 {
     HistoryList *next;
-    int r;
 
     for (; pl != NULL; pl = next) {
 	next = pl->nextent;
-	r = installed ? HistoryStore(&pl->h, &pl->old) : 0;
-	if (installed && r == 0) {	/* or marked expired meanwhile */
-	    pl->old.exp ^= EXPF_EXPIRED;
-	    r = HistoryStore(&pl->h, &pl->old);
-	}
-	if (r < 0) {
+	/* it can have been marked expired meanwhile, or the mark taken back */
+	if (installed && HistoryStore(&pl->h, &pl->old, 1) < 0) {
 	    fprintf(stderr, "Unable to store the history entry %08x.%08x: %s\n",
 		pl->h.hv.h1, pl->h.hv.h2, strerror(errno));
 	    HistoryFailed = 1;

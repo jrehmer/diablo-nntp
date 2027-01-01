@@ -25,6 +25,7 @@ func TestReaderBanExpiredEntryKeepsChain(t *testing.T) {
 		"d in the free place: 0",
 		"b after d was added: 0",
 		"c after d was added: 0",
+		"places: 3",
 		"c added again behind a free place: 0",
 		"entries: 2",
 		"e in a chain that was full: 0",
@@ -73,6 +74,10 @@ main(void)
     check("d in the free place", "192.0.2.4", 200);
     check("b after d was added", "192.0.2.2", 200);
     check("c after d was added", "192.0.2.3", 200);
+    for (ipl = List; ipl != NULL; ipl = ipl->il_next)
+	++n;
+    printf("places: %d\n", n);
+    n = 0;
 
     /* d runs out; c is still found behind it, and not entered a second time */
     (void)IPListCheck(List, "192.0.2.4", 0, 0, Now + 400, 1);

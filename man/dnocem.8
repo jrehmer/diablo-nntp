@@ -168,7 +168,7 @@ has no
 .B <
 inside, does not end in
 .B .>
-and is shorter than 250 bytes; a line with another one is skipped
+and has at most 250 bytes; a line with another one is skipped
 (counted as skipped in the log), and so are the continuation lines after
 it.  An invalid group name is skipped.  A Message-ID listed twice counts
 once, with the groups of both lines.

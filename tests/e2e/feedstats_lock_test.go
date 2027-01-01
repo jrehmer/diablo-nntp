@@ -180,7 +180,7 @@ func TestFeedStatsHostLock(t *testing.T) {
 	})
 }
 
-// TestFeedStatsSnapShotFailsNotCleared: "dfeedinfo -P -z" cleared the counters and exited 0
+// TestFeedStatsSnapShotFailsNotCleared: "dfeedinfo -i -P -z" cleared the counters and exited 0
 // also when the snapshot could not be written, so they were in neither file. A directory at
 // the snapshot's name makes it fail: exit status 1, and the connection count stays.
 func TestFeedStatsSnapShotFailsNotCleared(t *testing.T) {
@@ -301,7 +301,10 @@ func TestFeedStatsSnapShotFaults(t *testing.T) {
 		run(t, path, string(stats), 1, lockFaultEnv(so), "FSYNCFAIL_FILE="+filepath.Base(path)+".f")
 	})
 	t.Run("short read", func(t *testing.T) {
-		so := preloadShim(t, "readfail", readFailSource)
-		run(t, path, string(stats), 0, lockFaultEnv(so), "READFAIL_PATH="+filepath.Base(path), "READFAIL_CALL=99", "READFAIL_SHORT=1")
+		so, mark := preloadShim(t, "readfail", readFailSource), filepath.Join(t.TempDir(), "short")
+		run(t, path, string(stats), 0, lockFaultEnv(so), "READFAIL_PATH="+filepath.Base(path), "READFAIL_CALL=99", "READFAIL_SHORT=1", "READFAIL_MARK="+mark)
+		if b, err := os.ReadFile(mark); err != nil || string(b) != "short read\n" {
+			t.Errorf("no short read was made: %q, %v", b, err)
+		}
 	})
 }

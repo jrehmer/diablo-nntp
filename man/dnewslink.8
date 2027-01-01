@@ -325,6 +325,8 @@ to dnewslink.
 This option disables the "check" NNTP command.  Rather then check each message
 id, dnewslink will simply push the article out with "takethis", assuming
 a streaming feed was negotiated.  Useful for header-only feeds.
+An article whose Message-ID has 250 bytes is still checked first, because
+the answer of an older Diablo to its "takethis" would stop the feed.
 .PP
 .B \-A [classes]
 .PP

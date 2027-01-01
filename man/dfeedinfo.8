@@ -91,8 +91,9 @@ Only display the totals for any stats requested.
 .B \-z
 Clear (zero) the statistics specified. This option has no effect unless used
 with one or more of the display type options (-a, -i, -o, -s). It can also
-be used with the snapshot option, although there is a small window between
-when the snapshot is made and the stats are cleared.
+be used with the snapshot option. Counts that come in after a counter is
+copied and before it is cleared are lost. This includes the time to write the
+copy to the disk.
 .PP
 The default filename used to store the statistics is
 .B ``path_db/feedstats''
