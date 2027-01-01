@@ -366,7 +366,7 @@ active or newsgroups file to maintain, no renumbering mechanism is required.
 Diablo forks for each inbound connection allowing history file lookups and
 file creates to run in parallel.  Diablo uses true record locking for
 history database updates. Version 4 also takes a shared lock on lookup
-to retry a suspect chain head or when an atomic 64-bit load is unavailable.
+when aligned atomic 64-bit access is unavailable.
 .PP
 Finally, being strictly transit in nature, Diablo does not attempt to act on 
 the contents of the message...  For example, control messages are ignored,

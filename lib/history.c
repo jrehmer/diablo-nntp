@@ -883,7 +883,7 @@ readRecord(History *h, HistIndex index)
 #define HIST_LOCK_TRIES	5	/* tries for a chain lock that fails with ENOLCK */
 
 /* Read the wide slot under the writer's lock on machines without
- * atomic 8-byte loads, or to retry a suspect first link. */
+ * aligned atomic 8-byte access. A lock error is not an empty slot. */
 static HistIndex
 lockedSlot(off_t pos, const unsigned char *slot)
 {
@@ -891,10 +891,8 @@ lockedSlot(off_t pos, const unsigned char *slot)
     int tries = 0;
 
     while (hflock(HFd, pos, XLOCK_SH) < 0) {
-	if (errno != ENOLCK || ++tries == HIST_LOCK_TRIES) {
-	    logit(LOG_ERR, "Unable to lock dhistory for lookup: %s", strerror(errno));
-	    return(0);
-	}
+	if (errno != ENOLCK || ++tries == HIST_LOCK_TRIES)
+	    HistoryFatalIO("hash chain read lock");
 	usleep(100000);
     }
     index = HistoryIndex(slot, 4);
@@ -911,30 +909,18 @@ findRecord(hash_t hv, History *h, int locked)
     const unsigned char *slot = HAry + (size_t)hi * SlotSize;
     HistIndex index;
     int counter = 0;
-    int retry = 0;
 
     if (locked || HHead.version != 4 || (HFlags & HGF_FAST))
 	index = HistoryIndex(slot, HHead.version);
 #if defined(__GCC_ATOMIC_LLONG_LOCK_FREE) && __GCC_ATOMIC_LLONG_LOCK_FREE == 2
-    else if ((uintptr_t)slot % 8 == 0) {
+    else if ((uintptr_t)slot % 8 == 0)
 	index = __atomic_load_n((const HistIndex *)slot, __ATOMIC_ACQUIRE);
-	retry = 1;
-    }
 #endif
     else
 	index = lockedSlot(pos, slot);
 
     while (index) {
-	int bad = readRecord(h, index) < 0;
-
-	/* pwrite may have published only part of the slot. */
-	if (retry && (bad || ((h->hv.h1 ^ h->hv.h2) & HMask) != hi)) {
-	    index = lockedSlot(pos, slot);
-	    retry = 0;
-	    continue;
-	}
-	retry = 0;
-	if (bad) {
+	if (readRecord(h, index) < 0) {
 	    if ((LoggedDHistCorrupt & 1) == 0 || DebugOpt) {
 		LoggedDHistCorrupt |= 1;
 		logit(LOG_ERR, "dhistory file corrupted on lookup @ %llu chain %u", index, hi);
@@ -944,7 +930,8 @@ findRecord(hash_t hv, History *h, int locked)
 	}
 	if (h->hv.h1 == hv.h1 && h->hv.h2 == hv.h2)
 	    return(index);
-	if (counter++ > 5000) {
+	/* New links always point back, even on very long chains. */
+	if (HHead.version == 4 ? h->next >= index : counter++ > 5000) {
 	    logit(LOG_ERR, "dhistory file chain loop @ %llu->%llu chain %u",
 		index, h->next, hi);
 	    break;
@@ -1216,7 +1203,7 @@ HistoryAdd(const char *msgid, History *h)
 	    }
 	    pindex = index;
 	    index = ht.next;
-	    if (counter++ > 5000) {
+	    if (HHead.version == 4 ? index >= pindex : counter++ > 5000) {
 		logit(LOG_ERR, "dhistory file chain loop @ %llu->%llu chain %d (%s)",
 					pindex, index,
 					(int)((ht.hv.h1 ^ ht.hv.h2) & HMask),
@@ -1313,6 +1300,13 @@ HistoryAdd(const char *msgid, History *h)
 		if ((HFlags & HGF_FAST) == 0) {
 		    off_t indexPos = chainlock;
 
+		    /* Pair the mapped load with one store. Even a short
+		     * pwrite must never expose half of a wide link. */
+#if defined(__GCC_ATOMIC_LLONG_LOCK_FREE) && __GCC_ATOMIC_LLONG_LOCK_FREE == 2
+		    if (HHead.version == 4 && (uintptr_t)slot % 8 == 0)
+			__atomic_store_n((HistIndex *)slot, index, __ATOMIC_RELEASE);
+		    else
+#endif
 		    if (HistoryWriteAt(HFd, value, SlotSize, indexPos) < 0) {
 			error = errno;
 

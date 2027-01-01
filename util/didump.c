@@ -29,12 +29,8 @@ time_t MaxAge = -1;
 int HistoryVersion = 0;
 off_t HOffset = 0;
 
-HistIndex ExpireDropCount = 0;
-HistIndex ExpireKeepCount = 0;
-HistIndex MaxAgeCount = 0;
-HistIndex ZeroGmtCount = 0;
-HistIndex LookupCount = 0;
-HistIndex DumpedCount = 0;
+HistIndex ExpireDropCount, ExpireKeepCount, MaxAgeCount;
+HistIndex ZeroGmtCount, LookupCount, DumpedCount;
 
 void DumpTrace(int fd, uint32 hsize, int rsize);
 void DumpQuick(int fd, int rsize);
@@ -308,8 +304,9 @@ PrintTrace(int fd, HistIndex index, int rsize)
 		printf("\ttime=%s\n", tbuf);
 	    }
 	}
+	HistIndex previous = index;
 	index = h.next;
-	if (--maxChainLen == 0) {
+	if (HistoryVersion == 4 ? index >= previous : --maxChainLen == 0) {
 	    printf(" MAXIMUM CHAIN LENGTH EXCEEDED!");
 	    break;
 	}

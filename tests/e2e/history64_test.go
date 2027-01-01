@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Check every byte, including the reserved entry and a non-empty chain.
@@ -245,5 +249,107 @@ func TestHistory64DowngradeFull(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Pause a short slot write at the rollover to 2^32. The previous head
+// and the new low half together would look like an empty bucket.
+func TestHistory64Publication(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip("requires aligned lock-free 64-bit slots, little endian")
+	}
+	src := strings.ReplaceAll(pwriteHoldSource, "n != 2", "n != 8")
+	src = strings.ReplaceAll(src, "real(fd, b, n, o)", "real(fd, b, n == 8 ? 4 : n, o)")
+	so := preloadShim(t, "shortslot", src)
+	s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"historyindex": "64"}})
+	hist := filepath.Join(s.Dir, "dhistory")
+	if out, stderr, err := runWithStdin(s, dumpLine(7, 16), "diload", hist); err != nil {
+		t.Fatalf("%v %s %s", err, out, stderr)
+	}
+	if err := os.Truncate(hist, 16+8*(256<<10)+32*(1<<32)); err != nil {
+		t.Skipf("sparse file unavailable: %v", err)
+	}
+	dir := t.TempDir()
+	_, in, out, done := histCmd(t, s, []string{lockFaultEnv(so), "PWAFTER=1", "PWHOLD=" + dir}, "diload", hist)
+	if _, err := io.WriteString(in, dumpLine(7+1<<18, 16)); err != nil {
+		t.Fatal(err)
+	}
+	in.Close()
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("diload: %v %s", err, out)
+			}
+			for _, id := range []string{"00000007.00000010", "00040007.00000010"} {
+				if _, ok := histExp(t, s, hist, id); !ok {
+					t.Errorf("missing %s after publication", id)
+				}
+			}
+			return
+		case <-deadline:
+			t.Fatal("slot publication did not complete")
+		case <-time.After(10 * time.Millisecond):
+			if fileExists(filepath.Join(dir, "reached")) && !fileExists(filepath.Join(dir, "go")) {
+				if _, ok := histExp(t, s, hist, "00000007.00000010"); !ok {
+					t.Error("previous entry vanished during publication")
+				}
+				if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+}
+
+// A larger header places the first slot at offset 20, forcing the
+// shared-lock fallback even where aligned loads are atomic.
+func TestHistory64LookupLockError(t *testing.T) {
+	so := lockFaultShim(t)
+	s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"historyindex": "64"}})
+	hist := tableHistory(t, s)
+	b, err := os.ReadFile(hist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary.NativeEndian.PutUint16(b[12:], 20)
+	if err := os.WriteFile(hist, slices.Insert(b, 16, 0, 0, 0, 0), 0644); err != nil {
+		t.Fatal(err)
+	}
+	id := tableRecords[0].id
+	if _, found := histExp(t, s, hist, id); !found {
+		t.Fatal("unaligned lookup failed")
+	}
+	_, in, out, done := histCmd(t, s, []string{lockFaultEnv(so), "LOCKFAULT=enolck", "LOCKFAULT_FILE=dhistory"}, "dhisctl", "-e", hist, id)
+	in.Close()
+	if err := <-done; err == nil || !strings.Contains(out.String(), "hash chain read lock") {
+		t.Fatalf("want lock error, got %v %s", err, out)
+	}
+	if exp, ok := histExp(t, s, hist, id); !ok || exp&expfExpired != 0 {
+		t.Fatal("entry changed without lock")
+	}
+}
+
+// A valid chain can exceed the old loop guard on a high-volume site.
+func TestHistory64LongChain(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"historyindex": "64"}})
+	hist := filepath.Join(s.Dir, "dhistory")
+	var data strings.Builder
+	for i := uint32(0); i < 5003; i++ {
+		data.WriteString(dumpLine(i<<18|7, 16))
+	}
+	if out, stderr, err := runWithStdin(s, data.String(), "diload", "-f", hist); err != nil || !strings.Contains(out, "5003/5003 entries loaded") {
+		t.Fatalf("%v %s %s", err, out, stderr)
+	}
+	const id = "00000007.00000010"
+	if _, ok := histExp(t, s, hist, id); !ok {
+		t.Error("oldest entry missed")
+	}
+	if out, stderr, err := runWithStdin(s, dumpLine(7, 16), "diload", hist); err != nil || !strings.Contains(out, "0/1 entries loaded") {
+		t.Errorf("duplicate: %v %s %s", err, out, stderr)
+	}
+	if out := s.Run(t, "didump", "-H", id, hist); !strings.Contains(out, " [1,0 ") {
+		t.Error("trace omitted the oldest entry")
 	}
 }
