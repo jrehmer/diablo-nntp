@@ -520,7 +520,7 @@ func TestReaderExitRefusesNothing(t *testing.T) {
 
 // halfServer is a spool server that answers ARTICLE with the status line and, with half, the
 // header and the first body line, then waits: send sends the next part of the reply; after the
-// end of the reply it reads commands again.
+// end of the reply, or an empty part (nothing is sent), it reads commands again.
 func halfServer(t *testing.T, half bool) (*fakeserver.Server, func(part string)) {
 	t.Helper()
 	parts := make(chan string, 4)
@@ -542,6 +542,9 @@ func halfServer(t *testing.T, half bool) (*fakeserver.Server, func(part string))
 				rest = ""
 			}
 			for part := range parts {
+				if part == "" {
+					break
+				}
 				io.WriteString(c.Raw(), rest+part)
 				rest = ""
 				if strings.HasSuffix(part, "\r\n.\r\n") {
@@ -653,6 +656,9 @@ func TestReaderSpoolServerRemovedMidArticle(t *testing.T) {
 			got := c.ReadDotLines()
 			if i := slices.Index(got, ""); i < 0 || !slices.Equal(got[i+1:], tc.wantBody) {
 				t.Errorf("ARTICLE from the removed server: %q, want the body %q", got, tc.wantBody)
+			}
+			if tc.hangs {
+				send("") // the server sees the end of the connection when it reads
 			}
 			old.WaitClosed(t, 1, 10*time.Second)
 			c.ExpectCmd(111, "DATE")
