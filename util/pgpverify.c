@@ -10,8 +10,8 @@
  * signer's user ID and whose VALIDSIG line the fingerprint.  PGP 2.x is not
  * supported (MD5, short RSA keys): a verifier that is not GnuPG (whose name
  * does not start with "gpg") is refused with exit 2, and so is a good
- * signature by a version 3 (PGP 2.x) key or made with MD5, which gpgv 1.x
- * still checks (GpgvInsecure()).
+ * signature by a version 3 (PGP 2.x) key, which gpgv 1.x still reads, or
+ * made with MD5, which gpgv before 1.4.20 accepts (GpgvInsecure()).
  *
  * path_home comes from diablo.config, found as by the other programs
  * (-C, else DIABLO_CONFIG_PATH, else the built-in default); dreaderd
@@ -840,7 +840,8 @@ GpgvFingerprint(const char *fields, char *fpr, size_t size)
  *		    for a signature made with MD5 (hash algorithm 1, RFC 4880
  *		    9.4), 3 when there is no hash algorithm field to tell,
  *		    else 0.  gpgv 2.1 and later read no version 3 keys and
- *		    reject MD5 by default; gpgv 1.x still checks both.
+ *		    reject MD5 by default.  gpgv 1.x still reads version 3
+ *		    keys, and before 1.4.20 it accepts MD5 too.
  */
 static int
 GpgvInsecure(const char *fields)

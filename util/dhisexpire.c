@@ -509,6 +509,7 @@ DoExpire(int fd, int hsize, int rsize)
     History *h;
     struct stat newSt = { 0 };
     int finished = 0;
+    int synced = 0;
     struct timeval tstart;
     struct timeval tend;
     double elapsed;
@@ -570,6 +571,19 @@ DoExpire(int fd, int hsize, int rsize)
 	}
 
 	if (n == 0) {
+	    /*
+	     * The feeder waits for the sync in HistoryClose(): write most of
+	     * the new history before, then look for records added meanwhile.
+	     * A failure must end the run: Linux reports it only once.
+	     */
+	    if (DonePause == 0 && !synced) {
+		synced = 1;
+		if (HistorySync() < 0) {
+		    perror("fsync");
+		    Fail(NewFileName, "Unable to write the new history");
+		}
+		continue;
+	    }
 	    /* what can still be found out while the old history is in use */
 	    if (DonePause == 0 && UseNewHistory) {
 		struct stat st;

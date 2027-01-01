@@ -37,6 +37,7 @@
 
 Prototype int HistoryOpen(const char *fileName, int fastMode);
 Prototype int HistoryClose(void);
+Prototype int HistorySync(void);
 Prototype void HistoryCloseReplaced(void);
 Prototype int HistoryShareLock(int fd, const char *fileName);
 Prototype int HistoryReadAt(int fd, void *buf, size_t len, off_t offset);
@@ -731,6 +732,16 @@ HistoryClose(void)
 	HFd = -1;
     }
     return(r);
+}
+
+/*
+ * Sync the records added in FAST mode so far, so that little is left for the
+ * sync in HistoryClose().  -1 with errno: do not use the file.
+ */
+int
+HistorySync(void)
+{
+    return(fsync(HFd));
 }
 
 void

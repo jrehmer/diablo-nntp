@@ -177,7 +177,9 @@ func dirFailEnv(base []string, so, mark, mode, fail string, extra ...string) []s
 // by hand, so that record must be marked expired (dilookup: EX=(expired); STAT cannot tell, the
 // feeder answers 430 for a record whose file is gone, expired or not).
 //
-// A directory that is gone (ENOENT) is empty, as before: its records are marked expired.
+// A spool directory that is gone (ENOENT) counts as an empty one: its records stay too, with the
+// message for an empty spool and exit status 1 (D-675, TestDexpireEmptySpool). The other spool
+// keeps a directory without articles, so that it is not empty.
 func TestDexpireUnreadableSpoolDir(t *testing.T) {
 	const spoolCtl = `spool 00
     minfree 1m
@@ -203,7 +205,7 @@ expire e2e.one m1
 		keep     string   // its group
 		gone     string   // group of the other spool
 		goneDirs string   // glob of the other spool's directories, below spool/news
-		expired  bool     // the records below the failing directory are expired (ENOENT)
+		empty    bool     // the failing directory counts as an empty spool (ENOENT)
 	}{
 		{"opendir", "open", "P.01", nil, "e2e.one", "e2e.zero", "D.*", false},
 		{"readdir", "read", "news", nil, "e2e.zero", "e2e.one", "P.01/D.*", false},
@@ -230,6 +232,9 @@ expire e2e.one m1
 					t.Fatal(err)
 				}
 			}
+			if err := os.Mkdir(filepath.Join(filepath.Dir(dirs[0]), "D.00000001"), 0o755); err != nil {
+				t.Fatal(err)
+			}
 
 			mark := filepath.Join(t.TempDir(), "dirfail")
 			base := s.Env
@@ -239,17 +244,17 @@ expire e2e.one m1
 			if b, err := os.ReadFile(mark); err != nil || len(b) == 0 {
 				t.Fatalf("the fault was never hit (%v):\n%s", err, out)
 			}
-			if err != nil {
+			if (err != nil) != tc.empty {
 				t.Errorf("dexpire -a -h1: %v", err)
 			}
-			if reported := strings.Contains(out, "not updated in this run"); reported == tc.expired {
-				t.Errorf("dexpire reported records not updated: %v, want %v", reported, !tc.expired)
+			if reported := strings.Contains(out, "not updated in this run"); reported == tc.empty {
+				t.Errorf("dexpire reported records not updated: %v, want %v", reported, !tc.empty)
+			}
+			if reported := strings.Contains(out, "is empty.  The history has articles"); reported != tc.empty {
+				t.Errorf("dexpire reported an empty spool: %v, want %v", reported, tc.empty)
 			}
 
-			wantCode, wantEx := 223, "valid"
-			if tc.expired {
-				wantCode, wantEx = 430, "expired"
-			}
+			const wantCode, wantEx = 223, "valid"
 			p := s.Peer(t)
 			for _, id := range keep {
 				if code, line := p.Cmd("STAT %s", id); code != wantCode {

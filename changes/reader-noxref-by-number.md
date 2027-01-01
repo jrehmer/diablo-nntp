@@ -1,0 +1,1 @@
+- dreaderd: `noxrefhostupdate` and `noreadpath` now also apply to ARTICLE and HEAD by article number. **Check your dreader.access:** with these options, clients that read by number see the Xref or Path as stored after the update (D-718).

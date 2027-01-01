@@ -88,6 +88,8 @@ func pauseOverviewRename(t *testing.T, s *Site, so, target string, args ...strin
 	return resume
 }
 
+// runConcurrentExpiry runs dexpireover beside another one that has the index of a group locked:
+// it leaves that group out and says so (exit status 1).
 func runConcurrentExpiry(s *Site) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -95,6 +97,9 @@ func runConcurrentExpiry(s *Site) (string, error) {
 	cmd.Dir = s.Dir
 	cmd.Env = append(os.Environ(), s.Env...)
 	out, err := cmd.CombinedOutput()
+	if cmd.ProcessState.ExitCode() == 1 && bytes.Contains(out, []byte("1 group(s) left out")) {
+		err = nil
+	}
 	return string(out), err
 }
 

@@ -54,7 +54,11 @@ func TestSpoolInterruptedFetch(t *testing.T) {
 	if strings.Contains(spool, "\nNNFinishInterruptedSpool(") {
 		prog += function(spool, "NNFinishInterruptedSpool")
 	}
-	prog += function(source("server.c"), "NNServerTerminate") + interruptedFetchCases
+	server := source("server.c")
+	if strings.Contains(server, "\nstatic void\nreleaseRequests(") { // since D-719
+		prog += "static " + function(server, "releaseRequests")
+	}
+	prog += function(server, "NNServerTerminate") + interruptedFetchCases
 	dir := t.TempDir()
 	src, bin := filepath.Join(dir, "driver.c"), filepath.Join(dir, "driver")
 	if err := os.WriteFile(src, []byte(prog), 0o600); err != nil {

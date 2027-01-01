@@ -1,0 +1,14 @@
+# Sample crontab for an archive (crontab -u news crontab).  See
+# ../adm/crontab.sample for the notes on paths and logs.
+#
+# There is no hourly.expire here, and no biweekly.atrim: with "remember 0"
+# the history keeps every entry.
+#
+# Every 5 minutes: flush the outgoing queues and start the dnewslink workers.
+*/5 * * * *	/news/dbin/dspoolout >> /news/log/dspoolout.log 2>&1
+#
+# Daily: rotate the logs.
+40 2 * * *	/news/dbin/djoblog daily.atrim /news/adm/daily.atrim
+#
+# Every hour: enlarge the overview indexes that are getting full.
+15 * * * *	/news/dbin/djoblog dexpireover /news/dbin/plock -t /news/.dexpireover /news/dbin/dexpireover -a

@@ -11,6 +11,7 @@
 
 Prototype int xflock(int fd, int flags);
 Prototype int hflock(int fd, off_t offset, int flags);
+Prototype int hflockheld(int fd, off_t offset);
 Prototype int rflock(int fd, off_t offset, off_t len, int flags);
 
 /*
@@ -91,6 +92,21 @@ hflock(int fd, off_t offset, int flags)
 	errno = error;
     }
     return(r);
+}
+
+/*
+ * hflockheld() - 1 when another process has the exclusive hflock() at offset.
+ */
+int
+hflockheld(int fd, off_t offset)
+{
+    struct flock fl = { 0 };
+
+    fl.l_type = F_RDLCK;
+    fl.l_whence = SEEK_SET;
+    fl.l_start = offset;
+    fl.l_len = 4;
+    return(fcntl(fd, F_GETLK, &fl) == 0 && fl.l_type != F_UNLCK);
 }
 
 /*
