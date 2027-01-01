@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -144,17 +145,25 @@ func TestDhisexpireUpdateWaits(t *testing.T) {
 			if err := waitLockWaiter(exp.Process.Pid, edone); err != nil {
 				t.Errorf("dexpire does not wait for dhisexpire: %v\n%s", err, eout.String())
 			}
+			for _, args := range [][]string{{"-a", "-c0", "-k"}, {"-a", "-c0", "-h1", "-t"}} { // they only look
+				if o, err := s.TryRun("dexpire", args...); lateExitStatus(t, err) < 0 || strings.Contains(o, "waiting to change") {
+					t.Errorf("dexpire %v waits for dhisexpire: %v\n%s", args, err, o)
+				}
+			}
 			second := addSecond()
 			run.release(t)
 			output, err := run.wait(t)
-			if got := lateExitStatus(t, err); (got != 0) != fail {
+			if got := lateExitStatus(t, err); !fail && got != 0 || fail && (got != 1 || !hasReason(output, "", syscall.EIO)) {
 				t.Fatalf("dhisexpire: exit status %d\n%s", got, output)
+			}
+			if fileExists(hist+".new") || markedDead(t, hist) {
+				t.Errorf("a .new file is left, or the history in use is dead\n%s", output)
 			}
 			if err := <-udone; err != nil {
 				t.Errorf("dhisctl: %v\n%s", err, uout.String())
 			}
 			got := lateExitStatus(t, <-edone)
-			if replaced := strings.Contains(eout.String(), "was replaced (by dhisexpire)"); !fail && (got != 1 || !replaced) || fail && replaced {
+			if replaced := strings.Contains(eout.String(), "was replaced (by dhisexpire)"); !fail && (got != 1 || !replaced) || fail && (replaced || got != 0 && (got != 1 || !strings.Contains(eout.String(), "no spool directory") && !strings.Contains(eout.String(), "is empty"))) {
 				t.Errorf("dexpire: exit status %d\n%s", got, eout.String())
 			}
 			if exp, found := histExp(t, s, hist, first); !found || exp&expfExpired == 0 {
@@ -174,12 +183,90 @@ func TestDhisexpireUpdateTimeout(t *testing.T) {
 	hist := newHistory(t, s)
 	release := holdHistLock(t, hist, 12, 4)
 	defer release()
+	start := time.Now()
 	_, in, out, done := histCmd(t, s, nil, "dhisexpire", "-w", "1", "-a", hist)
 	in.Close()
 	if got := lateExitStatus(t, <-done); got != 1 || !strings.Contains(out.String(), "Timed out waiting for another dhisexpire") {
 		t.Errorf("exit status %d, want 1 and a timeout\n%s", got, out.String())
 	}
+	if d := time.Since(start); d < 9*time.Second || d > 30*time.Second {
+		t.Errorf("it waited %v, want ten seconds", d)
+	}
 	if fileExists(hist+".new") || markedDead(t, hist) {
 		t.Errorf("a new history was made or the old one is marked dead\n%s", out.String())
+	}
+}
+
+// TestDhisexpireEarlyStatFails (D-269): dhisexpire has the lock and cannot look at the history at its
+// name (EIO). It gives that reason, not that the history was replaced, and has made nothing.
+func TestDhisexpireEarlyStatFails(t *testing.T) {
+	so := histStatShim(t)
+	s := NewSite(t, SiteOptions{NoStart: true})
+	hist := newHistory(t, s)
+	out, err := runWith(t, s, "", []string{lockFaultEnv(so), "HISTSTAT=" + hist, "HISTSTAT_CALL=stat", "HISTSTAT_ON=" + hist},
+		"dhisexpire", "-a", hist)
+	if got := lateExitStatus(t, err); got != 1 || !hasReason(out, "Unable to look at the history "+hist+": ", syscall.EIO) {
+		t.Errorf("exit status %d, want 1 and the reason of the system\n%s", got, out)
+	}
+	if fileExists(hist+".new") || markedDead(t, hist) {
+		t.Errorf("a new history was made or the old one is marked dead\n%s", out)
+	}
+}
+
+// TestDcancelWaitsDeadHistory (D-269): dcancel -s waits for a dhisexpire without -a, which leaves the
+// history marked dead. dcancel ends with exit status 1; the spool file is as before, with no copy of
+// it left beside it.
+func TestDcancelWaitsDeadHistory(t *testing.T) {
+	so := preloadShim(t, "latebackup", lateBackupSource)
+	s := NewSite(t, SiteOptions{})
+	ids := s.Inject(t, "e2e.test", 3)
+	waitSpoolClosed(t, s)
+	hist := filepath.Join(s.Dir, "dhistory")
+	spool := func() string {
+		var b strings.Builder
+		err := filepath.WalkDir(filepath.Join(s.Dir, "spool"), func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() {
+				c, err := os.ReadFile(p)
+				fmt.Fprintf(&b, "%s %v %x\n", p, err, c)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	before := spool()
+	if !strings.Contains(before, "/B.") {
+		t.Fatal("no spool file found")
+	}
+	st, err := os.Stat(hist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := &lateBackup{hold: t.TempDir()}
+	cmd, in, out, done := histCmd(t, s, []string{lockFaultEnv(so), "LATEBAK_HOLD=" + run.hold, "LATEBAK_AT=sync",
+		"LATEBAK_SYNC=" + strconv.FormatInt(st.Size(), 10), "LATEBAK_SYNCFILE=" + hist + ".new"}, "dhisexpire", hist)
+	in.Close()
+	run.cmd, run.out, run.done = cmd, out, done
+	if !run.held(t) {
+		out, err := run.wait(t)
+		t.Fatalf("dhisexpire did not sync the new history: %v\n%s", err, out)
+	}
+	dc, din, dout, ddone := histCmd(t, s, nil, "dcancel", "-s")
+	din.Write([]byte(ids[2] + "\n"))
+	din.Close()
+	if err := waitLockWaiter(dc.Process.Pid, ddone); err != nil {
+		t.Errorf("dcancel does not wait for dhisexpire: %v\n%s", err, dout.String())
+	}
+	run.release(t)
+	if output, err := run.wait(t); err != nil {
+		t.Fatalf("dhisexpire: %v\n%s", err, output)
+	}
+	if got := lateExitStatus(t, <-ddone); got != 1 {
+		t.Errorf("dcancel: exit status %d, want 1\n%s", got, dout.String())
+	}
+	if spool() != before {
+		t.Errorf("the spool has changed\n%s", dout.String())
 	}
 }

@@ -475,6 +475,8 @@ TestDhisexpirePartialLastRecord 0.34
 TestDhisexpireTwoRuns 0.45
 TestDhisexpireUpdateWaits 0.40
 TestDhisexpireUpdateTimeout 10.05
+TestDhisexpireEarlyStatFails 0.05
+TestDcancelWaitsDeadHistory 2.00
 TestDhistorySaveBiweeklyAtrim 0.09
 TestDhistorySaveDumphist 0.12
 TestDhistorySaveDumphistNoDir 0.04

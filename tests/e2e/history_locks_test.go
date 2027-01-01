@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -319,18 +320,50 @@ rename(const char *from, const char *to)
 }
 `
 
+// moveRecord gives the record of id in hist another file number and offset, as if the article had been
+// stored again. It returns where the record is, from its hash on, and its bytes (struct History).
+func moveRecord(t *testing.T, s *Site, hist, id string) (at int, rec []byte) {
+	t.Helper()
+	m := regexp.MustCompile(`hv=([0-9a-f]+)\.([0-9a-f]+) `).FindStringSubmatch(s.Run(t, "dilookup", "-h", hist, id))
+	if m == nil {
+		t.Fatalf("no hash for %s", id)
+	}
+	hash := make([]byte, 8)
+	for i := range 2 {
+		n, _ := strconv.ParseUint(m[i+1], 16, 32)
+		binary.NativeEndian.PutUint32(hash[4*i:], uint32(n))
+	}
+	b, err := os.ReadFile(hist)
+	if at = bytes.LastIndex(b, hash); err != nil || at < 0 {
+		t.Fatalf("no record of %s (%v)", id, err)
+	}
+	rec = bytes.Clone(b[at : at+20])
+	rec[8] ^= 0x55  // iter
+	rec[12] ^= 0x55 // boffset
+	f, err := os.OpenFile(hist, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteAt(rec, int64(at)); err != nil {
+		t.Fatal(err)
+	}
+	return at, rec
+}
+
 // TestDcancelRewriteStoresLatestRecord: remove the last article so that
 // the two retained articles keep their original offsets. The shim stops
 // dcancel -s at rename, before HistoryStore updates the records.
 //
 //	expired  dcancel -h expires a retained article during the rewrite.
 //	swapped  dhisexpire -a starts during the rewrite: it waits for it (D-269).
+//	moved    the entry of the last article names another copy by then: it stays as it is.
 //
 // The store must preserve the concurrent expiry and mark the removed
 // article expired in the current history, even after a swap.
 func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 	so := preloadShim(t, "renamehold", renameHoldSource)
-	for _, mode := range []string{"expired", "swapped"} {
+	for _, mode := range []string{"expired", "swapped", "moved"} {
 		t.Run(mode, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{})
 			ids := s.Inject(t, "e2e.test", 3)
@@ -345,10 +378,16 @@ func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 				return fileExists(filepath.Join(hold, "reached"))
 			})
 			xdone := make(chan error, 1)
-			if mode == "expired" {
+			var moved []byte // the record of ids[2] with another place
+			movedAt := 0
+			switch mode {
+			case "expired":
 				dcancelRun(t, s, ids[0]+"\n", "-h")
 				xdone <- nil
-			} else {
+			case "moved":
+				movedAt, moved = moveRecord(t, s, hist, ids[2])
+				xdone <- nil
+			case "swapped":
 				var xcmd *exec.Cmd
 				var xin io.WriteCloser
 				xcmd, xin, _, xdone = histCmd(t, s, nil, "dhisexpire", "-a", hist)
@@ -367,7 +406,11 @@ func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 				t.Fatalf("dhisexpire: %v", err)
 			}
 
-			if exp, found := histExp(t, s, hist, ids[2]); !found || exp&expfExpired == 0 {
+			if mode == "moved" {
+				if b, err := os.ReadFile(hist); err != nil || !bytes.Equal(b[movedAt:movedAt+len(moved)], moved) {
+					t.Errorf("the entry that names another copy has changed (%v)\n%s", err, out.String())
+				}
+			} else if exp, found := histExp(t, s, hist, ids[2]); !found || exp&expfExpired == 0 {
 				t.Errorf("tail cancellation missing in current history: found=%t exp=%#x\n%s", found, exp, out.String())
 			}
 			p := s.Peer(t)

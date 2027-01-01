@@ -293,8 +293,13 @@ lockUpdates(int fd)
 	    exit(1);
 	}
     }
-    if (fstat(fd, &a) < 0 || stat(FileName, &b) < 0 ||
-			a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
+    r = (fstat(fd, &a) < 0 || stat(FileName, &b) < 0) ? errno : 0;
+    if (r != 0 && r != ENOENT) {
+	fprintf(stderr, "Unable to look at the history %s: %s. The history was not changed.\n",
+	    FileName, strerror(r));
+	exit(1);
+    }
+    if (r != 0 || a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
 	fprintf(stderr, "%s was replaced or moved away meanwhile, by another dhisexpire for example: this run changed nothing\n", FileName);
 	exit(1);
     }

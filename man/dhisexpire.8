@@ -164,9 +164,13 @@ an error.
 .PP
 Before the copy, dhisexpire waits for programs that change history records:
 dcancel, dnocem \-h, dhisctl, diloadfromspool, dexpire and another dhisexpire.
-It waits at most ten times this many seconds; then it exits with an error and
-has changed nothing.
-During the copy those programs wait until the new history is in place.
+It waits for them at most ten times this many seconds; then it exits with an
+error and has changed nothing.
+This limit does not hold for a program that has the history for itself, such as
+diload \-f or diloadfromspool \-f: dhisexpire waits until it ends.
+During the copy the programs that change records wait until the new history is
+in place.
+Without \-a the old history stays marked dead, and they end with an error.
 Adding an article does not wait for this.
 .PP
 .B -C

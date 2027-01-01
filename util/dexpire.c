@@ -1331,7 +1331,7 @@ static void
 replacedExit(void)
 {
     fprintf(stderr,
-	"history %s was replaced (by dhisexpire) during the scan; run dexpire again to expire the removed articles in the new history\n",
+	"history %s was replaced (by dhisexpire) during the scan; to expire the removed articles in the new history, run dexpire again with -a -c0 -h1\n",
 	HistoryFile);
     exit(1);
 }
@@ -1481,13 +1481,15 @@ updateHistory(void)
 	 * Not while dhisexpire copies the history: a record marked after
 	 * its copy would be live in the new one (D-269).
 	 */
-	if (!NotForReal && HistoryUpdateLock(HistoryFd, HistoryFile) < 0) {
-	    fprintf(stderr, "Unable to lock history(%s): %s\n",
+	if (!NotForReal && !TestOpt && (UnexpireOpt || HistoryUpdateOpt != 2)) {
+	    if (HistoryUpdateLock(HistoryFd, HistoryFile) < 0) {
+		fprintf(stderr, "Unable to lock history(%s): %s\n",
 						HistoryFile, strerror(errno));
-	    exit(1);
+		exit(1);
+	    }
+	    if (historySwapped())
+		replacedExit();
 	}
-	if (historySwapped())
-	    replacedExit();
 	if ((n = read(HistoryFd, &hh, sizeof(hh))) != sizeof(hh)) {
 	    if (n == -1)
 		fprintf(stderr, "Unable to read history header from %s (%s)\n",
