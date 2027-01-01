@@ -3726,7 +3726,7 @@ Test: `TestSQLiteLiveSlowCommit`.
 `lib/config.h` had no switches for DragonFly BSD, so `lib/defs.h:64` (at main 9331b44df) included `<sys/dir.h>`, which DragonFly BSD no longer has.
 Triggering input: `gmake` on DragonFly BSD 6.4. Who: the admin. Effect: the build stops with an error. Crash: none. Effort: S.
 Fixed (this PR): it gets the switches of NetBSD and OpenBSD.
-Test: none of its own, as no CI job runs DragonFly BSD; built and tested by hand.
+Test: none of its own, as no CI job runs DragonFly BSD; built and tested by hand. There `TestReaderPostServerStopsAnswering` fails in its cases `noread` and `slow`, as the loopback interface is very slow with the receive buffer of 8 KB that they set.
 
 ### D-695 Overview conversion waits for the disk after each group
 `convert()` in `util/doverstore.py` used FULL synchronization for each group, even an empty one, while the SQLite snapshot was still private.
