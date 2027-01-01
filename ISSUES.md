@@ -643,6 +643,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-764](#d-764-dexpireover-can-miss-groups-while-it-renames-files-in-the-directory-that-it-reads) | Medium | dexpireover can miss groups while it renames files in the directory that it reads | fixed (this PR) |
 | [D-765](#d-765-dhisctl--e-can-put-back-an-old-spool-number) | Low | dhisctl -e can put back an old spool number | open |
 | [D-766](#d-766-the-control-log-says-ok-after-a-newgroup-or-rmgroup-that-did-nothing) | Low | The control log says ok after a newgroup or rmgroup that did nothing | open |
+| [D-768](#d-768-a-long-header-name-in-hdr-keeps-the-other-clients-of-its-reader-process-waiting) | Medium | A long header name in HDR keeps the other clients of its reader process waiting | fixed (this PR) |
 | [D-767](#d-767-a-history-takes-no-more-than-4294967294-records) | Medium | A history takes no more than 4,294,967,294 records | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
@@ -3873,6 +3874,10 @@ Plan: change only the flag, under the lock, as `HistoryExpire()` does.
 `dreaderd/control.c` (lines at main ee0ea4f0): `CtlNewGroup()` (`:1889`) and `CtlRmGroup()` (`:2045`) return no error when they do nothing, so the control log and the control mail end with ">> processing completed ok". Three cases, by reading. The group name is not valid: the log has ">> Newgroup: Illegal newsgroup name" or ">> Rmgroup: Illegal newsgroup name" before the last line. A newgroup for a name that is too long for the reader's files: the log has "not created" and the reason. An rmgroup for a group that does not exist: no line says so.
 Triggering input: such a control message that a `doit` or `verify-` line of `dcontrol.ctl` carries out. Who: the admin who reads the log. Effect: the last line looks as if a group had been made or removed. No group changes. Crash: none. Effort: S.
 Plan: return an error for an invalid or too long name, so that the log ends with ">> processing failed"; for an rmgroup, write that the group does not exist.
+
+### D-768 A long header name in HDR keeps the other clients of its reader process waiting
+`dreaderd/xover.c`, `OutputOverview()` (`:801`, `:816`; lines at main b9288962d) reads the header name of HDR, XHDR and XPAT again for each article: some hundred times in one pass of HDR or XHDR, until the reply buffer is full, and 50 times in one of XPAT. A command line can have 1 MiB, and nothing limited the name. Triggering input: one of these commands with a very long header name and a large range. Who: a reader client. Crash: none. Effect: the other clients of that reader process wait, as in D-645, and it can be repeated. Conditions: default configuration. Found by reading. Effort: S.
+Fixed (this PR): a name over 497 octets, the longest argument of RFC 3977 section 3.1, is refused with 501. Test: `TestReaderHeaderNameTooLong`.
 
 ### D-767 A history takes no more than 4,294,967,294 records
 The record numbers of a history file had 32 bits (`HistIndex`, `lib/defs.h:479` at main b9288962d). Since D-204 a full history refuses every new article (436, 431) until it is rebuilt with fewer records. Who: every peer of a site with so many records: 300 million a day and `remember 14` make 4.2 billion. Crash: none. Effect: no new articles. Conditions: a large site. Effort: L.

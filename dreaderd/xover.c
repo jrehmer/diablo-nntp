@@ -17,6 +17,7 @@
 
 /* Bound each pass even when a range of holes produces no output. */
 #define OVERVIEW_PASS_RECORDS	10000
+#define HDR_NAME_MAX		497	/* the longest argument, RFC 3977 3.1 */
 
 Prototype void NNTPNewNews(Connection *conn, char **pptr);
 Prototype void NNTPXHdr(Connection *conn, char **pptr);
@@ -349,6 +350,15 @@ emptyRange(const char *group, artno_t beg, artno_t end)
 void
 NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const char *pat, int mode)
 {
+    /*
+     * The name of HDR, XHDR and XPAT is read again for each article, so its
+     * length bounds that work (D-768).
+     */
+    if (hdr != OverViewFmt && strlen(hdr) > HDR_NAME_MAX) {
+	MBLogPrintf(conn, &conn->co_TMBuf, "501 Argument too long\r\n");
+	NNCommand(conn);
+	return;
+    }
     zfreeStr(&conn->co_MemPool, &conn->co_ListPat);
     zfreeStr(&conn->co_MemPool, &conn->co_ListHdrs);
     zfreeStr(&conn->co_MemPool, &conn->co_ListMsgId);
