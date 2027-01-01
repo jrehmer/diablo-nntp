@@ -217,6 +217,7 @@ SetTimeRestrict(TimeRestrict *tr, const char *yymmdd, const char *hhmmss, const 
     time_t t = time(NULL);
     struct tm tmv = { 0 };
     struct tm *tp = localtime(&t);
+    const time_t tmax = (time_t)(~0ULL >> (65 - 8 * sizeof(time_t)));
 
     if (yymmdd == NULL || hhmmss == NULL)
 	return(-1);
@@ -300,6 +301,16 @@ SetTimeRestrict(TimeRestrict *tr, const char *yymmdd, const char *hhmmss, const 
     t = mktime(&tmv);
 
     /*
+     * mktime() gives -1 for a date it cannot express, with a 32-bit time_t
+     * one after 2038-01-19: take the largest time_t.  -1 is also a real
+     * time, but only of a date in 1969 or 1970.
+     */
+    if (t == (time_t)-1 && tmv.tm_year > 70) {
+	tr->tr_Time = tmax;
+	return(0);
+    }
+
+    /*
      * don't use localtime, use gmt.  Figure out the GMT offset.
      */
 
@@ -313,7 +324,7 @@ SetTimeRestrict(TimeRestrict *tr, const char *yymmdd, const char *hhmmss, const 
             dt += (lt.tm_year > gt.tm_year) ? 24 * 60 * 60 : -24 * 60 * 60;
         else if (lt.tm_yday != gt.tm_yday)
             dt += (lt.tm_yday > gt.tm_yday) ? 24 * 60 * 60 : -24 * 60 * 60;
-        t += dt;
+        t = (dt > 0 && t > tmax - dt) ? tmax : t + dt;	/* no overflow */
     }
     tr->tr_Time = t;
     return(0);

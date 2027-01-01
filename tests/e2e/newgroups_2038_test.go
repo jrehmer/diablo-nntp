@@ -5,8 +5,10 @@ package e2e
 
 import (
 	"bytes"
+	"debug/elf"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -35,10 +37,33 @@ func setActiveCTS(t *testing.T, db, group, cts string) {
 	}
 }
 
+// dreaderdTime32 reports whether dreaderd has a 32-bit time_t: a 32-bit program that
+// calls plain mktime() (where 32-bit programs have a 64-bit time_t, the C library has
+// it under another name). OpenBSD, and FreeBSD except on i386, have 64 bits there.
+func dreaderdTime32(t *testing.T) bool {
+	t.Helper()
+	f, err := elf.Open(filepath.Join(bin(t), "dreaderd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if f.Class != elf.ELFCLASS32 || runtime.GOOS == "openbsd" ||
+		runtime.GOOS == "freebsd" && f.Machine != elf.EM_386 {
+		return false
+	}
+	syms, err := f.ImportedSymbols()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(syms, func(s elf.ImportedSymbol) bool { return s.Name == "mktime" })
+}
+
 // A group is listed when its creation time is after the date. "cached": one
 // dreaderd builds the creation-time cache with the first query and answers the
 // others from it. "file": the active file changes before each query, so each one
-// reads the file again.
+// reads the file again. "east": as "cached", with the server in UTC+14.
+//
+// With a 32-bit time_t a date after 2038-01-19 03:14:07 is taken as that time.
 func TestNewgroupsAfter2038(t *testing.T) {
 	const (
 		y2000 = "e2e.y2000"  // 2000-01-01 00:00:00 UTC
@@ -71,11 +96,17 @@ func TestNewgroupsAfter2038(t *testing.T) {
 		{"99991231 235959", nil},
 		{"19990101 000000", all},
 	}
-	for _, mode := range []string{"cached", "file"} {
+	time32 := dreaderdTime32(t)
+	for _, mode := range []string{"cached", "file", "east"} {
 		t.Run(mode, func(t *testing.T) {
 			_, spool := spoolStore(t)
 			s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true,
 				Groups: []string{y2000, last, first, y2100, end, bump}})
+			tz := "TZ=UTC0"
+			if mode == "east" {
+				tz = "TZ=XXX-14"
+			}
+			s.Env = append(s.Env, tz)
 			db := filepath.Join(s.Dir, "dactive.kp")
 			for group, v := range cts {
 				setActiveCTS(t, db, group, v)
@@ -100,8 +131,12 @@ func TestNewgroupsAfter2038(t *testing.T) {
 					got = append(got, name)
 				}
 				slices.Sort(got)
-				if !slices.Equal(got, q.want) {
-					t.Errorf("NEWGROUPS %s GMT: %q, want %q", q.date, got, q.want)
+				want := q.want
+				if time32 && q.date > "20380119 031407" {
+					want = all[2:]
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("NEWGROUPS %s GMT: %q, want %q", q.date, got, want)
 				}
 			}
 		})
