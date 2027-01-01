@@ -380,6 +380,7 @@ main(int ac, char **av)
 
     for (i = 1; i < ac; ++i) {
 	char *p;
+	char *e;
 	char *ptr = av[i];
 
 	if (*ptr != '-') {
@@ -388,11 +389,17 @@ main(int ac, char **av)
 	}
 	ptr += 2;
 	/*
-	 * An option that takes no argument, with more after its letter: -Dz
-	 * would be -D alone, and delete where -z was meant too.  Refused
-	 * like an unknown option (D-779).
+	 * Letters after an option that it does not take: -Dz would be -D
+	 * alone, and delete where -z was meant too; -Nz and -dz would be
+	 * ignored.  -a, -D, -g, -i, -m, -o, -V, -v and -z take none, -N and -X
+	 * their own letters, -d a number.  Refused like an unknown option
+	 * (D-779).
 	 */
-	if (ptr[-1] != 0 && *ptr != 0 && strchr("aDgimoVvz", ptr[-1]) != NULL) {
+	if (ptr[-1] != 0 && *ptr != 0 &&
+		(strchr("aDgimoVvz", ptr[-1]) != NULL ||
+		 (ptr[-1] == 'N' && ptr[strspn(ptr, "BEXR")] != 0) ||
+		 (ptr[-1] == 'X' && ptr[strspn(ptr, "EX")] != 0) ||
+		 (ptr[-1] == 'd' && (strtol(ptr, &e, 0), *e != 0)))) {
 	    fprintf(stderr, "Unknown option: %s\n", av[i]);
 	    exit(1);
 	}

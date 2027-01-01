@@ -73,7 +73,8 @@ func TestDgrpctlUnknownOption(t *testing.T) {
 // option without its argument at the end was taken as not given (-p crashed). It stops now
 // with status 1, before a list is read. Fails before: the group of the list is made.
 // Letters after an option without an argument are refused too (-Dz was -D and deleted);
-// a value in the same word works.
+// a value in the same word works. So are letters that -N or -X does not know and a -d level
+// that is not a number; the valid forms of the three work.
 func TestDsyncgroupsUnknownOption(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Groups: []string{"e2e.test"}, NoStart: true})
 	s.WriteFile(t, "list.txt", "e2e.made 10 1 y\n.\n")
@@ -83,7 +84,8 @@ func TestDsyncgroupsUnknownOption(t *testing.T) {
 	for _, o := range []string{"-f", "-F", "-G", "-h", "-M", "-p", "-U", "-u", "-w"} {
 		cases[o] = []string{o}
 	}
-	joined := []string{"-ax", "-Dz", "-gz", "-iz", "-mz", "-oz", "-Vx", "-vz", "-zD"}
+	joined := []string{"-ax", "-Dz", "-gz", "-iz", "-mz", "-oz", "-Vx", "-vz", "-zD",
+		"-Nz", "-NBz", "-Xz", "-XEz", "-dz", "-d2z"}
 	for _, o := range joined {
 		cases[o] = []string{o}
 	}
@@ -111,9 +113,12 @@ func TestDsyncgroupsUnknownOption(t *testing.T) {
 		}
 	}
 
-	args := []string{"-C" + filepath.Join(s.Dir, "diablo.config"), "-G" + list, "-g", "-we2e.m*", "-d1", "-NBX", "-P50", "-n0"}
+	args := []string{"-C" + filepath.Join(s.Dir, "diablo.config"), "-G" + list, "-g", "-we2e.m*", "-d2", "-NBX", "-P50", "-n0"}
 	s.Run(t, "dsyncgroups", args...)
 	if after := s.ReadFile(t, "dactive.kp"); !strings.Contains(after, "e2e.made") {
 		t.Errorf("dsyncgroups %q: e2e.made is not in the active file:\n%s", args, after)
+	}
+	for _, o := range []string{"-NB", "-NE", "-NX", "-NBE", "-NR", "-X", "-XE", "-XX", "-d", "-d2", "-d0x1"} {
+		s.Run(t, "dsyncgroups", "-G", list, "-z", o)
 	}
 }
