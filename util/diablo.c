@@ -5894,6 +5894,8 @@ DoCommand(int ufd)
 		} else if (strcmp(s1, "debug") == 0) {
 		    zfreeStr(&SysMemPool, &DebugLabel);
 
+		    if (s2 != NULL)		/* the label, without blanks */
+			s2 = strtok(s2, " \t\r");
 		    if (s2) {
 			DebugLabel = zallocStr(&SysMemPool, s2);
 			fprintf(fo, "200 Debugging '%s'\n", DebugLabel);

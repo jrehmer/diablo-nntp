@@ -192,6 +192,14 @@ func TestPgpverifyExitStatusDecides(t *testing.T) {
 func TestPgpverifyTempWriteFails(t *testing.T) {
 	gpgv := pgpvGoodsigGpgv(t, t.TempDir(), 1) // as gpgv answers to an empty file
 	cmd := exec.Command("/bin/sh", "-c", `trap '' XFSZ; ulimit -f 0 || exit 99; exec "$0" "$1"`, filepath.Join(bin(t), "pgpverify"), gpgv)
+	// and a directory where they cannot even be made
+	none := exec.Command(filepath.Join(bin(t), "pgpverify"), gpgv)
+	none.Env = append(os.Environ(), pgpverifyConfig(t), "TMPDIR="+filepath.Join(t.TempDir(), "none"))
+	none.Stdin = bytes.NewReader(pgpGoodArt)
+	if out, err := none.CombinedOutput(); none.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), "cannot write") {
+		t.Errorf("no directory: %v, want exit status 2 and the reason\n%s", err, out)
+	}
+
 	tmp := t.TempDir()
 	cmd.Env = append(os.Environ(), pgpverifyConfig(t), "TMPDIR="+tmp)
 	cmd.Stdin = bytes.NewReader(pgpGoodArt)

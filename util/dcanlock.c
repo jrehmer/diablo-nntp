@@ -60,16 +60,20 @@ typedef struct Secrets {
 } Secrets;
 
 static int ConfigLoaded;
+static char *ConfigName = NULL;	/* -C */
 
 /*
  * loadConfig() - read diablo.config once (for the path of dreader.access,
- * newsadmin and the host name); the -C option is found in av.
+ * newsadmin and the host name), the one of -C when it is given.
  */
 static void
-loadConfig(int ac, char **av)
+loadConfig(void)
 {
+    /* only -C: an argument of another option can begin with -C too */
+    char *av[] = { "dcanlock", "-C", ConfigName, NULL };
+
     if (!ConfigLoaded) {
-	LoadDiabloConfig(ac, av);
+	LoadDiabloConfig(ConfigName ? 3 : 1, av);
 	ConfigLoaded = 1;
     }
 }
@@ -352,8 +356,8 @@ articleGroups(const char *progname, const char *mid, char *buf, int bufLen)
 	    dup2(nul, 2);
 	close(fds[0]);
 	close(fds[1]);
-	if (DiabloConfigFile != NULL)	/* that of -C, for dreadart too */
-	    setenv("DIABLO_CONFIG_PATH", DiabloConfigFile, 1);
+	if (ConfigName != NULL)		/* that of -C, for dreadart too */
+	    setenv("DIABLO_CONFIG_PATH", ConfigName, 1);
 	execl(path, "dreadart", "-h", mid, (char *)NULL);
 	_exit(127);
     }
@@ -457,7 +461,8 @@ main(int ac, char **av)
     while ((c = getopt(ac, av, "C:A:v:u:t:Sn:f:s:b:c:dmaL")) != -1) {
 	switch (c) {
 	case 'C':
-	    break;			/* LoadDiabloConfig() reads it from av */
+	    ConfigName = optarg;
+	    break;
 	case 'A':
 	    accessFile = optarg;
 	    break;
@@ -560,7 +565,7 @@ main(int ac, char **av)
 	}
     } else {
 	if (accessFile == NULL) {
-	    loadConfig(ac, av);		/* for the path of dreader.access */
+	    loadConfig();		/* for the path of dreader.access */
 	    accessFile = PatLibExpand(DReaderAccessPat);
 	}
 	if (!readAccess(accessFile, vsName, &sec)) {
@@ -616,7 +621,7 @@ main(int ac, char **av)
 	    return(2);
 	}
 	if (from == NULL) {
-	    loadConfig(ac, av);		/* newsadmin */
+	    loadConfig();		/* newsadmin */
 	    if (DOpts.NewsAdmin != NULL && *DOpts.NewsAdmin)
 		from = DOpts.NewsAdmin;
 	}
@@ -625,7 +630,6 @@ main(int ac, char **av)
 	    return(2);
 	}
 	if (newsgroups == NULL) {
-	    loadConfig(ac, av);		/* dreadart gets its name */
 	    if (!articleGroups(av[0], mid, groups, sizeof(groups))) {
 		fprintf(stderr, "dcanlock: cannot read the Newsgroups of %s with dreadart; give them with -n\n", mid);
 		return(2);

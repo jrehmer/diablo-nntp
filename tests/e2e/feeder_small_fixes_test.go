@@ -20,6 +20,31 @@ func TestDicmdDebugLabel(t *testing.T) {
 			t.Errorf("dicmd %s: %q, want %q", c.args, out, c.want)
 		}
 	}
+	// on standard input the line goes to diablo as it is
+	for in, want := range map[string]string{"debug  somepeer \n": "200 Debugging 'somepeer'", "debug  \n": "200 Debugging turned off"} {
+		if out, stderr, err := runWithStdin(s, in, "dicmd"); err != nil || !strings.Contains(out, want) {
+			t.Errorf("dicmd with %q: %v %q %s, want %q", in, err, out, stderr, want)
+		}
+	}
+}
+
+// TestFeederMaxAgeClockBack (D-778): the clock goes back two hours after an article came in. Its
+// age is below 0 then, so no greatest age refuses it.
+func TestFeederMaxAgeClockBack(t *testing.T) {
+	env, set := filterShim(t)
+	s := NewSite(t, SiteOptions{Setup: func(tb testing.TB, s *Site) { s.Env = append(s.Env, env...) }})
+	id := s.Inject(t, "e2e.test", 1)[0]
+	set("wall", -7200)
+	p := s.Peer(t)
+	p.ExpectCmd(220, "ARTICLE %s a3600", id)
+	p.ReadDotLines()
+	p.ExpectCmd(221, "HEAD %s a1", id)
+	p.ReadDotLines()
+	p.ExpectCmd(222, "BODY %s a3600", id)
+	p.ReadDotLines()
+	set("wall", 7200)
+	p.ExpectCmd(430, "ARTICLE %s a3600", id)
+	p.ExpectCmd(205, "QUIT")
 }
 
 // TestFeederNoSpoolNoPause (D-776): without a spool directory a peer gets 400. The main process
@@ -38,7 +63,7 @@ func TestFeederNoSpoolNoPause(t *testing.T) {
 	start := time.Now()
 	for range 5 {
 		c := s.Peer(t)
-		if !strings.Contains(c.Greeting, "temporary server error") {
+		if !strings.HasPrefix(c.Greeting, "400 ") || !strings.Contains(c.Greeting, "temporary server error") {
 			t.Fatalf("greeting %q, want 400 and temporary server error", c.Greeting)
 		}
 		c.Close()
@@ -67,8 +92,13 @@ func TestDcanlockCancelConfig(t *testing.T) {
 	}
 	s.WriteFile(t, "other.config", s.ReadFile(t, "diablo.config"))
 	s.Bin = dir
+	// -S and -f need no diablo.config; the words of another option are not one
+	out, code := dcanlock(t, s, "secret\n", "-S", "-f", "me@example.invalid", "-s", "-Cancel this", "-C", filepath.Join(s.Dir, "none", "other.config"), "cancel", "<x@example>")
+	if head, _ := splitCancel(t, out); code != 0 || headerValue(head, "Newsgroups") != "e2e.other" || headerValue(head, "Subject") != "-Cancel this" {
+		t.Errorf("-S without a diablo.config: exit status %d\n%s", code, out)
+	}
 	for _, c := range []struct{ config, want string }{{"diablo.config", "e2e.test"}, {"other.config", "e2e.other"}} {
-		for _, from := range [][]string{nil, {"-f", "me@example.invalid", "-A", filepath.Join(s.Dir, "dreader.access")}} {
+		for _, from := range [][]string{nil, {"-s", "-Cancel this"}, {"-f", "me@example.invalid", "-A", filepath.Join(s.Dir, "dreader.access")}} {
 			args := append([]string{"-C", filepath.Join(s.Dir, c.config)}, from...)
 			head, _ := splitCancel(t, s.Run(t, "dcanlock", append(args, "cancel", "<x@example>")...))
 			if got := headerValue(head, "Newsgroups"); got != c.want {

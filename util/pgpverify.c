@@ -519,6 +519,16 @@ PutStripped(FILE *fo, const char *text)
     }
 }
 
+static void
+TempError(const char *file)
+{
+    int error = errno;
+
+    fprintf(stderr, "pgpverify: cannot write %s: %s\n", file, strerror(error));
+    /* dreaderd does not keep stderr */
+    logit(LOG_ERR, "pgpverify: cannot write %s: %s", file, strerror(error));
+}
+
 /* Close a temporary file.  Returns 0, with a message, when it could not be
  * written in full: the verifier would call the signature bad. */
 static int
@@ -528,13 +538,8 @@ CloseTemp(FILE *fo, const char *file)
 
     if (fclose(fo) != 0)
 	failed = 1;
-    if (failed) {
-	int error = errno;
-
-	fprintf(stderr, "pgpverify: cannot write %s: %s\n", file, strerror(error));
-	/* dreaderd does not keep stderr */
-	logit(LOG_ERR, "pgpverify: cannot write %s: %s", file, strerror(error));
-    }
+    if (failed)
+	TempError(file);
     return(!failed);
 }
 
@@ -604,9 +609,12 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
 	tmpdir = "/tmp";
     snprintf(msgfile, sizeof(msgfile), "%s/pgpverify.msg.XXXXXX", tmpdir);
     snprintf(sigfile, sizeof(sigfile), "%s/pgpverify.sig.XXXXXX", tmpdir);
-    if ((mfd = mkstemp(msgfile)) < 0)
+    if ((mfd = mkstemp(msgfile)) < 0) {
+	TempError(msgfile);
 	return(2);
+    }
     if ((sfd = mkstemp(sigfile)) < 0) {
+	TempError(sigfile);
 	close(mfd);
 	unlink(msgfile);
 	return(2);

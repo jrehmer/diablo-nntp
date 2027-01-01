@@ -3952,7 +3952,7 @@ Test: `TestSQLiteReaderError` has the 403. The moment of a cancel cannot be hit 
 ### D-775 dicmd debug with a label turns debugging off
 `DoCommand()` (`util/diablo.c`) had taken the rest of the line already when the code for `debug` asked for the next word. So it never saw the label.
 Triggering input: `dicmd debug somepeer`, as dicmd(8) has it. Who: the admin. Effect: "200 Debugging turned off", and no debug output for the peer. Crash: none. Found in go-while's security review.
-Fixed (this PR): the label is used. Test: `TestDicmdDebugLabel` (`tests/e2e/feeder_small_fixes_test.go`).
+Fixed (this PR): the label is used, without blanks around it. Test: `TestDicmdDebugLabel` (`tests/e2e/feeder_small_fixes_test.go`).
 
 ### D-776 Without a spool directory each connection stops the feeder for two seconds
 When `DoAccept()` (`util/diablo.c`) finds no spool directory for new articles, for example because it cannot be made on a full disk, the peer gets "400 temporary server error". After that the main process slept for two seconds. It serves all peers and `dicmd`, and did neither meanwhile.
@@ -3962,17 +3962,17 @@ Fixed (this PR): no pause. Each connection gets the reply and a line in the log,
 ### D-777 dcanlock cancel reads the article with the default diablo.config
 `dcanlock cancel` without `-n` starts `dreadart` to read the `Newsgroups` of the article. It did not tell it the file given with `-C` (`articleGroups()`, `util/dcanlock.c`).
 Triggering input: `dcanlock -C file cancel <message-id>` on a host with a second site. Who: the admin. Effect: the article is not found, or, if the other site has it, it is read there. Crash: none. Found in go-while's security review.
-Fixed (this PR): `dreadart` gets the name in `DIABLO_CONFIG_PATH`. For this dcanlock reads `diablo.config` also with `-f` and `-A`, so the Message-ID of the cancel then has `readerhostname`, as without them. Test: `TestDcanlockCancelConfig` (`tests/e2e/feeder_small_fixes_test.go`).
+Fixed (this PR): `dreadart` gets the name in `DIABLO_CONFIG_PATH`. dcanlock itself takes the name from its own `-C` now: before, an argument of another option that begins with `-C`, as in `-s '-Cancel this'`, was taken for it. Test: `TestDcanlockCancelConfig` (`tests/e2e/feeder_small_fixes_test.go`).
 
 ### D-778 After the clock went back a new article can be too old for a maxage
 `ARTICLE`, `HEAD` and `BODY` of the feeder take a greatest age in seconds after the Message-ID (`a3600`). `DoSession()` (`util/diablo.c`) took the age as a number without a sign. When the clock had been set back after the article came in, the age was below 0 and became about 4 billion.
-Triggering input: such a command just after the clock went back. Who: nobody on purpose. Effect: "430 Article prohibited" for an article that is newer than the limit, until the clock has passed its time. Crash: none. By reading, not run. Found in go-while's security review.
-Fixed (this PR): the age has a sign. Test: none, it would need another clock for the daemon.
+Triggering input: such a command just after the clock went back. Who: nobody on purpose. Effect: "430 Article prohibited" for an article that is newer than the limit, until the clock has passed its time. Crash: none. Found in go-while's security review.
+Fixed (this PR): the age has a sign. Test: `TestFeederMaxAgeClockBack`.
 
 ### D-780 pgpverify calls a signature bad when the disk is full
 `util/pgpverify.c` writes the signed text and the signature to two temporary files for the verifier. It did not look whether that worked, so the verifier got a file that was cut short, and the answer was 3, "bad signature".
 Triggering input: a control message while `$TMPDIR` is full. Who: nobody on purpose. Effect: the log names the wrong reason. The message is refused either way; only a checkgroups whose `verify-` line fell away like this could still be taken by another line of `dcontrol.ctl` for the same groups. Crash: none. Effort: S.
-Fixed (this PR): exit status 2, and a line with the file and the reason on stderr and in syslog, as dreaderd does not keep stderr. A checkgroups then leaves the groups of the `verify-` line alone, as for a verifier that cannot run.
+Fixed (this PR): exit status 2, and a line with the file and the reason, also when the file cannot be made, on stderr and in syslog, as dreaderd does not keep stderr. A checkgroups then leaves the groups of the `verify-` line alone, as for a verifier that cannot run.
 Test: `TestPgpverifyTempWriteFails`.
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
