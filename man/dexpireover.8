@@ -189,6 +189,15 @@ removing valid articles.
 Without \-n, dexpireover renames the dexpover.dat file to dexpover.dat.bak
 before it reads it.
 .PP
+Each article is in the list only once.
+Do not use \-o together with \-w: groups that \-w leaves out lose their part
+of the list.
+Run dexpireover \-o after dexpire \-o has ended, not at the same time.
+If a run with \-o was stopped, run it again before the next dexpire \-o.
+If a newer list is already there, run dexpireover \-a \-e once.
+This needs the history file on the same machine and can take long.
+Otherwise the articles stay in the overview until they reach the 'x' age.
+.PP
 You should not specify this option and -e at the same time.
 .PP
 .B \-pN
