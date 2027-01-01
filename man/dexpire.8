@@ -74,6 +74,8 @@ for all spools are met.
 The datasets of a ZFS pool share the free space of the pool.
 For a spool object on such a dataset, minfree in dspool.ctl means the
 free space of the whole pool.
+If the dataset has a quota and less is left of it, minfree means what is
+left of the quota.
 .PP
 .B \-a
 .PP
