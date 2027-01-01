@@ -8,6 +8,7 @@ import (
 
 // shortReadSource is an LD_PRELOAD shim: read() and pread() give at most 300000 bytes and mark
 // each call that wanted more, as Linux does above 0x7ffff000 bytes.
+// SHORT_RECORD cuts a pread at the given record offset in half.
 const shortReadSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #include <dlfcn.h>
@@ -20,8 +21,13 @@ const shortReadSource = `#define _GNU_SOURCE
 #include <unistd.h>
 /*MARK*/
 static size_t
-cut(size_t len)
+cut(size_t len, off_t off)
 {
+    const char *at = getenv("SHORT_RECORD");
+    if (at && off == atoll(at) && (len == 28 || len == 32)) {
+	shim_mark("short record");
+	return len / 2;
+    }
     if (len <= 300000)
 	return len;
     shim_mark("short");
@@ -33,7 +39,7 @@ read(int fd, void *buf, size_t len)
 {
     ssize_t (*real)(int, void *, size_t) = (ssize_t (*)(int, void *, size_t))dlsym(RTLD_NEXT, "read");
 
-    return real(fd, buf, cut(len));
+    return real(fd, buf, cut(len, -1));
 }
 
 ssize_t
@@ -41,7 +47,7 @@ pread(int fd, void *buf, size_t len, off_t off)
 {
     ssize_t (*real)(int, void *, size_t, off_t) = (ssize_t (*)(int, void *, size_t, off_t))dlsym(RTLD_NEXT, "pread");
 
-    return real(fd, buf, cut(len), off);
+    return real(fd, buf, cut(len, off), off);
 }
 
 #ifdef __GLIBC__	/* the names with _FILE_OFFSET_BITS=64 and _FORTIFY_SOURCE */
@@ -50,7 +56,7 @@ pread64(int fd, void *buf, size_t len, off64_t off)
 {
     ssize_t (*real)(int, void *, size_t, off64_t) = (ssize_t (*)(int, void *, size_t, off64_t))dlsym(RTLD_NEXT, "pread64");
 
-    return real(fd, buf, cut(len), off);
+    return real(fd, buf, cut(len, off), off);
 }
 
 ssize_t
