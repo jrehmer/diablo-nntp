@@ -648,7 +648,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-775](#d-775-dicmd-debug-with-a-label-turns-debugging-off) | Low | dicmd debug with a label turns debugging off | fixed (this PR) |
 | [D-776](#d-776-without-a-spool-directory-each-connection-stops-the-feeder-for-two-seconds) | Low | Without a spool directory each connection stops the feeder for two seconds | fixed (this PR) |
 | [D-777](#d-777-dcanlock-cancel-reads-the-article-with-the-default-diabloconfig) | Low | dcanlock cancel reads the article with the default diablo.config | fixed (this PR) |
-| [D-778](#d-778-after-the-clock-went-back-a-new-article-is-too-old-for-a-maxage-of-any-size) | Low | After the clock went back a new article is too old for a maxage of any size | fixed (this PR) |
+| [D-778](#d-778-after-the-clock-went-back-a-new-article-can-be-too-old-for-a-maxage) | Low | After the clock went back a new article can be too old for a maxage | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
 | [D-730](#d-730-a-diablohosts-that-cannot-be-read-empties-the-host-cache-of-its-hosts) | Low | A diablo.hosts that cannot be read empties the host cache of its hosts | fixed (this PR) |
@@ -3897,14 +3897,14 @@ Fixed (this PR): the label is used. Test: `TestDicmdDebugLabel` (`tests/e2e/feed
 ### D-776 Without a spool directory each connection stops the feeder for two seconds
 When `DoAccept()` (`util/diablo.c`) finds no spool directory for new articles, for example because it cannot be made on a full disk, the peer gets "400 temporary server error". After that the main process slept for two seconds. It serves all peers and `dicmd`, and did neither meanwhile.
 Triggering input: a connection in this state. Who: every peer that tries again. Effect: with some peers, `dicmd` and the sessions that still run wait for a long time. Crash: none. Found in go-while's security review.
-Fixed (this PR): no pause. The reply and the line in the log are as before. Test: `TestFeederNoSpoolNoPause` (`tests/e2e/feeder_small_fixes_test.go`).
+Fixed (this PR): no pause. Each connection gets the reply and a line in the log, as before; with peers that try again at once there can be more of them in a second. Test: `TestFeederNoSpoolNoPause` (`tests/e2e/feeder_small_fixes_test.go`).
 
 ### D-777 dcanlock cancel reads the article with the default diablo.config
 `dcanlock cancel` without `-n` starts `dreadart` to read the `Newsgroups` of the article. It did not tell it the file given with `-C` (`articleGroups()`, `util/dcanlock.c`).
 Triggering input: `dcanlock -C file cancel <message-id>` on a host with a second site. Who: the admin. Effect: the article is not found, or, if the other site has it, it is read there. Crash: none. Found in go-while's security review.
-Fixed (this PR): `dreadart` gets the name in `DIABLO_CONFIG_PATH`. Test: `TestDcanlockCancelConfig` (`tests/e2e/feeder_small_fixes_test.go`).
+Fixed (this PR): `dreadart` gets the name in `DIABLO_CONFIG_PATH`. For this dcanlock reads `diablo.config` also with `-f` and `-A`, so the Message-ID of the cancel then has `readerhostname`, as without them. Test: `TestDcanlockCancelConfig` (`tests/e2e/feeder_small_fixes_test.go`).
 
-### D-778 After the clock went back a new article is too old for a maxage of any size
+### D-778 After the clock went back a new article can be too old for a maxage
 `ARTICLE`, `HEAD` and `BODY` of the feeder take a greatest age in seconds after the Message-ID (`a3600`). `DoSession()` (`util/diablo.c`) took the age as a number without a sign. When the clock had been set back after the article came in, the age was below 0 and became about 4 billion.
 Triggering input: such a command just after the clock went back. Who: nobody on purpose. Effect: "430 Article prohibited" for an article that is newer than the limit, until the clock has passed its time. Crash: none. By reading, not run. Found in go-while's security review.
 Fixed (this PR): the age has a sign. Test: none, it would need another clock for the daemon.

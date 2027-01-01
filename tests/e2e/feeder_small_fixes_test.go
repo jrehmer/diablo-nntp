@@ -68,7 +68,7 @@ func TestDcanlockCancelConfig(t *testing.T) {
 	s.WriteFile(t, "other.config", s.ReadFile(t, "diablo.config"))
 	s.Bin = dir
 	for _, c := range []struct{ config, want string }{{"diablo.config", "e2e.test"}, {"other.config", "e2e.other"}} {
-		for _, from := range [][]string{nil, {"-f", "me@example.invalid"}} {
+		for _, from := range [][]string{nil, {"-f", "me@example.invalid", "-A", filepath.Join(s.Dir, "dreader.access")}} {
 			args := append([]string{"-C", filepath.Join(s.Dir, c.config)}, from...)
 			head, _ := splitCancel(t, s.Run(t, "dcanlock", append(args, "cancel", "<x@example>")...))
 			if got := headerValue(head, "Newsgroups"); got != c.want {
