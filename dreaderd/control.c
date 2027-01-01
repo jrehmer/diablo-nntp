@@ -42,7 +42,7 @@ const char *CtlCancel(Connection *conn, Control *ctl, const char **cmd, const ch
 const char *CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, int bodyLen);
 const char *CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, int bodyLen);
 const char *CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *body, int bodyLen, const char *sender, const char *from, int hasPGP, const char *pgpUnlisted, int hasDGP, const char *ctlMsg);
-int CtlFromMatches(const char *pat, const char *from, const char *addr);
+int CtlFromMatches(const char *pat, const char *from, const char *addr, const char *action);
 static char *CgSenderAddr(const char *hdr);
 static int CgSenderMatches(const char *pat, const char *addr);
 static void CtlLogArticle(FILE *fo, const char *art, int artLen);
@@ -608,15 +608,40 @@ CtlTempLog(Connection *conn, Control *ctl)
 }
 
 /*
+ * CtlDrops() - the actions of a dcontrol.ctl line, words with commas between them
+ * as ParseControl() reads them, have a "drop" and no "doit" after it.
+ */
+static int
+CtlDrops(const char *action)
+{
+    int drop = 0;
+
+    while (*action) {
+	if (strcspn(action, "=,\n") == 4) {
+	    if (strncmp(action, "drop", 4) == 0)
+		drop = 1;
+	    else if (strncmp(action, "doit", 4) == 0)
+		drop = 0;
+	}
+	action += strcspn(action, ",\n");
+	action += strspn(action, ",\n");
+    }
+    return(drop);
+}
+
+/*
  * CtlFromMatches() - the <from> pattern of a dcontrol.ctl line matches the
  * sender's address addr (CgSenderAddr()), upper and lower case alike, as for the
  * checkgroups lines (CgSenderMatches()).  A pattern with a character that no such
  * address has (a space, '<', '>', a quote ...) was written for the From: header
  * itself, so it is also compared with that: the whole header, or the address in
- * <...> or before or after a space, upper and lower case differ.
+ * <...> or before or after a space, upper and lower case differ.  So is every
+ * pattern of a line that drops (CtlDrops(action), its actions not yet split):
+ * before D-398 only the From: header counted, and such a line still has to match
+ * what it dropped then, also when Sender: has another address.
  */
 int
-CtlFromMatches(const char *pat, const char *from, const char *addr)
+CtlFromMatches(const char *pat, const char *from, const char *addr, const char *action)
 {
     char tmp[512];
     const char *p;
@@ -627,7 +652,7 @@ CtlFromMatches(const char *pat, const char *from, const char *addr)
 	if (!isalnum((int)(uint8)*p) && strchr("-+_.@%*?|", *p) == NULL)
 	    break;
     }
-    if (*p == 0)
+    if (*p == 0 && !CtlDrops(action))
 	return(0);
 
     if (WildOrCmp(pat, from) == 0)
@@ -707,7 +732,7 @@ ParseControl(Connection *conn, const char *cmd, const char *from, const char *ad
 	/*
 	 * The sender must match
 	 */
-	if (!CtlFromMatches(sfrom, from, addr))
+	if (!CtlFromMatches(sfrom, from, addr, saction))
 	    continue;
 
 	/*
@@ -2547,7 +2572,7 @@ CgReadGrpRules(const char *from, const char *addr, CgGrpRule **pgrules, int *pnG
 	    g.gr_Type = CGG_RMGROUP;
 	else
 	    continue;
-	if (from == NULL || !CtlFromMatches(sfrom, from, addr))
+	if (from == NULL || !CtlFromMatches(sfrom, from, addr, saction))
 	    continue;
 	for (a = strtok(saction, ",\n"); a; a = strtok(NULL, ",\n")) {
 	    char *eq;
