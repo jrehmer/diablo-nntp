@@ -339,7 +339,8 @@ func TestDexpireoverDirReadError(t *testing.T) {
 			for _, args := range [][]string{{"-a"}, {"-a", "-p2"}} {
 				s.Env = append(append(slices.Clone(env), lockFaultEnv(so), "DIRFAIL_NAME="+name), fail...)
 				out, code := startExpiry(t, s, args...)()
-				if code != 1 || !strings.Contains(out, "Unable to read all of directory "+home) {
+				// illumos can write the lines of two workers mixed: the text, other output, the path
+				if code != 1 || !strings.Contains(out, "Unable to read all of directory ") || !strings.Contains(out, home) {
 					t.Errorf("%s of %s, %v: exit status %d, want 1 and a message\n%s", fail, name, args, code, out)
 				}
 			}
