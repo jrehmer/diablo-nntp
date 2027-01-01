@@ -20,6 +20,9 @@ func TestDlockhistoryUsesStoredMethod(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("VmLck is Linux-specific")
 	}
+	if asanBuild() {
+		t.Skip("AddressSanitizer build: it ignores mlock()")
+	}
 	for _, tc := range []struct {
 		name, method string
 		all          bool

@@ -757,7 +757,7 @@ func TestHistoryRebuildHeaderOnly(t *testing.T) {
 	// The body is in a bad block of the disk from its first byte on (spoolReadSource), and only the end can be read.
 	t.Run("unreadable body", func(t *testing.T) {
 		s := NewSite(t, SiteOptions{NoStart: true})
-		id, so := msgID(t), preloadShim(t, "spoolread", withMark(spoolReadSource))
+		id, so := msgID(t), spoolReadShim(t)
 		text := rebuildText(id, "Bytes: 812")
 		rebuildWrite(t, s, fmt.Sprintf("D.%08x/B.0001", rebuildSlot()), rebuildArt(text, false))
 		s.Env = append(s.Env, lockFaultEnv(so), "SHIM_MARK="+filepath.Join(t.TempDir(), "mark"),
@@ -773,6 +773,17 @@ func TestHistoryRebuildHeaderOnly(t *testing.T) {
 // its place before.
 func rebuildLongerRest(a [][]byte) []rebuildPiece {
 	return []rebuildPiece{{a[0], 0}, {a[1], 1}, {a[2][len(a[1]):], -1}}
+}
+
+// spoolReadShim builds spoolReadSource, for an AddressSanitizer build with NO_GUARD: a program with
+// the malloc() of both ends with a segmentation fault at its start, and AddressSanitizer itself
+// finds a read past the end of a buffer.
+func spoolReadShim(t *testing.T) string {
+	t.Helper()
+	if asanBuild() {
+		return preloadShim(t, "spoolread", withMark("#define NO_GUARD\n"+spoolReadSource))
+	}
+	return preloadShim(t, "spoolread", withMark(spoolReadSource))
 }
 
 // spoolReadSource is an LD_PRELOAD library: a buffer whose size is a multiple of the page size gets
@@ -938,7 +949,7 @@ __pread64_chk(int fd, void *buf, size_t len, off64_t off, size_t buflen)
 // present format only parts are read, and asking for one past the end of the file gives exit
 // status 1. The article before the cut one is found, the cut one is reported.
 func TestHistoryRebuildReadsInsideFile(t *testing.T) {
-	so := preloadShim(t, "spoolread", withMark(spoolReadSource))
+	so := spoolReadShim(t)
 	page := os.Getpagesize()
 	long := []string{"X-Long: " + strings.Repeat("x", 3000), "X-Longer: " + strings.Repeat("y", 3000)}
 	old := func(id string, head ...string) []byte { return append([]byte(rebuildText(id, head...)), 0) }
@@ -984,7 +995,7 @@ func TestHistoryRebuildReadsInsideFile(t *testing.T) {
 				t.Fatalf("setup: the file has %d bytes, not whole pages", n)
 			}
 			stdout, stderr, exit := rebuildRun(t, s, s.Dir, "-Q", "-a")
-			if c.oldFmt && len(shimMarked(mark, "guard page behind ")) == 0 {
+			if c.oldFmt && !asanBuild() && len(shimMarked(mark, "guard page behind ")) == 0 {
 				t.Fatalf("setup: no page that cannot be read was put behind %s", rel)
 			}
 			if exit != 0 {
@@ -1010,7 +1021,7 @@ func TestHistoryRebuildReadsInsideFile(t *testing.T) {
 // is 1. In front of a bad block, an article that ends as a cut one can (TestHistoryRebuildCutAndReadError)
 // is not loaded either. When only one read ahead fails, every article is found and the exit status is 0.
 func TestHistoryRebuildFileCut(t *testing.T) {
-	so := preloadShim(t, "spoolread", withMark(spoolReadSource))
+	so := spoolReadShim(t)
 	fill := make([]byte, 2000)
 	rand.New(rand.NewSource(1)).Read(fill) // text that gzip cannot make small
 	long := []string{fmt.Sprintf("X-Fill: %x", fill)}
@@ -1111,7 +1122,7 @@ func TestHistoryRebuildFileCut(t *testing.T) {
 // loaded, which one line says. When the read fails each time and a NUL stands where the first one should
 // end, the line has the error, and the exit status is 1, else 0.
 func TestHistoryRebuildCutAndReadError(t *testing.T) {
-	so := preloadShim(t, "spoolread", withMark(spoolReadSource))
+	so := spoolReadShim(t)
 	for _, how := range []string{"SHIM_ONCE", "SHIM_ALWAYS", "SHIM_CUT"} {
 		t.Run(how, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true})

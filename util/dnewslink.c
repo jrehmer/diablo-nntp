@@ -283,6 +283,7 @@ int writeLarge(int cfd, char *buffer, size_t size);
 int StreamTransact(int cfd, const char *relPath, char *msgId, off_t off, int size, int cSize, int lines, int defers, int again, char *stage, char *reason, char *buf, int *sentSize);
 void StreamReload(int cfd);
 Stream *LocateStream(const char *msgId, int state);
+int checkHolds(void);
 int RefilePendingStreams(FILE *fo);
 int StreamHolds(const char *msgId);
 int commandResponse(int cfd, char **rptr, const char *ctl, ...);
@@ -1015,7 +1016,7 @@ main(int ac, char **av)
 		 */
 		if (bufInval && 
 		    StreamPend < NumStream - HiWaterMark && 
-		    BytesPend < MAXPENDBYTES
+		    BytesPend < MAXPENDBYTES && !checkHolds()
 		) {
 		    if (DebugOpt > 1)
 			printf("clear watermark\n");
@@ -3476,7 +3477,12 @@ StreamTransact(int cfd, const char *relPath, char *msgId, off_t off, int size, i
 	 */
 	s->st_Defers = again;
 	s->st_LineOff = QueueLineOff;
-	if (NoCheckOpt) {
+	/*
+	 * An older Diablo refuses an id of MAXMSGIDLEN octets (D-385): its
+	 * 438 to CHECK names the id, its 501 to TAKETHIS does not and would
+	 * fail the connection on every run.  See checkHolds().
+	 */
+	if (NoCheckOpt && strlen(msgId) < MAXMSGIDLEN) {
 	    ArtMap am;
 
 	    if (MapArticle(s->st_RelPath, s->st_Off, s->st_Size,
@@ -3750,6 +3756,25 @@ StreamTransact(int cfd, const char *relPath, char *msgId, off_t off, int size, i
     if (DebugOpt > 1)
 	printf("%s StreamTransact: return %d\n", dtstamp(), r);
     return(r);
+}
+
+/*
+ * checkHolds() - with -I, does an article wait for the reply to its CHECK
+ *		  (an id of MAXMSGIDLEN octets)?  Nothing is sent behind it
+ *		  then: a TAKETHIS would overtake it, and a cancel must not
+ *		  come before its article.
+ */
+
+int
+checkHolds(void)
+{
+    int i;
+
+    for (i = 0; NoCheckOpt && i < MaxStream; ++i) {
+	if (StreamAry[i].st_State == STATE_CHECK)
+	    return(1);
+    }
+    return(0);
 }
 
 /*
@@ -4960,7 +4985,7 @@ ValidMsgId(char *msgid)
     int i;
     int l = strlen(msgid);
 
-    if (l >= MAXMSGIDLEN)
+    if (l > MAXMSGIDLEN)
 	return(0);
     if (msgid[0] == '<') {
 	for (i = 1; i < l; ++i) {

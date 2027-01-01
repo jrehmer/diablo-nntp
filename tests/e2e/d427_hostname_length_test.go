@@ -222,7 +222,7 @@ func configNamesSite(t *testing.T, conf map[string]string) (*Site, *fakeserver.S
 // octets with it (245 characters: news@host has 250, the greeting would have 537 octets, so it
 // leaves the newsadmin out; no warning); a post gets "Path: <readerpath>!.POSTED!
 // not-for-mail" and Injection-Info names readerpath; a post without Message-ID gets one of at
-// most 249 octets (MsgId() takes fewer than 250) whose domain is readerhostname or, when that
+// most 249 octets (MsgId() of an older Diablo takes fewer than 250) whose domain is readerhostname or, when that
 // does not fit, its last labels; an article read gets "Path: <readerhostname>!..." from the
 // spool server and, with readercache on, from the cache too, also when its Path is 8000
 // characters long (the line is cut to the 8 KB buffer, the session goes on). Fails on
@@ -459,8 +459,8 @@ func postToFeederAccess(t *testing.T, access string) (*Site, *Site) {
 }
 
 // TestD427GeneratedMessageIDFeeder: the Message-ID dreaderd makes for a post without one
-// (named in the 340 reply) has at most 249 octets, as MsgId() (lib/msgid.c) takes only ids
-// shorter than MAXMSGIDLEN (250): the feeder checks the IHAVE of the post with it. The posts
+// (named in the 340 reply) has at most 249 octets, as MsgId() (lib/msgid.c) of an older Diablo
+// takes only ids shorter than MAXMSGIDLEN (250): the feeder checks the IHAVE of the post with it. The posts
 // reach a real diablo, which then serves them by those ids. One reader site serves two
 // vserverdefs with the same hostname, so the part of the id before the cluster name has the
 // same length for both (one reader process, readerforks 1: one process ID): 127.0.0.1 posts

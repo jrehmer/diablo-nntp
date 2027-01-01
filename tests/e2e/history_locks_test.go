@@ -474,6 +474,113 @@ func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 	}
 }
 
+// flagTurnSource: after the first rename() (the rewritten spool file), the expired flag of the record
+// whose hash is at FLAGTURN_AT in the history FLAGTURN_FILE is set right before the next lock on that
+// file, and cleared after the next unlock when the record still names an article.
+const flagTurnSource = `#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int step;
+
+static void
+turn(int fd, int on)
+{
+    off_t at = atol(getenv("FLAGTURN_AT"));
+    unsigned short exp;		/* struct History: exp 10, bsize 16 from the hash on */
+    int bsize;
+
+    if (pread(fd, &exp, 2, at + 10) != 2 || pread(fd, &bsize, 4, at + 16) != 4 || bsize == 0)
+	return;
+    exp = on ? (exp | 0x4000) : (exp & ~0x4000);
+    if (pwrite(fd, &exp, 2, at + 10) != 2)
+	_exit(99);
+}
+
+int
+rename(const char *from, const char *to)
+{
+    int (*real)(const char *, const char *) =
+	(int (*)(const char *, const char *))dlsym(RTLD_NEXT, "rename");
+
+    if (step == 0)
+	step = 1;
+    return real(from, to);
+}
+
+static int
+call(const char *name, int fd, int cmd, void *arg)
+{
+    int (*real)(int, int, ...) = (int (*)(int, int, ...))dlsym(RTLD_NEXT, name);
+    struct stat a, b;
+    int r;
+
+    if ((step != 1 && step != 2) || (cmd != F_SETLK && cmd != F_SETLKW) ||
+	    fstat(fd, &a) != 0 || stat(getenv("FLAGTURN_FILE"), &b) != 0 ||
+	    a.st_dev != b.st_dev || a.st_ino != b.st_ino)
+	return real(fd, cmd, arg);
+    if (step == 1 && ((struct flock *)arg)->l_type != F_UNLCK) {
+	turn(fd, 1);
+	step = 2;
+    }
+    r = real(fd, cmd, arg);
+    if (step == 2 && ((struct flock *)arg)->l_type == F_UNLCK) {
+	turn(fd, 0);
+	step = 3;
+    }
+    return r;
+}
+
+int
+fcntl(int fd, int cmd, ...)
+{
+    va_list va;
+    void *arg;
+
+    va_start(va, cmd);
+    arg = va_arg(va, void *);
+    va_end(va);
+    return call("fcntl", fd, cmd, arg);
+}
+
+int
+fcntl64(int fd, int cmd, ...)
+{
+    va_list va;
+    void *arg;
+
+    va_start(va, cmd);
+    arg = va_arg(va, void *);
+    va_end(va);
+    return call("fcntl64", fd, cmd, arg);
+}
+`
+
+// TestDcancelFlagTurnedTwice (D-269): while dcancel -s removes an article, its entry is marked expired
+// and, right after dcancel has looked at it, live again. The entry must not stay live. Fails when
+// dcancel compares once for each state of the flag: both comparisons miss.
+func TestDcancelFlagTurnedTwice(t *testing.T) {
+	so := preloadShim(t, "flagturn", flagTurnSource)
+	s := NewSite(t, SiteOptions{})
+	ids := s.Inject(t, "e2e.test", 2)
+	waitSpoolClosed(t, s)
+	hist := filepath.Join(s.Dir, "dhistory")
+	at, _ := editRecord(t, s, hist, ids[1]) // changes nothing
+	_, in, out, done := histCmd(t, s, []string{lockFaultEnv(so), "FLAGTURN_FILE=" + hist, "FLAGTURN_AT=" + strconv.Itoa(at)}, "dcancel", "-s")
+	io.WriteString(in, ids[1]+"\n")
+	in.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("dcancel -s: %v\n%s", err, out.String())
+	}
+	if exp, found := histExp(t, s, hist, ids[1]); !found || exp&expfExpired == 0 {
+		t.Errorf("the entry of the removed article is live: found=%t exp=%#x\n%s", found, exp, out.String())
+	}
+}
+
 // lockAndCopy does what dhisexpire -a does: it takes the lock for updates and copies hist to hist.n.
 // install puts the copy in place, marks the old history dead and gives the lock back. The test
 // process must not open hist in between: the close would give back the lock.

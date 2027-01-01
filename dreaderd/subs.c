@@ -336,7 +336,8 @@ GenerateMessageID(Connection *conn)
     /*
      * A Message-ID has at most MAXMSGIDLEN octets (RFC 5536 3.1.3), and
      * MsgId() (lib/msgid.c), which dreaderd and the feeder check ids
-     * with, takes one only shorter than that (D-385): the id made here has
+     * with, takes one only shorter than that in an older Diablo (D-385),
+     * and the post may go to such a feeder: the id made here has
      * at most MAXMSGIDLEN - 1.  The cluster name may have up to 255
      * characters: of a long one only the last labels that fit are taken (a
      * domain of the site still).
