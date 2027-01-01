@@ -3878,7 +3878,7 @@ Plan: return an error for an invalid or too long name, so that the log ends with
 
 ### D-770 A post with an empty From or no group passes the checks
 `NNPostBuffer()` (`dreaderd/post.c`) looked whether the headers are there, not whether they hold anything. With `Newsgroups: ` or `Newsgroups: , ,` no name is left for the group checks (`postgroups`, `checkpostgroups`, moderation), and they all passed. An empty `From: ` passed too.
-Triggering input: a post with such a header. Who: a reader that may post. Effect: an article with an empty `From` gets 240 and goes out to the peers, though RFC 5536 requires an address there. One without a group is offered to the post server; a Diablo feeder refuses it, and the poster gets 441 with the feeder's text. What another post server does with it was not looked at. No group is reached that the poster may not post to. Crash: none.
+Triggering input: a post with such a header. Who: a reader that may post. Effect: an article with an empty `From` gets 240 and goes out to the peers, though RFC 5536 requires an address there. One without a group is offered to the post server; a Diablo feeder refuses it, and the poster gets 441 with the feeder's text. One with a `Control` header gets the group `control.<name>` from the feeder and can be taken. What another post server does with it was not looked at. No group is reached that the poster may not post to. Crash: none.
 Fixed (this PR): 441, with the texts that were there already for a bad group line and for a missing `From`.
 Test: `TestReaderPostEmptyHeader` (`tests/e2e/reader_small_fixes_test.go`).
 
