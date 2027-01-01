@@ -23,10 +23,12 @@
 ##			is no Sender, in upper or lower case.  Only a doit
 ##			line goes by this address alone: any other line (drop,
 ##			log, mail, verify-) also matches when the From line
-##			fits, the whole line or the address in it.  So does a
-##			doit line whose pattern has a space, "<" or another
-##			character that addresses do not have.  For checkgroups
-##			lines only the sender's address counts.
+##			fits, the whole line or the address in it.  For
+##			checkgroups lines only the sender's address counts.
+##			In the address, any character but letters, digits and
+##			-+_.@% is a _: write _ or ? for it.  A doit line whose
+##			pattern has such a character, as a space or "<", is
+##			also compared with the whole From line.
 ##	<newsgroups>	Pattern that must match the newsgroup being
 ##			newgroup'd or rmgroup'd.  For checkgroups it limits
 ##			the groups that may be changed; it is ignored
