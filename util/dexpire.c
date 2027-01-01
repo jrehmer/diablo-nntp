@@ -1598,7 +1598,7 @@ updateHistory(void)
 		/*
 		 * Don't scan beyond the stored history position
 		 */
-		if (bpos + i * hh.henSize >= HistoryEnd)
+		if (bpos + (off_t)i * hh.henSize >= HistoryEnd)
 		    break;
 
 		countEnt++;
@@ -1625,7 +1625,7 @@ updateHistory(void)
 			    countTestSpool++;
 			    printf("%08x.%08x expired @%lld (index=%lld) but on spool (%s)\n",
 				h->hv.h1, h->hv.h2,
-				(long long)(bpos + i * hh.henSize),
+				(long long)(bpos + (off_t)i * hh.henSize),
 				(long long)countEnt, path);
 			    findNode(path, 0);
 			} else {
@@ -1638,7 +1638,7 @@ updateHistory(void)
 			    countTestHistory++;
 			    printf("%08x.%08x not expired @%lld (index=%llu) and not on spool (%s)\n",
 				h->hv.h1, h->hv.h2,
-				(long long)(bpos + i * hh.henSize),
+				(long long)(bpos + (off_t)i * hh.henSize),
 				(long long)countEnt, path);
 			}
 		    }
@@ -1687,7 +1687,7 @@ updateHistory(void)
 		    }
 		    if (UnexpireOpt || HistoryUpdateOpt != 2) {
 			if (!NotForReal && setExpired(&hh,
-			    bpos + hh.henSize * i, h, !UnexpireOpt) < 0)
+			    bpos + (off_t)i * hh.henSize, h, !UnexpireOpt) < 0)
 			    fprintf(stderr, "history write failed: %s\n",
 							strerror(errno));
 

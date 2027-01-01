@@ -912,8 +912,10 @@ findRecord(hash_t hv, History *h, int locked)
     HistIndex index;
     int retry = 0;
 
-    if (locked || HHead.version != 4 || (HFlags & HGF_FAST))
-	index = HistoryIndex(slot, HHead.version);
+    if (HHead.version != 4)
+	index = *(const uint32 *)slot;		/* one load: no lock */
+    else if (locked || (HFlags & HGF_FAST))
+	index = HistoryIndex(slot, 4);
 #if defined(__GCC_ATOMIC_LLONG_LOCK_FREE) && __GCC_ATOMIC_LLONG_LOCK_FREE == 2
     else if ((uintptr_t)slot % 8 == 0) {
 	index = __atomic_load_n((const HistIndex *)slot, __ATOMIC_ACQUIRE);
@@ -1266,6 +1268,14 @@ HistoryAdd(const char *msgid, History *h)
 		(void)HistoryWriteAt(HFd, zeros, (size_t)odd, writePos - odd);
 		writePos = newPos;
 	    }
+	    /*
+	     * A slot can name a record that a power failure took.  The links
+	     * behind it are lost: begin the chain again.
+	     */
+	    if (r == RCOK && HHead.version > 1 &&
+		oldIndex >= (HistIndex)((writePos - HEntryOff) / RecSize))
+		oldIndex = h->next = 0;
+
 	    /* A low half of zero could make a short slot write look empty.
 	     * Across a wrap the old high half and new low half could also
 	     * name an earlier member of this chain, fooling findRecord().

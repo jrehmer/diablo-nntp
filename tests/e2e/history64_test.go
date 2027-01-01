@@ -463,3 +463,46 @@ func TestHistoryRecordShortRead(t *testing.T) {
 		})
 	}
 }
+
+// TestHistoryLostRecords: a power failure can keep the hash table and lose the last records. An
+// article whose slot names a lost record is taken again. With historyindex 64 it got 436 until the
+// file had grown past that record.
+func TestHistoryLostRecords(t *testing.T) {
+	for _, tc := range []struct {
+		width string
+		rec   int64
+	}{{"32", 28}, {"64", 32}} {
+		t.Run(tc.width, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{Config: map[string]string{"historyindex": tc.width}})
+			hist := filepath.Join(s.Dir, "dhistory")
+			ids := []string{msgID(t), msgID(t), msgID(t), msgID(t)}
+			p := s.Peer(t)
+			want := func(id string, code int) {
+				t.Helper()
+				if got := offer(t, p, id, newArticle(id, "e2e.test", "x", "body")); got != code {
+					t.Errorf("IHAVE of article %d: %d, want %d", slices.Index(ids, id), got, code)
+				}
+			}
+			for _, id := range ids {
+				want(id, 235)
+			}
+			p.ExpectCmd(205, "QUIT")
+			s.shutdown(t)
+			st, err := os.Stat(hist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Truncate(hist, st.Size()-2*tc.rec); err != nil {
+				t.Fatal(err)
+			}
+			rebuildStart(t, s)
+			p = s.Peer(t)
+			want(ids[3], 235) // its slot names the record after the next one
+			want(ids[2], 235)
+			for _, id := range ids {
+				want(id, 435)
+			}
+			p.ExpectCmd(205, "QUIT")
+		})
+	}
+}
