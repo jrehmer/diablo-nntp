@@ -865,6 +865,15 @@ cleanupDirectories(void)
 		 */
 		fprintf(stderr, "dexpire: %s%s was not removed; its history entries are kept\n",
 					part->partname, SpoolEntries[i]->dirname);
+		/*
+		 * But files of it are gone (a full ZFS dataset can refuse the
+		 * rename), and they were counted for all that share this
+		 * count.  Should these be two disks (see sameFreeSpace()),
+		 * the next pass must see it.  It ends: each such pass has
+		 * removed files, and no new ones come into an old directory.
+		 */
+		if (c > 0 && part->filesys->shared)
+		    allclean = 0;
 	    }
 	}
 	if (part->filesys->fsfree != SPACE_UNKNOWN)
@@ -1785,14 +1794,22 @@ dumpNodeTable(void)
  * known (btrfs), only the free space is left to compare: it must be the same
  * to the byte, and not 0, which every full disk reports.
  *
- * It is a guess.  A dataset with a quota or a reservation can report another
- * number than the rest of its pool: it is then counted for itself, and more
- * may be removed than needed.  Two disks can have the same numbers by chance:
- * too little is then removed in this pass.  Each pass asks the disks again,
- * and only what was removed in the pass is added to their numbers.  So a pass
- * that removes nothing has seen the real numbers, and dexpire goes on until
- * there is one.  With -O it can end before: the rest is then left to the next
- * run.  -n makes one pass only, and then tells too few.
+ * It is a guess, and can be wrong:
+ *
+ * - A dataset with a quota or a reservation can report another number than
+ *   the rest of its pool.  It is then counted for itself, as if it was a disk
+ *   of its own, and more may be removed than needed.
+ *
+ * - Two disks can have the same numbers by chance.  Two datasets of ZFS that
+ *   have used up their quotas have: no space and no files are free on them.
+ *   A full pool reports just that for all its datasets, and there each one
+ *   would give up what the whole pool is short of.  So these are taken for
+ *   one as well.  When they are not, too little is removed in this pass.
+ *   Each pass asks again and adds only what it has removed itself, and there
+ *   is another pass after each one that has removed something from them (see
+ *   allclean in cleanupDirectories()).  With -O the run can end before that: the rest
+ *   is then left to the next run.  -n makes one pass only, and can tell too
+ *   few.
  */
 static int
 sameFreeSpace(const char *known, const char *path)
@@ -1837,9 +1854,15 @@ sameFreeSpace(const char *known, const char *path)
 
 /*
  * findFileSys() - the file system path is on.  When it shares its free space
- * with one found before, that one is returned: one count for both, so each
- * directory removed counts once.  Each spool object on them still has its own
- * minfree and minfreefiles, and is done when the count has reached them.
+ * with others found before, the first of them is returned: one count for all,
+ * so each directory removed counts once.  Each spool object on them still has
+ * its own minfree and minfreefiles, and is done when the count has reached
+ * them.
+ *
+ * It must have the numbers of every one of them: when two disks were taken
+ * for one and the free space of the first has changed since, another dataset
+ * of the first does not have the numbers of the second.  The count begins
+ * with the numbers of the last one found, as they are the newest.
  */
 FileSystem *
 findFileSys(char *path)
@@ -1873,17 +1896,25 @@ findFileSys(char *path)
     if (DebugOpt > 1)
 	printf("ADD FS: %s\n", path);
     for (pf = FileSystems; pf != f; pf = pf->next) {
-	if (pf->space == pf && f->fsfree != SPACE_UNKNOWN &&
-				sameFreeSpace(pf->path, path)) {
-	    f->space = pf;
-	    pf->shared = 1;
-	    /* nothing is removed for space yet: the later numbers are right */
-	    pf->fsfree = f->fsfree;
-	    pf->fsfreefiles = f->fsfreefiles;
-	    if (DebugOpt > 1)
-		printf("    shares the free space of %s\n", pf->path);
-	    break;
+	FileSystem *g;
+
+	if (pf->space != pf || pf->fsfree == SPACE_UNKNOWN ||
+				f->fsfree == SPACE_UNKNOWN)
+	    continue;
+	/* pf is the first of those that share with it */
+	for (g = pf; g != f; g = g->next) {
+	    if (g->space == pf && !sameFreeSpace(g->path, path))
+		break;
 	}
+	if (g != f)
+	    continue;
+	f->space = pf;
+	pf->shared = 1;
+	pf->fsfree = f->fsfree;
+	pf->fsfreefiles = f->fsfreefiles;
+	if (DebugOpt > 1)
+	    printf("    shares the free space of %s\n", pf->path);
+	break;
     }
     return(f->space);
 }

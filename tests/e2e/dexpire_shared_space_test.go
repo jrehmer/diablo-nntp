@@ -21,10 +21,12 @@ import (
 //	              not known (f_files 0, as btrfs), -2: one for each 512 bytes free, as ZFS
 //	SHARED_DIRS   the number of D.* directories in each of them at the start
 //	SHARED_LATE   the free space changes only between two passes, as ZFS for some seconds
-//	SHARED_WRITE  from the n-th question on, 16 KiB less are free (diablo writes)
+//	SHARED_WRITE  "n,bytes": from the n-th question on, so many bytes less are free on pool 0
+//	              (diablo writes), or more if negative (somebody deletes)
+//	SHARED_RENAME rename() of a D.* directory fails until the second pass, as on a full dataset
 //	SHARED_MARK   file that gets a line for each answer
 //
-// A directory that is gone has freed 64 KiB, the size of its one file. A file takes its size
+// A directory whose one file is gone has freed 64 KiB, the size of that file. A file takes its size
 // on the disk (st_blocks), whatever the real file system says. sleep(10), the pause between
 // two passes, returns at once.
 const sharedSpaceSource = `#define _GNU_SOURCE
@@ -36,6 +38,7 @@ const sharedSpaceSource = `#define _GNU_SOURCE
 #endif
 #include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,7 +63,7 @@ const sharedSpaceSource = `#define _GNU_SOURCE
 
 static struct set { char name[64]; int pool; long long bsize, quota; int dev, gone; } sets[MAXSET];
 static struct pool { long long bytes, files, perdir; } pools[MAXSET];
-static int nsets = -1, asked, counted;
+static int nsets = -1, asked, counted, passes;
 static struct set other = { "other", MAXSET - 1, 4096, -1, 0, 0 };	/* spool 00, not in the test */
 
 static void
@@ -112,11 +115,11 @@ find(const char *path)
     return best;
 }
 
-/* how many directories are gone from each set */
+/* how many directories have lost their file in each set */
 static void
 count(void)
 {
-    char d[1024];
+    char d[1024], f[1400];
     struct dirent *den;
     DIR *dir;
     int i;
@@ -126,8 +129,10 @@ count(void)
 	snprintf(d, sizeof(d), "%s/%s", getenv("SHARED_HOME"), sets[i].name);
 	if ((dir = opendir(d)) == NULL)
 	    abort();
-	while ((den = readdir(dir)) != NULL)
-	    sets[i].gone -= (den->d_name[0] == 'D');
+	while ((den = readdir(dir)) != NULL) {
+	    snprintf(f, sizeof(f), "%s/%s/B.0001", d, den->d_name);
+	    sets[i].gone -= (den->d_name[0] == 'D' && access(f, F_OK) == 0);
+	}
 	closedir(dir);
     }
     counted = 1;
@@ -149,8 +154,8 @@ numbers(struct set *s, long long *blocks, long long *ffree, int *known)
 	if (sets[i].pool == s->pool)
 	    gone += sets[i].gone;
     }
-    if (w != NULL && s != &other && ++asked >= atoi(w))
-	bytes -= 16384;
+    if (w != NULL && s != &other && ++asked >= atoi(w) && s->pool == 0)
+	bytes -= atoll(strchr(w, ',') + 1);
     bytes += gone * DIRBYTES;
     if (s->quota >= 0 && s->quota + s->gone * DIRBYTES < bytes)
 	bytes = s->quota + s->gone * DIRBYTES;
@@ -238,6 +243,21 @@ stat64(const char *path, struct stat64 *st)
 }
 #endif
 
+int
+rename(const char *from, const char *to)
+{
+    static int (*real)(const char *, const char *);
+
+    if (getenv("SHARED_RENAME") != NULL && passes == 0 && strncmp(from, "D.", 2) == 0) {
+	mark("rename", from);
+	errno = EDQUOT;
+	return -1;
+    }
+    if (real == NULL)
+	real = (int (*)(const char *, const char *))dlsym(RTLD_NEXT, "rename");
+    return real(from, to);
+}
+
 unsigned int
 sleep(unsigned int secs)
 {
@@ -245,6 +265,7 @@ sleep(unsigned int secs)
 
     if (secs == 10) {
 	counted = 0;
+	++passes;
 	return 0;
     }
     if (real == NULL)
@@ -309,8 +330,8 @@ func TestDexpireSharedFreeSpace(t *testing.T) {
 			[]string{"minfree 103240k"}, nil, []string{"SHARED_LATE=1"}, []int{1, 1, 1}, 2},
 		// diablo writes while dexpire compares P.01 and P.02, which are its questions 8 to 10
 		// (P.01, P.02, P.01): the space changes before the 9th, and before the 10th
-		{"pool_written_before", one, zfs, []string{short(free, 3)}, nil, []string{"SHARED_LATE=1", "SHARED_WRITE=9"}, []int{1, 1, 1}, 2},
-		{"pool_written_after", one, zfs, []string{short(free, 3)}, nil, []string{"SHARED_LATE=1", "SHARED_WRITE=10"}, []int{1, 1, 1}, 2},
+		{"pool_written_before", one, zfs, []string{short(free, 3)}, nil, []string{"SHARED_LATE=1", "SHARED_WRITE=9,16384"}, []int{1, 1, 1}, 2},
+		{"pool_written_after", one, zfs, []string{short(free, 3)}, nil, []string{"SHARED_LATE=1", "SHARED_WRITE=10,16384"}, []int{1, 1, 1}, 2},
 		// each spool has its own limit for the common count: 1 directory is enough for
 		// spool 01, 5 in all for spool 02
 		{"pool_two_limits", one[:2], zfs, []string{short(free, 1), short(free, 5)}, nil, []string{"SHARED_LATE=1"}, []int{1, 4}, 2},
@@ -319,6 +340,12 @@ func TestDexpireSharedFreeSpace(t *testing.T) {
 		// P.03 has a quota and is short of 2 below it: counted for itself
 		{"pool_quota", []string{"0,512,-1", "0,512,-1", fmt.Sprintf("0,512,%d", 10<<20)}, zfs,
 			[]string{short(free, 3), short(free, 3), short(10<<20, 2)}, nil, []string{"SHARED_LATE=1"}, []int{2, 1, 2}, 2},
+		// a full pool whose datasets refuse the rename of a directory in the first pass
+		{"pool_full_no_rename", one, "0,-2,0", []string{short(0, 3)}, nil, []string{"SHARED_LATE=1", "SHARED_RENAME=1"}, []int{1, 1, 1}, 2},
+		// two datasets that have used up their quotas report the same as a full pool, 0. Each
+		// is short of 3, and after the first pass there must be another one
+		{"quotas_full", []string{"0,512,0", "0,512,0"}, zfs, []string{short(0, 3)}, nil, []string{"SHARED_LATE=1"}, []int{3, 3}, 3},
+		{"quotas_full_no_rename", []string{"0,512,0", "0,512,0"}, zfs, []string{short(0, 3)}, nil, []string{"SHARED_LATE=1", "SHARED_RENAME=1"}, []int{3, 3}, 3},
 		// the free files are not known (btrfs)
 		{"pool_no_files", one, fmt.Sprintf("%d,-1,0", free), []string{short(free, 3)}, nil, []string{"SHARED_LATE=1"}, []int{1, 1, 1}, 2},
 		// two disks, each short of 3: with other numbers, with the same free space only, both
@@ -336,6 +363,14 @@ func TestDexpireSharedFreeSpace(t *testing.T) {
 		// one of disk 1 frees 1, too few for spool 02. That must not cost spool 01 more
 		{"disks_same_numbers_files", two, fmt.Sprintf("%d,1000,100 %d,1000,1", free, free),
 			[]string{"minfreefiles 1150", "minfreefiles 2000"}, nil, nil, []int{2, 5}, 2},
+		// P.01 and P.03 are one pool, P.02 is a disk that had the same numbers when it was
+		// compared with P.01. Before question 11, the first for P.03, 3 directories' worth is
+		// written to the pool, and only P.03 is found short; or 4 are deleted from it, and P.02
+		// is still short of 3
+		{"disk_in_pool_written", []string{"0,4096,-1", "1,4096,-1", "0,4096,-1"}, zfs + " " + zfs, []string{fmt.Sprintf("minfree %dk", free>>10)}, nil,
+			[]string{fmt.Sprintf("SHARED_WRITE=11,%d", 3*dir)}, []int{0, 0, 3}, 2},
+		{"disk_in_pool_freed", []string{"0,4096,-1", "1,4096,-1", "0,4096,-1"}, zfs + " " + zfs, []string{short(free, 3)}, nil,
+			[]string{fmt.Sprintf("SHARED_WRITE=11,%d", -4*dir)}, []int{1, 3, 0}, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now().Unix() / 60
@@ -399,16 +434,20 @@ func TestDexpireSharedFreeSpace(t *testing.T) {
 					}
 				}
 			}
-			if strings.HasPrefix(tc.name, "pool_written") {
+			if strings.Contains(strings.Join(tc.env, " "), "SHARED_WRITE") {
 				var asked []string
 				for _, l := range strings.Split(string(b), "\n") {
 					if name, ok := strings.CutPrefix(l, "statfs P."); ok {
 						asked = append(asked, name)
 					}
 				}
-				if got := strings.Join(asked[:min(10, len(asked))], " "); !strings.HasSuffix(got, " 02 02 01 02 01") {
-					t.Errorf("the first 10 questions for the free space: %s, want 02 02 01 02 01 at the end", got)
+				want := "01 02 03 01 01 02 02 01 02 01 03"
+				if got := strings.Join(asked, " "); !strings.HasPrefix(got, want) {
+					t.Errorf("the questions for the free space: %s ..., want %s", got[:min(len(want), len(got))], want)
 				}
+			}
+			if strings.HasSuffix(tc.name, "_no_rename") && !strings.Contains(string(b), "rename D.") {
+				t.Errorf("no rename was refused")
 			}
 			for set, name := range names {
 				gone := 0
@@ -420,9 +459,9 @@ func TestDexpireSharedFreeSpace(t *testing.T) {
 						if _, err := os.Stat(dirOf(set, n)); err != nil {
 							t.Errorf("-n removed %s", dirOf(set, n))
 						}
-					} else if _, err := os.Stat(dirOf(set, n)); err != nil {
+					} else if _, err := os.Stat(filepath.Join(dirOf(set, n), "B.0001")); err != nil {
 						if gone != n {
-							t.Errorf("%s is gone, but not one that is older", dirOf(set, n))
+							t.Errorf("the file of %s is gone, but not one that is older", dirOf(set, n))
 						}
 						gone++
 					}
