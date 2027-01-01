@@ -651,6 +651,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-770](#d-770-a-post-with-an-empty-from-or-no-group-passes-the-checks) | Low | A post with an empty From or no group passes the checks | fixed (this PR) |
 | [D-771](#d-771-ignoreauthinfo-is-taken-from-an-access-line-that-did-not-apply) | Low | ignoreauthinfo is taken from an access line that did not apply | fixed (this PR) |
 | [D-772](#d-772-430-in-the-middle-of-a-list-when-the-article-goes-away) | Low | 430 in the middle of a list when the article goes away | fixed (this PR) |
+| [D-782](#d-782-dexpire-ends-with-0-when-the-history-cannot-be-read-or-written) | Low | dexpire ends with 0 when the history cannot be read or written | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
 | [D-730](#d-730-a-diablohosts-that-cannot-be-read-empties-the-host-cache-of-its-hosts) | Low | A diablo.hosts that cannot be read empties the host cache of its hosts | fixed (this PR) |
@@ -3943,6 +3944,12 @@ Test: `TestAccessIgnoreAuthInfoLine` (`tests/e2e/reader_small_fixes_test.go`).
 Triggering input: a cancel or an expiry between the two steps. Who: nobody on purpose; the time between is very short. Effect: that client waits for the end of the list, until it or the server gives up. Crash: none. Shown by runs of jrehmer in the review of #838.
 Fixed (this PR): the record is read before the answer starts. When it is gone, the command goes on as for an article that was not found. With the SQLite store an error at this read now gives 403; before, the connection was closed after the 224, 225 or 221.
 Test: `TestSQLiteReaderError` has the 403. The moment of a cancel cannot be hit from outside.
+
+### D-782 dexpire ends with 0 when the history cannot be read or written
+`updateHistory()` (`util/dexpire.c:1687-1702` at main 7db8d45a3) reports a failed write of an expired mark, and a history that cannot be read to its end, and goes on. The exit status stayed 0.
+Triggering input: a disk or network file system with errors, or a full ZFS dataset (D-769). Who: nobody on purpose. Effect: articles that are gone from the spool stay valid in the history, and a cron job does not see it. Crash: none. Effort: S.
+Fixed (this PR): exit status 1 in both cases, as Jesse decided. `adm/hourly.expire` passes it on. All other problems that dexpire reports and goes on from stay at 0, as dexpire(8) says.
+Tests: `TestDexpireHistoryWriteFails`, `TestHistoryBadPage`.
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
 `dsyncgroups` reads the local groups first, then the lists of the remote host, and then writes. NE and NX were written with the numbers of the first step (`util/dsyncgroups.c:993` and `:1001` at main d89f4fc52), also with `-NX` and `-XX`, which only go up. Articles that came in meanwhile were hidden from readers for a while, or their numbers were given out twice. A group that was removed meanwhile was made again with a part of its fields.

@@ -366,6 +366,7 @@ TestDexpireCtlLongComment 0.14
 TestDexpireCtlLongPattern 0.12
 TestDexpireCtlWhitespaceBeforeComment 0.17
 TestDexpireHistorySwappedMidScan 0.21
+TestDexpireHistoryWriteFails 0.10
 TestDexpireEmptySpool 0.19
 TestDexpireSpoolNumberDecimal 0.2
 TestDexpireEmptySpoolNotStored 0.2

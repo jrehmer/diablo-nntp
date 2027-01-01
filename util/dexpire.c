@@ -1684,9 +1684,11 @@ updateHistory(void)
 		    }
 		    if (UnexpireOpt || HistoryUpdateOpt != 2) {
 			if (!NotForReal && setExpired(&hh,
-			    bpos + sizeof(History) * i, h, !UnexpireOpt) < 0)
+			    bpos + sizeof(History) * i, h, !UnexpireOpt) < 0) {
 			    fprintf(stderr, "history write failed: %s\n",
 							strerror(errno));
+			    ExitStatus = 1;
+			}
 
 			if (WriteHashesToFileOpt == 1 && DExpOverList != NULL)
 			    fwrite(&h->hv, sizeof(hash_t), 1, DExpOverList);
@@ -1697,6 +1699,7 @@ updateHistory(void)
 	}
 	if (n < 0) {
 	    HistoryReadFailed = 1;
+	    ExitStatus = 1;
 	    fprintf(stderr, "dexpire: error reading history %s: %s: the records from offset %lld on were not checked\n",
 		HistoryFile, strerror(errno), (long long)npos);
 	}

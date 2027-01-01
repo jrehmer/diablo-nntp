@@ -1,0 +1,1 @@
+- `dexpire` ends with exit status 1 when it cannot read the history to its end or cannot write to it (D-782). It reported this before, but ended with 0. A cron job that runs `adm/hourly.expire` sees the status, as the script passes it on. Articles that are gone from the spool may then still be valid in the history; `dexpire -a -h1` marks them when the disk works again.

@@ -70,7 +70,7 @@ __read_chk(int fd, void *buf, size_t len, size_t buflen)
 // TestHistoryBadPage (D-753): the disk gives no more than 10 of the 28 bytes of the second of three
 // records. dhisexpire -a keeps the old history as it is and exits with 1. Fails before the fix: it
 // took the short read for the end of the file, put a history with one record in place and exited
-// with 0. dexpire says that it has not checked the rest; before, it said nothing.
+// with 0. dexpire says that it has not checked the rest and exits with 1 (D-782); before, it said nothing.
 //
 // When the disk gives the rest at the next read, dexpire marks the same records as without the
 // fault, and dspoolrefeed looks at all three. Before, both went on inside the second record, and
@@ -85,7 +85,7 @@ func TestHistoryBadPage(t *testing.T) {
 		code int
 	}{
 		{"dhisexpire", false, []string{"dhisexpire", "-a", "dhistory"}, "Error reading the history file", 1},
-		{"dexpire", false, []string{"dexpire", "-a", "-h"}, "were not checked", 0},
+		{"dexpire", false, []string{"dexpire", "-a", "-h"}, "were not checked", 1},
 		{"dexpire, once", true, []string{"dexpire", "-a", "-h"}, "", 0},
 		{"dspoolrefeed, once", true, []string{"dspoolrefeed", "dhistory"}, "dspoolrefeed: 3 history entries", 0},
 	} {
@@ -170,4 +170,46 @@ func TestHistoryBadPage(t *testing.T) {
 			t.Errorf("refeed queue %q, want %q", got, want)
 		}
 	})
+}
+
+// TestDexpireHistoryWriteFails (D-782): the history cannot be written when dexpire marks the
+// articles that are gone from the spool. It names the error, and a cron job sees exit status 1; the
+// next run without the fault marks them.
+func TestDexpireHistoryWriteFails(t *testing.T) {
+	so := preloadShim(t, "histfail", histFailSource)
+	s := NewSite(t, SiteOptions{NoStart: true})
+	hist := tableHistory(t, s)
+	if err := os.Mkdir(filepath.Join(s.Dir, "spool", "news", "D.00000001"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(hist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flag := filepath.Join(t.TempDir(), "flag")
+	if err := os.WriteFile(flag, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, fault := range []bool{true, false} {
+		want := 1
+		if !fault {
+			want = 0
+			if err := os.Remove(flag); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd, in, out, done := histCmd(t, s, []string{lockFaultEnv(so), "HISTFAIL_FLAG=" + flag}, "dexpire", "-a", "-h1")
+		in.Close()
+		<-done
+		if c := cmd.ProcessState.ExitCode(); c != want || strings.Contains(out.String(), "history write failed") != fault {
+			t.Errorf("fault %v: exit status %d, want %d\n%s", fault, c, want, out.String())
+		}
+		after, err := os.ReadFile(hist)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Equal(after, before) != fault {
+			t.Errorf("fault %v: history changed: %v", fault, !bytes.Equal(after, before))
+		}
+	}
 }
