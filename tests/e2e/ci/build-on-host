@@ -63,6 +63,25 @@ report() {
 # (su, to drop to the news user while the tests run), and linux-headers on
 # Alpine/musl (lib/config.h includes <linux/version.h>).  They are no-ops on a
 # full install, where these are already present.
+# apt SECONDS ARG...: apt-get, up to 3 times, each try for at most SECONDS. A mirror
+# that stands still took all the time of a CI job; the next try goes on with what is
+# there. Only for update and download (-d): dpkg must not be stopped halfway.
+apt() {
+    _sec=$1; shift; _rc=0
+    for _try in 1 2 3; do
+        timeout -k 10 "$_sec" apt-get -qq "$@" && return 0 || _rc=$?
+    done
+    return "$_rc"
+}
+# aptopt PKG: an optional package. Without it a feature and its tests are left out, so a
+# mirror that stands still ends the build; a package that does not exist does not.
+aptopt() {
+    _rc=0; apt 60 install -y -d "$1" >/dev/null 2>&1 || _rc=$?
+    case $_rc in
+        0) apt-get -qq install -y "$1" >/dev/null 2>&1 || true ;;
+        124|137) echo "build-on-host: the download of $1 does not end" >&2; exit 1 ;;
+    esac
+}
 if command -v apt-get >/dev/null; then
     have() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'; }
     extra=
@@ -71,9 +90,12 @@ if command -v apt-get >/dev/null; then
     nodb=; if wantdb && ! have libdb5.3-dev; then nodb=1; fi
     if [ -n "$need" ] || [ -n "$nodb" ]; then
         export DEBIAN_FRONTEND=noninteractive
-        apt-get -qq update
-        [ -z "$need" ] || apt-get -qq install -y $need >/dev/null
-        [ -z "$nodb" ] || apt-get -qq install -y libdb5.3-dev >/dev/null 2>&1 || true
+        apt 60 update
+        if [ -n "$need" ]; then
+            apt 90 install -y -d $need >/dev/null
+            apt-get -qq install -y $need >/dev/null
+        fi
+        [ -z "$nodb" ] || aptopt libdb5.3-dev
         enddb
     fi
 elif command -v dnf >/dev/null; then
@@ -149,7 +171,7 @@ fi
 pkgs_apt="libradcli-dev libperl-dev libpam0g-dev libcdb-dev"
 [ "${E2E_NO_CANLOCK:-}" = 1 ] || pkgs_apt="libcanlock-dev $pkgs_apt"
 if command -v apt-get >/dev/null; then
-    for pk in $pkgs_apt; do apt-get -qq install -y $pk >/dev/null 2>&1 || true; done
+    for pk in $pkgs_apt; do aptopt $pk; done
 elif command -v dnf >/dev/null; then
     for pk in radcli-devel libcanlock-devel; do dnf -q -y install $pk >/dev/null 2>&1 || true; done
 elif command -v zypper >/dev/null; then

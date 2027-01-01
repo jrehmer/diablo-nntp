@@ -1751,8 +1751,13 @@ with `CGO_ENABLED=0 go test -c` and copied to a machine without Go.
 GitHub's runners (Ubuntu x64 and arm64, a libcanlock-less build, eight distro
 containers, FreeBSD, and best effort illumos and NetBSD; OpenBSD is built but
 not tested, see ISSUES.md D-171). That full matrix runs once a day on main, on
-a manual run, and on a pull request labelled `full-ci`; other pull requests and
-pushes to main run only the hosted ubuntu-24.04 job. With `full-ci` a pull
+a manual run, and on a pull request labelled `full-ci`. Other pull requests and
+pushes to main run the suite on ubuntu-24.04, spread over six jobs (`quick`).
+With the label `small-ci`, for changes of the C code, a pull request runs these
+and arm64, the SQLite reader, Alpine, Rocky 9, FreeBSD and illumos. `full-ci` is
+for the build, configure and platform code, or when a reviewer asks for it. The
+check `ci result (quick)`, `(small)` or `(full)` is green when every job of
+that set ran and passed; a red illumos or NetBSD job does not turn it red. With `full-ci` a pull
 request builds NetBSD but does not test it: a fault in the NetBSD kernel
 (ISSUES.md D-304) made the job fail now and then.
 
