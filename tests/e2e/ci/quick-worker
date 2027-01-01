@@ -37,7 +37,7 @@ def plan(binary, index, workers, slots):
     costs = {n: float(estimates.get(n, 2)) for n in names}
     patterns = [s for s in (HERE / 'serial-tests').read_text().splitlines()
                 if s.strip() and not s.lstrip().startswith('#')]
-    # Use grep's extended regular expressions, as in the control job.
+    # Use grep's extended regular expressions, as run-shards does.
     match = subprocess.run(['grep', '-E', '-e', '\n'.join(patterns)],
                            input='\n'.join(names)+'\n', text=True, stdout=subprocess.PIPE)
     if not patterns or match.returncode != 0:
@@ -80,7 +80,7 @@ def run(binary, flags, names):
             if result:
                 outcome, name, seconds = result.groups()
                 if name in results or name not in opened:
-                    log.append('quick trial: repeated or unexpected result for ' + name + '\n')
+                    log.append('quick worker: repeated or unexpected result for ' + name + '\n')
                     results[None] = None
                 else:
                     results[name] = (outcome, time.monotonic() - opened[name], seconds)
@@ -92,20 +92,20 @@ def run(binary, flags, names):
     try:
         proc.wait(LIMIT + 30)
     except subprocess.TimeoutExpired:
-        log.append('quick trial: test binary timed out\n')
+        log.append('quick worker: test binary timed out\n')
         proc.kill()
         proc.wait()
     reader.join(10)
     if reader.is_alive():
-        log.append('quick trial: the output did not end with the test binary\n')
+        log.append('quick worker: the output did not end with the test binary\n')
         results[None] = None
     ok = (proc.returncode == 0 and set(results) == set(names)
           and all(row[0] != 'FAIL' for row in results.values()))
     if not ok:
         unfinished = sorted(opened.keys() - results.keys())
         if unfinished:
-            log.append('quick trial: started but did not finish: ' + ', '.join(unfinished) + '\n')
-        log.append(f'quick trial: exit {proc.returncode}, missing {sorted(set(names)-set(results))}\n')
+            log.append('quick worker: started but did not finish: ' + ', '.join(unfinished) + '\n')
+        log.append(f'quick worker: exit {proc.returncode}, missing {sorted(set(names)-set(results))}\n')
     return ok, time.monotonic() - start, {n: r for n, r in list(results.items()) if n}, ''.join(list(log))
 
 
@@ -127,10 +127,10 @@ def main(binary, pair, count, flags):
     elif phase == 'serial':
         lanes = []
     if not lanes and not serial:
-        sys.exit('empty trial worker')
+        sys.exit('empty worker')
     label = f'{phase} {pair}' if phase else pair
     start = time.monotonic()
-    print(f'quick trial: worker {label}, {len(lanes)} parts, {len(serial)} serial', flush=True)
+    print(f'quick worker: {label}, {len(lanes)} parts, {len(serial)} serial', flush=True)
     records = []
     ok = True
 
@@ -155,10 +155,10 @@ def main(binary, pair, count, flags):
     state = 'PASS' if ok else 'FAIL'
     timing = f'parallel {split-start:.2f}s, serial {end-split:.2f}s, total {end-start:.2f}s'
     suffix = f' ({phase})' if phase else ''
-    print(f'quick trial: {pair} {state}, {timing}{suffix}')
+    print(f'quick worker: {pair} {state}, {timing}{suffix}')
     if 'GITHUB_STEP_SUMMARY' in os.environ:
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as report:
-            print(f'### Quick trial {label} · {state}\n\n{timing}\n', file=report)
+            print(f'### Quick worker {label} · {state}\n\n{timing}\n', file=report)
             print('<details><summary>Top-level results, longest first</summary>\n', file=report)
             print('    Wall s    Go s  Result  Part              Test', file=report)
             for wall, go, status, kind, name in sorted(records, reverse=True):

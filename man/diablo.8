@@ -324,7 +324,13 @@ which references articles based on their hash code and stores reception
 date and expiration information.  The history database is headed by a
 16 million entry hash table (hsize) then followed by linked lists of
 .B History
-structures in a machine-readable (but not human-readable) format.  It
+structures in a machine-readable (but not human-readable) format.
+The default, historyindex 32, uses 4 bytes per slot and 28 per record.
+For more than 4,294,967,294 records use historyindex 64 (version 4,
+8 bytes per slot and 32 per record).  See
+.IR dhisexpire (8)
+for conversion.
+It
 should be noted that the Message-ID is not stored anywhere but in the 
 article and in the outbound feed queue files.  If two different Message-IDs
 wind up with the same hash code, one of the articles will be lost.
@@ -359,7 +365,8 @@ is around 1/2 the size of a typical INN history file.  Since there is no
 active or newsgroups file to maintain, no renumbering mechanism is required.
 Diablo forks for each inbound connection allowing history file lookups and
 file creates to run in parallel.  Diablo uses true record locking for
-history database updates and none at all for lookups.
+history database updates.  With version 4 a lookup sometimes takes a short
+shared lock.
 .PP
 Finally, being strictly transit in nature, Diablo does not attempt to act on 
 the contents of the message...  For example, control messages are ignored,

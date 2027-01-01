@@ -23,17 +23,13 @@
  * bottleneck.
  *
  * Size limits.  In a version 1 file the hash table and the next links hold
- * 32 bit byte offsets, so such a file is limited to 4GB.  A version 2 file
- * (HVERSION, the format written now) holds record numbers (HistIndex,
- * uint32) that recordOffset() turns into 64 bit file offsets: it is limited
- * to record numbers up to 2^32 - 2 (record 0 is the dummy written at
- * creation, and 2^32 - 1 is (HistIndex)-1, the "not found" value of
- * HistoryPosLookupByHash()), about 120GB of records plus the hash table.  Past that limit HistoryAdd()
- * refuses a record (RCTRYAGAIN, logged once) instead of letting the record
- * number wrap (D-204).
+ * 32 bit byte offsets, so such a file is limited to 4GB.  Versions 2 and 3 hold 32 bit record numbers up to
+ * 2^32 - 2 (0 is the dummy, all ones is reserved, D-204). Version 4 holds
+ * 64 bit numbers and is limited by the file offset.
  */
 
 #include "defs.h"
+#include <stdint.h>
 
 Prototype int HistoryOpen(const char *fileName, int fastMode);
 Prototype int HistoryClose(void);
@@ -45,6 +41,8 @@ Prototype int HistoryLockUpdates(void);
 Prototype void HistoryUnlockUpdates(void);
 Prototype int HistoryReadAt(int fd, void *buf, size_t len, off_t offset);
 Prototype ssize_t HistoryReadRecords(int fd, void *buf, size_t len, int rsize);
+Prototype void HistoryDecode(History *h, const void *buf, int version);
+Prototype HistIndex HistoryIndex(const void *buf, int version);
 Prototype int HistoryLookup(const char *msgid, History *h);
 Prototype int HistoryLookupByHash(hash_t hv, History *h);
 Prototype HistIndex HistoryPosLookupByHash(hash_t hv, History *h);
@@ -63,7 +61,10 @@ Prototype uint32 NewHSize;
 
 HistHead	HHead;
 HistHead	*HHeadMap = NULL;
-HistIndex 	*HAry;
+static unsigned char *HAry;
+#define SlotSize HistSlotSize(HHead.version)
+#define RecSize HistRecSize(HHead.version)
+#define TableSize ((size_t)HSize * SlotSize)
 int		HFd = -1;
 int		LoggedDHistCorrupt;
 int		HFlags;
@@ -84,7 +85,10 @@ static void	reopenWait(void);
  * Write an entire buffer at a fixed offset.  A successful short write is
  * not an error, and EINTR can occur before any bytes have been written.
  * pwrite() also leaves the descriptor's shared seek position unchanged.
+ * On failure distinguish a partial write from no write at all. Even
+ * a needless rollback can fail when the quota is exhausted.
  */
+#define HIST_PARTIAL (-2)
 static int
 HistoryWriteAt(int fd, const void *buf, size_t len, off_t offset)
 {
@@ -103,7 +107,7 @@ HistoryWriteAt(int fd, const void *buf, size_t len, off_t offset)
         } else {
             if (n == 0)
                 errno = EIO;
-            return(-1);
+            return(ptr == buf ? -1 : HIST_PARTIAL);
         }
     }
     return(0);
@@ -434,8 +438,7 @@ HistoryOpen(const char *fileName, int hflags)
 	    read(fd, &HHead, sizeof(HHead)) != sizeof(HHead) ||
 	    !HMAGIC_OK(HHead.hmagic)
 	) {
-	    uint32 n;
-	    uint32 b;
+	    off_t n, b;
 	    char *z = calloc(8192, 1);
 
 	    if (z == NULL)
@@ -471,10 +474,14 @@ HistoryOpen(const char *fileName, int hflags)
 	    bzero(&HHead, sizeof(HHead));
 
 	    HHead.hashSize = NewHSize;
-	    HHead.version  = (DOpts.MsgIdHashMethod == MSGIDHASH_HASH) ?
-				HVERSION_HASH : HVERSION;
+	    HHead.version  = DOpts.History64 ? 4 :
+				(DOpts.MsgIdHashMethod == MSGIDHASH_HASH ? HVERSION_HASH : 3);
 	    HHead.msgidHash = DOpts.MsgIdHashMethod;
-	    HHead.henSize  = sizeof(History);
+	    if ((HistIndex)HHead.hashSize * SlotSize > SIZE_MAX) {
+		fprintf(stderr, "History hash table too large for this machine\n");
+		exit(1);
+	    }
+	    HHead.henSize  = RecSize;
 	    HHead.headSize = sizeof(HHead);
 
 	    if (HistoryWriteAt(fd, &HHead, sizeof(HHead), 0) < 0)
@@ -485,9 +492,7 @@ HistoryOpen(const char *fileName, int hflags)
 	     */
 
 	    n = 0;
-	    b = HHead.hashSize * sizeof(HistIndex);
-
-		printf("n=%u  b=%u HHead.hashSize=%u\n", n, b, HHead.hashSize);
+	    b = (off_t)HHead.hashSize * SlotSize;
 	    while (n < b) {
 		uint32 r = (b - n > 8192) ? 8192 : b - n;
 
@@ -500,7 +505,7 @@ HistoryOpen(const char *fileName, int hflags)
 	     */
 	    if (HHead.version > 1) {
 		History h = { 0 };
-		if (HistoryWriteAt(fd, &h, sizeof(h),
+		if (HistoryWriteAt(fd, &h, RecSize,
 		    sizeof(HHead) + (off_t)b) < 0)
 		    HistoryFatalIO("dummy record write");
 	    }
@@ -557,20 +562,20 @@ HistoryOpen(const char *fileName, int hflags)
 	exit(1);
     }
     /*
-     * Version 2 records are walked at a fixed sizeof(History) stride, so an
+     * Each version is walked at its own fixed stride, so an
      * entry size that does not match this build (a different ABI, or a
      * damaged header) must not be read at the wrong stride.  The hash table
      * is mapped at HHead.headSize, which the format lets grow: only a header
      * smaller than this build's is refused.  Version 1 has no such fields.
      */
     if (HHead.version > 1 &&
-	(HHead.henSize != sizeof(History) || HHead.headSize < sizeof(HHead))) {
+	(HHead.henSize != RecSize || HHead.headSize < sizeof(HHead))) {
 	logit(LOG_ERR, "DHistory entry size %d or header size %d does not match this build (%d, %d); use the biweekly adm script to regenerate the history file",
 	    (int)HHead.henSize, (int)HHead.headSize,
-	    (int)sizeof(History), (int)sizeof(HHead));
+	    (int)RecSize, (int)sizeof(HHead));
 	fprintf(stderr, "DHistory entry size %d or header size %d does not match this build (%d, %d); use the biweekly adm script to regenerate the history file\n",
 	    (int)HHead.henSize, (int)HHead.headSize,
-	    (int)sizeof(History), (int)sizeof(HHead));
+	    (int)RecSize, (int)sizeof(HHead));
 	exit(1);
     }
     /*
@@ -629,7 +634,8 @@ HistoryOpen(const char *fileName, int hflags)
     HSize = HHead.hashSize;
     if (HSize == 0 || (HSize & (HSize - 1)) != 0 ||
 	fstat(fd, &st) != 0 || st.st_size < HHead.headSize ||
-	(off_t)HSize * (off_t)sizeof(HistIndex) > st.st_size - HHead.headSize
+	(HistIndex)HSize * SlotSize > SIZE_MAX ||
+	(off_t)HSize * SlotSize > st.st_size - HHead.headSize
     ) {
 	logit(LOG_CRIT, "Invalid history hash size %u", (unsigned)HSize);
 	exit(1);
@@ -651,12 +657,12 @@ HistoryOpen(const char *fileName, int hflags)
 	fprintf(stderr, "Ignoring fast mode for readonly history open\n");
 
     if (HFlags & HGF_FAST) {
-	HAry = calloc(HSize, sizeof(HistIndex));
+	HAry = calloc(HSize, SlotSize);
 	if (HAry == NULL) {
 	    perror("calloc");
 	    exit(1);
 	}
-	if (HistoryReadAt(fd, HAry, (size_t)HSize * sizeof(HistIndex), HHead.headSize) < 0) {
+	if (HistoryReadAt(fd, HAry, TableSize, HHead.headSize) < 0) {
 	    perror("read");
 	    exit(1);
 	}
@@ -665,19 +671,19 @@ HistoryOpen(const char *fileName, int hflags)
 
 	if ((HFlags & HGF_READONLY) == 0)
 	    mapflags |= PROT_WRITE;
-	HAry = xmap(NULL, (size_t)HSize * sizeof(HistIndex), mapflags, MAP_SHARED, fd, HHead.headSize);
+	HAry = xmap(NULL, TableSize, mapflags, MAP_SHARED, fd, HHead.headSize);
 	if (HFlags & HGF_MLOCK)
-	    mlock(HAry, HSize * sizeof(HistIndex));
+	    mlock(HAry, TableSize);
     }
 
-    if (HAry == NULL || HAry == (HistIndex *)-1) {
+    if (HAry == NULL || HAry == (void *)-1) {
 	if (fd >= 0)
 	    close(fd);
 	logit(LOG_CRIT, "dhistory mmap error: %s", strerror(errno));
 	exit(1);
     }
     HFd = fd;
-    HEntryOff = HHead.headSize + HHead.hashSize * sizeof(HistIndex);
+    HEntryOff = HHead.headSize + (off_t)TableSize;
     return(0);
 }
 
@@ -697,7 +703,7 @@ HistoryClose(void)
 	if (HFlags & HGF_FAST) {
 	    /* synced too: the file is often renamed into place next */
 	    if (HistoryWriteAt(HFd, HAry,
-		(size_t)HSize * sizeof(HistIndex), HHead.headSize) < 0 ||
+		TableSize, HHead.headSize) < 0 ||
 		fsync(HFd) < 0) {
 		int error = errno;
 
@@ -710,19 +716,19 @@ HistoryClose(void)
 		HAry = NULL;
 	    }
 	} else {
-	    if (HAry && HAry != (HistIndex *)-1) {
+	    if (HAry && HAry != (void *)-1) {
 		if (HFlags & HGF_MLOCK)
-		    munlock(HAry, HSize * sizeof(HistIndex));
-		xunmap((void *)HAry, HSize * sizeof(HistIndex));
+		    munlock(HAry, TableSize);
+		xunmap((void *)HAry, TableSize);
 		HAry = NULL;
 	    }
 	}
     }
     if (r == RCOK) {
-	if (HAry && HAry != (HistIndex *)-1) {
+	if (HAry && HAry != (void *)-1) {
 	    if (HFlags & HGF_MLOCK)
-		munlock(HAry, HSize * sizeof(HistIndex));
-	    xunmap((void *)HAry, HSize * sizeof(HistIndex));
+		munlock(HAry, TableSize);
+	    xunmap((void *)HAry, TableSize);
 	    HAry = NULL;
 	}
 	if (HHeadMap != NULL) {
@@ -827,154 +833,168 @@ PrintHistory(History *h)
     );
 }
 
+/* The old link is the first four bytes in native order, even on big
+ * endian hosts. The following 24 bytes are identical in both layouts. */
+HistIndex
+HistoryIndex(const void *buf, int version)
+{
+    HistIndex wide;
+    uint32 narrow;
+
+    if (version == 4) {
+	memcpy(&wide, buf, sizeof(wide));
+	return(wide);
+    }
+    memcpy(&narrow, buf, sizeof(narrow));
+    return(narrow);
+}
+
+void
+HistoryDecode(History *h, const void *buf, int version)
+{
+    h->next = HistoryIndex(buf, version);
+    memcpy((char *)h + sizeof(h->next), (const char *)buf + HistSlotSize(version), 24);
+}
+
+static int
+writeRecord(const History *h, off_t off)
+{
+    unsigned char buf[28];
+    uint32 next = h->next;
+
+    if (HHead.version == 4)
+	return(HistoryWriteAt(HFd, h, sizeof(*h), off));
+    memcpy(buf, &next, sizeof(next));
+    memcpy(buf + sizeof(next), (const char *)h + sizeof(h->next), 24);
+    return(HistoryWriteAt(HFd, buf, sizeof(buf), off));
+}
+
+static off_t recordOffset(HistIndex index);
+
+static int
+readRecord(History *h, HistIndex index)
+{
+    unsigned char buf[sizeof(History)];
+    off_t off = recordOffset(index);
+
+    if (off < 0 || HistoryReadAt(HFd, buf, RecSize, off) < 0)
+	return(-1);
+    HistoryDecode(h, buf, HHead.version);
+    return(0);
+}
+
+/* inChain() - whether h is a record of the chain of slot hi, also a
+ * cancelled one: an older dcancel set its time to 0. */
+static int
+inChain(const History *h, HistIndex hi)
+{
+    return((h->hv.h1 != 0 || h->hv.h2 != 0) &&
+	((h->hv.h1 ^ h->hv.h2) & HMask) == hi);
+}
+
+#define HIST_LOCK_TRIES	5	/* tries for a chain lock that fails with ENOLCK */
+
+/* A lock error is not an empty slot. */
+static HistIndex
+lockedSlot(off_t pos, const unsigned char *slot)
+{
+    HistIndex index;
+    int tries = 0;
+
+    while (hflock(HFd, pos, XLOCK_SH) < 0) {
+	if (errno != ENOLCK || ++tries == HIST_LOCK_TRIES)
+	    HistoryFatalIO("hash chain read lock");
+	usleep(100000);
+    }
+    index = HistoryIndex(slot, 4);
+    if (hflock(HFd, pos, XLOCK_UN) < 0)
+	HistoryFatalIO("hash chain read unlock");
+    return(index);
+}
+
+static HistIndex
+findRecord(hash_t hv, History *h, int locked)
+{
+    uint32 hi = (hv.h1 ^ hv.h2) & HMask;
+    off_t pos = HHead.headSize + (off_t)hi * SlotSize;
+    const unsigned char *slot = HAry + (size_t)hi * SlotSize;
+    HistIndex index;
+    int retry = 0;
+
+    if (HHead.version != 4)
+	index = *(const uint32 *)slot;		/* one load: no lock */
+    else if (locked || (HFlags & HGF_FAST))
+	index = HistoryIndex(slot, 4);
+#if defined(__GCC_ATOMIC_LLONG_LOCK_FREE) && __GCC_ATOMIC_LLONG_LOCK_FREE == 2
+    else if ((uintptr_t)slot % 8 == 0) {
+	index = __atomic_load_n((const HistIndex *)slot, __ATOMIC_ACQUIRE);
+	retry = 1;
+    }
+#endif
+    else
+	index = lockedSlot(pos, slot);
+
+    while (index) {
+	int bad = readRecord(h, index) < 0;
+
+	/* Only the head can be half of each of two slot values. */
+	if (retry && (bad || !inChain(h, hi))) {
+	    index = lockedSlot(pos, slot);
+	    retry = 0;
+	    continue;
+	}
+	retry = 0;
+	if (bad) {
+	    if ((LoggedDHistCorrupt & 1) == 0 || DebugOpt) {
+		LoggedDHistCorrupt |= 1;
+		logit(LOG_ERR, "dhistory file corrupted on lookup @ %llu chain %u", index, hi);
+		sleep(1);
+	    }
+	    break;
+	}
+	if (h->hv.h1 == hv.h1 && h->hv.h2 == hv.h2)
+	    return(index);
+	/* Links always point back, also in a chain of many thousands. */
+	if (h->next >= index) {
+	    if ((LoggedDHistCorrupt & 4) == 0 || DebugOpt) {
+		LoggedDHistCorrupt |= 4;
+		logit(LOG_ERR, "dhistory file chain loop @ %llu->%llu chain %u",
+		    index, h->next, hi);
+	    }
+	    break;
+	}
+	index = h->next;
+    }
+    return((HistIndex)-1);
+}
+
 int
 HistoryLookup(const char *msgid, History *nh)
 {
-    hash_t hv;
-    HistIndex hi;
-    HistIndex pindex;
-    HistIndex index;
-    off_t off;
-    History h = { 0 };
-    int r = -1;
-    int counter = 0;
+    History h;
 
     if (HHeadMap == NULL || HHeadMap->hmagic != HMagic)
 	historyReOpen();
-
-    hv = msgidhash(msgid);
-    hi = (hv.h1 ^ hv.h2) & HMask;
-    pindex = HHead.headSize + hi * sizeof(HistIndex);
-    index = HAry[hi];
-
-    while (index) {
-	if (HHead.version > 1)
-	    off = (off_t)HEntryOff + (off_t)index * sizeof(History);
-	else 
-	    off = index;
-	if (pread(HFd, &h, sizeof(h), off) != sizeof(h)) {
-	    if ((LoggedDHistCorrupt & 1) == 0 || DebugOpt) {
-		LoggedDHistCorrupt |= 1;
-		logit(LOG_ERR, "dhistory file corrupted on lookup @ %d->%d chain %d  offset %lld  msgid %s  counter=%d",
-					pindex, index,
-					(int)((hv.h1 ^ hv.h2) & HMask),
-					(long long)off, msgid, counter);
-		sleep(1);
-	    }
-	    index = 0;	/* unreadable record: a miss, not a hit */
-	    break;
-	}
-	if (h.hv.h1 == hv.h1 && h.hv.h2 == hv.h2)
-	    break;
-	pindex = index;
-	index = h.next;
-	if (counter++ > 5000) {
-	    logit(LOG_ERR, "dhistory file chain loop @ %d->%d chain %d (%s)",
-					(int)pindex, (int)index,
-					(int)((hv.h1 ^ hv.h2) & HMask),
-					msgid);
-	    index = 0;
-	}
-    }
-    if (index != 0)
-	r = 0;
-
-    if (r == 0 && nh != NULL)
-	memcpy(nh, &h, sizeof(h));
-
-    return(r);
+    if (findRecord(msgidhash(msgid), &h, 0) == (HistIndex)-1)
+	return(-1);
+    if (nh != NULL)
+	*nh = h;
+    return(0);
 }
 
 int
 HistoryLookupByHash(hash_t hv, History *h)
 {
-    HistIndex hi;
-    HistIndex pindex;
-    HistIndex index;
-    off_t off;
-    int counter = 0;
-
-    if (HHeadMap == NULL || HHeadMap->hmagic != HMagic)
-	historyReOpen();
-
-    hi = (hv.h1 ^ hv.h2) & HMask;
-    pindex = HHead.headSize + hi * sizeof(HistIndex);
-    index = HAry[hi];
-
-    while (index) {
-	if (HHead.version > 1)
-	    off = (off_t)HEntryOff + (off_t)index * sizeof(History);
-	else 
-	    off = index;
-	if (pread(HFd, h, sizeof(*h), off) != sizeof(*h)) {
-	    if ((LoggedDHistCorrupt & 1) == 0 || DebugOpt) {
-		LoggedDHistCorrupt |= 1;
-		logit(LOG_ERR, "dhistory file corrupted on lookup");
-		sleep(1);
-	    }
-	    index = 0;	/* unreadable record: a miss, not a hit */
-	    break;
-	}
-	if (h->hv.h1 == hv.h1 && h->hv.h2 == hv.h2)
-	    break;
-	pindex = index;
-	index = h->next;
-	if (counter++ > 5000) {
-	    logit(LOG_ERR, "dhistory file chain loop @ %d->%d chain %d",
-			(int)pindex, (int)index, (int)((hv.h1 ^ hv.h2) & HMask));
-	    index = 0;
-	}
-    }
-    if (index != 0) {
-	return(0);
-    }
-    return(-1);
+    return(HistoryPosLookupByHash(hv, h) == (HistIndex)-1 ? -1 : 0);
 }
 
 HistIndex
 HistoryPosLookupByHash(hash_t hv, History *h)
 {
-    HistIndex hi;
-    HistIndex pindex;
-    HistIndex index;
-    off_t off;
-    int counter = 0;
-
-    hi = (hv.h1 ^ hv.h2) & HMask;
-    pindex = HHead.headSize + hi * sizeof(HistIndex);
-    index = HAry[hi];
-
-    while (index) {
-	if (HHead.version > 1)
-	    off = (off_t)HEntryOff + (off_t)index * sizeof(History);
-	else 
-	    off = index;
-	if (pread(HFd, h, sizeof(*h), off) != sizeof(*h)) {
-	    if ((LoggedDHistCorrupt & 1) == 0 || DebugOpt) {
-		LoggedDHistCorrupt |= 1;
-		logit(LOG_ERR, "dhistory file corrupted on lookup");
-		sleep(1);
-	    }
-	    index = 0;	/* unreadable record: a miss, not a hit */
-	    break;
-	}
-	if (h->hv.h1 == hv.h1 && h->hv.h2 == hv.h2)
-	    break;
-	pindex = index;
-	index = h->next;
-	if (counter++ > 5000) {
-	    logit(LOG_ERR, "dhistory file chain loop @ %d->%d chain %d",
-			(int)pindex, (int)index, (int)((hv.h1 ^ hv.h2) & HMask));
-	    index = 0;
-	}
-    }
-    if (index != 0) {
-	return(index);
-    }
-    return(-1);
+    if (HHeadMap == NULL || HHeadMap->hmagic != HMagic)
+	historyReOpen();
+    return(findRecord(hv, h, 0));
 }
-
-#define HIST_LOCK_TRIES	5	/* tries for a chain lock that fails with ENOLCK */
 
 /*
  * After an update under the chain lock: was the history marked dead in
@@ -991,17 +1011,16 @@ updateLost(void)
 static off_t
 recordOffset(HistIndex index)
 {
-    if (HHead.version > 1)
-	return((off_t)HEntryOff + (off_t)index * sizeof(History));
+    if (HHead.version > 1) {
+	if (index > (HistIndex)(INT64_MAX - HEntryOff) / RecSize)
+	    return(-1);
+	return(HEntryOff + (off_t)index * RecSize);
+    }
     return((off_t)index);
 }
 
 /*
- * A record appended at writePos would get a number that does not fit a
- * HistIndex: in a version 2 file record 2^32 - 1 or later, in a version 1
- * file (byte offsets) an offset of 2^32 - 1 or more.  2^32 - 1 itself is
- * (HistIndex)-1, the "not found" of HistoryPosLookupByHash(), so a record
- * there would be stored but never updated or expired.  (D-204)
+ * Keep the legacy all-ones sentinel reserved even on a wide build.
  */
 static int
 historyFull(off_t writePos)
@@ -1009,10 +1028,10 @@ historyFull(off_t writePos)
     off_t n;
 
     if (HHead.version > 1)
-	n = (writePos - (off_t)HEntryOff) / (off_t)sizeof(History);
+	n = (writePos - (off_t)HEntryOff) / (off_t)RecSize;
     else
 	n = writePos;
-    return(n >= (off_t)0xFFFFFFFFU);
+    return(HHead.version < 4 && n >= 0xFFFFFFFFLL);
 }
 
 static void
@@ -1042,7 +1061,7 @@ lockChain(hash_t hv)
 	if (HFlags & HGF_FAST)
 	    return(0);
 	chainlock = HHead.headSize +
-	    (off_t)((hv.h1 ^ hv.h2) & HMask) * sizeof(HistIndex);
+	    (off_t)((hv.h1 ^ hv.h2) & HMask) * SlotSize;
 	while (hflock(HFd, chainlock, XLOCK_EX) < 0) {
 	    int error = errno;
 
@@ -1163,7 +1182,7 @@ HistoryAdd(const char *msgid, History *h)
     HistIndex hi;
     HistIndex pindex;
     HistIndex index;
-    off_t off;
+    unsigned char *slot;
     off_t chainlock;
     int r = RCOK;
     int error = 0;	/* errno of an RCTRYAGAIN */
@@ -1183,26 +1202,21 @@ HistoryAdd(const char *msgid, History *h)
     if ((chainlock = lockChain(h->hv)) < 0)
 	return(RCTRYAGAIN);
     hi = (h->hv.h1 ^ h->hv.h2) & HMask;
-    pindex = HHead.headSize + hi * sizeof(HistIndex);
+    pindex = HHead.headSize + hi * SlotSize;
+    slot = HAry + (size_t)hi * SlotSize;
 
     /*
      * make sure message-id is not already in hash table
      */
     if ((HFlags & HGF_NOSEARCH) == 0) {
-	int counter = 0;
-
-	index = HAry[hi];
+	index = HistoryIndex(slot, HHead.version);
 	while (index) {
 	    static History ht;
 
-	    if (HHead.version > 1)
-		off = (off_t)HEntryOff + (off_t)index * sizeof(History);
-	    else
-		off = index;
-	    if (pread(HFd, &ht, sizeof(ht), off) != sizeof(ht)) {
+	    if (readRecord(&ht, index) < 0) {
 		if ((LoggedDHistCorrupt & 2) == 0 || DebugOpt) {
 		    LoggedDHistCorrupt |= 2;
-		    logit(LOG_ERR, "dhistory file corrupted @ %u (%s)",
+		    logit(LOG_ERR, "dhistory file corrupted @ %llu (%s)",
 					index, strerror(errno));
 		    sleep(1);
 		}
@@ -1214,11 +1228,14 @@ HistoryAdd(const char *msgid, History *h)
 	    }
 	    pindex = index;
 	    index = ht.next;
-	    if (counter++ > 5000) {
-		logit(LOG_ERR, "dhistory file chain loop @ %d->%d chain %d (%s)",
-					(int)pindex, (int)index,
+	    if (index >= pindex) {
+		if ((LoggedDHistCorrupt & 4) == 0 || DebugOpt) {
+		    LoggedDHistCorrupt |= 4;
+		    logit(LOG_ERR, "dhistory file chain loop @ %llu->%llu chain %d (%s)",
+					pindex, index,
 					(int)((ht.hv.h1 ^ ht.hv.h2) & HMask),
 					msgid ? msgid : "no message-id");
+		}
 		index = 0;
 	    }
 	}
@@ -1226,7 +1243,8 @@ HistoryAdd(const char *msgid, History *h)
 
     if (r == RCOK) {
 	off_t writePos;
-	HistIndex oldIndex = HAry[hi];
+	HistIndex oldIndex = HistoryIndex(slot, HHead.version);
+	int written;
 
 	h->next = oldIndex;
 
@@ -1243,8 +1261,11 @@ HistoryAdd(const char *msgid, History *h)
 		logit(LOG_ERR, "Unable to seek dhistory end: %s",
 		    strerror(error));
 		r = RCTRYAGAIN;
+	    } else if (writePos > INT64_MAX - 2 * RecSize) {
+		error = EFBIG;
+		r = RCTRYAGAIN;
 	    } else if (HHead.version > 1 &&
-		(writePos - (off_t)HEntryOff) % (off_t)sizeof(History) != 0) {
+		(writePos - (off_t)HEntryOff) % (off_t)RecSize != 0) {
 		/*
 		 * The file ends inside a record (a crash in the middle of an
 		 * append).  Round up to the next record boundary instead of
@@ -1252,8 +1273,8 @@ HistoryAdd(const char *msgid, History *h)
 		 * the stray bytes become a gap that no chain points to.
 		 * Without this every later index is skewed.
 		 */
-		off_t odd = (writePos - (off_t)HEntryOff) % (off_t)sizeof(History);
-		off_t newPos = writePos + ((off_t)sizeof(History) - odd);
+		off_t odd = (writePos - (off_t)HEntryOff) % (off_t)RecSize;
+		off_t newPos = writePos + ((off_t)RecSize - odd);
 		static const char zeros[sizeof(History)] = { 0 };
 
 		logit(LOG_ERR, "dhistory file ends inside a record, skipping %d stray bytes",
@@ -1263,12 +1284,53 @@ HistoryAdd(const char *msgid, History *h)
 		writePos = newPos;
 	    }
 	    /*
-	     * The new record's number must fit a HistIndex (D-204): past
-	     * record number 2^32 - 2 (in a version 1 file, past 4GB) it would
-	     * be the "not found" value or wrap to a low number, and the chain
-	     * would point at an old record of another article.  Refuse it, so
-	     * the article is offered again, and log that once in this process.
+	     * A slot can name a record that a power failure took.  The links
+	     * behind it are lost: begin the chain again.  Clear the slot
+	     * first, as it can name the very record that is added now, and
+	     * that one must not be found when the add fails.
 	     */
+	    if (r == RCOK && HHead.version > 1 &&
+		oldIndex >= (HistIndex)((writePos - HEntryOff) / RecSize)) {
+		static const HistIndex none = 0;
+
+		if ((HFlags & HGF_FAST) == 0 &&
+		    HistoryWriteAt(HFd, &none, SlotSize, chainlock) < 0) {
+		    error = errno;
+		    logit(LOG_ERR, "Unable to clear dhistory chain: %s",
+			strerror(error));
+		    r = RCTRYAGAIN;
+		} else {
+		    oldIndex = h->next = 0;
+		}
+	    }
+
+	    /* A low half of zero could make a short slot write look empty.
+	     * Across a wrap the old high half and new low half could also
+	     * name an earlier member of this chain, fooling findRecord().
+	     * Skip those numbers. The opposite mix is never below oldIndex. */
+	    if (r == RCOK && HHead.version == 4) {
+		for (;; writePos += RecSize) {
+		    uint32 low = (writePos - HEntryOff) / RecSize;
+		    History prev;
+
+		    if (writePos > INT64_MAX - RecSize) {
+			error = EFBIG;
+			r = RCTRYAGAIN;
+			break;
+		    }
+		    if (low == 0)
+			continue;
+		    if (low >= (uint32)oldIndex || (HFlags & HGF_FAST))
+			break;
+		    if (readRecord(&prev, oldIndex - (uint32)oldIndex + low) < 0) {
+			error = errno;
+			r = RCTRYAGAIN;
+			break;
+		    }
+		    if (!inChain(&prev, hi))
+			break;
+		}
+	    }
 	    if (r == RCOK && historyFull(writePos)) {
 		static int loggedFull;
 
@@ -1276,17 +1338,17 @@ HistoryAdd(const char *msgid, History *h)
 		    loggedFull = 1;
 		    logit(LOG_CRIT, "dhistory is full (no record number left after %lld records): articles are refused until the history is rebuilt with fewer records",
 			(long long)((HHead.version > 1) ?
-			    (writePos - (off_t)HEntryOff) / (off_t)sizeof(History) :
+			    (writePos - (off_t)HEntryOff) / (off_t)RecSize :
 			    writePos));
 		}
 		error = EFBIG;
 		r = RCTRYAGAIN;
 	    }
-	    if (r == RCOK && HistoryWriteAt(HFd, h, sizeof(*h), writePos) < 0) {
+	    if (r == RCOK && (written = writeRecord(h, writePos)) < 0) {
 		error = errno;
 
 		/* Do not leave a partial, unindexed record on disk. */
-		if (ftruncate(HFd, writePos) < 0)
+		if (written == HIST_PARTIAL && ftruncate(HFd, writePos) < 0)
 		    HistoryFatalIO("rollback of incomplete record");
 		logit(LOG_ERR, "Unable to append dhistory record: %s",
 		    strerror(error));
@@ -1299,27 +1361,31 @@ HistoryAdd(const char *msgid, History *h)
 
 	    if (r == RCOK) {
 		if (HHead.version > 1)
-		    index = (HistIndex)((writePos - HEntryOff) / sizeof(History));
+		    index = (HistIndex)((writePos - HEntryOff) / RecSize);
 		else
 		    index = (HistIndex)writePos;
 
+		uint32 narrow = index, old = oldIndex;
+		const void *value = HHead.version == 4 ? (void *)&index : (void *)&narrow;
 		if ((HFlags & HGF_FAST) == 0) {
-		    off_t indexPos = HHead.headSize +
-			(off_t)hi * sizeof(HistIndex);
+		    off_t indexPos = chainlock;
 
-		    if (HistoryWriteAt(HFd, &index, sizeof(index), indexPos) < 0) {
+		    /* A mapped store cannot report a quota error to the peer. */
+		    written = HistoryWriteAt(HFd, value, SlotSize, indexPos);
+		    if (written < 0) {
 			error = errno;
 
 			/* Restore the previous chain head on partial writes. */
-			if (HistoryWriteAt(HFd, &oldIndex,
-			    sizeof(oldIndex), indexPos) < 0)
+			if (written == HIST_PARTIAL &&
+			    HistoryWriteAt(HFd, HHead.version == 4 ?
+			    (void *)&oldIndex : (void *)&old, SlotSize, indexPos) < 0)
 			    HistoryFatalIO("restoring hash chain head");
 			logit(LOG_ERR, "Unable to update dhistory chain: %s",
 			    strerror(error));
 			r = RCTRYAGAIN;
 		    }
 		} else {
-		    HAry[hi] = index;
+		    memcpy(slot, value, SlotSize);
 		}
 	    }
 	}
@@ -1364,7 +1430,7 @@ HistoryStore(History *h, const History *old, int anyFlag)
     do {
 	if ((chainlock = lockUpdate(h->hv)) < 0)
 	    return(-1);
-	index = HistoryPosLookupByHash(h->hv, &th);
+	index = findRecord(h->hv, &th, 1);
 	if (index != (HistIndex)-1 && old != NULL &&
 			!sameRecord(&th, old, anyFlag) && !sameRecord(&th, h, anyFlag))
 	    index = (HistIndex)-1;
@@ -1374,7 +1440,7 @@ HistoryStore(History *h, const History *old, int anyFlag)
 	    nh.next = th.next;
 	    if (H_EXPIRED(th.exp))
 		nh.exp |= EXPF_EXPIRED;
-	    if (HistoryWriteAt(HFd, &nh, sizeof(nh), recordOffset(index)) < 0)
+	    if (writeRecord(&nh, recordOffset(index)) < 0)
 		HistoryFatalIO("record update");
 	}
 	lost = updateLost();
@@ -1388,7 +1454,7 @@ static void
 storeExp(uint16 exp, HistIndex index)
 {
     if (HistoryWriteAt(HFd, &exp, sizeof(exp),
-	recordOffset(index) + offsetof(History, exp)) < 0)
+	recordOffset(index) + HistExpOffset(HHead.version)) < 0)
 	HistoryFatalIO("expiration update");
 }
 
@@ -1408,9 +1474,9 @@ HistoryStoreExp(History *h, HistIndex index)
     do {
 	if ((chainlock = lockUpdate(h->hv)) < 0)
 	    return(-1);
-	if (pread(HFd, &th, sizeof(th), recordOffset(index)) != sizeof(th) ||
+	if (readRecord(&th, index) < 0 ||
 	    th.hv.h1 != h->hv.h1 || th.hv.h2 != h->hv.h2)
-	    index = HistoryPosLookupByHash(h->hv, &th);
+	    index = findRecord(h->hv, &th, 1);
 	if (index != (HistIndex)-1)
 	    storeExp(h->exp, index);
 	lost = updateLost();
@@ -1441,7 +1507,7 @@ HistoryExpire(const char *msgid, History *h, int unexp)
     do {
 	if ((chainlock = lockUpdate(hv)) < 0)
 	    return(-1);
-	index = HistoryPosLookupByHash(hv, h);
+	index = findRecord(hv, h, 1);
 	if (index != (HistIndex)-1) {
 	    found = 1;
 	    if (unexp && H_EXPIRED(h->exp)) {
@@ -1462,7 +1528,7 @@ HistoryExpire(const char *msgid, History *h, int unexp)
 
 /*
  * HistHeadMsgIdHash() - the msgidhash method of a history's entries: the
- * header's msgidHash in a version 3 file, the "hash" method before.
+ * header's msgidHash from version 3 on, the "hash" method before.
  */
 int
 HistHeadMsgIdHash(const HistHead *hh)
@@ -1472,11 +1538,10 @@ HistHeadMsgIdHash(const HistHead *hh)
 
 /*
  * HistHeadMagicOK() - is the header's magic the live magic of its version
- * (HMAGIC3 for version 3, HMAGIC before)?  A dead history (HDEADMAGIC)
- * and a version 3 file with HMAGIC, or an older one with HMAGIC3, are not.
+ * (HMAGIC before version 3, HMAGIC3 for 3 and HMAGIC4 for 4)?
  */
 int
 HistHeadMagicOK(const HistHead *hh)
 {
-    return(hh->hmagic == HLIVEMAGIC(hh));
+    return(hh->version <= HVERSION && hh->hmagic == HLIVEMAGIC(hh));
 }

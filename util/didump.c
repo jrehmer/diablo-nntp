@@ -8,12 +8,13 @@
  */
 
 #include "defs.h"
+#include <stdint.h>
 
 int TraceMode = 0;
 int DNPOpt = 0;
 int FOpt = 0;
-long FCount = 0;
-long StartOff = 0;
+off_t FCount = 0;
+off_t StartOff = 0;
 int LineModeOpt = 0;
 int VerboseOpt = 0;
 int QuietOpt = 0;
@@ -26,18 +27,14 @@ int DumpHashOnly = 0;
 char *FindHash = NULL;
 time_t MaxAge = -1;
 int HistoryVersion = 0;
-uint32 HOffset = 0;
+off_t HOffset = 0;
 
-uint32 ExpireDropCount = 0;
-uint32 ExpireKeepCount = 0;
-uint32 MaxAgeCount = 0;
-uint32 ZeroGmtCount = 0;
-uint32 LookupCount = 0;
-uint32 DumpedCount = 0;
+HistIndex ExpireDropCount, ExpireKeepCount, MaxAgeCount;
+HistIndex ZeroGmtCount, LookupCount, DumpedCount;
 
-void DumpTrace(int fd, int hsize, int rsize);
-void DumpQuick(int fd, int hsize, int rsize);
-void DumpChain(int fd, int hsize, int rsize, hash_t *hv);
+void DumpTrace(int fd, uint32 hsize, int rsize);
+void DumpQuick(int fd, int rsize);
+void DumpChain(int fd, uint32 hsize, int rsize, hash_t *hv);
 
 void
 Usage(void)
@@ -74,8 +71,8 @@ main(int ac, char **av)
 {
     int fd;
     int i;
-    int hsize = 1024 * 1024;
-    int rsize = sizeof(History);
+    uint32 hsize = 1024 * 1024;
+    int rsize;
     struct stat st;
     char *fileName = NULL;
 
@@ -86,7 +83,7 @@ main(int ac, char **av)
 
 	if (*ptr != '-') {
 	    if (*ptr == '@') {
-		StartOff = strtol(ptr + 1, NULL, 0);
+		StartOff = strtoll(ptr + 1, NULL, 0);
 		continue;
 	    }
 	    if (fileName) {
@@ -104,7 +101,7 @@ main(int ac, char **av)
 	case 'f':
 	    FOpt = 1;
 	    if (*ptr)
-		FCount = strtol(ptr, NULL, 0);
+		FCount = strtoll(ptr, NULL, 0);
 	    break;
 	case 'H':
 	    FindHash = (*ptr ? ptr : av[++i]);
@@ -167,7 +164,7 @@ main(int ac, char **av)
 	    break;
 	default:
 	    if (isdigit((unsigned char)ptr[-1])) {
-		FCount = strtol(ptr - 1, NULL, 0);
+		FCount = strtoll(ptr - 1, NULL, 0);
 	    } else {
 		fprintf(stderr, "illegal option: %s\n", ptr - 2);
 		Usage();
@@ -221,19 +218,19 @@ main(int ac, char **av)
 	 * than a record (pieces of records dumped as entries, a read
 	 * past the last one).
 	 */
-	if (hh.henSize < sizeof(History) || hh.henSize > 4096) {
+	if (hh.henSize < HistRecSize(HistoryVersion) || hh.henSize > 4096) {
 	    fprintf(stderr, "corrupted history file - record size %d (expected %d)\n",
-		(int)hh.henSize, (int)sizeof(History));
+		(int)hh.henSize, (int)HistRecSize(HistoryVersion));
 	    exit(1);
 	}
 	rsize = hh.henSize;
 	hsize = hh.hashSize;
-	HOffset = hh.headSize + hsize * sizeof(HistIndex);
+	HOffset = hh.headSize + (off_t)hsize * HistSlotSize(HistoryVersion);
 
 	lseek(fd, hh.headSize, 0);
 
 	if (!QuietOpt)
-	    fprintf(stderr, "Dumping, hash table %d entries, record size %d\n",
+	    fprintf(stderr, "Dumping, hash table %u entries, record size %d\n",
 							hsize, rsize);
 
 	if (TraceMode) {
@@ -246,7 +243,7 @@ main(int ac, char **av)
 		sscanf(FindHash, "%x.%x", &hv.h1, &hv.h2);
 	    DumpChain(fd, hsize, rsize, &hv);
 	} else {
-	    DumpQuick(fd, hsize, rsize);
+	    DumpQuick(fd, rsize);
 	}
 	close(fd);
     } else {
@@ -260,25 +257,25 @@ void
 PrintTrace(int fd, HistIndex index, int rsize)
 {
     off_t off;
-    int maxChainLen = 1000;
 
     while (index) {
 	History h = { 0 };
 
-	if (HistoryVersion > 1)
-	    off = (off_t)HOffset + (off_t)index * sizeof(History);
-	else
-	    off = index;
-	lseek(fd, off, 0);
-	/* h holds one record, whatever the header gives as the record size */
-	if (rsize > (int)sizeof(h))
-	    rsize = sizeof(h);
-	if (read(fd, &h, rsize) != rsize) {
-	    fprintf(stderr, "read error @ %d (%lld)", index, (long long)off);
+	unsigned char raw[sizeof(History)];
+	int len = HistRecSize(HistoryVersion);
+
+	if (index > (HistIndex)(INT64_MAX - HOffset) / rsize) {
+	    fprintf(stderr, "record number out of range\n");
+	    break;
+	}
+	off = HistoryVersion > 1 ? HOffset + (off_t)index * rsize : (off_t)index;
+	if (pread(fd, raw, len, off) != len) {
+	    fprintf(stderr, "read error @ %llu (%lld)", index, (long long)off);
 	    break;
 	} else {
-	    printf(" [%u,%u %08x.%08x.%04x gm=%d ex=%d boff=%d bsize=%d F=%s part=%d]",
-		index, (unsigned int)h.next,
+	    HistoryDecode(&h, raw, HistoryVersion);
+	    printf(" [%llu,%llu %08x.%08x.%04x gm=%d ex=%d boff=%d bsize=%d F=%s part=%d]",
+		index, h.next,
 		h.hv.h1,
 		h.hv.h2,
 		(int)h.iter,
@@ -306,56 +303,66 @@ PrintTrace(int fd, HistIndex index, int rsize)
 		printf("\ttime=%s\n", tbuf);
 	    }
 	}
+	HistIndex previous = index;
 	index = h.next;
-	if (--maxChainLen == 0) {
-	    printf(" MAXIMUM CHAIN LENGTH EXCEEDED!");
+	if (index >= previous) {
+	    printf(" CHAIN LOOP!");
 	    break;
 	}
     }
     if (index)
-	printf(" offset error: %d", index);
+	printf(" offset error: %llu", index);
     printf("\n");
 }
 
-void
-DumpTrace(int fd, int hsize, int rsize)
+static void
+readSlots(int fd, void *buf, off_t pos, size_t len)
 {
-    int i;
-    HistIndex *Ary = calloc(hsize, sizeof(HistIndex));
-
-    if (HistoryReadAt(fd, Ary, hsize * sizeof(HistIndex), lseek(fd, 0L, 1)) < 0) {
+    if ((HistoryVersion == 4 && rflock(fd, pos, len, XLOCK_SH) < 0) ||
+	HistoryReadAt(fd, buf, len, pos) < 0 ||
+	(HistoryVersion == 4 && rflock(fd, pos, len, XLOCK_UN) < 0)) {
 	fprintf(stderr, "Unable to read hash table array\n");
 	exit(1);
     }
+}
+
+void
+DumpTrace(int fd, uint32 hsize, int rsize)
+{
+    static unsigned char buf[1024 * 1024];
+    unsigned width = HistSlotSize(HistoryVersion);
+    uint32 i;
+    off_t start = lseek(fd, 0, SEEK_CUR);
 
     for (i = 0; i < hsize; ++i) {
-	if (Ary[i] != 0) {
-	    printf("Index %d: ", i);
-	    PrintTrace(fd, Ary[i], rsize);
+	size_t offset = (i % (sizeof(buf) / width)) * width;
+	HistIndex index;
+
+	if (offset == 0) {
+	    off_t left = (off_t)(hsize - i) * width;
+	    readSlots(fd, buf, start + (off_t)i * width, left < (off_t)sizeof(buf) ? (size_t)left : sizeof(buf));
+	}
+	index = HistoryIndex(buf + offset, HistoryVersion);
+	if (index != 0) {
+	    printf("Index %u: ", i);
+	    PrintTrace(fd, index, rsize);
 	}
     }
 }
 
 void
-DumpChain(int fd, int hsize, int rsize, hash_t *hv)
+DumpChain(int fd, uint32 hsize, int rsize, hash_t *hv)
 {
-    uint32 off;
+    unsigned char buf[8];
+    unsigned width = HistSlotSize(HistoryVersion);
+    off_t slot = (hv->h1 ^ hv->h2) & (hsize - 1);
 
-    /*
-     * Only the one entry: the whole table can have 2 GB.  HistoryOpen() has
-     * refused a history with a bad hash size already.
-     */
-    lseek(fd, (off_t)((hv->h1 ^ hv->h2) & (hsize - 1)) * sizeof(off), 1);
-    if (read(fd, &off, sizeof(off)) != sizeof(off)) {
-	fprintf(stderr, "Unable to read hash table array\n");
-	exit(1);
-    }
-
-    PrintTrace(fd, off, rsize);
+    readSlots(fd, buf, lseek(fd, 0, SEEK_CUR) + slot * width, width);
+    PrintTrace(fd, HistoryIndex(buf, HistoryVersion), rsize);
 }
 
 void
-DumpQuick(int fd, int hsize, int rsize)
+DumpQuick(int fd, int rsize)
 {
     char *hbuf;
     int n;
@@ -364,11 +371,11 @@ DumpQuick(int fd, int hsize, int rsize)
     uint32 gmt = time(NULL) / 60;
     History th;
     off_t seekpos = 0;
-    uint32 totalentries = 0;
-    uint32 count = 0;
+    HistIndex totalentries = 0;
+    HistIndex count = 0;
     int i;
     int readError = 0;
-    History *h;
+    History entry, *h = &entry;
 
 
     hlen = rsize * 4096;;
@@ -389,10 +396,7 @@ DumpQuick(int fd, int hsize, int rsize)
 	    first += (records - FCount) * rsize;
 	seekpos = lseek(fd, first, 0);
     } else
-	if (HistoryVersion > 1)
-	    seekpos = lseek(fd, (off_t)hsize * sizeof(HistIndex) + (off_t)rsize, 1);
-	else
-	    seekpos = lseek(fd, (off_t)hsize * sizeof(HistIndex), 1);
+	seekpos = lseek(fd, HOffset + (HistoryVersion > 1 ? rsize : 0), SEEK_SET);
 
     {
 	struct stat st;
@@ -401,9 +405,9 @@ DumpQuick(int fd, int hsize, int rsize)
 	    fprintf(stderr, "Unable to fstat history: %s\n", strerror(errno));
 	    exit(1);
 	}
-	totalentries = (int)(((double)st.st_size - (double)seekpos) / (double)rsize);
+	totalentries = st.st_size > seekpos ? (st.st_size - seekpos) / rsize : 0;
 	if (EntriesOpt)
-	    printf("ENTRIES %u\n", totalentries);
+	    printf("ENTRIES %llu\n", totalentries);
     }
     /*
      * diload loads the hashes as they are, into a history of its own
@@ -415,7 +419,7 @@ DumpQuick(int fd, int hsize, int rsize)
 	printf("MSGIDHASH %s\n", MsgIdHashName(DOpts.MsgIdHashMethod));
 
     if (!QuietOpt)
-	fprintf(stderr, "@%lld  %u records (%d bytes per record)\n",
+	fprintf(stderr, "@%lld  %llu records (%d bytes per record)\n",
 				(long long)lseek(fd, 0L, 1),
 				totalentries, rsize);
 
@@ -426,11 +430,11 @@ top:
 	gmt = time(NULL) / 60;
 
 	for (i = 0; i < n; ++i) {
-	    h = (History *)(hbuf + i * rsize);
+	    HistoryDecode(h, hbuf + i * rsize, HistoryVersion);
 
 
 	    if (ShowProgress && (count++ % 32768) == 0)
-		fprintf(stderr, "%u/%u  (%d%%)    \r", count, totalentries,
+		fprintf(stderr, "%llu/%llu  (%d%%)    \r", count, totalentries,
 			(int)((double)count * 100.0 / (double)totalentries));
 
 	    /*
@@ -489,7 +493,7 @@ top:
 		((h->exp & EXPF_HEADONLY) ? "H" : "")
 	    );
 	    if (NextOpt)
-		printf(" next=%d", h->next);
+		printf(" next=%llu", h->next);
 	    printf("\n");
 	    DumpedCount++;
 	    if (LineModeOpt)
@@ -510,17 +514,17 @@ top:
 	goto top;
     }
     if (!QuietOpt && count > 0)
-	fprintf(stderr, "%u/%u  (%d%%)    \n", count, totalentries,
+	fprintf(stderr, "%llu/%llu  (%d%%)    \n", count, totalentries,
 			(int)((double)count * 100.0 / (double)totalentries));
     if (!QuietOpt)
-	fprintf(stderr, "%u entries dumped\n", DumpedCount);
+	fprintf(stderr, "%llu entries dumped\n", DumpedCount);
     if (VerifyHistory) {
-	fprintf(stderr, "%u entries found\n", LookupCount);
+	fprintf(stderr, "%llu entries found\n", LookupCount);
     } else if (!QuietOpt) {
-	fprintf(stderr, "%u expired entries kept\n", ExpireKeepCount);
-	fprintf(stderr, "%u expired entries dropped\n", ExpireDropCount);
-	fprintf(stderr, "%u dropped as beyond max age\n", MaxAgeCount);
-	fprintf(stderr, "%u dropped with gmt=0\n", ZeroGmtCount);
+	fprintf(stderr, "%llu expired entries kept\n", ExpireKeepCount);
+	fprintf(stderr, "%llu expired entries dropped\n", ExpireDropCount);
+	fprintf(stderr, "%llu dropped as beyond max age\n", MaxAgeCount);
+	fprintf(stderr, "%llu dropped with gmt=0\n", ZeroGmtCount);
     }
     free(hbuf);
     /*
