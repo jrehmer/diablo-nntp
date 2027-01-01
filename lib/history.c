@@ -954,8 +954,11 @@ findRecord(hash_t hv, History *h, int locked)
 	    return(index);
 	/* Links always point back, also in a chain of many thousands. */
 	if (h->next >= index) {
-	    logit(LOG_ERR, "dhistory file chain loop @ %llu->%llu chain %u",
-		index, h->next, hi);
+	    if ((LoggedDHistCorrupt & 4) == 0 || DebugOpt) {
+		LoggedDHistCorrupt |= 4;
+		logit(LOG_ERR, "dhistory file chain loop @ %llu->%llu chain %u",
+		    index, h->next, hi);
+	    }
 	    break;
 	}
 	index = h->next;
@@ -1232,10 +1235,13 @@ HistoryAdd(const char *msgid, History *h)
 	    pindex = index;
 	    index = ht.next;
 	    if (index >= pindex) {
-		logit(LOG_ERR, "dhistory file chain loop @ %llu->%llu chain %d (%s)",
+		if ((LoggedDHistCorrupt & 4) == 0 || DebugOpt) {
+		    LoggedDHistCorrupt |= 4;
+		    logit(LOG_ERR, "dhistory file chain loop @ %llu->%llu chain %d (%s)",
 					pindex, index,
 					(int)((ht.hv.h1 ^ ht.hv.h2) & HMask),
 					msgid ? msgid : "no message-id");
+		}
 		index = 0;
 	    }
 	}
