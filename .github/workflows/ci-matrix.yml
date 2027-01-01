@@ -459,8 +459,9 @@ jobs:
             # dbin is at the repo root ($root/dbin), two levels up from here.
             # This action skips copyback when its VM script fails. Save the
             # test status, copy captures back, then fail on the host below.
+            # /tmp is in memory here; TestDidumpHashTable and others need the space on the disk
             rc=0
-            su news -c "DIABLO_BIN=$root/dbin NNTP_TEST_DEADLINE=30s E2E_STARTUP_DIAGNOSTICS=1 E2E_STARTUP_DIAGNOSTICS_DIR=$root/startup-diagnostics ./ci/run-shards ./e2e.test -test.v -test.count=1 -test.timeout=1200s" || rc=$?
+            su news -c "TMPDIR=/var/tmp DIABLO_BIN=$root/dbin NNTP_TEST_DEADLINE=30s E2E_STARTUP_DIAGNOSTICS=1 E2E_STARTUP_DIAGNOSTICS_DIR=$root/startup-diagnostics ./ci/run-shards ./e2e.test -test.v -test.count=1 -test.timeout=1200s" || rc=$?
             printf '%s\n' "$rc" > "$root/startup-diagnostics/test-status"
             chmod -R a+rX "$root/startup-diagnostics"
 

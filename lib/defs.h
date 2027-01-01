@@ -812,30 +812,35 @@ typedef struct OverExpire {
 #define	FSTATS_SPOOL		4
 #define	FSTATS_SPOOLDETAIL	5
 
+/*
+ * The counters in the feed stats file (lib/stats.c).  They only go up, and
+ * start again at 0 after 4294967295.  Their size is part of the layout of the
+ * file: a change of it needs another FS_VERSION.
+ */
 typedef struct SentStats {
     time_t	TimeStart;
     time_t	DeltaStart;
-    int		ConnectCnt;
-    int		OfferedCnt;
-    int		AcceptedCnt;
-    int		RefusedCnt;
-    int		RejectedCnt;
-    int		DeferredCnt;
-    int		DeferredFailCnt;
+    unsigned int ConnectCnt;
+    unsigned int OfferedCnt;
+    unsigned int AcceptedCnt;
+    unsigned int RefusedCnt;
+    unsigned int RejectedCnt;
+    unsigned int DeferredCnt;
+    unsigned int DeferredFailCnt;
     double	RejectedBytes;
     double	AcceptedBytes;
-    int		ConnectTotal;
-    int		OfferedTotal;
-    int		AcceptedTotal;
-    int		RefusedTotal;
-    int		RejectedTotal;
-    int		DeferredTotal;
-    int		DeferredFailTotal;
+    unsigned int ConnectTotal;
+    unsigned int OfferedTotal;
+    unsigned int AcceptedTotal;
+    unsigned int RefusedTotal;
+    unsigned int RejectedTotal;
+    unsigned int DeferredTotal;
+    unsigned int DeferredFailTotal;
     double	RejectedBytesTotal;
     double	AcceptedBytesTotal;
 } SentStats;
 
-#define STATS_OTHER		0	/* dummy			*/
+#define STATS_OTHER		0	/* dummy, not counted		*/
 #define STATS_OFFERED		1	/* offered (ihave/check)	*/
 #define STATS_ACCEPTED		2	/* accepted			*/
 #define STATS_RECEIVED		3	/* received			*/
@@ -879,8 +884,8 @@ typedef struct SentStats {
 
 typedef struct RecStats {
     time_t	TimeStart;
-    int		ConnectCnt;
-    int		Stats[STATS_NSLOTS];
+    unsigned int ConnectCnt;
+    unsigned int Stats[STATS_NSLOTS];
     double	ReceivedBytes;
     double	AcceptedBytes;
     double	RejectedBytes;
@@ -909,8 +914,8 @@ typedef struct RecStats {
 
 typedef struct SpoolStats {
     time_t	TimeStart;
-    int		ConnectCnt;
-    int		Arts[STATS_S_NSLOTS];
+    unsigned int ConnectCnt;
+    unsigned int Arts[STATS_S_NSLOTS];
     double	ArtsBytesSent;
 } SpoolStats;
 
