@@ -933,7 +933,7 @@ typedef struct ArtNumAss {
 
 typedef struct activeCacheEnt {
     struct GroupList	*nglist;
-    int			cts;
+    long long		cts;		/* group creation time (CTS) */
     struct activeCacheEnt *next, *prev;
     struct activeCacheEnt *left, *right;
     struct activeCacheEnt *parent;

@@ -756,14 +756,26 @@ func sigGenKey(t *testing.T, k *nocemKeys, uid string) string {
 // the body, in an X-PGP-Sig header. tag makes the Message-ID unique.
 func sigGenNewgroup(t *testing.T, k *nocemKeys, fpr, tag string) []string {
 	t.Helper()
-	from := "Generated Key <control@gen.example>"
+	const from = "Generated Key <control@gen.example>"
+	return sigGenNewgroupFrom(t, k, fpr, tag, from, from, true)
+}
+
+// sigGenNewgroupFrom is sigGenNewgroup with these From: and Sender: headers, without a Sender:
+// when sender is empty. With signSender false the signature does not cover the Sender:.
+func sigGenNewgroupFrom(t *testing.T, k *nocemKeys, fpr, tag, from, sender string, signSender bool) []string {
+	t.Helper()
 	signed := [][2]string{
 		{"Subject", "cmsg newgroup sig.new"},
 		{"Control", "newgroup sig.new"},
 		{"Message-ID", "<newgroup-sig.new-" + tag + "@gen.example>"},
 		{"Date", "Tue, 08 Dec 2026 12:00:00 +0000"},
 		{"From", from},
-		{"Sender", from},
+	}
+	var unsigned []string
+	if sender != "" && signSender {
+		signed = append(signed, [2]string{"Sender", sender})
+	} else if sender != "" {
+		unsigned = []string{"Sender: " + sender}
 	}
 	body := []string{"For your newsgroups file:", "sig.new\tA new group."}
 	var names, headers []string
@@ -796,6 +808,7 @@ func sigGenNewgroup(t *testing.T, k *nocemKeys, fpr, tag string) []string {
 		t.Fatalf("gpg --detach-sign --armor: no signature in\n%s", out)
 	}
 	art := append([]string{"Path: example.invalid!not-for-mail", "Newsgroups: e2e.test"}, headers...)
+	art = append(art, unsigned...)
 	art = append(append(append(art, "X-PGP-Sig: GnuPG2 "+list), sig...), "")
 	return append(art, body...)
 }

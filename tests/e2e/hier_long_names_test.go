@@ -88,7 +88,14 @@ func TestHierLongNameDgrpctl(t *testing.T) {
 			g229, g230 := longName(hierNameMax, 'a'), longName(hierNameMax+1, 'a')
 			out := s.Run(t, "dgrpctl", "newgroup", g229, "y")
 			check("dgrpctl newgroup", out, g229, true, "")
-			out = s.Run(t, "dgrpctl", "newgroup", g230, "y")
+			// refused in the hierarchy layouts: exit status 1 then (D-351)
+			run := s.Run
+			if hier {
+				run = func(tb testing.TB, name string, args ...string) string {
+					return runRefused(t, s, name, args...)
+				}
+			}
+			out = run(t, "dgrpctl", "newgroup", g230, "y")
 			check("dgrpctl newgroup", out, g230, !hier, ">> Newgroup: group "+g230+" not created: "+why+"\n")
 
 			// dgrpctl checkgroups, then checkgroups exec
@@ -103,7 +110,7 @@ func TestHierLongNameDgrpctl(t *testing.T) {
 			} else if !strings.Contains(out, "dgrpctl newgroup '"+c230+"'") {
 				t.Errorf("dgrpctl checkgroups (crc): no newgroup command for the group of 230 characters:\n%s", out)
 			}
-			out = s.Run(t, "dgrpctl", "checkgroups", "exec", cg)
+			out = run(t, "dgrpctl", "checkgroups", "exec", cg)
 			check("dgrpctl checkgroups exec", out, c229, true, "")
 			check("dgrpctl checkgroups exec", out, c230, !hier, ">> Checkgroups: Group "+c230+" not added: "+why+"\n")
 
@@ -113,7 +120,7 @@ func TestHierLongNameDgrpctl(t *testing.T) {
 				Active:     []string{"e2e.test 0 1 y", d229 + " 10 1 y", d230 + " 10 1 y"},
 				Newsgroups: []string{d229 + "\tAt the limit.", d230 + "\tOne over."},
 			}.listen(t)
-			out = s.Run(t, "dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-F", filepath.Join(s.Dir, "dactive.kp"), "-g", "-i")
+			out = run(t, "dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-F", filepath.Join(s.Dir, "dactive.kp"), "-g", "-i")
 			check("dsyncgroups -g", out, d229, true, "")
 			check("dsyncgroups -g", out, d230, !hier, "Not creating "+d230+": "+why+"\n")
 
@@ -170,7 +177,14 @@ func TestHierLongNameDsyncgroupsFile(t *testing.T) {
 				if tc.args != nil {
 					args = append(args, tc.args[0], filepath.Join(s.Dir, tc.args[1]))
 				}
-				out := s.Run(t, "dsyncgroups", append(args, "-g", "-i")...)
+				out, err := s.TryRun("dsyncgroups", append(args, "-g", "-i")...)
+				want := 1 // refused: exit status 1 (D-351)
+				if tc.made {
+					want = 0
+				}
+				if got := exitCode(t, out, err); got != want {
+					t.Errorf("dsyncgroups: exit status %d, want %d\n%s", got, want, out)
+				}
 				r, _ := s.TryRun("dkp", "-r", filepath.Join(s.Dir, tc.kp), g240)
 				has := strings.HasPrefix(strings.TrimSpace(r), "key ")
 				refusal := "Not creating " + g240 + ": " + longRefused(240, layout) + "\n"
@@ -617,7 +631,12 @@ func TestHierLongNameActiveSpelling(t *testing.T) {
 				t.Errorf("feederautoaddtoactive (separate files): the group of 230 characters was not created in the server's active file")
 			}
 
-			out := s.Run(t, "dgrpctl", "-s", "newgroup", d230, "y")
+			var out string
+			if same { // refused: exit status 1 (D-351)
+				out = runRefused(t, s, "dgrpctl", "-s", "newgroup", d230, "y")
+			} else {
+				out = s.Run(t, "dgrpctl", "-s", "newgroup", d230, "y")
+			}
 			f := kpFields(t, s, d230)
 			switch {
 			case same && (f != nil || !strings.Contains(out, ">> Newgroup: group "+d230+" not created: "+why+"\n")):

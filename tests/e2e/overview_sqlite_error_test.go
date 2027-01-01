@@ -165,7 +165,7 @@ func TestSQLiteLiveError(t *testing.T) {
 	largeGroupHigh(t, s, 3)
 	s.Proc.Stop()
 	useSnapshot(t, s)
-	dir := t.TempDir()
+	dir := shortDir(t)
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}

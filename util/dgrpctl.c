@@ -33,6 +33,14 @@ KPDB *KDBActive;
  */
 static int ReaderActive = 1;
 
+/*
+ * The exit status: 1 when a subcommand refused or could not do what it was
+ * asked (D-351), so that a script need not read the output.  A command that
+ * found nothing or had nothing to do ends with 0, as does an rmgroup of a
+ * group that is not there, and a checkgroups without exec, which only lists.
+ */
+static int ExitStatus = 0;
+
 /* why a new group cannot be made in the reader's active file, or NULL */
 static const char *
 NewGroupTooLong(const char *group)
@@ -179,9 +187,9 @@ main(int ac, char **av)
 	GrpCtlListGroupHash(av[i+1], av[i+1] ? av[i+2] : NULL, 1);
     else if (av[i] && strcmp(av[i], "listnewsgroups") == 0)
 	GrpCtlListNewsgroups(av[i+1]);
-    else if (av[i] && strcmp(av[i], "masscancel") == 0)
+    else if (av[i] && av[i+1] && strcmp(av[i], "masscancel") == 0)
 	GrpCtlMassCancel(av[i+1]);
-    else if (av[i] && strcmp(av[i], "groupinfo") == 0)
+    else if (av[i] && av[i+1] && strcmp(av[i], "groupinfo") == 0)
 	GrpCtlGroupInfo(av[i+1]);
     else if (av[i] && strcmp(av[i], "adjust") == 0)
 	GrpCtlAdjust(ac, av, i+1);
@@ -189,10 +197,11 @@ main(int ac, char **av)
 	GrpCtlCheckGroups(ac, av, i+1);
     else  {
 	Usage();
+	ExitStatus = 1;		/* no such command, or no group named */
     }
 
     KPDBClose(KDBActive);
-    return(0);
+    return(ExitStatus);
 }
 
 /*
@@ -331,12 +340,14 @@ GrpCtlMassCancel(char *group)
      * see if any of the linked list entries match when we walk the data
      * file.
      */
-    while (fgets(workbuf, sizeof(workbuf), stdin) != NULL) {
+    while (!ferror(stdin) && fgets(workbuf, sizeof(workbuf), stdin) != NULL) {
 	if (((ptr = strrchr(workbuf, '\n')))) {
 	    *ptr = '\0';
 	}
 	if (*workbuf != '<' || *(workbuf + strlen(workbuf) - 1) != '>') {
 	    printf(">> masscancel: invalid message-id: %s\n", workbuf);
+	    if (*workbuf)	/* an empty line asks for no cancel */
+		ExitStatus = 1;
 	} else {
 	    hv = msgidhash(workbuf);
 	    loc = hv.h2 % MASSCANCELHASHSIZ;
@@ -350,6 +361,15 @@ GrpCtlMassCancel(char *group)
 	    elem->next = msgids[loc];
 	    msgids[loc] = elem;
 	}
+    }
+    /*
+     * Not all the message-ids were read: those that were are cancelled
+     * below, the status says that the list was not done.
+     */
+    if (ferror(stdin)) {
+	printf(">> masscancel: cannot read standard input: %s\n",
+					strerror(errno ? errno : EIO));
+	ExitStatus = 1;
     }
 
     if ((rec = KPDBReadRecord(KDBActive, group, 0, &recLen)) != NULL) {
@@ -393,12 +413,17 @@ GrpCtlMassCancel(char *group)
 				if (hflock(ov->ov_OFd, 0, XLOCK_EX) < 0) {
 				    OutAppend(&out, &outLen, &outCap, ">> masscancel: overview lock failed: %s\n",
 							strerror(errno));
+				    ExitStatus = 1;
 				    break;
 				}
 				lseek(ov->ov_OFd, ovpos, 0);
-				if (WriteAll(ov->ov_OFd, &copy, sizeof(copy)) < 0)
+				if (WriteAll(ov->ov_OFd, &copy, sizeof(copy)) < 0) {
 				    OutAppend(&out, &outLen, &outCap, ">> masscancel: overview write failed: %s\n",
 							strerror(errno));
+				    ExitStatus = 1;
+				    hflock(ov->ov_OFd, 0, XLOCK_UN);
+				    break;	/* not cancelled */
+				}
 				hflock(ov->ov_OFd, 0, XLOCK_UN);
 
 				elem->found++;
@@ -420,10 +445,15 @@ GrpCtlMassCancel(char *group)
 		    printf("%s", out);
 		    free(out);
 		}
+	    } else {
+		ExitStatus = 1;	/* removed meanwhile */
 	    }
+	} else {
+	    ExitStatus = 1;	/* no overview: nothing could be cancelled */
 	}
     } else {
 	printf(">> masscancel: invalid group: %s\n", group);
+	ExitStatus = 1;
     }
 
     /* XXX todo should print out the number of MsgID's it did NOT find */
@@ -443,11 +473,13 @@ GrpCtlGroupInfo(char *group)
 
     if (ValidGroupName(group) < 0) {
 	printf(">> groupinfo: Illegal newsgroup name\n");
+	ExitStatus = 1;
 	return(NULL);
     }
 
     if ((rec = KPDBReadRecord(KDBActive, group, 0, &recLen)) == NULL) {
 	printf(">> groupinfo: Unable to access group active data\n");
+	ExitStatus = 1;
 	return(NULL);
     } else {
 	const char *flags;
@@ -504,17 +536,21 @@ GrpCtlGroupInfo(char *group)
 	printf("  overfile=%s\n", path);
 
 	if ((fd = open(path, O_RDONLY)) < 0) {
+	    if (errno != ENOENT)	/* a group without articles has none */
+		ExitStatus = 1;
 	    printf("  Unable to open %s\n", path);
 	    return(NULL);
 	}
 	if (read(fd, &oh, sizeof(oh)) != sizeof(oh)) {
 	    printf("  Error reading over header data\n");
+	    ExitStatus = 1;
 	    close(fd);
 	    return(NULL);
 	}
 	if (oh.oh_Version != OH_VERSION ||
 					oh.oh_ByteOrder != OH_BYTEORDER) {
 	    printf("  Wrong version or byte order\n");
+	    ExitStatus = 1;
 	    close(fd);
 	    return(NULL);
 	}
@@ -525,6 +561,7 @@ GrpCtlGroupInfo(char *group)
 
 	if (maxarts <= 0) {
 	    printf("  overfile has no article slots\n");
+	    ExitStatus = 1;
 	    close(fd);
 	    return(NULL);
 	}
@@ -534,6 +571,7 @@ GrpCtlGroupInfo(char *group)
 	lseek(fd, pos, 0);
 	if (read(fd, &oa, sizeof(oa)) != sizeof(oa)) {
 	    printf("  Unable to read OverArt\n");
+	    ExitStatus = 1;
 	    close(fd);
 	    return(NULL);
 	}
@@ -734,11 +772,13 @@ GrpCtlNewGroup(int ac, char **av, int pos)
 
     if (ValidGroupName(group) < 0) {
 	printf(">> Newgroup: Illegal newsgroup name\n");
+	ExitStatus = 1;
 	return(NULL);
     }
 
     if (flags && strlen(flags) != 1) {
 	printf(">> Newgroup: Illegal flag: %s \n", flags);
+	ExitStatus = 1;
 	return(NULL);
     }
     /*
@@ -753,6 +793,7 @@ GrpCtlNewGroup(int ac, char **av, int pos)
 	/* a group the reader layout cannot hold is not made (D-334) */
 	if ((why = NewGroupTooLong(group)) != NULL) {
 	    printf(">> Newgroup: group %s not created: %s\n", group, why);
+	    ExitStatus = 1;
 	    return(NULL);
 	}
 	/*
@@ -819,6 +860,7 @@ GrpCtlRmGroup(char *options)
 
     if (ValidGroupName(group) < 0) {
 	printf(">> Rmgroup: Illegal newsgroup name\n");
+	ExitStatus = 1;
 	return(NULL);
     }
 
@@ -853,14 +895,17 @@ GrpCtlAdjust(int ac, char **av, int pos)
 
     if ((group = av[pos++]) == NULL) {
 	printf(">> adjust: missing newsgroup\n");
+	ExitStatus = 1;
 	return(NULL);
     }
     if ((field = av[pos++]) == NULL) {
 	printf(">> adjust: missing field to adjust\n");
+	ExitStatus = 1;
 	return(NULL);
     }
     if ((av[pos]) == NULL) {
 	printf(">> adjust: missing adjust value\n");
+	ExitStatus = 1;
 	return(NULL);
     }
     if (av[pos][0]=='=') {
@@ -873,12 +918,14 @@ GrpCtlAdjust(int ac, char **av, int pos)
 
     if (ValidGroupName(group) < 0) {
 	printf(">> adjust: Illegal newsgroup name\n");
+	ExitStatus = 1;
 	return(NULL);
     }
 
     if (strcmp(field, "NB") != 0 && strcmp(field, "NE") != 0 &&
 			strcmp(field, "NX") != 0) {
 	printf(">> adjust: Illegal field: %s \n", field);
+	ExitStatus = 1;
 	return(NULL);
     }
     /*
@@ -897,6 +944,7 @@ GrpCtlAdjust(int ac, char **av, int pos)
 	KPDBWrite(KDBActive, group, field, buf, KP_LOCK);
     } else {
 	printf(">> adjust: group '%s' not found\n", group);
+	ExitStatus = 1;
 	return(NULL);
     }
 
@@ -907,13 +955,15 @@ GrpCtlAdjust(int ac, char **av, int pos)
 
 /*
  * Read one whole line of any length from f into a malloc'd buffer (with its
- * newline, if any).  Returns NULL at end of file or on a read error.
+ * newline, if any).  Returns NULL at end of file or on a read error, and
+ * with *err set to ENOMEM when there is no memory for the line: that can be
+ * the last line, with feof() set already.
  */
 
 #define MAXDESCLEN	255
 
 static char *
-ReadWholeLine(FILE *f)
+ReadWholeLine(FILE *f, int *err)
 {
     char *line = NULL;
     size_t len = 0;
@@ -929,6 +979,7 @@ ReadWholeLine(FILE *f)
 	    cap = (len + n + 1) * 2;
 	    if ((nl = (char *)realloc(line, cap)) == NULL) {
 		free(line);
+		*err = ENOMEM;
 		return(NULL);
 	    }
 	    line = nl;
@@ -956,6 +1007,11 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
     int recLen;
     GrpList *grpList = NULL;
     char *hierarchy = NULL;
+    char **lines = NULL;	/* the list, read whole before it is used */
+    size_t nLines = 0;
+    size_t maxLines = 0;
+    size_t li = 0;
+    int err = 0;
 
     if (av[pos] != NULL && strcmp(av[pos], "exec") == 0) {
 	pos++;
@@ -964,6 +1020,7 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 
     if ((filename = av[pos++]) == NULL) {
 	printf(">> checkgroups: missing filename\n");
+	ExitStatus = 1;
 	return(NULL);
     }
     if (strcmp(filename, "-") == 0) {
@@ -972,15 +1029,49 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	f = fopen(filename, "r");
 	if (f == NULL) {
 	    printf(">> checkgroups: cannot open %s\n", filename);
+	    ExitStatus = 1;
 	    return(NULL);
 	}
     }
-    while (free(buf), (buf = ReadWholeLine(f)) != NULL) {
+    /*
+     * A list that ends early would have every group not yet read taken
+     * for removed (D-351): read all of it first, and change nothing when
+     * that fails (a read error, a directory as the file, no memory).
+     */
+    while (err == 0 && (buf = ReadWholeLine(f, &err)) != NULL) {
+	if (ferror(f))
+	    err = errno ? errno : EIO;
+	if (nLines == maxLines) {
+	    char **nl;
+
+	    maxLines = maxLines ? maxLines * 2 : 256;
+	    if ((nl = (char **)realloc(lines, maxLines * sizeof(*lines))) == NULL) {
+		free(buf);
+		err = ENOMEM;
+		break;
+	    }
+	    lines = nl;
+	}
+	lines[nLines++] = buf;
+    }
+    /* a read error that gave no line, or a NULL for another reason */
+    if (err == 0 && (ferror(f) || !feof(f)))
+	err = errno ? errno : EIO;
+    if (err != 0) {
+	printf(">> checkgroups: cannot read %s: %s, nothing changed\n",
+						filename, strerror(err));
+	ExitStatus = 1;
+	while (nLines > 0)
+	    free(lines[--nLines]);
+	free(lines);
+	return(NULL);
+    }
+    for (li = 0; li < nLines; ++li) {
 	char *newsgroup;
 	char *description = NULL;
 	char *flags = "y";
 
-	if ((newsgroup = strtok(buf, " \t\r\n")) == NULL)
+	if ((newsgroup = strtok(lines[li], " \t\r\n")) == NULL)
 	    continue;
 	if (ValidGroupName(newsgroup) < 0)              /* valid group name */
 	    continue;
@@ -1069,6 +1160,8 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    /* not added, and no newgroup command for it (D-334) */
 	    if ((why = NewGroupTooLong(newsgroup)) != NULL) {
 		printf(">> Checkgroups: Group %s not added: %s\n", newsgroup, why);
+		if (exec)		/* without exec the list is only shown */
+		    ExitStatus = 1;
 		continue;
 	    }
 	}
@@ -1155,6 +1248,9 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 				DgrpctlArgs(newsgroup, flags[0], description));
 	}
     }
+    for (li = 0; li < nLines; ++li)
+	free(lines[li]);
+    free(lines);
     if (hierarchy == NULL) {
 	/* no usable group in the list: nothing to check for deleted groups */
 	printf(">> checkgroups: no valid group in the list, nothing to check\n");
@@ -1265,6 +1361,7 @@ again:
 	} else {
 	    OverHead oh;
 	    int r;
+	    ssize_t n;
 
 	    /*
 	     * Leave a shared lock on the over.* file so expireover knows when
@@ -1329,10 +1426,40 @@ again:
 		 * another process had a lock and adjusted the file.  Use the
 		 * size as it is now, not the stale fstat from before the lock.
 		 */
-		if (fstat(ov->ov_OFd, &st) < 0)
-		    st.st_size = 0;
-		lseek(ov->ov_OFd, 0L, 0);
-		if (read(ov->ov_OFd, &oh, sizeof(oh)) != sizeof(oh) ||
+		/*
+		 * A file that cannot be read is not a new or a bad one:
+		 * re-initializing it would lose the overview (D-351).
+		 */
+		n = -1;
+		if (fstat(ov->ov_OFd, &st) == 0 && lseek(ov->ov_OFd, 0L, 0) == 0) {
+		    size_t got = 0;
+
+		    /* a read can give less than was asked for */
+		    while (got < sizeof(oh) &&
+			    (n = read(ov->ov_OFd, (char *)&oh + got, sizeof(oh) - got)) > 0)
+			got += n;
+		    if (got == sizeof(oh) || n == 0)
+			n = got;
+		    /* room for a header, but less was given: not read either */
+		    if (n >= 0 && n < (ssize_t)sizeof(oh) &&
+					st.st_size >= (off_t)sizeof(oh)) {
+			errno = EIO;
+			n = -1;
+		    }
+		}
+		if (n < 0) {
+		    int error = errno;
+
+		    logit(LOG_ERR, "Error on overview read for group %s: %s (%s)",
+						group, path, strerror(error));
+		    fprintf(stderr, "%s: overview read failed: %s\n",
+						group, strerror(error));
+		    hflock(ov->ov_OFd, 0, XLOCK_UN);
+		    hflock(ov->ov_OFd, 4, XLOCK_UN);
+		    close(ov->ov_OFd);
+		    return(NULL);
+		}
+		if (n != sizeof(oh) ||
 		    oh.oh_ByteOrder != OH_BYTEORDER ||
 		    (off_t)st.st_size - (off_t)oh.oh_HeadSize < (off_t)sizeof(OverArt)
 		) {

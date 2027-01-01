@@ -44,7 +44,7 @@ end
 			feeder := NewSite(t, SiteOptions{Newsfeeds: feeds})
 			s := NewReaderSite(t, ReaderOptions{SpoolAddr: feeder.Addr, NoStart: true, Config: map[string]string{"readerfeedforks": "2", "readergrouphash": "crc", "hash": "crc", "readerautoaddtoactive": "off"}})
 			writer := filepath.Join(s.Bin, "doverwriter")
-			dir := t.TempDir()
+			dir := shortDir(t)
 			if err := os.Chmod(dir, 0700); err != nil {
 				t.Fatal(err)
 			}

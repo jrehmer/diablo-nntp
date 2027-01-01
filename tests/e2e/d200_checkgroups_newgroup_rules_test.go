@@ -59,20 +59,29 @@ func TestCheckgroupsFollowsNewgroupRmgroup(t *testing.T) {
 		{"an all line counts as for a newgroup", "newgroup:*:e2e.new:doit\nrmgroup:*:*:doit\n",
 			[]string{"e2e.test", "e2e.new", "e2e.flip"}, []string{"e2e.obsolete", "e2e.no.new"}, "y",
 			[]string{"Added group e2e.new", "dgrpctl newgroup 'e2e.no.new' y", "dgrpctl modgroup 'e2e.flip' m"}, nil, "", nil},
-		// The newgroup/rmgroup lines are matched as for a real newgroup (CtlFromMatches(): the
-		// From: header as it is, case-sensitive), not as the checkgroups lines are (Sender:,
-		// reduced to a lower-case address). Each of these fails when they are matched the
-		// checkgroups way.
-		{"From: not Sender: picks the newgroup line",
-			"newgroup:someone@example.net:*:drop\nrmgroup:someone@example.net:*:drop\n" +
-				"newgroup:group-admin@example.org:*:doit\nrmgroup:group-admin@example.org:*:doit\n",
+		// The newgroup/rmgroup lines are matched as for a real newgroup (CtlFromMatches()): a doit
+		// line by the address of Sender:, else of From:, in any letter case (D-398; before, by the
+		// From: header as it is, case-sensitive), any other line also by the From: header.
+		{"Sender: not From: picks a doit line",
+			"newgroup:group-admin@example.org:*:drop\nrmgroup:group-admin@example.org:*:drop\n" +
+				"newgroup:someone@example.net:*:doit\nrmgroup:someone@example.net:*:doit\n",
 			[]string{"e2e.test", "e2e.flip", "e2e.new", "e2e.no.new"}, []string{"e2e.obsolete"}, "m",
 			[]string{"Added group e2e.new", "Deleted group e2e.obsolete"}, []string{"not allowed by the newgroup/rmgroup lines"},
 			"Group Admin <group-admin@example.org>", []string{"Sender: someone@example.net"}},
-		{"the from pattern is case-sensitive",
-			"newgroup:*:*:drop\nrmgroup:*:*:drop\nnewgroup:*E2E@EXAMPLE.INVALID*:*:doit\nrmgroup:*E2E@EXAMPLE.INVALID*:*:doit\n",
+		{"a drop line also matches From:",
+			"newgroup:*:*:doit\nrmgroup:*:*:doit\nnewgroup:group-admin@example.org:*:drop\nrmgroup:group-admin@example.org:*:drop\n",
 			[]string{"e2e.test", "e2e.obsolete", "e2e.flip"}, []string{"e2e.new", "e2e.no.new"}, "y",
-			[]string{"dgrpctl newgroup 'e2e.new' y", "dgrpctl rmgroup 'e2e.obsolete'"}, []string{"Added group", "Deleted group"}, "", nil},
+			[]string{"dgrpctl newgroup 'e2e.new' y", "dgrpctl rmgroup 'e2e.obsolete'"}, []string{"Added group", "Deleted group"},
+			"Group Admin <group-admin@example.org>", []string{"Sender: someone@example.net"}},
+		{"log and verify- lines also match From:",
+			"newgroup:*:*:doit\nrmgroup:*:*:doit\nnewgroup:group-admin@example.org:*:log\nrmgroup:group-admin@example.org:*:verify-e2e-key\n",
+			[]string{"e2e.test", "e2e.obsolete", "e2e.flip"}, []string{"e2e.new", "e2e.no.new"}, "y",
+			[]string{"dgrpctl newgroup 'e2e.new' y", "dgrpctl rmgroup 'e2e.obsolete'"}, []string{"Added group", "Deleted group"},
+			"Group Admin <group-admin@example.org>", []string{"Sender: someone@example.net"}},
+		{"the from pattern matches in any letter case",
+			"newgroup:*:*:drop\nrmgroup:*:*:drop\nnewgroup:*E2E@EXAMPLE.INVALID*:*:doit\nrmgroup:*E2E@EXAMPLE.INVALID*:*:doit\n",
+			[]string{"e2e.test", "e2e.flip", "e2e.new", "e2e.no.new"}, []string{"e2e.obsolete"}, "m",
+			[]string{"Added group e2e.new", "Deleted group e2e.obsolete"}, []string{"not allowed by the newgroup/rmgroup lines"}, "", nil},
 		{"the from pattern sees the display name",
 			"newgroup:*:*:drop\nrmgroup:*:*:drop\nnewgroup:ISC Newsgroups *:*:doit\nrmgroup:ISC Newsgroups *:*:doit\n",
 			[]string{"e2e.test", "e2e.flip", "e2e.new", "e2e.no.new"}, []string{"e2e.obsolete"}, "m",

@@ -18,7 +18,7 @@ func TestMasscancelLastLine(t *testing.T) {
 	cmd.Env = append(os.Environ(), s.Env...)
 	cmd.Stdin = strings.NewReader("bogus1\nbogus2")
 	out, err := cmd.CombinedOutput()
-	if err != nil {
+	if exitCode(t, string(out), err) != 1 { // invalid message-ids (D-351)
 		t.Fatalf("dgrpctl masscancel: %v\n%s", err, out)
 	}
 	for _, id := range []string{"bogus1", "bogus2"} {

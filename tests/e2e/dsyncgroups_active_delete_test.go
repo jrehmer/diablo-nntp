@@ -48,7 +48,7 @@ func TestDsyncgroupsMalformedActivePreservesGroups(t *testing.T) {
 			}
 			port := dsyncPeer{Active: lines, Newsgroups: descriptions}.listen(t)
 			args = append(args, "-h", "127.0.0.1", "-p", strconv.Itoa(port))
-			out := s.Run(t, "dsyncgroups", args...)
+			out := runRefused(t, s, "dsyncgroups", args...)
 			if (tc.name == "missing_status" || tc.name == "extra_field" || tc.name == "end_text" || tc.name == "begin_suffix") &&
 				!strings.Contains(out, "Malformed active line - skipping : "+tc.group) {
 				t.Errorf("missing group name in diagnostic:\n%s", out)
@@ -126,7 +126,7 @@ func TestDsyncgroupsOversizedActiveKeepsNumberGuard(t *testing.T) {
 	args := []string{"-a", "-D", "-NE"}
 	port := dsyncPeer{Active: []string{line}}.listen(t)
 	args = append(args, "-h", "127.0.0.1", "-p", strconv.Itoa(port))
-	out := s.Run(t, "dsyncgroups", args...)
+	out := runRefused(t, s, "dsyncgroups", args...)
 	if !strings.Contains(out, "Article number out of range - skipping : e2e.big") || strings.Contains(out, "not deleting groups") {
 		t.Errorf("oversized-number guard changed:\n%s", out)
 	}

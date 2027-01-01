@@ -23,7 +23,7 @@ func TestDeepRevDsyncgroupsGroupName(t *testing.T) {
 	active = append(active, "alpha 10 1 y")
 	descr = append(descr, "alpha\tthe good one")
 	port := dsyncPeer{Active: active, Newsgroups: descr}.listen(t)
-	out := s.Run(t, "dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port),
+	out := runRefused(t, s, "dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port),
 		"-F", db, "-g", "-a", "-i")
 	if live, _, _ := kpRecords(t, db, "alpha"); len(live) != 1 {
 		t.Errorf("the good group alpha was not created: %q\n%s", live, out)
