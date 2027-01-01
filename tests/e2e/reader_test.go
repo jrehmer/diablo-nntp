@@ -79,7 +79,8 @@ func NewReaderSite(tb testing.TB, o ReaderOptions) *Site {
 	if err != nil {
 		tb.Fatalf("NewReaderSite: Spool or SpoolAddr is required: %v", err)
 	}
-	s := &Site{Dir: shortDir(tb), Bin: bin(tb)}
+	// bin first: without DIABLO_BIN the test is skipped, also with a TMPDIR that shortDir refuses
+	s := &Site{Bin: bin(tb), Dir: shortDir(tb)}
 	logGeneralOnFailure(tb, s)
 	l := listenFree(tb) // dreaderd is handed this socket (-b) instead of binding the port
 	s.Addr = l.Addr().String()
