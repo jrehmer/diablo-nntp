@@ -1,0 +1,294 @@
+package e2e
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	testkit "github.com/go-while/nntp-testkit"
+	"github.com/go-while/nntp-testkit/client"
+	"github.com/go-while/nntp-testkit/fakeserver"
+)
+
+// overHeadFailSource is an LD_PRELOAD shim: while the file $OVERHEAD_ON exists, calls on a descriptor
+// whose path ends in $OVERHEAD_PATH fail with EIO, as on a disk with errors. $OVERHEAD_CALL:
+//
+//	read	each read()
+//	once	the first read() of the process
+//	short	each read() gives 10 bytes only
+//	lseek	each lseek(), and the read() before it gives 10 bytes only
+//	fstat	each fstat()
+//	fstat2	the fstat() after a read(), which gives 10 bytes only
+const overHeadFailSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#if defined(__NetBSD__)
+#define REAL_FSTAT "__fstat50"	/* <sys/stat.h> renames fstat() to this */
+#else
+#define REAL_FSTAT "fstat"
+#endif
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+/*FDPATH*/
+static int cut;		/* the last read() has given 10 bytes only */
+
+static const char *
+failing(int fd)
+{
+    const char *call = getenv("OVERHEAD_CALL");
+    const char *on = getenv("OVERHEAD_ON");
+    const char *suffix = getenv("OVERHEAD_PATH");
+    char path[4096];
+    size_t n, m;
+    int e = errno, r;
+
+    if (call == NULL || on == NULL || suffix == NULL)
+	return "";
+    r = access(on, F_OK);
+    errno = e;
+    if (r != 0)
+	return "";
+    fdpath(fd, path, sizeof(path));
+    n = strlen(path);
+    m = strlen(suffix);
+    errno = e;
+    return (n < m || strcmp(path + n - m, suffix) != 0) ? "" : call;
+}
+
+ssize_t
+read(int fd, void *buf, size_t len)
+{
+    static int calls;
+    const char *call = failing(fd);
+
+    if (strcmp(call, "read") == 0 || (strcmp(call, "once") == 0 && calls++ == 0)) {
+	errno = EIO;
+	return -1;
+    }
+    if (len > 10 && (strcmp(call, "short") == 0 ||
+	((strcmp(call, "lseek") == 0 || strcmp(call, "fstat2") == 0) && !cut))) {
+	cut = 1;
+	len = 10;
+    }
+    return ((ssize_t (*)(int, void *, size_t))dlsym(RTLD_NEXT, "read"))(fd, buf, len);
+}
+
+#ifdef __GLIBC__
+ssize_t
+__read_chk(int fd, void *buf, size_t len, size_t buflen)
+{
+    (void)buflen;
+    return read(fd, buf, len);
+}
+#endif
+
+#define SHIM(FSTAT, REAL, ST, LSEEK, NAME, OFF)						\
+int											\
+FSTAT(int fd, struct ST *st)								\
+{											\
+    const char *call = failing(fd);							\
+											\
+    if (strcmp(call, "fstat") == 0 || (strcmp(call, "fstat2") == 0 && cut)) {		\
+	cut = 0;									\
+	errno = EIO;									\
+	return -1;									\
+    }											\
+    return ((int (*)(int, struct ST *))dlsym(RTLD_NEXT, REAL))(fd, st);			\
+}											\
+OFF											\
+LSEEK(int fd, OFF off, int whence)							\
+{											\
+    if (strcmp(failing(fd), "lseek") == 0) {						\
+	cut = 0;									\
+	errno = EIO;									\
+	return -1;									\
+    }											\
+    return ((OFF (*)(int, OFF, int))dlsym(RTLD_NEXT, NAME))(fd, off, whence);		\
+}
+
+SHIM(fstat, REAL_FSTAT, stat, lseek, "lseek", off_t)
+#ifdef __GLIBC__	/* the names they have with _FILE_OFFSET_BITS=64 */
+SHIM(fstat64, "fstat64", stat64, lseek64, "lseek64", off64_t)
+#endif
+`
+
+func overHeadFailShim(t *testing.T) string {
+	t.Helper()
+	if glibcBefore(2, 33) {
+		t.Skip("the shim interposes fstat(), which glibc before 2.33 does not export (programs call __fxstat)")
+	}
+	return preloadShim(t, "overhead", overHeadFailSource)
+}
+
+// overHeadSite is a reader with the articles 1 to 3 in e2e.test, stopped, and its index file.
+func overHeadSite(t *testing.T) (s *Site, st *fakeserver.Store, ids []string, over string) {
+	t.Helper()
+	st, spool := spoolStore(t)
+	post := fakeserver.New(t, fakeserver.Options{Handler: fakeserver.PeerHandler(&fakeserver.PeerOptions{})})
+	s = NewReaderSite(t, ReaderOptions{Spool: spool, Post: post, Config: map[string]string{"readergrouphash": "hierarchy"},
+		Files: map[string]string{"dcontrol.ctl": "cancel:*:*:doit\n"}})
+	for range 3 {
+		ids = append(ids, msgID(t))
+		feedReader(t, s, st, "e2e.test", newArticle(ids[len(ids)-1], "e2e.test", "kept", "body"))
+	}
+	s.Proc.Stop()
+	return s, st, ids, filepath.Join(strings.TrimSpace(s.Run(t, "dpath", "group")), "e2e", "o.0.e2e.test")
+}
+
+// TestReaderOverviewHeaderReadError (D-781): dreaderd cannot read the header of an index that is
+// there. It took that for a new file, cut it and made it again: the group was empty for the readers. A
+// failed fstat() made it try again without end. Now the file stays as it is, the log has the reason,
+// and the group is answered as one whose index cannot be opened: no articles, and 400 for a new one
+// from the feed, which is offered again later and then gets the next number. When the disk works again
+// the group is there, without a restart. One failed read alone does no harm: the header is read twice.
+func TestReaderOverviewHeaderReadError(t *testing.T) {
+	so := overHeadFailShim(t)
+	for _, call := range []string{"read", "once", "short", "lseek", "fstat", "fstat2"} {
+		t.Run(call, func(t *testing.T) {
+			s, st, ids, over := overHeadSite(t)
+			before, err := os.ReadFile(over)
+			if err != nil {
+				t.Fatal(err)
+			}
+			on := filepath.Join(s.Dir, "on")
+			touch(t, on)
+			startReaderEnv(t, s, lockFaultEnv(so), "OVERHEAD_CALL="+call, "OVERHEAD_PATH=/o.0.e2e.test", "OVERHEAD_ON="+on)
+			c := s.Reader(t)
+			c.Deadline = 15 * time.Second
+			list := func() []string {
+				t.Helper()
+				c.ExpectCmd(211, "GROUP e2e.test")
+				c.ExpectCmd(224, "OVER 1-")
+				return c.ReadDotLines()
+			}
+			unchanged := func(after string) {
+				t.Helper()
+				if b, _ := os.ReadFile(over); !bytes.Equal(b, before) {
+					t.Fatalf("after %s: the index of e2e.test has changed (%d bytes, were %d)", after, len(b), len(before))
+				}
+			}
+			id := msgID(t)
+			art := newArticle(id, "e2e.test", "arrives", "body")
+			if call != "once" {
+				if l := list(); len(l) != 0 {
+					t.Errorf("OVER: %q, want no articles while the index cannot be read", l)
+				}
+				unchanged("OVER")
+				c.ExpectCmd(423, "STAT 1")
+				if log := generalLog(s); !strings.Contains(log, "error reading overview index for e2e.test: ") || !strings.Contains(log, over) {
+					t.Errorf("no log line with the reason:\n%s", log)
+				}
+				c.ExpectPost(240, []byte(client.Stuff(newArticle(msgID(t), "e2e.test", "posted", "body"))))
+				unchanged("POST")
+				offerFails(t, s, "IHAVE", id, art)
+				unchanged("IHAVE")
+				wantNE(t, s, "e2e.test", 3)
+				p := s.dialFrom(t, PeerIP)
+				cancel := cancelArticle(t, ids[0], "e2e.test")
+				p.ExpectCmd(335, "IHAVE %s", headerValue(cancel, "Message-ID"))
+				p.MustSend(client.Stuff(cancel))
+				p.ExpectStatus(235, "IHAVE of a cancel")
+				p.Close()
+				unchanged("the cancel")
+				if err := os.Remove(on); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if l := list(); len(l) != 3 {
+				t.Errorf("OVER lists %d articles, want the 3 from before: %q", len(l), l)
+			}
+			feedReader(t, s, st, "e2e.test", art)
+			want := ids[:3:3]
+			want = append(want, id)
+			testkit.WaitFor(t, testkit.Deadline(), "article 4", func() bool { return len(list()) == 4 })
+			for i, l := range list() {
+				if f := strings.Split(l, "\t"); len(f) < 5 || f[0] != string(rune('1'+i)) || f[4] != want[i] {
+					t.Errorf("OVER line %d: %q, want %s", i+1, l, want[i])
+				}
+			}
+		})
+	}
+}
+
+// TestReaderOverviewHeaderCut (D-781): an index that is really too short for its header is still made
+// again, and the group takes articles.
+func TestReaderOverviewHeaderCut(t *testing.T) {
+	for _, size := range []int64{0, 10} {
+		s, st, _, over := overHeadSite(t)
+		if err := os.Truncate(over, size); err != nil {
+			t.Fatal(err)
+		}
+		startReaderEnv(t, s)
+		id := msgID(t)
+		feedReader(t, s, st, "e2e.test", newArticle(id, "e2e.test", "after", "body"))
+		c := s.Reader(t)
+		c.ExpectCmd(211, "GROUP e2e.test")
+		c.ExpectCmd(224, "OVER 1-")
+		if l := c.ReadDotLines(); len(l) != 1 || !strings.HasPrefix(l[0], "4\t") || !strings.Contains(l[0], id) {
+			t.Errorf("index of %d bytes: OVER lists %q, want article 4 alone", size, l)
+		}
+	}
+}
+
+// TestDcancelOverviewHeaderReadError (D-781): as TestReaderOverviewHeaderReadError for dcancel -r. It says
+// why, goes on with the next line, and the index stays as it is; later the cancel works.
+func TestDcancelOverviewHeaderReadError(t *testing.T) {
+	so := overHeadFailShim(t)
+	for _, call := range []string{"read", "once", "short", "lseek", "fstat", "fstat2"} {
+		t.Run(call, func(t *testing.T) {
+			s, _, over := overReaderSite(t)
+			before, err := os.ReadFile(over)
+			if err != nil {
+				t.Fatal(err)
+			}
+			on := filepath.Join(s.Dir, "on")
+			touch(t, on)
+			// dcancel with a time limit: it must not try without end
+			done := make(chan struct{})
+			var out string
+			go func() {
+				defer close(done)
+				out, err = runWith(t, s, "e2e.test:1\ne2e.other:1\n", []string{lockFaultEnv(so), "OVERHEAD_CALL=" + call,
+					"OVERHEAD_PATH=/o.0.e2e.test", "OVERHEAD_ON=" + on}, "dcancel", "-r")
+			}()
+			select {
+			case <-done:
+			case <-time.After(20 * time.Second):
+				os.Remove(on)
+				<-done
+				t.Fatal("dcancel did not end while the index could not be read")
+			}
+			if err != nil {
+				t.Errorf("dcancel -r: %v", err)
+			}
+			want := []string{"e2e.test: overview read failed: ", "Unable to cancel 1 in e2e.test", "1 in e2e.other cancelled"}
+			if call == "once" {
+				want = []string{"1 in e2e.test cancelled", "1 in e2e.other cancelled"}
+			}
+			for _, w := range want {
+				if !strings.Contains(out, w) {
+					t.Errorf("no %q in the output of dcancel -r:\n%s", w, out)
+				}
+			}
+			if call == "once" {
+				return
+			}
+			if after, _ := os.ReadFile(over); !bytes.Equal(before, after) {
+				t.Errorf("dcancel changed %s:\n%s", over, out)
+			}
+			if out, err := runWith(t, s, "e2e.test:1\n", nil, "dcancel", "-r"); err != nil || !strings.Contains(out, "1 in e2e.test cancelled") {
+				t.Errorf("dcancel -r when the index can be read: %v\n%s", err, out)
+			}
+		})
+	}
+}
+

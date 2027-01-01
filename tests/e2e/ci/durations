@@ -205,6 +205,7 @@ TestDcancelReaderStaleRecord 1
 TestDcancelRewriteStoresLatestRecord 0.34
 TestDcancelEntryGoneMeanwhile 0.30
 TestDcancelFlagTurnedTwice 0.30
+TestDcancelOverviewHeaderReadError 0.50
 TestDcancelSameFileAgain 0.60
 TestHistoryUpdatesWait 0.50
 TestDcancelSpoolFileFault 0.21
@@ -1979,6 +1980,8 @@ TestReaderMaxConnPerHostFeedApart 0.02
 TestReaderMaxConnPerHostSet 0.04
 TestReaderNewgroupsThenListPattern 1.72
 TestReaderOverviewCompressedDuplicate 0.08
+TestReaderOverviewHeaderCut 0.20
+TestReaderOverviewHeaderReadError 0.70
 TestReaderPartialLineBuffers 9.85
 TestReaderPipedGeneralLog 3.07
 TestReaderProxiedClientSameReaderdef 0.81

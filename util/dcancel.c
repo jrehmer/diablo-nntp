@@ -972,6 +972,7 @@ again:
 	} else {
 	    OverHead oh;
 	    int r;
+	    ssize_t n;
 
 	    /*
 	     * Leave a shared lock on the over.* file so expireover knows when
@@ -990,7 +991,17 @@ again:
 		return(NULL);
 	    }
 
-	    if (fstat(ov->ov_OFd, &st) < 0 || st.st_nlink == 0) {
+	    if (fstat(ov->ov_OFd, &st) < 0) {
+		int error = errno;
+
+		logit(LOG_ERR, "Error on overview read for group %s: %s (%s)",
+						group, path, strerror(error));
+		fprintf(stderr, "%s: overview read failed: %s\n",
+						group, strerror(error));
+		dcancelFreeOverInfo(ov);
+		return(NULL);
+	    }
+	    if (st.st_nlink == 0) {
 		hflock(ov->ov_OFd, 4, XLOCK_UN);
 		close(ov->ov_OFd);
 		ov->ov_OFd = -1;
@@ -1035,10 +1046,29 @@ again:
 		 * another process had a lock and adjusted the file.  Use the
 		 * size as it is now, not the stale fstat from before the lock.
 		 */
-		if (fstat(ov->ov_OFd, &st) < 0)
-		    st.st_size = 0;
-		lseek(ov->ov_OFd, 0L, 0);
-		if (read(ov->ov_OFd, &oh, sizeof(oh)) != sizeof(oh) ||
+		n = -1;
+		if (fstat(ov->ov_OFd, &st) == 0 && lseek(ov->ov_OFd, 0L, 0) == 0)
+		    n = read(ov->ov_OFd, &oh, sizeof(oh));
+		if (n >= 0 && n < (ssize_t)sizeof(oh) &&
+		    st.st_size >= (off_t)sizeof(oh)) {
+		    errno = EIO;	/* the file is longer than that */
+		    n = -1;
+		}
+		/*
+		 * A file that cannot be read is not a new or a bad one:
+		 * making it again would lose the overview (D-781).
+		 */
+		if (n < 0) {
+		    int error = errno;
+
+		    logit(LOG_ERR, "Error on overview read for group %s: %s (%s)",
+						group, path, strerror(error));
+		    fprintf(stderr, "%s: overview read failed: %s\n",
+						group, strerror(error));
+		    dcancelFreeOverInfo(ov);
+		    return(NULL);
+		}
+		if (n != sizeof(oh) ||
 		    oh.oh_ByteOrder != OH_BYTEORDER ||
 		    (off_t)st.st_size - (off_t)oh.oh_HeadSize < (off_t)sizeof(OverArt)
 		) {
