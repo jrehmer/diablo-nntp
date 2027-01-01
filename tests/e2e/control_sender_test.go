@@ -91,7 +91,24 @@ func TestControlSenderPattern(t *testing.T) {
 		// drop and log lines after a doit line for everyone
 		{good, "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
 		{other, good, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", true, false},
-		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, true},
+		// a drop line also matches From: as before the fix, whatever Sender: says
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
+		{good, "(no address)", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
+		{good + " <" + other + ">", "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
+		{other + ", " + good, "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
+		{"Admin <" + good + ">", "-", "Admin*", "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
+		{"ALLOWED@Example.ORG", "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", true, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop,log=drop.log\n", false, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=drop.log,drop\n", false, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nall:%[2]s:%[1]s:drop=drop.log\n", false, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key,drop\n", false, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop,break\nnewgroup:*:%[1]s:doit\n", false, false},
+		{other, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", true, true},
+		// the last line that matches decides, also after a drop line
+		{good, other, good, "newgroup:%[2]s:%[1]s:drop\nnewgroup:*:%[1]s:doit\n", true, true},
+		{good, other, good, "newgroup:%[2]s:%[1]s:drop\nnewgroup:other@example.net:%[1]s:doit\n", false, true},
+		// a doit after drop in one line carries out: no drop line
+		{good, other, good, "newgroup:%[2]s:%[1]s:drop,doit\n", true, false},
 		{other, good, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=sender.log\n", true, false},
 		{named, "-", "Group Admin *", "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
 		// a verify- line that matches now is the last one: no signature, not made
@@ -125,23 +142,27 @@ func TestControlSenderPattern(t *testing.T) {
 			t.Errorf("%s: made %v, want %v", row, made, c.made)
 		}
 	}
-	b, _ := os.ReadFile(filepath.Join(s.Dir, "log", "sender.log"))
-	if n := strings.Count(string(b), "\n<< Control: newgroup "); n != 1 {
-		t.Errorf("%d messages in the log of the log line, want 1:\n%s", n, b)
+	for name, want := range map[string]int{"sender.log": 1, "drop.log": 3} {
+		b, _ := os.ReadFile(filepath.Join(s.Dir, "log", name))
+		if n := strings.Count(string(b), "\n<< Control: newgroup "); n != want {
+			t.Errorf("%d messages in %s, want %d:\n%s", n, name, want, b)
+		}
 	}
 }
 
 // TestControlSenderOtherTypes (D-398): an rmgroup line and a cancel line match the address of
-// Sender:, and no longer that of From: beside a Sender:.
+// Sender:, and no longer that of From: beside a Sender:. One with drop still matches From: too.
 func TestControlSenderOtherTypes(t *testing.T) {
-	const good, other = "allowed@example.org", "other@example.net"
+	const good, other, dropped = "allowed@example.org", "other@example.net", "dropped@example.com"
 	st, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", "e2e.bysender", "e2e.byfrom"},
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", "e2e.bysender", "e2e.byfrom", "e2e.dropped"},
 		Config: map[string]string{"readercanlock": "all"},
-		Files:  map[string]string{"dcontrol.ctl": "rmgroup:" + good + ":*:doit\ncancel:" + good + ":*:doit\n"}})
+		Files: map[string]string{"dcontrol.ctl": "rmgroup:" + good + ":*:doit\ncancel:" + good + ":*:doit\n" +
+			"rmgroup:*:e2e.dropped:doit\nrmgroup:" + good + ":e2e.dropped:drop\ncancel:" + dropped + ":*:drop\n"}})
 	feedReader(t, s, st, "e2e.test", senderArticle(t, "rmgroup e2e.byfrom", good, other))
 	feedReader(t, s, st, "e2e.test", senderArticle(t, "rmgroup e2e.bysender", other, "Admin <"+good+">"))
-	cgWant(t, s, "", []string{"e2e.byfrom"}, []string{"e2e.bysender"})
+	feedReader(t, s, st, "e2e.test", senderArticle(t, "rmgroup e2e.dropped", good, other))
+	cgWant(t, s, "", []string{"e2e.byfrom", "e2e.dropped"}, []string{"e2e.bysender"})
 
 	c := s.Reader(t)
 	defer c.ExpectCmd(205, "QUIT")
@@ -158,6 +179,8 @@ func TestControlSenderOtherTypes(t *testing.T) {
 	}{
 		{other, good, 423},
 		{good, other, 223},
+		{good, dropped, 223},
+		{dropped, good, 223},
 	} {
 		id, n := target()
 		c.ExpectCmd(223, "STAT %s", n)
