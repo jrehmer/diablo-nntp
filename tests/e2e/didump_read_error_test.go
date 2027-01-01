@@ -20,7 +20,8 @@ import (
 // READFAIL_PATH fails with EIO on its READFAIL_CALL-th call (counted over those descriptors
 // only) and every call after it, and appends a line to the file READFAIL_MARK when it does.
 // With READFAIL_EOF set such a call returns 0, as at the end of the file, instead of the error.
-// With READFAIL_SHORT set the second call gives 10 bytes only.
+// With READFAIL_SHORT set the second call gives 10 bytes only.  With READFAIL_ONCE set the calls
+// after the failing one are passed on again (the short second call is still short).
 // __read_chk is read() as a build with _FORTIFY_SOURCE calls it for a buffer of known size.
 const readFailSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
@@ -60,6 +61,8 @@ fail(int fd)
 	return 2;
     }
     if (++calls < atoi(at))
+	return 0;
+    if (calls > atoi(at) && getenv("READFAIL_ONCE") != NULL)
 	return 0;
     if (mark != NULL && (f = fopen(mark, "a")) != NULL) {
 	fprintf(f, "read %d of %s\n", calls, path);

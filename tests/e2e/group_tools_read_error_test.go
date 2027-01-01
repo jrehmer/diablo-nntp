@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -71,13 +72,20 @@ func TestDgrpctlMasscancelReadError(t *testing.T) {
 // TestDgrpctlOverviewReadError (D-351): dgrpctl masscancel took an over file whose header it
 // could not read for a bad one and re-initialized it: the overview of the group was lost.
 // Now the file is unchanged and the status is 1: when each read fails, and when one fails and
-// the next gives 10 bytes only. An empty over file and one shorter than a header are made
-// anew as before.
+// the next gives 10 bytes only, or when after those 10 bytes the file seems to end although
+// it holds a whole header. When the read after the 10 bytes gives the rest of the header, the
+// cancel is done, status 0. An empty over file and one shorter than a header are made anew as
+// before.
 func TestDgrpctlOverviewReadError(t *testing.T) {
 	if runtime.GOOS == "openbsd" {
 		t.Skip("the fault shim needs the path of a descriptor")
 	}
-	for name, short := range map[string][]string{"error": nil, "short read": {"READFAIL_SHORT=1"}} {
+	for name, env := range map[string][]string{
+		"error":              nil,
+		"short read":         {"READFAIL_SHORT=1"},
+		"short read, rest":   {"READFAIL_SHORT=1", "READFAIL_ONCE=1"},
+		"short read, no end": {"READFAIL_SHORT=1", "READFAIL_EOF=1"},
+	} {
 		t.Run(name, func(t *testing.T) {
 			so := preloadShim(t, "readfail", readFailSource)
 			s, id, over := overReaderSite(t)
@@ -87,10 +95,19 @@ func TestDgrpctlOverviewReadError(t *testing.T) {
 			}
 			mark := filepath.Join(s.Dir, "readfail.mark")
 			out, err := runWith(t, s, id+"\n", append([]string{"LD_PRELOAD=" + so,
-				"READFAIL_PATH=/" + filepath.Base(over), "READFAIL_CALL=1", "READFAIL_MARK=" + mark}, short...),
+				"READFAIL_PATH=/" + filepath.Base(over), "READFAIL_CALL=1", "READFAIL_MARK=" + mark}, env...),
 				"dgrpctl", "masscancel", "e2e.test")
-			if b, e := os.ReadFile(mark); e != nil || (short != nil) != strings.Contains(string(b), "short read") {
+			if b, e := os.ReadFile(mark); e != nil || (env != nil) != strings.Contains(string(b), "short read") {
 				t.Fatalf("the reads did not fail as wanted: %q\n%s", b, out)
+			}
+			if slices.Contains(env, "READFAIL_ONCE=1") {
+				after, _ := os.ReadFile(over)
+				if got := exitCode(t, out, err); got != 0 || !strings.Contains(out, ">> cancelled") ||
+					len(after) != len(before) || bytes.Equal(before, after) {
+					t.Errorf("exit status %d, %d bytes, were %d; want 0 and the cancel done:\n%s",
+						got, len(after), len(before), out)
+				}
+				return
 			}
 			if got := exitCode(t, out, err); got != 1 || !strings.Contains(out, "e2e.test: overview read failed: ") {
 				t.Errorf("exit status %d, want 1 and \"overview read failed\":\n%s", got, out)
