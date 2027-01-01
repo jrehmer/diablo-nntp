@@ -32,7 +32,7 @@ void NNListNewNews(Connection *conn);
 void NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const char *pat, int mode);
 
 void NNStartListOverviewRange(Connection *conn);
-static void StartListOverviewMsgId(Connection *conn);
+static void StartListOverviewMsgId(Connection *conn, const OverStorePoint *point);
 void NNListOverviewRange(Connection *conn);
 static int StartListOverviewRangeRun(Connection *conn);
 static int badRange(Connection *conn, const char *ran);
@@ -349,6 +349,8 @@ emptyRange(const char *group, artno_t beg, artno_t end)
 void
 NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const char *pat, int mode)
 {
+    OverStorePoint point;
+
     zfreeStr(&conn->co_MemPool, &conn->co_ListPat);
     zfreeStr(&conn->co_MemPool, &conn->co_ListHdrs);
     zfreeStr(&conn->co_MemPool, &conn->co_ListMsgId);
@@ -473,6 +475,9 @@ NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const ch
 	/* Try the bounded current-group overview lookup first. */
 	if (mid != NULL && strcmp(mid, "<>") != 0 && conn->co_GroupName != NULL)
 	    artNo = OverStoreFindMessageId(conn->co_GroupName, mid, READER_MSGID_SCAN);
+	/* Read it before the answer starts: it can be gone by now. */
+	if (artNo >= 0 && !OverStoreReadPoint(conn->co_GroupName, artNo, &point))
+	    artNo = -1;
 	if (StoreErrorReply(conn))
 	    return;
 	if (artNo < 0) {
@@ -537,7 +542,7 @@ NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const ch
     if (ran == NULL || ran[0] != '<')
 	NNStartListOverviewRange(conn);
     else
-	StartListOverviewMsgId(conn);
+	StartListOverviewMsgId(conn, &point);
 }
 
 void
@@ -719,26 +724,14 @@ ListOverviewRangeRun(Connection *conn)
 }
 
 static void
-StartListOverviewMsgId(Connection *conn)
+StartListOverviewMsgId(Connection *conn, const OverStorePoint *point)
 {
-    OverStorePoint point;
-
     /*
-     * The message-id was already resolved in NNStartListOverview, which set
-     * co_ListBegNo to the article and co_ListMsgId to the message-id (the
-     * first field of the output).  Fetch the record and output it.
+     * NNStartListOverview has resolved the message-id and read the record.
+     * It set co_ListBegNo to the article and co_ListMsgId to the message-id
+     * (the first field of the output).
      */
-    if (!OverStoreReadPoint(conn->co_GroupName, conn->co_ListBegNo, &point)) {
-	if (OverStoreFailed()) {
-	    NNTerminate(conn);
-	    return;
-	}
-	MBLogPrintf(conn, &conn->co_TMBuf, "430 No such article\r\n");
-	zfreeStr(&conn->co_MemPool, &conn->co_ListMsgId);
-	NNCommand(conn);
-	return;
-    }
-    OutputOverview(conn, point.header, point.headerLen, point.articleSize, point.lines);
+    OutputOverview(conn, point->header, point->headerLen, point->articleSize, point->lines);
     /* only this list uses it: no later list may print it as its index */
     zfreeStr(&conn->co_MemPool, &conn->co_ListMsgId);
     FinishOverviewDotNewline(conn);

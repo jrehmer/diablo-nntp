@@ -1,0 +1,3 @@
+- dreaderd: a post with no group in `Newsgroups` or with an empty `From` gets 441 (D-770).
+- dreaderd: `ignoreauthinfo` counts only from the access line that applies (D-771).
+- dreaderd: `OVER` and `HDR` by Message-ID answer 430 before the list, not inside it, when the article was just removed (D-772).
