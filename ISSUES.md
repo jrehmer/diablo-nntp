@@ -4055,7 +4055,7 @@ Test: `TestPlockCommandNotRun` (`tests/e2e/utility_test.go`).
 ### D-727 diablo-ctl does not say that the downtime was not checked
 With `DIABLO_MAX_DOWNTIME`, `diablo-ctl` looks at the age of the activity log after an unclean shutdown (`samples/adm/diablo-ctl:643` at main d89f4fc52). When the log was not there, the check passed without a word: after a rotation, and always with `path_artlog NONE` or `path_drincominglog NONE`, the default.
 Triggering input: `DIABLO_MAX_DOWNTIME` set, a daemon that died, and no log of that name. Who: the admin. Effect: the daemon starts after a long downtime, though the admin asked for a stop there. Crash: none. Effort: S.
-Fixed (this PR): the newest rotated copy counts, and without any log a note says that nothing was checked. A copy that `samples/adm/rot` compresses keeps the time of the log.
+Fixed (this PR): the newest rotated copy counts, and without any log a note says that nothing was checked. A copy that `samples/adm/rot` compresses keeps the time of the log. When `daily.atrim` goes on rotating while the daemon is down, the last copy goes with the sixth rotation; then only the note is left, and the daemon starts.
 Tests: `TestDiabloCtlChecks` (`tests/e2e/ctl_check_test.go`), `TestAdmRotCompressMode` (`tests/e2e/adm_rot_compress_test.go`).
 
 ### D-728 dumphist can keep a dead history as the snapshot

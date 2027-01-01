@@ -63,6 +63,7 @@ main(int ac, char **av)
 		exit(1);
 	    }
 	    printf("waiting on lock %s\n", av[i]);
+	    fflush(stdout);	/* it can be a long wait */
 	    if (xflock(fd, type) < 0) {
 		perror("plock, flock");
 		exit(1);

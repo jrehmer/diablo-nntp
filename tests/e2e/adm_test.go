@@ -369,12 +369,15 @@ func TestAdmWeeklyReaderWaits(t *testing.T) {
 		_, err := os.Stat(held)
 		return err == nil
 	})
-	// plock buffers its "waiting on lock" line, so give the script time to get there
+	// give the script time to get to plock
 	timer := time.AfterFunc(3*time.Second, func() { _ = os.WriteFile(release, nil, 0o644) })
 	defer timer.Stop()
 	out, code := runAdmStatus(t, s, bin, "weekly.reader")
 	if code != 0 {
 		t.Errorf("weekly.reader while the lock is held: exit %d\n%s", code, out)
+	}
+	if !strings.Contains(out, "waiting on lock") {
+		t.Errorf("weekly.reader did not wait for the lock\n%s", out)
 	}
 	if _, err := os.Stat(mark); err != nil {
 		t.Errorf("dexpireover did not run\n%s", out)
