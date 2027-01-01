@@ -17,6 +17,7 @@ void PrintCancelList(void);
 
 typedef struct HistoryList {
     History h;
+    History old;		/* of rewriteFile(): h replaces this one */
     struct HistoryList *nextent;
     struct HistoryList *nextspool;
     struct HistoryList *nextdir;
@@ -29,6 +30,7 @@ int HistoryCancel = 0;
 int ReaderCancel = 0;
 int SpoolCancel = 0;
 HistoryList *CancelList = NULL;
+static void rewriteLocked(HistoryList *hl_file);
 int CancelCount = 0;
 int HistoryFailed = 0;	/* a history update failed: exit 1 */
 int SpoolFailed = 0;	/* a spool operation failed: exit 1 */
@@ -495,16 +497,23 @@ InflateArticle(int fd, char *fname, off_t offset, const SpoolArtHdr *ah, int *ar
 /*
  * Store the history entries queued by rewriteFile() if the rewritten spool
  * file was installed. Otherwise drop them, so that the history keeps the
- * offsets of the old spool file. Frees the queue.
+ * offsets of the old spool file. An entry that names another copy of the
+ * article by now stays as it is. Frees the queue.
  */
 static void
 HistoryStoreQueue(HistoryList *pl, int installed)
 {
     HistoryList *next;
+    int r;
 
     for (; pl != NULL; pl = next) {
 	next = pl->nextent;
-	if (installed && HistoryStore(&pl->h, NULL) < 0) {
+	r = installed ? HistoryStore(&pl->h, &pl->old) : 0;
+	if (installed && r == 0) {	/* or marked expired meanwhile */
+	    pl->old.exp ^= EXPF_EXPIRED;
+	    r = HistoryStore(&pl->h, &pl->old);
+	}
+	if (r < 0) {
 	    fprintf(stderr, "Unable to store the history entry %08x.%08x: %s\n",
 		pl->h.hv.h1, pl->h.hv.h2, strerror(errno));
 	    HistoryFailed = 1;
@@ -534,8 +543,24 @@ StillOurs(int fd, const char *path)
     return(1);
 }
 
+/*
+ * Wait for a dhisexpire before anything is opened or made, not between the
+ * rename and the history entries: they would have the old offsets meanwhile.
+ */
 void
 rewriteFile(HistoryList *hl_file)
+{
+    if (ForReal && HistoryLockUpdates() < 0) {
+	fprintf(stderr, "Unable to lock the history: %s\n", strerror(errno));
+	SpoolFailed = 1;
+	return;
+    }
+    rewriteLocked(hl_file);
+    HistoryUnlockUpdates();
+}
+
+static void
+rewriteLocked(HistoryList *hl_file)
 {
     int oldf;
     int newf = -1;
@@ -549,6 +574,7 @@ rewriteFile(HistoryList *hl_file)
     size_t dirlen;
     HistoryList *hl;
     History h;
+    History old = { 0 };
     int copyArt;
     char *msgid;
     int artSize;
@@ -701,11 +727,17 @@ again:
 	    break;
 	hv = msgidhash(msgid);
 
-	/* Select the requested articles in this spool file. */
+	/*
+	 * Select the requested articles in this spool file, by their place
+	 * too: the same article can have come again behind the old copy.
+	 */
 	copyArt = 1;
 	for (hl = hl_file; hl != NULL; hl = hl->nextent) {
-	    if (hl->h.hv.h1 == hv.h1 && hl->h.hv.h2 == hv.h2)
+	    if (hl->h.hv.h1 == hv.h1 && hl->h.hv.h2 == hv.h2 &&
+						(off_t)hl->h.boffset == filepos) {
 		copyArt = 0;
+		old = hl->h;
+	    }
 	}
 	if (copyArt) {
 	    /*
@@ -761,11 +793,8 @@ again:
 	    }
 	    filepos += recLen;
 	} else {
-	    if (HistoryLookup(msgid, &h) != 0) {
-		fprintf(stderr, "Cannot find %s in history - leaving %s unchanged\n",
-							msgid, opath);
-		break;
-	    }
+	    /* dhisexpire can have dropped the entry since: the article goes too */
+	    h = old;
 	    printf("Skipped article at offset %lld in old, currently at %d in new\n",
 					(long long)filepos, h.boffset);
 	    filepos += recLen;
@@ -784,6 +813,7 @@ again:
 	    }
 	    bzero(pl, sizeof(HistoryList));
 	    pl->h = h;
+	    pl->old = old;
 	    pl->nextent = pend;
 	    pend = pl;
 	}

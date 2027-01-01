@@ -380,6 +380,7 @@ typedef struct HistHead {
 #define HLIVEMAGIC(hh)	(((hh)->version >= 3) ? HMAGIC3 : HMAGIC)
 #define HDEADMAGIC	((uint32)0xDEADF5E6)
 #define HDEADLOCK	8	/* dhisexpire locks bytes 8-11 while it is dead */
+#define HUPDLOCK	12	/* bytes 12-15: HistoryLockUpdates() */
 /*
  * Version 3 is version 2 with msgidHash set: its entries are hashed with
  * that msgidhash method.  It has its own magic, HMAGIC3, so that every

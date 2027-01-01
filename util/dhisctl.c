@@ -232,9 +232,15 @@ DoEntry(char *msgid)
 	fprintf(stderr, "Invalid msgid/hash: %s\n", msgid);
 	exit(1);
     }
+    /* wait for a dhisexpire here, not with an old copy of the record */
+    if ((ExpireArt || UnExpireArt) && HistoryLockUpdates() < 0) {
+	fprintf(stderr, "Unable to lock the history: %s\n", strerror(errno));
+	exit(1);
+    }
     pos = HistoryPosLookupByHash(hv, &h);
     if (pos == -1) {
 	fprintf(stderr, "History lookup failed for %s\n", msgid);
+	HistoryUnlockUpdates();
 	return;
     }
     if (FixEntry(&h, msgid) && ForReal && HistoryStoreExp(&h, (HistIndex)pos) < 0) {
@@ -242,6 +248,7 @@ DoEntry(char *msgid)
 						msgid, strerror(errno));
 	exit(1);
     }
+    HistoryUnlockUpdates();
 }
 
 void

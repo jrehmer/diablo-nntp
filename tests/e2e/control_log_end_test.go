@@ -37,8 +37,12 @@ func ctlEndWant(t *testing.T, log string, failed, nothing bool) {
 		}
 	}
 	t.Logf("end of the control log: %s", end)
-	if got := strings.HasSuffix(end, ">> processing failed"); got != failed || end == "" {
-		t.Errorf("the control log ends with %q, want failed=%v:\n%s", end, failed, log)
+	want := ">> processing completed ok"
+	if failed {
+		want = ">> processing failed"
+	}
+	if !strings.HasSuffix(end, want) {
+		t.Errorf("the control log ends with %q, want %q:\n%s", end, want, log)
 	}
 	if got := strings.Contains(log, ctlNothingDone); got != nothing {
 		t.Errorf("%q in the control log: %v, want %v:\n%s", ctlNothingDone, got, nothing, log)

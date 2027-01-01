@@ -364,7 +364,7 @@ func TestDhisexpireTrialLinkCheckFails(t *testing.T) {
 }
 
 // TestDhisexpireTrialLinkTwoRuns (D-577): a dhisexpire -a is held just before or after its trial link,
-// and another one that makes no backup (-o 0) puts its new history in place. Expected: the held run
+// and another history is put in place, as by one of before D-269 that makes no backup (-o 0). Expected: the held run
 // ends with exit status 1, as the history was replaced, and the trial link is gone. The first
 // case fails at #694: the link stayed, and with it later the whole history of the other run. 7.0-REL
 // removes the link.
@@ -384,7 +384,23 @@ func TestDhisexpireTrialLinkTwoRuns(t *testing.T) {
 			testkit.WaitFor(t, 60*time.Second, "dhisexpire to reach the trial link", func() bool {
 				return fileExists(filepath.Join(hold, "reached"))
 			})
-			s.Run(t, "dhisexpire", "-a", "-o", "0", hist, hist+".b")
+			// as a dhisexpire of before D-269 does it, which does not wait for the held one
+			b, err := os.ReadFile(hist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(hist+".b", b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			old, err := os.OpenFile(keep, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			setMagic(t, old, 0xDEADF5E6)
+			old.Close()
+			if err := os.Rename(hist+".b", hist); err != nil {
+				t.Fatal(err)
+			}
 			other, err := os.Stat(hist)
 			if err != nil {
 				t.Fatal(err)
