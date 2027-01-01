@@ -231,8 +231,8 @@ command, a missing name, an illegal group name, flag or field, a new group
 that is not created or added, a group that \fBgroupinfo\fR, \fBadjust\fR or
 \fBmasscancel\fR does not find, a list that \fBcheckgroups\fR cannot
 open or read, or an error on a file.
-For \fBmasscancel\fR, an input line that is not a message-id also gives
-status 1.  An empty line does not.
+For \fBmasscancel\fR, an input line that does not start with '<' and end
+with '>' also gives status 1.  An empty line does not.
 .PP
 The status is 0 when there was nothing to do or nothing to show, also for
 \fBrmgroup\fR of a group that does not exist.
