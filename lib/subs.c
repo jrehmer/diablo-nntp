@@ -50,6 +50,7 @@ Prototype int MakeGroupDirectory(char *path);
 Prototype char *strdupfree(char **st, char *val, char *empty);
 Prototype char *safestr(char *st, char *noval);
 Prototype int WriteAll(int fd, const void *buf, size_t bytes);
+Prototype ssize_t ReadStart(int fd, void *buf, size_t len, struct stat *st);
 Prototype void WriteBestEffort(int fd, const void *buf, size_t bytes);
 Prototype void NiceBestEffort(int inc);
 Prototype int enabled(char *st);
@@ -1639,6 +1640,41 @@ WriteAll(int fd, const void *buf, size_t bytes)
 	bytes -= n;
     }
     return(0);
+}
+
+/*
+ * ReadStart() - read the first len bytes of the file fd into buf, and its
+ *		 fstat() into *st.  A read can give less than was asked for:
+ *		 read on.
+ *
+ *	Returns len, or less when the file is shorter than that, or -1 and
+ *	errno when it cannot be read.  A file that is long enough by its size
+ *	but gives less cannot be read either (EIO): a caller that makes a
+ *	short file anew must leave it alone.
+ */
+ssize_t
+ReadStart(int fd, void *buf, size_t len, struct stat *st)
+{
+    size_t got = 0;
+
+    if (fstat(fd, st) < 0 || lseek(fd, 0L, SEEK_SET) < 0)
+	return(-1);
+    while (got < len) {
+	ssize_t n = read(fd, (char *)buf + got, len - got);
+
+	if (n < 0 && errno == EINTR)
+	    continue;
+	if (n < 0)
+	    return(-1);
+	if (n == 0)
+	    break;
+	got += n;
+    }
+    if (got < len && st->st_size >= (off_t)len) {
+	errno = EIO;
+	return(-1);
+    }
+    return(got);
 }
 
 /*

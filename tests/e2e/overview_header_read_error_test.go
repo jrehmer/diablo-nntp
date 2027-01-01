@@ -18,7 +18,9 @@ import (
 //
 //	read	each read()
 //	once	the first read() of the process
-//	short	each read() gives 10 bytes only
+//	short	each read() gives 10 bytes only, so the header comes in parts
+//	part	a read() from the start fails or gives 10 bytes only, in turns; the next one fails
+//	end	a read() from the start gives 10 bytes only, the next one the end of the file
 //	lseek	each lseek(), and the read() before it gives 10 bytes only
 //	fstat	each fstat()
 //	fstat2	the fstat() after a read(), which gives 10 bytes only
@@ -73,6 +75,18 @@ read(int fd, void *buf, size_t len)
     if (strcmp(call, "read") == 0 || (strcmp(call, "once") == 0 && calls++ == 0)) {
 	errno = EIO;
 	return -1;
+    }
+    if (strcmp(call, "part") == 0 || strcmp(call, "end") == 0) {
+	int start = ((off_t (*)(int, off_t, int))dlsym(RTLD_NEXT, "lseek"))(fd, 0, SEEK_CUR) == 0;
+
+	if (!start && strcmp(call, "end") == 0)
+	    return 0;
+	cut = start && !cut;
+	if (!start || (cut && strcmp(call, "part") == 0)) {
+	    errno = EIO;
+	    return -1;
+	}
+	len = len > 10 ? 10 : len;
     }
     if (len > 10 && (strcmp(call, "short") == 0 ||
 	((strcmp(call, "lseek") == 0 || strcmp(call, "fstat2") == 0) && !cut))) {
@@ -149,10 +163,11 @@ func overHeadSite(t *testing.T) (s *Site, st *fakeserver.Store, ids []string, ov
 // failed fstat() made it try again without end. Now the file stays as it is, the log has the reason,
 // and the group is answered as one whose index cannot be opened: no articles, and 400 for a new one
 // from the feed, which is offered again later and then gets the next number. When the disk works again
-// the group is there, without a restart. One failed read alone does no harm: the header is read twice.
+// the group is there, without a restart. One failed read alone (once) does no harm, as the header is
+// read twice, nor does a header that comes in parts (short).
 func TestReaderOverviewHeaderReadError(t *testing.T) {
 	so := overHeadFailShim(t)
-	for _, call := range []string{"read", "once", "short", "lseek", "fstat", "fstat2"} {
+	for _, call := range []string{"read", "once", "short", "part", "end", "lseek", "fstat", "fstat2"} {
 		t.Run(call, func(t *testing.T) {
 			s, st, ids, over := overHeadSite(t)
 			before, err := os.ReadFile(over)
@@ -178,7 +193,7 @@ func TestReaderOverviewHeaderReadError(t *testing.T) {
 			}
 			id := msgID(t)
 			art := newArticle(id, "e2e.test", "arrives", "body")
-			if call != "once" {
+			if call != "once" && call != "short" {
 				if l := list(); len(l) != 0 {
 					t.Errorf("OVER: %q, want no articles while the index cannot be read", l)
 				}
@@ -243,7 +258,7 @@ func TestReaderOverviewHeaderCut(t *testing.T) {
 // why, goes on with the next line, and the index stays as it is; later the cancel works.
 func TestDcancelOverviewHeaderReadError(t *testing.T) {
 	so := overHeadFailShim(t)
-	for _, call := range []string{"read", "once", "short", "lseek", "fstat", "fstat2"} {
+	for _, call := range []string{"read", "once", "short", "part", "end", "lseek", "fstat", "fstat2"} {
 		t.Run(call, func(t *testing.T) {
 			s, _, over := overReaderSite(t)
 			before, err := os.ReadFile(over)
@@ -271,7 +286,8 @@ func TestDcancelOverviewHeaderReadError(t *testing.T) {
 				t.Errorf("dcancel -r: %v", err)
 			}
 			want := []string{"e2e.test: overview read failed: ", "Unable to cancel 1 in e2e.test", "1 in e2e.other cancelled"}
-			if call == "once" {
+			harmless := call == "once" || call == "short"
+			if harmless {
 				want = []string{"1 in e2e.test cancelled", "1 in e2e.other cancelled"}
 			}
 			for _, w := range want {
@@ -279,7 +295,7 @@ func TestDcancelOverviewHeaderReadError(t *testing.T) {
 					t.Errorf("no %q in the output of dcancel -r:\n%s", w, out)
 				}
 			}
-			if call == "once" {
+			if harmless {
 				return
 			}
 			if after, _ := os.ReadFile(over); !bytes.Equal(before, after) {
