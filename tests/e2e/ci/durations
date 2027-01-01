@@ -1768,6 +1768,8 @@ TestCheckgroupsMaxcheckgroupsLeftover 0.02
 TestControlCRLFBlankLineIndentedBody 0.24
 TestControlLogEndCheckgroups 0.54
 TestControlLogEndMail 1.12
+TestControlLogEndNothingDone 0.32
+TestControlLogEndNothingDoneMail 0.56
 TestControlLogEndOthers 0.29
 TestControlLogEndSigned 0.10
 TestControlLongHeaderLine 0.13
