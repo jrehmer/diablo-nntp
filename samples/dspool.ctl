@@ -58,6 +58,11 @@
 #	       Give the size as a whole number with a unit: k (KB),
 #	       m (MB), g (GB) or t (TB), for example 500m or 1g.
 #	       A number without a unit is in KB.
+#	       The datasets of a ZFS pool share the free space of
+#	       the pool.  On such a dataset, minfree means the free
+#	       space of the whole pool.  If the dataset has a quota
+#	       and less is left of it, minfree means what is left
+#	       of the quota.
 #   minfreefiles  : Specify how many files (inodes) need to be free on
 #	       this spool object. WARNING: If some other software is
 #	       using the spool, be careful it doesn't suddenly create
