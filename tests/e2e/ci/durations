@@ -172,6 +172,10 @@ TestControlHeaderOwnership 0.13
 TestControlLogRuleReopenFailure 0.08
 TestControlMailRuleTempFile 0.59
 TestControlMessageAge 0.47
+TestControlSenderMail 0.20
+TestControlSenderOtherTypes 0.16
+TestControlSenderPattern 0.23
+TestControlSenderSigned 0.99
 TestControlWithoutFromNoFdLeak 1.59
 TestCtypeHighByteInCacheHeader 0.06
 TestCtypeHighByteInGroupDesc 0.01
