@@ -61,7 +61,8 @@ func dreaderdTime32(t *testing.T) bool {
 // A group is listed when its creation time is after the date. "cached": one
 // dreaderd builds the creation-time cache with the first query and answers the
 // others from it. "file": the active file changes before each query, so each one
-// reads the file again. "east": as "cached", with the server in UTC+14.
+// reads the file again. "east" and "west": as "cached", with the server in UTC+14 and
+// UTC-6.
 //
 // With a 32-bit time_t a date after 2038-01-19 03:14:07 is taken as that time.
 func TestNewgroupsAfter2038(t *testing.T) {
@@ -95,16 +96,21 @@ func TestNewgroupsAfter2038(t *testing.T) {
 		{"21060207 062816", nil},
 		{"99991231 235959", nil},
 		{"19990101 000000", all},
+		// one second before the smallest 32-bit time: every group
+		{"19011213 204551", append([]string{bump}, all...)},
 	}
 	time32 := dreaderdTime32(t)
-	for _, mode := range []string{"cached", "file", "east"} {
+	for _, mode := range []string{"cached", "file", "east", "west"} {
 		t.Run(mode, func(t *testing.T) {
 			_, spool := spoolStore(t)
 			s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true,
 				Groups: []string{y2000, last, first, y2100, end, bump}})
 			tz := "TZ=UTC0"
-			if mode == "east" {
+			switch mode {
+			case "east":
 				tz = "TZ=XXX-14"
+			case "west":
+				tz = "TZ=XXX6"
 			}
 			s.Env = append(s.Env, tz)
 			db := filepath.Join(s.Dir, "dactive.kp")
@@ -140,5 +146,30 @@ func TestNewgroupsAfter2038(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// NEWNEWS reads its date as NEWGROUPS does: a date after 2038 lists no article that
+// arrived before it, also where time_t has 32 bits.
+func TestNewnewsAfter2038(t *testing.T) {
+	st, spool := spoolStore(t)
+	access := strings.Replace(DefaultReaderAccess, "readerdef rp\n", "readerdef rp\n    allownewnews yes\n", 1)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access})
+	id := msgID(t)
+	feedReader(t, s, st, "e2e.test", newArticle(id, "e2e.test", "after 2038", "body"))
+	c := s.Reader(t)
+	defer c.ExpectCmd(205, "QUIT")
+	for _, q := range []struct {
+		date string
+		want []string
+	}{
+		{"20000101 000000", []string{id}},
+		{"20380119 031408", nil},
+		{"21000101 000000", nil},
+	} {
+		c.ExpectCmd(230, "NEWNEWS e2e.test %s GMT", q.date)
+		if got := c.ReadDotLines(); !slices.Equal(got, q.want) {
+			t.Errorf("NEWNEWS %s GMT: %q, want %q", q.date, got, q.want)
+		}
 	}
 }

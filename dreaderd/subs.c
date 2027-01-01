@@ -296,35 +296,30 @@ SetTimeRestrict(TimeRestrict *tr, const char *yymmdd, const char *hhmmss, const 
 	}
     }
 
-    tmv.tm_isdst = -1;
-
-    t = mktime(&tmv);
-
-    /*
-     * mktime() gives -1 for a date it cannot express, with a 32-bit time_t
-     * one after 2038-01-19: take the largest time_t.  -1 is also a real
-     * time, but only of a date in 1969 or 1970.
-     */
-    if (t == (time_t)-1 && tmv.tm_year > 70) {
-	tr->tr_Time = tmax;
-	return(0);
-    }
-
-    /*
-     * don't use localtime, use gmt.  Figure out the GMT offset.
-     */
-
     if (gmt && strcasecmp(gmt, "GMT") == 0) {
-        struct tm lt = *localtime(&t);
-        struct tm gt = *gmtime(&t);
-        int dt =
-            (lt.tm_sec + lt.tm_min * 60 + lt.tm_hour * (60 * 60)) -
-            (gt.tm_sec + gt.tm_min * 60 + gt.tm_hour * (60 * 60));
-        if (lt.tm_year != gt.tm_year)
-            dt += (lt.tm_year > gt.tm_year) ? 24 * 60 * 60 : -24 * 60 * 60;
-        else if (lt.tm_yday != gt.tm_yday)
-            dt += (lt.tm_yday > gt.tm_yday) ? 24 * 60 * 60 : -24 * 60 * 60;
-        t = (dt > 0 && t > tmax - dt) ? tmax : t + dt;	/* no overflow */
+	/*
+	 * A GMT date: count the seconds since 1970 from the date itself,
+	 * with no local time in between, then limit them to what time_t
+	 * holds.  The year is counted from March, so that 29 February is
+	 * its last day.  Second 60 is the next second.
+	 */
+	int y = tmv.tm_year + 1900 - (tmv.tm_mon < 2);
+	long long s = 365LL * y + y / 4 - y / 100 + y / 400 +
+	    (153 * ((tmv.tm_mon + 10) % 12) + 2) / 5 + tmv.tm_mday - 1 - 719468;
+
+	s = s * 86400 + tmv.tm_hour * 3600 + tmv.tm_min * 60 + tmv.tm_sec;
+	t = s > tmax ? tmax : s < -tmax - 1 ? -tmax - 1 : (time_t)s;
+    } else {
+	tmv.tm_isdst = -1;
+	t = mktime(&tmv);
+
+	/*
+	 * With a 32-bit time_t mktime() gives -1 for a date after
+	 * 2038-01-19, which it cannot express: take the largest time_t.
+	 * Any other -1 is left as it is.
+	 */
+	if (sizeof(time_t) == 4 && t == (time_t)-1 && tmv.tm_year >= 138)
+	    t = tmax;
     }
     tr->tr_Time = t;
     return(0);
