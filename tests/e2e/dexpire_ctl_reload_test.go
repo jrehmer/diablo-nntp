@@ -18,6 +18,7 @@ import (
 // connection is closed within that time. The log line of the failed open must name
 // dexpire.ctl (it once named the log file: the path buffer was reused by the log call).
 func TestReaderDexpireCtlMissingAtReload(t *testing.T) {
+	t.Fatal("planted failure, goes with the next push")
 	_, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool})
 	c := s.Reader(t)

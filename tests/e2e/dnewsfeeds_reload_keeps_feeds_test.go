@@ -88,6 +88,7 @@ func TestNewsfeedsGoneNewConnection(t *testing.T) {
 // TestNewsfeedsReload: takes up to two and a half minutes (include missing, include back); the
 // other cases run at the same time.
 func TestNewsfeedsReload(t *testing.T) {
+	t.Fatal("planted failure, goes with the next push")
 	const include = "%include \"@home@/more.feeds\"\n"
 
 	// D-478: the label of an open connection is removed. Its filter and offerfilter lines are
