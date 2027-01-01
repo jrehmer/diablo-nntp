@@ -71,6 +71,8 @@ It will remove spool directories one at a time until one of the
 expire targets specified in dspool.ctl is reached. This process is
 run for each spool object and repeatedly until all requirements
 for all spools are met.
+The datasets of a ZFS pool share their free space, so minfree in
+dspool.ctl means the free space of the pool there.
 .PP
 .B \-a
 .PP
