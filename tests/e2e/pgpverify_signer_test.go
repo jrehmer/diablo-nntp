@@ -54,6 +54,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -753,8 +754,9 @@ func sigGenKey(t *testing.T, k *nocemKeys, uid string) string {
 
 // sigGenNewgroup returns a newgroup for sig.new signed with the key fpr of k's GnuPG home the
 // way signcontrol does: a detached signature of the X-Signed-Headers line, the signed headers and
-// the body, in an X-PGP-Sig header. tag makes the Message-ID unique.
-func sigGenNewgroup(t *testing.T, k *nocemKeys, fpr, tag string) []string {
+// the body, in an X-PGP-Sig header. tag makes the Message-ID unique. The headers named in
+// unlisted are in the article, but not signed.
+func sigGenNewgroup(t *testing.T, k *nocemKeys, fpr, tag string, unlisted ...string) []string {
 	t.Helper()
 	from := "Generated Key <control@gen.example>"
 	signed := [][2]string{
@@ -766,8 +768,12 @@ func sigGenNewgroup(t *testing.T, k *nocemKeys, fpr, tag string) []string {
 		{"Sender", from},
 	}
 	body := []string{"For your newsgroups file:", "sig.new\tA new group."}
-	var names, headers []string
+	var names, headers, others []string
 	for _, h := range signed {
+		if slices.Contains(unlisted, h[0]) {
+			others = append(others, h[0]+": "+h[1])
+			continue
+		}
 		names = append(names, h[0])
 		headers = append(headers, h[0]+": "+h[1])
 	}
@@ -796,6 +802,7 @@ func sigGenNewgroup(t *testing.T, k *nocemKeys, fpr, tag string) []string {
 		t.Fatalf("gpg --detach-sign --armor: no signature in\n%s", out)
 	}
 	art := append([]string{"Path: example.invalid!not-for-mail", "Newsgroups: e2e.test"}, headers...)
+	art = append(art, others...)
 	art = append(append(append(art, "X-PGP-Sig: GnuPG2 "+list), sig...), "")
 	return append(art, body...)
 }
