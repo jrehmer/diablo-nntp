@@ -643,7 +643,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-764](#d-764-dexpireover-can-miss-groups-while-it-renames-files-in-the-directory-that-it-reads) | Medium | dexpireover can miss groups while it renames files in the directory that it reads | fixed (this PR) |
 | [D-765](#d-765-dhisctl--e-can-put-back-an-old-spool-number) | Low | dhisctl -e can put back an old spool number | open |
 | [D-766](#d-766-the-control-log-says-ok-after-a-newgroup-or-rmgroup-that-did-nothing) | Low | The control log says ok after a newgroup or rmgroup that did nothing | open |
-| [D-767](#d-767-history-record-numbers) | Medium | History record numbers | fixed (this PR) |
+| [D-767](#d-767-a-history-takes-no-more-than-4294967294-records) | Medium | A history takes no more than 4,294,967,294 records | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
 | [D-730](#d-730-a-diablohosts-that-cannot-be-read-empties-the-host-cache-of-its-hosts) | Low | A diablo.hosts that cannot be read empties the host cache of its hosts | fixed (this PR) |
@@ -3874,9 +3874,9 @@ Plan: change only the flag, under the lock, as `HistoryExpire()` does.
 Triggering input: such a control message that a `doit` or `verify-` line of `dcontrol.ctl` carries out. Who: the admin who reads the log. Effect: the last line looks as if a group had been made or removed. No group changes. Crash: none. Effort: S.
 Plan: return an error for an invalid or too long name, so that the log ends with ">> processing failed"; for an rmgroup, write that the group does not exist.
 
-### D-767 History record numbers
-After 4,294,967,294 records, a feeder with a version 2 or 3 history refuses new articles until the history is rebuilt with fewer records (D-204). No crash.
-Fixed (this PR): `historyindex 64` selects 64-bit record numbers for new files. The default stays 32. Use `dhisexpire -a` to convert a live history.
+### D-767 A history takes no more than 4,294,967,294 records
+The record numbers of a history file had 32 bits (`HistIndex`, `lib/defs.h:479` at main b9288962d). Since D-204 a full history refuses every new article (436, 431) until it is rebuilt with fewer records. Who: every peer of a site with so many records: 300 million a day and `remember 14` make 4.2 billion. Crash: none. Effect: no new articles. Conditions: a large site. Effort: L.
+Fixed (this PR): `historyindex 64` gives a new history 64-bit record numbers (version 4 of the file: 32 octets for a record, 8 for a hash slot). The default stays 32. All programs read and write both. `dhisexpire -a` converts a history while diablo runs, in both directions; on the way back it ends with an error, and the old file stays in use, when the records do not fit. Programs from before this change refuse a version 4 file. Tests: `TestHistoryIndexLayout`, `TestHistory64*`, `TestHistoryRecordShortRead`.
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
 `dsyncgroups` reads the local groups first, then the lists of the remote host, and then writes. NE and NX were written with the numbers of the first step (`util/dsyncgroups.c:993` and `:1001` at main d89f4fc52), also with `-NX` and `-XX`, which only go up. Articles that came in meanwhile were hidden from readers for a while, or their numbers were given out twice. A group that was removed meanwhile was made again with a part of its fields.

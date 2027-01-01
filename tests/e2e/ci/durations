@@ -988,6 +988,7 @@ TestHistoryFastModeRefusedWhileOpen 0.07
 TestHistoryFirstOpenDuringDhisexpire 2.05
 TestHistoryFirstOpenOfDeadHistory 9.06
 TestHistoryFullRefused 0.07
+TestHistory64Overview 10
 TestHistoryLookupBadChainIsMiss 2.30
 TestHistoryOpenBadHeaderSizes 0.05
 TestHistoryOpenDuringDhisexpireFailure 3.17
