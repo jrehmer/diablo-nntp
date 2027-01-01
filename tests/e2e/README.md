@@ -102,6 +102,7 @@ sharing: they contain system/process names and test-site log contents.
 | `TestHistoryIndexLayout` | diload, didump | D-767: compare every byte of a two-entry chain for both index widths and both Message-ID hash methods |
 | `TestHistory64Sparse` | diablo, dcancel, dhisctl, dilookup, didump, diload | D-767: add, refuse a duplicate, cancel, unexpire and follow a link above 2^32 in a sparse file |
 | `TestHistory64Live` | diablo, dhisexpire | D-767: keep one feed open across conversion to version 4 and back for each hash method |
+| `TestHistory64Overview` | diablo, dnewslink, dreaderd, dhisexpire, dcancel, dhisctl, dexpire, dexpireover | D-767: while articles come in, the history changes to version 4 and back; each article is once in OVER and HDR of a reader, and ARTICLE gives its body; the same after `dcancel -h` and `dhisctl -u`; then `dexpire -o` and `dexpireover -o` take out exactly the listed articles |
 | `TestHistory64Bench` | dhisbench | D-767: add and look up on a version 4 scratch history |
 | `TestHistory64DowngradeFull` | diablo, dhisexpire | D-767: a full version 2 or 3 destination leaves the same version 4 history in use for old and new articles |
 | `TestHistory64Publication` | diload, dilookup | D-767: the previous chain stays visible across the 2^32 boundary, even with short slot writes |
