@@ -3882,9 +3882,9 @@ Fixed (this PR): it unpacks in memory, as the reader does, and uses no file in `
 Test: `TestDexpireoverRewriteFullTemp` (`tests/e2e/dexpireover_rewrite_source_test.go`), Linux only.
 
 ### D-774 dexpireover -R drops the records of a data file over 2 GB
-The index has 32 bits for the place of a record in its data file (D-251), and `RewriteData()` (`util/dexpireover.c`) kept the size of the file in an `int` as well. For a file over 2 GB it was negative, each record looked as if it was outside the file, and after that the file was removed.
+The index has 32 bits for the place of a record in its data file (D-251), and `RewriteData()` (`util/dexpireover.c`) kept the size of the file in an `int` as well. For a file from 2 to 4 GB it was negative, each record looked as if it was outside the file, and after that the file was removed. Over 4 GB the number was too small.
 Triggering input: `dexpireover -R` and a data file over 2 GB. Who: the admin's cron job. Crash: none. Effect: all articles of this file are gone from the overview, also those below 2 GB that could be read until then. Conditions: a data file holds the overview of 256 articles by default, and a record has at most 512 KB, so this needs an `e` in `dexpire.ctl` of 4096 or more, and very large headers. Found in go-while's security review.
-Fixed (this PR): the group is left as it is, with a message and exit status 1.
+Fixed (this PR): the data files of this group are not rewritten, with a message and exit status 1. Its index is expired and resized as usual. The file goes when all its articles have expired.
 Test: `TestDexpireoverRewriteLargeData` (`tests/e2e/dexpireover_rewrite_source_test.go`).
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran

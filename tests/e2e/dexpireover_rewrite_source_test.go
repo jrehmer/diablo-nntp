@@ -13,7 +13,7 @@ import (
 
 // TestDexpireoverRewriteLargeData (D-774): the index has 32 bits for the place of a record in its
 // data file (D-251). dexpireover -R took the size of a larger file for a negative number, found
-// no record in it and removed the file. The group stays as it is now, with exit status 1.
+// no record in it and removed the file. Its data files are left alone now, with exit status 1.
 func TestDexpireoverRewriteLargeData(t *testing.T) {
 	s, home, rec, _ := rewriteFixture(t)
 	data := filepath.Join(home, "e2e", "d.0.e2e.test")
