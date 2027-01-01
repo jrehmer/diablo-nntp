@@ -103,7 +103,7 @@ func TestSQLiteReaderError(t *testing.T) {
 		{"OVER 1", 0, row, 403, false},
 		{"OVER " + id, 0, find, 403, false},
 		{"XHDR Subject " + id, 0, find, 403, false},
-		{"OVER " + id, 0, row, 224, false},
+		{"OVER " + id, 0, row, 403, false}, // the record is read before the answer starts (D-772)
 		{"OVER 1-", 64, row, 224, true},
 		{"XOVER 1-", 0, row, 224, false},
 		{"HDR Subject 1-", 64, row, 225, true},
