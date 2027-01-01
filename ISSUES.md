@@ -652,6 +652,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-776](#d-776-without-a-spool-directory-each-connection-stops-the-feeder-for-two-seconds) | Low | Without a spool directory each connection stops the feeder for two seconds | fixed (this PR) |
 | [D-777](#d-777-dcanlock-cancel-reads-the-article-with-the-default-diabloconfig) | Low | dcanlock cancel reads the article with the default diablo.config | fixed (this PR) |
 | [D-778](#d-778-after-the-clock-went-back-a-new-article-can-be-too-old-for-a-maxage) | Low | After the clock went back a new article can be too old for a maxage | fixed (this PR) |
+| [D-780](#d-780-pgpverify-calls-a-signature-bad-when-the-disk-is-full) | Low | pgpverify calls a signature bad when the disk is full | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
 | [D-730](#d-730-a-diablohosts-that-cannot-be-read-empties-the-host-cache-of-its-hosts) | Low | A diablo.hosts that cannot be read empties the host cache of its hosts | fixed (this PR) |
@@ -3946,6 +3947,12 @@ Fixed (this PR): `dreadart` gets the name in `DIABLO_CONFIG_PATH`. For this dcan
 `ARTICLE`, `HEAD` and `BODY` of the feeder take a greatest age in seconds after the Message-ID (`a3600`). `DoSession()` (`util/diablo.c`) took the age as a number without a sign. When the clock had been set back after the article came in, the age was below 0 and became about 4 billion.
 Triggering input: such a command just after the clock went back. Who: nobody on purpose. Effect: "430 Article prohibited" for an article that is newer than the limit, until the clock has passed its time. Crash: none. By reading, not run. Found in go-while's security review.
 Fixed (this PR): the age has a sign. Test: none, it would need another clock for the daemon.
+
+### D-780 pgpverify calls a signature bad when the disk is full
+`util/pgpverify.c` writes the signed text and the signature to two temporary files for the verifier. It did not look whether that worked, so the verifier got a file that was cut short, and the answer was 3, "bad signature".
+Triggering input: a control message while `$TMPDIR` is full. Who: nobody on purpose. Effect: the log names the wrong reason; the message is refused either way. Crash: none. Effort: S.
+Fixed (this PR): exit status 2, and a line on stderr with the file and the reason.
+Test: `TestPgpverifyTempWriteFails`.
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
 `dsyncgroups` reads the local groups first, then the lists of the remote host, and then writes. NE and NX were written with the numbers of the first step (`util/dsyncgroups.c:993` and `:1001` at main d89f4fc52), also with `-NX` and `-XX`, which only go up. Articles that came in meanwhile were hidden from readers for a while, or their numbers were given out twice. A group that was removed meanwhile was made again with a part of its fields.
