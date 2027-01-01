@@ -2023,4 +2023,6 @@ TestXzverHalfCloseFreesState 59.54
 TestXzverReply 0.06
 TestDgrpctlCheckgroupsReadError 0.20
 TestDgrpctlExitStatus 0.12
+TestDgrpctlUnknownOption 0.15
 TestDsyncgroupsExitStatus 0.12
+TestDsyncgroupsUnknownOption 0.15

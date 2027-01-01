@@ -380,6 +380,16 @@ main(int ac, char **av)
 	    exit(1);
 	}
 	ptr += 2;
+	/*
+	 * An option that takes an argument, as the last word: without this
+	 * -w, -f or -u would be as if not given, and -p crashes (D-779).
+	 * -B, -n, -P and -C check theirs themselves.
+	 */
+	if (ptr[-1] != 0 && strchr("fFGhMpUuw", ptr[-1]) != NULL &&
+		*ptr == 0 && av[i + 1] == NULL) {
+	    fprintf(stderr, "Missing argument: %s\n", av[i]);
+	    exit(1);
+	}
 	switch(ptr[-1]) {
 	case 'a':
 	    SyncOverwriteOpt = 1;
@@ -537,7 +547,7 @@ main(int ac, char **av)
 	    break;
 	default:
 	    fprintf(stderr, "Unknown option: %s\n", ptr - 2);
-	    break;
+	    exit(1);	/* before anything is read or changed (D-779) */
 	}
     }
     if (host == NULL && grpfile == NULL) {
