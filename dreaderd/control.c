@@ -3320,7 +3320,9 @@ CgOpenLog(const char *name, const char *art, int artLen)
  * header acted on the list of signed headers leaves out (ExecuteControl()): a
  * verify line is then skipped as for a bad signature, and pgpverify is not run.
  * ctlMsg is the value of the Control: header, "checkgroups" and the scope of the
- * message (CgParseScope()).
+ * message (CgParseScope()).  When such a verify line had groups of the message to
+ * act on and no doit or verify line checked any, nothing was done: that is an
+ * error, also when a log line reported the groups (D-760).
  */
 const char *
 CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *body, int bodyLen, const char *sender, const char *from, int hasPGP, const char *pgpUnlisted, int hasDGP, const char *ctlMsg)
@@ -3340,6 +3342,8 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
     int pgpCannot = 0;
     const char *bad = NULL;
     int acted = 0;
+    int refused = 0;		/* a verify line with groups to act on did not verify */
+    int checked = 0;		/* a doit or verify line checked groups of the message */
     int mail = 0;
     int i;
     CgScope scope;
@@ -3447,6 +3451,14 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
 		cannot = 1;
 #endif
 	    }
+	    if (vbad) {
+		FILE *fo = ctl->ct_LogFo;
+
+		ctl->ct_LogFo = NULL;		/* only count them */
+		if (CgReport(ctl, body, bodyLen, rule->cr_Groups, exclude, drop, &scope) > 0)
+		    refused = 1;
+		ctl->ct_LogFo = fo;
+	    }
 	    if (vbad && cannot) {
 		if (ctl->ct_LogFo)
 		    fprintf(ctl->ct_LogFo, ">> Checkgroups: cannot verify, groups left alone (newsgroups %s): %s",
@@ -3465,6 +3477,8 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
 		    n = CgReport(ctl, body, bodyLen, rule->cr_Groups, exclude, drop, &scope);
 		if (n < 0 || CgAppend(&exclude, rule->cr_Groups) < 0)
 		    bad = "checkgroups: out of memory\n";
+		if (rule->cr_Kind == CGR_CHECK && n > 0)
+		    checked = 1;
 		acted = 1;
 	    }
 	}
@@ -3477,6 +3491,11 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
     }
     if (bad == NULL && !acted)
 	bad = "checkgroups: no line of dcontrol.ctl acted on it\n";
+    if (bad == NULL && refused && !checked) {
+	if (ctl->ct_LogFo)
+	    fprintf(ctl->ct_LogFo, ">> Checkgroups: nothing done, the signature was not verified\n");
+	bad = "checkgroups: signature not verified\n";
+    }
     ctl->ct_Flags &= ~CTF_MAIL;		/* the checkgroups lines decide */
     if (mail)
 	ctl->ct_Flags |= CTF_MAIL;
