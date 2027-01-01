@@ -774,7 +774,7 @@ NNFeedOverview(Connection *conn)
 	 * is written at all: the article is answered 400 and offered again,
 	 * and each offer would write it again to the groups whose index is
 	 * good.  (An error that comes only with the write is not seen here.)
-	 * Each index stays held until the article is written: with a cache
+	 * Each index stays held until its record is written: with a cache
 	 * smaller than the crosspost, opening the next group would close it,
 	 * and it would be read again.  Only OV_HOLD_MAX are held; the groups
 	 * beyond are checked and given back at once.
@@ -847,6 +847,20 @@ NNFeedOverview(Connection *conn)
 	    art[overviewLen] = 0;
 	    r = WriteOverview(conn, ANABase, group, xref, art, overviewLen, msgid);
 	    art[overviewLen] = endCh;
+	    /*
+	     * This group is done: when descriptors run short, its index and
+	     * data file can be closed for the next ones (OvCacheReclaim()).
+	     */
+	    {
+		ArtNumAss *an;
+
+		for (an = ANABase; an; an = an->an_Next) {
+		    if (an->an_GroupName == group) {
+			PutOverInfo(an->an_Ov);
+			an->an_Ov = NULL;
+		    }
+		}
+	    }
 	    if (r != 0)
 		ReturnArticleNo(ANABase, group);
 	    if (r == OVER_SKIPPED_LONG)
@@ -868,7 +882,7 @@ NNFeedOverview(Connection *conn)
 	    ANABase = an->an_Next;
 	    if (large || noIndex)
 		ReturnArticleNo(an, an->an_GroupName);
-	    PutOverInfo(an->an_Ov);	/* NULL when not held */
+	    PutOverInfo(an->an_Ov);	/* not written (400); else NULL */
 	    zfree(&conn->co_MemPool, an, sizeof(ArtNumAss));
 	    ++numbered;
 	}
