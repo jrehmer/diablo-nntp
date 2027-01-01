@@ -228,9 +228,11 @@ setServerClosedRemovals(ForkDesc *desc)
 	if (conn->co_Flags & COF_MAYCLOSESRV) {
 	    ServReq *sreq = conn->co_SReq;
 
-	    if (sreq != NULL && sreq->sr_CConn != NULL && sreq->sr_SpoolOutput) {
+	    if (sreq != NULL && sreq->sr_CConn != NULL &&
+		    (sreq->sr_SpoolOutput || sreq->sr_CConn->co_ArtMode == COM_BODYNOSTAT)) {
 		/*
-		 * A part of the article is out, closing now would cut it:
+		 * A part of the article is out (COM_BODYNOSTAT: its status
+		 * line and header, by number), closing now would cut it:
 		 * NNServerIdle() closes after the reply.  Flag T, at most
 		 * 60 seconds from now, ends one that does not come.
 		 */
@@ -996,6 +998,10 @@ cbQueueReqFindThread(void *cbData, void *data)
     int result;
     ServReq *sreq = cbData;
     Connection *conn = data;
+
+    /* not in dserver.hosts any more, only finishes its article */
+    if ((conn->co_Flags & COF_MAYCLOSESRV) && (conn->co_Flags & COF_BROKEN))
+	return(0);
 
     if (conn->co_RequestHash &&
 	    !HM_CheckForMatch(conn->co_RequestHash, (mid_t)sreq->sr_MsgId))
