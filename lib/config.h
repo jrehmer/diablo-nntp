@@ -119,7 +119,7 @@
 #endif
 
 /********************************************************
- * 			NETBSD, OPENBSD			*
+ * 		NETBSD, OPENBSD, DRAGONFLY		*
  ********************************************************
  *
  * The same switches as FreeBSD where both have the feature.  USE_POLL
@@ -128,7 +128,7 @@
  * with the POSIX statvfs().
  */
 
-#if defined(__NetBSD__) || defined(__OpenBSD__)
+#if defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
 #define USE_SYSV_DIR		1	/* dirent.h			 */
 #define USE_ANON_MMAP		1	/* use anonymous mmap for alloc  */
 #define HAS_USLEEP		1	/* < 1 second sleeps		 */
