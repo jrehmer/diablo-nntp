@@ -4068,6 +4068,7 @@ Test: `TestReaderPathXrefKeptByNumber` (`tests/e2e/path_xref_whole_test.go`).
 `setServerClosedRemovals()` (`dreaderd/server.c:228` at main d89f4fc52) closed the connection to a removed server at once. When a part of an article had gone to the client already, the client got the rest cut off, with a line of text and the end mark, so the reply looked complete.
 Triggering input: a server is taken out of dserver.hosts while clients read articles from it. Who: the admin. Effect: a reader that happens to fetch an article at that moment gets a damaged one without an error code. Crash: none. Effort: S.
 Fixed (this PR): such a connection takes no new request, those that wait behind the article go to other servers, and it is closed after the article, or about a minute later when the article does not end.
+A server that hangs in the middle of an article and is put back meanwhile is used again only when the old connection is closed, about 80 seconds in a run. Still open: when the server goes between its 220 and the first text of the body of an ARTICLE by number, and no other server has the article, the client gets the headers and `(article not available)`, as before (found by jrehmer in the review of #827).
 Test: `TestReaderSpoolServerRemovedMidArticle` (`tests/e2e/reader_server_queue_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
