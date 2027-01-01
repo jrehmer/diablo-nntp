@@ -631,6 +631,7 @@ NNFeedOverview(Connection *conn)
 				   or would but for a long name */
 	int overviewLen = (conn->co_Flags & COF_WASCONTROL) ? (int)(line - art) : artLen;
 	int large = 0;		/* the record would be too long to be read */
+	char endCh;		/* the byte of art behind the record's part */
 
 
 	/*
@@ -743,8 +744,8 @@ NNFeedOverview(Connection *conn)
 	 * article, and the Xref: line of these groups if it has none.  When
 	 * it is longer than GetOverRecord() takes, nothing is written and the
 	 * article is refused: no reader would find it.  Of a control message
-	 * only the headers count: it is executed also when its body makes the
-	 * record too long.  (The other modes of readerxover store no headers.)
+	 * only the headers count: its body does not go into the record.
+	 * (The other modes of readerxover store no headers.)
 	 */
 	if (ANABase != NULL && DOpts.ReaderXOverMode == 1) {
 	    ArtNumAss *an;
@@ -795,7 +796,16 @@ NNFeedOverview(Connection *conn)
 		*whspptr = 0;
 	    }
 
-	    r = WriteOverview(conn, ANABase, group, xref, art, artLen, msgid);
+	    /*
+	     * Of a control message only the headers go into the record, as
+	     * of every other article.  WriteOverview() writes the NUL behind
+	     * them too: it is there for the call only, as ExecuteControl()
+	     * below needs the whole article.
+	     */
+	    endCh = art[overviewLen];
+	    art[overviewLen] = 0;
+	    r = WriteOverview(conn, ANABase, group, xref, art, overviewLen, msgid);
+	    art[overviewLen] = endCh;
 	    if (r != 0)
 		ReturnArticleNo(ANABase, group);
 	    if (r == OVER_SKIPPED_LONG)

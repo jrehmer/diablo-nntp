@@ -1886,12 +1886,12 @@ CtlStatusChange(const char *rec, int recLen, char flag, char *status, int size)
  */
 
 /*
- * CtlNewGroup() and CtlRmGroup() return NULL when the group is afterwards as the
- * message asked, and the control log, and the mail of a mail line, then end with
- * ">> processing completed ok": the group was made, changed or removed, or an
- * rmgroup found no such group.  For an illegal group name, and for a newgroup of
- * a name too long for the reader's files, they return a text, and log and mail
- * end with ">> processing failed" (D-766).
+ * CtlNewGroup() and CtlRmGroup() return NULL when the message was carried out or
+ * there was nothing to do: the group was made, changed or removed, or an rmgroup
+ * found no such group.  The control log, and the mail of a mail line, then end
+ * with ">> processing completed ok".  For an illegal group name, and when a new
+ * group cannot be made as its name is too long for the reader's files, they
+ * return a text, and log and mail end with ">> processing failed" (D-766).
  */
 const char *
 CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, int bodyLen)

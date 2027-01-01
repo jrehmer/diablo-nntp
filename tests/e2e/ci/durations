@@ -918,6 +918,8 @@ TestFeedStatsHostLock 3.06
 TestFeedStatsSnapShotOfLabel 0.02
 TestFeedStatsSnapShotFaults 0.50
 TestFeedStatsSnapShotFailsNotCleared 0.03
+TestFeedStatsCountersCounted 0.07
+TestFeedStatsCountersShown 0.89
 TestFeederRejstatsTooBig 0.06
 TestFeederTestedTotal 0.03
 TestFeedStatsLockFailure 0.26
@@ -1488,6 +1490,7 @@ TestReaderListScanComplete 2.47
 TestReaderListScanYields 7.63
 TestReaderListWildcardLinear 2.06
 TestReaderListWildcardTime 0.06
+TestReaderListWildmatCommas 0.06
 TestReaderListWildmatMaxLen 0.06
 TestReaderListWildmatMaxLenOption 0.13
 TestReaderLocalSpoolBody 0.14
@@ -1956,6 +1959,9 @@ TestPgpverifyStatusLineBoundaries 0.01
 TestPgpverifyV3KeyMD5Refused 0.13
 TestPgpverifyWaitStatusUnreadable 0.17
 TestReaderAccessLegacytraceRefused 0.01
+TestReaderControlOverviewCancel 0.30
+TestReaderControlOverviewForms 1.00
+TestReaderControlOverviewSize 4.00
 TestReaderDirectClientProxyReaderdefLogin 0.28
 TestReaderDirectClientProxyReaderdefReload 0.07
 TestReaderFeedHeaderMsgIdControlByte 0.02

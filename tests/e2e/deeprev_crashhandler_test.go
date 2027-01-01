@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -25,6 +26,10 @@ import (
 // per run; exactly one line is right.
 func TestDeepRevCrashHandlerForkLoop(t *testing.T) {
 	requireProcessInspection(t, false)
+	if runtime.GOOS == "illumos" {
+		// on ZFS there a cut file can still be read through its mapping, and nothing faults
+		t.Setenv("TMPDIR", "/tmp")
+	}
 	st, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true,
 		Config: map[string]string{"readercrash": "@home@/crash.sh"}})

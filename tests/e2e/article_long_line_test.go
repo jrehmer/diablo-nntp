@@ -489,8 +489,8 @@ func errorWith(err error, out string) error {
 }
 
 // TestReaderFeedControlLongLine: a control message with a body line of over 1 MiB is taken and
-// executed. Its overview record holds its body too, and one of that size is not read: OVER does
-// not list the message in its control group, as with a body of that size in short lines.
+// executed, and OVER lists it in its control group, as with a body of that size in short lines. Its
+// overview record holds its headers only (D-763).
 func TestReaderFeedControlLongLine(t *testing.T) {
 	short := strings.Split(strings.Repeat(strings.Repeat("s", 126)+"\n", 1<<20/126), "\n")
 	for _, tc := range []struct {
@@ -499,8 +499,8 @@ func TestReaderFeedControlLongLine(t *testing.T) {
 		n    int // articles that OVER lists
 	}{
 		{"small", []string{"body"}, 1},
-		{"long line", []string{numberedLine(1<<20 + 4096)}, 0},
-		{"short lines", short, 0},
+		{"long line", []string{numberedLine(1<<20 + 4096)}, 1},
+		{"short lines", short, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, spool := spoolStore(t)
