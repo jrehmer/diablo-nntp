@@ -187,9 +187,9 @@ main(int ac, char **av)
 	GrpCtlListGroupHash(av[i+1], av[i+1] ? av[i+2] : NULL, 1);
     else if (av[i] && strcmp(av[i], "listnewsgroups") == 0)
 	GrpCtlListNewsgroups(av[i+1]);
-    else if (av[i] && strcmp(av[i], "masscancel") == 0)
+    else if (av[i] && av[i+1] && strcmp(av[i], "masscancel") == 0)
 	GrpCtlMassCancel(av[i+1]);
-    else if (av[i] && strcmp(av[i], "groupinfo") == 0)
+    else if (av[i] && av[i+1] && strcmp(av[i], "groupinfo") == 0)
 	GrpCtlGroupInfo(av[i+1]);
     else if (av[i] && strcmp(av[i], "adjust") == 0)
 	GrpCtlAdjust(ac, av, i+1);
@@ -993,6 +993,11 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
     int recLen;
     GrpList *grpList = NULL;
     char *hierarchy = NULL;
+    char **lines = NULL;	/* the list, read whole before it is used */
+    size_t nLines = 0;
+    size_t maxLines = 0;
+    size_t li = 0;
+    int err = 0;
 
     if (av[pos] != NULL && strcmp(av[pos], "exec") == 0) {
 	pos++;
@@ -1014,7 +1019,41 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    return(NULL);
 	}
     }
-    while (free(buf), (buf = ReadWholeLine(f)) != NULL) {
+    /*
+     * A list that ends early would have every group not yet read taken
+     * for removed (D-351): read all of it first, and change nothing when
+     * that fails (a read error, a directory as the file, no memory).
+     */
+    while (err == 0 && (buf = ReadWholeLine(f)) != NULL) {
+	if (ferror(f))
+	    err = errno;
+	if (nLines == maxLines) {
+	    char **nl;
+
+	    maxLines = maxLines ? maxLines * 2 : 256;
+	    if ((nl = (char **)realloc(lines, maxLines * sizeof(*lines))) == NULL) {
+		free(buf);
+		err = ENOMEM;
+		break;
+	    }
+	    lines = nl;
+	}
+	lines[nLines++] = buf;
+    }
+    /* ReadWholeLine() also returns NULL without memory: not at the end then */
+    if (err == 0 && (ferror(f) || !feof(f)))
+	err = errno;
+    if (err != 0) {
+	printf(">> checkgroups: cannot read %s: %s, nothing changed\n",
+						filename, strerror(err));
+	ExitStatus = 1;
+	while (nLines > 0)
+	    free(lines[--nLines]);
+	free(lines);
+	return(NULL);
+    }
+    buf = NULL;
+    while (free(buf), li < nLines && (buf = lines[li++]) != NULL) {
 	char *newsgroup;
 	char *description = NULL;
 	char *flags = "y";
@@ -1196,6 +1235,7 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 				DgrpctlArgs(newsgroup, flags[0], description));
 	}
     }
+    free(lines);
     if (hierarchy == NULL) {
 	/* no usable group in the list: nothing to check for deleted groups */
 	printf(">> checkgroups: no valid group in the list, nothing to check\n");

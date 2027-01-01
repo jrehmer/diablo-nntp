@@ -61,6 +61,8 @@ func TestDgrpctlExitStatus(t *testing.T) {
 	run(1, "Usage:", "")
 	run(1, "Usage:", "", "nosuchcommand")
 	run(1, "Usage:", "", "newgroup")
+	run(1, "Usage:", "", "groupinfo")
+	run(1, "Usage:", "<not-there@e2e>\n", "masscancel")
 	run(1, ">> Newgroup: Illegal newsgroup name", "", "newgroup", "e2e..bad")
 	run(1, ">> Newgroup: Illegal flag: yy", "", "newgroup", "e2e.flag", "yy")
 	run(1, ">> Newgroup: Illegal newsgroup name", "", "modgroup", "e2e..bad", "y")
