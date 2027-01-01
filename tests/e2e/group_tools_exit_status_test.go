@@ -32,8 +32,9 @@ func TestDgrpctlExitStatus(t *testing.T) {
 		NoStart: true, Config: map[string]string{"readergrouphash": "hierarchy"}})
 	long := longName(hierNameMax+1, 'a')
 	list := filepath.Join(s.Dir, "check.txt")
-	s.WriteFile(t, "check.txt", "e2e.test\nold.one\tOne.\n")
-	s.WriteFile(t, "long.txt", "e2e.test\n"+long+"\tLong.\n")
+	// e2e.new is listed: exec deletes the groups of e2e.* that are not
+	s.WriteFile(t, "check.txt", "e2e.test\ne2e.new\nold.one\tOne.\n")
+	s.WriteFile(t, "long.txt", "e2e.test\ne2e.new\n"+long+"\tLong.\n")
 	s.WriteFile(t, "empty.txt", "\n")
 
 	run := func(status int, want, stdin string, args ...string) {
