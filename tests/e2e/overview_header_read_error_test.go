@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -513,21 +514,121 @@ func TestReaderOverviewCrosspostManyGroups(t *testing.T) {
 	}
 }
 
-// TestReaderOverviewHeaderMovedAway (D-781): the error stays, and the index file is moved away. The
-// next article makes a new index: the group lists it alone, with the next number. Passes before and
-// after.
+// TestReaderOverviewCrosspostFewDescriptors (D-781): a crosspost to 60 groups, none open before,
+// with readerovcache 1 and a limit of 100 open files (soft and hard, so dreaderd cannot raise it).
+// The feed process has fewer than 40 files open anyway: the 60 indexes fit, the 60 indexes and
+// their 60 data files do not. It is accepted at the first offer, each group has it once, and
+// afterwards no more is open than the cache allows (counted on Linux). The index of a group that
+// is written has to be given back for that: held to the end, the files cannot be closed, and the
+// offer gets 400 when some groups have the article already.
+func TestReaderOverviewCrosspostFewDescriptors(t *testing.T) {
+	st, spool := spoolStore(t)
+	var groups []string
+	for i := range 60 {
+		g := fmt.Sprintf("e2e.g%02d", i)
+		groups = append(groups, g)
+		st.AddGroup(g, "many")
+	}
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: groups,
+		Config: map[string]string{"readergrouphash": "hierarchy", "readerovcache": "1"}})
+	s.Proc.Stop()
+	startFewDescriptors(t, s)
+	id := msgID(t)
+	art := newArticle(id, strings.Join(groups, ","), "many", "body")
+	// how many groups have the article, and how many records it has in them together (a group
+	// without one answers OVER with 423)
+	has := func() (n, records int) {
+		t.Helper()
+		c := s.Reader(t)
+		defer c.Close()
+		for _, g := range groups {
+			c.ExpectCmd(211, "GROUP %s", g)
+			if code, _ := c.Cmd("OVER 1-"); code == 224 {
+				if k := strings.Count(strings.Join(c.ReadDotLines(), "\n"), "\t"+id+"\t"); k > 0 {
+					n, records = n+1, records+k
+				}
+			}
+		}
+		return n, records
+	}
+	offer := func() (int, string) {
+		t.Helper()
+		p := s.dialFrom(t, PeerIP)
+		defer p.Close()
+		p.ExpectCmd(335, "IHAVE %s", id)
+		p.MustSend(client.Stuff(art))
+		code, line, err := p.ReadStatus()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return code, line
+	}
+	if code, line := offer(); code != 235 {
+		time.Sleep(time.Second)
+		n1, r1 := has()
+		code2, line2 := offer()
+		time.Sleep(time.Second)
+		n2, r2 := has()
+		t.Fatalf("first offer: %q, then %d records in %d of %d groups; second offer: %q (%d), then %d records in %d groups",
+			line, r1, n1, len(groups), line2, code2, r2, n2)
+	}
+	// before a reader process opens one of the indexes
+	files, indexes, all := 0, 0, 0
+	for _, pid := range sitePids(t, s, "dreaderd") {
+		if names, ok := openFiles(pid, "/spool/group/e2e/"); ok && len(names) > 0 {
+			for _, n := range names {
+				files++
+				if strings.HasPrefix(filepath.Base(n), "o.") {
+					indexes++
+				}
+			}
+			every, _ := openFiles(pid, "")
+			all = len(every)
+		}
+	}
+	if runtime.GOOS == "linux" {
+		t.Logf("overview files open: %d, %d of them indexes; files open in all in that process: %d", files, indexes, all)
+		if indexes != 1 || files > 2 {
+			t.Errorf("open overview files after the crosspost: %d, %d of them indexes, want 1 index and its data file at most", files, indexes)
+		}
+	}
+	testkit.WaitFor(t, testkit.Deadline(), "the last group", func() bool { return len(crossOver(t, s, groups[59])) > 0 })
+	for _, g := range groups {
+		if l := crossOver(t, s, g); len(l) != 1 || !strings.Contains(l[0], "\t"+id+"\t") {
+			t.Errorf("%s: %q, want one line, %s", g, l, id)
+		}
+	}
+}
+
+// TestReaderOverviewHeaderMovedAway (D-781): the error stays: an article from a feed gets 400 and
+// the index file stays as it is. Then dreaderd is stopped, the file moved away and dreaderd started
+// again (the disk then reads well: the new file is another one). The next article makes a new
+// index: the group lists it alone, with the next number.
 func TestReaderOverviewHeaderMovedAway(t *testing.T) {
 	so := overHeadFailShim(t)
 	s, st, _, over := overHeadSite(t)
+	before, err := os.ReadFile(over)
+	if err != nil {
+		t.Fatal(err)
+	}
 	on := filepath.Join(s.Dir, "on")
 	touch(t, on)
-	startReaderEnv(t, s, lockFaultEnv(so), "OVERHEAD_CALL=read", "OVERHEAD_PATH=/o.0.e2e.test", "OVERHEAD_ON="+on)
+	env := []string{lockFaultEnv(so), "OVERHEAD_CALL=read", "OVERHEAD_PATH=/o.0.e2e.test", "OVERHEAD_ON=" + on}
+	startReaderEnv(t, s, env...)
+	refused := msgID(t)
+	offerFails(t, s, "IHAVE", refused, newArticle(refused, "e2e.test", "refused", "body"))
+	wantNE(t, s, "e2e.test", 3)
+	s.Proc.Stop()
+	if b, _ := os.ReadFile(over); !bytes.Equal(b, before) {
+		t.Fatalf("the index of e2e.test has changed (%d bytes, were %d)", len(b), len(before))
+	}
 	if err := os.Rename(over, over+".aside"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(on); err != nil {
 		t.Fatal(err)
 	}
+	startReaderEnv(t, s, env...)
 	id := msgID(t)
 	feedReader(t, s, st, "e2e.test", newArticle(id, "e2e.test", "after", "body"))
 	testkit.WaitFor(t, testkit.Deadline(), "the new article", func() bool { return len(crossOver(t, s, "e2e.test")) > 0 })
