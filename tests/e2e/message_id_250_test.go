@@ -197,7 +197,8 @@ func TestMessageID250HistoryRebuild(t *testing.T) {
 		ids, long = append(ids, longID(t, 250)), append(long, longID(t, 251))
 		var arts [][]byte
 		for _, id := range []string{long[i], ids[i]} {
-			art := rebuildArt(rebuildText(id), false)
+			// a TAB before the id: it takes no room from it
+			art := rebuildArt(strings.Replace(rebuildText(id), "Message-ID: ", "Message-ID: \t", 1), false)
 			if i == 1 {
 				art = append([]byte(rebuildText(id, "Lines: 1")), 0)
 			}
@@ -210,7 +211,7 @@ func TestMessageID250HistoryRebuild(t *testing.T) {
 		if n := strings.Count(out, "\t"+ids[i]+"\t"); n != 1 {
 			t.Errorf("file %d: %s is listed %d times, want once", i+1, ids[i], n)
 		}
-		if strings.Contains(out, long[i][:200]) {
+		if strings.Contains(out, long[i][1:]) {
 			t.Errorf("file %d: the article of 251 octets is listed", i+1)
 		}
 	}

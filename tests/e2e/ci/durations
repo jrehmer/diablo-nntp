@@ -180,7 +180,6 @@ TestD371DgrpctlListGroupHashFileIter 0.16
 TestD371DreadoverIter 0.21
 TestD371DreadoverIterZeroControl 0.14
 TestD371DreadoverOtherGroupHeader 0.54
-TestD427GeneratedMessageIDFeeder 0.06
 TestD604GzipFlagLost 0.01
 TestDamagedArticleFormat 0.32
 TestDcancelAfterHistorySwap 0.05
