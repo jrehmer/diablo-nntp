@@ -61,7 +61,8 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
     const char *newsgroup = NULL;
     char *from = NULL;
     char *sender = NULL;
-    char *addr;			/* the sender's address, for dcontrol.ctl */
+    const char *addrHdr;	/* Sender: or From:, for dcontrol.ctl */
+    char *addr;			/* the sender's address in it */
     char *groups = NULL;
     char *cmdBuf;
     const char *cmd[MAXCMDARGS];
@@ -229,9 +230,10 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
      * when the list names each header acted on here: the Control: header,
      * or, when the article supersedes another (ExecuteSupersedes()), its
      * Supersedes: header; the From: header, which picks the dcontrol.ctl
-     * line; and the Sender: header, which is used in place of From: when it
-     * is not empty.  The signed control messages of the hierarchies name
-     * Subject, Control, Message-ID, Date, From and Sender.
+     * line; and for a checkgroups the Sender: header, which is used in
+     * place of From: when it is not empty.  The signed control messages of
+     * the hierarchies name Subject, Control, Message-ID, Date, From and
+     * Sender.
      */
     if (hasXPGPSig) {
 	if (SupersedeBy != NULL && !SigListNames(pgpSig, pgpSigLen, "Supersedes"))
@@ -240,7 +242,8 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
 	    pgpUnlisted = "pgp signature does not cover the Control: header\n";
 	else if (!SigListNames(pgpSig, pgpSigLen, "From"))
 	    pgpUnlisted = "pgp signature does not cover the From: header\n";
-	else if (sender && sender[0] && !SigListNames(pgpSig, pgpSigLen, "Sender"))
+	else if (strcasecmp(cmd[0], "checkgroups") == 0 && sender && sender[0] &&
+	    !SigListNames(pgpSig, pgpSigLen, "Sender"))
 	    pgpUnlisted = "pgp signature does not cover the Sender: header\n";
     }
 #endif
@@ -285,9 +288,18 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
     /*
      * Locate match in dcontrol.ctl.  The <from> patterns are compared with the
      * address of Sender:, or of From: without a Sender: or with an empty one.
+     * A Sender: that the signature of a signed message does not cover may have
+     * been added after signing: it picks no line, From: does (a checkgroups with
+     * one is not verified, see above).
      */
 
-    addr = CgSenderAddr((sender && sender[0]) ? sender : from);
+    addrHdr = (sender && sender[0]) ? sender : from;
+#if DIABLO_PGP_SUPPORT
+    if (hasXPGPSig && strcasecmp(cmd[0], "checkgroups") != 0 &&
+	!SigListNames(pgpSig, pgpSigLen, "Sender"))
+	addrHdr = from;
+#endif
+    addr = CgSenderAddr(addrHdr);
     if (badCmd == NULL && addr == NULL)
 	badCmd = "out of memory\n";
 
@@ -608,37 +620,44 @@ CtlTempLog(Connection *conn, Control *ctl)
 }
 
 /*
- * CtlDrops() - the actions of a dcontrol.ctl line, words with commas between them
- * as ParseControl() reads them, have a "drop" and no "doit" after it.
+ * CtlUnconditional() - a dcontrol.ctl line with these actions, words with commas
+ * between them, carries a message out without asking for a signature, as
+ * ParseControl() reads them: a "doit" with no "drop" after it, and no "verify-..."
+ * or "dgpverify".  The other words (log, mail, break) do not matter.
  */
 static int
-CtlDrops(const char *action)
+CtlUnconditional(const char *action)
 {
-    int drop = 0;
+    int doit = 0;
 
     while (*action) {
-	if (strcspn(action, "=,\n") == 4) {
-	    if (strncmp(action, "drop", 4) == 0)
-		drop = 1;
-	    else if (strncmp(action, "doit", 4) == 0)
-		drop = 0;
-	}
+	int n = strcspn(action, "=,\n");
+
+	if (n == 4 && strncmp(action, "doit", 4) == 0)
+	    doit = 1;
+	else if (n == 4 && strncmp(action, "drop", 4) == 0)
+	    doit = 0;
+	else if ((n >= 7 && strncmp(action, "verify-", 7) == 0) ||
+	    (n == 9 && strncmp(action, "dgpverify", 9) == 0))
+	    return(0);
 	action += strcspn(action, ",\n");
 	action += strspn(action, ",\n");
     }
-    return(drop);
+    return(doit);
 }
 
 /*
  * CtlFromMatches() - the <from> pattern of a dcontrol.ctl line matches the
  * sender's address addr (CgSenderAddr()), upper and lower case alike, as for the
- * checkgroups lines (CgSenderMatches()).  A pattern with a character that no such
- * address has (a space, '<', '>', a quote ...) was written for the From: header
- * itself, so it is also compared with that: the whole header, or the address in
- * <...> or before or after a space, upper and lower case differ.  So is every
- * pattern of a line that drops (CtlDrops(action), its actions not yet split):
- * before D-398 only the From: header counted, and such a line still has to match
- * what it dropped then, also when Sender: has another address.
+ * checkgroups lines (CgSenderMatches()).
+ *
+ * Or it matches the From: header as it is, as before D-398: the whole header, or
+ * the address in <...> or before or after a space, upper and lower case differ.
+ * This counts for every line but one that carries out without a condition
+ * (CtlUnconditional(action), its actions not yet split), so that a line that held
+ * a message back, or asked for its signature, still does when Sender: has another
+ * address.  It counts for that line too when the pattern has a character that no
+ * such address has (a space, '<', '>', a quote ...): it was written for the header.
  */
 int
 CtlFromMatches(const char *pat, const char *from, const char *addr, const char *action)
@@ -652,7 +671,7 @@ CtlFromMatches(const char *pat, const char *from, const char *addr, const char *
 	if (!isalnum((int)(uint8)*p) && strchr("-+_.@%*?|", *p) == NULL)
 	    break;
     }
-    if (*p == 0 && !CtlDrops(action))
+    if (*p == 0 && CtlUnconditional(action))
 	return(0);
 
     if (WildOrCmp(pat, from) == 0)
