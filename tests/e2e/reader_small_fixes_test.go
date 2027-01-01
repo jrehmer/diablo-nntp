@@ -8,7 +8,7 @@ import (
 )
 
 // TestReaderPostEmptyHeader (D-770): a post whose Newsgroups names no group, or whose From is
-// empty, got 240. The feeder then refused the first one, so the article was lost.
+// empty, passed the checks of dreaderd and went to the post server, which takes all here.
 func TestReaderPostEmptyHeader(t *testing.T) {
 	d := newDatePoster(t, DefaultReaderAccess, nil)
 	const from, groups = "From: E2E Poster <poster@example.invalid>", "Newsgroups: e2e.test"

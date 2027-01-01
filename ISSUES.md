@@ -643,7 +643,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-764](#d-764-dexpireover-can-miss-groups-while-it-renames-files-in-the-directory-that-it-reads) | Medium | dexpireover can miss groups while it renames files in the directory that it reads | fixed (this PR) |
 | [D-765](#d-765-dhisctl--e-can-put-back-an-old-spool-number) | Low | dhisctl -e can put back an old spool number | open |
 | [D-766](#d-766-the-control-log-says-ok-after-a-newgroup-or-rmgroup-that-did-nothing) | Low | The control log says ok after a newgroup or rmgroup that did nothing | open |
-| [D-770](#d-770-a-post-with-no-group-or-an-empty-from-gets-240) | Low | A post with no group or an empty From gets 240 | fixed (this PR) |
+| [D-770](#d-770-a-post-with-an-empty-from-or-no-group-passes-the-checks) | Low | A post with an empty From or no group passes the checks | fixed (this PR) |
 | [D-771](#d-771-ignoreauthinfo-is-taken-from-an-access-line-that-did-not-apply) | Low | ignoreauthinfo is taken from an access line that did not apply | fixed (this PR) |
 | [D-772](#d-772-430-in-the-middle-of-a-list-when-the-article-goes-away) | Low | 430 in the middle of a list when the article goes away | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
@@ -3876,9 +3876,9 @@ Plan: change only the flag, under the lock, as `HistoryExpire()` does.
 Triggering input: such a control message that a `doit` or `verify-` line of `dcontrol.ctl` carries out. Who: the admin who reads the log. Effect: the last line looks as if a group had been made or removed. No group changes. Crash: none. Effort: S.
 Plan: return an error for an invalid or too long name, so that the log ends with ">> processing failed"; for an rmgroup, write that the group does not exist.
 
-### D-770 A post with no group or an empty From gets 240
+### D-770 A post with an empty From or no group passes the checks
 `NNPostBuffer()` (`dreaderd/post.c`) looked whether the headers are there, not whether they hold anything. With `Newsgroups: ` or `Newsgroups: , ,` no name is left for the group checks (`postgroups`, `checkpostgroups`, moderation), and they all passed. An empty `From: ` passed too.
-Triggering input: a post with such a header. Who: a reader that may post. Effect: for the empty `Newsgroups` dreaderd answers 240, and the feeder then refuses the article: it is lost without a word to the poster. An article with an empty `From` goes out to the peers. No group is reached that the poster may not post to. Crash: none.
+Triggering input: a post with such a header. Who: a reader that may post. Effect: an article with an empty `From` gets 240 and goes out to the peers, though RFC 5536 requires an address there. One without a group is offered to the post server; a Diablo feeder refuses it, and the poster gets 441 with the feeder's text. What another post server does with it was not looked at. No group is reached that the poster may not post to. Crash: none.
 Fixed (this PR): 441, with the texts that were there already for a bad group line and for a missing `From`.
 Test: `TestReaderPostEmptyHeader` (`tests/e2e/reader_small_fixes_test.go`).
 
