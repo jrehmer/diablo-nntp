@@ -334,16 +334,28 @@ func crossOver(t *testing.T, s *Site, group string) []string {
 // and writes to neither group: both offers that follow would write it to e2e.other again. In both
 // orders of the Newsgroups line. Then the index works again, and the next offer gets 235 and one
 // record in each group, with the next number.
+//
+// With readerxrefslavehost (slave) the numbers come with the article in Xref, and a new offer makes
+// no second record: e2e.other gets its one with the first offer, although each offer gets 400, and
+// e2e.test gets its one after the repair.
 func TestReaderOverviewHeaderCrosspost(t *testing.T) {
 	so := overHeadFailShim(t)
-	for _, call := range []string{"read", "open"} {
+	for _, call := range []string{"read", "open", "slave/read", "slave/open"} {
 		for _, order := range []struct{ name, groups string }{
 			{"healthy-first", "e2e.other,e2e.test"}, {"healthy-last", "e2e.test,e2e.other"},
 		} {
 			t.Run(call+"/"+order.name, func(t *testing.T) {
 				s, st, over := crossSite(t)
+				kind, slave := strings.CutPrefix(call, "slave/")
+				if slave {
+					conf, err := os.ReadFile(filepath.Join(s.Dir, "diablo.config"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					s.WriteFile(t, "diablo.config", string(conf)+"readerxrefslavehost\t"+PathHost+"\n")
+				}
 				on := filepath.Join(s.Dir, "on")
-				if call == "open" {
+				if kind == "open" {
 					if err := os.Rename(over, over+".aside"); err != nil {
 						t.Fatal(err)
 					}
@@ -356,15 +368,34 @@ func TestReaderOverviewHeaderCrosspost(t *testing.T) {
 				startReaderEnv(t, s, lockFaultEnv(so), "OVERHEAD_CALL=read", "OVERHEAD_PATH=/o.0.e2e.test", "OVERHEAD_ON="+on)
 				id := msgID(t)
 				art := newArticle(id, order.groups, "cross", "body")
-				for range 3 {
+				if slave {
+					art = append([]string{"Xref: " + PathHost + " e2e.other:4 e2e.test:4"}, art...)
+				}
+				// e2e.other has its article 1, and in slave mode the crosspost as article 4, once.
+				once := func(after string) {
+					t.Helper()
+					testkit.WaitFor(t, testkit.Deadline(), "the crosspost in e2e.other", func() bool { return len(crossOver(t, s, "e2e.other")) >= 2 })
+					l := crossOver(t, s, "e2e.other")
+					if len(l) != 2 || !strings.HasPrefix(l[1], "4\t") || strings.Count(strings.Join(l, "\n"), "\t"+id+"\t") != 1 {
+						t.Errorf("e2e.other after %s: %q, want 2 lines, the second article 4, %s", after, l, id)
+					}
+				}
+				for i := range 3 {
 					offerFails(t, s, "IHAVE", id, art)
+					if slave && i == 0 {
+						once("the first offer")
+					}
 				}
-				wantNE(t, s, "e2e.other", 1)
-				wantNE(t, s, "e2e.test", 3)
-				if l := crossOver(t, s, "e2e.other"); len(l) != 1 {
-					t.Errorf("e2e.other after 3 offers: %q, want its one article", l)
+				if slave {
+					once("3 offers")
+				} else {
+					wantNE(t, s, "e2e.other", 1)
+					wantNE(t, s, "e2e.test", 3)
+					if l := crossOver(t, s, "e2e.other"); len(l) != 1 {
+						t.Errorf("e2e.other after 3 offers: %q, want its one article", l)
+					}
 				}
-				if call == "open" {
+				if kind == "open" {
 					if err := os.Remove(over); err != nil {
 						t.Fatal(err)
 					}
