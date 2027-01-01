@@ -166,7 +166,7 @@ func TestMessageID250NoCheckOldPeer(t *testing.T) {
 			}
 			return nil, false // a line of an article
 		})})
-	const entry = "D.00000001/B.0001 %s %d,100\n"
+	const entry = "D.00000001/B.0001 %s %d,99\n"
 	s.WriteFile(t, "dqueue/out.S00000", fmt.Sprintf(entry+entry+entry, others[0], 0, long, 100, others[1], 200))
 	s.WriteFile(t, "dqueue/out.S00001", fmt.Sprintf(entry, others[2], 300))
 	out, err := s.TryRun("dnewslink", "-I", "-N", "2", "-S", "0", "-b", "out.S%05d", "-h", "127.0.0.1",
