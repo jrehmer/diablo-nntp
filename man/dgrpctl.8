@@ -142,8 +142,9 @@ groups that match the pattern are shown.
 displays the hash code that diablo creates for each group name.
 If a \fIwildmat\fR pattern is provided, all groups that match
 the pattern are displayed, along with their hash value.
-If a hash value is provided, if a group name matches that
-hash value, that group name is displayed.  For example:
+If a \fIhash\fR is given, it is the name of a hash method, as for
+\fBreadergrouphash\fR in \fBdiablo.config\fR, and the hash codes are
+shown as that method makes them.  For example:
 .in +0.5i
 .nf
 
@@ -227,12 +228,14 @@ Print the version and exit.
 .SH EXIT STATUS
 .B dgrpctl
 exits with status 1 when it refuses a command or cannot do it: an unknown
-command, a missing name, an illegal group name, flag or field, a new group
+option or command, a missing name, an illegal group name, flag or field, a new group
 that is not created or added, a group that \fBgroupinfo\fR, \fBadjust\fR or
 \fBmasscancel\fR does not find, a list that \fBcheckgroups\fR cannot
 open or read, or an error on a file.
 For \fBmasscancel\fR, an input line that does not start with '<' and end
 with '>' also gives status 1.  An empty line does not.
+An unknown option ends \fBdgrpctl\fR before the active file or any input is read.
+Options cannot be joined: \fB\-sV\fR is refused.
 .PP
 The status is 0 when there was nothing to do or nothing to show, also for
 \fBrmgroup\fR of a group that does not exist.

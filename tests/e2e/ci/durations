@@ -2049,6 +2049,8 @@ TestDgrpctlExitStatus 0.12
 TestDgrpctlMasscancelReadError 0.05
 TestDgrpctlMasscancelWriteError 0.30
 TestDgrpctlOverviewReadError 0.30
+TestDgrpctlUnknownOption 0.15
 TestDsyncgroupsExitStatus 0.12
 TestDsyncgroupsFileReadError 0.10
 TestDsyncgroupsLongLineReadError 0.10
+TestDsyncgroupsUnknownOption 0.15

@@ -355,7 +355,7 @@ Usage(void)
     fprintf(stderr, "  -XE           = sync NX field - feeder sync\n");
     fprintf(stderr, "  -XX           = sync NX but only upwards\n");
     fprintf(stderr, "  -n#           = add # to the remote end number when updating NE or NX\n");
-    fprintf(stderr, "  -N#           = don't sync end number  more than #\n");
+    fprintf(stderr, "  -P#           = don't sync end number  more than #\n");
     fprintf(stderr, "  -v            = be more verbose about what is being done\n");
     fprintf(stderr, "  -z            = don't actually make changes\n");
     exit(1);
@@ -380,6 +380,7 @@ main(int ac, char **av)
 
     for (i = 1; i < ac; ++i) {
 	char *p;
+	char *e;
 	char *ptr = av[i];
 
 	if (*ptr != '-') {
@@ -387,6 +388,31 @@ main(int ac, char **av)
 	    exit(1);
 	}
 	ptr += 2;
+	/*
+	 * Letters after an option that it does not take: -Dz would be -D
+	 * alone, and delete where -z was meant too; -Nz and -dz would be
+	 * ignored.  -a, -D, -g, -i, -m, -o, -V, -v and -z take none, -N and -X
+	 * their own letters, with commas as the usage writes them, -d a
+	 * number.  Refused like an unknown option (D-779).
+	 */
+	if (ptr[-1] != 0 && *ptr != 0 &&
+		(strchr("aDgimoVvz", ptr[-1]) != NULL ||
+		 (ptr[-1] == 'N' && ptr[strspn(ptr, "BEXR,")] != 0) ||
+		 (ptr[-1] == 'X' && ptr[strspn(ptr, "EX,")] != 0) ||
+		 (ptr[-1] == 'd' && (strtol(ptr, &e, 0), *e != 0)))) {
+	    fprintf(stderr, "Unknown option: %s\n", av[i]);
+	    exit(1);
+	}
+	/*
+	 * An option that takes an argument, as the last word: without this
+	 * -w, -f or -u would be as if not given, and -p crashes (D-779).
+	 * -B, -n, -P and -C check theirs themselves.
+	 */
+	if (ptr[-1] != 0 && strchr("fFGhMpUuw", ptr[-1]) != NULL &&
+		*ptr == 0 && av[i + 1] == NULL) {
+	    fprintf(stderr, "Missing argument: %s\n", av[i]);
+	    exit(1);
+	}
 	switch(ptr[-1]) {
 	case 'a':
 	    SyncOverwriteOpt = 1;
@@ -544,7 +570,7 @@ main(int ac, char **av)
 	    break;
 	default:
 	    fprintf(stderr, "Unknown option: %s\n", ptr - 2);
-	    break;
+	    exit(1);	/* before anything is read or changed (D-779) */
 	}
     }
     if (host == NULL && grpfile == NULL) {

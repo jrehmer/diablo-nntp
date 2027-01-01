@@ -125,7 +125,12 @@ main(int ac, char **av)
     activefile = PatDbExpand(ReaderDActivePat);
 
     while (av[i] && av[i][0] == '-') {
-	switch (av[i][1]) {
+	int opt = av[i][1];
+
+	/* -s and -V take no argument: -sxyz is unknown, not -s (D-779) */
+	if ((opt == 's' || opt == 'V') && av[i][2] != 0)
+	    opt = 0;
+	switch (opt) {
 	    case 'C':
 		/* read by LoadDiabloConfig() above */
 		if (av[i][2] == 0 && av[i + 1])
@@ -143,7 +148,11 @@ main(int ac, char **av)
 		break;
 	    }
 	    default:
+		/* stop before anything is read or changed (D-779) */
+		fprintf(stderr, "dgrpctl: unknown option: %s\n", av[i]);
+		dup2(fileno(stderr), fileno(stdout));	/* the usage, too */
 		Usage();
+		exit(1);
 	}
 	i++;
     }
@@ -650,8 +659,14 @@ GrpCtlListGroupHash(char *match, char *hash, int dir)
     int recOff;
     int wild = 1;
 
-    if (hash != NULL)
+    if (hash != NULL) {
 	SetGroupHashMethod(hash,  &DOpts.ReaderGroupHashMethod);
+	if (DOpts.ReaderGroupHashMethod.gh_type == HASHGRP_NONE) {
+	    printf(">> listgrouphash: unknown hash: %s\n", hash);
+	    ExitStatus = 1;
+	    return(NULL);
+	}
+    }
 
     if (match != NULL && index(match, '?') == NULL && index(match, '*') == NULL)
 	wild = 0;

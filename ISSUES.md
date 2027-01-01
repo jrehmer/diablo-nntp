@@ -643,7 +643,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-763](#d-763-a-control-article-over-512-kib-gets-no-overview-line-on-the-reader) | Low | A control article over 512 KiB gets no overview line on the reader | fixed (this PR) |
 | [D-764](#d-764-dexpireover-can-miss-groups-while-it-renames-files-in-the-directory-that-it-reads) | Medium | dexpireover can miss groups while it renames files in the directory that it reads | fixed (this PR) |
 | [D-765](#d-765-dhisctl--e-can-put-back-an-old-spool-number) | Low | dhisctl -e can put back an old spool number | open |
-| [D-779](#d-779-dgrpctl-and-dsyncgroups-go-on-after-an-unknown-option) | Medium | dgrpctl and dsyncgroups go on after an unknown option | open |
+| [D-779](#d-779-dgrpctl-and-dsyncgroups-go-on-after-an-unknown-option) | Medium | dgrpctl and dsyncgroups go on after an unknown option | fixed (this PR) |
 | [D-781](#d-781-an-overview-index-whose-header-cannot-be-read-is-emptied) | Medium | An overview index whose header cannot be read is emptied | fixed (this PR) |
 | [D-766](#d-766-the-control-log-says-ok-after-a-newgroup-or-rmgroup-that-did-nothing) | Low | The control log says ok after a newgroup or rmgroup that did nothing | fixed (this PR) |
 | [D-767](#d-767-a-history-takes-no-more-than-4294967294-records) | Medium | A history takes no more than 4,294,967,294 records | fixed (this PR) |
@@ -3919,6 +3919,7 @@ Plan: change only the flag, under the lock, as `HistoryExpire()` does.
 `util/dgrpctl.c`, `main()` (`:145`; lines at main 1b02e530): an unknown option prints the usage text, and then the command is carried out. `util/dsyncgroups.c` (`:538`) prints "Unknown option" and goes on, too.
 Triggering input: `dgrpctl -z rmgroup x`, by an admin who takes `-z` for a dry run, as it is one in dsyncgroups: the group is removed. Who: the local admin. Effect: a change that was not wanted; the numbers of a removed group are lost. Crash: none. By reading, not run. Effort: S.
 Plan: end with status 1 at an unknown option, before anything is read or changed.
+Fixed (this PR): both end there with status 1; `dgrpctl` names the option and prints the usage on standard error. `dsyncgroups` also ends with 1, and "Missing argument", at `-f`, `-F`, `-G`, `-h`, `-M`, `-p`, `-U`, `-u` and `-w` as the last word: the option was taken as not given (`-w`, `-D` with it: every group of the list), and `-p` crashed. `dgrpctl listgrouphash` and `listgrouphashfile` refuse an unknown hash name. An option that takes no argument, with more letters after it (`dsyncgroups -Dz` was `-D` alone, `dgrpctl -sxyz` was `-s`), is refused the same way, and so are letters that `-N` or `-X` does not know and a `-d` level that is not a number (`-Nz`, `-dz`: ignored before). Tests: `TestDgrpctlUnknownOption`, `TestDsyncgroupsUnknownOption`.
 
 ### D-781 An overview index whose header cannot be read is emptied
 `GetOverInfo()` in `dreaderd/group.c` (`:2015`; lines at main cfcd1724) and in `util/dcancel.c` (`:1041`) read the header of the index file `over.*`. Any result but the whole header counts as a new or a bad file, also a read error (-1, for example EIO). The file is then cut to 0 and made again (`dreaderd/group.c:2038`, `util/dcancel.c:1057`).

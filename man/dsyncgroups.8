@@ -239,6 +239,9 @@ Print the version and exit.
 .B dsyncgroups
 exits with status 1 when it cannot run, cannot get the list, or cannot read
 the whole \fB\-G\fR file.
+An unknown option, or an option at the end of the command line that lacks its
+argument, ends it before the active file or a list is read.
+Options cannot be joined: \fB\-Dz\fR is refused.
 It also exits with status 1 when it did its work only in part: it skipped a
 line of the list of groups, refused an article number, did not create a
 group, or did not delete groups although \fB\-D\fR was given.
