@@ -1,0 +1,1 @@
+- dumphist: no snapshot is taken from a history that is marked dead, as dhisexpire marks it while it replaces it; such a copy could not be restored as it was (D-728).

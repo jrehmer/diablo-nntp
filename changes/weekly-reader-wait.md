@@ -1,0 +1,1 @@
+- weekly.reader: waits for a daily run that still holds the lock, instead of skipping the rewrite for a week (D-729).
