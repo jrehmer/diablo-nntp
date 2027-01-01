@@ -44,7 +44,7 @@ int FileIdx = 0;
 int FileMax = 2048;
 char **FileAry;
 int hisfd = -1;
-char msgId[MAXMSGIDLEN];
+char msgId[1024];	/* the value of the header, white space before the id too */
 char newsgroups[16384];
 uint32 GmtStart = 0;
 uint32 GmtEnd = (uint32)-1;	/* no end */
@@ -1331,7 +1331,7 @@ DoArticle(History *h, const char *id, char *nglist, char *dist,
 		 htmp.boffset != h->boffset || htmp.bsize != h->bsize) &&
 		!articleThere(&htmp, id)) {
 	    /* its article is not there any more */
-	    r = ForReal ? HistoryStore(h, &htmp) : 1;
+	    r = ForReal ? HistoryStore(h, &htmp, 0) : 1;
 	    if (r < 0) {
 		fprintf(stderr, "Unable to update the history entry for %s: %s\n",
 						id, strerror(errno));

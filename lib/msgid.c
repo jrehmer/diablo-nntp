@@ -173,7 +173,7 @@ MsgId(const char *s, const char **badmsgid)
      */
 
     ++i;
-    if (i >= MAXMSGIDLEN || (s[i] && s[i] != ' ' && s[i] != '\t' &&
+    if (i > MAXMSGIDLEN || (s[i] && s[i] != ' ' && s[i] != '\t' &&
 					s[i] != '\r' && s[i] != '\n')) {
 	if (badmsgid)
 	    *badmsgid = s;

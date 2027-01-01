@@ -204,6 +204,7 @@ TestDcancelReaderNumber 1
 TestDcancelReaderStaleRecord 1
 TestDcancelRewriteStoresLatestRecord 0.34
 TestDcancelEntryGoneMeanwhile 0.30
+TestDcancelFlagTurnedTwice 0.30
 TestDcancelSameFileAgain 0.60
 TestHistoryUpdatesWait 0.50
 TestDcancelSpoolFileFault 0.21
@@ -1096,6 +1097,10 @@ TestLongPgpMessageNotRejectedAsBinary 0.11
 TestMasscancelHeaderOnlyOver 0.03
 TestMasscancelLastLine 0.02
 TestMaxParallelCountsRealtime 7.34
+TestMessageID250 0.19
+TestMessageID250HistoryRebuild 0.01
+TestMessageID250NoCheckOldPeer 0.01
+TestMessageID250Nocem 2.24
 TestMessageIDHashUnchanged 0.14
 TestModerationAddressFormat 0.07
 TestModerationAliasStatus 0.08
