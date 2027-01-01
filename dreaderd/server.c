@@ -229,7 +229,8 @@ setServerClosedRemovals(ForkDesc *desc)
 	    ServReq *sreq = conn->co_SReq;
 
 	    if (sreq != NULL && sreq->sr_CConn != NULL &&
-		    (sreq->sr_SpoolOutput || sreq->sr_CConn->co_ArtMode == COM_BODYNOSTAT)) {
+		    (sreq->sr_SpoolOutput ||	/* a POST leaves co_ArtMode as it was */
+		     (!sreq->sr_Post && sreq->sr_CConn->co_ArtMode == COM_BODYNOSTAT))) {
 		/*
 		 * A part of the article is out (COM_BODYNOSTAT: its status
 		 * line and header, by number), closing now would cut it:
@@ -992,6 +993,15 @@ QueueServerRequests(void)
     queueRequestList(&SWriteBase, &PSWrite, THREAD_POST, THREAD_PSIZE);
 }
 
+/* not a server that is out of dserver.hosts and only finishes its article */
+static int
+cbServerStays(void *cbData, void *data)
+{
+    Connection *conn = data;
+
+    return(!((conn->co_Flags & COF_MAYCLOSESRV) && (conn->co_Flags & COF_BROKEN)));
+}
+
 int
 cbQueueReqFindThread(void *cbData, void *data)
 {
@@ -999,8 +1009,7 @@ cbQueueReqFindThread(void *cbData, void *data)
     ServReq *sreq = cbData;
     Connection *conn = data;
 
-    /* not in dserver.hosts any more, only finishes its article */
-    if ((conn->co_Flags & COF_MAYCLOSESRV) && (conn->co_Flags & COF_BROKEN))
+    if (!cbServerStays(NULL, conn))
 	return(0);
 
     if (conn->co_RequestHash &&
@@ -1101,7 +1110,8 @@ refuseServerRequest(ServReq *sreq, int type)
      * When the process ends, the main loop deletes the connections one after
      * the other: that a server is gone says nothing then.
      */
-    if (TerminatePending || away || servers == 0)
+    if (TerminatePending || away || servers == 0 ||
+	    FindLeastUsedThread(type, INT_MAX, 0, NULL, -1, cbServerStays, NULL) == NULL)
 	return(0);
     logit(LOG_INFO, "No server of dserver.hosts may take request %s", sreq->sr_MsgId);
     if (type == THREAD_POST) {

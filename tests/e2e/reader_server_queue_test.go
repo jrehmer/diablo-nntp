@@ -557,13 +557,25 @@ func halfServer(t *testing.T, half bool) (*fakeserver.Server, func(part string))
 	return srv, func(part string) { parts <- part }
 }
 
+// changeHosts writes dserver.hosts with a time of age seconds ago: old enough to be read, and
+// another time than that of the file as loaded.
+func changeHosts(t *testing.T, s *Site, age int, lines string) {
+	t.Helper()
+	s.WriteFile(t, "dserver.hosts", lines)
+	mtime := time.Now().Add(-time.Duration(age) * time.Second)
+	if err := os.Chtimes(filepath.Join(s.Dir, "dserver.hosts"), mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestReaderSpoolServerRemovedMidArticle (D-719): a server taken out of dserver.hosts while an
 // article came from it was closed at once, and the client got a part of the article with the
 // "spool server died" line, or, by number, its header and "(article not available)". The client
 // must get the whole article, the request that waited behind it and the next one must go to the
 // other server at once, and the connection to the removed one must be closed after the article.
 // ARTICLE by number in a group that only the removed server had is refused at once meanwhile.
-// A server that is put back with another port meanwhile is used again after the article.
+// A server that is put back with another port meanwhile is used again after the article; when it
+// was the only one, the other requests wait for it.
 // A removed server that does not go on with the article is closed all the same: the test puts
 // the clock of dreaderd past the 60 seconds it has. By number, with nothing of the body out,
 // the other server is asked then.
@@ -577,9 +589,11 @@ func TestReaderSpoolServerRemovedMidArticle(t *testing.T) {
 		groups   string // groups= of the other server
 		hangs    bool
 		putBack  bool
+		only     bool // no other spool server, only post servers
 		wantBody []string
 	}{
 		{name: "article ends", half: true, putBack: true, wantBody: full},
+		{name: "only server", half: true, putBack: true, only: true, wantBody: full},
 		{name: "server hangs", half: true, hangs: true,
 			wantBody: []string{"first half", "(spool server died prior to completion of the article dump)"}},
 		{name: "by number", number: true, groups: "e2e.other", wantBody: full},
@@ -610,28 +624,22 @@ func TestReaderSpoolServerRemovedMidArticle(t *testing.T) {
 			queued := s.Reader(t)
 			queued.MustSend("ARTICLE " + msgID(t) + "\r\n") // waits behind it
 
-			writes := 0
-			hosts := func(lines string) {
-				s.WriteFile(t, "dserver.hosts", lines)
-				// old enough to be read, and another time than that of the file as loaded
-				writes++
-				mtime := time.Now().Add(time.Duration(writes*10-40) * time.Second)
-				if err := os.Chtimes(filepath.Join(s.Dir, "dserver.hosts"), mtime, mtime); err != nil {
-					t.Fatal(err)
-				}
-			}
 			connected := func(srv *fakeserver.Server, what string) {
 				testkit.WaitFor(t, 40*time.Second, what+" to be connected", func() bool { return srv.Count("MODE") > 0 })
 			}
 			nextLine := fmt.Sprintf("127.0.0.2\ts1p%d", next.Port())
-			if tc.groups != "" {
+			if tc.only {
+				nextLine = fmt.Sprintf("127.0.0.2\to1p%d", next.Port())
+			} else if tc.groups != "" {
 				nextLine += " groups=" + tc.groups
 			}
-			hosts(nextLine + "\n")
+			changeHosts(t, s, 20, nextLine+"\n")
 			defer keepBusy(t, s)()
 			connected(next, "the new server") // the pass over the changed file is over
 
-			statusIn(t, queued, 10*time.Second, 220, "the ARTICLE that waited behind the one the removed server sends")
+			if !tc.only {
+				statusIn(t, queued, 10*time.Second, 220, "the ARTICLE that waited behind the one the removed server sends")
+			}
 			other := s.Reader(t)
 			if tc.groups != "" {
 				other.ExpectCmd(211, "GROUP e2e.test")
@@ -639,15 +647,21 @@ func TestReaderSpoolServerRemovedMidArticle(t *testing.T) {
 				statusIn(t, other, 10*time.Second, 423, "ARTICLE 1 in a group that only the removed server had")
 			}
 			other.MustSend("ARTICLE " + msgID(t) + "\r\n")
-			statusIn(t, other, 10*time.Second, 220, "the next ARTICLE, while the removed server still sends")
+			if !tc.only {
+				statusIn(t, other, 10*time.Second, 220, "the next ARTICLE, while the removed server still sends")
+			}
 
 			var back *fakeserver.Server
 			if tc.putBack {
 				back = prioServer(t, "127.0.0.1", true, func() {})
 				third := prioServer(t, "127.0.0.3", true, func() {})
-				hosts(fmt.Sprintf("%s\n127.0.0.1\ts1p%d\n127.0.0.3\ts1p%d\n", nextLine, back.Port(), third.Port()))
+				changeHosts(t, s, 10, fmt.Sprintf("%s\n127.0.0.1\ts1p%d\n127.0.0.3\to1p%d\n", nextLine, back.Port(), third.Port()))
 				connected(third, "the third server")
+				if back.Count("MODE") != 0 {
+					t.Error("the server that was put back is connected before the article has ended")
+				}
 			}
+			asked := next.Count("ARTICLE")
 			if tc.hangs {
 				set("wall", 120)
 			} else {
@@ -657,6 +671,9 @@ func TestReaderSpoolServerRemovedMidArticle(t *testing.T) {
 			if i := slices.Index(got, ""); i < 0 || !slices.Equal(got[i+1:], tc.wantBody) {
 				t.Errorf("ARTICLE from the removed server: %q, want the body %q", got, tc.wantBody)
 			}
+			if tc.hangs && tc.number && (asked != 2 || next.Count("ARTICLE") != 3) {
+				t.Errorf("the other server was asked %d times before the timeout and %d in all, want 2 and 3", asked, next.Count("ARTICLE"))
+			}
 			if tc.hangs {
 				send("") // the server sees the end of the connection when it reads
 			}
@@ -665,6 +682,41 @@ func TestReaderSpoolServerRemovedMidArticle(t *testing.T) {
 			if tc.putBack {
 				connected(back, "the server that was put back")
 			}
+			if tc.only {
+				statusIn(t, queued, 10*time.Second, 220, "the ARTICLE that waited for the only server")
+				statusIn(t, other, 10*time.Second, 220, "the next ARTICLE, which waited for the only server")
+			}
 		})
+	}
+}
+
+// TestReaderPostServerRemovedAfterArticle (D-719): a client has read an article by number and posts.
+// Its post server does not answer the IHAVE and is taken out of dserver.hosts: no article comes from
+// it, so it is closed at once and the next post server gets the post, once.
+func TestReaderPostServerRemovedAfterArticle(t *testing.T) {
+	st, spool := spoolStore(t)
+	old := fakeserver.New(t, fakeserver.Options{Deadline: 90 * time.Second,
+		Handler: fakeserver.LineHandler(func(_ *fakeserver.Conn, line string) ([]string, bool) {
+			return map[bool][]string{false: {"500 unknown command"}}[strings.HasPrefix(strings.ToUpper(line), "IHAVE")], false
+		})})
+	sink := &postSink{}
+	next := fakeserver.New(t, fakeserver.Options{Addr: "127.0.0.2:0", Deadline: 90 * time.Second, Handler: sink.handler})
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Post: old})
+	feedReader(t, s, st, "e2e.test", newArticle(msgID(t), "e2e.test", "by number", "body"))
+	c := s.Reader(t)
+	waitCount(t, c, "e2e.test", 1)
+	c.ExpectCmd(220, "ARTICLE 1")
+	c.ReadDotLines()
+	c.ExpectCmd(340, "POST")
+	id := msgID(t)
+	c.MustSend(requeuePostHead(id, "post") + "body\r\n.\r\n")
+	testkit.WaitFor(t, 20*time.Second, "the IHAVE", func() bool { return old.Count("IHAVE") == 1 })
+	changeHosts(t, s, 10, fmt.Sprintf("127.0.0.1\ts1p%d\n127.0.0.2\to1p%d\n", spool.Port(), next.Port()))
+	defer keepBusy(t, s)()
+	statusIn(t, c, 40*time.Second, 240, "POST when its server was removed")
+	c.ExpectCmd(111, "DATE")
+	checkWhole(t, sink.got(), id, []string{"body"})
+	if n := old.Count("IHAVE"); n != 1 || old.Closed() != 1 {
+		t.Errorf("the removed server got %d IHAVE, %d connections closed, want 1 and 1", n, old.Closed())
 	}
 }
