@@ -561,7 +561,7 @@ DoExpire(int fd, uint32 hsize, int rsize)
 	exit(1);
     }
 
-    seekpos = lseek(fd, table + rsize, SEEK_CUR);
+    seekpos = lseek(fd, table + (HistoryVersion > 1 ? rsize : 0), SEEK_CUR);
 
     {
 	struct stat st;

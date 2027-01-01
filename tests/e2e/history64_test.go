@@ -13,6 +13,12 @@ import (
 // Check every byte, including the reserved entry and a non-empty chain.
 // The two hashes have the same low 18 bits after xor.
 func TestHistoryIndexLayout(t *testing.T) {
+	t.Run("invalid", func(t *testing.T) {
+		s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"historyindex": "128"}})
+		if out, err := s.TryRun("dhisctl", "-S"); err == nil || !strings.Contains(out, "historyindex") {
+			t.Fatalf("want historyindex error, got %v %s", err, out)
+		}
+	})
 	for _, tc := range []struct {
 		method, width       string
 		version, slot, hash int

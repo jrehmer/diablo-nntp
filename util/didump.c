@@ -8,6 +8,7 @@
  */
 
 #include "defs.h"
+#include <stdint.h>
 
 int TraceMode = 0;
 int DNPOpt = 0;

@@ -34,7 +34,8 @@ reads history entries in the format written by
 ("DUMP \fIhash\fP.\fIiter\fP gm=... ex=... boff=... bsize=... flags=")
 from standard input and adds them to
 .IR historyfile ,
-creating it if needed.  A line holding a single dot ends the input.
+creating it if needed.  Only a new file uses the historyindex setting.
+A line holding a single dot ends the input.
 Entries already in the file are not added twice.  Together with didump
 it is used to rebuild, move or resize a history file:
 .PP

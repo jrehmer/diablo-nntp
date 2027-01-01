@@ -390,13 +390,13 @@ typedef struct HistHead {
  * diload also refuse a newer version, but the old dhisexpire and didump only
  * warn, and dhisexpire -a (or didump into a new diload) would rewrite it as
  * a version 2 file of the other method.  HistHeadMagicOK() checks that the
- * magic goes with the version.  A history with msgidhash hash is still
+ * magic goes with the version.  By default, msgidhash hash is
  * written as version 2 with HMAGIC, and in a version 2 file msgidHash is
  * not read (the header's padding until then).  The field takes no room:
  * sizeof(HistHead) stays 16.
  */
 #define HVERSION	4
-#define HVERSION_HASH	2	/* the version written for msgidhash hash */
+#define HVERSION_HASH	2	/* default for msgidhash hash */
 
 /*
  * Dreaderd cache scoreboard

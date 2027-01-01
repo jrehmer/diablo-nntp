@@ -29,6 +29,7 @@
  */
 
 #include "defs.h"
+#include <stdint.h>
 
 Prototype int HistoryOpen(const char *fileName, int fastMode);
 Prototype int HistoryClose(void);
@@ -473,6 +474,10 @@ HistoryOpen(const char *fileName, int hflags)
 	    HHead.version  = DOpts.History64 ? 4 :
 				(DOpts.MsgIdHashMethod == MSGIDHASH_HASH ? HVERSION_HASH : 3);
 	    HHead.msgidHash = DOpts.MsgIdHashMethod;
+	    if ((HistIndex)HHead.hashSize * SlotSize > SIZE_MAX) {
+		fprintf(stderr, "History hash table too large for this machine\n");
+		exit(1);
+	    }
 	    HHead.henSize  = RecSize;
 	    HHead.headSize = sizeof(HHead);
 
