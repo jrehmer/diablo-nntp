@@ -369,15 +369,32 @@ func TestAdmWeeklyReaderWaits(t *testing.T) {
 		_, err := os.Stat(held)
 		return err == nil
 	})
-	// give the script time to get to plock
-	timer := time.AfterFunc(3*time.Second, func() { _ = os.WriteFile(release, nil, 0o644) })
-	defer timer.Stop()
-	out, code := runAdmStatus(t, s, bin, "weekly.reader")
-	if code != 0 {
-		t.Errorf("weekly.reader while the lock is held: exit %d\n%s", code, out)
+	log := filepath.Join(s.Dir, "weekly.out")
+	w, err := os.Create(log)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(out, "waiting on lock") {
-		t.Errorf("weekly.reader did not wait for the lock\n%s", out)
+	defer w.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*testkit.Deadline())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(s.Dir, "adm", "weekly.reader"))
+	cmd.Dir, cmd.Stdout, cmd.Stderr = s.Dir, w, w
+	cmd.Env = append(os.Environ(), append(s.Env, "HOME="+t.TempDir(), "DIABLO_BIN="+bin)...)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waits := testkit.Poll(testkit.Deadline(), func() bool {
+		b, _ := os.ReadFile(log)
+		return strings.Contains(string(b), "waiting on lock")
+	})
+	if _, err := os.Stat(mark); err == nil || !waits {
+		t.Errorf("weekly.reader does not wait for the lock (waits %t, dexpireover ran: %t)", waits, err == nil)
+	}
+	_ = os.WriteFile(release, nil, 0o644)
+	err = cmd.Wait()
+	out, _ := os.ReadFile(log)
+	if err != nil {
+		t.Errorf("weekly.reader: %v\n%s", err, out)
 	}
 	if _, err := os.Stat(mark); err != nil {
 		t.Errorf("dexpireover did not run\n%s", out)

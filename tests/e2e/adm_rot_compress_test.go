@@ -478,5 +478,35 @@ func TestAdmRotCompressMode(t *testing.T) {
 		if got := rotGunzip(t, f+".1.gz"); got != "one\n" {
 			t.Errorf("f.1.gz = %q, want one", got)
 		}
+		if t.Failed() || c.umask != "077" {
+			continue
+		}
+		// the time cannot be copied: the log stays uncompressed, with its time
+		bin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(bin, "touch"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(f+".1.gz", f+".9.gz"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f+".0", []byte("two\n"), c.mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(f+".0", last, last); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("/bin/sh", rot, "3", "f")
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "ROT_CONF="+filepath.Join(dir, "rot.conf.test"), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Errorf("rot with a failing touch: exit 0\n%s", out)
+		}
+		if fi, err := os.Stat(f + ".1"); err != nil || !fi.ModTime().Equal(last) {
+			t.Errorf("rot with a failing touch: the plain f.1 is gone or has another time (%v)\n%s", err, out)
+		}
+		if left, _ := filepath.Glob(f + ".1.gz*"); len(left) != 0 {
+			t.Errorf("rot with a failing touch left %v", left)
+		}
 	}
 }

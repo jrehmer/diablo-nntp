@@ -4055,13 +4055,13 @@ Test: `TestPlockCommandNotRun` (`tests/e2e/utility_test.go`).
 ### D-727 diablo-ctl does not say that the downtime was not checked
 With `DIABLO_MAX_DOWNTIME`, `diablo-ctl` looks at the age of the activity log after an unclean shutdown (`samples/adm/diablo-ctl:643` at main d89f4fc52). When the log was not there, the check passed without a word: after a rotation, and always with `path_artlog NONE` or `path_drincominglog NONE`, the default.
 Triggering input: `DIABLO_MAX_DOWNTIME` set, a daemon that died, and no log of that name. Who: the admin. Effect: the daemon starts after a long downtime, though the admin asked for a stop there. Crash: none. Effort: S.
-Fixed (this PR): the newest rotated copy counts, and without any log a note says that nothing was checked. A copy that `samples/adm/rot` compresses keeps the time of the log. When `daily.atrim` goes on rotating while the daemon is down, the last copy goes with the sixth rotation; then only the note is left, and the daemon starts.
+Fixed (this PR): the newest rotated copy counts, and without any log a note says that nothing was checked. A copy that `samples/adm/rot` compresses keeps the time of the log, and its unfinished `.tmp` file does not count. When `daily.atrim` goes on rotating while the daemon is down, the last copy goes with the sixth rotation; then only the note is left, and the daemon starts.
 Tests: `TestDiabloCtlChecks` (`tests/e2e/ctl_check_test.go`), `TestAdmRotCompressMode` (`tests/e2e/adm_rot_compress_test.go`).
 
 ### D-728 dumphist can keep a dead history as the snapshot
 `dhisexpire` marks the old history dead until the new one is in its place. `dumphist` (`samples/adm/dumphist:55` at main d89f4fc52) holds another lock, so its copy could be made at that moment and was kept as `dhistory.snp`.
 Triggering input: `dumphist` or `histbackup` from cron during the end of a `dhisexpire`. Who: cron. Effect: `diablo` refuses that snapshot when it is restored; the one before is still there as `.old` until the next run. Crash: none. Effort: S.
-Fixed (this PR): such a copy is not kept, and the script ends with an error.
+Fixed (this PR): such a copy is not kept, nor one whose first bytes cannot be read, and the script ends with an error.
 Test: `TestAdmDumphistDeadHistory` (`tests/e2e/ctl_check_test.go`).
 
 ### D-729 weekly.reader is skipped when the daily run still works

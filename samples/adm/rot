@@ -256,8 +256,8 @@ squeeze() {
 	if lsowner "$1"; then
 	    chown "$uid:$gid" "$1$csfx.tmp" 2>/dev/null
 	fi
-	touch -r "$1" "$1$csfx.tmp"	# diablo-ctl looks at the time of the last line
-	if m=$(lsmode "$1") && chmod "$m" "$1$csfx.tmp"; then
+	# the time of the last line too: diablo-ctl looks at it
+	if touch -r "$1" "$1$csfx.tmp" && m=$(lsmode "$1") && chmod "$m" "$1$csfx.tmp"; then
 	    if mv -f "$1$csfx.tmp" "$1$csfx"; then
 		rm -f "$1" || rc=1
 	    else
@@ -265,7 +265,7 @@ squeeze() {
 		rc=1
 	    fi
 	else
-	    echo "rot: cannot give $1$csfx.tmp the mode of $1; left uncompressed" >&2
+	    echo "rot: cannot give $1$csfx.tmp the mode and time of $1; left uncompressed" >&2
 	    rm -f "$1$csfx.tmp"
 	    rc=1
 	fi

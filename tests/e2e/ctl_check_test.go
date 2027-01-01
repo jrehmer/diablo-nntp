@@ -211,6 +211,7 @@ func TestDiabloCtlChecks(t *testing.T) {
 		}
 		// D-727: the log was rotated and nothing has written a new one
 		alog := filepath.Join(s.Dir, "log", "article.log")
+		s.WriteFile(t, "log/article.log.1.gz.tmp", "x") // rot compresses, or was stopped: no copy yet
 		for _, copyName := range []string{alog + ".0", alog + ".1.gz"} {
 			if err := os.Rename(alog, copyName); err != nil {
 				t.Fatal(err)
@@ -219,6 +220,11 @@ func TestDiabloCtlChecks(t *testing.T) {
 			wantCtl(t, out, code, 1, "check with only "+copyName)
 			if !strings.Contains(out, "unclean shutdown") {
 				t.Errorf("check: %q", out)
+			}
+			out, code = run("start")
+			wantCtl(t, out, code, 1, "start with only "+copyName)
+			if testkit.Listening(s.Addr) {
+				t.Error("diablo started after an unclean shutdown")
 			}
 			alog = copyName
 		}
@@ -577,8 +583,19 @@ func TestAdmDumphistDeadHistory(t *testing.T) {
 	// HDEADMAGIC in the byte order of this machine, as dhisexpire writes it
 	s.WriteFile(t, "dhistory", string(binary.NativeEndian.AppendUint32(nil, 0xDEADF5E6))+"a history")
 	out, code := admScript(t, s, "dumphist")
-	if code == 0 || !strings.Contains(out, "no snapshot taken") {
+	if code == 0 || !strings.Contains(out, "is marked dead, no snapshot taken") {
 		t.Errorf("dumphist of a dead history: exit %d\n%s", code, out)
+	}
+	// od cannot read the copy: not known to be alive
+	s.WriteFile(t, "dhistory", "third")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "od"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.Env = append(s.Env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, code = admScript(t, s, "dumphist")
+	if code != 1 || !strings.Contains(out, "cannot read") {
+		t.Errorf("dumphist with a failing od: exit %d, want 1\n%s", code, out)
 	}
 	for name, want := range map[string]string{".snp": "second", ".old": "first"} {
 		if b, _ := os.ReadFile(hist + name); string(b) != want {

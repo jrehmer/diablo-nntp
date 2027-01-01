@@ -56,7 +56,8 @@ trap 'exit 1' HUP INT TERM
 echo "$(date) - $0 BEGIN"
 cp -p "$history" "$tmp" || exit 1
 # a history that dhisexpire has marked dead is no snapshot
-case $(od -An -tx4 -N4 "$tmp") in *deadf5e6*) echo "$0: $history is marked dead, no snapshot taken; if no dhisexpire is running: dhisexpire -u" >&2; exit 1 ;; esac
+magic=$(od -An -tx4 -N4 "$tmp") && [ -n "$magic" ] || { echo "$0: cannot read $tmp; no snapshot taken" >&2; exit 1; }
+case $magic in *deadf5e6*) echo "$0: $history is marked dead, no snapshot taken; if no dhisexpire is running: dhisexpire -u" >&2; exit 1 ;; esac
 # Keep the last snapshot as .old by a second link to it, then rename the new
 # copy over .snp: whenever the script ends, .snp is a whole snapshot.
 if [ -f "$snp" ]; then
