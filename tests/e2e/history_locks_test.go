@@ -198,6 +198,9 @@ func holdHistLock(t *testing.T, hist string, start, n int64) (release func()) {
 		}
 		start = int64(binary.NativeEndian.Uint16(hh[12:])) // headSize
 		n = int64(binary.NativeEndian.Uint32(hh[4:])) * 4  // hashSize entries
+		if binary.NativeEndian.Uint16(hh[8:]) == 4 {
+			n *= 2
+		}
 	}
 	lk := syscall.Flock_t{Type: syscall.F_WRLCK, Whence: 0, Start: start, Len: n}
 	if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lk); err != nil {
@@ -223,13 +226,28 @@ func TestHistoryAddDuringDhisexpire(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		start, n int64
+		convert  bool
 	}{
-		{"append", 4, 4},
-		{"chain", 0, 0},
+		{"append", 4, 4, false},
+		{"chain", 0, 0, false},
+		{"convert-append", 4, 4, true},
+		{"convert-chain", 0, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true})
 			hist := newHistory(t, s)
+			expire := []string{"-a", hist}
+			want := histMagic(t, hist)
+			if tc.convert {
+				width := "64"
+				if want == 0xa1b2c3d6 {
+					width, want = "32", 0xa1b2c3d4
+				} else {
+					want = 0xa1b2c3d6
+				}
+				s.WriteFile(t, "switch.config", s.ReadFile(t, "diablo.config")+"\nhistoryindex "+width+"\n")
+				expire = append([]string{"-C", filepath.Join(s.Dir, "switch.config")}, expire...)
+			}
 			release := holdHistLock(t, hist, tc.start, tc.n)
 			defer release()
 
@@ -241,10 +259,21 @@ func TestHistoryAddDuringDhisexpire(t *testing.T) {
 				t.Fatalf("diload did not wait for the test's lock: %v\n%s", err, out.String())
 			}
 
-			xcmd, xin, xout, xdone := histCmd(t, s, nil, "dhisexpire", "-a", hist)
+			xcmd, xin, xout, xdone := histCmd(t, s, nil, "dhisexpire", expire...)
 			xin.Close()
 			// main finishes at once; the fix waits for diload's chain lock
-			_ = waitLockWaiter(xcmd.Process.Pid, xdone)
+			waitErr := waitLockWaiter(xcmd.Process.Pid, xdone)
+			if tc.convert && want == 0xa1b2c3d4 {
+				// The outstanding add might not fit. The v4 file must
+				// still be live when dhisexpire waits for the writer.
+				if waitErr != nil {
+					t.Fatalf("downgrade did not wait: %v", waitErr)
+				}
+				// Closing histMagic's descriptor also releases our lock.
+				if got := histMagic(t, hist); got != 0xa1b2c3d6 {
+					t.Errorf("history marked %#x before last add", got)
+				}
+			}
 
 			release()
 			in.Close()
@@ -253,6 +282,9 @@ func TestHistoryAddDuringDhisexpire(t *testing.T) {
 			}
 			if err := <-xdone; err != nil {
 				t.Fatalf("dhisexpire -a: %v\n%s", err, xout.String())
+			}
+			if got := histMagic(t, hist); got != want {
+				t.Fatalf("magic %#x, want %#x", got, want)
 			}
 			if _, found := histExp(t, s, hist, "02345678.09abcdef"); !found {
 				t.Errorf("the record added during dhisexpire is not in the new history\ndiload:\n%s\ndhisexpire:\n%s",
@@ -735,7 +767,7 @@ func setMagic(t *testing.T, f *os.File, magic uint32) {
 // (dilookup exits at once on a dead history, writers wait for the lock and
 // never see the history come back) and on e3f746a (writers spin).
 func TestHistoryFirstOpenOfDeadHistory(t *testing.T) {
-	const hmagic, hdead, bad = 0xA1B2C3D4, 0xDEADF5E6, 0x12345678
+	const hdead, bad = 0xDEADF5E6, 0x12345678
 	for _, tool := range []string{"diload", "dhisctl", "dilookup"} {
 		for _, magic := range []uint32{hdead, bad} {
 			name := tool + "/dead"
@@ -745,6 +777,7 @@ func TestHistoryFirstOpenOfDeadHistory(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				s := NewSite(t, SiteOptions{NoStart: true})
 				hist := newHistory(t, s)
+				hmagic := histMagic(t, hist)
 				f, err := os.OpenFile(hist, os.O_RDWR, 0)
 				if err != nil {
 					t.Fatal(err)

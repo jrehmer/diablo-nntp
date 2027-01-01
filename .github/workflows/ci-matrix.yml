@@ -23,14 +23,22 @@ name: ci-matrix
 # tag cannot change what runs. checkout uses persist-credentials: false so the
 # token is never written into .git.
 #
-# Quick and full runs: a pull request or a push to main runs only the quick set
-# (hosted ubuntu-24.04). The full matrix runs once a day on main (schedule), on
-# a manual run (workflow_dispatch), and on a pull request that carries the label
-# "full-ci" (adding the label starts it; while it is set, every push to the pull
-# request runs the full matrix, so remove it after the full run you need; a
-# re-run of a job uses the labels of the original event). The job "ci mode"
-# decides; every other job reads its answer. The maintainers' own test hosts
-# cover the rest. Adding any other label also restarts the pull request's run.
+# Three sets of jobs; the job "ci mode" chooses one, every other job reads its
+# answer, and "ci result (<set>)" is green only when each job of it ran green:
+#   quick - a pull request without one of the labels below, and a push to main:
+#           the suite on ubuntu-24.04, spread over six jobs. Enough for texts
+#           and tests.
+#   small - a pull request with the label "small-ci": quick, and arm64, the
+#           SQLite reader, Alpine, Rocky 9, FreeBSD and illumos. For C changes.
+#   full  - a pull request with the label "full-ci", the daily run on main and
+#           a manual run: all systems. For the build, configure and platform
+#           code, or when a reviewer asks for it. With both labels: full.
+# Adding a label starts the run; while it is set, every push to the pull
+# request runs the set again, so remove it after the run you need (a re-run of
+# a job uses the labels of the original event). Adding any other label also
+# restarts the pull request's run. The maintainers' own test hosts cover the
+# rest. A red illumos or netbsd job does not fail the run or "ci result"
+# (best effort): look at its own check.
 
 on:
   pull_request:
@@ -49,42 +57,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Quick or full: full for schedule and workflow_dispatch, and for a pull
-  # request labelled "full-ci"; quick otherwise.
+  # Which set runs: see the top of this file.
   mode:
     name: ci mode
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     outputs:
-      full: ${{ steps.m.outputs.full }}
+      set: ${{ steps.m.outputs.set }}
     steps:
       - id: m
         env:
           EVENT: ${{ github.event_name }}
           FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          SMALL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'small-ci') }}
         run: |
-          case "$EVENT" in
-            schedule|workflow_dispatch) full=true ;;
-            *) full="$FULL_LABEL" ;;
-          esac
-          echo "full=$full" >> "$GITHUB_OUTPUT"
-          echo "ci-matrix: full=$full (event $EVENT)"
+          set=quick
+          if [ "$SMALL_LABEL" = true ]; then set=small; fi
+          if [ "$FULL_LABEL" = true ]; then set=full; fi
+          case "$EVENT" in schedule|workflow_dispatch) set=full ;; esac
+          echo "set=$set" >> "$GITHUB_OUTPUT"
+          echo "ci-matrix: set=$set (event $EVENT)"
 
   # Native build + test on GitHub-hosted runners (the two ubuntu jobs folded in
   # from the former e2e.yml), plus arm64 and a second ubuntu-24.04 build with
   # libcanlock off (E2E_NO_CANLOCK=1) so TestCancelLockWithoutLibcanlock runs
   # instead of skipping, and a third with the SQLite overview reader built in
-  # (off by default). A quick run has the ubuntu-24.04 row only; keep that
-  # row equal to the first row of the full list below.
+  # (off by default). The small set has the arm64 and the SQLite row only.
   hosted:
     name: hosted (${{ matrix.name }})
     env:
       E2E_SQLITE_READER: ${{ matrix.sqlite }}
     needs: mode
+    if: needs.mode.outputs.set != 'quick'
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.mode.outputs.full == 'true' && '[{"name":"ubuntu-24.04","os":"ubuntu-24.04","no_canlock":"0"},{"name":"ubuntu-22.04","os":"ubuntu-22.04","no_canlock":"0","netremote":"1"},{"name":"ubuntu-24.04-arm","os":"ubuntu-24.04-arm","no_canlock":"0"},{"name":"ubuntu-24.04-no-canlock","os":"ubuntu-24.04","no_canlock":"1"},{"name":"ubuntu-24.04-sqlite","os":"ubuntu-24.04","no_canlock":"0","sqlite":"1"}]' || '[{"name":"ubuntu-24.04","os":"ubuntu-24.04","no_canlock":"0"}]') }}
+        include: ${{ fromJSON(needs.mode.outputs.set == 'full' && '[{"name":"ubuntu-24.04","os":"ubuntu-24.04","no_canlock":"0"},{"name":"ubuntu-22.04","os":"ubuntu-22.04","no_canlock":"0","netremote":"1"},{"name":"ubuntu-24.04-arm","os":"ubuntu-24.04-arm","no_canlock":"0"},{"name":"ubuntu-24.04-no-canlock","os":"ubuntu-24.04","no_canlock":"1"},{"name":"ubuntu-24.04-sqlite","os":"ubuntu-24.04","no_canlock":"0","sqlite":"1"}]' || '[{"name":"ubuntu-24.04-arm","os":"ubuntu-24.04-arm","no_canlock":"0"},{"name":"ubuntu-24.04-sqlite","os":"ubuntu-24.04","no_canlock":"0","sqlite":"1"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -143,47 +151,36 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  # Observe real quick runs alongside the unchanged hosted job. Removing
-  # this job ends the trial. It is never a required check.
-  quick-trial:
-    name: quick trial (${{ matrix.phase }} ${{ matrix.worker }})
+  # The suite on ubuntu-24.04 in six parts: three workers with the tests that
+  # share the machine, three with those of ci/serial-tests. check-shards stops
+  # when a test is in no part or in two.
+  quick:
+    name: quick (${{ matrix.phase }} ${{ matrix.worker }})
     env:
       E2E_SQLITE_READER: ''
       PHASE: ${{ matrix.phase }}
       WORKER: ${{ matrix.worker }}
     needs: mode
-    if: needs.mode.outputs.full == 'false' && (github.event_name == 'pull_request' || github.event_name == 'push')
+    if: needs.mode.outputs.set != 'full'
     runs-on: ubuntu-24.04
-    # More than the limits of all steps together: the limit of the job would
-    # end it red and without a report.
-    timeout-minutes: 36
+    timeout-minutes: 40 # more than the limits of the steps together
     strategy:
       fail-fast: false
       matrix:
         # Each serial worker gets its own runner, free of parallel tests.
         phase: [parallel, serial]
         worker: ['1/3', '2/3', '3/3']
-    # A job-level continue-on-error still leaves a red check. Use the
-    # original step outcomes to skip dependent work and report the failure.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        id: checkout
-        continue-on-error: true
         timeout-minutes: 3
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        id: go
-        if: steps.checkout.outcome == 'success'
-        continue-on-error: true
         timeout-minutes: 4
         with:
           go-version-file: tests/e2e/go.mod
           cache-dependency-path: tests/e2e/go.sum
       - name: Map loopback peer names as in hosted
-        id: peers
-        if: steps.go.outcome == 'success'
-        continue-on-error: true
         timeout-minutes: 1
         run: |
           printf '%s\n' \
@@ -192,20 +189,13 @@ jobs:
             '127.0.0.6 peer6.e2e.test' '127.0.0.9 peer9.e2e.test' \
             '127.0.0.10 peer10.e2e.test' | sudo tee -a /etc/hosts >/dev/null
       - name: Build
-        id: build
-        if: steps.peers.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 8
+        timeout-minutes: 12
         run: sudo E2E_SQLITE_READER="$E2E_SQLITE_READER" E2E_FAKE_SENDMAIL=1 E2E_NO_CANLOCK=0 E2E_NETREMOTE=0 tests/e2e/ci/build-on-host
       - name: Build log
-        if: steps.build.outcome != 'skipped'
-        continue-on-error: true
+        if: always()
         timeout-minutes: 1
         run: if [ -f build.log ]; then cat build.log; fi
       - name: Test
-        id: test
-        if: steps.build.outcome == 'success'
-        continue-on-error: true
         # 4 minutes to prepare, one phase of at most 520 seconds (LIMIT
         # and its waits), and the rest to list the tests and print results.
         timeout-minutes: 15
@@ -220,7 +210,7 @@ jobs:
           timeout -k 5 180 go test -c -o e2e.test .
           for feature in CANLOCK DB CDB PAM PERL; do
             grep -Eq "^#define[[:space:]]+${feature}_ENABLED([[:space:]]|$)" ../../lib/vendor.h || {
-              echo "Trial requires $feature on every worker" >&2
+              echo "$feature is missing in this build" >&2
               exit 1
             }
           done
@@ -232,16 +222,6 @@ jobs:
           parallel=8
           if [ "$PHASE" = serial ]; then parallel=1; fi
           ./ci/run-shards ./e2e.test --worker "$WORKER" 20 --phase "$PHASE" -test.parallel="$parallel" -test.v -test.count=1
-      - name: Report trial failure
-        if: ${{ !cancelled() && steps.test.outcome != 'success' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          STAGE: ${{ steps.build.outcome == 'success' && 'test' || steps.build.outcome == 'failure' && 'build' || 'setup' }}
-        run: |
-          echo "quick trial: $WORKER FAIL, $PHASE $STAGE step"
-          echo "::warning::Quick trial $PHASE $WORKER failed during $STAGE. See the worker log."
-          echo "### Quick trial $PHASE $WORKER · FAIL during $STAGE" >> "$GITHUB_STEP_SUMMARY"
 
   # Compile the e2e test binary once, with CGO disabled so it is portable (runs
   # on glibc and musl alike), for every OS the VM/container jobs need. The test
@@ -250,7 +230,7 @@ jobs:
   build-test-binary:
     name: build e2e test binary
     needs: mode
-    if: needs.mode.outputs.full == 'true'
+    if: needs.mode.outputs.set != 'quick'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -292,21 +272,13 @@ jobs:
   containers:
     name: container (${{ matrix.name }})
     needs: [mode, build-test-binary]
-    if: needs.mode.outputs.full == 'true'
+    if: needs.mode.outputs.set != 'quick'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: debian-13,         image: "debian:13" }
-          - { name: ubuntu-26.04,      image: "ubuntu:26.04" }
-          - { name: alpine-3.24,       image: "alpine:3.24" }
-          - { name: fedora-44,         image: "fedora:44" }
-          - { name: almalinux-10,      image: "almalinux:10" }
-          - { name: rockylinux-9,      image: "rockylinux:9" }
-          - { name: opensuse-leap-16,  image: "opensuse/leap:16.0" }
-          - { name: archlinux-rolling, image: "archlinux:latest" }
+        include: ${{ fromJSON(needs.mode.outputs.set == 'full' && '[{"name":"debian-13","image":"debian:13"},{"name":"ubuntu-26.04","image":"ubuntu:26.04"},{"name":"alpine-3.24","image":"alpine:3.24"},{"name":"fedora-44","image":"fedora:44"},{"name":"almalinux-10","image":"almalinux:10"},{"name":"rockylinux-9","image":"rockylinux:9"},{"name":"opensuse-leap-16","image":"opensuse/leap:16.0"},{"name":"archlinux-rolling","image":"archlinux:latest"}]' || '[{"name":"alpine-3.24","image":"alpine:3.24"},{"name":"rockylinux-9","image":"rockylinux:9"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -355,7 +327,7 @@ jobs:
   freebsd:
     name: freebsd
     needs: [mode, build-test-binary]
-    if: needs.mode.outputs.full == 'true'
+    if: needs.mode.outputs.set != 'quick'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -416,7 +388,7 @@ jobs:
   illumos:
     name: illumos
     needs: [mode, build-test-binary]
-    if: needs.mode.outputs.full == 'true'
+    if: needs.mode.outputs.set != 'quick'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     continue-on-error: true
@@ -459,8 +431,9 @@ jobs:
             # dbin is at the repo root ($root/dbin), two levels up from here.
             # This action skips copyback when its VM script fails. Save the
             # test status, copy captures back, then fail on the host below.
+            # /tmp is in memory here; TestDidumpHashTable and others need the space on the disk
             rc=0
-            su news -c "DIABLO_BIN=$root/dbin NNTP_TEST_DEADLINE=30s E2E_STARTUP_DIAGNOSTICS=1 E2E_STARTUP_DIAGNOSTICS_DIR=$root/startup-diagnostics ./ci/run-shards ./e2e.test -test.v -test.count=1 -test.timeout=1200s" || rc=$?
+            su news -c "TMPDIR=/var/tmp DIABLO_BIN=$root/dbin NNTP_TEST_DEADLINE=30s E2E_STARTUP_DIAGNOSTICS=1 E2E_STARTUP_DIAGNOSTICS_DIR=$root/startup-diagnostics ./ci/run-shards ./e2e.test -test.v -test.count=1 -test.timeout=1200s" || rc=$?
             printf '%s\n' "$rc" > "$root/startup-diagnostics/test-status"
             chmod -R a+rX "$root/startup-diagnostics"
 
@@ -488,7 +461,7 @@ jobs:
   openbsd:
     name: openbsd (build only)
     needs: mode
-    if: needs.mode.outputs.full == 'true'
+    if: needs.mode.outputs.set == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -521,7 +494,7 @@ jobs:
   netbsd:
     name: netbsd
     needs: [mode, build-test-binary]
-    if: needs.mode.outputs.full == 'true'
+    if: needs.mode.outputs.set == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     continue-on-error: true
@@ -585,3 +558,35 @@ jobs:
             su -m news -c "env TMPDIR=/var/tmp DIABLO_BIN=$root/dbin NNTP_TEST_DEADLINE=30s ./ci/run-shards ./e2e.test -test.v -test.count=1 -test.timeout=1200s" || rc=$?
             netstat_diag after
             exit $rc
+
+  # One check for the whole set. A job of the set that was skipped or cancelled
+  # makes it red too. For illumos and netbsd GitHub may say "success" here when
+  # they are red (continue-on-error): their own checks tell.
+  result:
+    name: ci result (${{ needs.mode.outputs.set }})
+    needs: [mode, quick, hosted, build-test-binary, containers, freebsd, illumos, openbsd, netbsd]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - env:
+          SET: ${{ needs.mode.outputs.set }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          case "$SET" in
+            quick) want='quick' ;;
+            small) want='quick hosted build-test-binary containers freebsd illumos' ;;
+            full) want='hosted build-test-binary containers freebsd illumos openbsd netbsd' ;;
+            *) echo "no set"; exit 1 ;;
+          esac
+          rc=0
+          for job in $want; do
+            result=$(printf '%s' "$NEEDS" | jq -r --arg j "$job" '.[$j].result')
+            echo "$job: $result"
+            case "$job:$result" in
+              *:success) ;;
+              illumos:failure|netbsd:failure) ;;
+              *) rc=1 ;;
+            esac
+          done
+          exit $rc

@@ -1703,6 +1703,11 @@ func TestHistoryRebuildHistoryNotWritten(t *testing.T) {
 	hist := filepath.Join(s.Dir, "new")
 	done := fmt.Sprintf("diload: %d/%d entries loaded (0 duplicate)", n, n)
 	prog := filepath.Join(s.Bin, "diloadfromspool")
+	// Keep the table at 16 KiB so the limit stops a record, not the table.
+	hsize := "4k"
+	if os.Getenv("E2E_HISTORYINDEX") == "64" {
+		hsize = "2k"
+	}
 	limited := func(blocks string, args ...string) *exec.Cmd { // blocks of 512 bytes
 		return exec.Command("sh", append([]string{"-c", `trap '' XFSZ; ulimit -f "$0" || exit 99; exec "$@"`, blocks, prog}, args...)...)
 	}
@@ -1716,7 +1721,7 @@ func TestHistoryRebuildHistoryNotWritten(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			os.Remove(hist)
-			stdout, stderr, exit := rebuildRunCmd(t, s, s.Dir, limited(c.blocks, append(c.args, "-a", "-q", "-h", "4k", "-F", hist)...))
+			stdout, stderr, exit := rebuildRunCmd(t, s, s.Dir, limited(c.blocks, append(c.args, "-a", "-q", "-h", hsize, "-F", hist)...))
 			if c.reason == "" {
 				if exit != 0 || !strings.Contains(stdout, done) {
 					t.Fatalf("exit status %d", exit)

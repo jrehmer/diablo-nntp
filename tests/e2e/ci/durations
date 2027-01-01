@@ -986,12 +986,14 @@ TestHiscachesizePowerOfTwo 0.10
 TestHistoryAddAfterPartialRecord 0.29
 TestHistoryAddDuringDhisexpire 1.11
 TestHistoryBadPage 0.40
+TestHistoryChainOfOldRecords 1.00
 TestHistoryDeadWithoutDhisexpire 0.22
 TestHistoryFastCreatorKeepsLock 0.76
 TestHistoryFastModeRefusedWhileOpen 0.07
 TestHistoryFirstOpenDuringDhisexpire 2.05
 TestHistoryFirstOpenOfDeadHistory 9.06
 TestHistoryFullRefused 0.07
+TestHistory64Overview 10
 TestHistoryLookupBadChainIsMiss 2.30
 TestHistoryOpenBadHeaderSizes 0.05
 TestHistoryOpenDuringDhisexpireFailure 3.17

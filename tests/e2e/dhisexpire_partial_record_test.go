@@ -31,7 +31,7 @@ const partialReadSource = `#define _GNU_SOURCE
 #include <sys/types.h>
 #include <unistd.h>
 
-#define RECSIZE 28	/* sizeof(History) */
+#define RECSIZE 28	/* version 2 */
 
 static void
 hold(void)
@@ -119,7 +119,8 @@ read(int fd, void *buf, size_t n)
 	}
     }
     r = real(fd, buf, n);
-    if (n == RECSIZE * 4096 && r > 0 && r < RECSIZE)
+    /* The hold is also used with version 4, with 32 bytes per record. */
+    if ((n == RECSIZE * 4096 || n == 32 * 4096) && r > 0 && (size_t)r < n / 4096)
 	hold();
     return r;
 }
@@ -146,7 +147,7 @@ func TestDhisexpirePartialLastRecord(t *testing.T) {
 	so := preloadShim(t, "partial", partialReadSource)
 	for _, mode := range []string{"1st pass error", "2nd pass error", "short reads", "header short", "write error after two bytes"} {
 		t.Run(mode, func(t *testing.T) {
-			s := NewSite(t, SiteOptions{NoStart: true})
+			s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"historyindex": "32"}})
 			hist := newHistory(t, s)
 			id := addRecord(t, s, hist)
 			before, err := os.ReadFile(hist)
@@ -202,7 +203,7 @@ func TestDhisexpirePartialLastRecord(t *testing.T) {
 		{"cut off by a crash", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := NewSite(t, SiteOptions{NoStart: true})
+			s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"historyindex": "32"}})
 			hist := newHistory(t, s)
 			add := func(lines string) {
 				t.Helper()

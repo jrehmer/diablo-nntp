@@ -3,6 +3,9 @@
 These tests run Diablo's programs as separate processes and talk to them over
 real TCP connections, the way a peer or an operator would.
 
+Set `E2E_HISTORYINDEX=64` to create version 4 histories in NewSite.
+Tests of a particular file layout set the width explicitly.
+
 Many tests build a throwaway feeder site in a temporary directory: a
 `diablo.config` whose `path_home` points there, `dnewsfeeds`, `dspool.ctl`,
 and `diablo -d` (in the foreground) listening on a free port of 127.0.0.1.
@@ -97,6 +100,20 @@ sharing: they contain system/process names and test-site log contents.
 | `TestFeederLoneCRHeaderArtType` | diablo | the article type (lib/arttype.c) sees the same header block: in a TAKETHIS article whose header has a lone-CR line (CR CR LF) followed by MIME header lines, `Content-Type: text/html` makes it HTML and `Content-Type: application/octet-stream` with `Content-Transfer-Encoding: base64` (two base64 lines) a base64 binary, and an IFILTER label with `arttypes binary,html` refuses both (`439 <id> <size> <type> IncomingFilter`, the type with the HTML or the binary bit), with wireformat off and on. The same articles without the lone-CR line are refused the same way, and a text/plain one with it is taken (239). **Fails** on main with wireformat off and on: arttype ended its header block at the lone-CR line, so the HTML article and the binary were taken (239) |
 | `TestFeederLongCommandLine` | diablo | D-386: a TAKETHIS with its article, a CHECK or TAKETHIS whose Message-ID is two memory pages long, and DATE are sent at once: the peer reads 239, `400 Line too long` and the end of the connection. **Fails** on main before this change: the connection ends after the 239 without a reply |
 | `TestFeederPieceBoundaryHeaderArtType` | diablo | the article type (lib/arttype.c) and a header line longer than the feeder's input buffer, read in pieces: for every candidate piece size (`splitDataMaxes`, one page less the buffer's own header), a TAKETHIS article with a long header line whose end of line comes alone after a full piece (the line fills the piece, its CR is the piece's last octet and is put back, or the first CR of its CR CR LF is and is put back), followed by `Content-Type: text/html`, by `Content-Type: application/octet-stream` with `Content-Transfer-Encoding: base64` (two base64 lines), or by `Content-Type: text/plain`; an IFILTER label with `arttypes binary,html`, `feedermaxheadersize 1m`, wireformat off and on. The HTML article and the binary are refused (`439 <id> <size> <type> IncomingFilter`, the type with the HTML or the binary bit), the text one is taken (239). A guard fails the test unless exactly one candidate is the real piece size: a probe article per candidate (the long line with its CR at the piece's end, no empty line) is refused as `NoHdrEnd`, and with wireformat off the size in that reply is one more than the octets sent only where the CR was put back (it is counted twice). **Fails** on main with wireformat off and on, at the real piece size, for every form: arttype took the end of line alone after the piece for the empty line that ends the header block, so the HTML article and the binary were taken (239) |
+| `TestHistoryIndexLayout` | diload, didump | D-767: compare every byte of a two-entry chain for both index widths and both Message-ID hash methods |
+| `TestHistory64Sparse` | diablo, dcancel, dhisctl, dilookup, didump, diload | D-767: add, refuse a duplicate, cancel, unexpire and follow a link above 2^32 in a sparse file |
+| `TestHistory64Live` | diablo, dhisexpire | D-767: keep one feed open across conversion to version 4 and back for each hash method |
+| `TestHistory64Overview` | diablo, dnewslink, dreaderd, dhisexpire, dcancel, dhisctl, dexpire, dexpireover | D-767: while articles come in, the history changes to version 4 and back; each article is once in OVER and HDR of a reader, and ARTICLE gives its body; the same after `dcancel -h` and `dhisctl -u`; then `dexpire -o` and `dexpireover -o` take out exactly the listed articles |
+| `TestHistory64Bench` | dhisbench | D-767: add and look up on a version 4 scratch history |
+| `TestHistory64DowngradeFull` | diablo, dhisexpire | D-767: a full version 2 or 3 destination leaves the same version 4 history in use for old and new articles |
+| `TestHistory64Publication` | diload, dilookup | D-767: look up the previous chain head during a short slot write at 2^32, in both half orders |
+| `TestHistory64SlotFull` | diablo | D-767: a full disk on the slot write gives 436, earlier articles survive restart and retry succeeds |
+| `TestHistory64LookupLockError` | dhisctl | D-767: a failed shared lock on an unaligned slot is an error, not a miss |
+| `TestHistory64LongChain` | diload, dilookup, didump, dhisexpire | D-767: find and reject a duplicate at the end of a 5,003-entry chain, in version 4 and after `dhisexpire -a` to 32 bits |
+| `TestHistoryLostRecords` | diablo | D-767: the last two records are cut off and the hash table still names them, as after a power failure: the two articles are taken again, then all are refused as duplicates; versions 2, 3 and 4 |
+| `TestHistoryLostRecordSlotFull` | diablo | D-767: the last record is lost and the hash slot cannot be written for the article that comes again: 436, and 235 when it can; versions 2, 3 and 4 |
+| `TestHistoryChainOfOldRecords` | diload, dilookup | D-767: two of four records of a chain, one of them the first, are as an older `dcancel -a` or `-s` left them (time 0), or without hash and time; the other two are found and refused as duplicates, before and after two more records; versions 2, 3 and 4 |
+| `TestHistoryRecordShortRead` | dilookup, diload | D-767: after a partial record read, find the stored entry and reject a duplicate in both index widths |
 | `TestHistoryFullRefused` | diablo | D-204: after a first article the dhistory is grown (sparse, about 112GB on tmpfs) to 2^32 - 2 records. The article that gets the last record number (2^32 - 2) is stored (235), found (435) and cancelled by `dcancel -h` (its record is found through the hash chain). The next one is refused with 436 twice (not stored, not in the history), the one before is still found, one record is appended, and "dhistory is full" is logged once. Skipped where the file system cannot hold such a sparse file. **Fails** on main: the next article is taken (235) under record number 0 |
 | `TestGeneralLogNotWritable` | diablo | with an unwritable `path_generallog`, diablo reports it and keeps accepting articles instead of crashing |
 | `TestHostCacheLastPeerRemoved` | diablo, dprimehostcache | removing the last `inhost` empties `dhosts.cache`, and the former peer gets a permission denial, not "label missing" |
@@ -611,6 +628,8 @@ sharing: they contain system/process names and test-site log contents.
 | `TestAccessListIdentUser` | dreaderd | D-516: `access joe@<address>,<address> <readerdef>` applies to a client from the second address. **Fails** on main: it keeps the rights of the line before |
 | `TestAccessIPv6Capitals` | dreaderd | D-517: `access ::A/124` applies to a client from `::1`; skipped without IPv6. **Fails** on main: the line has no effect |
 | `TestAccessStopOtherRealm` | dreaderd | D-518: two access lines with `\|`, each with an authdef of another `realm`: the users of both log in, a wrong password gets 481. **Fails** on main: 481 for the user of the second realm |
+| `TestAccessIgnoreAuthInfoLine` | dreaderd | D-771: two access lines for one address, the second with an auth, and a wrong password: 281 when the first line has `ignoreauthinfo`, 481 when only the second has it. **Fails** on main: the other way round |
+| `TestReaderPostEmptyHeader` | dreaderd | D-770: a post with `Newsgroups: `, `Newsgroups: , ,` or an empty `From: ` gets 441; a folded `From` whose first line is empty is taken. **Fails** on main: 240 |
 | `TestRejectDbNotBuilt` | dreaderd | D-519: a build without the reject database (`./configure --without-db`; skipped with it) says in the log, at the start and at a login, that `<path_home>/db/reject.db` is not checked; the login goes through. **Fails** on main: nothing is logged |
 | `TestReaderBackendUnknownReaderdef` | dreaderd | D-681: a password file names a readerdef that `dreader.access` does not define: the login gets 481, and the log names the user and the readerdef. A defined name, a user without a third field and one with an empty third field log in. **Fails** on main: the user with the unknown name gets 281 |
 | `TestReaderBackendEmptyReaderdef` | dreaderd | D-761: a password file with `user:pw:`, or a Perl script that answers `110 ` without a name: the login gets the readerdef of its access line (one group, no post), as `user:pw` does, and not `DEFAULT` (all groups, post). A defined name counts; an unknown one, a blank and a CR behind the second colon get 481. **Fails** on main ea30cb3e: the user with the empty name gets 211 for the other group and 340 for POST |
@@ -1756,8 +1775,13 @@ with `CGO_ENABLED=0 go test -c` and copied to a machine without Go.
 GitHub's runners (Ubuntu x64 and arm64, a libcanlock-less build, eight distro
 containers, FreeBSD, and best effort illumos and NetBSD; OpenBSD is built but
 not tested, see ISSUES.md D-171). That full matrix runs once a day on main, on
-a manual run, and on a pull request labelled `full-ci`; other pull requests and
-pushes to main run only the hosted ubuntu-24.04 job. With `full-ci` a pull
+a manual run, and on a pull request labelled `full-ci`. Other pull requests and
+pushes to main run the suite on ubuntu-24.04, spread over six jobs (`quick`).
+With the label `small-ci`, for changes of the C code, a pull request runs these
+and arm64, the SQLite reader, Alpine, Rocky 9, FreeBSD and illumos. `full-ci` is
+for the build, configure and platform code, or when a reviewer asks for it. The
+check `ci result (quick)`, `(small)` or `(full)` is green when every job of
+that set ran and passed; a red illumos or NetBSD job does not turn it red. With `full-ci` a pull
 request builds NetBSD but does not test it: a fault in the NetBSD kernel
 (ISSUES.md D-304) made the job fail now and then.
 
