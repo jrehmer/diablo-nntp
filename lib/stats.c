@@ -21,11 +21,43 @@ Prototype void FeedStatsClear(FILE *fo, char *hostname, int stype);
 Prototype void FeedStatsDump(FILE *fo, char *hostname, int raw, int stype);
 Prototype int FeedStatsSnapShot(FILE *fo, char *hostname, char *ext);
 
-void dumpInStats(FILE *fo, char *hostname, FeedStats *fs, int raw);
-void dumpInDetStats(FILE *fo, char *hostname, FeedStats *fs, int raw);
-void dumpOutStats(FILE *fo, char *hostname, FeedStats *fs, int raw);
-void dumpSpoolStats(FILE *fo, char *hostname, FeedStats *fs, int raw);
-void dumpSpoolDetStats(FILE *fo, char *hostname, FeedStats *fs, int raw);
+/*
+ * The counters of one record, or of several added up.  In the file they have
+ * 32 bits; here they have 64, so that the TOTAL line does not wrap.
+ */
+typedef struct FeedSums {
+    struct {
+	time_t			TimeStart;
+	unsigned long long	ConnectCnt;
+	unsigned long long	Stats[STATS_NSLOTS];
+	double			ReceivedBytes;
+	double			AcceptedBytes;
+	double			RejectedBytes;
+    } RecStats;
+    struct {
+	time_t			TimeStart;
+	unsigned long long	ConnectCnt;
+	unsigned long long	Arts[STATS_S_NSLOTS];
+	double			ArtsBytesSent;
+    } SpoolStats;
+    struct {
+	time_t			TimeStart;
+	unsigned long long	ConnectCnt;
+	unsigned long long	OfferedCnt;
+	unsigned long long	AcceptedCnt;
+	unsigned long long	RefusedCnt;
+	unsigned long long	RejectedCnt;
+	unsigned long long	DeferredFailCnt;
+	double			RejectedBytes;
+	double			AcceptedBytes;
+    } SentStats;
+} FeedSums;
+
+void dumpInStats(FILE *fo, char *hostname, FeedSums *fs, int raw);
+void dumpInDetStats(FILE *fo, char *hostname, FeedSums *fs, int raw);
+void dumpOutStats(FILE *fo, char *hostname, FeedSums *fs, int raw);
+void dumpSpoolStats(FILE *fo, char *hostname, FeedSums *fs, int raw);
+void dumpSpoolDetStats(FILE *fo, char *hostname, FeedSums *fs, int raw);
 
 int FSSFd = -1;
 int FRSFd = -1;
@@ -268,6 +300,34 @@ FeedStatsClear(FILE *fo, char *hostname, int stype)
 }
 
 /*
+ * AddFeedStats - add the counters of a record to the sums
+ */
+static void
+AddFeedStats(FeedSums *sum, const FeedStats *fs)
+{
+    int i;
+
+    sum->RecStats.ConnectCnt += fs->RecStats.ConnectCnt;
+    for (i = 0; i < STATS_NSLOTS; i++)
+	sum->RecStats.Stats[i] += fs->RecStats.Stats[i];
+    sum->RecStats.ReceivedBytes += fs->RecStats.ReceivedBytes;
+    sum->RecStats.AcceptedBytes += fs->RecStats.AcceptedBytes;
+    sum->RecStats.RejectedBytes += fs->RecStats.RejectedBytes;
+    sum->SentStats.ConnectCnt += fs->SentStats.ConnectCnt;
+    sum->SentStats.OfferedCnt += fs->SentStats.OfferedCnt;
+    sum->SentStats.AcceptedCnt += fs->SentStats.AcceptedCnt;
+    sum->SentStats.RefusedCnt += fs->SentStats.RefusedCnt;
+    sum->SentStats.RejectedCnt += fs->SentStats.RejectedCnt;
+    sum->SentStats.DeferredFailCnt += fs->SentStats.DeferredFailCnt;
+    sum->SentStats.AcceptedBytes += fs->SentStats.AcceptedBytes;
+    sum->SentStats.RejectedBytes += fs->SentStats.RejectedBytes;
+    sum->SpoolStats.ConnectCnt += fs->SpoolStats.ConnectCnt;
+    for (i = 0; i < STATS_S_NSLOTS; i++)
+	sum->SpoolStats.Arts[i] += fs->SpoolStats.Arts[i];
+    sum->SpoolStats.ArtsBytesSent += fs->SpoolStats.ArtsBytesSent;
+}
+
+/*
  * FeedStatsDump - print the feed stats
  */
 void
@@ -278,8 +338,7 @@ FeedStatsDump(FILE *fo, char *hostname, int raw, int stype)
     struct stat st;
     int count;
     int totalonly = 0;
-    FeedStats ts;
-    int i;
+    FeedSums ts;
 
     if (hostname != NULL && strcmp(hostname, "TOTAL") == 0)
 	totalonly = 1;
@@ -317,46 +376,36 @@ FeedStatsDump(FILE *fo, char *hostname, int raw, int stype)
 	if (fs->RecStats.TimeStart > 0 &&
 			fs->RecStats.TimeStart < ts.RecStats.TimeStart)
 	    ts.RecStats.TimeStart = fs->RecStats.TimeStart;
-	ts.RecStats.ConnectCnt += fs->RecStats.ConnectCnt;
-	for (i = 0; i < STATS_NSLOTS; i++)
-	    ts.RecStats.Stats[i] += fs->RecStats.Stats[i];
-	ts.RecStats.ReceivedBytes += fs->RecStats.ReceivedBytes;
-	ts.RecStats.AcceptedBytes += fs->RecStats.AcceptedBytes;
-	ts.RecStats.RejectedBytes += fs->RecStats.RejectedBytes;
 	if (fs->SentStats.TimeStart > 0 &&
 			fs->SentStats.TimeStart < ts.SentStats.TimeStart)
 	    ts.SentStats.TimeStart = fs->SentStats.TimeStart;
-	ts.SentStats.ConnectCnt += fs->SentStats.ConnectCnt;
-	ts.SentStats.OfferedCnt += fs->SentStats.OfferedCnt;
-	ts.SentStats.AcceptedCnt += fs->SentStats.AcceptedCnt;
-	ts.SentStats.RefusedCnt += fs->SentStats.RefusedCnt;
-	ts.SentStats.RejectedCnt += fs->SentStats.RejectedCnt;
-	ts.SentStats.DeferredFailCnt += fs->SentStats.DeferredFailCnt;
-	ts.SentStats.AcceptedBytes += fs->SentStats.AcceptedBytes;
-	ts.SentStats.RejectedBytes += fs->SentStats.RejectedBytes;
 	if (fs->SpoolStats.TimeStart > 0 &&
 			fs->SpoolStats.TimeStart < ts.SpoolStats.TimeStart)
 	    ts.SpoolStats.TimeStart = fs->SpoolStats.TimeStart;
-	ts.SpoolStats.ConnectCnt += fs->SpoolStats.ConnectCnt;
-	for (i = 0; i < STATS_S_NSLOTS; i++)
-	    ts.SpoolStats.Arts[i] += fs->SpoolStats.Arts[i];
-	ts.SpoolStats.ArtsBytesSent += fs->SpoolStats.ArtsBytesSent;
+	AddFeedStats(&ts, fs);
 	if (!totalonly) {
+	    FeedSums row;
+
+	    bzero(&row, sizeof(row));
+	    row.RecStats.TimeStart = fs->RecStats.TimeStart;
+	    row.SentStats.TimeStart = fs->SentStats.TimeStart;
+	    row.SpoolStats.TimeStart = fs->SpoolStats.TimeStart;
+	    AddFeedStats(&row, fs);
 	    switch (stype) {
 	    case FSTATS_IN:
-		dumpInStats(fo, fs->hostname, fs, raw);
+		dumpInStats(fo, fs->hostname, &row, raw);
 		break;
 	    case FSTATS_INDETAIL:
-		dumpInDetStats(fo, fs->hostname, fs, raw);
+		dumpInDetStats(fo, fs->hostname, &row, raw);
 		break;
 	    case FSTATS_OUT:
-		dumpOutStats(fo, fs->hostname, fs, raw);
+		dumpOutStats(fo, fs->hostname, &row, raw);
 		break;
 	    case FSTATS_SPOOL:
-		dumpSpoolStats(fo, fs->hostname, fs, raw);
+		dumpSpoolStats(fo, fs->hostname, &row, raw);
 		break;
 	    case FSTATS_SPOOLDETAIL:
-		dumpSpoolDetStats(fo, fs->hostname, fs, raw);
+		dumpSpoolDetStats(fo, fs->hostname, &row, raw);
 		break;
 	    }
 	}
@@ -383,12 +432,12 @@ FeedStatsDump(FILE *fo, char *hostname, int raw, int stype)
 }
 
 void
-dumpInStats(FILE *fo, char *hostname, FeedStats *fs, int raw)
+dumpInStats(FILE *fo, char *hostname, FeedSums *fs, int raw)
 {
     if (fs->RecStats.TimeStart == 0)
 	return;
     if (raw)
-	fprintf(fo, "INFEED %-20s secs=%u con=%u off=%u rec=%u acc=%u ref=%u rej=%u recbytes=%.0f accbytes=%.0f rejbytes=%.0f\n",
+	fprintf(fo, "INFEED %-20s secs=%u con=%llu off=%llu rec=%llu acc=%llu ref=%llu rej=%llu recbytes=%.0f accbytes=%.0f rejbytes=%.0f\n",
 				hostname,
 				(int)(time(NULL) - fs->RecStats.TimeStart),
 				fs->RecStats.ConnectCnt,
@@ -402,7 +451,7 @@ dumpInStats(FILE *fo, char *hostname, FeedStats *fs, int raw)
 				fs->RecStats.RejectedBytes
 	);
     else
-	fprintf(fo, "INFEED %-20s secs=%u con=%u off=%u rec=%u acc=%u ref=%u rej=%u recbytes=%s accbytes=%s rejbytes=%s\n",
+	fprintf(fo, "INFEED %-20s secs=%u con=%llu off=%llu rec=%llu acc=%llu ref=%llu rej=%llu recbytes=%s accbytes=%s rejbytes=%s\n",
 				hostname,
 				(int)(time(NULL) - fs->RecStats.TimeStart),
 				fs->RecStats.ConnectCnt,
@@ -418,12 +467,12 @@ dumpInStats(FILE *fo, char *hostname, FeedStats *fs, int raw)
 }
 
 void
-dumpInDetStats(FILE *fo, char *hostname, FeedStats *fs, int raw)
+dumpInDetStats(FILE *fo, char *hostname, FeedSums *fs, int raw)
 {
     if (fs->RecStats.TimeStart == 0)
 	return;
     if (raw)
-	fprintf(fo, "INFEEDDETAIL %-20s secs=%u ihave=%d chk=%d takethis=%d rec=%d acc=%d ref=%d precom=%d postcom=%d his=%d badmsgid=%d ifilthash=%d rej=%d ctl=%d failsafe=%d misshdrs=%d tooold=%d grpfilt=%d intspamfilt=%d extspamfilt=%d incfilter=%d nospool=%d ioerr=%d notinactv=%d pathtab=%d ngtab=%d posdup=%d hdrerr=%d toosmall=%d incompl=%d nul=%d nobytes=%d proto=%d msgidmis=%d err=%d toobig=%d recbytes=%.0f accbytes=%.0f rejbytes=%.0f\n",
+	fprintf(fo, "INFEEDDETAIL %-20s secs=%u ihave=%llu chk=%llu takethis=%llu rec=%llu acc=%llu ref=%llu precom=%llu postcom=%llu his=%llu badmsgid=%llu ifilthash=%llu rej=%llu ctl=%llu failsafe=%llu misshdrs=%llu tooold=%llu grpfilt=%llu intspamfilt=%llu extspamfilt=%llu incfilter=%llu nospool=%llu ioerr=%llu notinactv=%llu pathtab=%llu ngtab=%llu posdup=%llu hdrerr=%llu toosmall=%llu incompl=%llu nul=%llu nobytes=%llu proto=%llu msgidmis=%llu err=%llu toobig=%llu recbytes=%.0f accbytes=%.0f rejbytes=%.0f\n",
 				hostname,
 				(int)(time(NULL) - fs->RecStats.TimeStart),
 				fs->RecStats.Stats[STATS_IHAVE],
@@ -466,7 +515,7 @@ dumpInDetStats(FILE *fo, char *hostname, FeedStats *fs, int raw)
 				fs->RecStats.RejectedBytes
 	);
     else
-	fprintf(fo, "INFEEDDETAIL %-20s secs=%u ihave=%d chk=%d takethis=%d rec=%d acc=%d ref=%d precom=%d postcom=%d his=%d badmsgid=%d ifilthash=%d rej=%d ctl=%d failsafe=%d misshdrs=%d tooold=%d grpfilt=%d intspamfilt=%d extspamfilt=%d incfilter=%d nospool=%d ioerr=%d notinactv=%d pathtab=%d ngtab=%d posdup=%d hdrerr=%d toosmall=%d incompl=%d nul=%d nobytes=%d proto=%d msgidmis=%d err=%d toobig=%d recbytes=%s accbytes=%s rejbytes=%s\n",
+	fprintf(fo, "INFEEDDETAIL %-20s secs=%u ihave=%llu chk=%llu takethis=%llu rec=%llu acc=%llu ref=%llu precom=%llu postcom=%llu his=%llu badmsgid=%llu ifilthash=%llu rej=%llu ctl=%llu failsafe=%llu misshdrs=%llu tooold=%llu grpfilt=%llu intspamfilt=%llu extspamfilt=%llu incfilter=%llu nospool=%llu ioerr=%llu notinactv=%llu pathtab=%llu ngtab=%llu posdup=%llu hdrerr=%llu toosmall=%llu incompl=%llu nul=%llu nobytes=%llu proto=%llu msgidmis=%llu err=%llu toobig=%llu recbytes=%s accbytes=%s rejbytes=%s\n",
 				hostname,
 				(int)(time(NULL) - fs->RecStats.TimeStart),
 				fs->RecStats.Stats[STATS_IHAVE],
@@ -511,12 +560,12 @@ dumpInDetStats(FILE *fo, char *hostname, FeedStats *fs, int raw)
 }
 
 void
-dumpOutStats(FILE *fo, char *hostname, FeedStats *fs, int raw)
+dumpOutStats(FILE *fo, char *hostname, FeedSums *fs, int raw)
 {
     if (fs->SentStats.TimeStart == 0)
 	return;
     if (raw)
-	fprintf(fo, "OUTFEED %-20s secs=%u con=%u off=%u acc=%u ref=%u rej=%u deffail=%u accbytes=%.0f rejbytes=%.0f\n",
+	fprintf(fo, "OUTFEED %-20s secs=%u con=%llu off=%llu acc=%llu ref=%llu rej=%llu deffail=%llu accbytes=%.0f rejbytes=%.0f\n",
 				hostname,
 				(int)(time(NULL) - fs->SentStats.TimeStart),
 				fs->SentStats.ConnectCnt,
@@ -529,7 +578,7 @@ dumpOutStats(FILE *fo, char *hostname, FeedStats *fs, int raw)
 				fs->SentStats.RejectedBytes
 		);
     else
-	fprintf(fo, "OUTFEED %-20s secs=%u con=%u off=%u acc=%u ref=%u rej=%u deffail=%u accbytes=%s rejbytes=%s\n",
+	fprintf(fo, "OUTFEED %-20s secs=%u con=%llu off=%llu acc=%llu ref=%llu rej=%llu deffail=%llu accbytes=%s rejbytes=%s\n",
 				hostname,
 				(int)(time(NULL) - fs->SentStats.TimeStart),
 				fs->SentStats.ConnectCnt,
@@ -544,12 +593,12 @@ dumpOutStats(FILE *fo, char *hostname, FeedStats *fs, int raw)
 }
 
 void
-dumpSpoolStats(FILE *fo, char *hostname, FeedStats *fs, int raw)
+dumpSpoolStats(FILE *fo, char *hostname, FeedSums *fs, int raw)
 {
     if (fs->SpoolStats.TimeStart == 0)
 	return;
     if (raw)
-	fprintf(fo, "SPOOL %-20s secs=%u con=%u stat=%u article=%u head=%u body=%u bytes=%.0f\n",
+	fprintf(fo, "SPOOL %-20s secs=%u con=%llu stat=%llu article=%llu head=%llu body=%llu bytes=%.0f\n",
 				hostname,
 				(int)(time(NULL) - fs->SpoolStats.TimeStart),
 				fs->SpoolStats.ConnectCnt,
@@ -560,7 +609,7 @@ dumpSpoolStats(FILE *fo, char *hostname, FeedStats *fs, int raw)
 				fs->SpoolStats.ArtsBytesSent
 		);
     else
-	fprintf(fo, "SPOOL %-20s secs=%u con=%u stat=%u article=%u head=%u body=%u bytes=%s\n",
+	fprintf(fo, "SPOOL %-20s secs=%u con=%llu stat=%llu article=%llu head=%llu body=%llu bytes=%s\n",
 				hostname,
 				(int)(time(NULL) - fs->SpoolStats.TimeStart),
 				fs->SpoolStats.ConnectCnt,
@@ -573,12 +622,12 @@ dumpSpoolStats(FILE *fo, char *hostname, FeedStats *fs, int raw)
 }
 
 void
-dumpSpoolDetStats(FILE *fo, char *hostname, FeedStats *fs, int raw)
+dumpSpoolDetStats(FILE *fo, char *hostname, FeedSums *fs, int raw)
 {
     if (fs->SpoolStats.TimeStart == 0)
 	return;
     if (raw)
-	fprintf(fo, "SPOOLDETAIL %-20s secs=%u con=%u stat=%u statmiss=%d statexp=%d staterr=%d article=%u articlemiss=%d articleexp=%d articleerr=%d articlepro=%d head=%u headmiss=%d headexp=%d headerr=%d headpro=%d body=%u bodymiss=%d bodyexp=%d bodyerr=%d bodypro=%d bytes=%.0f\n",
+	fprintf(fo, "SPOOLDETAIL %-20s secs=%u con=%llu stat=%llu statmiss=%llu statexp=%llu staterr=%llu article=%llu articlemiss=%llu articleexp=%llu articleerr=%llu articlepro=%llu head=%llu headmiss=%llu headexp=%llu headerr=%llu headpro=%llu body=%llu bodymiss=%llu bodyexp=%llu bodyerr=%llu bodypro=%llu bytes=%.0f\n",
 				hostname,
 				(int)(time(NULL) - fs->SpoolStats.TimeStart),
 				fs->SpoolStats.ConnectCnt,
@@ -604,7 +653,7 @@ dumpSpoolDetStats(FILE *fo, char *hostname, FeedStats *fs, int raw)
 				fs->SpoolStats.ArtsBytesSent
 		);
     else
-	fprintf(fo, "SPOOLDETAIL %-20s secs=%u con=%u stat=%u statmiss=%d statexp=%d staterr=%d article=%u articlemiss=%d articleexp=%d articleerr=%d articlepro=%d head=%u headmiss=%d headexp=%d headerr=%d headpro=%d body=%u bodymiss=%d bodyexp=%d bodyerr=%d bodypro=%d bytes=%s\n",
+	fprintf(fo, "SPOOLDETAIL %-20s secs=%u con=%llu stat=%llu statmiss=%llu statexp=%llu staterr=%llu article=%llu articlemiss=%llu articleexp=%llu articleerr=%llu articlepro=%llu head=%llu headmiss=%llu headexp=%llu headerr=%llu headpro=%llu body=%llu bodymiss=%llu bodyexp=%llu bodyerr=%llu bodypro=%llu bytes=%s\n",
 				hostname,
 				(int)(time(NULL) - fs->SpoolStats.TimeStart),
 				fs->SpoolStats.ConnectCnt,

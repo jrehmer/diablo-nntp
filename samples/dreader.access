@@ -126,9 +126,10 @@
 #		     removed or replaced. Valid supplied headers keep their text,
 #		     order and folding, except for the Path changes above.
 #		   'no' posts as dreaderd always did. Either
-#		   way a post with Injection-Info:, Xref: or ".POSTED" in its
-#		   Path is refused, and a Date: dreaderd adds ends in
-#		   "+0000 (UTC)".
+#		   way a post with an empty From: or with no group in
+#		   Newsgroups: is refused, and so is a post with
+#		   Injection-Info:, Xref: or ".POSTED" in its Path, and a
+#		   Date: dreaderd adds ends in "+0000 (UTC)".
 #		   Default: yes. A supplied Lines: header is kept. With 'yes'
 #		   none is generated; 'no' adds one only when it is missing.
 #

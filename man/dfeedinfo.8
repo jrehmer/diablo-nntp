@@ -54,6 +54,9 @@ file so that they are persistant across restarts/reboots. dfeedinfo
 allows one to view, clear and snapshot the stats. Stats are kept for
 each hostname or label (depending on ``feederrtstats'' option).
 .PP
+A count of connections or articles goes up to 4294967295 and then starts
+again at 0. The TOTAL line is the sum of these counts and can be larger.
+.PP
 .B \-a
 View incoming summary, outgoing and spool stats.
 .PP
