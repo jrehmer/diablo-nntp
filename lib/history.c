@@ -1350,7 +1350,8 @@ sameRecord(const History *a, const History *b, int anyFlag)
  * before the history was replaced or the record was expired.  With old,
  * only a record that is still *old is replaced (or that is *h already:
  * dhisexpire can have copied it after the first try); with anyFlag its
- * expired flag can have changed since.  Returns 1 when stored, 0 when there is no such record, -1 when the lock failed (errno).
+ * expired flag can have changed since.  Returns 1 when stored, 0 when
+ * there is no such record, -1 when the lock failed (errno).
  */
 int
 HistoryStore(History *h, const History *old, int anyFlag)

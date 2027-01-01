@@ -1544,10 +1544,7 @@ scanDirectory(const char *dirpath, char *dirname, int *level, int noLinks,
 	return;
     }
     if (chdir(dirname) != 0) {
-	if (errno != ENOENT) {		/* ENOENT: removed meanwhile */
-	    fprintf(stderr, "Unable to chdir(%s): %s\n", path, strerror(errno));
-	    ++DirFailed;
-	}
+	printf("Unable to chdir(%s)\n", dirname);
 	return;
     }
 

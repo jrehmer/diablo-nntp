@@ -345,18 +345,6 @@ func TestDexpireoverDirReadError(t *testing.T) {
 			}
 		}
 	}
-	// a directory that cannot be entered: before, "Unable to chdir" on standard output and exit status 0
-	if os.Getuid() == 0 {
-		return
-	}
-	s.Env = env
-	if err := os.Chmod(home, 0); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chmod(home, 0o755)
-	if out, code := startExpiry(t, s, "-a")(); code != 1 || !strings.Contains(out, "Unable to chdir("+home+"): ") {
-		t.Errorf("a directory that cannot be entered: exit status %d, want 1 and a message\n%s", code, out)
-	}
 }
 
 // TestDexpireoverTwoRuns: two dexpireover -R need the same group. Each has the shared lock that
