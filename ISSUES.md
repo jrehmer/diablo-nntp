@@ -396,7 +396,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-379](#d-379-post-and-the-feeder-accept-header-lines-that-are-not-header-fields) | Low | POST and the feeder accept header lines that are not header fields (`NoColon`, `: value`, `From : y`, a bare CR) | partly fixed (this PR) |
 | [D-380](#d-380-list-active-newsgroups-and-activetimes-ignore-comma-lists-and-negation-in-the-wildmat) | Low | `LIST ACTIVE`, `NEWSGROUPS` and `ACTIVE.TIMES` ignore comma lists and `!` in the wildmat | fixed (this PR) |
 | [D-381](#d-381-xover-xhdr-xpat-and-xzver-take-a-malformed-range-instead-of-answering-501) | Low | `XOVER`, `XHDR`, `XPAT` and `XZVER` take a malformed range (`12x`, `-`) instead of answering 501 | fixed (this PR) |
-| [D-382](#d-382-newgroups-compares-the-times-as-int-so-dates-after-2038-01-19-give-wrong-lists) | Low | `NEWGROUPS` compares the times as int, so dates after 2038-01-19 give wrong lists | fixed |
+| [D-382](#d-382-newgroups-compares-the-times-as-int-so-dates-after-2038-01-19-give-wrong-lists) | Low | `NEWGROUPS` compares the times as int, so dates after 2038-01-19 give wrong lists | fixed (this PR) |
 | [D-383](#d-383-hdr-bytes-returns-an-empty-value) | Low | `HDR :bytes` returns an empty value | fixed (this PR) |
 | [D-384](#d-384-control-cancelx-passes-the-cancel-check-of-post) | Low | `Control: cancelx` passes the cancel check of POST | open |
 | [D-385](#d-385-smaller-reader-protocol-deviations) | Low | Smaller reader protocol deviations: empty line, `HELP x`, Message-ID replies, XPATH, XZVER log, empty `AUTHINFO PASS` | partly fixed (the Message-ID of 250 octets: this PR) |
