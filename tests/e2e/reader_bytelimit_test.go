@@ -240,3 +240,173 @@ func TestReaderByteLimitRateLimitNoSpin(t *testing.T) {
 			used, float64(used)/100, took.Round(10*time.Millisecond))
 	}
 }
+
+// TestReaderRateLimitPipelined (D-741): the ratelimit of a reply is that of its own command,
+// also when the client has sent the next one before the reply is out (RFC 3977 3.5).
+//
+// "limited": `ratelimit 20000` and `ratelimit 0 other`; ARTICLE of a 100 KB article and DATE in
+// one write. The article and then the 111 come, the 111 after at least 2.5 s (about five).
+// Before this fix DATE was run while the article waited in dreaderd, and all of it but the
+// first 20000 bytes went out without a limit.
+//
+// "unlimited": `ratelimit 100 head` and `txbufsize 8192`; ARTICLE of a 200 KB article and HEAD
+// in one write, with a small receive buffer, so that most of the article waits in dreaderd.
+// The article and the head come within 10 s (the head alone takes a few). Before this fix the
+// rest of the article went out at the 100 bytes a second of HEAD.
+//
+// "one limit": `ratelimit 20000`, the same for all commands; ARTICLE of a 100 KB article and DATE
+// in one write. DATE changes no limit, so it does not wait for the article: its time is that of
+// the start, though the 111 comes after the article.
+func TestReaderRateLimitPipelined(t *testing.T) {
+	st, spool := spoolStore(t)
+	access := strings.Replace(DefaultReaderAccess, "access 127.0.0.1 rp\n",
+		"readerdef rpart\n    read yes\n    ratelimit 20000\n    ratelimit 0 other\nend\n"+
+			"readerdef rphead\n    read yes\n    ratelimit 100 head\n    txbufsize 8192\nend\n"+
+			"readerdef rpone\n    read yes\n    ratelimit 20000\nend\n"+
+			"access 127.0.0.1 rp\naccess 127.0.0.3 rpart\naccess 127.0.0.4 rphead\naccess 127.0.0.5 rpone\n", 1)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access})
+
+	for _, tc := range []struct {
+		name, ip, second, code string
+		lines                  int
+		atLeast                time.Duration
+	}{
+		{"limited", "127.0.0.3", "DATE", "111 ", 1400, 2500 * time.Millisecond},
+		{"unlimited", "127.0.0.4", "HEAD", "221 ", 2800, 0},
+		{"one limit", "127.0.0.5", "DATE", "111 ", 1400, 2500 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := msgID(t)
+			var body []string
+			for i := 0; i < tc.lines; i++ {
+				body = append(body, strings.Repeat("x", 70))
+			}
+			feedReader(t, s, st, "e2e.test", newArticle(id, "e2e.test", "ratelimit and pipelining", body...))
+
+			nc, br, g, err := rawDialFrom(t, s.Addr, tc.ip, testkit.Deadline())
+			if err != nil || !strings.HasPrefix(g, "20") {
+				t.Fatalf("greeting %q, %v", g, err)
+			}
+			defer nc.Close()
+			second := tc.second
+			if second == "HEAD" {
+				second += " " + id
+				// room for some segments of the loopback interface (16 KB): with less, a BSD
+				// sends the next one only after 5 seconds (the persist timer of TCP)
+				if err := nc.(*net.TCPConn).SetReadBuffer(65536); err != nil {
+					t.Fatal(err)
+				}
+			}
+			start := time.Now()
+			nc.SetDeadline(start.Add(10 * time.Second))
+			if _, err := io.WriteString(nc, "ARTICLE "+id+"\r\n"+second+"\r\n"); err != nil {
+				t.Fatal(err)
+			}
+			read := func() string {
+				line, err := br.ReadString('\n')
+				if err != nil {
+					t.Fatalf("after %v: %v", time.Since(start).Round(time.Millisecond), err)
+				}
+				return strings.TrimSuffix(line, "\r\n")
+			}
+			if line := read(); !strings.HasPrefix(line, "220 ") {
+				t.Fatalf("ARTICLE: %q", line)
+			}
+			var got []string
+			for line := read(); line != "."; line = read() {
+				got = append(got, line)
+			}
+			if blank := slices.Index(got, ""); blank < 0 || !slices.Equal(got[blank+1:], body) {
+				t.Fatalf("the article's body is not complete")
+			}
+			line := read()
+			if !strings.HasPrefix(line, tc.code) {
+				t.Fatalf("%s after the article: %q", tc.second, line)
+			}
+			took := time.Since(start)
+			if at, err := time.Parse("20060102150405", strings.TrimPrefix(line, tc.code)); tc.name == "one limit" && (err != nil || at.Sub(start) > 2*time.Second) {
+				t.Errorf("DATE waited for the article: started %v, %q, %v", start.UTC(), line, err)
+			}
+			t.Logf("the article and the %s reply line came in %v", tc.code, took.Round(10*time.Millisecond))
+			if took < tc.atLeast {
+				t.Errorf("they came in %v: the article was not held to its ratelimit", took.Round(10*time.Millisecond))
+			}
+			if tc.second == "HEAD" {
+				for read() != "." {
+				}
+			}
+		})
+	}
+}
+
+// TestReaderRateLimitReloadNoSpin (D-741): a client reads an article at `ratelimit 3000`, one limit
+// for all commands, and a new dreader.access adds `ratelimit 0 other`. DATE then waits for the
+// article (about 12 s), dreaderd uses no CPU time while it does, and the 111 comes after the article.
+func TestReaderRateLimitReloadNoSpin(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads the CPU time of the reader processes from /proc (Linux only)")
+	}
+	st, spool := spoolStore(t)
+	access := DefaultReaderAccess + "access 127.0.0.3 rpart\nreaderdef rpart\n    read yes\n    ratelimit 3000\n"
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access + "end\n"})
+	id, body := msgID(t), slices.Repeat([]string{strings.Repeat("x", 70)}, 500)
+	feedReader(t, s, st, "e2e.test", newArticle(id, "e2e.test", "reload", body...))
+	nc, br, g, err := rawDialFrom(t, s.Addr, "127.0.0.3", testkit.Deadline())
+	if err != nil || !strings.HasPrefix(g, "20") {
+		t.Fatalf("greeting %q, %v", g, err)
+	}
+	defer nc.Close()
+	nc.SetDeadline(time.Now().Add(60 * time.Second))
+	send := func(line string) {
+		if _, err := io.WriteString(nc, line+"\r\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() string {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSuffix(line, "\r\n")
+	}
+	send("ARTICLE " + id)
+	if line := read(); !strings.HasPrefix(line, "220 ") {
+		t.Fatalf("ARTICLE: %q", line)
+	}
+	installAccess(t, s, access+"    ratelimit 0 other\nend\naccess 127.0.0.4 rp\n", "127.0.0.4")
+	send("DATE")
+	pids := sitePids(t, s, "dreaderd")
+	ticks := func() (sum int) {
+		for _, pid := range pids {
+			n := cpuTicks(pid)
+			if n < 0 {
+				t.Fatalf("no CPU time of process %d", pid)
+			}
+			sum += n
+		}
+		return sum
+	}
+	if len(pids) == 0 {
+		t.Fatal("no dreaderd process")
+	}
+	before := ticks()
+	time.Sleep(3 * time.Second)
+	if used := ticks() - before; used > 100 { // of 300, USER_HZ is 100 on Linux
+		t.Errorf("dreaderd used %d clock ticks of CPU time in 3 s: a busy loop", used)
+	}
+
+	sampled := time.Now()
+	var got []string
+	for line := read(); line != "."; line = read() {
+		got = append(got, line)
+	}
+	if blank := slices.Index(got, ""); blank < 0 || !slices.Equal(got[blank+1:], body) {
+		t.Error("the article's body is not complete")
+	}
+	if time.Since(sampled) < 100*time.Millisecond {
+		t.Error("the article was out before the CPU time was taken: the test has lost its trigger")
+	}
+	if line := read(); !strings.HasPrefix(line, "111 ") {
+		t.Errorf("DATE after the article: %q", line)
+	}
+}

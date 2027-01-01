@@ -72,6 +72,12 @@ prints statistics per virtual server.
 with a directive, prints that one; with a directive and a value, changes it
 in the running server.  Options shown with a '*' cannot be changed while
 the server is running.
+Only readerdnscachettl, readerdnscachenegttl, readerdnsqueue and
+readerdnswait can be changed.
+The new value applies at once.
+It is not written to diablo.config, so it is lost when dreaderd stops.
+To change another directive, edit diablo.config and restart dreaderd.
+With readeroverstore sqlite-live no directive can be changed.
 .PP
 .B pause
 \- increments a pause counter.  While it is above zero, new connections

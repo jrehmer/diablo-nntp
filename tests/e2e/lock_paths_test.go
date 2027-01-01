@@ -246,8 +246,9 @@ func TestFeedStatsLockFailure(t *testing.T) {
 			return peerLine.MatchString(out)
 		})
 		out, err := runWith(t, s, "", append(fault, "LOCKFAULT_SKIP=1"), "dfeedinfo", "-Pfail")
-		if err != nil {
-			t.Errorf("dfeedinfo -P: %v", err)
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+			t.Errorf("dfeedinfo -P without a snapshot: %v, want exit status 1", err)
 		}
 		if !strings.Contains(out, "no snapshot written") || strings.Contains(out, "records written") {
 			t.Errorf("dfeedinfo -P with its second record lock failing:\n%s", out)

@@ -37,8 +37,14 @@
 
 Prototype int HistoryOpen(const char *fileName, int fastMode);
 Prototype int HistoryClose(void);
+Prototype int HistorySync(void);
 Prototype void HistoryCloseReplaced(void);
 Prototype int HistoryShareLock(int fd, const char *fileName);
+Prototype int HistoryUpdateLock(int fd, const char *fileName);
+Prototype int HistoryLockUpdates(void);
+Prototype void HistoryUnlockUpdates(void);
+Prototype int HistoryReadAt(int fd, void *buf, size_t len, off_t offset);
+Prototype ssize_t HistoryReadRecords(int fd, void *buf, size_t len, int rsize);
 Prototype int HistoryLookup(const char *msgid, History *h);
 Prototype int HistoryLookupByHash(hash_t hv, History *h);
 Prototype HistIndex HistoryPosLookupByHash(hash_t hv, History *h);
@@ -61,6 +67,7 @@ HistIndex 	*HAry;
 int		HFd = -1;
 int		LoggedDHistCorrupt;
 int		HFlags;
+static int	UpdatesHeld;		/* HistoryLockUpdates() calls not given back */
 uint32		HSize;
 uint32		HMask;
 off_t		HEntryOff;		/* Start of actual history records */
@@ -100,6 +107,74 @@ HistoryWriteAt(int fd, const void *buf, size_t len, off_t offset)
         }
     }
     return(0);
+}
+
+/*
+ * Read an entire buffer at a fixed offset, in pieces like HistoryWriteAt():
+ * one read() on Linux gives at most 0x7ffff000 bytes, less than the hash
+ * table of hsize 512m.
+ */
+int
+HistoryReadAt(int fd, void *buf, size_t len, off_t offset)
+{
+    char *ptr = buf;
+
+    while (len) {
+	size_t chunk = (len > 1024 * 1024) ? 1024 * 1024 : len;
+	ssize_t n = pread(fd, ptr, chunk, offset);
+
+	if (n > 0) {
+	    ptr += n;
+	    offset += n;
+	    len -= (size_t)n;
+	} else if (n == 0 || errno != EINTR) {
+	    if (n == 0)
+		errno = EIO;
+	    return(-1);
+	}
+    }
+    return(0);
+}
+
+/*
+ * read() for whole records of rsize bytes: 0 is the end of the file, -1 an
+ * error.  One read() can end inside a record, before a page that cannot be
+ * read or in a record that is being written: only the next one tells which.
+ * A part at the end of the file stays unread, the next call begins with it.
+ * After -1 the position can be inside a record: the caller must stop.  A
+ * buffer for less than one record gives 0, like the end of the file.
+ */
+ssize_t
+HistoryReadRecords(int fd, void *buf, size_t len, int rsize)
+{
+    size_t have = 0;
+    int part;
+    int split = 0;
+
+    while (have < (size_t)rsize) {
+	ssize_t n = read(fd, (char *)buf + have, len - have);
+
+	if (n > 0) {
+	    if (have != 0)
+		split = 1;
+	    have += n;
+	} else if (n == 0)
+	    break;
+	else if (errno != EINTR)
+	    return(-1);
+    }
+    if (split && have >= (size_t)rsize) {
+	/* HistoryAdd may have rolled back or cleared the prefix while
+	 * we read the rest. Fetch the first record again in place. */
+	off_t end = lseek(fd, 0, SEEK_CUR);
+
+	if (end < 0 || HistoryReadAt(fd, buf, rsize, end - (off_t)have) < 0)
+	    return(-1);
+    }
+    part = have % rsize;
+    if (part != 0 && lseek(fd, -(off_t)part, SEEK_CUR) < 0)
+	return(-1);
+    return(have - part);
 }
 
 /* An incomplete history write cannot safely be treated as success. */
@@ -581,8 +656,7 @@ HistoryOpen(const char *fileName, int hflags)
 	    perror("calloc");
 	    exit(1);
 	}
-	lseek(fd, HHead.headSize, 0);
-	if (read(fd, HAry, (size_t)HSize * sizeof(HistIndex)) != (size_t)HSize * sizeof(HistIndex)) {
+	if (HistoryReadAt(fd, HAry, (size_t)HSize * sizeof(HistIndex), HHead.headSize) < 0) {
 	    perror("read");
 	    exit(1);
 	}
@@ -660,8 +734,19 @@ HistoryClose(void)
 	    close(HFd);
 	}
 	HFd = -1;
+	UpdatesHeld = 0;	/* the lock went with the file */
     }
     return(r);
+}
+
+/*
+ * Sync the records added in FAST mode so far, so that little is left for the
+ * sync in HistoryClose().  -1 with errno: do not use the file.
+ */
+int
+HistorySync(void)
+{
+    return(fsync(HFd));
 }
 
 void
@@ -978,6 +1063,93 @@ lockChain(hash_t hv)
 }
 
 /*
+ * dhisexpire holds HUPDLOCK exclusive while it copies the history fd.  Who
+ * changes a record in place has it shared: else a change of a record that
+ * is copied already would be lost (D-269).  Adds and lookups do not take it.
+ */
+int
+HistoryUpdateLock(int fd, const char *fileName)
+{
+    if (hflock(fd, HUPDLOCK, XLOCK_SH|XLOCK_NB) == 0)
+	return(0);
+    if (errno != EAGAIN && errno != EACCES)
+	return(-1);
+    logit(LOG_NOTICE, "dhisexpire copies %s, waiting to change it", fileName);
+    fprintf(stderr, "dhisexpire copies %s, waiting to change it\n", fileName);
+    return(hflock(fd, HUPDLOCK, XLOCK_SH));
+}
+
+/*
+ * HistoryLockUpdates() - keep dhisexpire from copying the open history until
+ * HistoryUnlockUpdates(); waits for one at work, then the history at the name
+ * is open.  Before any chain lock.  The functions below that change a record
+ * do this themselves; a caller holds it over several changes that belong
+ * together.  Returns 0, or -1 when the lock failed (errno).
+ */
+int
+HistoryLockUpdates(void)
+{
+    int tries = 0;
+
+    for (;;) {
+	if (HHeadMap == NULL || HHeadMap->hmagic != HMagic)
+	    historyReOpen();
+	if (UpdatesHeld > 0 || (HFlags & HGF_FAST) != 0) {
+	    ++UpdatesHeld;
+	    return(0);
+	}
+	while (HistoryUpdateLock(HFd, HistoryFileName) < 0) {
+	    int error = errno;
+
+	    if (error == ENOLCK && ++tries < HIST_LOCK_TRIES) {
+		usleep(100000);
+		continue;
+	    }
+	    logit(LOG_ERR, "Unable to lock dhistory for updates: %s",
+		strerror(error));
+	    errno = error;
+	    return(-1);
+	}
+	if (HHeadMap->hmagic == HMagic) {
+	    UpdatesHeld = 1;
+	    return(0);
+	}
+	hflock(HFd, HUPDLOCK, XLOCK_UN);	/* replaced while we waited */
+    }
+}
+
+void
+HistoryUnlockUpdates(void)
+{
+    if (UpdatesHeld > 0 && --UpdatesHeld == 0 && (HFlags & HGF_FAST) == 0)
+	hflock(HFd, HUPDLOCK, XLOCK_UN);
+}
+
+/* lockChain() and unlockChain() for the change of a record in place. */
+static off_t
+lockUpdate(hash_t hv)
+{
+    off_t chainlock;
+
+    if (HistoryLockUpdates() < 0)
+	return(-1);
+    if ((chainlock = lockChain(hv)) < 0) {
+	int error = errno;
+
+	HistoryUnlockUpdates();
+	errno = error;
+    }
+    return(chainlock);
+}
+
+static void
+unlockUpdate(off_t chainlock)
+{
+    unlockChain(chainlock);
+    HistoryUnlockUpdates();
+}
+
+/*
  * This is a new and simplifed HistoryAdd that locks an append lock
  * (pos 4) and just appends the single history record and unlocks.
  * It then updates the hash chain (already locked) by adding the
@@ -1185,7 +1357,7 @@ HistoryStore(History *h, const History *old)
     int lost;
 
     do {
-	if ((chainlock = lockChain(h->hv)) < 0)
+	if ((chainlock = lockUpdate(h->hv)) < 0)
 	    return(-1);
 	index = HistoryPosLookupByHash(h->hv, &th);
 	if (index != (HistIndex)-1 && old != NULL &&
@@ -1201,7 +1373,7 @@ HistoryStore(History *h, const History *old)
 		HistoryFatalIO("record update");
 	}
 	lost = updateLost();
-	unlockChain(chainlock);
+	unlockUpdate(chainlock);
     } while (lost);
     return(index != (HistIndex)-1);
 }
@@ -1229,7 +1401,7 @@ HistoryStoreExp(History *h, HistIndex index)
     int lost;
 
     do {
-	if ((chainlock = lockChain(h->hv)) < 0)
+	if ((chainlock = lockUpdate(h->hv)) < 0)
 	    return(-1);
 	if (pread(HFd, &th, sizeof(th), recordOffset(index)) != sizeof(th) ||
 	    th.hv.h1 != h->hv.h1 || th.hv.h2 != h->hv.h2)
@@ -1237,7 +1409,7 @@ HistoryStoreExp(History *h, HistIndex index)
 	if (index != (HistIndex)-1)
 	    storeExp(h->exp, index);
 	lost = updateLost();
-	unlockChain(chainlock);
+	unlockUpdate(chainlock);
     } while (lost);
     return(index != (HistIndex)-1);
 }
@@ -1262,7 +1434,7 @@ HistoryExpire(const char *msgid, History *h, int unexp)
     else
 	hv = msgidhash(msgid);
     do {
-	if ((chainlock = lockChain(hv)) < 0)
+	if ((chainlock = lockUpdate(hv)) < 0)
 	    return(-1);
 	index = HistoryPosLookupByHash(hv, h);
 	if (index != (HistIndex)-1) {
@@ -1276,7 +1448,7 @@ HistoryExpire(const char *msgid, History *h, int unexp)
 	    }
 	}
 	lost = updateLost();
-	unlockChain(chainlock);
+	unlockUpdate(chainlock);
     } while (lost);
     if (index == (HistIndex)-1)
 	return(found ? 2 : 0);

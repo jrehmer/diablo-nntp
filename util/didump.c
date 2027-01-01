@@ -12,8 +12,8 @@
 int TraceMode = 0;
 int DNPOpt = 0;
 int FOpt = 0;
-int FCount = 0;
-int StartOff = 0;
+long FCount = 0;
+long StartOff = 0;
 int LineModeOpt = 0;
 int VerboseOpt = 0;
 int QuietOpt = 0;
@@ -323,7 +323,7 @@ DumpTrace(int fd, int hsize, int rsize)
     int i;
     HistIndex *Ary = calloc(hsize, sizeof(HistIndex));
 
-    if (read(fd, Ary, hsize * sizeof(HistIndex)) != hsize * sizeof(HistIndex)) {
+    if (HistoryReadAt(fd, Ary, hsize * sizeof(HistIndex), lseek(fd, 0L, 1)) < 0) {
 	fprintf(stderr, "Unable to read hash table array\n");
 	exit(1);
     }
@@ -339,24 +339,18 @@ DumpTrace(int fd, int hsize, int rsize)
 void
 DumpChain(int fd, int hsize, int rsize, hash_t *hv)
 {
-    uint32 *Ary;
     uint32 off;
 
-    if (hsize <= 0 || hsize > (1 << 26)) {
-	fprintf(stderr, "Bad hash size %d\n", hsize);
-	return;
-    }
-    Ary = calloc((size_t)hsize, sizeof(uint32));
-    if (Ary == NULL) {
-	fprintf(stderr, "Unable to allocate hash table array\n");
-	exit(1);
-    }
-    if (read(fd, Ary, (size_t)hsize * sizeof(uint32)) != (size_t)hsize * sizeof(uint32)) {
+    /*
+     * Only the one entry: the whole table can have 2 GB.  HistoryOpen() has
+     * refused a history with a bad hash size already.
+     */
+    lseek(fd, (off_t)((hv->h1 ^ hv->h2) & (hsize - 1)) * sizeof(off), 1);
+    if (read(fd, &off, sizeof(off)) != sizeof(off)) {
 	fprintf(stderr, "Unable to read hash table array\n");
 	exit(1);
     }
 
-    off = Ary[(hv->h1 ^ hv->h2) & (hsize - 1)];
     PrintTrace(fd, off, rsize);
 }
 
@@ -386,9 +380,15 @@ DumpQuick(int fd, int hsize, int rsize)
     }
     if (StartOff)
 	seekpos = lseek(fd, StartOff, 0);
-    else if (FOpt || FCount)
-	seekpos = lseek(fd, -FCount * rsize, 2);
-    else
+    else if (FOpt || FCount) {
+	/* whole records from the first one on, as a plain dump has them */
+	off_t first = (off_t)HOffset + (HistoryVersion > 1 ? rsize : 0);
+	off_t records = (lseek(fd, 0, 2) - first) / rsize;
+
+	if (records > FCount)
+	    first += (records - FCount) * rsize;
+	seekpos = lseek(fd, first, 0);
+    } else
 	if (HistoryVersion > 1)
 	    seekpos = lseek(fd, (off_t)hsize * sizeof(HistIndex) + (off_t)rsize, 1);
 	else
@@ -420,7 +420,7 @@ DumpQuick(int fd, int hsize, int rsize)
 				totalentries, rsize);
 
 top:
-    while ((n = read(fd, hbuf, hlen)) > 0) {
+    while ((n = HistoryReadRecords(fd, hbuf, hlen, rsize)) > 0) {
 
 	n /= rsize;
 	gmt = time(NULL) / 60;

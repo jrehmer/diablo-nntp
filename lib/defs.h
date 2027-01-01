@@ -235,6 +235,9 @@ typedef struct GroupHashType {
 #define ACTIVE_OFF	0
 #define ACTIVE_ON	1
 
+/* exit status of a host cache rebuild that found another one at work */
+#define HOSTCACHE_BUSY	2
+
 typedef struct PathListType {
     char *pathent;
     int pathtype;
@@ -377,6 +380,7 @@ typedef struct HistHead {
 #define HLIVEMAGIC(hh)	(((hh)->version >= 3) ? HMAGIC3 : HMAGIC)
 #define HDEADMAGIC	((uint32)0xDEADF5E6)
 #define HDEADLOCK	8	/* dhisexpire locks bytes 8-11 while it is dead */
+#define HUPDLOCK	12	/* bytes 12-15: HistoryLockUpdates() */
 /*
  * Version 3 is version 2 with msgidHash set: its entries are hashed with
  * that msgidhash method.  It has its own magic, HMAGIC3, so that every
@@ -770,6 +774,16 @@ typedef struct OverExpire {
 #define XLOCK_UN	3
 #define XLOCK_NB	0x10
 #define XLOCK_INTR	0x20	/* a signal ends a blocking wait (alarm timeout) */
+
+/*
+ * The hflock() offsets of a group's over.* index (D-762):
+ *   0	the slots: exclusive to write one
+ *   4	the file: shared while it is open, exclusive to replace it
+ *   8	exclusive while dexpireover waits for offset 4: dreaderd then closes
+ *	the group after each pass (YieldOverCache()).  Nobody waits for this
+ *	lock, and it goes with a dexpireover that dies.
+ */
+#define OVLOCK_ASK	8
 
 #define MAXFEEDTABLE	256
 

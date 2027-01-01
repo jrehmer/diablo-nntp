@@ -129,7 +129,7 @@ main(int ac, char **av)
 	printf("History Hash Entry       : %2d bytes\n", (int)sizeof(uint32));
 	printf("History Entry            : %2d bytes\n", (int)sizeof(History));
 	printf("Hash Table Entries       : %d\n", DOpts.HashSize);
-	printf("Expected hash table size : %d bytes\n", DOpts.HashSize * (int)sizeof(uint32));
+	printf("Expected hash table size : %lld bytes\n", (long long)DOpts.HashSize * (int)sizeof(uint32));
 	exit(0);
     }
 
@@ -177,8 +177,8 @@ DumpHeader(int fd)
 	    exit(0);
 	printf("Total Size      : %.0f Bytes (%s)\n", (double)sb.st_size,
 						ftos((double)sb.st_size));
-	printf("Hash Table Size : %d Bytes (%s)\n",
-				hh.hashSize * (int)sizeof(HistIndex),
+	printf("Hash Table Size : %lld Bytes (%s)\n",
+				(long long)hh.hashSize * (int)sizeof(HistIndex),
 				ftos((double)hh.hashSize * sizeof(HistIndex)));
 	printf("Total Entries   : %.0f\n",
 	    ((double)sb.st_size - (double)hh.headSize -
@@ -232,9 +232,15 @@ DoEntry(char *msgid)
 	fprintf(stderr, "Invalid msgid/hash: %s\n", msgid);
 	exit(1);
     }
+    /* wait for a dhisexpire here, not with an old copy of the record */
+    if ((ExpireArt || UnExpireArt) && HistoryLockUpdates() < 0) {
+	fprintf(stderr, "Unable to lock the history: %s\n", strerror(errno));
+	exit(1);
+    }
     pos = HistoryPosLookupByHash(hv, &h);
     if (pos == -1) {
 	fprintf(stderr, "History lookup failed for %s\n", msgid);
+	HistoryUnlockUpdates();
 	return;
     }
     if (FixEntry(&h, msgid) && ForReal && HistoryStoreExp(&h, (HistIndex)pos) < 0) {
@@ -242,6 +248,7 @@ DoEntry(char *msgid)
 						msgid, strerror(errno));
 	exit(1);
     }
+    HistoryUnlockUpdates();
 }
 
 void

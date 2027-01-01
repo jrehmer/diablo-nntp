@@ -5,6 +5,7 @@ package e2e
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -208,9 +209,40 @@ func TestDiabloCtlChecks(t *testing.T) {
 		if testkit.Listening(s.Addr) {
 			t.Error("diablo started after an unclean shutdown")
 		}
+		// D-727: the log was rotated and nothing has written a new one
+		alog := filepath.Join(s.Dir, "log", "article.log")
+		s.WriteFile(t, "log/article.log.1.gz.tmp", "x") // rot compresses, or was stopped: no copy yet
+		for _, copyName := range []string{alog + ".0", alog + ".1.gz"} {
+			if err := os.Rename(alog, copyName); err != nil {
+				t.Fatal(err)
+			}
+			out, code = run("check")
+			wantCtl(t, out, code, 1, "check with only "+copyName)
+			if !strings.Contains(out, "unclean shutdown") {
+				t.Errorf("check: %q", out)
+			}
+			out, code = run("start")
+			wantCtl(t, out, code, 1, "start with only "+copyName)
+			if testkit.Listening(s.Addr) {
+				t.Error("diablo started after an unclean shutdown")
+			}
+			alog = copyName
+		}
+		// no log at all (path_artlog is NONE by default): say that nothing was checked
+		if err := os.Remove(alog); err != nil {
+			t.Fatal(err)
+		}
+		out, code = run("check")
+		wantCtl(t, out, code, 0, "check without an activity log")
+		if !strings.Contains(out, "not checked") {
+			t.Errorf("check without an activity log: %q, want a note", out)
+		}
 		os.Remove(filepath.Join(s.Dir, "log", "diablo.pid"))
 		out, code = run("check")
 		wantCtl(t, out, code, 0, "check without the pid file")
+		if strings.Contains(out, "not checked") {
+			t.Errorf("check without the pid file: %q", out)
+		}
 	})
 }
 
@@ -537,6 +569,44 @@ func TestAdmDumphist(t *testing.T) {
 	}
 }
 
+// TestAdmDumphistDeadHistory (D-728): a copy of a history that dhisexpire has marked dead is not
+// kept as the snapshot: diablo would refuse it when it is restored.
+func TestAdmDumphistDeadHistory(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	hist := filepath.Join(s.Dir, "dhistory")
+	for _, content := range []string{"first", "second"} {
+		s.WriteFile(t, "dhistory", content)
+		if out, code := admScript(t, s, "dumphist"); code != 0 {
+			t.Fatalf("dumphist: exit %d\n%s", code, out)
+		}
+	}
+	// HDEADMAGIC in the byte order of this machine, as dhisexpire writes it
+	s.WriteFile(t, "dhistory", string(binary.NativeEndian.AppendUint32(nil, 0xDEADF5E6))+"a history")
+	out, code := admScript(t, s, "dumphist")
+	if code == 0 || !strings.Contains(out, "is marked dead, no snapshot taken") {
+		t.Errorf("dumphist of a dead history: exit %d\n%s", code, out)
+	}
+	// od cannot read the copy: not known to be alive
+	s.WriteFile(t, "dhistory", "third")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "od"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.Env = append(s.Env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, code = admScript(t, s, "dumphist")
+	if code != 1 || !strings.Contains(out, "cannot read") {
+		t.Errorf("dumphist with a failing od: exit %d, want 1\n%s", code, out)
+	}
+	for name, want := range map[string]string{".snp": "second", ".old": "first"} {
+		if b, _ := os.ReadFile(hist + name); string(b) != want {
+			t.Errorf("dhistory%s %q, want %q", name, b, want)
+		}
+	}
+	if left, _ := filepath.Glob(hist + ".tmp.*"); len(left) != 0 {
+		t.Errorf("temporary files left: %v", left)
+	}
+}
+
 // TestAdmDumphistInterrupted: a dumphist that is interrupted while it copies the history leaves
 // dhistory.snp and dhistory.old as they were, and no temporary file. The copy is made slow by a
 // cp on PATH that writes the start of the history and then waits. The test signals the script
@@ -833,14 +903,19 @@ func TestAdmHistbackupDicmdFails(t *testing.T) {
 	if _, err := os.Stat(p); err != nil {
 		t.Skip("no samples/adm/histbackup")
 	}
-	bin := fakeBin(t, s, map[string]string{"dicmd": "case $1 in status) exit 0;; *) echo 'dicmd: broken'; exit 1;; esac\n"})
-	cmd := exec.Command("/bin/sh", p)
-	cmd.Dir = t.TempDir()
-	cmd.Env = append(append(os.Environ(), s.Env...), "DIABLO_BIN="+bin)
-	out, err := cmd.CombinedOutput()
-	ee, ok := err.(*exec.ExitError)
-	if !ok || ee.ExitCode() != 1 || !strings.Contains(string(out), "dicmd dumphist failed") {
-		t.Errorf("histbackup with a failing dicmd: %v\n%s", err, out)
+	for _, c := range [][2]string{
+		{"echo 'dicmd: broken'; exit 1", "dicmd dumphist failed"},
+		{"echo '400 dumphist is already running'", "already running"}, // D-703
+	} {
+		bin := fakeBin(t, s, map[string]string{"dicmd": "case $1 in status) exit 0;; *) " + c[0] + ";; esac\n"})
+		cmd := exec.Command("/bin/sh", p)
+		cmd.Dir = t.TempDir()
+		cmd.Env = append(append(os.Environ(), s.Env...), "DIABLO_BIN="+bin)
+		out, err := cmd.CombinedOutput()
+		ee, ok := err.(*exec.ExitError)
+		if !ok || ee.ExitCode() != 1 || !strings.Contains(string(out), c[1]) {
+			t.Errorf("histbackup with a dicmd that does %q: %v\n%s", c[0], err, out)
+		}
 	}
 }
 

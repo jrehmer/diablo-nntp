@@ -262,6 +262,49 @@ sigInt(int sigNo)
 	exit(1);
 }
 
+/*
+ * Keep others from changing records of the history fd until the new one is
+ * in place: a change of a record that is copied already would be lost
+ * (D-269).  Held until fd is closed or DoExpire() gives it back.  Another
+ * run holds it too, so the history can be another one after the wait.
+ * Nothing was made or changed yet, so a failure just ends the run.
+ */
+static void
+lockUpdates(int fd)
+{
+    struct stat a;
+    struct stat b;
+    int r;
+
+    if (hflock(fd, HUPDLOCK, XLOCK_EX|XLOCK_NB) < 0) {
+	if (!QuietOpt) {
+	    printf("Waiting for programs that change records of %s\n", FileName);
+	    fflush(stdout);
+	}
+	nrsignal(SIGALRM, sigWait);
+	alarm((DeadWait > INT_MAX / 10) ? INT_MAX : DeadWait * 10);
+	r = hflock(fd, HUPDLOCK, XLOCK_EX|XLOCK_INTR);
+	alarm(0);
+	nrsignal(SIGALRM, SIG_IGN);
+	if (r < 0) {
+	    fprintf(stderr, "%s: %s. The history was not changed.\n",
+		(errno == EINTR) ? "Timed out waiting for another dhisexpire or programs that change history records" :
+		"Unable to lock the history for updates", strerror(errno));
+	    exit(1);
+	}
+    }
+    r = (fstat(fd, &a) < 0 || stat(FileName, &b) < 0) ? errno : 0;
+    if (r != 0 && r != ENOENT) {
+	fprintf(stderr, "Unable to look at the history %s: %s. The history was not changed.\n",
+	    FileName, strerror(r));
+	exit(1);
+    }
+    if (r != 0 || a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
+	fprintf(stderr, "%s was replaced or moved away meanwhile, by another dhisexpire for example: this run changed nothing\n", FileName);
+	exit(1);
+    }
+}
+
 int
 main(int ac, char **av)
 {
@@ -394,6 +437,7 @@ main(int ac, char **av)
 	    close(fd);
 	    return(0);
 	}
+	lockUpdates(fd);
 	if (read(fd, &hh, sizeof(hh)) != sizeof(hh)) {
 	    perror("Corrupted history file");
 	    exit(1);
@@ -509,6 +553,7 @@ DoExpire(int fd, int hsize, int rsize)
     History *h;
     struct stat newSt = { 0 };
     int finished = 0;
+    int synced = 0;
     struct timeval tstart;
     struct timeval tend;
     double elapsed;
@@ -556,32 +601,33 @@ DoExpire(int fd, int hsize, int rsize)
 
 	    /*
 	     * A read error is not the end of the file: stop here and keep
-	     * the old history rather than install a truncated copy.
+	     * the old history rather than install a truncated copy.  A
+	     * partial last record reads as the end too; the second pass
+	     * must find it at its start.
 	     */
-	    do {
-		r = read(fd, hbuf, hlen);
-	    } while (r < 0 && errno == EINTR);
+	    r = HistoryReadRecords(fd, hbuf, hlen, rsize);
 	    if (r < 0) {
 		snprintf(emsg, sizeof(emsg),
 		    "Error reading the history file: %s", strerror(errno));
 		Fail(NewFileName, emsg);
 	    }
 	    n = r / rsize;
-	    /*
-	     * A short read can end inside a record: read that record again
-	     * next time instead of losing the record boundary.  At the end
-	     * of the file a partial last record still reads as 0 records;
-	     * the second pass must find it at its start too.
-	     */
-	    if (r % rsize != 0 &&
-			lseek(fd, -(off_t)(r % rsize), SEEK_CUR) == (off_t)-1) {
-		snprintf(emsg, sizeof(emsg),
-		    "Unable to seek in the history file: %s", strerror(errno));
-		Fail(NewFileName, emsg);
-	    }
 	}
 
 	if (n == 0) {
+	    /*
+	     * The feeder waits for the sync in HistoryClose(): write most of
+	     * the new history before, then look for records added meanwhile.
+	     * A failure must end the run: Linux reports it only once.
+	     */
+	    if (DonePause == 0 && !synced) {
+		synced = 1;
+		if (HistorySync() < 0) {
+		    perror("fsync");
+		    Fail(NewFileName, "Unable to write the new history");
+		}
+		continue;
+	    }
 	    /* what can still be found out while the old history is in use */
 	    if (DonePause == 0 && UseNewHistory) {
 		struct stat st;
@@ -619,6 +665,7 @@ DoExpire(int fd, int hsize, int rsize)
 			OldStaysDead = 1;
 		    DeadFd = -1;	/* the old history is replaced, or a backup */
 		    hflock(fd, HDEADLOCK, XLOCK_UN);
+		    hflock(fd, HUPDLOCK, XLOCK_UN);	/* they go to the new one */
 		}
 		finished = 1;
 	    } else {
@@ -656,7 +703,7 @@ DoExpire(int fd, int hsize, int rsize)
 		}
 		if (lseek(fd, 0, SEEK_SET) == -1)
 		    Fail(NewFileName, "Unable to seek to pos 0 in history");
-		if (read(fd, &hh, sizeof(hh)) == -1)
+		if (read(fd, &hh, sizeof(hh)) != sizeof(hh))
 		    Fail(NewFileName, "Unable to read history header");
 		hh.hmagic = HDEADMAGIC;
 		if (lseek(fd, 0, SEEK_SET) == -1)
@@ -672,8 +719,12 @@ DoExpire(int fd, int hsize, int rsize)
 		if (!HupIgnored)
 		    rsignal(SIGHUP, sigDead);
 		rsignal(SIGTERM, sigDead);
-		if (write(fd, &hh, sizeof(hh)) == -1) {
+		if (WriteAll(fd, &hh, sizeof(hh)) < 0) {
 		    perror("historyheadwrite");
+		    /* it can have ended inside the magic, which DoUnDead() refuses */
+		    hh.hmagic = HLIVEMAGIC(&hh);
+		    if (pwrite(fd, &hh, sizeof(hh), 0) != sizeof(hh))
+			perror("Unable to restore the history header");
 		    Fail(NewFileName, "Unable to write history header");
 		}
 		/*

@@ -1253,17 +1253,15 @@ cancelXrefCmp(const void *a, const void *b)
  * (WriteOverview(): "<host> <group>:<number> ..."), or, in xref slave mode
  * (readerxrefslavehost), the feed's Xref: header whose numbers it took
  * (AssignArticleNo(); an Xref: of another host is stripped, dreaderd/feed.c
- * ValidXRef()).  Either way the numbers are the reader's own.  An article
- * fed with two Xref: headers is numbered by the last one, so the last one,
- * with its continuation lines, is read.
+ * ValidXRef()).  Either way the numbers are the reader's own.  When more
+ * than one Xref remains, read the last one with its continuation lines.
  *
  * The feed reads the value with zallocStrTrim2(): CR and LF removed, white
  * space trimmed at both ends and after a ','; a NUL ends it.  The same call
  * makes xs_Feed here, so xs_Feed is byte for byte what the feed matched.
- * The feed numbers a group by the first place right after a ' ' that starts
- * with "<group>:", if a positive decimal that fits an article number follows
- * there, ended by a space, a tab or the end; else it gives the group no
- * number.
+ * XrefLocator() takes the first "<group>:" after a space or, if there is
+ * none, the first after a tab.  The feed assigns a number only for a
+ * positive decimal that fits, ended by a space, a tab or the end.
  * xs_Buf is xs_Feed with ' ' and '\t' made NULs: every place the feed can
  * match starts a token here.  cancelXrefFind() counts a group as named by
  * any token starting with "<group>:" (a group name may hold a ':'), so a
@@ -1387,19 +1385,18 @@ cancelXrefDigits(const char *d, artno_t *pnum)
  * cancelXrefFind() - the numbers *xs gives group, into nums (two at most),
  * and how many; -1 if no token starts with "<group>:" (the article is not
  * in that group), 0 if some do but give no number to look up (the group is
- * scanned).  First, in every mode, the number a feed in xref slave mode
- * takes (AssignArticleNo()): at the first token, in place order, that comes
- * right after a ' ' in xs_Feed, the rest after "<group>:" if that is a
- * number cancelXrefDigits() takes.  If it is not, today's feed gave the
+ * scanned).  First, in every mode, try the first "<group>:" after a
+ * space in xs_Feed if present, using the number after the colon if it is
+ * one cancelXrefDigits() takes.  If it is not, today's feed gave the
  * group no number (it dropped the group), but a feed before the Xref number
  * validation took strtoll() of what follows there, 1 if that was below 1,
  * and an article it stored is still in the overview after an upgrade: that
  * number is used instead, so such a copy is still reached by number (a
- * copy the new feed did not store is simply not found there).  Then, if
- * another, the number of the first
- * token that is "<group>:" and digits only (WriteOverview()'s form, the one
- * that counts outside xref slave mode; it tells the right token apart when
- * another group's name starts with "<group>:").  A number is only used once
+ * copy the new feed did not store is simply not found there).  Also try
+ * the first "<group>:" with a valid digits-only number, if different.
+ * This finds a feed's tab-separated entry when none follows a space.
+ * It also finds WriteOverview()'s number when another group's name
+ * starts with "<group>:".  A number is only used once
  * FindCanceledMsgAt() has checked that the record is the article.  Each
  * group of a cancel is looked for once with a loaded Xref, and a token is
  * in the run of as many groups as it has ':' at most; each reading of
@@ -1992,13 +1989,11 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
     if (moderator) {
 	SanitizeString(moderator);
 	KPDBWriteEncode(KDBActive, cmd[1], "M", moderator, KP_LOCK_CONTINUE);
-	zfreeStr(&conn->co_MemPool, &moderator);
     }
     if (description) {
 	SanitizeDescString(description);
 	if (description[0])
 	    KPDBWriteEncode(KDBActive, cmd[1], "GD", description, KP_LOCK_CONTINUE);
-	zfreeStr(&conn->co_MemPool, &description);
     }
 
     {
@@ -2041,6 +2036,8 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
 	    );
 	}
     }
+    zfreeStr(&conn->co_MemPool, &moderator);	/* after the log line */
+    zfreeStr(&conn->co_MemPool, &description);
     return(NULL);
 }
 
@@ -3323,7 +3320,10 @@ CgOpenLog(const char *name, const char *art, int artLen)
  * header acted on the list of signed headers leaves out (ExecuteControl()): a
  * verify line is then skipped as for a bad signature, and pgpverify is not run.
  * ctlMsg is the value of the Control: header, "checkgroups" and the scope of the
- * message (CgParseScope()).
+ * message (CgParseScope()).  When such a verify line had groups of the message to
+ * act on (local groups do not count) and no doit or verify line checked any,
+ * nothing was done: that is an error, also when a log line reported the groups
+ * (D-760).
  */
 const char *
 CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *body, int bodyLen, const char *sender, const char *from, int hasPGP, const char *pgpUnlisted, int hasDGP, const char *ctlMsg)
@@ -3343,6 +3343,8 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
     int pgpCannot = 0;
     const char *bad = NULL;
     int acted = 0;
+    int refused = 0;		/* a verify line with groups to act on did not verify */
+    int checked = 0;		/* a doit or verify line checked groups of the message */
     int mail = 0;
     int i;
     CgScope scope;
@@ -3450,6 +3452,18 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
 		cannot = 1;
 #endif
 	    }
+	    if (vbad && !refused) {
+		FILE *fo = ctl->ct_LogFo;
+		char *skip;		/* the local groups, which CgCheck() leaves alone, and exclude */
+
+		ctl->ct_LogFo = NULL;		/* only count them */
+		if (CgLocalGroups(&skip) < 0 || (exclude && CgAppend(&skip, exclude) < 0))
+		    bad = "checkgroups: out of memory\n";
+		else if (CgReport(ctl, body, bodyLen, rule->cr_Groups, skip, drop, &scope) > 0)
+		    refused = 1;
+		free(skip);
+		ctl->ct_LogFo = fo;
+	    }
 	    if (vbad && cannot) {
 		if (ctl->ct_LogFo)
 		    fprintf(ctl->ct_LogFo, ">> Checkgroups: cannot verify, groups left alone (newsgroups %s): %s",
@@ -3468,6 +3482,8 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
 		    n = CgReport(ctl, body, bodyLen, rule->cr_Groups, exclude, drop, &scope);
 		if (n < 0 || CgAppend(&exclude, rule->cr_Groups) < 0)
 		    bad = "checkgroups: out of memory\n";
+		if (rule->cr_Kind == CGR_CHECK && n > 0)
+		    checked = 1;
 		acted = 1;
 	    }
 	}
@@ -3480,6 +3496,11 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
     }
     if (bad == NULL && !acted)
 	bad = "checkgroups: no line of dcontrol.ctl acted on it\n";
+    if (bad == NULL && refused && !checked) {
+	if (ctl->ct_LogFo)
+	    fprintf(ctl->ct_LogFo, ">> Checkgroups: nothing done, the signature was not verified\n");
+	bad = "checkgroups: signature not verified\n";
+    }
     ctl->ct_Flags &= ~CTF_MAIL;		/* the checkgroups lines decide */
     if (mail)
 	ctl->ct_Flags |= CTF_MAIL;

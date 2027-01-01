@@ -19,7 +19,7 @@ Prototype FeedStats *FeedStatsFindSlot(char *hostname);
 Prototype void LockFeedRegion(FeedStats *Stats, int locktype, int stype);
 Prototype void FeedStatsClear(FILE *fo, char *hostname, int stype);
 Prototype void FeedStatsDump(FILE *fo, char *hostname, int raw, int stype);
-Prototype void FeedStatsSnapShot(FILE *fo, char *hostname, char *ext);
+Prototype int FeedStatsSnapShot(FILE *fo, char *hostname, char *ext);
 
 void dumpInStats(FILE *fo, char *hostname, FeedStats *fs, int raw);
 void dumpInDetStats(FILE *fo, char *hostname, FeedStats *fs, int raw);
@@ -633,8 +633,10 @@ dumpSpoolDetStats(FILE *fo, char *hostname, FeedStats *fs, int raw)
 
 /*
  * FeedStatsSnapShot - create a snapshot of the feedstats file
+ *
+ *	Returns -1 when it could not be written in full; no file is left then.
  */
-void
+int
 FeedStatsSnapShot(FILE *fo, char *hostname, char *ext)
 {
     int oldf;
@@ -643,14 +645,9 @@ FeedStatsSnapShot(FILE *fo, char *hostname, char *ext)
     char timebuf[64];
     FeedStats fs;
     int count = 0;
-    int res = 1;
+    int written = 0;
+    int n;
 
-    oldf = open(PatDbExpand(DFeedStatsPat), O_RDONLY);
-    if (oldf == -1) {
-	fprintf(fo, "Unable to open feeder stats file: %s (%s)\n",
-			PatDbExpand(DFeedStatsPat), strerror(errno));
-	return;
-    }
     if (ext == NULL) {
 	struct tm *tp;
 	time_t t = time(NULL);
@@ -658,45 +655,73 @@ FeedStatsSnapShot(FILE *fo, char *hostname, char *ext)
 	strftime(timebuf, sizeof(timebuf), "%Y%m%d-%H%M%S", tp);
 	ext = timebuf;
     }
-    snprintf(fnameout, sizeof(fnameout), "%s.%s",
+    /* cut off, it could be the name of the stats file itself */
+    n = snprintf(fnameout, sizeof(fnameout), "%s.%s",
 					PatDbExpand(DFeedStatsPat), ext);
-    newf = open(fnameout, O_WRONLY|O_CREAT, 0644);
+    if (n < 0 || (size_t)n >= sizeof(fnameout)) {
+	fprintf(fo, "Name of the snapshot file is too long, no snapshot written\n");
+	return(-1);
+    }
+    oldf = open(PatDbExpand(DFeedStatsPat), O_RDONLY);
+    if (oldf == -1) {
+	fprintf(fo, "Unable to open feeder stats file: %s (%s)\n",
+			PatDbExpand(DFeedStatsPat), strerror(errno));
+	return(-1);
+    }
+    newf = open(fnameout, O_WRONLY|O_CREAT|O_TRUNC, 0644);
     if (newf == -1) {
 	fprintf(fo, "Unable to create snapshot feeder stats file: %s (%s)\n",
 					fnameout, strerror(errno));
-	return;
+	close(oldf);
+	return(-1);
     }
-    while (res > 0) {
+    for (;;) {
+	size_t got = 0;
+	ssize_t res;
+
 	/* oldf is read-only: a shared lock (an exclusive one fails). */
 	if (LockFeedRecord(oldf, count, XLOCK_SH) < 0) {
-	    int error = errno;
-
-	    /* no partial snapshot */
 	    fprintf(fo, "Unable to lock feeder stats file: %s (%s), no snapshot written\n",
-			PatDbExpand(DFeedStatsPat), strerror(error));
-	    close(oldf);
-	    close(newf);
-	    remove(fnameout);
-	    return;
+			PatDbExpand(DFeedStatsPat), strerror(errno));
+	    goto failed;
 	}
-	res = read(oldf, &fs, sizeof(fs));
-	if (res == sizeof(fs) &&
-		(hostname == NULL || strcmp(fs.hostname, hostname) == 0)) {
-	    if (write(newf, &fs, sizeof(fs)) != sizeof(fs)) {
-		fprintf(fo, "Error writing snapshot feeder stats file (%s)\n",
-							strerror(errno));
-		res = 0;
-	    }
+	while ((res = read(oldf, (char *)&fs + got, sizeof(fs) - got)) > 0 &&
+						(got += res) < sizeof(fs))
+	    ;
+	if (res < 0 || (got > 0 && got < sizeof(fs))) {
+	    fprintf(fo, "Error reading feeder stats file (%s)\n",
+			res < 0 ? strerror(errno) : "incomplete record");
+	    goto failed;
 	}
 	LockFeedRecord(oldf, count, XLOCK_UN);
-	if (res == -1)
-	    fprintf(fo, "Error reading feeder stats file (%s)\n",
-							strerror(errno));
-	if (res <= 0)
+	if (got == 0)
 	    break;
-	count++;
+	/* the first record has the version that -f asks for */
+	if (count == 0 || hostname == NULL || strcmp(fs.hostname, hostname) == 0) {
+	    fs.region = written;	/* its place, for LockFeedRegion() */
+	    if (WriteAll(newf, &fs, sizeof(fs)) < 0) {
+		fprintf(fo, "Error writing snapshot feeder stats file (%s)\n",
+							strerror(errno));
+		goto failed;
+	    }
+	    ++written;
+	}
+	++count;
+    }
+    n = fsync(newf);		/* before -z clears the counters */
+    if (close(newf) < 0 || n < 0) {
+	fprintf(fo, "Error writing snapshot feeder stats file (%s)\n",
+							strerror(errno));
+	newf = -1;
+	goto failed;
     }
     close(oldf);
-    close(newf);
-    fprintf(fo, "%d records written to snapshot file %s\n", count, fnameout);
+    fprintf(fo, "%d records written to snapshot file %s\n", written, fnameout);
+    return(0);
+failed:
+    close(oldf);
+    if (newf >= 0)
+	close(newf);
+    remove(fnameout);
+    return(-1);
 }

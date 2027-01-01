@@ -720,6 +720,7 @@ typedef struct Connection {
 #define COF_TIMEOUTEND	0x00000400	/* idletimeout or sessiontimeout ended it */
 #define COF_TIMEOUTIDLE	0x00000800	/* ... the idle one (its 400 text)	*/
 #define COF_DROPHEADER	0x00001000	/* post/feed, the header line is dropped, its continuation lines too */
+#define COF_FEEDXREF	0x00002000	/* kept an Xref for this article */
 #define COF_CLOSESERVER 0x00010000	/* close server ASAP	     	*/
 #define COF_PATISWILD	0x00020000	/* list pattern is wildcard	*/
 #define COF_MAYCLOSESRV 0x00040000	/* maybe close server 		*/
@@ -900,6 +901,7 @@ typedef struct OverInfo {
     struct OverInfo *ov_LruPrev;	/* more recently used		*/
     struct OverInfo *ov_LruNext;	/* less recently used		*/
     int		ov_Refs;
+    int		ov_Asked;	/* dexpireover waits for it (OVLOCK_ASK) */
     char        *ov_Group;
     int         ov_MaxArts;     /* maximum number of articles in group  */
     OverData	*ov_HData;	/* hdata file reference linked list	*/
@@ -919,6 +921,7 @@ typedef struct ArtNumAss {
     struct ArtNumAss *an_Next;
     const char	     *an_GroupName;	/* NOT TERMINATED	*/
     int	 	     an_GroupLen;
+    int		     an_ActiveOff;	/* active record at assignment */
     artno_t	     an_ArtNo;
 } ArtNumAss;
 

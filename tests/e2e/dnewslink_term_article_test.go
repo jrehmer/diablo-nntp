@@ -316,12 +316,17 @@ func testTermInArticle(t *testing.T, shim string, tc termArticle) bool {
 	}
 
 	// the next run sends the rest, the cut article too
-	go accept(false)
+	next := make(chan struct{})
+	go func() { defer close(next); accept(false) }()
 	if out, err := s.TryRun("dnewslink", args...); err != nil {
 		t.Errorf("the next run: %v\n%s", err, out)
 	}
+	wait(next, "the end of the connection of the next run")
 	mu.Lock()
 	defer mu.Unlock()
+	if broken != nil {
+		t.Errorf("the compressed stream of the next run is broken: %v", broken)
+	}
 	for id, a := range want {
 		if stored[id] != a {
 			t.Errorf("after the next run %s is not whole at the peer: %d of %d octets", id, len(stored[id]), len(a))

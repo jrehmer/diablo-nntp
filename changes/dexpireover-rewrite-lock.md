@@ -1,0 +1,1 @@
+- `dexpireover -R`: a group is expired before its index is locked for the rewrite. A `dreaderd` process that opens the group during the rewrite, for a reader or for a new article, still waits with all its connections until it is done, but in most cases no longer for the expiry too. An index that is to grow is still locked before the expiry (D-744).
