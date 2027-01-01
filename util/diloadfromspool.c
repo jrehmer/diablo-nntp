@@ -44,7 +44,7 @@ int FileIdx = 0;
 int FileMax = 2048;
 char **FileAry;
 int hisfd = -1;
-char msgId[MAXMSGIDLEN];
+char msgId[MAXMSGIDLEN + 1];
 char newsgroups[16384];
 uint32 GmtStart = 0;
 uint32 GmtEnd = (uint32)-1;	/* no end */

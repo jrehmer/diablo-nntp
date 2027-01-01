@@ -180,6 +180,7 @@ TestD371DgrpctlListGroupHashFileIter 0.16
 TestD371DreadoverIter 0.21
 TestD371DreadoverIterZeroControl 0.14
 TestD371DreadoverOtherGroupHeader 0.54
+TestD427GeneratedMessageIDFeeder 0.06
 TestD604GzipFlagLost 0.01
 TestDamagedArticleFormat 0.32
 TestDcancelAfterHistorySwap 0.05
@@ -1095,6 +1096,10 @@ TestLongPgpMessageNotRejectedAsBinary 0.11
 TestMasscancelHeaderOnlyOver 0.03
 TestMasscancelLastLine 0.02
 TestMaxParallelCountsRealtime 7.34
+TestMessageID250 0.19
+TestMessageID250HistoryRebuild 0.01
+TestMessageID250NoCheckOldPeer 0.01
+TestMessageID250Nocem 2.24
 TestMessageIDHashUnchanged 0.14
 TestModerationAddressFormat 0.07
 TestModerationAliasStatus 0.08
