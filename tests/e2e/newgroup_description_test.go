@@ -1,6 +1,14 @@
 package e2e
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	testkit "github.com/go-while/nntp-testkit"
+)
 
 // TestNewgroupDescriptionWholeName (D-395): newgroup messages with a list of several groups in
 // the body, fed by IHAVE. The description comes from the line that has the whole name of the
@@ -61,4 +69,34 @@ func TestNewgroupDescriptionWholeName(t *testing.T) {
 			t.Errorf("%s: description %q, want %q", group, got[group], want)
 		}
 	}
+}
+
+// TestNewgroupUpdateLogged (D-717): the control log line of a newgroup for a group that exists
+// said moderator=no chg description=no chg whatever the message changed: both strings were
+// released before the line was written. It must name what was changed, and say "no chg" for
+// what was not.
+func TestNewgroupUpdateLogged(t *testing.T) {
+	st, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", "e2e.both", "e2e.none"},
+		Files: map[string]string{"dcontrol.ctl": cgLogLine + "newgroup:*:*:doit\n"}})
+	c := s.Reader(t)
+	feedAndSettle(t, s, st, c,
+		controlArticle(t, "newgroup e2e.both moderated", "For your newsgroups file:", "e2e.both\tBoth changed.",
+			"", "Group submission address: mods@example.com"),
+		controlArticle(t, "newgroup e2e.none", "Nothing to change."),
+	)
+	var log []byte
+	testkit.WaitFor(t, 30*time.Second, "both newgroup messages in the control log", func() bool {
+		log, _ = os.ReadFile(filepath.Join(s.Dir, "log", "cg.log"))
+		return strings.Count(string(log), ">> Newgroup: updated group ") == 2
+	})
+	for _, want := range []string{
+		">> Newgroup: updated group e2e.both flags=m moderator=mods@example.com description=Both changed.\n",
+		">> Newgroup: updated group e2e.none flags=y moderator=no chg description=no chg\n",
+	} {
+		if !strings.Contains(string(log), want) {
+			t.Errorf("the control log lacks %q:\n%s", want, log)
+		}
+	}
+	c.ExpectCmd(205, "QUIT")
 }
