@@ -25,9 +25,9 @@
 set -u
 bin=$1; shift
 here=$(cd "$(dirname "$0")" && pwd)
-# Only the side-by-side trial uses the new planner. Keep the control intact.
+# --worker I/K: one worker of a run that is spread over several machines.
 if [ "${1:-}" = --worker ]; then
-    exec "$here/quick-trial" "$bin" "$@"
+    exec "$here/quick-worker" "$bin" "$@"
 fi
 # ncpu: "COUNT SOURCE", the on-line CPUs from the first source that prints
 # a number. illumos has no sysctl and its getconf may not know
