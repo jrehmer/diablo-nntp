@@ -504,10 +504,16 @@ static void
 HistoryStoreQueue(HistoryList *pl, int installed)
 {
     HistoryList *next;
+    int r;
 
     for (; pl != NULL; pl = next) {
 	next = pl->nextent;
-	if (installed && HistoryStore(&pl->h, &pl->old) < 0) {
+	r = installed ? HistoryStore(&pl->h, &pl->old) : 0;
+	if (installed && r == 0) {	/* or marked expired meanwhile */
+	    pl->old.exp ^= EXPF_EXPIRED;
+	    r = HistoryStore(&pl->h, &pl->old);
+	}
+	if (r < 0) {
 	    fprintf(stderr, "Unable to store the history entry %08x.%08x: %s\n",
 		pl->h.hv.h1, pl->h.hv.h2, strerror(errno));
 	    HistoryFailed = 1;
@@ -721,10 +727,14 @@ again:
 	    break;
 	hv = msgidhash(msgid);
 
-	/* Select the requested articles in this spool file. */
+	/*
+	 * Select the requested articles in this spool file, by their place
+	 * too: the same article can have come again behind the old copy.
+	 */
 	copyArt = 1;
 	for (hl = hl_file; hl != NULL; hl = hl->nextent) {
-	    if (hl->h.hv.h1 == hv.h1 && hl->h.hv.h2 == hv.h2) {
+	    if (hl->h.hv.h1 == hv.h1 && hl->h.hv.h2 == hv.h2 &&
+						(off_t)hl->h.boffset == filepos) {
 		copyArt = 0;
 		old = hl->h;
 	    }

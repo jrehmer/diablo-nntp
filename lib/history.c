@@ -1332,12 +1332,11 @@ HistoryAdd(const char *msgid, History *h)
     return(r);
 }
 
-/* Are two records of one Message-ID the same, but for the link and the expired flag? */
+/* Are two records of one Message-ID the same, but for the link? */
 static int
 sameRecord(const History *a, const History *b)
 {
-    return(a->gmt == b->gmt && a->iter == b->iter &&
-	((a->exp ^ b->exp) & ~EXPF_EXPIRED) == 0 &&
+    return(a->gmt == b->gmt && a->iter == b->iter && a->exp == b->exp &&
 	a->boffset == b->boffset && a->bsize == b->bsize);
 }
 

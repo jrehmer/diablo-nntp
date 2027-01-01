@@ -1331,8 +1331,9 @@ static void
 replacedExit(void)
 {
     fprintf(stderr,
-	"history %s was replaced (by dhisexpire) during the scan; to expire the removed articles in the new history, run dexpire again with -a -c0 -h1\n",
-	HistoryFile);
+	"history %s was replaced (by dhisexpire) during the scan; run dexpire again%s\n",
+	HistoryFile, (NotForReal || TestOpt || UnexpireOpt || HistoryUpdateOpt == 2) ? "" :
+	", with -c0 -h1 added, to expire the removed articles in the new history");
     exit(1);
 }
 

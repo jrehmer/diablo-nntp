@@ -549,6 +549,50 @@ func TestDcancelEntryGoneMeanwhile(t *testing.T) {
 	p.ExpectCmd(205, "QUIT")
 }
 
+// TestDcancelSameFileAgain (D-269): dcancel -s of the last article of a spool file waits for dhisexpire. The
+// new history has no entry for the article, which comes again and is stored in the same file, behind the old
+// copy. To remove only the old copy would move the new one: dcancel leaves the file as it is and exits
+// with 2, and the new copy is served. Fails when dcancel goes by the Message-ID alone: both copies went.
+func TestDcancelSameFileAgain(t *testing.T) {
+	s := NewSite(t, SiteOptions{Config: map[string]string{"precommittime": "0"}})
+	ids := s.Inject(t, "e2e.test", 2)
+	waitSpoolClosed(t, s)
+	hist := filepath.Join(s.Dir, "dhistory")
+	install := lockAndCopy(t, hist)
+	editRecord(t, s, hist+".n", ids[1], 0) // another hash: no entry for this article
+	cmd, in, out, done := histCmd(t, s, nil, "dcancel", "-s")
+	io.WriteString(in, ids[1]+"\n")
+	in.Close()
+	if err := waitLockWaiter(cmd.Process.Pid, done); err != nil {
+		t.Errorf("dcancel does not wait: %v", err)
+	}
+	release := holdHistLock(t, hist+".n", 12, 4)
+	defer release()
+	install()
+	p := s.Peer(t)
+	ihave(t, p, newArticle(ids[1], "e2e.test", "again", "second copy"))
+	p.ExpectCmd(205, "QUIT")
+	waitSpoolClosed(t, s)
+	file := onlySpoolFile(t, s)
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if got := lateExitStatus(t, <-done); got != 2 {
+		t.Errorf("dcancel -s: exit status %d, want 2\n%s", got, out.String())
+	}
+	if after, err := os.ReadFile(file); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the spool file has changed (%v)\n%s", err, out.String())
+	}
+	p = s.Peer(t)
+	p.ExpectCmd(220, "ARTICLE %s", ids[1])
+	if body := p.ReadDotLines(); !containsLine(body, "second copy") {
+		t.Errorf("the new copy: %q", body)
+	}
+	p.ExpectCmd(205, "QUIT")
+}
+
 // cpuTicks is the user+system CPU time of process pid in clock ticks (Linux
 // /proc), or -1.
 func cpuTicks(pid int) int {

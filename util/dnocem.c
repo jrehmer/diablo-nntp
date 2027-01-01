@@ -1686,6 +1686,10 @@ FeederActions(Notice *n, NcmStats *st)
 			 * gets it too when it has a spool location
 			 */
 			--st->hi_Missing;
+			if (known && k < n->n_NIds) {
+			    known[i] = 1;	/* -h in the second pass */
+			    continue;
+			}
 			if (HistoryOpt) {
 			    int r2 = HistoryExpire(id, &h, 0);
 
