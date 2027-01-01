@@ -1693,7 +1693,9 @@ DIABLO_BIN=$PWD/../../dbin go test -count=1 ./...
 
 Without `DIABLO_BIN` every test is skipped. `NNTP_TEST_DEADLINE` (default
 `60s`) bounds every blocking step, so a hung server fails the test instead of
-hanging it.
+hanging it. The test sites, with their Unix-domain sockets, are made below
+`TMPDIR` (default `/tmp`), which may have at most 74 octets on Linux and
+illumos and 70 on the BSDs; a test fails and says so when it is longer.
 The tests that preload a shim (the DNS and reader IPC tests, and every test that builds one with `preloadShim`: lock and I/O fault injection, PAM, access cache, dexpire) build it with the C compiler (`CC`, else `cc`, `gcc` or `clang`); without one they fail, unless `E2E_NO_CC=1` says the host has none on purpose, which skips them.
 
 Faster: run the suite in several processes at once, as CI does. Each process

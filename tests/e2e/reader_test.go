@@ -79,7 +79,7 @@ func NewReaderSite(tb testing.TB, o ReaderOptions) *Site {
 	if err != nil {
 		tb.Fatalf("NewReaderSite: Spool or SpoolAddr is required: %v", err)
 	}
-	s := &Site{Dir: tb.TempDir(), Bin: bin(tb)}
+	s := &Site{Dir: shortDir(tb), Bin: bin(tb)}
 	logGeneralOnFailure(tb, s)
 	l := listenFree(tb) // dreaderd is handed this socket (-b) instead of binding the port
 	s.Addr = l.Addr().String()

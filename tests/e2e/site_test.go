@@ -105,7 +105,7 @@ expire * trad
 // failed.
 func NewSite(tb testing.TB, o SiteOptions) *Site {
 	tb.Helper()
-	s := &Site{Dir: tb.TempDir(), Bin: bin(tb)}
+	s := &Site{Dir: shortDir(tb), Bin: bin(tb)}
 	logGeneralOnFailure(tb, s)
 	l := listenFree(tb) // diablo is handed this socket (-b) instead of binding the port
 	s.Addr = l.Addr().String()

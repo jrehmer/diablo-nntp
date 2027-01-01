@@ -35,7 +35,7 @@ func TestSQLiteLiveOverview(t *testing.T) {
 	feedReader(t, s, st, "e2e.test", newArticle(seed, "e2e.test", "seed", "hello"))
 	feedReader(t, s, st, "e2e.old", newArticle(old, "e2e.old", "old", "hello"))
 	s.Proc.Stop()
-	dir := t.TempDir()
+	dir := shortDir(t)
 	// Go's per-test subdirectory can inherit group or other permissions.
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -697,7 +697,7 @@ func TestSQLiteLiveReusedNumber(t *testing.T) {
 	largeGroupHigh(t, s, 3)
 	s.Proc.Stop()
 	useSnapshot(t, s)
-	dir := t.TempDir()
+	dir := shortDir(t)
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -764,7 +764,7 @@ func liveWriterSite(t *testing.T, conf ...string) (*Site, string) {
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, NoStart: true, Config: map[string]string{"readerfeedforks": "1", "readerautoaddtoactive": "off"},
 		Files: map[string]string{"dcontrol.ctl": "cancel:*:*:doit,break\n"}})
 	useSnapshot(t, s)
-	dir := t.TempDir()
+	dir := shortDir(t)
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -924,7 +924,7 @@ func TestSQLiteLiveSlaveNumbers(t *testing.T) {
 	largeGroupHigh(t, s, 3)
 	s.Proc.Stop()
 	useSnapshot(t, s)
-	dir := t.TempDir()
+	dir := shortDir(t)
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -990,7 +990,7 @@ func TestSQLitePerGroupExpireMatchesReader(t *testing.T) {
 		Files: map[string]string{"dexpire.ctl": ctl},
 	})
 	s.Proc.Stop()
-	dir := t.TempDir()
+	dir := shortDir(t)
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
