@@ -10,7 +10,12 @@ import (
 // TestReaderPostEmptyHeader (D-770): a post whose Newsgroups names no group, or whose From is
 // empty, passed the checks of dreaderd and went to the post server, which takes all here.
 func TestReaderPostEmptyHeader(t *testing.T) {
-	d := newDatePoster(t, DefaultReaderAccess, nil)
+	for name, access := range map[string]string{"default": DefaultReaderAccess, "rfc5537_no": plainAccess("    rfc5537 no\n")} {
+		t.Run(name, func(t *testing.T) { postEmptyHeader(t, newDatePoster(t, access, nil)) })
+	}
+}
+
+func postEmptyHeader(t *testing.T, d *datePoster) {
 	const from, groups = "From: E2E Poster <poster@example.invalid>", "Newsgroups: e2e.test"
 	for _, c := range []struct {
 		name, from, groups, want string

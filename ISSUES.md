@@ -3896,7 +3896,7 @@ Test: `TestAccessIgnoreAuthInfoLine` (`tests/e2e/reader_small_fixes_test.go`).
 ### D-772 430 in the middle of a list when the article goes away
 `OVER`, `XOVER`, `HDR`, `XHDR`, `XPAT` and `XZVER` with a Message-ID looked the article up, sent 221, 224 or 225, and only then read its overview record (`dreaderd/xover.c`). When the record was gone by then, the line `430 No such article` came inside the list, and the list had no end.
 Triggering input: a cancel or an expiry between the two steps. Who: nobody on purpose; the time between is very short. Effect: that client waits for the end of the list, until it or the server gives up. Crash: none. By reading, not seen.
-Fixed (this PR): the record is read before the answer starts. When it is gone, the command goes on as for an article that was not found. With the SQLite store an error at this read now gives 403; before, the connection was closed after the 224.
+Fixed (this PR): the record is read before the answer starts. When it is gone, the command goes on as for an article that was not found. With the SQLite store an error at this read now gives 403; before, the connection was closed after the 224, 225 or 221.
 Test: `TestSQLiteReaderError` has the 403. The moment of a cancel cannot be hit from outside.
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
