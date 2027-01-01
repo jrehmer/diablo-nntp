@@ -1,0 +1,1 @@
+- historyindex 64 allows more than 4,294,967,294 history records. The default stays 32. Upgrade all programs before converting with dhisexpire -a (D-767).

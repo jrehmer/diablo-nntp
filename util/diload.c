@@ -53,15 +53,15 @@ int
 main(int ac, char **av)
 {
     int r = 1;
-    int count = 0;
-    int failed = 0;
+    long long count = 0;
+    long long failed = 0;
     int inputError = 0;
     char buf[1024];
     int flags = 0;
     int uflag = 0;
     int verbose = 0;
     char *fileName = NULL;
-    int totalentries = 0;
+    long long totalentries = 0;
     int haveLine = 0;		/* buf holds a line not yet taken */
 
     LoadDiabloConfig(ac, av);
@@ -157,7 +157,7 @@ main(int ac, char **av)
 		    fprintf(stderr, "diload: unknown msgidhash %s in the input\n", name);
 		    exit(1);
 		}
-	    } else if (sscanf(buf, "ENTRIES %d", &totalentries) != 1) {
+	    } else if (sscanf(buf, "ENTRIES %lld", &totalentries) != 1) {
 		break;
 	    }
 	}
@@ -210,7 +210,7 @@ main(int ac, char **av)
 		fprintf(stderr, "HistoryAdd: write failed!\n");
 		exit(1);
 	    }
-	} else if (sscanf(buf, "ENTRIES %d", &totalentries) == 1) {
+	} else if (sscanf(buf, "ENTRIES %lld", &totalentries) == 1) {
 	    ;
 	} else {
 	    fprintf(stderr, "Format error: %s", buf);
@@ -219,9 +219,9 @@ main(int ac, char **av)
 	}
 	if (verbose && ((count + failed) & 1023) == 0) {
 	    if (totalentries > 0)
-		printf("%d/%d/%d\r", count, count + failed, totalentries);
+		printf("%lld/%lld/%lld\r", count, count + failed, totalentries);
 	    else
-		printf("%d/%d\r", count, count + failed);
+		printf("%lld/%lld\r", count, count + failed);
 	    fflush(stdout);
 	}
     }
@@ -229,7 +229,7 @@ main(int ac, char **av)
 	fprintf(stderr, "diload: read error on input\n");
 	inputError = 1;
     }
-    printf("diload: %d/%d entries loaded\n", count, count + failed);
+    printf("diload: %lld/%lld entries loaded\n", count, count + failed);
     /*
      * A line we could not read, or a read error, must show in the exit
      * status whatever HistoryClose() says: the caller is about to move

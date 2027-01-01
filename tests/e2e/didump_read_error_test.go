@@ -242,7 +242,7 @@ func TestDidumpFollowReadError(t *testing.T) {
 // read hash table array" for -t, and thousands of entries for -N.
 func TestDidumpHashTable(t *testing.T) {
 	so := preloadShim(t, "shortread", withMark(shortReadSource))
-	s := NewSite(t, SiteOptions{NoStart: true})
+	s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"historyindex": "32"}})
 	hist := tableHistory(t, s)
 	b, err := os.ReadFile(hist)
 	if err != nil {
@@ -316,7 +316,7 @@ func TestDidumpFollowPartialRecord(t *testing.T) {
 	for _, mode := range []string{"rollback", "repair"} {
 		t.Run(mode, func(t *testing.T) {
 			so := preloadShim(t, "partial", partialReadSource)
-			s := NewSite(t, SiteOptions{NoStart: true})
+			s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"historyindex": "32"}})
 			hist := newHistory(t, s)
 			st, err := os.Stat(hist)
 			if err != nil {
@@ -372,7 +372,7 @@ func TestDidumpFollowPartialRecord(t *testing.T) {
 		{"large count at the start", true, "-f100000000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := NewSite(t, SiteOptions{NoStart: true})
+			s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"historyindex": "32"}})
 			hist := tableHistory(t, s)
 			whole, err := os.ReadFile(hist)
 			if err != nil {

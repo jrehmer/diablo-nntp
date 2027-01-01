@@ -139,15 +139,15 @@ main(int ac, char **av)
 	fprintf(stderr, "dspoolrefeed: %s: not a history file\n", fileName);
 	exit(1);
     }
-    if (hh.henSize < sizeof(History) || hh.henSize > 4096) {
+    if (hh.henSize < HistRecSize(hh.version) || hh.henSize > 4096) {
 	fprintf(stderr, "dspoolrefeed: %s: record size %d (expected %d)\n",
-	    fileName, (int)hh.henSize, (int)sizeof(History));
+	    fileName, (int)hh.henSize, (int)HistRecSize(hh.version));
 	exit(1);
     }
     rsize = hh.henSize;
     /* the Message-ID check below hashes with the method of the entries */
     DOpts.MsgIdHashMethod = HistHeadMsgIdHash(&hh);
-    if (lseek(fd, (off_t)hh.headSize + (off_t)hh.hashSize * sizeof(HistIndex) + rsize, 0) < 0) {
+    if (lseek(fd, (off_t)hh.headSize + (off_t)hh.hashSize * HistSlotSize(hh.version) + rsize, 0) < 0) {
 	fprintf(stderr, "dspoolrefeed: %s: %s\n", fileName, strerror(errno));
 	exit(1);
     }
@@ -171,7 +171,7 @@ main(int ac, char **av)
 	    char ngbuf[8192];
 	    hash_t hv;
 
-	    bcopy(hbuf + i * rsize, &h, sizeof(h));
+	    HistoryDecode(&h, hbuf + i * rsize, hh.version);
 	    ++scanned;
 	    if (h.gmt == 0) {
 		++empty;
