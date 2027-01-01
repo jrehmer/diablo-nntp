@@ -17,6 +17,14 @@ func deepRevSync(t *testing.T, s *Site, active []string, args ...string) string 
 	return s.Run(t, "dsyncgroups", a...)
 }
 
+// deepRevRefused is deepRevSync for a run that refuses a number: exit status 1 (D-351).
+func deepRevRefused(t *testing.T, s *Site, active []string, args ...string) string {
+	t.Helper()
+	port := dsyncPeer{Active: active}.listen(t)
+	a := append([]string{"-h", "127.0.0.1", "-p", strconv.Itoa(port)}, args...)
+	return runRefused(t, s, "dsyncgroups", a...)
+}
+
 // deepRevNE returns the NE field of the group's record in the KP database db.
 func deepRevNE(t *testing.T, db, group string) string {
 	t.Helper()
@@ -85,7 +93,7 @@ func TestDeepRevDsyncgroupsNumberBounds(t *testing.T) {
 		"gamma 99999999999999 1 y",      // 14 digits: still taken
 	}}.listen(t)
 	out, err := s.TryRun("dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-f", db, "-a", "-NE", "-v")
-	if err != nil {
+	if exitCode(t, out, err) != 1 { // a number was refused (D-351)
 		t.Fatalf("dsyncgroups with 16- and 20-digit remote numbers: %v\n%s", err, out)
 	}
 	for _, g := range []string{"alpha", "beta"} {
@@ -107,7 +115,7 @@ func TestDeepRevDsyncgroupsNumberBounds(t *testing.T) {
 		"gamma 99999999999999 1 y",
 	}}.listen(t) // a fake peer takes one connection
 	out, err = s.TryRun("dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-f", db, "-a", "-NE", "-D", "-v")
-	if err != nil {
+	if exitCode(t, out, err) != 1 { // a number was refused (D-351)
 		t.Fatalf("dsyncgroups -D: %v\n%s", err, out)
 	}
 	for _, g := range []string{"alpha", "beta", "gamma"} {
@@ -125,7 +133,7 @@ func TestDeepRevDsyncgroupsNumberBounds(t *testing.T) {
 	}
 	port = dsyncPeer{Active: []string{"gamma 99999999999999 1 y"}}.listen(t)
 	out, err = s.TryRun("dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-f", db, "-a", "-NE", "-v")
-	if err != nil {
+	if exitCode(t, out, err) != 1 { // a number was refused (D-351)
 		t.Fatalf("dsyncgroups with a local NE of 16 digits: %v\n%s", err, out)
 	}
 	if !strings.Contains(out, "Article number out of range - skipping : delta") {
@@ -135,7 +143,7 @@ func TestDeepRevDsyncgroupsNumberBounds(t *testing.T) {
 	// its record, and -D must not delete it (Terra, re-review of this fix)
 	port = dsyncPeer{Active: []string{"delta 50 1 y", "gamma 99999999999999 1 y"}}.listen(t)
 	out, err = s.TryRun("dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-f", db, "-g", "-a", "-NE", "-v")
-	if err != nil {
+	if exitCode(t, out, err) != 1 { // a number was refused (D-351)
 		t.Fatalf("dsyncgroups -g with a remote line for delta: %v\n%s", err, out)
 	}
 	if ne := deepRevNE(t, db, "delta"); ne != "1000000000000000" || strings.Contains(out, "Creating delta") {
@@ -143,7 +151,7 @@ func TestDeepRevDsyncgroupsNumberBounds(t *testing.T) {
 	}
 	port = dsyncPeer{Active: []string{"gamma 99999999999999 1 y"}}.listen(t)
 	out, err = s.TryRun("dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-f", db, "-a", "-NE", "-D", "-v")
-	if err != nil {
+	if exitCode(t, out, err) != 1 { // a number was refused (D-351)
 		t.Fatalf("dsyncgroups -D: %v\n%s", err, out)
 	}
 	if live, _, _ := kpRecords(t, db, "delta"); len(live) != 1 {
@@ -194,7 +202,7 @@ func TestDeepRevDsyncgroupsAdditionBound(t *testing.T) {
 	if ne, nx := deepRevField(t, db, "alpha", "NE"), deepRevField(t, db, "alpha", "NX"); ne != "0000000010" || nx != "0000000010" {
 		t.Fatalf("setup: NE=%s NX=%s, want 0000000010", ne, nx)
 	}
-	out := deepRevSync(t, s, []string{"alpha 99999999999999 1 y"}, "-f", db, "-a", "-NE", "-XE", "-n", "1000", "-v")
+	out := deepRevRefused(t, s, []string{"alpha 99999999999999 1 y"}, "-f", db, "-a", "-NE", "-XE", "-n", "1000", "-v")
 	for _, f := range []string{"NE", "NX"} {
 		if v := deepRevField(t, db, "alpha", f); v != "0000000010" {
 			t.Errorf("%s=%s after a remote number 10^14-1 and -n 1000, want it kept at 0000000010\n%s", f, v, out)
@@ -212,7 +220,7 @@ func TestDeepRevDsyncgroupsAdditionBound(t *testing.T) {
 
 	// a large negative -n is refused the same way, not written as a negative number
 	// (Terra, check of round 2)
-	out = deepRevSync(t, s, []string{"alpha 30 1 y"}, "-f", db, "-a", "-NE", "-n", "-1000000000", "-v")
+	out = deepRevRefused(t, s, []string{"alpha 30 1 y"}, "-f", db, "-a", "-NE", "-n", "-1000000000", "-v")
 	if ne := deepRevField(t, db, "alpha", "NE"); ne != "0000000020" || !strings.Contains(out, "Article number out of range - skipping NE : alpha") {
 		t.Errorf("NE=%s after -n -1000000000, want it kept at 0000000020 with an \"out of range\" line\n%s", ne, out)
 	}
@@ -221,7 +229,7 @@ func TestDeepRevDsyncgroupsAdditionBound(t *testing.T) {
 	// the percentage); the low number changing in the same run (-NB) writes the record
 	s.Run(t, "dkp", "-w", db, "beta", "NB=0000000001")
 	s.Run(t, "dkp", "-w", db, "beta", "NE=0000000000")
-	out = deepRevSync(t, s, []string{"beta 99999999999999 7 y"}, "-f", db, "-a", "-NE", "-NB", "-n", "1000", "-v")
+	out = deepRevRefused(t, s, []string{"beta 99999999999999 7 y"}, "-f", db, "-a", "-NE", "-NB", "-n", "1000", "-v")
 	if nb := deepRevField(t, db, "beta", "NB"); nb != "0000000007" {
 		t.Fatalf("setup: beta NB=%s, want 0000000007 (the record must be written)\n%s", nb, out)
 	}

@@ -43,7 +43,7 @@ func TestCheckgroupsLongLine(t *testing.T) {
 	if gd := groupInfo(t, s, "e2e.long")["GD"]; !strings.Contains(gd, "tail") {
 		t.Errorf("exec: e2e.long has a cut description, GD=%q", gd)
 	}
-	if out := s.Run(t, "dgrpctl", "groupinfo", "e2e.phantom"); strings.Contains(out, "flag=") {
+	if out := runRefused(t, s, "dgrpctl", "groupinfo", "e2e.phantom"); strings.Contains(out, "flag=") {
 		t.Errorf("exec: the group e2e.phantom exists:\n%s", out)
 	}
 	if gd := groupInfo(t, s, "e2e.huge")["GD"]; len(gd) != 255 {

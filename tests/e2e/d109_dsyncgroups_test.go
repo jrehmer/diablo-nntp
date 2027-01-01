@@ -136,7 +136,7 @@ func TestDsyncgroupsShortActiveLine(t *testing.T) {
 				args = append(args, "-w", wild)
 			}
 			out, err := s.TryRun("dsyncgroups", args...)
-			if err != nil {
+			if exitCode(t, out, err) != 1 { // lines were skipped (D-351)
 				t.Errorf("dsyncgroups failed (%v) on short LIST ACTIVE lines:\n%s", err, out)
 			}
 			if !strings.Contains(out, "1 groups returned by list active") {

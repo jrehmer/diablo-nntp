@@ -23,6 +23,16 @@ func exitCode(t *testing.T, out string, err error) int {
 	return ee.ExitCode()
 }
 
+// runRefused runs a program that has to exit with status 1 (D-351) and returns its output.
+func runRefused(t *testing.T, s *Site, name string, args ...string) string {
+	t.Helper()
+	out, err := s.TryRun(name, args...)
+	if got := exitCode(t, out, err); got != 1 {
+		t.Fatalf("%s %.120q: exit status %d, want 1\n%s", name, args, got, out)
+	}
+	return out
+}
+
 // TestDgrpctlExitStatus (D-351): dgrpctl exited with 0 also when it refused a command or
 // could not do it. It exits with 1 then; the lines it prints are the same. A command that
 // found nothing or had nothing to do still exits with 0. With hierarchy layouts the names

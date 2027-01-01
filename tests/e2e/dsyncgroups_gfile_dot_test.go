@@ -354,7 +354,7 @@ func TestDsyncgroupsFileDelete(t *testing.T) {
 			t.Skip("read(2) of a directory does not fail on this platform")
 		}
 		out, err := s.TryRun("dsyncgroups", "-G", dir, "-f", db, "-D")
-		if err != nil {
+		if exitCode(t, out, err) != 1 { // -D was not done (D-351)
 			t.Fatalf("dsyncgroups -G <dir>: %v\n%s", err, out)
 		}
 		have(t, db, out, local, nil)

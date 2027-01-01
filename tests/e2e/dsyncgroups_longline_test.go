@@ -42,7 +42,7 @@ func TestDsyncgroupsLongListLine(t *testing.T) {
 		}.listen(t)
 		out, err := s.TryRun("dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port),
 			"-F", db, "-g", "-i")
-		if err != nil {
+		if exitCode(t, out, err) != 1 { // a line was skipped (D-351)
 			t.Fatalf("dsyncgroups: %v\n%s", err, out)
 		}
 		if live, _, _ := kpRecords(t, db, "junk.tail"); len(live) != 0 {
@@ -98,7 +98,7 @@ func TestDsyncgroupsLongListLine(t *testing.T) {
 		}.listen(t)
 		out, err := s.TryRun("dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port),
 			"-F", db, "-g")
-		if err != nil {
+		if exitCode(t, out, err) != 1 { // a line was skipped (D-351)
 			t.Fatalf("dsyncgroups: %v\n%s", err, out)
 		}
 		for _, g := range []string{"junk.act", "e2e.longact"} {
@@ -150,7 +150,7 @@ func TestDsyncgroupsLongListLine(t *testing.T) {
 		over := "e2e.over 10 1 " + strings.Repeat("y", 4096-len("e2e.over 10 1 "))
 		port := dsyncPeer{Active: []string{over, "e2e.after 20 1 y"}}.listen(t)
 		out, err := s.TryRun("dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-F", db, "-g")
-		if err != nil {
+		if exitCode(t, out, err) != 1 { // a line was skipped (D-351)
 			t.Fatalf("dsyncgroups: %v\n%s", err, out)
 		}
 		for g, want := range map[string]int{"e2e.over": 0, "e2e.after": 1} {
@@ -174,7 +174,7 @@ func TestDsyncgroupsLongListLine(t *testing.T) {
 			t.Fatal(err)
 		}
 		out, err := s.TryRun("dsyncgroups", "-G", list, "-F", db, "-g")
-		if err != nil {
+		if exitCode(t, out, err) != 1 { // a line was skipped (D-351)
 			t.Fatalf("dsyncgroups -G: %v\n%s", err, out)
 		}
 		for g, want := range map[string]int{"e2e.fit": 1, "e2e.over": 0, "e2e.after": 1} {
@@ -198,7 +198,7 @@ func TestDsyncgroupsLongListLine(t *testing.T) {
 			t.Fatal(err)
 		}
 		out, err := s.TryRun("dsyncgroups", "-G", list, "-F", db, "-g")
-		if err != nil {
+		if exitCode(t, out, err) != 1 { // a line was skipped (D-351)
 			t.Fatalf("dsyncgroups -G: %v\n%s", err, out)
 		}
 		for _, g := range []string{"junk.file", "e2e.longfile"} {
@@ -258,7 +258,7 @@ func TestDsyncgroupsLongListLine(t *testing.T) {
 		long := pad("e2e.keep 10 1 ", 'y') + "junk.act 10 1 y"
 		port := dsyncPeer{Active: []string{long, "e2e.other 10 1 y"}}.listen(t)
 		out, err := s.TryRun("dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-f", db, "-D")
-		if err != nil {
+		if exitCode(t, out, err) != 1 { // a line was skipped (D-351)
 			t.Fatalf("dsyncgroups -D: %v\n%s", err, out)
 		}
 		want(t, db, out, all, nil)
@@ -283,7 +283,7 @@ func TestDsyncgroupsLongListLine(t *testing.T) {
 		setup(t, s, db)
 		list := writeList(t, s, pad("e2e.keep 10 1 ", 'y')+"junk.file 10 1 y", "e2e.other 10 1 y")
 		out, err := s.TryRun("dsyncgroups", "-G", list, "-f", db, "-D")
-		if err != nil {
+		if exitCode(t, out, err) != 1 { // a line was skipped (D-351)
 			t.Fatalf("dsyncgroups -G -D: %v\n%s", err, out)
 		}
 		want(t, db, out, all, nil)
@@ -315,7 +315,7 @@ func TestDsyncgroupsLongListLine(t *testing.T) {
 			Newsgroups: []string{long, "e2e.other\tShort description."},
 		}.listen(t)
 		out, err := s.TryRun("dsyncgroups", "-h", "127.0.0.1", "-p", strconv.Itoa(port), "-f", db, "-D", "-i")
-		if err != nil {
+		if exitCode(t, out, err) != 1 { // a line was skipped (D-351)
 			t.Fatalf("dsyncgroups -D -i: %v\n%s", err, out)
 		}
 		want(t, db, out, all, nil)
