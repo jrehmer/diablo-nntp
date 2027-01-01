@@ -257,7 +257,6 @@ void
 PrintTrace(int fd, HistIndex index, int rsize)
 {
     off_t off;
-    int maxChainLen = 1000;
 
     while (index) {
 	History h = { 0 };
@@ -306,8 +305,8 @@ PrintTrace(int fd, HistIndex index, int rsize)
 	}
 	HistIndex previous = index;
 	index = h.next;
-	if (HistoryVersion == 4 ? index >= previous : --maxChainLen == 0) {
-	    printf(" MAXIMUM CHAIN LENGTH EXCEEDED!");
+	if (index >= previous) {
+	    printf(" CHAIN LOOP!");
 	    break;
 	}
     }
