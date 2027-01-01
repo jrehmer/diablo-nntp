@@ -555,8 +555,11 @@ func TestDcancelEntryGoneMeanwhile(t *testing.T) {
 // with 2, and the new copy is served. Fails when dcancel goes by the Message-ID alone: both copies went.
 func TestDcancelSameFileAgain(t *testing.T) {
 	s := NewSite(t, SiteOptions{Config: map[string]string{"precommittime": "0"}})
-	ids := s.Inject(t, "e2e.test", 2)
-	waitSpoolClosed(t, s)
+	ids := []string{msgID(t), msgID(t)}
+	p := s.Peer(t) // one connection: all in one spool file, which stays open until QUIT
+	for _, id := range ids {
+		ihave(t, p, newArticle(id, "e2e.test", "first", "first copy"))
+	}
 	hist := filepath.Join(s.Dir, "dhistory")
 	install := lockAndCopy(t, hist)
 	editRecord(t, s, hist+".n", ids[1], 0) // another hash: no entry for this article
@@ -569,7 +572,6 @@ func TestDcancelSameFileAgain(t *testing.T) {
 	release := holdHistLock(t, hist+".n", 12, 4)
 	defer release()
 	install()
-	p := s.Peer(t)
 	ihave(t, p, newArticle(ids[1], "e2e.test", "again", "second copy"))
 	p.ExpectCmd(205, "QUIT")
 	waitSpoolClosed(t, s)
