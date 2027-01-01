@@ -62,9 +62,8 @@ typedef struct FileSystem {
     long		fsfreefiles;	/* Inodes free on filesystem, < 0: unknown */
     int			fswarned;	/* said that they are unknown */
     char		*path;		/* a directory on it, to ask again */
-    struct FileSystem	*space;		/* the one whose free space and inodes
-					 * count: itself, or one it shares with */
-    int			shared;		/* another one counts on this one too */
+    struct FileSystem	*space;		/* the first one that it shares its free
+					 * space with, or itself */
     struct FileSystem	*next;
 } FileSystem;
 
@@ -731,6 +730,7 @@ cleanupDirectories(void)
 	int sizeok = 1;
 	int ageok = 1;
 	Partition *part;
+	FileSystem *fs;
 	double spacefree;
 	long freefiles;
 	double remsize = 0.0;
@@ -865,15 +865,6 @@ cleanupDirectories(void)
 		 */
 		fprintf(stderr, "dexpire: %s%s was not removed; its history entries are kept\n",
 					part->partname, SpoolEntries[i]->dirname);
-		/*
-		 * But files of it are gone (a full ZFS dataset can refuse the
-		 * rename), and they were counted for all that share this
-		 * count.  Should these be two disks (see sameFreeSpace()),
-		 * the next pass must see it.  It ends: each such pass has
-		 * removed files, and no new ones come into an old directory.
-		 */
-		if (c > 0 && part->filesys->shared)
-		    allclean = 0;
 	    }
 	}
 	if (part->filesys->fsfree != SPACE_UNKNOWN)
@@ -900,14 +891,6 @@ cleanupDirectories(void)
 	    part->filesys->fsfree = freeSpaceOn(part->partname, 1,
 					&part->filesys->fsfreefiles);
 	    /*
-	     * Shared numbers do not go down here.  Should they belong to two
-	     * disks after all (see sameFreeSpace()), the files free on the
-	     * one must not take away what was counted for the other.
-	     */
-	    if (part->filesys->shared && part->filesys->fsfreefiles >= 0 &&
-			part->filesys->fsfreefiles < freefiles)
-		part->filesys->fsfreefiles = freefiles;
-	    /*
 	     * ZFS shows the space of a removed file as free some seconds
 	     * later.  Count it as free until then, or all directories but
 	     * the newest go.  The next pass asks the file system again.
@@ -915,6 +898,22 @@ cleanupDirectories(void)
 	    if (part->filesys->fsfree != SPACE_UNKNOWN &&
 			part->filesys->fsfree < spacefree + remdisk)
 		part->filesys->fsfree = spacefree + remdisk;
+	}
+	/*
+	 * What was removed is free for the file systems that share their free
+	 * space with this one, too.  Should it be another disk after all (see
+	 * sameFreeSpace()), the next pass must see it: one follows also when
+	 * only files are gone, as a full ZFS dataset can refuse the rename of
+	 * their directory.  That ends, as no new files come into an old one.
+	 */
+	for (fs = FileSystems; fs != NULL && c > 0; fs = fs->next) {
+	    if (fs == part->filesys || fs->space != part->filesys->space)
+		continue;
+	    if (fs->fsfree != SPACE_UNKNOWN)
+		fs->fsfree += remdisk;
+	    if (fs->fsfreefiles >= 0)
+		fs->fsfreefiles += c;
+	    allclean = 0;
 	}
 	/*
 	 * j is the next directory of this spool (found above).  The next
@@ -1786,8 +1785,9 @@ dumpNodeTable(void)
  * sameFreeSpace() - whether two file systems (st_dev differs) report the same
  * free space and the same number of free files.  They are then taken to share
  * them, as the datasets of a ZFS pool do: what is removed on the one is free
- * on the other too.  The known one is asked before and after the new one, as
- * diablo may be writing meanwhile.
+ * on the other too, and is counted for both.  Each one still goes by the
+ * number that it has reported itself.  The known one is asked before and
+ * after the new one, as diablo may be writing meanwhile.
  *
  * The free space may differ by less than one block, as each file system
  * rounds it to its own block size.  Where the number of free files is not
@@ -1852,18 +1852,6 @@ sameFreeSpace(const char *known, const char *path)
     return(0);
 }
 
-/*
- * findFileSys() - the file system path is on.  When it shares its free space
- * with others found before, the first of them is returned: one count for all,
- * so each directory removed counts once.  Each spool object on them still has
- * its own minfree and minfreefiles, and is done when the count has reached
- * them.
- *
- * It must have the numbers of every one of them: when two disks were taken
- * for one and the free space of the first has changed since, another dataset
- * of the first does not have the numbers of the second.  The count begins
- * with the numbers of the last one found, as they are the newest.
- */
 FileSystem *
 findFileSys(char *path)
 {
@@ -1878,7 +1866,7 @@ findFileSys(char *path)
 
     for (f = FileSystems, pf = NULL; f != NULL; pf = f, f = f->next)
 	if (sb.st_dev == f->dev)
-	    return(f->space);
+	    return(f);
 
     f = (FileSystem *)malloc(sizeof(FileSystem));
     if (pf == NULL)
@@ -1892,31 +1880,17 @@ findFileSys(char *path)
     f->fswarned = 0;
     f->path = path;
     f->space = f;
-    f->shared = 0;
     if (DebugOpt > 1)
 	printf("ADD FS: %s\n", path);
     for (pf = FileSystems; pf != f; pf = pf->next) {
-	FileSystem *g;
-
-	if (pf->space != pf || pf->fsfree == SPACE_UNKNOWN ||
-				f->fsfree == SPACE_UNKNOWN)
-	    continue;
-	/* pf is the first of those that share with it */
-	for (g = pf; g != f; g = g->next) {
-	    if (g->space == pf && !sameFreeSpace(g->path, path))
-		break;
+	if (pf->space == pf && sameFreeSpace(pf->path, path)) {
+	    f->space = pf;
+	    if (DebugOpt > 1)
+		printf("    shares the free space of %s\n", pf->path);
+	    break;
 	}
-	if (g != f)
-	    continue;
-	f->space = pf;
-	pf->shared = 1;
-	pf->fsfree = f->fsfree;
-	pf->fsfreefiles = f->fsfreefiles;
-	if (DebugOpt > 1)
-	    printf("    shares the free space of %s\n", pf->path);
-	break;
     }
-    return(f->space);
+    return(f);
 }
 
 /*

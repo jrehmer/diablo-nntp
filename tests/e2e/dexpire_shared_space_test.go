@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -277,7 +278,7 @@ sleep(unsigned int secs)
 // TestDexpireSharedFreeSpace (D-756): the datasets of a ZFS pool share its free space, but each
 // has its own device number. dexpire counted the free space for each of them alone, so with n
 // datasets up to n times as much was removed as needed. Now file systems that report the same
-// free space and the same free files are counted as one.
+// free space and the same free files are taken to share them: what goes from one counts for all.
 //
 // A preloaded library makes up the file systems, so no ZFS is needed. Each dataset or disk has
 // 6 directories of 64 KiB, and their ages alternate. "Short of 3" is a minfree 2.5 directories
@@ -292,6 +293,7 @@ func TestDexpireSharedFreeSpace(t *testing.T) {
 		dir  = 64 << 10
 		free = 100 << 20
 	)
+	body := randBytes(dir, 1)
 	// the limits of a spool that is short of n directories (half a directory less is missing)
 	short := func(bytes, n int) string { return fmt.Sprintf("minfree %dk", (bytes+n*dir-dir/2)>>10) }
 	zfs := fmt.Sprintf("%d,-2,0", free)
@@ -326,13 +328,13 @@ func TestDexpireSharedFreeSpace(t *testing.T) {
 			[]string{"SHARED_LATE=1"}, []int{2, 1}, 2},
 		{"pool_keeptime", one[:2], zfs, []string{short(free, 3), "keeptime 960m"}, nil, []string{"SHARED_LATE=1"}, []int{2, 2}, 2},
 		// ZFS on Linux rounds the free space to the recordsize of each dataset
-		{"pool_recordsizes", []string{"0,131072,-1", "0,1048576,-1", "0,4096,-1"}, fmt.Sprintf("%d,-2,0", free+700000),
-			[]string{"minfree 103240k"}, nil, []string{"SHARED_LATE=1"}, []int{1, 1, 1}, 2},
+		{"pool_recordsizes", []string{"0,65536,-1", "0,32768,-1", "0,4096,-1"}, fmt.Sprintf("%d,-2,0", free+5000),
+			[]string{short(free, 3)}, nil, []string{"SHARED_LATE=1"}, []int{1, 1, 1}, 2},
 		// diablo writes while dexpire compares P.01 and P.02, which are its questions 8 to 10
 		// (P.01, P.02, P.01): the space changes before the 9th, and before the 10th
 		{"pool_written_before", one, zfs, []string{short(free, 3)}, nil, []string{"SHARED_LATE=1", "SHARED_WRITE=9,16384"}, []int{1, 1, 1}, 2},
 		{"pool_written_after", one, zfs, []string{short(free, 3)}, nil, []string{"SHARED_LATE=1", "SHARED_WRITE=10,16384"}, []int{1, 1, 1}, 2},
-		// each spool has its own limit for the common count: 1 directory is enough for
+		// each spool has its own limit: 1 directory is enough for
 		// spool 01, 5 in all for spool 02
 		{"pool_two_limits", one[:2], zfs, []string{short(free, 1), short(free, 5)}, nil, []string{"SHARED_LATE=1"}, []int{1, 4}, 2},
 		{"pool_two_file_limits", one[:2], fmt.Sprintf("%d,1000,2", free),
@@ -371,6 +373,16 @@ func TestDexpireSharedFreeSpace(t *testing.T) {
 			[]string{fmt.Sprintf("SHARED_WRITE=11,%d", 3*dir)}, []int{0, 0, 3}, 2},
 		{"disk_in_pool_freed", []string{"0,4096,-1", "1,4096,-1", "0,4096,-1"}, zfs + " " + zfs, []string{short(free, 3)}, nil,
 			[]string{fmt.Sprintf("SHARED_WRITE=11,%d", -4*dir)}, []int{1, 3, 0}, 3},
+		// each file system goes by its own number. One pool, two recordsizes: P.02 rounds down
+		// to 100 MiB, P.01 has 102912 KiB, and both have enough
+		{"pool_rounded_down", []string{"0,4096,-1", "0,1048576,-1"}, "105381888,-2,0", []string{"minfree 102656k", "minfree 102400k"}, nil, nil, []int{0, 0}, 1},
+		// two disks whose numbers differ by less than a block of P.02: P.01 is short of 2
+		{"disks_within_a_block", []string{"0,4096,-1", "1,1048576,-1"}, "104726528,1000,2 104857600,1000,2", []string{"minfree 100m"}, nil, nil, []int{2, 0}, 2},
+		// P.02 is asked first with 99 MiB (question 6), and has the 100 MiB of P.01 when they are
+		// compared (8 to 10). By its first number it gives up one directory, as it always did;
+		// P.01 is not short
+		{"disks_older_number", []string{"1,4096,-1", "0,4096,-1", "2,4096,-1"}, "103809024,-2,0 104857600,-2,0 115343360,-2,0",
+			[]string{"minfree 100m"}, nil, []string{"SHARED_WRITE=9,-1048576"}, []int{0, 1, 0}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now().Unix() / 60
@@ -408,7 +420,7 @@ func TestDexpireSharedFreeSpace(t *testing.T) {
 							if err := os.MkdirAll(d, 0o755); err != nil {
 								tb.Fatal(err)
 							}
-							if err := os.WriteFile(filepath.Join(d, "B.0001"), make([]byte, dir), 0o644); err != nil {
+							if err := os.WriteFile(filepath.Join(d, "B.0001"), body, 0o644); err != nil {
 								tb.Fatal(err)
 							}
 						}
@@ -456,8 +468,9 @@ func TestDexpireSharedFreeSpace(t *testing.T) {
 						if strings.Contains(out, fmt.Sprintf("    -%s/%s ... done.\n", name, filepath.Base(dirOf(set, n)))) {
 							gone++
 						}
-						if _, err := os.Stat(dirOf(set, n)); err != nil {
-							t.Errorf("-n removed %s", dirOf(set, n))
+						f := filepath.Join(dirOf(set, n), "B.0001")
+						if b, err := os.ReadFile(f); err != nil || !bytes.Equal(b, body) {
+							t.Errorf("-n changed %s: %d bytes, %v", f, len(b), err)
 						}
 					} else if _, err := os.Stat(filepath.Join(dirOf(set, n), "B.0001")); err != nil {
 						if gone != n {
