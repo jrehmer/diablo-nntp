@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -175,4 +176,43 @@ func TestDclientListExtensions(t *testing.T) {
 			t.Errorf("dclient LIST EXTENSIONS: no %q in %q", want, out)
 		}
 	}
+}
+
+// TestPlockCommandNotRun (D-726): plock does not report success when the command never ran,
+// because it could not fork or could not execute the shell.
+func TestPlockCommandNotRun(t *testing.T) {
+	plock := filepath.Join(bin(t), "plock")
+	if _, err := os.Stat(plock); err != nil {
+		t.Skipf("no plock in %s", bin(t))
+	}
+	dir := t.TempDir()
+	lock, mark := filepath.Join(dir, "lock"), filepath.Join(dir, "ran")
+	t.Run("fork", func(t *testing.T) {
+		if os.Getuid() == 0 {
+			t.Skip("the process limit does not hold for root")
+		}
+		// the limit is -u in most shells and -p in dash
+		cmd := exec.Command("/bin/sh", "-c", `ulimit -u 1 2>/dev/null || ulimit -p 1 || exit 99; exec "$0" "$@"`,
+			plock, lock, "echo > '"+mark+"'")
+		out, err := cmd.CombinedOutput()
+		if code := cmd.ProcessState.ExitCode(); code == 99 {
+			t.Skip("the shell cannot set a process limit")
+		} else if code != 1 {
+			t.Errorf("plock that cannot fork: %v, want exit status 1\n%s", err, out)
+		}
+		if _, err := os.Stat(mark); err == nil {
+			t.Fatalf("the process limit did not stop the fork\n%s", out)
+		}
+	})
+	t.Run("exec", func(t *testing.T) {
+		if runtime.GOOS != "linux" || os.Getpagesize() != 4096 {
+			t.Skip("needs the Linux limit on the length of one argument, 32 pages")
+		}
+		// each argument fits, the line that plock joins of them for sh -c does not
+		long := strings.Repeat("x", 100000)
+		out, err := exec.Command(plock, lock, "true", long, long).CombinedOutput()
+		if err == nil {
+			t.Errorf("plock that cannot execute the shell: exit status 0\n%.200s", out)
+		}
+	})
 }

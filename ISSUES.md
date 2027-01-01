@@ -673,6 +673,10 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-724](#d-724-tested-in-the-totals-of-diablo-is-always-0) | Low | tested= in the totals of diablo is always 0 | fixed (this PR) |
 | [D-725](#d-725-the-rejstats-log-line-does-not-name-articles-that-are-too-big) | Low | The rejstats log line does not name articles that are too big | fixed (this PR) |
 | [D-710](#d-710-the-log-does-not-say-that-articles-are-lost-when-a-queue-file-cannot-be-opened) | Low | The log does not say that articles are lost when a queue file cannot be opened | fixed (this PR) |
+| [D-726](#d-726-plock-reports-success-when-its-command-could-not-be-run) | Low | plock reports success when its command could not be run | fixed (this PR) |
+| [D-727](#d-727-diablo-ctl-does-not-say-that-the-downtime-was-not-checked) | Low | diablo-ctl does not say that the downtime was not checked | fixed (this PR) |
+| [D-728](#d-728-dumphist-can-keep-a-dead-history-as-the-snapshot) | Low | dumphist can keep a dead history as the snapshot | fixed (this PR) |
+| [D-729](#d-729-weeklyreader-is-skipped-when-the-daily-run-still-works) | Low | weekly.reader is skipped when the daily run still works | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -4049,6 +4053,30 @@ When the queue file of a feed cannot be opened for its first line after a flush,
 Triggering input: wrong owner of `path_dqueue`, a full disk, or no free descriptors. Who: the admin. Crash: none. Effect: the admin does not see that articles are missing in the feed. Effort: S.
 Fixed (this PR): the log line says that the articles of this feed are lost until the next flush. What happens is unchanged.
 Test: `TestFeederQueueOpenFailsSaysLost` (`tests/e2e/d461_queue_open_fail_stdin_test.go`).
+
+### D-726 plock reports success when its command could not be run
+`plock` did not look at the result of `fork()`, and ended with 0 when the shell could not be executed (`sup/plock.c:87` at main d89f4fc52). The scripts in `samples/adm` take the exit status of `plock` as that of the job.
+Triggering input: no free process or no memory when cron starts a job. Who: nobody; a busy machine. Effect: an expire that never ran is logged as done. Crash: none. Effort: S.
+Fixed (this PR): `plock` prints the reason and ends with an error.
+Test: `TestPlockCommandNotRun` (`tests/e2e/utility_test.go`).
+
+### D-727 diablo-ctl does not say that the downtime was not checked
+With `DIABLO_MAX_DOWNTIME`, `diablo-ctl` looks at the age of the activity log after an unclean shutdown (`samples/adm/diablo-ctl:643` at main d89f4fc52). When the log was not there, the check passed without a word: after a rotation, and always with `path_artlog NONE` or `path_drincominglog NONE`, the default.
+Triggering input: `DIABLO_MAX_DOWNTIME` set, a daemon that died, and no log of that name. Who: the admin. Effect: the daemon starts after a long downtime, though the admin asked for a stop there. Crash: none. Effort: S.
+Fixed (this PR): the newest rotated copy counts, and without any log a note says that nothing was checked. A copy that `samples/adm/rot` compresses keeps the time of the log, and its unfinished `.tmp` file does not count. When `daily.atrim` goes on rotating while the daemon is down, the last copy goes with the sixth rotation; then only the note is left, and the daemon starts.
+Tests: `TestDiabloCtlChecks` (`tests/e2e/ctl_check_test.go`), `TestAdmRotCompressMode` (`tests/e2e/adm_rot_compress_test.go`).
+
+### D-728 dumphist can keep a dead history as the snapshot
+`dhisexpire` marks the old history dead until the new one is in its place. `dumphist` (`samples/adm/dumphist:55` at main d89f4fc52) holds another lock, so its copy could be made at that moment and was kept as `dhistory.snp`.
+Triggering input: `dumphist` or `histbackup` from cron during the end of a `dhisexpire`. Who: cron. Effect: `diablo` refuses that snapshot when it is restored; the one before is still there as `.old` until the next run. Crash: none. Effort: S.
+Fixed (this PR): such a copy is not kept, nor one whose first bytes cannot be read, and the script ends with an error.
+Test: `TestAdmDumphistDeadHistory` (`tests/e2e/ctl_check_test.go`).
+
+### D-729 weekly.reader is skipped when the daily run still works
+`weekly.reader` and `daily.reader` share a lock, and `weekly.reader` called `plock -t` (`samples/adm/weekly.reader:28` at main d89f4fc52), which gives up at once.
+Triggering input: a daily run that is not done when the weekly one starts. Who: cron on a large reader. Effect: the overview files are not rewritten for another week. Crash: none. Effort: S.
+Fixed (this PR): `weekly.reader` waits for the lock.
+Test: `TestAdmWeeklyReaderWaits` (`tests/e2e/adm_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.

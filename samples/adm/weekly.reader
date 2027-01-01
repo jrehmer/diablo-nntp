@@ -25,7 +25,7 @@ group=$("$dbin/dpath" group)
 status=0
 if [ -d "$group" ]; then
     if cd "$group"; then
-	"$dbin/plock" -t "$home/.dexpireover" "$dbin/dexpireover" -a -R -l720 || status=$?
+	"$dbin/plock" "$home/.dexpireover" "$dbin/dexpireover" -a -R -l720 || status=$?
     else
 	status=$?
     fi
