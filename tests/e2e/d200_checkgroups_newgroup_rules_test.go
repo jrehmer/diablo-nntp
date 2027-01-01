@@ -64,7 +64,7 @@ func TestCheckgroupsFollowsNewgroupRmgroup(t *testing.T) {
 		// as it is, case-sensitive), and a pattern with a space also the From: header.
 		{"Sender: not From: picks the newgroup line",
 			"newgroup:someone@example.net:*:doit\nrmgroup:someone@example.net:*:doit\n" +
-				"newgroup:group-admin@example.org:*:drop\nrmgroup:group-admin@example.org:*:drop\n",
+				"newgroup:group-admin@example.org:*:log\nrmgroup:group-admin@example.org:*:log\n",
 			[]string{"e2e.test", "e2e.flip", "e2e.new", "e2e.no.new"}, []string{"e2e.obsolete"}, "m",
 			[]string{"Added group e2e.new", "Deleted group e2e.obsolete"}, []string{"not allowed by the newgroup/rmgroup lines"},
 			"Group Admin <group-admin@example.org>", []string{"Sender: someone@example.net"}},

@@ -111,6 +111,9 @@ func TestControlSenderPattern(t *testing.T) {
 		{good, other, good, "newgroup:%[2]s:%[1]s:drop,doit\n", true, false},
 		{other, good, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=sender.log\n", true, false},
 		{named, "-", "Group Admin *", "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
+		// a log or verify- line does not match From: as a drop line does
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=sender.log\n", false, true},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key\n", false, true},
 		// a verify- line that matches now is the last one: no signature, not made
 		{other, good, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key\n", true, false},
 	}
