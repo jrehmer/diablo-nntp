@@ -774,8 +774,12 @@ NNFeedOverview(Connection *conn)
 	 * is written at all: the article is answered 400 and offered again,
 	 * and each offer would write it again to the groups whose index is
 	 * good.  (An error that comes only with the write is not seen here.)
+	 * Not in xref slave mode: the other server gave the numbers, so a new
+	 * offer finds its record there and writes no second one, and the
+	 * groups whose index is good get the article at once.
 	 */
-	if (!large && !DOpts.ReaderOverLive && DOpts.ReaderXOverMode != 0) {
+	if (!large && !DOpts.ReaderOverLive && DOpts.ReaderXOverMode != 0 &&
+	    DOpts.ReaderXRefSlaveHost == NULL) {
 	    ArtNumAss *an;
 
 	    for (an = ANABase; an && !noIndex; an = an->an_Next) {
