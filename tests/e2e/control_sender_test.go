@@ -12,7 +12,9 @@ import (
 // D-398: the <from> pattern of a newgroup, rmgroup or cancel line of dcontrol.ctl is compared
 // with the sender's address, as that of a checkgroups line was already: the address of Sender:,
 // else of From:, in lower case. Before, it was compared with the From: header as it is, and
-// Sender: was not looked at.
+// Sender: was not looked at. Only a line that carries out without a condition (doit) goes by the
+// address alone: any other line also matches by the From: header as before, so that no message it
+// held back, and none it wanted a signature for, is carried out because of a Sender:.
 
 // senderArticle is a control message with this From: header and, when sender is not "-", this
 // Sender: header.
@@ -88,34 +90,71 @@ func TestControlSenderPattern(t *testing.T) {
 		{"o'brien@example.org", "-", "o'brien@example.org", "", true, true},
 		// a name without such a character is no longer found in From:
 		{"Admin <" + good + ">", "-", "Admin*", "", true, false},
-		// drop and log lines after a doit line for everyone
+		// drop, log and verify- lines (here without a signature) after a doit line for everyone
 		{good, "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
 		{other, good, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", true, false},
-		// a drop line also matches From: as before the fix, whatever Sender: says
+		{"ALLOWED@Example.ORG", "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", true, false},
 		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
 		{good, "(no address)", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
 		{good + " <" + other + ">", "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
 		{other + ", " + good, "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
 		{"Admin <" + good + ">", "-", "Admin*", "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
-		{"ALLOWED@Example.ORG", "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", true, false},
-		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop,log=drop.log\n", false, false},
-		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=drop.log,drop\n", false, false},
-		{good, other, good, "newgroup:*:%[1]s:doit\nall:%[2]s:%[1]s:drop=drop.log\n", false, false},
-		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key,drop\n", false, false},
-		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop,break\nnewgroup:*:%[1]s:doit\n", false, false},
+		{named, other, "Group Admin *", "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
 		{other, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", true, true},
-		// the last line that matches decides, also after a drop line
+		{good, "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=sender.log\n", false, false},
+		{other, good, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=sender.log\n", true, false},
+		{"ALLOWED@Example.ORG", "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=sender.log\n", true, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=sender.log\n", false, false},
+		{good, "(no address)", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=sender.log\n", false, false},
+		{good + " <" + other + ">", "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=sender.log\n", false, false},
+		{other + ", " + good, "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=sender.log\n", false, false},
+		{"Admin <" + good + ">", "-", "Admin*", "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=sender.log\n", false, false},
+		{named, other, "Group Admin *", "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=sender.log\n", false, false},
+		{other, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=sender.log\n", true, true},
+		{good, "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key\n", false, false},
+		{other, good, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key\n", true, false},
+		{"ALLOWED@Example.ORG", "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key\n", true, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key\n", false, false},
+		{good, "(no address)", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key\n", false, false},
+		{good + " <" + other + ">", "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key\n", false, false},
+		{other + ", " + good, "-", good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key\n", false, false},
+		{"Admin <" + good + ">", "-", "Admin*", "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key\n", false, false},
+		{named, other, "Group Admin *", "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key\n", false, false},
+		{other, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key\n", true, true},
+		// other words, and more than one word
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:dgpverify\n", false, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:nothing\n", false, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop,log=words.log\n", false, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=words.log,drop\n", false, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key,log=words.log\n", false, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key,drop\n", false, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key,doit\n", false, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:doit,verify-e2e-key\n", false, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:doit,drop\n", false, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nall:%[2]s:%[1]s:drop=words.log\n", false, false},
+		// lines that carry out without a condition: the address alone
+		{good, other, good, "newgroup:%[2]s:%[1]s:doit\n", true, false},
+		{other, good, good, "newgroup:%[2]s:%[1]s:doit\n", false, true},
+		{good, other, good, "newgroup:%[2]s:%[1]s:doit=words.log\n", true, false},
+		{other, good, good, "newgroup:%[2]s:%[1]s:doit=words.log\n", false, true},
+		{good, other, good, "newgroup:%[2]s:%[1]s:doit,log=words.log\n", true, false},
+		{other, good, good, "newgroup:%[2]s:%[1]s:doit,log=words.log\n", false, true},
+		{good, other, good, "newgroup:%[2]s:%[1]s:log=words.log,doit\n", true, false},
+		{other, good, good, "newgroup:%[2]s:%[1]s:log=words.log,doit\n", false, true},
+		{good, other, good, "newgroup:%[2]s:%[1]s:drop,doit\n", true, false},
+		{other, good, good, "newgroup:%[2]s:%[1]s:drop,doit\n", false, true},
+		// break ends the scan at a line that matches: a later line does not count
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop,break\nnewgroup:*:%[1]s:doit\n", false, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=words.log,break\nnewgroup:*:%[1]s:doit\n", false, false},
+		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key,break\nnewgroup:*:%[1]s:doit\n", false, false},
+		{good, other, good, "newgroup:%[2]s:%[1]s:doit,break\nnewgroup:*:%[1]s:drop\n", true, false},
+		{good, other, good, "newgroup:%[2]s:%[1]s:doit,break\nnewgroup:*:%[1]s:doit\n", true, true},
+		{other, good, good, "newgroup:%[2]s:%[1]s:doit,break\nnewgroup:*:%[1]s:drop\n", false, true},
+		// the last line that matches decides: a later doit line wins
 		{good, other, good, "newgroup:%[2]s:%[1]s:drop\nnewgroup:*:%[1]s:doit\n", true, true},
 		{good, other, good, "newgroup:%[2]s:%[1]s:drop\nnewgroup:other@example.net:%[1]s:doit\n", false, true},
-		// a doit after drop in one line carries out: no drop line
-		{good, other, good, "newgroup:%[2]s:%[1]s:drop,doit\n", true, false},
-		{other, good, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=sender.log\n", true, false},
-		{named, "-", "Group Admin *", "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:drop\n", false, false},
-		// a log or verify- line does not match From: as a drop line does
-		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:log=sender.log\n", false, true},
-		{good, other, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key\n", false, true},
-		// a verify- line that matches now is the last one: no signature, not made
-		{other, good, good, "newgroup:*:%[1]s:doit\nnewgroup:%[2]s:%[1]s:verify-e2e-key\n", true, false},
+		{good, other, good, "newgroup:%[2]s:%[1]s:log\nnewgroup:other@example.net:%[1]s:doit\n", false, true},
+		{good, other, good, "newgroup:%[2]s:%[1]s:verify-e2e-key\nnewgroup:other@example.net:%[1]s:doit\n", false, true},
 	}
 	rules := cgLogLine
 	group := func(i int) string { return fmt.Sprintf("e2e.s%d", i) }
@@ -145,7 +184,7 @@ func TestControlSenderPattern(t *testing.T) {
 			t.Errorf("%s: made %v, want %v", row, made, c.made)
 		}
 	}
-	for name, want := range map[string]int{"sender.log": 1, "drop.log": 3} {
+	for name, want := range map[string]int{"sender.log": 9, "words.log": 8} {
 		b, _ := os.ReadFile(filepath.Join(s.Dir, "log", name))
 		if n := strings.Count(string(b), "\n<< Control: newgroup "); n != want {
 			t.Errorf("%d messages in %s, want %d:\n%s", n, name, want, b)
@@ -154,18 +193,20 @@ func TestControlSenderPattern(t *testing.T) {
 }
 
 // TestControlSenderOtherTypes (D-398): an rmgroup line and a cancel line match the address of
-// Sender:, and no longer that of From: beside a Sender:. One with drop still matches From: too.
+// Sender:, and no longer that of From: beside a Sender:. One with drop or log still matches From: too.
 func TestControlSenderOtherTypes(t *testing.T) {
 	const good, other, dropped = "allowed@example.org", "other@example.net", "dropped@example.com"
 	st, spool := spoolStore(t)
-	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", "e2e.bysender", "e2e.byfrom", "e2e.dropped"},
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", "e2e.bysender", "e2e.byfrom", "e2e.dropped", "e2e.logged"},
 		Config: map[string]string{"readercanlock": "all"},
 		Files: map[string]string{"dcontrol.ctl": "rmgroup:" + good + ":*:doit\ncancel:" + good + ":*:doit\n" +
-			"rmgroup:*:e2e.dropped:doit\nrmgroup:" + good + ":e2e.dropped:drop\ncancel:" + dropped + ":*:drop\n"}})
+			"rmgroup:*:e2e.dropped|e2e.logged:doit\nrmgroup:" + good + ":e2e.dropped:drop\nrmgroup:" + good + ":e2e.logged:log\n" +
+			"cancel:" + dropped + ":*:drop\n"}})
 	feedReader(t, s, st, "e2e.test", senderArticle(t, "rmgroup e2e.byfrom", good, other))
 	feedReader(t, s, st, "e2e.test", senderArticle(t, "rmgroup e2e.bysender", other, "Admin <"+good+">"))
 	feedReader(t, s, st, "e2e.test", senderArticle(t, "rmgroup e2e.dropped", good, other))
-	cgWant(t, s, "", []string{"e2e.byfrom", "e2e.dropped"}, []string{"e2e.bysender"})
+	feedReader(t, s, st, "e2e.test", senderArticle(t, "rmgroup e2e.logged", good, other))
+	cgWant(t, s, "", []string{"e2e.byfrom", "e2e.dropped", "e2e.logged"}, []string{"e2e.bysender"})
 
 	c := s.Reader(t)
 	defer c.ExpectCmd(205, "QUIT")
@@ -195,13 +236,15 @@ func TestControlSenderOtherTypes(t *testing.T) {
 	}
 }
 
-// TestControlSenderSigned (D-398): the verify- line of a signed newgroup matches its address in any
-// letter case. A Sender: that is not in the list of signed headers picks no line, as for a
-// checkgroups: that newgroup is refused, although its signature is good. Without a Sender: the
-// list needs none.
+// TestControlSenderSigned (D-398): signed newgroups and verify- lines. A line for the address of
+// From: carries out a good message as before, also with another Sender:; a line for the address of
+// Sender: does when the signature covers the Sender:. One that it does not cover picks no line, as
+// it may have been added after signing. Without a good signature nothing is carried out, also
+// after a doit line for everyone. The rows with was != made fail before the fix.
 func TestControlSenderSigned(t *testing.T) {
 	sigNeedEd25519(t)
 	k := sigGpgKeys(t)
+	const from, other = "Generated Key <control@gen.example>", "other@example.net"
 	fpr := sigGenKey(t, k, "Control <control@gen.example>")
 	pub, err := k.run("", "--export", fpr)
 	if err != nil || len(pub) == 0 {
@@ -211,48 +254,71 @@ func TestControlSenderSigned(t *testing.T) {
 	if err := os.WriteFile(keyring, pub, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	unlisted := sigGenNewgroup(t, k, fpr, "unlisted", "Sender")
+	good := sigGenNewgroupFrom(t, k, fpr, "good", from, other, true)
+	unlisted := sigGenNewgroupFrom(t, k, fpr, "unlisted", from, other, false)
 	coverStillVerifies(t, keyring, unlisted)
-	noSender := slices.DeleteFunc(sigGenNewgroup(t, k, fpr, "none", "Sender"), func(l string) bool {
-		return strings.HasPrefix(l, "Sender: ")
+	bad := slices.Clone(good)
+	bad[len(bad)-1] += " Changed."
+	unsigned := slices.DeleteFunc(slices.Clone(good), func(l string) bool {
+		return strings.HasPrefix(l, "X-PGP-Sig: ") || strings.HasPrefix(l, "\t")
 	})
+	all := "newgroup:*:sig.*:doit\n"
+	byFrom := "newgroup:control@gen.example:sig.*:verify-" + fpr
+	bySender := "newgroup:" + other + ":sig.*:verify-" + fpr
 	for _, c := range []struct {
-		name string
-		art  []string
-		made bool
+		name      string
+		art       []string
+		rules     string
+		was, made bool
 	}{
-		{"Sender signed", sigGenNewgroup(t, k, fpr, "listed"), true},
-		{"Sender not signed", unlisted, false},
-		{"no Sender", noSender, true},
+		{"line for From, other Sender signed", good, byFrom + "\n", true, true},
+		{"line for From, other Sender not signed", unlisted, byFrom + "\n", true, true},
+		{"line for From, no Sender", sigGenNewgroupFrom(t, k, fpr, "none", from, "", false), byFrom + "\n", true, true},
+		{"line for From in upper case", sigGenNewgroup(t, k, fpr, "same"), strings.Replace(byFrom, "control@gen", "CONTROL@Gen", 1) + "\n", false, true},
+		{"line for From with break, then drop", good, byFrom + ",break\nnewgroup:*:*:drop\n", true, true},
+		{"line for Sender, signed", good, bySender + "\n", false, true},
+		{"line for Sender, not signed", unlisted, bySender + "\n", false, false},
+		{"doit, line for From, good", good, all + byFrom + "\n", true, true},
+		{"doit, line for From, bad", bad, all + byFrom + "\n", false, false},
+		{"doit, line for From, none", unsigned, all + byFrom + "\n", false, false},
+		{"doit, line for From, other key", good, all + "newgroup:control@gen.example:sig.*:verify-" + strings.Repeat("0", 40) + "\n", false, false},
+		{"doit, line for Sender, bad", bad, all + bySender + "\n", true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			s, st := lhSite(t, keyring, nil, "newgroup:CONTROL@Gen.Example:sig.*:verify-"+fpr+"\n")
+			s, st := lhSite(t, keyring, nil, c.rules)
 			feedReader(t, s, st, "e2e.test", c.art)
 			log := lhDone(t, s)
-			if c.made {
-				cgWant(t, s, log, []string{"sig.new"}, nil)
-				return
-			}
-			cgWant(t, s, log, nil, []string{"sig.new"})
-			if why := "pgp signature does not cover the Sender: header"; !strings.Contains(log, why) {
-				t.Errorf("control log without %q:\n%s", why, log)
+			_, made := cgActive(t, s)["sig.new"]
+			t.Logf("made %v (before D-398 %v)", made, c.was)
+			if made != c.made {
+				t.Errorf("made %v, want %v:\n%s", made, c.made, log)
 			}
 		})
 	}
 }
 
-// TestControlSenderMail (D-398): a mail line that matches the address of Sender: sends the mail.
+// TestControlSenderMail (D-398): a mail line matches the address of Sender: and that of From:. It
+// sends the mail, and the newgroup is not carried out, also after a doit line for everyone.
 func TestControlSenderMail(t *testing.T) {
 	if !haveFakeSendmail() {
 		t.Skip("needs ci/fake-sendmail as the system's sendmail")
 	}
-	s := cgSiteArt(t, []string{"e2e.test"}, map[string]string{"dcontrol.ctl": "newgroup:*:*:log=cg.log\nnewgroup:allowed@example.org:*:mail\n"},
-		senderArticle(t, "newgroup e2e.mailed", "other@example.net", "Admin <allowed@example.org>"))
-	mails := newMailbox(s).waitMails(t, 1)
-	if len(mails) != 1 {
-		t.Fatalf("%d mails, want 1", len(mails))
-	}
-	if !strings.Contains(mails[0].Msg, "Control: newgroup e2e.mailed") {
-		t.Errorf("the mail is not about the newgroup:\n%s", mails[0].Msg)
+	const good, other = "allowed@example.org", "other@example.net"
+	for _, c := range []struct{ name, from, sender string }{
+		{"Sender", other, "Admin <" + good + ">"},
+		{"From", good, other},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := cgSiteArt(t, []string{"e2e.test"}, map[string]string{"dcontrol.ctl": "newgroup:*:*:doit\nnewgroup:" + good + ":*:mail\n"},
+				senderArticle(t, "newgroup e2e.mailed", c.from, c.sender))
+			mails := newMailbox(s).waitMails(t, 1)
+			if len(mails) != 1 {
+				t.Fatalf("%d mails, want 1", len(mails))
+			}
+			if !strings.Contains(mails[0].Msg, "Control: newgroup e2e.mailed") {
+				t.Errorf("the mail is not about the newgroup:\n%s", mails[0].Msg)
+			}
+			cgWant(t, s, mails[0].Msg, nil, []string{"e2e.mailed"})
+		})
 	}
 }

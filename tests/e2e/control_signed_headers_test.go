@@ -4,9 +4,9 @@ package e2e
 // (the second word) names: any other header may have been added or changed after signing.
 // dreaderd takes the signature for a verify- line of dcontrol.ctl only when the list names each
 // header it acts on: Control: (for the cancel of a superseded article, Supersedes:), From:,
-// which picks the dcontrol.ctl line, and a Sender: that is used in place of From:. Before,
-// pgpverify verified whatever the list named, and dreaderd acted on these headers whether they
-// were signed or not.
+// which picks the dcontrol.ctl line, and for a checkgroups a Sender: that is used in place of
+// From:. Before, pgpverify verified whatever the list named, and dreaderd acted on these headers
+// whether they were signed or not.
 //
 // And the header scan of a fed article (NNFeedOverview()) ends the headers at the empty line
 // "\r\n" also when the first body line starts with a space or tab, as the control code and
