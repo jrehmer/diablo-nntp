@@ -910,7 +910,7 @@ findRecord(hash_t hv, History *h, int locked)
     off_t pos = HHead.headSize + (off_t)hi * SlotSize;
     const unsigned char *slot = HAry + (size_t)hi * SlotSize;
     HistIndex index;
-    int counter = 0, retry = 0;
+    int retry = 0;
 
     if (locked || HHead.version != 4 || (HFlags & HGF_FAST))
 	index = HistoryIndex(slot, HHead.version);
@@ -943,8 +943,8 @@ findRecord(hash_t hv, History *h, int locked)
 	}
 	if (h->hv.h1 == hv.h1 && h->hv.h2 == hv.h2)
 	    return(index);
-	/* New links always point back, even on very long chains. */
-	if (HHead.version == 4 ? h->next >= index : counter++ > 5000) {
+	/* Links always point back, also in a chain of many thousands. */
+	if (h->next >= index) {
 	    logit(LOG_ERR, "dhistory file chain loop @ %llu->%llu chain %u",
 		index, h->next, hi);
 	    break;
@@ -1195,8 +1195,6 @@ HistoryAdd(const char *msgid, History *h)
      * make sure message-id is not already in hash table
      */
     if ((HFlags & HGF_NOSEARCH) == 0) {
-	int counter = 0;
-
 	index = HistoryIndex(slot, HHead.version);
 	while (index) {
 	    static History ht;
@@ -1216,7 +1214,7 @@ HistoryAdd(const char *msgid, History *h)
 	    }
 	    pindex = index;
 	    index = ht.next;
-	    if (HHead.version == 4 ? index >= pindex : counter++ > 5000) {
+	    if (index >= pindex) {
 		logit(LOG_ERR, "dhistory file chain loop @ %llu->%llu chain %d (%s)",
 					pindex, index,
 					(int)((ht.hv.h1 ^ ht.hv.h2) & HMask),

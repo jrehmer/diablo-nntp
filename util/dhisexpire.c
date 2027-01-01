@@ -817,6 +817,8 @@ DoExpire(int fd, uint32 hsize, int rsize)
 	    }
 
 	    HistoryDecode(h, hbuf + i * rsize, HistoryVersion);
+	    if (h->gmt == 0)		/* a gap, no record */
+		continue;
 
 	    /*
 	     * If we specified a maximum age, then deal with it

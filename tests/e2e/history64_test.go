@@ -420,6 +420,21 @@ func TestHistory64LongChain(t *testing.T) {
 	if out := s.Run(t, "didump", "-H", id, hist); !strings.Contains(out, " [1,0 ") {
 		t.Error("trace omitted the oldest entry")
 	}
+
+	// the same chain in a history of version 3
+	s.WriteFile(t, "diablo.config", strings.Replace(s.ReadFile(t, "diablo.config"), "historyindex\t64", "historyindex\t32", 1))
+	if out := s.Run(t, "dhisexpire", "-a", "-r0", hist); !strings.Contains(out, "5003 entries kept") {
+		t.Fatalf("dhisexpire -a to version 3:\n%s", out)
+	}
+	if _, ok := histExp(t, s, hist, id); !ok {
+		t.Error("version 3: oldest entry missed")
+	}
+	if out, stderr, err := runWithStdin(s, dumpLine(7, 16), "diload", hist); err != nil || !strings.Contains(out, "0/1 entries loaded") {
+		t.Errorf("version 3: duplicate: %v %s %s", err, out, stderr)
+	}
+	if out := s.Run(t, "didump", "-H", id, hist); !strings.Contains(out, " [1,0 ") {
+		t.Error("version 3: trace omitted the oldest entry")
+	}
 }
 
 // A short read of the first link does not mean the entry is gone.
