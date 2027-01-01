@@ -437,6 +437,7 @@ TestDexpirescoringHighMark 0.08
 TestDexpirescoringLastEntry 0.09
 TestDexpirescoringLockFailure 1.31
 TestDexpireSecondPassHistory 0.23
+TestDexpireSharedFreeSpace 0.4
 TestDexpireSpoolPathSlash 0.56
 TestDexpireUnreadableSpoolDir 0.37
 TestDgrpctlArgsStartingWithC 0.60
@@ -1769,6 +1770,8 @@ TestCheckgroupsMaxcheckgroupsLeftover 0.02
 TestControlCRLFBlankLineIndentedBody 0.24
 TestControlLogEndCheckgroups 0.54
 TestControlLogEndMail 1.12
+TestControlLogEndNothingDone 0.32
+TestControlLogEndNothingDoneMail 0.56
 TestControlLogEndOthers 0.29
 TestControlLogEndSigned 0.10
 TestControlLongHeaderLine 0.13

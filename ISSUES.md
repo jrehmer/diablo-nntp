@@ -619,6 +619,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-692](#d-692-dnewslink-stopped-in-the-middle-of-an-article-can-send-more-behind-the-part) | Medium | dnewslink stopped in the middle of an article can send more behind the part | fixed (this PR) |
 | [D-693](#d-693-dnewslink-sends-an-article-after-a-431-to-its-check-while-deferred-ones-are-sent-again) | Low | dnewslink sends an article after a 431 to its CHECK while deferred ones are sent again | fixed (this PR) |
 | [D-694](#d-694-a-slow-overview-commit-ends-the-feed-connection) | Low | A slow overview commit ends the feed connection | fixed (this PR) |
+| [D-750](#d-750-diablo-does-not-build-on-dragonfly-bsd) | Low | Diablo does not build on DragonFly BSD | fixed (this PR) |
 | [D-695](#d-695-overview-conversion-waits-for-the-disk-after-each-group) | Low | Overview conversion waits for the disk after each group | fixed (this PR) |
 | [D-700](#d-700-slow-name-lookups-keep-all-dns-workers-of-dreaderd-busy) | Medium | Slow name lookups keep all DNS workers of dreaderd busy | fixed (this PR) |
 | [D-751](#d-751-a-login-makes-the-expected-wait-for-a-name-lookup-look-shorter) | Low | A login makes the expected wait for a name lookup look shorter | fixed (this PR) |
@@ -632,7 +633,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-754](#d-754-a-pause-that-still-waits-gets-no-reply-after-a-go) | Low | A pause that still waits gets no reply after a go | open |
 | [D-753](#d-753-dhisexpire-takes-a-page-that-cannot-be-read-for-the-end-of-the-history) | Medium | dhisexpire takes a page that cannot be read for the end of the history | fixed (this PR) |
 | [D-755](#d-755-dexpire-removes-almost-the-whole-spool-on-zfs) | Medium | dexpire removes almost the whole spool on ZFS | fixed (this PR) |
-| [D-756](#d-756-with-several-zfs-datasets-in-one-pool-dexpire-can-remove-more-than-needed) | Low | With several ZFS datasets in one pool dexpire can remove more than needed | open |
+| [D-756](#d-756-with-several-zfs-datasets-in-one-pool-dexpire-can-remove-more-than-needed) | Low | With several ZFS datasets in one pool dexpire can remove more than needed | fixed (this PR) |
 | [D-757](#d-757-a-restarted-realtime-dnewslink-sends-its-queue-file-again) | Medium | A restarted realtime dnewslink sends its queue file again | fixed (this PR) |
 | [D-758](#d-758-dexpireover--r--z-can-leave-an-old-compressed-file-beside-a-new-data-file) | Low | dexpireover -R -z can leave an old compressed file beside a new data file | open |
 | [D-759](#d-759-dexpireover--n-prints-a-wrong-number-of-expired-articles-when-the-index-is-resized) | Low | dexpireover -n prints a wrong number of expired articles when the index is resized | open |
@@ -642,8 +643,9 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-763](#d-763-a-control-article-over-512-kib-gets-no-overview-line-on-the-reader) | Low | A control article over 512 KiB gets no overview line on the reader | open |
 | [D-764](#d-764-dexpireover-can-miss-groups-while-it-renames-files-in-the-directory-that-it-reads) | Medium | dexpireover can miss groups while it renames files in the directory that it reads | fixed (this PR) |
 | [D-765](#d-765-dhisctl--e-can-put-back-an-old-spool-number) | Low | dhisctl -e can put back an old spool number | open |
-| [D-766](#d-766-the-control-log-says-ok-after-a-newgroup-or-rmgroup-that-did-nothing) | Low | The control log says ok after a newgroup or rmgroup that did nothing | open |
+| [D-766](#d-766-the-control-log-says-ok-after-a-newgroup-or-rmgroup-that-did-nothing) | Low | The control log says ok after a newgroup or rmgroup that did nothing | fixed (this PR) |
 | [D-768](#d-768-a-long-header-name-in-hdr-keeps-the-other-clients-of-its-reader-process-waiting) | Medium | A long header name in HDR keeps the other clients of its reader process waiting | fixed (this PR) |
+| [D-769](#d-769-on-a-full-zfs-dataset-dexpire-leaves-the-history-entries-of-removed-articles) | Low | On a full ZFS dataset dexpire leaves the history entries of removed articles | open |
 | [D-767](#d-767-a-history-takes-no-more-than-4294967294-records) | Medium | A history takes no more than 4,294,967,294 records | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
@@ -3726,6 +3728,12 @@ Triggering input: a commit taking over four seconds. Who: a feed on a busy disk.
 Fixed: wait up to 15 seconds for an answer, still four at shutdown. Exclude the writer's own database work from the input timeout.
 Test: `TestSQLiteLiveSlowCommit`.
 
+### D-750 Diablo does not build on DragonFly BSD
+`lib/config.h` had no switches for DragonFly BSD, so `lib/defs.h:64` (at main 9331b44df) included `<sys/dir.h>`, which DragonFly BSD no longer has.
+Triggering input: `gmake` on DragonFly BSD 6.4. Who: the admin. Effect: the build stops with an error. Crash: none. Effort: S.
+Fixed (this PR): it gets the switches of NetBSD and OpenBSD.
+Test: none of its own, as no CI job runs DragonFly BSD; built and tested by hand. There `TestReaderPostServerStopsAnswering` fails in its cases `noread` and `slow`, as the loopback interface is very slow with the receive buffer of 8 KB that they set.
+
 ### D-695 Overview conversion waits for the disk after each group
 `convert()` in `util/doverstore.py` used FULL synchronization for each group, even an empty one, while the SQLite snapshot was still private.
 Triggering input: many groups on a disk with slow synchronous writes. Who: the administrator converting a stopped reader. Effect: minutes of extra downtime. Crash: none. Effort: S.
@@ -3811,8 +3819,20 @@ Fixed (this PR): dexpire counts what the removed files took on the disk (`st_blo
 Tests: the case `space_late` in `TestDexpireMinFreeFilesNoInodeCount`.
 
 ### D-756 With several ZFS datasets in one pool dexpire can remove more than needed
-The datasets of a pool share its free space, but dexpire counts it for each of them alone: `findFileSys()` (`util/dexpire.c`) tells file systems apart by `st_dev`, and each dataset has its own. What dexpire removes in one dataset does not count for the next. Triggering input: `dexpire -a` with spool objects or `N.xx` directories on two or more datasets of one pool, each with `minfree` and without a quota. Who: nobody on purpose, the feed fills the disk. Effect: each dataset can give up as much as the whole pool is short of, so with three datasets about three times as much goes as needed. With `expiremethod sync` (the default) and `-s4` it is less, about one directory more for each further dataset; without `-s` each one could go down to its newest directory before D-755. With `dirsize`, `-z` or `maxsize` it is as before, and `-s` does not help. Crash: none. Found in the review of D-755, by reading. Effort: M.
-Plan: count what was removed for all datasets of the pool.
+The datasets of a pool share its free space, but dexpire counted it for each of them alone: `findFileSys()` (`util/dexpire.c`) told file systems apart by `st_dev`, and each dataset has its own. What dexpire removed in one dataset did not count for the next. Triggering input: `dexpire -a` with spool objects or `N.xx` directories on two or more datasets of one pool, each with `minfree` and without a quota. Who: nobody on purpose, the feed fills the disk. Effect: articles are lost earlier than needed. Crash: none. Found in the review of D-755, by reading. Effort: M.
+Measured with real pools at main 31da4dfed, the same on FreeBSD 15.1 and OmniOS r151060. Each dataset had 12 directories of 6 MiB, and the pool was short of 3 directories in all:
+
+| `expiremethod` and options | Removed, 2 datasets | Removed, 3 datasets |
+|---|---|---|
+| `sync` (the default) | 6 | 9 |
+| `sync` with `-s4`, as in the sample `hourly.expire` | 4 | 5 |
+| `dirsize` | 6 | 9 |
+| `dirsize` with `-s4`; `-z`; `maxsize` and `minfree`; one spool with its `N.xx` on the datasets | not run | 9 |
+
+On Linux with OpenZFS 2.4.4 go-while measured 9 for `sync` and 5 with `-s4`, with three datasets. Before D-755 it was 33 there.
+Fixed (this PR): file systems that report the same free space and the same number of free files are taken to share them (`sameFreeSpace()`). What is removed on one of them counts as free on the others too, and the oldest directories of all of them go first. Each file system still goes by the numbers that it has reported itself, and each spool object by its own `minfree` and `minfreefiles`. Except with `dirsize` and `maxsize`, a file system is asked again before it gives up a directory when another one has freed space since. A dataset that reports another number, as with a quota or a reservation, is counted for itself as before, so more than needed can still go there. Two disks can have the same numbers by chance, and two datasets that have used up their quotas report the same as a full pool: nothing free. What goes from one then counts for the other, too. Such a pass frees too little, and the next one, which asks the disks again, goes on; with `-O1` that is the next run. This happened in our runs on OmniOS, with two small pools that were filled in the same way: both had given up what was needed after the second pass. Where the number of free files is not known (btrfs), the free space must be the same to the byte and not 0.
+What stays, seen in runs with made-up numbers: a new file system is compared only with the first one of a group. Three disks whose numbers differ by less than a block of the first can be taken for one, though the second and the third do not match. What the second one gives up then hides what the third one is short of until the next pass, with `-O1` until the next run. When a disk was taken for the first dataset of a pool, the next dataset of the pool can be counted alone, and more goes than needed, as before. With `dirsize` or `-z`, what a file took on the disk counts for the other file systems, but its length for its own. A file that takes less than its length so frees less for the others, and one of them can give up a directory of its own, as before.
+Tests: `TestDexpireSharedFreeSpace` (`tests/e2e/dexpire_shared_space_test.go`).
 
 ### D-757 A restarted realtime dnewslink sends its queue file again
 A realtime dnewslink (`-r`) keeps its place in the queue file only in memory. `readline()` (`util/dnewslink.c:4595` at main 26e26b7c3) of the next one begins at the first line. When it is started before dspoolout has rotated the file, it sends every article again that is in the file. A peer with a history refuses them. dreaderd has none, and stores all of them a second time when it gives its own article numbers.
@@ -3874,10 +3894,15 @@ Plan: change only the flag, under the lock, as `HistoryExpire()` does.
 `dreaderd/control.c` (lines at main ee0ea4f0): `CtlNewGroup()` (`:1889`) and `CtlRmGroup()` (`:2045`) return no error when they do nothing, so the control log and the control mail end with ">> processing completed ok". Three cases, by reading. The group name is not valid: the log has ">> Newgroup: Illegal newsgroup name" or ">> Rmgroup: Illegal newsgroup name" before the last line. A newgroup for a name that is too long for the reader's files: the log has "not created" and the reason. An rmgroup for a group that does not exist: no line says so.
 Triggering input: such a control message that a `doit` or `verify-` line of `dcontrol.ctl` carries out. Who: the admin who reads the log. Effect: the last line looks as if a group had been made or removed. No group changes. Crash: none. Effort: S.
 Plan: return an error for an invalid or too long name, so that the log ends with ">> processing failed"; for an rmgroup, write that the group does not exist.
+Fixed (this PR): `CtlNewGroup()` and `CtlRmGroup()` return an error for an illegal name, and `CtlNewGroup()` for a name that is too long, so the control log, and the mail of a `mail` line, end with ">>?>> processing failed". An rmgroup of a group that does not exist still ends with ">> processing completed ok", as the group is gone as the message wanted, and ">> Rmgroup: group <name> does not exist" comes before it. The other texts are the same, and which messages are carried out is unchanged. A newgroup for a group that has the flag and description already still ends with ">> processing completed ok". Tests: `TestControlLogEndNothingDone`, `TestControlLogEndNothingDoneMail` (`tests/e2e/control_log_nothing_done_test.go`).
 
 ### D-768 A long header name in HDR keeps the other clients of its reader process waiting
 `dreaderd/xover.c`, `OutputOverview()` (`:801`, `:816`; lines at main b9288962d) reads the header name of HDR, XHDR and XPAT again for each article: some hundred times in one pass of HDR or XHDR, until the reply buffer is full, and 50 times in one of XPAT. A command line can have 1 MiB, and nothing limited the name. Triggering input: one of these commands with a very long header name and a large range. Who: a reader client. Crash: none. Effect: the other clients of that reader process wait, as in D-645, and it can be repeated. Conditions: default configuration. Found by reading. Effort: S.
 Fixed (this PR): a name over 497 octets, the longest argument of RFC 3977 section 3.1, is refused with 501. Test: `TestReaderHeaderNameTooLong`.
+
+### D-769 On a full ZFS dataset dexpire leaves the history entries of removed articles
+With no free space at all, ZFS removes the files of a spool directory but can refuse to rename the directory from `D.*` to `A.*`. `removeDirectory()` (`util/dexpire.c:673` at main 34b4c7f4) renames it only after its files are gone. dexpire then says "was not removed; its history entries are kept" (`:861`). The empty `D.*` directory stays, and the history lists its articles as if they were still there. `-h1` does not change that, as the directory exists. The next run that has to make room, or that finds the directory older than `keeptime`, removes it and marks the entries expired.
+Triggering input: `dexpire -a` with `minfree` and a spool dataset without any free space. Who: nobody on purpose, the feed fills the disk. Effect: until that run the history lists articles that are gone. Crash: none. Seen on FreeBSD 15.1, OmniOS r151060 and, by go-while, on Linux with OpenZFS 2.4.4. Found by go-while in the review of #833. Effort: S.
 
 ### D-767 A history takes no more than 4,294,967,294 records
 The record numbers of a history file had 32 bits (`HistIndex`, `lib/defs.h:479` at main b9288962d). Since D-204 a full history refuses every new article (436, 431) until it is rebuilt with fewer records. Who: every peer of a site with so many records: 300 million a day and `remember 14` make 4.2 billion. Crash: none. Effect: no new articles. Conditions: a large site. Effort: L.
