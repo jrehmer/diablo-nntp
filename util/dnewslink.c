@@ -360,7 +360,7 @@ int SpoolErrno = 0;		/* and the errno, for SPOOL_ERR */
  */
 int GoneCnt, BadCnt, SpoolErrCnt;
 int GoneTotal, BadTotal, SpoolErrTotal;
-int LogAfterCount;	/* next OfferedTotal to log a mark at (-l), set per pass */
+unsigned int LogAfterCount; /* next OfferedTotal to log a mark at (-l), set per pass */
 int CloseReopenCount = -1;
 int KillFd = -1;
 int WritesLosing = 0;
@@ -2486,7 +2486,7 @@ connectTo(const char *hostName, const char *serviceName, int defPort)
 	LockFeedRegion(HostStats, XLOCK_UN, FSTATS_OUT);
     }
 
-    stprintf("%s %s connect: %d", HostName, CurrentBatchFile + CBFIndex,
+    stprintf("%s %s connect: %u", HostName, CurrentBatchFile + CBFIndex,
 							Stats->SentStats.ConnectCnt);
 
     /*
@@ -3962,7 +3962,7 @@ logStats(const char *description)
      * Log!
      */
 
-    dl_logit("%s secs=%-4d acc=%-4d dup=%-4d rej=%-4d tot=%-4d bytes=%-4.0f (%d/min"
+    dl_logit("%s secs=%-4d acc=%-4u dup=%-4u rej=%-4u tot=%-4u bytes=%-4.0f (%d/min"
 #ifdef CREDTIME
     " %d/%d mS" 
 #endif
@@ -3974,7 +3974,7 @@ logStats(const char *description)
 	Stats->SentStats.RejectedCnt,
 	Stats->SentStats.OfferedCnt,
 	Stats->SentStats.AcceptedBytes,
-	((secs) ? Stats->SentStats.OfferedCnt * 60 / secs : 0),
+	((secs) ? (int)((long long)Stats->SentStats.OfferedCnt * 60 / secs) : 0),
 #ifdef CREDTIME
 	((MsCount) ? OurMs / MsCount : -1),
 	((MsCount) ?  TheirMs / MsCount : -1),
@@ -3983,7 +3983,7 @@ logStats(const char *description)
 	LastErrBuf
     );
     if (Stats->SentStats.DeferredCnt > 0 || Stats->SentStats.DeferredFailCnt > 0)
-	dl_logit("%s secs=%-4d defer=%-4d deferfail=%-4d",
+	dl_logit("%s secs=%-4d defer=%-4u deferfail=%-4u",
 	    description,
 	    secs,
 	    Stats->SentStats.DeferredCnt,
