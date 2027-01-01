@@ -619,6 +619,17 @@ DoExpire(int fd, uint32 hsize, int rsize)
 		    perror("fsync");
 		    Fail(NewFileName, "Unable to write the new history");
 		}
+		/* Hold all chains through the last copy on downgrade so
+		 * even a late overflow fails before we write the dead magic. */
+		if (HistoryVersion == 4 && !DOpts.History64) {
+		    nrsignal(SIGALRM, sigWait);
+		    alarm(DeadWait);
+		    r = rflock(fd, HeadSize, table, XLOCK_EX|XLOCK_INTR);
+		    alarm(0);
+		    nrsignal(SIGALRM, SIG_IGN);
+		    if (r < 0)
+			Fail(NewFileName, "Unable to drain history writers for downgrade");
+		}
 		continue;
 	    }
 	    /* what can still be found out while the old history is in use */

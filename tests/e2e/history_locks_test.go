@@ -262,7 +262,18 @@ func TestHistoryAddDuringDhisexpire(t *testing.T) {
 			xcmd, xin, xout, xdone := histCmd(t, s, nil, "dhisexpire", expire...)
 			xin.Close()
 			// main finishes at once; the fix waits for diload's chain lock
-			_ = waitLockWaiter(xcmd.Process.Pid, xdone)
+			waitErr := waitLockWaiter(xcmd.Process.Pid, xdone)
+			if tc.convert && want == 0xa1b2c3d4 {
+				// The outstanding add might not fit. The v4 file must
+				// still be live when dhisexpire waits for the writer.
+				if waitErr != nil {
+					t.Fatalf("downgrade did not wait: %v", waitErr)
+				}
+				// Closing histMagic's descriptor also releases our lock.
+				if got := histMagic(t, hist); got != 0xa1b2c3d6 {
+					t.Errorf("history marked %#x before last add", got)
+				}
+			}
 
 			release()
 			in.Close()
