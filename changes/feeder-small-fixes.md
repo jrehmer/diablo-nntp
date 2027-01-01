@@ -2,4 +2,4 @@
 - diablo: no pause of two seconds for each peer when there is no spool directory (D-776).
 - dcanlock: `cancel` reads the article with the `diablo.config` of `-C` (D-777).
 - diablo: a greatest age in `ARTICLE`, `HEAD` and `BODY` no longer refuses a new article after the clock went back (D-778).
-- pgpverify: exit status 2 and a line with the reason when a temporary file cannot be written, for example on a full disk. It was 3, as for a bad signature (D-780).
+- pgpverify: exit status 2 and a line with the reason, also in syslog, when a temporary file cannot be written, for example on a full disk. It was 3, as for a bad signature (D-780).

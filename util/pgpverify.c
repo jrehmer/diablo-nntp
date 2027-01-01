@@ -528,8 +528,13 @@ CloseTemp(FILE *fo, const char *file)
 
     if (fclose(fo) != 0)
 	failed = 1;
-    if (failed)
-	fprintf(stderr, "pgpverify: cannot write %s: %s\n", file, strerror(errno));
+    if (failed) {
+	int error = errno;
+
+	fprintf(stderr, "pgpverify: cannot write %s: %s\n", file, strerror(error));
+	/* dreaderd does not keep stderr */
+	logit(LOG_ERR, "pgpverify: cannot write %s: %s", file, strerror(error));
+    }
     return(!failed);
 }
 

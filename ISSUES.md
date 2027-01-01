@@ -3950,8 +3950,8 @@ Fixed (this PR): the age has a sign. Test: none, it would need another clock for
 
 ### D-780 pgpverify calls a signature bad when the disk is full
 `util/pgpverify.c` writes the signed text and the signature to two temporary files for the verifier. It did not look whether that worked, so the verifier got a file that was cut short, and the answer was 3, "bad signature".
-Triggering input: a control message while `$TMPDIR` is full. Who: nobody on purpose. Effect: the log names the wrong reason; the message is refused either way. Crash: none. Effort: S.
-Fixed (this PR): exit status 2, and a line on stderr with the file and the reason.
+Triggering input: a control message while `$TMPDIR` is full. Who: nobody on purpose. Effect: the log names the wrong reason. The message is refused either way; only a checkgroups whose `verify-` line fell away like this could still be taken by another line of `dcontrol.ctl` for the same groups. Crash: none. Effort: S.
+Fixed (this PR): exit status 2, and a line with the file and the reason on stderr and in syslog, as dreaderd does not keep stderr. A checkgroups then leaves the groups of the `verify-` line alone, as for a verifier that cannot run.
 Test: `TestPgpverifyTempWriteFails`.
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
