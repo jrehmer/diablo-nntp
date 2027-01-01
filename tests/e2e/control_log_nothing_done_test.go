@@ -5,10 +5,11 @@ import (
 	"testing"
 )
 
-// TestControlLogEndNothingDone (D-766): a newgroup or rmgroup that did nothing ends the control
-// log with ">> processing failed", with the reason on a line before it. One that made, changed or
-// removed a group ends with ">> processing completed ok" as before, also a newgroup that says
-// what the group has already.
+// TestControlLogEndNothingDone (D-766): a newgroup or rmgroup with an illegal group name, and a
+// newgroup of a name that is too long, ends the control log with ">> processing failed", with the
+// reason on a line before it. One that made, changed or removed a group ends with
+// ">> processing completed ok" as before, also a newgroup that says what the group has already,
+// and an rmgroup of a group that does not exist, which says so on a line.
 func TestControlLogEndNothingDone(t *testing.T) {
 	long := longName(hierNameMax+1, 'a')
 	const rules = cgLogLine + cgGroupLines
@@ -23,7 +24,7 @@ func TestControlLogEndNothingDone(t *testing.T) {
 		{"newgroup bad name", "newgroup e2e..bad", ">> Newgroup: Illegal newsgroup name\n", true, nil, []string{"e2e..bad"}},
 		{"newgroup long name", "newgroup " + long, ">> Newgroup: group " + long + " not created: ", true, nil, []string{long}},
 		{"rmgroup bad name", "rmgroup e2e..bad", ">> Rmgroup: Illegal newsgroup name\n", true, nil, nil},
-		{"rmgroup no group", "rmgroup e2e.none", ">> Rmgroup: group e2e.none does not exist\n", true, nil, []string{"e2e.none"}},
+		{"rmgroup no group", "rmgroup e2e.none", ">> Rmgroup: group e2e.none does not exist\n", false, nil, []string{"e2e.none"}},
 		{"newgroup", "newgroup e2e.new", ">> Newgroup: Created new group e2e.new flags=y\n", false, []string{"e2e.new"}, nil},
 		{"newgroup there", "newgroup e2e.old", ">> Newgroup: updated group e2e.old flags=y ", false, []string{"e2e.old"}, nil},
 		{"rmgroup", "rmgroup e2e.old", ">> RmGroup: Deleted group e2e.old\n", false, nil, []string{"e2e.old"}},
@@ -44,7 +45,8 @@ func TestControlLogEndNothingDone(t *testing.T) {
 	}
 }
 
-// TestControlLogEndNothingDoneMail (D-766): the mail of a mail line has the same end.
+// TestControlLogEndNothingDoneMail (D-766): the mail of a mail line has the line and the end of
+// the log, here for an rmgroup of a group that does not exist.
 func TestControlLogEndNothingDoneMail(t *testing.T) {
 	if !haveFakeSendmail() {
 		t.Skip("needs ci/fake-sendmail as the system's sendmail")
@@ -55,7 +57,7 @@ func TestControlLogEndNothingDoneMail(t *testing.T) {
 	if len(mails) != 1 {
 		t.Fatalf("%d mails, want 1", len(mails))
 	}
-	ctlEndWant(t, mails[0].Msg, true, false)
+	ctlEndWant(t, mails[0].Msg, false, false)
 	if !strings.Contains(mails[0].Msg, ">> Rmgroup: group e2e.none does not exist") {
 		t.Errorf("no line about the group in the mail:\n%s", mails[0].Msg)
 	}
