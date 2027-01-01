@@ -339,18 +339,19 @@ func TestControlCheckgroupsAge(t *testing.T) {
 	cgWant(t, s, "", []string{"e2e.a", "e2e.b"}, []string{"e2e.old"})
 }
 
-// TestControlCheckgroupsAgeMail: readercontrolagecheck on, and a mail line that matches the From: of
-// a checkgroups but not its Sender:, which counts there. Expected: the control log says "mail not
+// TestControlCheckgroupsAgeMail: readercontrolagecheck on, and a mail line whose pattern, with a
+// space, matches the From: of a checkgroups as it is, but not its sender's address, which alone
+// counts for a checkgroups line. Expected: the control log says "mail not
 // requested" for one dated 13 days ago and for a refused one dated 15 days ago, and why it was refused.
 func TestControlCheckgroupsAgeMail(t *testing.T) {
 	st, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test"},
 		Config: map[string]string{"readercontrolagecheck": "on"},
-		Files:  map[string]string{"dcontrol.ctl": "checkgroups:from@e2e.test:e2e.*:mail,log=cg.log\n"}})
+		Files:  map[string]string{"dcontrol.ctl": "checkgroups:Group Admin *:e2e.*:mail,log=cg.log\n"}})
 	r := s.Reader(t)
 	defer r.ExpectCmd(205, "QUIT")
 	for i, days := range []time.Duration{13, 15} {
-		art := cgArticle(t, "from@e2e.test", []string{"Sender: sender@e2e.test"}, "e2e.b\tGroup b.")
+		art := cgArticle(t, "Group Admin <from@e2e.test>", nil, "e2e.b\tGroup b.")
 		feedAndSettle(t, s, st, r, ageDated(art, ageAgo(days*ageDay)))
 		if log := readLog(s, "cg.log"); strings.Count(log, ">> mail not requested") != i+1 || strings.Contains(log, ">> mail requested") ||
 			strings.Count(log, ">> unable to execute control (Date: outside feedermaxacceptage)") != i {
