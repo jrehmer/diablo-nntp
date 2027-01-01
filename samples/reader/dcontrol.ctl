@@ -22,8 +22,10 @@
 ##			one in the Sender line, or in the From line when there
 ##			is no Sender, in upper or lower case.  A pattern with
 ##			a space, "<" or another character that addresses do
-##			not have is also compared with the whole From line
-##			(not for checkgroups).
+##			not have is also compared with the whole From line.
+##			A line with drop also matches when the From line
+##			fits, the whole line or the address in it.  For
+##			checkgroups lines only the sender's address counts.
 ##	<newsgroups>	Pattern that must match the newsgroup being
 ##			newgroup'd or rmgroup'd.  For checkgroups it limits
 ##			the groups that may be changed; it is ignored
