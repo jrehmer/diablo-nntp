@@ -472,6 +472,8 @@ func lostHistory(t *testing.T, config map[string]string, n int64, env ...string)
 	t.Helper()
 	s := NewSite(t, SiteOptions{Config: config})
 	s.Env = append(s.Env, env...)
+	p := s.Peer(t)
+	wantOffer(t, p, msgID(t), 235) // dilookup wants a history
 	var ids []string
 	slots := map[uint32]bool{}
 	for len(ids) < 4 {
@@ -486,7 +488,6 @@ func lostHistory(t *testing.T, config map[string]string, n int64, env ...string)
 			ids = append(ids, id)
 		}
 	}
-	p := s.Peer(t)
 	for _, id := range ids {
 		wantOffer(t, p, id, 235)
 	}
