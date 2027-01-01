@@ -4703,7 +4703,8 @@ Status: (1) fixed (#304). (2) fixed (#313). (3) fixed (#319). (4) the Message-ID
 ### F-08 Smaller overview: overview fields only, one copy per article
 dreaderd stores the whole header block of every article in the overview data files (`data.*`), once
 for each group the article is in (`dreaderd/group.c`, `WriteOverview()`: the header block, plus the
-Xref it adds, is appended to each group's data file). Only control messages also keep their body.
+Xref it adds, is appended to each group's data file). Only control messages
+also kept their body, up to 7.0.2-REL (D-763).
 INN stores one overview line per group (the overview fields, a few hundred bytes). This is why
 HDR and XPAT work on any header in Diablo, but it makes the overview large: on Jesse's archive
 test zone (2026-11-07) the overview is 122 GB on ZFS at a compression ratio of 2x, so about 244 GB

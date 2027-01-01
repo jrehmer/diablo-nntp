@@ -223,7 +223,7 @@ func TestReaderControlOverviewForms(t *testing.T) {
 		{"no body", "\r\n", "", "", "0", false},
 		{"no blank line", "", "", "", "0", false},
 		{"header-only feed", "\r\n", "", "MODE HEADFEED", "7", false},
-		{"header-only feed, whole message", "\r\n", descr, "MODE HEADFEED", "7", false},
+		{"headfeed, whole", "\r\n", descr, "MODE HEADFEED", "7", false},
 		{"write error", "\r\n", descr, "", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

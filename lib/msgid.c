@@ -273,8 +273,8 @@ overHeaderScan(const char *r, int len, const char **pmv, int *pmlen,
  *		      there is none: a bare-LF blank line is not one, so for a
  *		      control message whose header ends with a bare LF, kept
  *		      with its body as up to 7.0.2, the line is after the body,
- *		      or before the first empty CR LF line of the body.  The same scan
- *		      over the record stops right after that line: the bytes
+ *		      or before the first empty CR LF line of the body.  The
+ *		      same scan over the record stops right after that line: the bytes
  *		      before the insertion are the article's, which did not
  *		      stop it, and the inserted line does not start with CR.
  *		      So the line it returns is the one WriteOverview() wrote,
