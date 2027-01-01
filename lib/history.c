@@ -883,11 +883,13 @@ readRecord(History *h, HistIndex index)
     return(0);
 }
 
-/* inChain() - whether h is a record of the chain of slot hi. */
+/* inChain() - whether h is a record of the chain of slot hi, also a
+ * cancelled one: an older dcancel set its time to 0. */
 static int
 inChain(const History *h, HistIndex hi)
 {
-    return(h->gmt != 0 && ((h->hv.h1 ^ h->hv.h2) & HMask) == hi);
+    return((h->hv.h1 != 0 || h->hv.h2 != 0) &&
+	((h->hv.h1 ^ h->hv.h2) & HMask) == hi);
 }
 
 #define HIST_LOCK_TRIES	5	/* tries for a chain lock that fails with ENOLCK */
@@ -1182,7 +1184,6 @@ HistoryAdd(const char *msgid, History *h)
     HistIndex index;
     unsigned char *slot;
     off_t chainlock;
-    int badHead = 0;	/* the slot names no record of this chain */
     int r = RCOK;
     int error = 0;	/* errno of an RCTRYAGAIN */
 
@@ -1208,9 +1209,7 @@ HistoryAdd(const char *msgid, History *h)
      * make sure message-id is not already in hash table
      */
     if ((HFlags & HGF_NOSEARCH) == 0) {
-	const HistIndex first = HistoryIndex(slot, HHead.version);
-
-	index = first;
+	index = HistoryIndex(slot, HHead.version);
 	while (index) {
 	    static History ht;
 
@@ -1221,11 +1220,6 @@ HistoryAdd(const char *msgid, History *h)
 					index, strerror(errno));
 		    sleep(1);
 		}
-		badHead = (index == first);
-		break;
-	    }
-	    if (index == first && !inChain(&ht, hi)) {
-		badHead = 1;
 		break;
 	    }
 	    if (ht.hv.h1 == h->hv.h1 && ht.hv.h2 == h->hv.h2) {
@@ -1290,27 +1284,23 @@ HistoryAdd(const char *msgid, History *h)
 		writePos = newPos;
 	    }
 	    /*
-	     * A slot can name a record that a power failure took, or one of
-	     * another chain that got its number since.  The links behind it
-	     * are lost: begin the chain again.  Clear the slot first, as it
-	     * can name the very record that is added now, and that one must
-	     * not be found when the add fails.
+	     * A slot can name a record that a power failure took.  The links
+	     * behind it are lost: begin the chain again.  Clear the slot
+	     * first, as it can name the very record that is added now, and
+	     * that one must not be found when the add fails.
 	     */
-	    if (r == RCOK && badHead && HHead.version > 1) {
+	    if (r == RCOK && HHead.version > 1 &&
+		oldIndex >= (HistIndex)((writePos - HEntryOff) / RecSize)) {
 		static const HistIndex none = 0;
-		History head;
 
-		if (oldIndex >= (HistIndex)((writePos - HEntryOff) / RecSize) ||
-		    (readRecord(&head, oldIndex) == 0 && !inChain(&head, hi))) {
-		    if ((HFlags & HGF_FAST) == 0 &&
-			HistoryWriteAt(HFd, &none, SlotSize, chainlock) < 0) {
-			error = errno;
-			logit(LOG_ERR, "Unable to clear dhistory chain: %s",
-			    strerror(error));
-			r = RCTRYAGAIN;
-		    } else {
-			oldIndex = h->next = 0;
-		    }
+		if ((HFlags & HGF_FAST) == 0 &&
+		    HistoryWriteAt(HFd, &none, SlotSize, chainlock) < 0) {
+		    error = errno;
+		    logit(LOG_ERR, "Unable to clear dhistory chain: %s",
+			strerror(error));
+		    r = RCTRYAGAIN;
+		} else {
+		    oldIndex = h->next = 0;
 		}
 	    }
 

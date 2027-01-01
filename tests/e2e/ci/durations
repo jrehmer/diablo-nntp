@@ -983,6 +983,7 @@ TestHiscachesizePowerOfTwo 0.10
 TestHistoryAddAfterPartialRecord 0.29
 TestHistoryAddDuringDhisexpire 1.11
 TestHistoryBadPage 0.40
+TestHistoryChainOfOldRecords 1.00
 TestHistoryDeadWithoutDhisexpire 0.22
 TestHistoryFastCreatorKeepsLock 0.76
 TestHistoryFastModeRefusedWhileOpen 0.07

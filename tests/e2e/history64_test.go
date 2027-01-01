@@ -473,18 +473,24 @@ func lostHistory(t *testing.T, config map[string]string, n int64, env ...string)
 	s := NewSite(t, SiteOptions{Config: config})
 	s.Env = append(s.Env, env...)
 	p := s.Peer(t)
-	wantOffer(t, p, msgID(t), 235) // dilookup wants a history
-	var ids []string
 	slots := map[uint32]bool{}
-	for len(ids) < 4 {
-		id := msgID(t)
+	slot := func(id string) uint32 {
+		t.Helper()
 		hv, _ := dilookupHash(t, s, filepath.Join(s.Dir, "diablo.config"), id)
 		var h1, h2 uint32
 		if _, err := fmt.Sscanf(hv, "%x.%x", &h1, &h2); err != nil {
 			t.Fatalf("hash %q: %v", hv, err)
 		}
-		if slot := (h1 ^ h2) & (256<<10 - 1); !slots[slot] {
-			slots[slot] = true
+		return (h1 ^ h2) & (256<<10 - 1)
+	}
+	first := msgID(t)
+	wantOffer(t, p, first, 235) // dilookup wants a history
+	slots[slot(first)] = true
+	var ids []string
+	for len(ids) < 4 {
+		id := msgID(t)
+		if n := slot(id); !slots[n] {
+			slots[n] = true
 			ids = append(ids, id)
 		}
 	}
@@ -524,9 +530,8 @@ var lostConfigs = []map[string]string{
 }
 
 // TestHistoryLostRecords: a power failure can keep the hash table and lose the last records. An
-// article whose slot names a lost record is taken again, and its chain does not go on in the
-// record of another article. With historyindex 64 it got 436 until the file had grown past the
-// lost record.
+// article whose slot names a lost record is taken again, also when another article has got the number
+// of that record. With historyindex 64 it got 436 until the file had grown past the lost record.
 func TestHistoryLostRecords(t *testing.T) {
 	for v, config := range lostConfigs {
 		t.Run(fmt.Sprintf("version%d", v+2), func(t *testing.T) {
@@ -538,12 +543,6 @@ func TestHistoryLostRecords(t *testing.T) {
 				wantOffer(t, p, id, 435)
 			}
 			p.ExpectCmd(205, "QUIT")
-			for _, id := range ids {
-				out := s.Run(t, "didump", "-H", id, filepath.Join(s.Dir, "dhistory"))
-				if strings.Count(out, " gm=") != 1 {
-					t.Errorf("the chain of %s has more than its own record:\n%s", id, out)
-				}
-			}
 		})
 	}
 }
@@ -572,5 +571,86 @@ func TestHistoryLostRecordSlotFull(t *testing.T) {
 			p.ExpectCmd(223, "STAT %s", ids[3])
 			p.ExpectCmd(205, "QUIT")
 		})
+	}
+}
+
+// TestHistoryChainOfOldRecords: the links of a chain hold also where a record of it was cancelled
+// by an older dcancel -a or -s (time 0, D-633) or lost its hash in a power failure. Two of four
+// records of one chain are made so, one of them the first. The others are found and refused as
+// duplicates, before and after two more records come into the chain.
+func TestHistoryChainOfOldRecords(t *testing.T) {
+	line := func(i int) string { return dumpLine(uint32(i)<<18|7, 16) }
+	for v, config := range lostConfigs {
+		for _, kind := range []string{"cancelled", "damaged"} {
+			t.Run(fmt.Sprintf("version%d/%s", v+2, kind), func(t *testing.T) {
+				s := NewSite(t, SiteOptions{NoStart: true, Config: config})
+				hist := filepath.Join(s.Dir, "dhistory")
+				load := func(loaded int, records ...int) {
+					t.Helper()
+					var data strings.Builder
+					if config["msgidhash"] == "siphash" {
+						data.WriteString("MSGIDHASH siphash\n")
+					}
+					for _, i := range records {
+						data.WriteString(line(i))
+					}
+					want := fmt.Sprintf("%d/%d entries loaded", loaded, len(records))
+					if out, stderr, err := runWithStdin(s, data.String(), "diload", hist); err != nil || !strings.Contains(out, want) {
+						t.Errorf("records %v: want %q: %v %s %s", records, want, err, out, stderr)
+					}
+				}
+				load(4, 1, 2, 3, 4)
+
+				link := int64(4)
+				if config["historyindex"] == "64" {
+					link = 8
+				}
+				f, err := os.OpenFile(hist, os.O_RDWR, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				for _, i := range []int64{2, 4} { // record 0 is the dummy
+					at := 16 + (256<<10)*link + i*(link+24) + link
+					rec := make([]byte, 24) // time, hash, file, expire, offset, size
+					if _, err := f.ReadAt(rec, at); err != nil {
+						t.Fatal(err)
+					}
+					if binary.NativeEndian.Uint32(rec[4:]) != uint32(i)<<18|7 {
+						t.Fatalf("setup: record %d is % x", i, rec)
+					}
+					if kind == "damaged" {
+						clear(rec)
+					} else {
+						clear(rec[:4])
+						clear(rec[16:])
+						binary.NativeEndian.PutUint16(rec[12:], 0xffff)
+						binary.NativeEndian.PutUint16(rec[14:], 100|0x4000)
+					}
+					if _, err := f.WriteAt(rec, at); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				check := func(records ...int) {
+					t.Helper()
+					for _, i := range records {
+						if _, ok := histExp(t, s, hist, fmt.Sprintf("%08x.00000010", i<<18|7)); !ok {
+							t.Errorf("record %d is not found", i)
+						}
+					}
+					load(0, records...)
+				}
+				check(1, 3)
+				if kind == "cancelled" {
+					load(0, 2, 4)
+				}
+				load(2, 5, 6)
+				check(1, 3, 5, 6)
+				if kind == "cancelled" {
+					load(0, 2, 4)
+				}
+			})
+		}
 	}
 }
