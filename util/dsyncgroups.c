@@ -105,6 +105,8 @@ static int ReadListLine(char *buf, int size, int *plen);
  * see only what is before it.
  * The dropped lines are counted: a list with a missing line is incomplete, so
  * what it does not name proves nothing and -D deletes nothing (see Writeback).
+ * A line that a read error cut short is not returned: it ends the input
+ * (ferror() says why).
  * If plen is not NULL it gets the number of bytes stored in buf, counting any
  * NUL: a "." line is known by this length, not by strcmp(), which stops at a
  * NUL (a "." and a NUL and more would pass for a "." line).
@@ -123,7 +125,7 @@ ReadListLine(char *buf, int size, int *plen)
     buf[n] = 0;
     if (plen)
 	*plen = n;
-    if (n == 0)
+    if (n == 0 || (c == EOF && ferror(Fi)))
 	return(0);
     if (c == '\n' || c == EOF)
 	return(1);
@@ -138,6 +140,8 @@ ReadListLine(char *buf, int size, int *plen)
     c = getc(Fi);
     if (c == '\r')
 	c = getc(Fi);
+    if (c == EOF && ferror(Fi))
+	return(0);
     if (c == EOF || c == '\n')
 	return(1);
     while (c != EOF && c != '\n')
@@ -1004,9 +1008,10 @@ main(int ac, char **av)
 	 * a group it does not name is no proof that the remote lacks it
 	 * (D-328).  Creates and updates go on.
 	 */
-	if (SyncDeleteOpt && GFileReadErr) {
-	    printf("-G file %s: read error (%s): not deleting groups (-D)\n",
-		grpfile, strerror(GFileReadErr));
+	if (GFileReadErr) {
+	    printf("-G file %s: read error (%s)%s\n",
+		grpfile, strerror(GFileReadErr),
+		SyncDeleteOpt ? ": not deleting groups (-D)" : "");
 	    SyncDeleteOpt = 0;
 	    Refused = 1;
 	}

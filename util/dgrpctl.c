@@ -344,7 +344,7 @@ GrpCtlMassCancel(char *group)
      * see if any of the linked list entries match when we walk the data
      * file.
      */
-    while (fgets(workbuf, sizeof(workbuf), stdin) != NULL) {
+    while (!ferror(stdin) && fgets(workbuf, sizeof(workbuf), stdin) != NULL) {
 	if (((ptr = strrchr(workbuf, '\n')))) {
 	    *ptr = '\0';
 	}
@@ -365,6 +365,15 @@ GrpCtlMassCancel(char *group)
 	    elem->next = msgids[loc];
 	    msgids[loc] = elem;
 	}
+    }
+    /*
+     * Not all the message-ids were read: those that were are cancelled
+     * below, the status says that the list was not done.
+     */
+    if (ferror(stdin)) {
+	printf(">> masscancel: cannot read standard input: %s\n",
+					strerror(errno ? errno : EIO));
+	ExitStatus = 1;
     }
 
     if ((rec = KPDBReadRecord(KDBActive, group, 0, &recLen)) != NULL) {
@@ -954,13 +963,15 @@ GrpCtlAdjust(int ac, char **av, int pos)
 
 /*
  * Read one whole line of any length from f into a malloc'd buffer (with its
- * newline, if any).  Returns NULL at end of file or on a read error.
+ * newline, if any).  Returns NULL at end of file or on a read error, and
+ * with *err set to ENOMEM when there is no memory for the line: that can be
+ * the last line, with feof() set already.
  */
 
 #define MAXDESCLEN	255
 
 static char *
-ReadWholeLine(FILE *f)
+ReadWholeLine(FILE *f, int *err)
 {
     char *line = NULL;
     size_t len = 0;
@@ -976,6 +987,7 @@ ReadWholeLine(FILE *f)
 	    cap = (len + n + 1) * 2;
 	    if ((nl = (char *)realloc(line, cap)) == NULL) {
 		free(line);
+		*err = ENOMEM;
 		return(NULL);
 	    }
 	    line = nl;
@@ -1034,7 +1046,7 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
      * for removed (D-351): read all of it first, and change nothing when
      * that fails (a read error, a directory as the file, no memory).
      */
-    while (err == 0 && (buf = ReadWholeLine(f)) != NULL) {
+    while (err == 0 && (buf = ReadWholeLine(f, &err)) != NULL) {
 	if (ferror(f))
 	    err = errno ? errno : EIO;
 	if (nLines == maxLines) {
@@ -1050,7 +1062,7 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	}
 	lines[nLines++] = buf;
     }
-    /* ReadWholeLine() also returns NULL without memory: not at the end then */
+    /* a read error that gave no line, or a NULL for another reason */
     if (err == 0 && (ferror(f) || !feof(f)))
 	err = errno ? errno : EIO;
     if (err != 0) {
@@ -1356,6 +1368,7 @@ again:
 	} else {
 	    OverHead oh;
 	    int r;
+	    ssize_t n;
 
 	    /*
 	     * Leave a shared lock on the over.* file so expireover knows when
@@ -1420,10 +1433,26 @@ again:
 		 * another process had a lock and adjusted the file.  Use the
 		 * size as it is now, not the stale fstat from before the lock.
 		 */
-		if (fstat(ov->ov_OFd, &st) < 0)
-		    st.st_size = 0;
-		lseek(ov->ov_OFd, 0L, 0);
-		if (read(ov->ov_OFd, &oh, sizeof(oh)) != sizeof(oh) ||
+		/*
+		 * A file that cannot be read is not a new or a bad one:
+		 * re-initializing it would lose the overview (D-351).
+		 */
+		n = -1;
+		if (fstat(ov->ov_OFd, &st) == 0 && lseek(ov->ov_OFd, 0L, 0) == 0)
+		    n = read(ov->ov_OFd, &oh, sizeof(oh));
+		if (n < 0) {
+		    int error = errno;
+
+		    logit(LOG_ERR, "Error on overview read for group %s: %s (%s)",
+						group, path, strerror(error));
+		    fprintf(stderr, "%s: overview read failed: %s\n",
+						group, strerror(error));
+		    hflock(ov->ov_OFd, 0, XLOCK_UN);
+		    hflock(ov->ov_OFd, 4, XLOCK_UN);
+		    close(ov->ov_OFd);
+		    return(NULL);
+		}
+		if (n != sizeof(oh) ||
 		    oh.oh_ByteOrder != OH_BYTEORDER ||
 		    (off_t)st.st_size - (off_t)oh.oh_HeadSize < (off_t)sizeof(OverArt)
 		) {

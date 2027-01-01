@@ -112,3 +112,65 @@ func TestDgrpctlCheckgroupsReadError(t *testing.T) {
 		}
 	}
 }
+
+// lastAllocFailSource is an LD_PRELOAD shim: the first realloc() to ALLOCFAIL_SIZE bytes
+// fails.
+const lastAllocFailSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+void *
+realloc(void *ptr, size_t size)
+{
+    static void *(*real)(void *, size_t);
+    static int failed;
+    const char *at = getenv("ALLOCFAIL_SIZE");
+
+    if (real == NULL)
+	real = (void *(*)(void *, size_t))dlsym(RTLD_NEXT, "realloc");
+    if (!failed && at != NULL && size == (size_t)atol(at)) {
+	failed = 1;
+	if (write(2, "allocfail\n", 10) != 10)
+	    abort();
+	errno = ENOMEM;
+	return NULL;
+    }
+    return real(ptr, size);
+}
+`
+
+// TestDgrpctlCheckgroupsNoMemory (D-351): the allocation for the last line of a list, which
+// has no newline, fails after fgets() has set the end of the file. The list was taken as
+// whole, and exec deleted the group of that line with status 0. Now nothing is changed or
+// proposed and the status is 1. Fails before.
+func TestDgrpctlCheckgroupsNoMemory(t *testing.T) {
+	// a last line of 200 bytes: the only allocation of 402 ((200+1)*2)
+	last := "e2e.last\t" + strings.Repeat("x", 200-len("e2e.last\t"))
+	for _, mode := range [][]string{{"checkgroups"}, {"checkgroups", "exec"}} {
+		t.Run(strings.Join(mode, " "), func(t *testing.T) {
+			so := preloadShim(t, "allocfail", lastAllocFailSource)
+			s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Groups: []string{"e2e.keep", "e2e.last"}, NoStart: true})
+			s.WriteFile(t, "list.txt", "e2e.keep\tKept.\n"+last)
+			before := s.ReadFile(t, "dactive.kp")
+			out, err := runWith(t, s, "", []string{"LD_PRELOAD=" + so, "ALLOCFAIL_SIZE=402"},
+				"dgrpctl", append(mode, filepath.Join(s.Dir, "list.txt"))...)
+			if !strings.Contains(out, "allocfail\n") {
+				t.Fatalf("no allocation failed:\n%s", out)
+			}
+			if got := exitCode(t, out, err); got != 1 {
+				t.Errorf("exit status %d, want 1\n%s", got, out)
+			}
+			if !strings.Contains(out, ">> checkgroups: cannot read ") || strings.Contains(out, "dgrpctl ") ||
+				strings.Contains(out, ">> Checkgroups:") {
+				t.Errorf("want only the \"cannot read\" line:\n%s", out)
+			}
+			if after := s.ReadFile(t, "dactive.kp"); after != before {
+				t.Errorf("the active file changed:\n%s\n%s", out, after)
+			}
+		})
+	}
+}
