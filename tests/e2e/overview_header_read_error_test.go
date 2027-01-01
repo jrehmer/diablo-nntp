@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -348,11 +349,7 @@ func TestReaderOverviewHeaderCrosspost(t *testing.T) {
 				s, st, over := crossSite(t)
 				kind, slave := strings.CutPrefix(call, "slave/")
 				if slave {
-					conf, err := os.ReadFile(filepath.Join(s.Dir, "diablo.config"))
-					if err != nil {
-						t.Fatal(err)
-					}
-					s.WriteFile(t, "diablo.config", string(conf)+"readerxrefslavehost\t"+PathHost+"\n")
+					addConfig(t, s, "readerxrefslavehost\t"+PathHost)
 				}
 				on := filepath.Join(s.Dir, "on")
 				if kind == "open" {
@@ -414,6 +411,104 @@ func TestReaderOverviewHeaderCrosspost(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// TestReaderOverviewHeaderSmallCache (D-781): readerovcache 1 and a crosspost to e2e.other and
+// e2e.test, when the index of e2e.test is open in the feed process and can no longer be read. The
+// article is in both groups or in neither: opening e2e.other must not close e2e.test between the
+// check and the write. In one order of the Newsgroups line e2e.test is checked first and held, and
+// the first offer is accepted; in the other, opening e2e.other has closed it before its check, and
+// the offer gets 400. Then the index can be read again: each group has the article once.
+func TestReaderOverviewHeaderSmallCache(t *testing.T) {
+	so := overHeadFailShim(t)
+	for _, order := range []struct{ name, groups string }{
+		{"healthy-first", "e2e.other,e2e.test"}, {"healthy-last", "e2e.test,e2e.other"},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			s, st, _ := crossSite(t)
+			addConfig(t, s, "readerovcache\t1")
+			on := filepath.Join(s.Dir, "on")
+			startReaderEnv(t, s, lockFaultEnv(so), "OVERHEAD_CALL=read", "OVERHEAD_PATH=/o.0.e2e.test", "OVERHEAD_ON="+on)
+			feedReader(t, s, st, "e2e.test", newArticle(msgID(t), "e2e.test", "opens it", "body"))
+			touch(t, on)
+			id := msgID(t)
+			art := newArticle(id, order.groups, "cross", "body")
+			p := s.dialFrom(t, PeerIP)
+			defer p.Close()
+			p.ExpectCmd(335, "IHAVE %s", id)
+			p.MustSend(client.Stuff(art))
+			code, line, err := p.ReadStatus()
+			if err != nil || code != 235 && code != 400 {
+				t.Fatalf("IHAVE: %d %q %v, want 235 or 400", code, line, err)
+			}
+			t.Logf("first offer: %s", line)
+			if err := os.Remove(on); err != nil {
+				t.Fatal(err)
+			}
+			if code == 400 {
+				wantNE(t, s, "e2e.other", 1)
+				wantNE(t, s, "e2e.test", 4)
+				if l := crossOver(t, s, "e2e.other"); len(l) != 1 {
+					t.Errorf("e2e.other after the 400: %q, want its one article", l)
+				}
+				feedReader(t, s, st, "e2e.test", art)
+			}
+			for group, want := range map[string]int{"e2e.other": 2, "e2e.test": 5} {
+				testkit.WaitFor(t, testkit.Deadline(), group, func() bool { return len(crossOver(t, s, group)) >= want })
+				l := crossOver(t, s, group)
+				if len(l) != want || strings.Count(strings.Join(l, "\n"), "\t"+id+"\t") != 1 {
+					t.Errorf("%s: %q, want %d lines, one of them %s", group, l, want, id)
+				}
+			}
+		})
+	}
+}
+
+// TestReaderOverviewCrosspostManyGroups (D-781): a crosspost to 70 groups with readerovcache 1, more
+// than the feed holds at once while it writes. It is accepted, each group has it once, and afterwards
+// no more index is open than the cache allows (counted on Linux).
+func TestReaderOverviewCrosspostManyGroups(t *testing.T) {
+	st, spool := spoolStore(t)
+	var groups []string
+	for i := range 70 {
+		g := fmt.Sprintf("e2e.g%02d", i)
+		groups = append(groups, g)
+		st.AddGroup(g, "many")
+	}
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: groups,
+		Config: map[string]string{"readergrouphash": "hierarchy", "readerovcache": "1"}})
+	// the overview files open in the dreaderd processes, and how many of them are indexes
+	open := func() (files, indexes int, ok bool) {
+		for _, pid := range sitePids(t, s, "dreaderd") {
+			names, listed := openFiles(pid, "/spool/group/e2e/")
+			ok = ok || listed
+			for _, n := range names {
+				files++
+				if strings.HasPrefix(filepath.Base(n), "o.") {
+					indexes++
+				}
+			}
+		}
+		return files, indexes, ok
+	}
+	feedReader(t, s, st, groups[0], newArticle(msgID(t), groups[0], "one", "body"))
+	before, _, ok := open()
+	id := msgID(t)
+	feedReader(t, s, st, groups[0], newArticle(id, strings.Join(groups, ","), "many", "body"))
+	if after, indexes, _ := open(); ok && (indexes != 1 || after > before) {
+		t.Errorf("open overview files after the crosspost: %d, %d of them indexes; before it: %d, want 1 index", after, indexes, before)
+	}
+	for i, g := range groups {
+		want := 1
+		if i == 0 {
+			want = 2
+		}
+		testkit.WaitFor(t, testkit.Deadline(), g, func() bool { return len(crossOver(t, s, g)) >= want })
+		l := crossOver(t, s, g)
+		if len(l) != want || strings.Count(strings.Join(l, "\n"), "\t"+id+"\t") != 1 {
+			t.Errorf("%s: %q, want %d lines, one of them %s", g, l, want, id)
 		}
 	}
 }

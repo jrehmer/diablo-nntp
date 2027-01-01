@@ -774,6 +774,10 @@ NNFeedOverview(Connection *conn)
 	 * is written at all: the article is answered 400 and offered again,
 	 * and each offer would write it again to the groups whose index is
 	 * good.  (An error that comes only with the write is not seen here.)
+	 * Each index stays held until the article is written: with a cache
+	 * smaller than the crosspost, opening the next group would close it,
+	 * and it would be read again.  Only OV_HOLD_MAX are held; the groups
+	 * beyond are checked and given back at once.
 	 * Not in xref slave mode: the other server gave the numbers, so a new
 	 * offer finds its record there and writes no second one, and the
 	 * groups whose index is good get the article at once.
@@ -781,6 +785,7 @@ NNFeedOverview(Connection *conn)
 	if (!large && !DOpts.ReaderOverLive && DOpts.ReaderXOverMode != 0 &&
 	    DOpts.ReaderXRefSlaveHost == NULL) {
 	    ArtNumAss *an;
+	    int held = 0;
 
 	    for (an = ANABase; an && !noIndex; an = an->an_Next) {
 		char name[MAXGNAME + 1];	/* an_GroupName is not terminated */
@@ -793,7 +798,12 @@ NNFeedOverview(Connection *conn)
 		    NoOverIndex(conn, name, msgid, logbuf);
 		    noIndex = err = 1;
 		}
-		PutOverInfo(ov);
+		if (held < OV_HOLD_MAX) {
+		    an->an_Ov = ov;
+		    ++held;
+		} else {
+		    PutOverInfo(ov);
+		}
 	    }
 	}
 #ifdef SQLITE_READER_ENABLED
@@ -858,9 +868,13 @@ NNFeedOverview(Connection *conn)
 	    ANABase = an->an_Next;
 	    if (large || noIndex)
 		ReturnArticleNo(an, an->an_GroupName);
+	    PutOverInfo(an->an_Ov);	/* NULL when not held */
 	    zfree(&conn->co_MemPool, an, sizeof(ArtNumAss));
 	    ++numbered;
 	}
+	/* the held groups may have taken the cache past its limit */
+	while (NumOverInfo > OverCacheLimit() && OvCacheEvictOne())
+	    ;
 	while (LongBase) {
 	    ArtNumAss *an = LongBase;
 	    LongBase = an->an_Next;

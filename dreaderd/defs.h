@@ -41,6 +41,7 @@ struct DnsRes;
 #define DEFMAXARTSINGROUP		1024
 #define DEFARTSINGROUP			512
 #define OV_CACHE_MAX			8	/* readerovcache default, and its floor */
+#define OV_HOLD_MAX			64	/* indexes one article holds at once, for the descriptors */
 #define MAX_OVERVIEW_CACHE_REGIONS      2       /* 256x2 = 512 articles   */
 #define MAX_CROSS			64
 
@@ -925,6 +926,7 @@ typedef struct ArtNumAss {
     int	 	     an_GroupLen;
     int		     an_ActiveOff;	/* active record at assignment */
     artno_t	     an_ArtNo;
+    OverInfo	     *an_Ov;		/* index held until written (D-781) */
 } ArtNumAss;
 
 /*

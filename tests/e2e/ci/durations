@@ -1992,7 +1992,9 @@ TestReaderMaxConnPerHostFeedApart 0.02
 TestReaderMaxConnPerHostSet 0.04
 TestReaderNewgroupsThenListPattern 1.72
 TestReaderOverviewCompressedDuplicate 0.08
-TestReaderOverviewHeaderCrosspost 2.00
+TestReaderOverviewHeaderCrosspost 4.00
+TestReaderOverviewHeaderSmallCache 1.00
+TestReaderOverviewCrosspostManyGroups 2.00
 TestReaderOverviewHeaderCut 0.20
 TestReaderOverviewHeaderReadError 0.70
 TestReaderOverviewHeaderMovedAway 0.20
