@@ -365,8 +365,9 @@ is around 1/2 the size of a typical INN history file.  Since there is no
 active or newsgroups file to maintain, no renumbering mechanism is required.
 Diablo forks for each inbound connection allowing history file lookups and
 file creates to run in parallel.  Diablo uses true record locking for
-history database updates. Version 4 also takes a shared lock on lookup
-when aligned atomic 64-bit access is unavailable.
+history database updates. Version 4 takes a shared lock on lookup
+if aligned atomic 64-bit loads are unavailable or the first record
+suggests that the slot was only partly written.
 .PP
 Finally, being strictly transit in nature, Diablo does not attempt to act on 
 the contents of the message...  For example, control messages are ignored,

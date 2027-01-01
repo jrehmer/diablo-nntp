@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -252,55 +251,124 @@ func TestHistory64DowngradeFull(t *testing.T) {
 	}
 }
 
-// Pause a short slot write at the rollover to 2^32. The previous head
-// and the new low half together would look like an empty bucket.
+// Pause after each possible first half. Low-first could name record 1,
+// an older member of this very chain. High-first would point past EOF.
 func TestHistory64Publication(t *testing.T) {
-	if runtime.GOARCH != "amd64" {
-		t.Skip("requires aligned lock-free 64-bit slots, little endian")
-	}
 	src := strings.ReplaceAll(pwriteHoldSource, "n != 2", "n != 8")
-	src = strings.ReplaceAll(src, "real(fd, b, n, o)", "real(fd, b, n == 8 ? 4 : n, o)")
+	src = strings.ReplaceAll(src, "r = real(fd, b, n, o);", `
+    if (n == 8 && getenv("HIGH_FIRST")) {
+        if (real(fd, (const char *)b + 4, 4, o + 4) != 4)
+            return -1;
+        hold(n);
+        return real(fd, b, 4, o) == 4 ? 8 : -1;
+    }
+    r = real(fd, b, n == 8 ? 4 : n, o);`)
 	so := preloadShim(t, "shortslot", src)
-	s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"historyindex": "64"}})
-	hist := filepath.Join(s.Dir, "dhistory")
-	if out, stderr, err := runWithStdin(s, dumpLine(7, 16), "diload", hist); err != nil {
-		t.Fatalf("%v %s %s", err, out, stderr)
-	}
-	if err := os.Truncate(hist, 16+8*(256<<10)+32*(1<<32)); err != nil {
-		t.Skipf("sparse file unavailable: %v", err)
-	}
-	dir := t.TempDir()
-	_, in, out, done := histCmd(t, s, []string{lockFaultEnv(so), "PWAFTER=1", "PWHOLD=" + dir}, "diload", hist)
-	if _, err := io.WriteString(in, dumpLine(7+1<<18, 16)); err != nil {
-		t.Fatal(err)
-	}
-	in.Close()
-	deadline := time.After(10 * time.Second)
-	for {
-		select {
-		case err := <-done:
-			if err != nil {
+	for _, order := range []string{"first", "last"} {
+		t.Run(order+"-four-bytes", func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"historyindex": "64"}})
+			hist := filepath.Join(s.Dir, "dhistory")
+			seed := dumpLine(7, 16) + dumpLine(8, 16) + dumpLine(7+1<<18, 16)
+			if out, stderr, err := runWithStdin(s, seed, "diload", hist); err != nil {
+				t.Fatalf("%v %s %s", err, out, stderr)
+			}
+			const boundary = 16 + 8*(256<<10) + 32*(1<<32)
+			if err := os.Truncate(hist, boundary); err != nil {
+				t.Skipf("sparse file unavailable: %v", err)
+			}
+			dir := t.TempDir()
+			env := []string{lockFaultEnv(so), "PWAFTER=1", "PWHOLD=" + dir}
+			if order == "last" {
+				env = append(env, "HIGH_FIRST=1")
+			}
+			_, in, out, done := histCmd(t, s, env, "diload", hist)
+			goFile := filepath.Join(dir, "go")
+			defer os.WriteFile(goFile, nil, 0600)
+			if _, err := io.WriteString(in, dumpLine(7+2<<18, 16)); err != nil {
+				t.Fatal(err)
+			}
+			in.Close()
+			deadline := time.After(10 * time.Second)
+			for !fileExists(filepath.Join(dir, "reached")) {
+				select {
+				case err := <-done:
+					t.Fatalf("no slot pwrite: %v %s", err, out)
+				case <-deadline:
+					t.Fatal("no half write")
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			cmd, stdin, result, read := histCmd(t, s, nil, "dilookup", "-h", hist, "00040007.00000010")
+			stdin.Close()
+			if err := waitLockWaiter(cmd.Process.Pid, read); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(goFile, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
 				t.Fatalf("diload: %v %s", err, out)
 			}
-			for _, id := range []string{"00000007.00000010", "00040007.00000010"} {
+			if err := <-read; err != nil || !exRE.Match(result.Bytes()) {
+				t.Fatalf("previous head lost: %v %s", err, result)
+			}
+			for _, id := range []string{"00000007.00000010", "00040007.00000010", "00080007.00000010"} {
 				if _, ok := histExp(t, s, hist, id); !ok {
 					t.Errorf("missing %s after publication", id)
 				}
 			}
-			return
-		case <-deadline:
-			t.Fatal("slot publication did not complete")
-		case <-time.After(10 * time.Millisecond):
-			if fileExists(filepath.Join(dir, "reached")) && !fileExists(filepath.Join(dir, "go")) {
-				if _, ok := histExp(t, s, hist, "00000007.00000010"); !ok {
-					t.Error("previous entry vanished during publication")
-				}
-				if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
+		})
+	}
+}
+
+// Fail only the slot update, after the record itself has been written.
+func TestHistory64SlotFull(t *testing.T) {
+	src := strings.ReplaceAll(histFailSource, "if (fail(fd))", `
+    static int partial;
+    if (len == 8 && fail(fd) && access(getenv("SHORT_SLOT"), F_OK) == 0) {
+        if (partial++)
+            return real(fd, buf, len, off); /* restore */
+        return real(fd, buf, 4, off);
+    }
+    if ((len == 8 || len == 4) && fail(fd))`)
+	so := preloadShim(t, "slotfail", src)
+	flag := filepath.Join(t.TempDir(), "full")
+	s := NewSite(t, SiteOptions{
+		Config: map[string]string{"historyindex": "64"},
+		Setup: func(tb testing.TB, s *Site) {
+			s.Env = append(s.Env, lockFaultEnv(so), "HISTFAIL_FLAG="+flag, "SHORT_SLOT="+flag+".short")
+		},
+	})
+	p := s.Peer(t)
+	send := func(id string, want int) {
+		t.Helper()
+		if got := offer(t, p, id, newArticle(id, "e2e.test", "slot full", "body")); got != want {
+			t.Fatalf("IHAVE %s got %d, want %d", id, got, want)
 		}
 	}
+	a, b, retry, partial := msgID(t), msgID(t), msgID(t), msgID(t)
+	send(a, 235)
+	send(b, 235)
+	if err := os.WriteFile(flag, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	send(retry, 436)
+	if err := os.WriteFile(flag+".short", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	send(partial, 436)
+	p.ExpectCmd(205, "QUIT")
+	s.shutdown(t)
+	if err := os.Remove(flag); err != nil {
+		t.Fatal(err)
+	}
+	rebuildStart(t, s)
+	p = s.Peer(t)
+	p.ExpectCmd(223, "STAT %s", a)
+	p.ExpectCmd(223, "STAT %s", b)
+	send(retry, 235)
+	send(partial, 235)
+	p.ExpectCmd(205, "QUIT")
 }
 
 // A larger header places the first slot at offset 20, forcing the

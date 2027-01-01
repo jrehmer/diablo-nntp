@@ -105,7 +105,8 @@ sharing: they contain system/process names and test-site log contents.
 | `TestHistory64Overview` | diablo, dnewslink, dreaderd, dhisexpire, dcancel, dhisctl, dexpire, dexpireover | D-767: while articles come in, the history changes to version 4 and back; each article is once in OVER and HDR of a reader, and ARTICLE gives its body; the same after `dcancel -h` and `dhisctl -u`; then `dexpire -o` and `dexpireover -o` take out exactly the listed articles |
 | `TestHistory64Bench` | dhisbench | D-767: add and look up on a version 4 scratch history |
 | `TestHistory64DowngradeFull` | diablo, dhisexpire | D-767: a full version 2 or 3 destination leaves the same version 4 history in use for old and new articles |
-| `TestHistory64Publication` | diload, dilookup | D-767: the previous chain stays visible across the 2^32 boundary, even with short slot writes |
+| `TestHistory64Publication` | diload, dilookup | D-767: look up the previous chain head during a short slot write at 2^32, in both half orders |
+| `TestHistory64SlotFull` | diablo | D-767: a full disk on the slot write gives 436, earlier articles survive restart and retry succeeds |
 | `TestHistory64LookupLockError` | dhisctl | D-767: a failed shared lock on an unaligned slot is an error, not a miss |
 | `TestHistory64LongChain` | diload, dilookup, didump | D-767: find and reject a duplicate at the end of a 5,003-entry chain |
 | `TestHistoryRecordShortRead` | dilookup, diload | D-767: after a partial record read, find the stored entry and reject a duplicate in both index widths |

@@ -85,7 +85,10 @@ static void	reopenWait(void);
  * Write an entire buffer at a fixed offset.  A successful short write is
  * not an error, and EINTR can occur before any bytes have been written.
  * pwrite() also leaves the descriptor's shared seek position unchanged.
+ * On failure distinguish a partial write from no write at all. Even
+ * a needless rollback can fail when the quota is exhausted.
  */
+#define HIST_PARTIAL (-2)
 static int
 HistoryWriteAt(int fd, const void *buf, size_t len, off_t offset)
 {
@@ -104,7 +107,7 @@ HistoryWriteAt(int fd, const void *buf, size_t len, off_t offset)
         } else {
             if (n == 0)
                 errno = EIO;
-            return(-1);
+            return(ptr == buf ? -1 : HIST_PARTIAL);
         }
     }
     return(0);
@@ -882,8 +885,7 @@ readRecord(History *h, HistIndex index)
 
 #define HIST_LOCK_TRIES	5	/* tries for a chain lock that fails with ENOLCK */
 
-/* Read the wide slot under the writer's lock on machines without
- * aligned atomic 8-byte access. A lock error is not an empty slot. */
+/* A lock error is not an empty slot. */
 static HistIndex
 lockedSlot(off_t pos, const unsigned char *slot)
 {
@@ -908,19 +910,30 @@ findRecord(hash_t hv, History *h, int locked)
     off_t pos = HHead.headSize + (off_t)hi * SlotSize;
     const unsigned char *slot = HAry + (size_t)hi * SlotSize;
     HistIndex index;
-    int counter = 0;
+    int counter = 0, retry = 0;
 
     if (locked || HHead.version != 4 || (HFlags & HGF_FAST))
 	index = HistoryIndex(slot, HHead.version);
 #if defined(__GCC_ATOMIC_LLONG_LOCK_FREE) && __GCC_ATOMIC_LLONG_LOCK_FREE == 2
-    else if ((uintptr_t)slot % 8 == 0)
+    else if ((uintptr_t)slot % 8 == 0) {
 	index = __atomic_load_n((const HistIndex *)slot, __ATOMIC_ACQUIRE);
+	retry = 1;
+    }
 #endif
     else
 	index = lockedSlot(pos, slot);
 
     while (index) {
-	if (readRecord(h, index) < 0) {
+	int bad = readRecord(h, index) < 0;
+
+	/* Only the head can be half of each of two slot values. */
+	if (retry && (bad || !h->gmt || ((h->hv.h1 ^ h->hv.h2) & HMask) != hi)) {
+	    index = lockedSlot(pos, slot);
+	    retry = 0;
+	    continue;
+	}
+	retry = 0;
+	if (bad) {
 	    if ((LoggedDHistCorrupt & 1) == 0 || DebugOpt) {
 		LoggedDHistCorrupt |= 1;
 		logit(LOG_ERR, "dhistory file corrupted on lookup @ %llu chain %u", index, hi);
@@ -1216,6 +1229,7 @@ HistoryAdd(const char *msgid, History *h)
     if (r == RCOK) {
 	off_t writePos;
 	HistIndex oldIndex = HistoryIndex(slot, HHead.version);
+	int written;
 
 	h->next = oldIndex;
 
@@ -1254,13 +1268,33 @@ HistoryAdd(const char *msgid, History *h)
 		(void)HistoryWriteAt(HFd, zeros, (size_t)odd, writePos - odd);
 		writePos = newPos;
 	    }
-	    /*
-	     * The new record's number must fit a HistIndex (D-204): past
-	     * record number 2^32 - 2 (in a version 1 file, past 4GB) it would
-	     * be the "not found" value or wrap to a low number, and the chain
-	     * would point at an old record of another article.  Refuse it, so
-	     * the article is offered again, and log that once in this process.
-	     */
+	    /* A low half of zero could make a short slot write look empty.
+	     * Across a wrap the old high half and new low half could also
+	     * name an earlier member of this chain, fooling findRecord().
+	     * Skip those numbers. The opposite mix is never below oldIndex. */
+	    if (r == RCOK && HHead.version == 4) {
+		for (;; writePos += RecSize) {
+		    uint32 low = (writePos - HEntryOff) / RecSize;
+		    History prev;
+
+		    if (writePos > INT64_MAX - RecSize) {
+			error = EFBIG;
+			r = RCTRYAGAIN;
+			break;
+		    }
+		    if (low == 0)
+			continue;
+		    if (low >= (uint32)oldIndex || (HFlags & HGF_FAST))
+			break;
+		    if (readRecord(&prev, oldIndex - (uint32)oldIndex + low) < 0) {
+			error = errno;
+			r = RCTRYAGAIN;
+			break;
+		    }
+		    if (!prev.gmt || ((prev.hv.h1 ^ prev.hv.h2) & HMask) != hi)
+			break;
+		}
+	    }
 	    if (r == RCOK && historyFull(writePos)) {
 		static int loggedFull;
 
@@ -1274,11 +1308,11 @@ HistoryAdd(const char *msgid, History *h)
 		error = EFBIG;
 		r = RCTRYAGAIN;
 	    }
-	    if (r == RCOK && writeRecord(h, writePos) < 0) {
+	    if (r == RCOK && (written = writeRecord(h, writePos)) < 0) {
 		error = errno;
 
 		/* Do not leave a partial, unindexed record on disk. */
-		if (ftruncate(HFd, writePos) < 0)
+		if (written == HIST_PARTIAL && ftruncate(HFd, writePos) < 0)
 		    HistoryFatalIO("rollback of incomplete record");
 		logit(LOG_ERR, "Unable to append dhistory record: %s",
 		    strerror(error));
@@ -1300,18 +1334,14 @@ HistoryAdd(const char *msgid, History *h)
 		if ((HFlags & HGF_FAST) == 0) {
 		    off_t indexPos = chainlock;
 
-		    /* Pair the mapped load with one store. Even a short
-		     * pwrite must never expose half of a wide link. */
-#if defined(__GCC_ATOMIC_LLONG_LOCK_FREE) && __GCC_ATOMIC_LLONG_LOCK_FREE == 2
-		    if (HHead.version == 4 && (uintptr_t)slot % 8 == 0)
-			__atomic_store_n((HistIndex *)slot, index, __ATOMIC_RELEASE);
-		    else
-#endif
-		    if (HistoryWriteAt(HFd, value, SlotSize, indexPos) < 0) {
+		    /* A mapped store cannot report a quota error to the peer. */
+		    written = HistoryWriteAt(HFd, value, SlotSize, indexPos);
+		    if (written < 0) {
 			error = errno;
 
 			/* Restore the previous chain head on partial writes. */
-			if (HistoryWriteAt(HFd, HHead.version == 4 ?
+			if (written == HIST_PARTIAL &&
+			    HistoryWriteAt(HFd, HHead.version == 4 ?
 			    (void *)&oldIndex : (void *)&old, SlotSize, indexPos) < 0)
 			    HistoryFatalIO("restoring hash chain head");
 			logit(LOG_ERR, "Unable to update dhistory chain: %s",
