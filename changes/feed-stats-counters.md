@@ -1,0 +1,2 @@
+- `dfeedinfo`: a count above 2147483647 is no longer shown as a negative number by `-I` and `-S`. A count of connections or articles goes up to 4294967295 and then starts again at 0; the TOTAL line can be larger. The stats file stays as it is and needs no conversion (D-457).
+- samples/diablo.config: the default of `feederrtstats` is `none`, not `label`.

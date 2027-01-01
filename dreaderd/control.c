@@ -1885,6 +1885,14 @@ CtlStatusChange(const char *rec, int recLen, char flag, char *status, int size)
  * NEWGROUP -
  */
 
+/*
+ * CtlNewGroup() and CtlRmGroup() return NULL when the message was carried out or
+ * there was nothing to do: the group was made, changed or removed, or an rmgroup
+ * found no such group.  The control log, and the mail of a mail line, then end
+ * with ">> processing completed ok".  For an illegal group name, and when a new
+ * group cannot be made as its name is too long for the reader's files, they
+ * return a text, and log and mail end with ">> processing failed" (D-766).
+ */
 const char *
 CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, int bodyLen)
 {
@@ -1901,7 +1909,7 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
     if (ValidGroupName(cmd[1]) < 0) {
 	if (ctl->ct_LogFo)
 	    fprintf(ctl->ct_LogFo, ">> Newgroup: Illegal newsgroup name\n");
-	return(NULL);
+	return("newgroup: illegal newsgroup name\n");
     }
     /*
      * cmd[2] may be NULL, 'y', or 'm'.
@@ -1927,7 +1935,7 @@ CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, 
 	    logit(LOG_NOTICE, "newgroup %s not made: %s", cmd[1], why);
 	    if (ctl->ct_LogFo)
 		fprintf(ctl->ct_LogFo, ">> Newgroup: group %s not created: %s\n", cmd[1], why);
-	    return(NULL);
+	    return("newgroup: group not created\n");
 	}
 	/*
 	 * Create if absent (D-254): the group may have been made, and
@@ -2050,7 +2058,7 @@ CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, i
     if (ValidGroupName(cmd[1]) < 0) {
 	if (ctl->ct_LogFo)
 	    fprintf(ctl->ct_LogFo, ">> Rmgroup: Illegal newsgroup name\n");
-	return(NULL);
+	return("rmgroup: illegal newsgroup name\n");
     }
 
     /*
@@ -2061,6 +2069,9 @@ CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, i
 	KPDBDelete(KDBActive, cmd[1]);
 	if (ctl->ct_LogFo)
 	    fprintf(ctl->ct_LogFo, ">> RmGroup: Deleted group %s\n", cmd[1]);
+    } else {
+	if (ctl->ct_LogFo)
+	    fprintf(ctl->ct_LogFo, ">> Rmgroup: group %s does not exist\n", cmd[1]);
     }
     return(NULL);
 }

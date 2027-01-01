@@ -437,6 +437,7 @@ TestDexpirescoringHighMark 0.08
 TestDexpirescoringLastEntry 0.09
 TestDexpirescoringLockFailure 1.31
 TestDexpireSecondPassHistory 0.23
+TestDexpireSharedFreeSpace 0.4
 TestDexpireSpoolPathSlash 0.56
 TestDexpireUnreadableSpoolDir 0.37
 TestDgrpctlArgsStartingWithC 0.60
@@ -917,6 +918,8 @@ TestFeedStatsHostLock 3.06
 TestFeedStatsSnapShotOfLabel 0.02
 TestFeedStatsSnapShotFaults 0.50
 TestFeedStatsSnapShotFailsNotCleared 0.03
+TestFeedStatsCountersCounted 0.07
+TestFeedStatsCountersShown 0.89
 TestFeederRejstatsTooBig 0.06
 TestFeederTestedTotal 0.03
 TestFeedStatsLockFailure 0.26
@@ -1487,6 +1490,7 @@ TestReaderListScanComplete 2.47
 TestReaderListScanYields 7.63
 TestReaderListWildcardLinear 2.06
 TestReaderListWildcardTime 0.06
+TestReaderListWildmatCommas 0.06
 TestReaderListWildmatMaxLen 0.06
 TestReaderListWildmatMaxLenOption 0.13
 TestReaderLocalSpoolBody 0.14
@@ -1768,6 +1772,8 @@ TestCheckgroupsMaxcheckgroupsLeftover 0.02
 TestControlCRLFBlankLineIndentedBody 0.24
 TestControlLogEndCheckgroups 0.54
 TestControlLogEndMail 1.12
+TestControlLogEndNothingDone 0.32
+TestControlLogEndNothingDoneMail 0.56
 TestControlLogEndOthers 0.29
 TestControlLogEndSigned 0.10
 TestControlLongHeaderLine 0.13
@@ -1953,6 +1959,9 @@ TestPgpverifyStatusLineBoundaries 0.01
 TestPgpverifyV3KeyMD5Refused 0.13
 TestPgpverifyWaitStatusUnreadable 0.17
 TestReaderAccessLegacytraceRefused 0.01
+TestReaderControlOverviewCancel 0.30
+TestReaderControlOverviewForms 1.00
+TestReaderControlOverviewSize 4.00
 TestReaderDirectClientProxyReaderdefLogin 0.28
 TestReaderDirectClientProxyReaderdefReload 0.07
 TestReaderFeedHeaderMsgIdControlByte 0.02

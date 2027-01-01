@@ -61,6 +61,10 @@ typedef struct FileSystem {
     double		fsfree;		/* Space free on filesystem, or SPACE_UNKNOWN */
     long		fsfreefiles;	/* Inodes free on filesystem, < 0: unknown */
     int			fswarned;	/* said that they are unknown */
+    char		*path;		/* a directory on it, to ask again */
+    struct FileSystem	*space;		/* the first one that it shares its free
+					 * space with, or itself */
+    int			credited;	/* space that another one freed was added */
     struct FileSystem	*next;
 } FileSystem;
 
@@ -162,6 +166,7 @@ void dumpNodeTable(void);
 time_t getAge(char *dirname);
 double freeSpaceOn(char *path, int logit, long *freefiles);
 FileSystem *findFileSys(char *path);
+static int sameFreeSpace(const char *known, const char *path);
 void DumpSpoolEntries(void);
 
 void
@@ -726,6 +731,7 @@ cleanupDirectories(void)
 	int sizeok = 1;
 	int ageok = 1;
 	Partition *part;
+	FileSystem *fs;
 	double spacefree;
 	long freefiles;
 	double remsize = 0.0;
@@ -737,6 +743,26 @@ cleanupDirectories(void)
 	if (part->spaceok || part->unsure || underUnsure(part->partname))
 	    continue;
 
+	/*
+	 * Something was removed on a file system that shares its free space
+	 * with this one.  Ask this one again before more goes: with a large
+	 * block size it can have more free now than the sum says.  The sum
+	 * stays when that is more, as ZFS shows freed space late, or when
+	 * the file system does not answer.  As after a removal below, this is
+	 * not done for dirsize and maxsize.
+	 */
+	if (part->filesys->credited && !NotForReal &&
+			part->expmethod != EXM_DIRSIZE && !part->maxsize &&
+			(part->minfree || part->minfreefiles)) {
+	    spacefree = freeSpaceOn(part->partname, 0, &freefiles);
+	    if (part->filesys->fsfree != SPACE_UNKNOWN &&
+			part->filesys->fsfree < spacefree)
+		part->filesys->fsfree = spacefree;
+	    if (part->filesys->fsfreefiles >= 0 &&
+			part->filesys->fsfreefiles < freefiles)
+		part->filesys->fsfreefiles = freefiles;
+	    part->filesys->credited = 0;
+	}
 	spacefree = part->filesys->fsfree;
 	freefiles = part->filesys->fsfreefiles;
 #if 0
@@ -893,6 +919,23 @@ cleanupDirectories(void)
 	    if (part->filesys->fsfree != SPACE_UNKNOWN &&
 			part->filesys->fsfree < spacefree + remdisk)
 		part->filesys->fsfree = spacefree + remdisk;
+	}
+	/*
+	 * What was removed is free for the file systems that share their free
+	 * space with this one, too.  Should it be another disk after all (see
+	 * sameFreeSpace()), the next pass must see it: one follows also when
+	 * only files are gone, as a full ZFS dataset can refuse the rename of
+	 * their directory.  That ends, as no new files come into an old one.
+	 */
+	for (fs = FileSystems; fs != NULL && c > 0; fs = fs->next) {
+	    if (fs == part->filesys || fs->space != part->filesys->space)
+		continue;
+	    if (fs->fsfree != SPACE_UNKNOWN)
+		fs->fsfree += remdisk;
+	    if (fs->fsfreefiles >= 0)
+		fs->fsfreefiles += c;
+	    fs->credited = 1;
+	    allclean = 0;
 	}
 	/*
 	 * j is the next directory of this spool (found above).  The next
@@ -1760,6 +1803,77 @@ dumpNodeTable(void)
     }
 }
 
+/*
+ * sameFreeSpace() - whether two file systems (st_dev differs) report the same
+ * free space and the same number of free files.  They are then taken to share
+ * them, as the datasets of a ZFS pool do: what is removed on the one is free
+ * on the other too, and is counted for both.  Each one still goes by the
+ * number that it has reported itself.  The known one is asked before and
+ * after the new one, as diablo may be writing meanwhile.
+ *
+ * The free space may differ by less than one block, as each file system
+ * rounds it to its own block size.  Where the number of free files is not
+ * known (btrfs), only the free space is left to compare: it must be the same
+ * to the byte, and not 0, which every full disk reports.
+ *
+ * It is a guess, and can be wrong:
+ *
+ * - A dataset with a quota or a reservation can report another number than
+ *   the rest of its pool.  It is then counted for itself, as if it was a disk
+ *   of its own, and more may be removed than needed.
+ *
+ * - Two disks can have the same numbers by chance.  Two datasets of ZFS that
+ *   have used up their quotas have: no space and no files are free on them.
+ *   A full pool reports just that for all its datasets, and there each one
+ *   would give up what the whole pool is short of.  So these are taken for
+ *   one as well.  When they are not, too little is removed in this pass.
+ *   Each pass asks again and adds only what it has removed itself, and there
+ *   is another pass after each one that has removed something from them (see
+ *   allclean in cleanupDirectories()).  With -O the run can end before that:
+ *   the rest is then left to the next run.  -n makes one pass only, and can
+ *   tell too few.
+ */
+static int
+sameFreeSpace(const char *known, const char *path)
+{
+    const char *ask[3];
+    double avail[3];
+    double block[3];
+    long files[3];
+    int i;
+
+    ask[0] = ask[2] = known;
+    ask[1] = path;
+    for (i = 0; i < 3; ++i) {
+	struct statfs stmp;
+
+#if USE_SYSV_STATFS
+	if (statfs(ask[i], &stmp, sizeof(stmp), 0) != 0)
+#else
+	if (statfs(ask[i], &stmp) != 0)
+#endif
+	    return(0);
+	avail[i] = stmp.f_bavail * 1.0 * stmp.f_bsize;
+	block[i] = stmp.f_bsize;
+	/* less than 0: unknown, as in freeSpaceOn() */
+	files[i] = (stmp.f_files != 0) ? (long)stmp.f_ffree : -1;
+    }
+    for (i = 0; i < 3; i += 2) {
+	double diff = avail[i] - avail[1];
+
+	if (files[i] < 0 && files[1] < 0) {
+	    if (diff == 0.0 && avail[1] > 0.0)
+		return(1);
+	} else if (files[i] == files[1]) {
+	    if (diff < 0.0)
+		diff = -diff;
+	    if (diff < block[i] || diff < block[1])
+		return(1);
+	}
+    }
+    return(0);
+}
+
 FileSystem *
 findFileSys(char *path)
 {
@@ -1786,8 +1900,19 @@ findFileSys(char *path)
     f->fsfree = freeSpaceOn(path, 0, &f->fsfreefiles);
     f->next = 0;
     f->fswarned = 0;
+    f->path = path;
+    f->space = f;
+    f->credited = 0;
     if (DebugOpt > 1)
 	printf("ADD FS: %s\n", path);
+    for (pf = FileSystems; pf != f; pf = pf->next) {
+	if (pf->space == pf && sameFreeSpace(pf->path, path)) {
+	    f->space = pf;
+	    if (DebugOpt > 1)
+		printf("    shares the free space of %s\n", pf->path);
+	    break;
+	}
+    }
     return(f);
 }
 

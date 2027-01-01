@@ -3304,7 +3304,7 @@ DoSession(int fd, int count)
 	}
 	fflush(fo);
 	if (HasStatusLine) {
-	    stprintf("ihav=%-4d chk=%-4d rec=%-4d ent=%-4d %s",
+	    stprintf("ihav=%-4u chk=%-4u rec=%-4u ent=%-4u %s",
 		Stats.RecStats.Stats[STATS_IHAVE],
 		Stats.RecStats.Stats[STATS_CHECK],
 		Stats.RecStats.Stats[STATS_OFFERED],
@@ -5211,7 +5211,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 
 	/* the counters restart after each status line (LogSession) */
 	if (DOpts.FeederLogFrequency > 0 &&
-	    Stats.RecStats.Stats[STATS_RECEIVED] >= DOpts.FeederLogFrequency)
+	    Stats.RecStats.Stats[STATS_RECEIVED] >=
+				(unsigned int)DOpts.FeederLogFrequency)
 	    LogSession();
 
 	/*
@@ -5532,18 +5533,18 @@ LogSession(void)
 {
     time_t t = time(NULL);
     int32 dt = t - SessionMark;
-    int32 nuse;
-    int tested = Stats.RecStats.Stats[STATS_IHAVE] +
+    long long nuse;
+    long long tested = (long long)Stats.RecStats.Stats[STATS_IHAVE] +
 		    Stats.RecStats.Stats[STATS_CHECK] +
 		    Stats.RecStats.Stats[STATS_TAKETHIS];
 
     /* the total is kept and printed by the master, not by this child */
     if (FeedFo != NULL && tested > 0) {
-	fprintf(FeedFo, "TESTED\t%d\n", tested);
+	fprintf(FeedFo, "TESTED\t%lld\n", tested);
 	fflush(FeedFo);
     }
 
-    nuse = Stats.RecStats.Stats[STATS_CHECK] +
+    nuse = (long long)Stats.RecStats.Stats[STATS_CHECK] +
 					Stats.RecStats.Stats[STATS_IHAVE];
     if (nuse < Stats.RecStats.Stats[STATS_RECEIVED])
 	nuse = Stats.RecStats.Stats[STATS_RECEIVED];
@@ -5557,7 +5558,7 @@ LogSession(void)
 	bzero(&StoreStats, sizeof(StoreStats));
     }
 
-    logit(LOG_NOTICE, "%-20s secs=%d ihave=%d chk=%d takethis=%d rec=%d acc=%d ref=%d precom=%d postcom=%d his=%d badmsgid=%d ifilthash=%d rej=%d ctl=%d spam=%d err=%d recbytes=%.0f accbytes=%.0f rejbytes=%.0f (%d/sec) addr=%s",
+    logit(LOG_NOTICE, "%-20s secs=%d ihave=%u chk=%u takethis=%u rec=%u acc=%u ref=%u precom=%u postcom=%u his=%u badmsgid=%u ifilthash=%u rej=%u ctl=%u spam=%u err=%u recbytes=%.0f accbytes=%.0f rejbytes=%.0f (%lld/sec) addr=%s",
 	HName,
 	dt,
 	Stats.RecStats.Stats[STATS_IHAVE],
@@ -5586,7 +5587,7 @@ LogSession(void)
 			Stats.SpoolStats.Arts[STATS_S_HEAD] ||
 			Stats.SpoolStats.Arts[STATS_S_BODY] ||
 			Stats.SpoolStats.Arts[STATS_S_STAT])
-	logit(LOG_INFO, "%-20s spoolstats secs=%d stat=%d head=%d body=%d article=%d bytes=%.0f addr=%s",
+	logit(LOG_INFO, "%-20s spoolstats secs=%d stat=%u head=%u body=%u article=%u bytes=%.0f addr=%s",
 		HName,
 		dt,
 		Stats.SpoolStats.Arts[STATS_S_STAT],
@@ -5597,7 +5598,7 @@ LogSession(void)
 		HAddr
     );
     if (Stats.RecStats.Stats[STATS_REJECTED] > 0)
-	logit(LOG_INFO, "%-20s rejstats rej=%d failsafe=%d misshdrs=%d tooold=%d grpfilt=%d intspamfilt=%d extspamfilt=%d incfilter=%d nospool=%d ioerr=%d notinactv=%d pathtab=%d ngtab=%d posdup=%d hdrerr=%d toosmall=%d incompl=%d nul=%d nobytes=%d proto=%d msgidmis=%d nohdrend=%d bighdr=%d barecr=%d err=%d toobig=%d addr=%s",
+	logit(LOG_INFO, "%-20s rejstats rej=%u failsafe=%u misshdrs=%u tooold=%u grpfilt=%u intspamfilt=%u extspamfilt=%u incfilter=%u nospool=%u ioerr=%u notinactv=%u pathtab=%u ngtab=%u posdup=%u hdrerr=%u toosmall=%u incompl=%u nul=%u nobytes=%u proto=%u msgidmis=%u nohdrend=%u bighdr=%u barecr=%u err=%u toobig=%u addr=%s",
 	HName,
 	Stats.RecStats.Stats[STATS_REJECTED],
 	Stats.RecStats.Stats[STATS_REJ_FAILSAFE],
@@ -7067,10 +7068,15 @@ ArticleWhere(History *h, long long *off, long long *len, const char **why)
     return(0);
 }
 
+/*
+ * DoArtStats() - count in two slots; STATS_OTHER (0) stands for no slot
+ */
 void
 DoArtStats(int statgroup, int which, int bytes)	{
-    ++Stats.RecStats.Stats[statgroup];
-    ++Stats.RecStats.Stats[which];
+    if (statgroup != STATS_OTHER)
+	++Stats.RecStats.Stats[statgroup];
+    if (which != STATS_OTHER)
+	++Stats.RecStats.Stats[which];
     switch (statgroup) {
 	case STATS_ACCEPTED:
 	    Stats.RecStats.AcceptedBytes += (double)bytes;
@@ -7084,8 +7090,10 @@ DoArtStats(int statgroup, int which, int bytes)	{
     }
     if (HostStats != NULL) {
 	LockFeedRegion(HostStats, XLOCK_EX, FSTATS_IN);
-	++HostStats->RecStats.Stats[statgroup];
-	++HostStats->RecStats.Stats[which];
+	if (statgroup != STATS_OTHER)
+	    ++HostStats->RecStats.Stats[statgroup];
+	if (which != STATS_OTHER)
+	    ++HostStats->RecStats.Stats[which];
 	switch (statgroup) {
 	    case STATS_ACCEPTED:
 		HostStats->RecStats.AcceptedBytes += (double)bytes;
