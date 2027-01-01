@@ -97,6 +97,53 @@ func TestAdmHourlyExpire(t *testing.T) {
 	p.ExpectCmd(205, "QUIT")
 }
 
+// TestAdmHourlyExpireHistoryError (D-782): the cron job, djoblog with adm/hourly.expire, ends with
+// the status 1 of dexpire when the history cannot be written or not be read to its end, and its log
+// has the reason and the status.
+func TestAdmHourlyExpireHistoryError(t *testing.T) {
+	src := admSource(t)
+	for _, tc := range []struct{ name, source, says string }{
+		{"write", histFailSource, "history write failed"},
+		{"read", withMark(badPageSource), "were not checked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel() // hourly.expire waits some seconds (-s4)
+			so := preloadShim(t, "adm"+tc.name, tc.source)
+			s := NewSite(t, SiteOptions{
+				NoStart:  true,
+				SpoolCtl: "spool 00\n    minfree 1m\n    keeptime 1\nend\nmetaspool trad\n    spool 00\nend\nexpire * trad\n",
+				Setup:    withAdm(src),
+			})
+			st, err := os.Stat(tableHistory(t, s))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// dexpire removes the old directory, so it updates the history
+			for _, n := range []int64{1, time.Now().Unix()/60 + 1} {
+				if err := os.Mkdir(filepath.Join(s.Dir, "spool", "news", fmt.Sprintf("D.%08x", n)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			flag := filepath.Join(t.TempDir(), "flag")
+			if err := os.WriteFile(flag, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			rec := int64(28)
+			if os.Getenv("E2E_HISTORYINDEX") == "64" {
+				rec = 32
+			}
+			env := []string{lockFaultEnv(so), "HISTFAIL_FLAG=" + flag, "SHIM_MARK=" + flag + ".mark", "BADPAGE_FILE=/dhistory", fmt.Sprintf("BADPAGE_AT=%d", st.Size()-2*rec+10)}
+			cmd, in, out, done := histCmd(t, s, env, "djoblog", "hourly.expire", filepath.Join(s.Dir, "adm", "hourly.expire"))
+			in.Close()
+			<-done
+			log, _ := os.ReadFile(filepath.Join(s.Dir, "log", "hourly.expire.log"))
+			if c := cmd.ProcessState.ExitCode(); c != 1 || !strings.Contains(string(log), tc.says) || !strings.Contains(string(log), "END (exit status 1)") {
+				t.Errorf("exit status %d, want 1, %q and the END line in the log\n%s\n%s", c, tc.says, log, out.String())
+			}
+		})
+	}
+}
+
 // TestAdmDailyAtrim: adm/daily.atrim rotates the logs (adm/rot).
 func TestAdmDailyAtrim(t *testing.T) {
 	s := NewSite(t, SiteOptions{Setup: withAdm(admSource(t))})

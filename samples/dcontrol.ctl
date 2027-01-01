@@ -18,7 +18,18 @@
 ##  line acts on, as described below.
 ##	<message>	Control message or "all" if it applies
 ##			to all control messages.
-##	<from>		Pattern that must match the From line.
+##	<from>		Pattern that must match the sender's address: the
+##			one in the Sender line, or in the From line when there
+##			is no Sender, in upper or lower case.  Only a doit
+##			line goes by this address alone: any other line (drop,
+##			log, mail, verify-) also matches when the From line
+##			fits, the whole line or the address in it.  For
+##			checkgroups lines only the sender's address counts.
+##			In the address, any character but letters, digits and
+##			-+_.@% is a _, and so is a - at its start: write _ or
+##			? for it.  A doit line whose pattern has a character
+##			that is a _ there, as a space or "<", is also compared
+##			with the whole From line.
 ##	<newsgroups>	Pattern that must match the newsgroup being
 ##			newgroup'd or rmgroup'd.  For checkgroups it limits
 ##			the groups that may be changed; it is ignored

@@ -1556,7 +1556,6 @@ DoAccept(int lfd)
 	    snprintf(buf, sizeof(buf), "400 %s: temporary server error\r\n",
 						DOpts.FeederHostName);
 	    WriteBestEffort(fd, buf, strlen(buf));
-	    sleep(2);
 	    ok = -1;
 	}
 
@@ -2970,7 +2969,8 @@ DoSession(int fd, int count)
 		if (!SpoolKnown(&h, msgid) ||
 		    ArticleOpen(&h, msgid, &data, &fsize, &pmart, &headOnly, &compressed) != 0)
 		    data = NULL;
-		if (maxage && maxage < ((int)(time(NULL)) - h.gmt * 60)) {
+		/* signed: with the clock set back an article can be from the future */
+		if (maxage && (long long)time(NULL) - (long long)h.gmt * 60 > maxage) {
 		    xfprintf(fo, "430 Article prohibited\r\n");
 		    switch(as) {
 		    case AS_BODY:
@@ -5892,10 +5892,10 @@ DoCommand(int ufd)
 		    }
 		    flushFeeds(0);
 		} else if (strcmp(s1, "debug") == 0) {
-		    char *s2 = strtok(NULL, " \t\r\n");
-
 		    zfreeStr(&SysMemPool, &DebugLabel);
 
+		    if (s2 != NULL)		/* the label, without blanks */
+			s2 = strtok(s2, " \t\r");
 		    if (s2) {
 			DebugLabel = zallocStr(&SysMemPool, s2);
 			fprintf(fo, "200 Debugging '%s'\n", DebugLabel);

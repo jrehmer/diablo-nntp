@@ -47,6 +47,7 @@ TestAdmHistbackup 0.18
 TestAdmHistbackupDicmdFails 0.02
 TestAdmHistbackupLongPath 0.12
 TestAdmHourlyExpire 16.24
+TestAdmHourlyExpireHistoryError 16.00
 TestAdmReaderMarkers 0.28
 TestAdmReaderScripts 0.07
 TestAdmRotArguments 0.72
@@ -172,6 +173,10 @@ TestControlHeaderOwnership 0.13
 TestControlLogRuleReopenFailure 0.08
 TestControlMailRuleTempFile 0.59
 TestControlMessageAge 0.47
+TestControlSenderMail 0.20
+TestControlSenderOtherTypes 0.16
+TestControlSenderPattern 0.23
+TestControlSenderSigned 0.99
 TestControlWithoutFromNoFdLeak 1.59
 TestCtypeHighByteInCacheHeader 0.06
 TestCtypeHighByteInGroupDesc 0.01
@@ -366,6 +371,7 @@ TestDexpireCtlLongComment 0.14
 TestDexpireCtlLongPattern 0.12
 TestDexpireCtlWhitespaceBeforeComment 0.17
 TestDexpireHistorySwappedMidScan 0.21
+TestDexpireHistoryWriteFails 0.10
 TestDexpireEmptySpool 0.19
 TestDexpireSpoolNumberDecimal 0.2
 TestDexpireEmptySpoolNotStored 0.2
@@ -563,6 +569,7 @@ TestDlockhistoryWaitsForEmptyReplacement 4.08
 TestDlockhistoryStatFails 1.10
 TestDnewsfeedsConnTimers 0.02
 TestDfeedtestMessageIDAndPath 0.03
+TestFeederMaxAgeClockBack 0.15
 TestFeederNoPrecomReject 0.09
 TestDnewsfeedsArttypesLines 0.02
 TestDnewsfeedsGroupdefGlobalSpamalias 0.02
@@ -1128,11 +1135,13 @@ TestNestedMessageHeaderScope 0.06
 TestNetRemoteAccountingToAuthdef 0.00
 TestNetRemoteAnswerFullCode 0.00
 TestNewgroupLocalStatus 0.17
+TestNewgroupsAfter2038 0.30
 TestNewgroupsCacheListgroups 0.55
 TestNewgroupsDates 0.22
 TestNewgroupsGMTAnyCase 0.06
 TestNewgroupsLegacyDistributions 0.08
 TestNewgroupDescriptionWholeName 0.06
+TestNewnewsAfter2038 0.30
 TestNewnewsDates 0.14
 TestNewnewsLegacyDistributions 0.06
 TestNewsfeedsGoneNewConnection 0.30
@@ -1958,6 +1967,7 @@ TestPgpverifyReaderSigchldIgnored 0.06
 TestPgpverifySigchldIgnored 0.07
 TestPgpverifySignerFingerprint 0.01
 TestPgpverifyStatusLineBoundaries 0.01
+TestPgpverifyTempWriteFails 0.05
 TestPgpverifyV3KeyMD5Refused 0.13
 TestPgpverifyWaitStatusUnreadable 0.17
 TestReaderAccessLegacytraceRefused 0.01

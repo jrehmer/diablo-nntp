@@ -35,14 +35,16 @@ Prototype void ExecuteControl(Connection *conn, const char *ctl, const char *art
 Prototype void FreeControl(Connection *conn);
 Prototype void ExecuteSupersedes(Connection *conn, const char *supers, const char *msgid, const char *art, int artLen);
 
-Control *ParseControl(Connection *conn, const char *cmd, const char *from, const char *newsgroup);
+Control *ParseControl(Connection *conn, const char *cmd, const char *from, const char *addr, const char *newsgroup);
 void SendMail(FILE *logf, long lpos, char *hostname, const char *cmd, const char *arg);
 const char *PerformControl(Connection *conn, Control *ctl, const char **cmd, const char *art, const char *body, int bodyLen, char *groups, const char *from);
 const char *CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, const char *body, int bodyLen, char *groups);
 const char *CtlNewGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, int bodyLen);
 const char *CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, int bodyLen);
 const char *CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *body, int bodyLen, const char *sender, const char *from, int hasPGP, const char *pgpUnlisted, int hasDGP, const char *ctlMsg);
-int CtlFromMatches(const char *pat, const char *from);
+int CtlFromMatches(const char *pat, const char *from, const char *addr, const char *action);
+static char *CgSenderAddr(const char *hdr);
+static int CgSenderMatches(const char *pat, const char *addr);
 static void CtlLogArticle(FILE *fo, const char *art, int artLen);
 static const char *CtlDateBad(const char *art, int artLen, char *date, int dateSize);
 #if DIABLO_PGP_SUPPORT
@@ -59,6 +61,8 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
     const char *newsgroup = NULL;
     char *from = NULL;
     char *sender = NULL;
+    const char *addrHdr;	/* Sender: or From:, for dcontrol.ctl */
+    char *addr;			/* the sender's address in it */
     char *groups = NULL;
     char *cmdBuf;
     const char *cmd[MAXCMDARGS];
@@ -282,11 +286,25 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
     }
 
     /*
-     * Locate match in dcontrol.ctl
+     * Locate match in dcontrol.ctl.  The <from> patterns are compared with the
+     * address of Sender:, or of From: without a Sender: or with an empty one.
+     * A Sender: that the signature of a signed message does not cover may have
+     * been added after signing: it picks no line, From: does (a checkgroups with
+     * one is not verified, see above).
      */
 
+    addrHdr = (sender && sender[0]) ? sender : from;
+#if DIABLO_PGP_SUPPORT
+    if (hasXPGPSig && strcasecmp(cmd[0], "checkgroups") != 0 &&
+	!SigListNames(pgpSig, pgpSigLen, "Sender"))
+	addrHdr = from;
+#endif
+    addr = CgSenderAddr(addrHdr);
+    if (badCmd == NULL && addr == NULL)
+	badCmd = "out of memory\n";
+
     if (badCmd == NULL && 
-	(ctl = ParseControl(conn, cmd[0], from, newsgroup)) != NULL
+	(ctl = ParseControl(conn, cmd[0], from, addr, newsgroup)) != NULL
     ) {
 	/*
 	 * log control message content
@@ -453,6 +471,7 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
 
     zfreeStr(&conn->co_MemPool, &from);
     zfreeStr(&conn->co_MemPool, &sender);
+    free(addr);
     zfreeStr(&conn->co_MemPool, &groups);
     zfree(&conn->co_MemPool, cmdBuf, cmdBufLen);
     FreeControl(conn);
@@ -601,13 +620,59 @@ CtlTempLog(Connection *conn, Control *ctl)
 }
 
 /*
- * CtlFromMatches() - the <from> pattern of a dcontrol.ctl line matches the From:
- * header: the whole header, or the address in <...> or before or after a space.
+ * CtlUnconditional() - a dcontrol.ctl line with these actions, words with commas
+ * between them, carries a message out without asking for a signature, as
+ * ParseControl() reads them: a "doit" with no "drop" after it, and no "verify-..."
+ * or "dgpverify".  The other words (log, mail, break) do not matter.
+ */
+static int
+CtlUnconditional(const char *action)
+{
+    int doit = 0;
+
+    while (*action) {
+	int n = strcspn(action, "=,\n");
+
+	if (n == 4 && strncmp(action, "doit", 4) == 0)
+	    doit = 1;
+	else if (n == 4 && strncmp(action, "drop", 4) == 0)
+	    doit = 0;
+	else if ((n >= 7 && strncmp(action, "verify-", 7) == 0) ||
+	    (n == 9 && strncmp(action, "dgpverify", 9) == 0))
+	    return(0);
+	action += strcspn(action, ",\n");
+	action += strspn(action, ",\n");
+    }
+    return(doit);
+}
+
+/*
+ * CtlFromMatches() - the <from> pattern of a dcontrol.ctl line matches the
+ * sender's address addr (CgSenderAddr()), upper and lower case alike, as for the
+ * checkgroups lines (CgSenderMatches()).
+ *
+ * Or it matches the From: header as it is, as before D-398: the whole header, or
+ * the address in <...> or before or after a space, upper and lower case differ.
+ * This counts for every line but one that carries out without a condition
+ * (CtlUnconditional(action), its actions not yet split), so that a line that held
+ * a message back, or asked for its signature, still does when Sender: has another
+ * address.  It counts for that line too when the pattern has a character that no
+ * such address has (a space, '<', '>', a quote ...): it was written for the header.
  */
 int
-CtlFromMatches(const char *pat, const char *from)
+CtlFromMatches(const char *pat, const char *from, const char *addr, const char *action)
 {
     char tmp[512];
+    const char *p;
+
+    if (CgSenderMatches(pat, addr))
+	return(1);
+    for (p = pat; *p; ++p) {
+	if (!isalnum((int)(uint8)*p) && strchr("-+_.@%*?|", *p) == NULL)
+	    break;
+    }
+    if (*p == 0 && CtlUnconditional(action))
+	return(0);
 
     if (WildOrCmp(pat, from) == 0)
 	return(1);
@@ -618,7 +683,7 @@ CtlFromMatches(const char *pat, const char *from)
 }
 
 Control *
-ParseControl(Connection *conn, const char *cmd, const char *from, const char *newsgroup)
+ParseControl(Connection *conn, const char *cmd, const char *from, const char *addr, const char *newsgroup)
 {
     FILE *fi;
     char buf[256];
@@ -628,9 +693,10 @@ ParseControl(Connection *conn, const char *cmd, const char *from, const char *ne
 
     if (DebugOpt) {
 	printf(
-	    "ParseControl '%s' '%s' '%s'\n",
+	    "ParseControl '%s' '%s' '%s' '%s'\n",
 	    ((cmd) ? cmd : "?"),
 	    ((from) ? from : "?"),
+	    addr,
 	    ((newsgroup) ? newsgroup : "?")
 	);
     }
@@ -683,9 +749,9 @@ ParseControl(Connection *conn, const char *cmd, const char *from, const char *ne
 	    continue;
 
 	/*
-	 * From: line must match.  Be a little fuzzy here
+	 * The sender must match
 	 */
-	if (!CtlFromMatches(sfrom, from))
+	if (!CtlFromMatches(sfrom, from, addr, saction))
 	    continue;
 
 	/*
@@ -2132,7 +2198,7 @@ CtlRmGroup(Connection *conn, Control *ctl, const char **cmd, const char *body, i
  *	An addition or a flag correction is only made where a newgroup of that group
  *	from the sender would be executed, and a removal only where an rmgroup would
  *	(D-200): the last newgroup (rmgroup) or "all" line of dcontrol.ctl that matches
- *	the From: header and the group, as ParseControl() finds it for a newgroup
+ *	the sender and the group, as ParseControl() finds it for a newgroup
  *	(CtlFromMatches(); "break" ends the scan),
  *	must be doit or verify-<key>; verify-<key> only when the checkgroups line was
  *	verified with that key; no such line, drop, log, mail and dgpverify allow
@@ -2227,7 +2293,7 @@ CgCompare(const void *a, const void *b)
 }
 
 /*
- * CgSenderAddr() - the sender as the checkgroups lines are matched against it,
+ * CgSenderAddr() - the sender as the lines of dcontrol.ctl are matched against it,
  * made as INN's controlchan (cleanaddr) makes it from Sender: or From:: the
  * comment, from the first '(' to the last ')' with the white space around it,
  * is removed; of a <...> the text from the last '<' before the last '>' to
@@ -2476,17 +2542,15 @@ CgFreeGrpRules(CgGrpRule *grules, int nGrules)
 }
 
 /*
- * The newgroup, rmgroup and "all" lines of dcontrol.ctl that match the From:
- * header, in file order, with their actions read as ParseControl() reads them.
- * The <from> pattern is matched as for a real newgroup or rmgroup
- * (CtlFromMatches(): the From: header as it is, its <address> and the forms
- * around a space, case-sensitive), not as the checkgroups lines are (Sender:,
- * reduced to a lower-case address), so "would be executed" is what a newgroup
- * from this sender would get.  Returns -1 when memory runs out (nothing is
- * returned then).
+ * The newgroup, rmgroup and "all" lines of dcontrol.ctl that match the sender
+ * (the From: header and the sender's address addr), in file order, with their
+ * actions read as ParseControl() reads them.  The <from> pattern is matched as
+ * for a real newgroup or rmgroup (CtlFromMatches()), so "would be executed" is
+ * what a newgroup from this sender would get.  Returns -1 when memory runs out
+ * (nothing is returned then).
  */
 static int
-CgReadGrpRules(const char *from, CgGrpRule **pgrules, int *pnGrules)
+CgReadGrpRules(const char *from, const char *addr, CgGrpRule **pgrules, int *pnGrules)
 {
     FILE *fi = fopen(PatLibExpand(DControlCtlPat), "r");
     char buf[256];
@@ -2527,7 +2591,7 @@ CgReadGrpRules(const char *from, CgGrpRule **pgrules, int *pnGrules)
 	    g.gr_Type = CGG_RMGROUP;
 	else
 	    continue;
-	if (from == NULL || !CtlFromMatches(sfrom, from))
+	if (from == NULL || !CtlFromMatches(sfrom, from, addr, saction))
 	    continue;
 	for (a = strtok(saction, ",\n"); a; a = strtok(NULL, ",\n")) {
 	    char *eq;
@@ -3368,7 +3432,7 @@ CgRun(Connection *conn, Control *ctl, const char *art, int artLen, const char *b
     if ((addr = CgSenderAddr(sender)) == NULL)
 	return("checkgroups: out of memory\n");
     i = CgReadRules(addr, &rules, &nRules, &limits, &nLimits);
-    if (i == 0 && CgReadGrpRules(from, &grules, &nGrules) < 0) {
+    if (i == 0 && CgReadGrpRules(from, addr, &grules, &nGrules) < 0) {
 	for (i = 0; i < nRules; ++i) {
 	    free(rules[i].cr_Groups);
 	    free(rules[i].cr_Verify);

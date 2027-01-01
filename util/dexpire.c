@@ -524,8 +524,11 @@ CleanAllSpools(void)
 	printf("DExpire history file will not be updated\n");
     }
 
-    if (HistoryUpdateOpt != 0 || UnexpireOpt)
-	close(HistoryFd);
+    /* a network file system can report a failed write only here */
+    if ((HistoryUpdateOpt != 0 || UnexpireOpt) && close(HistoryFd) < 0) {
+	fprintf(stderr, "history write failed: %s\n", strerror(errno));
+	ExitStatus = 1;
+    }
 
     /*
      * Cleanup all the allocated space
@@ -1687,9 +1690,11 @@ updateHistory(void)
 		    }
 		    if (UnexpireOpt || HistoryUpdateOpt != 2) {
 			if (!NotForReal && setExpired(&hh,
-			    bpos + (off_t)i * hh.henSize, h, !UnexpireOpt) < 0)
+			    bpos + (off_t)i * hh.henSize, h, !UnexpireOpt) < 0) {
 			    fprintf(stderr, "history write failed: %s\n",
 							strerror(errno));
+			    ExitStatus = 1;
+			}
 
 			if (WriteHashesToFileOpt == 1 && DExpOverList != NULL)
 			    fwrite(&h->hv, sizeof(hash_t), 1, DExpOverList);
@@ -1700,6 +1705,7 @@ updateHistory(void)
 	}
 	if (n < 0) {
 	    HistoryReadFailed = 1;
+	    ExitStatus = 1;
 	    fprintf(stderr, "dexpire: error reading history %s: %s: the records from offset %lld on were not checked\n",
 		HistoryFile, strerror(errno), (long long)npos);
 	}

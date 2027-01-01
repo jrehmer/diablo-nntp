@@ -226,7 +226,12 @@ The exit status is 1 when DExpire found an empty spool object as
 described under \-S, or when an error stopped it.
 It is also 1 when a directory of a spool object could not be read,
 no D.xxxxxxxx directory was found in the rest, and the history has at
-least one article in that rest that is not expired.
+least one article in that rest that is not expired,
+and when DExpire could not read the history to its end or could not write
+to it.
+Articles that are gone from the spool may then still be valid in the
+history; a later run with \-h1 marks them expired.
+After such an error with \-u, run it again with \-u.
 Otherwise it is 0,
 also when DExpire has reported a problem and gone on.
 .PP
