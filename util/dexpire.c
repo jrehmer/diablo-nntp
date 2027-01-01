@@ -61,6 +61,10 @@ typedef struct FileSystem {
     double		fsfree;		/* Space free on filesystem, or SPACE_UNKNOWN */
     long		fsfreefiles;	/* Inodes free on filesystem, < 0: unknown */
     int			fswarned;	/* said that they are unknown */
+    char		*path;		/* a directory on it, to ask again */
+    struct FileSystem	*space;		/* the one whose free space and inodes
+					 * count: itself, or one it shares with */
+    int			shared;		/* another one counts on this one too */
     struct FileSystem	*next;
 } FileSystem;
 
@@ -162,6 +166,7 @@ void dumpNodeTable(void);
 time_t getAge(char *dirname);
 double freeSpaceOn(char *path, int logit, long *freefiles);
 FileSystem *findFileSys(char *path);
+static int sameFreeSpace(const char *known, const char *path);
 void DumpSpoolEntries(void);
 
 void
@@ -885,6 +890,14 @@ cleanupDirectories(void)
 	} else if (!NotForReal && (part->minfree || part->minfreefiles)) {
 	    part->filesys->fsfree = freeSpaceOn(part->partname, 1,
 					&part->filesys->fsfreefiles);
+	    /*
+	     * Shared numbers do not go down here.  Should they belong to two
+	     * disks after all (see sameFreeSpace()), the files free on the
+	     * one must not take away what was counted for the other.
+	     */
+	    if (part->filesys->shared && part->filesys->fsfreefiles >= 0 &&
+			part->filesys->fsfreefiles < freefiles)
+		part->filesys->fsfreefiles = freefiles;
 	    /*
 	     * ZFS shows the space of a removed file as free some seconds
 	     * later.  Count it as free until then, or all directories but
@@ -1736,6 +1749,74 @@ dumpNodeTable(void)
     }
 }
 
+/*
+ * sameFreeSpace() - whether two file systems (st_dev differs) report the same
+ * free space and the same number of free files.  They are then taken to share
+ * them, as the datasets of a ZFS pool do: what is removed on the one is free
+ * on the other too.  The known one is asked before and after the new one, as
+ * diablo may be writing meanwhile.
+ *
+ * The free space may differ by less than one block, as each file system
+ * rounds it to its own block size.  Where the number of free files is not
+ * known (btrfs), only the free space is left to compare: it must be the same
+ * to the byte, and not 0, which every full disk reports.
+ *
+ * It is a guess.  A dataset with a quota or a reservation can report another
+ * number than the rest of its pool: it is then counted for itself, and more
+ * may be removed than needed.  Two disks can have the same numbers by chance:
+ * too little is then removed in this pass.  Each pass asks the disks again,
+ * and only what was removed in the pass is added to their numbers.  So a pass
+ * that removes nothing has seen the real numbers, and dexpire goes on until
+ * there is one.  With -O it can end before: the rest is then left to the next
+ * run.  -n makes one pass only, and then tells too few.
+ */
+static int
+sameFreeSpace(const char *known, const char *path)
+{
+    const char *ask[3];
+    double avail[3];
+    double block[3];
+    long files[3];
+    int i;
+
+    ask[0] = ask[2] = known;
+    ask[1] = path;
+    for (i = 0; i < 3; ++i) {
+	struct statfs stmp;
+
+#if USE_SYSV_STATFS
+	if (statfs(ask[i], &stmp, sizeof(stmp), 0) != 0)
+#else
+	if (statfs(ask[i], &stmp) != 0)
+#endif
+	    return(0);
+	avail[i] = stmp.f_bavail * 1.0 * stmp.f_bsize;
+	block[i] = stmp.f_bsize;
+	/* less than 0: unknown, as in freeSpaceOn() */
+	files[i] = (stmp.f_files != 0) ? (long)stmp.f_ffree : -1;
+    }
+    for (i = 0; i < 3; i += 2) {
+	double diff = avail[i] - avail[1];
+
+	if (files[i] < 0 && files[1] < 0) {
+	    if (diff == 0.0 && avail[1] > 0.0)
+		return(1);
+	} else if (files[i] == files[1]) {
+	    if (diff < 0.0)
+		diff = -diff;
+	    if (diff < block[i] || diff < block[1])
+		return(1);
+	}
+    }
+    return(0);
+}
+
+/*
+ * findFileSys() - the file system path is on.  When it shares its free space
+ * with one found before, that one is returned: one count for both, so each
+ * directory removed counts once.  Each spool object on them still has its own
+ * minfree and minfreefiles, and is done when the count has reached them.
+ */
 FileSystem *
 findFileSys(char *path)
 {
@@ -1750,7 +1831,7 @@ findFileSys(char *path)
 
     for (f = FileSystems, pf = NULL; f != NULL; pf = f, f = f->next)
 	if (sb.st_dev == f->dev)
-	    return(f);
+	    return(f->space);
 
     f = (FileSystem *)malloc(sizeof(FileSystem));
     if (pf == NULL)
@@ -1762,9 +1843,25 @@ findFileSys(char *path)
     f->fsfree = freeSpaceOn(path, 0, &f->fsfreefiles);
     f->next = 0;
     f->fswarned = 0;
+    f->path = path;
+    f->space = f;
+    f->shared = 0;
     if (DebugOpt > 1)
 	printf("ADD FS: %s\n", path);
-    return(f);
+    for (pf = FileSystems; pf != f; pf = pf->next) {
+	if (pf->space == pf && f->fsfree != SPACE_UNKNOWN &&
+				sameFreeSpace(pf->path, path)) {
+	    f->space = pf;
+	    pf->shared = 1;
+	    /* nothing is removed for space yet: the later numbers are right */
+	    pf->fsfree = f->fsfree;
+	    pf->fsfreefiles = f->fsfreefiles;
+	    if (DebugOpt > 1)
+		printf("    shares the free space of %s\n", pf->path);
+	    break;
+	}
+    }
+    return(f->space);
 }
 
 /*

@@ -433,6 +433,7 @@ TestDexpirescoringHighMark 0.08
 TestDexpirescoringLastEntry 0.09
 TestDexpirescoringLockFailure 1.31
 TestDexpireSecondPassHistory 0.23
+TestDexpireSharedFreeSpace 0.4
 TestDexpireSpoolPathSlash 0.56
 TestDexpireUnreadableSpoolDir 0.37
 TestDgrpctlArgsStartingWithC 0.60

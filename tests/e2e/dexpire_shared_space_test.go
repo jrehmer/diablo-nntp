@@ -1,0 +1,442 @@
+package e2e
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// sharedSpaceSource makes up file systems for dexpire: each spool directory named in
+// SHARED_SETS has a device number of its own (stat()), and its free space and free files
+// (statfs(), statvfs() on NetBSD and illumos) are those of the disk or pool it is put on.
+//
+//	SHARED_SETS   "name,pool,blocksize,quota,dev ...": name is the path below SHARED_HOME, pool
+//	              the index in SHARED_POOLS; quota: the bytes free in this one alone, or -1;
+//	              dev: the device number
+//	SHARED_POOLS  "bytes,files,filesperdir ...": what is free on each at the start; files -1:
+//	              not known (f_files 0, as btrfs), -2: one for each 512 bytes free, as ZFS
+//	SHARED_DIRS   the number of D.* directories in each of them at the start
+//	SHARED_LATE   the free space changes only between two passes, as ZFS for some seconds
+//	SHARED_WRITE  from the n-th question on, 16 KiB less are free (diablo writes)
+//	SHARED_MARK   file that gets a line for each answer
+//
+// A directory that is gone has freed 64 KiB, the size of its one file. A file takes its size
+// on the disk (st_blocks), whatever the real file system says. sleep(10), the pause between
+// two passes, returns at once.
+const sharedSpaceSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#if defined(__NetBSD__)
+#define REAL_STAT "__stat50"	/* see statFailSource */
+#else
+#define REAL_STAT "stat"
+#endif
+#include <dirent.h>
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#if defined(__linux__)
+#include <sys/vfs.h>
+#define ASK statfs
+#elif defined(__NetBSD__) || defined(__sun)
+#include <sys/statvfs.h>
+#define ASK statvfs
+#define ASK_VFS 1
+#else
+#include <sys/param.h>
+#include <sys/mount.h>
+#define ASK statfs
+#endif
+
+#define DIRBYTES 65536LL
+#define MAXSET 8
+
+static struct set { char name[64]; int pool; long long bsize, quota; int dev, gone; } sets[MAXSET];
+static struct pool { long long bytes, files, perdir; } pools[MAXSET];
+static int nsets = -1, asked, counted;
+static struct set other = { "other", MAXSET - 1, 4096, -1, 0, 0 };	/* spool 00, not in the test */
+
+static void
+mark(const char *what, const char *name)
+{
+    const char *m = getenv("SHARED_MARK");
+    FILE *f;
+
+    if (m != NULL && (f = fopen(m, "a")) != NULL) {
+	fprintf(f, "%s %s\n", what, name);
+	fclose(f);
+    }
+}
+
+static void
+setup(void)
+{
+    const char *s = getenv("SHARED_SETS"), *p = getenv("SHARED_POOLS");
+    int n, i;
+
+    if (nsets >= 0)
+	return;
+    nsets = 0;
+    pools[other.pool].bytes = 12345678;
+    pools[other.pool].files = 77;
+    while (s != NULL && nsets < MAXSET && sscanf(s, " %63[^,],%d,%lld,%lld,%d%n", sets[nsets].name,
+		&sets[nsets].pool, &sets[nsets].bsize, &sets[nsets].quota, &sets[nsets].dev, &n) == 5) {
+	s += n;
+	++nsets;
+    }
+    for (i = 0; p != NULL && i < other.pool && sscanf(p, " %lld,%lld,%lld%n", &pools[i].bytes,
+		&pools[i].files, &pools[i].perdir, &n) == 3; ++i)
+	p += n;
+}
+
+/* the set path is in, the longest name that fits, or NULL */
+static struct set *
+find(const char *path)
+{
+    struct set *best = NULL;
+    int i;
+
+    setup();
+    for (i = 0; i < nsets; ++i) {
+	if (strstr(path, sets[i].name) != NULL &&
+		(best == NULL || strlen(sets[i].name) > strlen(best->name)))
+	    best = &sets[i];
+    }
+    return best;
+}
+
+/* how many directories are gone from each set */
+static void
+count(void)
+{
+    char d[1024];
+    struct dirent *den;
+    DIR *dir;
+    int i;
+
+    for (i = 0; i < nsets; ++i) {
+	sets[i].gone = atoi(getenv("SHARED_DIRS"));
+	snprintf(d, sizeof(d), "%s/%s", getenv("SHARED_HOME"), sets[i].name);
+	if ((dir = opendir(d)) == NULL)
+	    abort();
+	while ((den = readdir(dir)) != NULL)
+	    sets[i].gone -= (den->d_name[0] == 'D');
+	closedir(dir);
+    }
+    counted = 1;
+}
+
+/* what is free in set s: blocks of its size, free files and whether they are known */
+static void
+numbers(struct set *s, long long *blocks, long long *ffree, int *known)
+{
+    struct pool *p = &pools[s->pool];
+    const char *w = getenv("SHARED_WRITE");
+    long long bytes = p->bytes;
+    int i, gone = 0;
+
+    mark("statfs", s->name);
+    if (getenv("SHARED_LATE") == NULL || !counted)
+	count();
+    for (i = 0; i < nsets; ++i) {
+	if (sets[i].pool == s->pool)
+	    gone += sets[i].gone;
+    }
+    if (w != NULL && s != &other && ++asked >= atoi(w))
+	bytes -= 16384;
+    bytes += gone * DIRBYTES;
+    if (s->quota >= 0 && s->quota + s->gone * DIRBYTES < bytes)
+	bytes = s->quota + s->gone * DIRBYTES;
+    *blocks = bytes / s->bsize;
+    *known = (p->files != -1);
+    *ffree = (p->files == -1) ? 0 : (p->files == -2) ? bytes / 512 : p->files + gone * p->perdir;
+}
+
+#define FILL(st, s) do {				\
+	long long b, f;					\
+	int known;					\
+	numbers((s), &b, &f, &known);			\
+	memset((st), 0, sizeof(*(st)));			\
+	(st)->f_bsize = (s)->bsize;			\
+	(st)->f_blocks = b + 1000;			\
+	(st)->f_bfree = b;				\
+	(st)->f_bavail = b;				\
+	(st)->f_files = known ? f + 10 : 0;		\
+	(st)->f_ffree = f;				\
+    } while (0)
+
+int
+ASK(const char *path, struct ASK *st)
+{
+    struct set *s = find(path);
+
+    if (s == NULL)
+	s = &other;
+    FILL(st, s);
+#if defined(ASK_VFS) || defined(__linux__)
+    st->f_frsize = s->bsize;
+#endif
+    return 0;
+}
+
+#ifdef __GLIBC__	/* the name statfs() has with _FILE_OFFSET_BITS=64 */
+int
+statfs64(const char *path, struct statfs64 *st)
+{
+    struct set *s = find(path);
+
+    if (s == NULL)
+	s = &other;
+    FILL(st, s);
+    st->f_frsize = s->bsize;
+    return 0;
+}
+#endif
+
+#define CHANGE(path, st) do {						\
+	struct set *s = find(path);					\
+	if (S_ISREG((st)->st_mode))					\
+	    (st)->st_blocks = ((st)->st_size + 511) / 512;		\
+	if (S_ISDIR((st)->st_mode) && s != NULL) {			\
+	    (st)->st_dev = 1000 + s->dev;					\
+	    mark("stat", s->name);					\
+	}								\
+    } while (0)
+
+int
+stat(const char *path, struct stat *st)
+{
+    static int (*real)(const char *, struct stat *);
+
+    if (real == NULL)
+	real = (int (*)(const char *, struct stat *))dlsym(RTLD_NEXT, REAL_STAT);
+    if (real(path, st) != 0)
+	return -1;
+    CHANGE(path, st);
+    return 0;
+}
+
+#ifdef __GLIBC__	/* the name stat() has with _FILE_OFFSET_BITS=64 */
+int
+stat64(const char *path, struct stat64 *st)
+{
+    static int (*real)(const char *, struct stat64 *);
+
+    if (real == NULL)
+	real = (int (*)(const char *, struct stat64 *))dlsym(RTLD_NEXT, "stat64");
+    if (real(path, st) != 0)
+	return -1;
+    CHANGE(path, st);
+    return 0;
+}
+#endif
+
+unsigned int
+sleep(unsigned int secs)
+{
+    static unsigned int (*real)(unsigned int);
+
+    if (secs == 10) {
+	counted = 0;
+	return 0;
+    }
+    if (real == NULL)
+	real = (unsigned int (*)(unsigned int))dlsym(RTLD_NEXT, "sleep");
+    return real(secs);
+}
+`
+
+// TestDexpireSharedFreeSpace (D-756): the datasets of a ZFS pool share its free space, but each
+// has its own device number. dexpire counted the free space for each of them alone, so with n
+// datasets up to n times as much was removed as needed. Now file systems that report the same
+// free space and the same free files are counted as one.
+//
+// A preloaded library makes up the file systems, so no ZFS is needed. Each dataset or disk has
+// 6 directories of 64 KiB, and their ages alternate. "Short of 3" is a minfree 2.5 directories
+// above the free space. want is how many of the oldest go from each, over all passes.
+func TestDexpireSharedFreeSpace(t *testing.T) {
+	if glibcBefore(2, 33) {
+		t.Skip("the shim interposes stat(), which glibc before 2.33 does not export (programs call __xstat)")
+	}
+	so := preloadShim(t, "sharedspace", sharedSpaceSource)
+	const (
+		dirs = 6
+		dir  = 64 << 10
+		free = 100 << 20
+	)
+	// the limits of a spool that is short of n directories (half a directory less is missing)
+	short := func(bytes, n int) string { return fmt.Sprintf("minfree %dk", (bytes+n*dir-dir/2)>>10) }
+	zfs := fmt.Sprintf("%d,-2,0", free)
+	one := []string{"0,512,-1", "0,512,-1", "0,512,-1"}
+	two := []string{"0,4096,-1", "1,4096,-1"}
+	for _, tc := range []struct {
+		name   string
+		sets   []string // pool,blocksize,quota of P.01, P.02 ...; then the device, if not its own
+		pools  string
+		limits []string // of each spool; one is for all
+		args   []string
+		env    []string
+		want   []int
+		passes int // at least
+	}{
+		// one pool, short of 3. The space comes back late, or at once as with -s
+		{"pool", one, zfs, []string{short(free, 3)}, nil, []string{"SHARED_LATE=1"}, []int{1, 1, 1}, 2},
+		{"pool_at_once", one, zfs, []string{short(free, 3)}, nil, nil, []int{1, 1, 1}, 2},
+		{"pool_one_pass", one, zfs, []string{short(free, 3)}, []string{"-O1"}, []string{"SHARED_LATE=1"}, []int{1, 1, 1}, 1},
+		{"pool_dirsize", one, zfs, []string{short(free, 3) + "\nexpiremethod dirsize"}, nil, nil, []int{1, 1, 1}, 2},
+		{"pool_z", one, zfs, []string{short(free, 3)}, []string{"-z"}, nil, []int{1, 1, 1}, 2},
+		{"pool_maxsize", one, zfs, []string{short(free, 3) + "\nmaxsize 100g"}, nil, nil, []int{1, 1, 1}, 2},
+		{"pool_dry_run", one, zfs, []string{short(free, 3)}, []string{"-n"}, nil, []int{1, 1, 1}, 1},
+		{"pool_full", one, "0,-2,0", []string{short(0, 3)}, nil, []string{"SHARED_LATE=1"}, []int{1, 1, 1}, 2},
+		// one spool whose N.xx directories are the datasets
+		{"pool_spooldirs", one, zfs, []string{short(free, 3) + "\nspooldirs 3"}, nil, []string{"SHARED_LATE=1"}, []int{1, 1, 1}, 2},
+		// two spools on the second dataset
+		{"pool_two_spools_on_one", []string{"0,512,-1,0", "0,512,-1,1", "0,512,-1,1"}, zfs, []string{short(free, 3)}, nil,
+			[]string{"SHARED_LATE=1"}, []int{1, 1, 1}, 2},
+		// another expiremethod, and a spool that gives up 2 directories for its keeptime
+		{"pool_two_methods", one[:2], zfs, []string{short(free, 3), short(free, 3) + "\nexpiremethod dirsize"}, nil,
+			[]string{"SHARED_LATE=1"}, []int{2, 1}, 2},
+		{"pool_keeptime", one[:2], zfs, []string{short(free, 3), "keeptime 960m"}, nil, []string{"SHARED_LATE=1"}, []int{2, 2}, 2},
+		// ZFS on Linux rounds the free space to the recordsize of each dataset
+		{"pool_recordsizes", []string{"0,131072,-1", "0,1048576,-1", "0,4096,-1"}, fmt.Sprintf("%d,-2,0", free+700000),
+			[]string{"minfree 103240k"}, nil, []string{"SHARED_LATE=1"}, []int{1, 1, 1}, 2},
+		// diablo writes while dexpire compares P.01 and P.02, which are its questions 8 to 10
+		// (P.01, P.02, P.01): the space changes before the 9th, and before the 10th
+		{"pool_written_before", one, zfs, []string{short(free, 3)}, nil, []string{"SHARED_LATE=1", "SHARED_WRITE=9"}, []int{1, 1, 1}, 2},
+		{"pool_written_after", one, zfs, []string{short(free, 3)}, nil, []string{"SHARED_LATE=1", "SHARED_WRITE=10"}, []int{1, 1, 1}, 2},
+		// each spool has its own limit for the common count: 1 directory is enough for
+		// spool 01, 5 in all for spool 02
+		{"pool_two_limits", one[:2], zfs, []string{short(free, 1), short(free, 5)}, nil, []string{"SHARED_LATE=1"}, []int{1, 4}, 2},
+		{"pool_two_file_limits", one[:2], fmt.Sprintf("%d,1000,2", free),
+			[]string{"minfreefiles 1001\nexpiremethod dirsize", "minfreefiles 1009\nexpiremethod dirsize"}, nil, nil, []int{1, 4}, 2},
+		// P.03 has a quota and is short of 2 below it: counted for itself
+		{"pool_quota", []string{"0,512,-1", "0,512,-1", fmt.Sprintf("0,512,%d", 10<<20)}, zfs,
+			[]string{short(free, 3), short(free, 3), short(10<<20, 2)}, nil, []string{"SHARED_LATE=1"}, []int{2, 1, 2}, 2},
+		// the free files are not known (btrfs)
+		{"pool_no_files", one, fmt.Sprintf("%d,-1,0", free), []string{short(free, 3)}, nil, []string{"SHARED_LATE=1"}, []int{1, 1, 1}, 2},
+		// two disks, each short of 3: with other numbers, with the same free space only, both
+		// full without known files (one pass is enough: they are not taken for one)
+		{"disks", two, fmt.Sprintf("%d,1000,2 %d,1000,2", free, free+8192), []string{short(free, 3)}, []string{"-O1"}, nil, []int{3, 3}, 1},
+		{"disks_same_space", two, fmt.Sprintf("%d,1000,2 %d,1001,2", free, free), []string{short(free, 3)}, []string{"-O1"}, nil, []int{3, 3}, 1},
+		{"disks_full_no_files", two, "0,-1,0 0,-1,0", []string{short(0, 3)}, []string{"-O1"}, nil, []int{3, 3}, 1},
+		// two disks with the same numbers by chance are taken for one: the first pass frees
+		// too little, the next ones the rest, and not more
+		{"disks_same_numbers", two, fmt.Sprintf("%d,1000,2 %d,1000,2", free, free), []string{short(free, 3)}, nil, nil, []int{3, 3}, 3},
+		{"disks_same_numbers_late", two, fmt.Sprintf("%d,1000,2 %d,1000,2", free, free), []string{short(free, 3)}, nil, []string{"SHARED_LATE=1"}, []int{3, 3}, 3},
+		{"disks_same_numbers_dirsize", two, fmt.Sprintf("%d,1000,2 %d,1000,2", free, free), []string{short(free, 3) + "\nexpiremethod dirsize"}, nil, nil, []int{3, 3}, 3},
+		{"disks_same_numbers_one_pass", two, fmt.Sprintf("%d,1000,2 %d,1000,2", free, free), []string{short(free, 3)}, []string{"-O1"}, nil, []int{2, 1}, 1},
+		// the same with free files: a directory of disk 0 frees 100, 2 are enough for spool 01;
+		// one of disk 1 frees 1, too few for spool 02. That must not cost spool 01 more
+		{"disks_same_numbers_files", two, fmt.Sprintf("%d,1000,100 %d,1000,1", free, free),
+			[]string{"minfreefiles 1150", "minfreefiles 2000"}, nil, nil, []int{2, 5}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().Unix() / 60
+			var names, sets []string
+			spooldirs := strings.Contains(tc.limits[0], "spooldirs")
+			ctl, meta := "", ""
+			for i, set := range tc.sets {
+				name := fmt.Sprintf("P.%02d", i+1)
+				if spooldirs {
+					name = fmt.Sprintf("P.01/N.%02d", i)
+				}
+				names = append(names, name)
+				if strings.Count(set, ",") == 2 {
+					set += fmt.Sprintf(",%d", i)
+				}
+				sets = append(sets, name+","+set)
+				if !spooldirs || i == 0 {
+					ctl += fmt.Sprintf("spool %02d\n    %s\nend\n", i+1, strings.ReplaceAll(tc.limits[min(i, len(tc.limits)-1)], "\n", "\n    "))
+					meta += fmt.Sprintf("    spool %02d\n", i+1)
+				}
+			}
+			var home string
+			dirOf := func(set, n int) string { // the n-th oldest directory of a set
+				age := int64(1000 - 10*(n*len(names)+set))
+				return filepath.Join(home, names[set], fmt.Sprintf("D.%08x", now-age))
+			}
+			s := NewSite(t, SiteOptions{
+				NoStart:  true,
+				SpoolCtl: ctl + "metaspool m\n" + meta + "end\nexpire * m\n",
+				Setup: func(tb testing.TB, s *Site) {
+					home = filepath.Join(s.Dir, "spool", "news")
+					for set := range names {
+						for n := range dirs {
+							d := dirOf(set, n)
+							if err := os.MkdirAll(d, 0o755); err != nil {
+								tb.Fatal(err)
+							}
+							if err := os.WriteFile(filepath.Join(d, "B.0001"), make([]byte, dir), 0o644); err != nil {
+								tb.Fatal(err)
+							}
+						}
+					}
+				},
+			})
+			mark := filepath.Join(t.TempDir(), "asked")
+			args := append([]string{"-a", "-h0", "-v"}, tc.args...)
+			base := s.Env
+			s.Env = append(slices.Clone(base), lockFaultEnv(so), "SHARED_HOME="+home, "SHARED_SETS="+strings.Join(sets, " "),
+				"SHARED_POOLS="+tc.pools, fmt.Sprintf("SHARED_DIRS=%d", dirs), "SHARED_MARK="+mark)
+			s.Env = append(s.Env, tc.env...)
+			out, err := s.TryRun("dexpire", args...)
+			s.Env = base
+			if err != nil {
+				t.Errorf("dexpire %q: %v", args, err)
+			}
+			b, _ := os.ReadFile(mark)
+			for _, name := range names {
+				for _, call := range []string{"stat ", "statfs "} {
+					if !strings.Contains(string(b), call+name+"\n") {
+						t.Fatalf("the shim was never asked for %s%s:\n%s", call, name, out)
+					}
+				}
+			}
+			if strings.HasPrefix(tc.name, "pool_written") {
+				var asked []string
+				for _, l := range strings.Split(string(b), "\n") {
+					if name, ok := strings.CutPrefix(l, "statfs P."); ok {
+						asked = append(asked, name)
+					}
+				}
+				if got := strings.Join(asked[:min(10, len(asked))], " "); !strings.HasSuffix(got, " 02 02 01 02 01") {
+					t.Errorf("the first 10 questions for the free space: %s, want 02 02 01 02 01 at the end", got)
+				}
+			}
+			for set, name := range names {
+				gone := 0
+				for n := range dirs {
+					if slices.Contains(tc.args, "-n") {
+						if strings.Contains(out, fmt.Sprintf("    -%s/%s ... done.\n", name, filepath.Base(dirOf(set, n)))) {
+							gone++
+						}
+						if _, err := os.Stat(dirOf(set, n)); err != nil {
+							t.Errorf("-n removed %s", dirOf(set, n))
+						}
+					} else if _, err := os.Stat(dirOf(set, n)); err != nil {
+						if gone != n {
+							t.Errorf("%s is gone, but not one that is older", dirOf(set, n))
+						}
+						gone++
+					}
+				}
+				if gone != tc.want[set] {
+					t.Errorf("%s: %d directories removed, want %d", name, gone, tc.want[set])
+				}
+			}
+			if n := strings.Count(out, "Spool scan pass"); n < tc.passes {
+				t.Errorf("%d passes, want %d or more", n, tc.passes)
+			}
+			if t.Failed() {
+				t.Logf("dexpire %q:\n%s", args, out)
+			}
+		})
+	}
+}

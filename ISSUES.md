@@ -632,7 +632,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-754](#d-754-a-pause-that-still-waits-gets-no-reply-after-a-go) | Low | A pause that still waits gets no reply after a go | open |
 | [D-753](#d-753-dhisexpire-takes-a-page-that-cannot-be-read-for-the-end-of-the-history) | Medium | dhisexpire takes a page that cannot be read for the end of the history | fixed (this PR) |
 | [D-755](#d-755-dexpire-removes-almost-the-whole-spool-on-zfs) | Medium | dexpire removes almost the whole spool on ZFS | fixed (this PR) |
-| [D-756](#d-756-with-several-zfs-datasets-in-one-pool-dexpire-can-remove-more-than-needed) | Low | With several ZFS datasets in one pool dexpire can remove more than needed | open |
+| [D-756](#d-756-with-several-zfs-datasets-in-one-pool-dexpire-can-remove-more-than-needed) | Low | With several ZFS datasets in one pool dexpire can remove more than needed | fixed (this PR) |
 | [D-757](#d-757-a-restarted-realtime-dnewslink-sends-its-queue-file-again) | Medium | A restarted realtime dnewslink sends its queue file again | fixed (this PR) |
 | [D-758](#d-758-dexpireover--r--z-can-leave-an-old-compressed-file-beside-a-new-data-file) | Low | dexpireover -R -z can leave an old compressed file beside a new data file | open |
 | [D-759](#d-759-dexpireover--n-prints-a-wrong-number-of-expired-articles-when-the-index-is-resized) | Low | dexpireover -n prints a wrong number of expired articles when the index is resized | open |
@@ -3802,8 +3802,19 @@ Fixed (this PR): dexpire counts what the removed files took on the disk (`st_blo
 Tests: the case `space_late` in `TestDexpireMinFreeFilesNoInodeCount`.
 
 ### D-756 With several ZFS datasets in one pool dexpire can remove more than needed
-The datasets of a pool share its free space, but dexpire counts it for each of them alone: `findFileSys()` (`util/dexpire.c`) tells file systems apart by `st_dev`, and each dataset has its own. What dexpire removes in one dataset does not count for the next. Triggering input: `dexpire -a` with spool objects or `N.xx` directories on two or more datasets of one pool, each with `minfree` and without a quota. Who: nobody on purpose, the feed fills the disk. Effect: each dataset can give up as much as the whole pool is short of, so with three datasets about three times as much goes as needed. With `expiremethod sync` (the default) and `-s4` it is less, about one directory more for each further dataset; without `-s` each one could go down to its newest directory before D-755. With `dirsize`, `-z` or `maxsize` it is as before, and `-s` does not help. Crash: none. Found in the review of D-755, by reading. Effort: M.
-Plan: count what was removed for all datasets of the pool.
+The datasets of a pool share its free space, but dexpire counted it for each of them alone: `findFileSys()` (`util/dexpire.c`) told file systems apart by `st_dev`, and each dataset has its own. What dexpire removed in one dataset did not count for the next. Triggering input: `dexpire -a` with spool objects or `N.xx` directories on two or more datasets of one pool, each with `minfree` and without a quota. Who: nobody on purpose, the feed fills the disk. Effect: articles are lost earlier than needed. Crash: none. Found in the review of D-755, by reading. Effort: M.
+Measured with real pools at main 31da4dfed, the same on FreeBSD 15.1 and OmniOS r151060. Each dataset had 12 directories of 6 MiB, and the pool was short of 3 directories in all:
+
+| `expiremethod` and options | Removed, 2 datasets | Removed, 3 datasets |
+|---|---|---|
+| `sync` (the default) | 6 | 9 |
+| `sync` with `-s4`, as in the sample `hourly.expire` | 4 | 5 |
+| `dirsize` | 6 | 9 |
+| `dirsize` with `-s4`; `-z`; `maxsize` and `minfree`; one spool with its `N.xx` on the datasets | not run | 9 |
+
+On Linux with OpenZFS 2.4.4 go-while measured 9 for `sync` and 5 with `-s4`, with three datasets. Before D-755 it was 33 there.
+Fixed (this PR): file systems that report the same free space and the same number of free files share one count (`sameFreeSpace()`). What is removed on one of them counts for all, and the oldest directories of all of them go first. Each spool object still has its own `minfree` and `minfreefiles`, and is done when the common count has reached them. A dataset that reports another number, as with a quota or a reservation, is counted for itself as before, so more than needed can still go there. Two disks can have the same numbers by chance. Then a pass frees too little, and the next one, which asks the disks again, goes on; with `-O1` that is the next run. Where the number of free files is not known (btrfs), the free space must be the same to the byte and not 0.
+Tests: `TestDexpireSharedFreeSpace` (`tests/e2e/dexpire_shared_space_test.go`).
 
 ### D-757 A restarted realtime dnewslink sends its queue file again
 A realtime dnewslink (`-r`) keeps its place in the queue file only in memory. `readline()` (`util/dnewslink.c:4595` at main 26e26b7c3) of the next one begins at the first line. When it is started before dspoolout has rotated the file, it sends every article again that is in the file. A peer with a history refuses them. dreaderd has none, and stores all of them a second time when it gives its own article numbers.
