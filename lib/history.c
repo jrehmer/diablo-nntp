@@ -874,7 +874,7 @@ readRecord(History *h, HistIndex index)
     unsigned char buf[sizeof(History)];
     off_t off = recordOffset(index);
 
-    if (off < 0 || pread(HFd, buf, RecSize, off) != RecSize)
+    if (off < 0 || HistoryReadAt(HFd, buf, RecSize, off) < 0)
 	return(-1);
     HistoryDecode(h, buf, HHead.version);
     return(0);

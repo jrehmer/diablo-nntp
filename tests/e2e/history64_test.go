@@ -353,3 +353,30 @@ func TestHistory64LongChain(t *testing.T) {
 		t.Error("trace omitted the oldest entry")
 	}
 }
+
+// A short read of the first link does not mean the entry is gone.
+func TestHistoryRecordShortRead(t *testing.T) {
+	so := preloadShim(t, "shortrecord", withMark(shortReadSource))
+	for _, tc := range []struct {
+		width string
+		slot  int
+	}{{"32", 4}, {"64", 8}} {
+		t.Run(tc.width, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"historyindex": tc.width}})
+			hist := tableHistory(t, s)
+			first := 16 + (256<<10)*tc.slot + tc.slot + 24 // after the dummy
+			mark := filepath.Join(t.TempDir(), "mark")
+			s.Env = append(s.Env, lockFaultEnv(so), "SHIM_MARK="+mark, fmt.Sprintf("SHORT_RECORD=%d", first))
+			r := tableRecords[0]
+			if exp, ok := histExp(t, s, hist, r.id); !ok || exp != 100 {
+				t.Errorf("short lookup: found=%t exp=%d", ok, exp)
+			}
+			if out, stderr, err := runWithStdin(s, dumpLine(r.h1, r.h2), "diload", hist); err != nil || !strings.Contains(out, "0/1 entries loaded") {
+				t.Errorf("duplicate: %v %s %s", err, out, stderr)
+			}
+			if n := len(shimMarked(mark, "short record")); n != 2 {
+				t.Fatalf("short reads: got %d, want one per command", n)
+			}
+		})
+	}
+}

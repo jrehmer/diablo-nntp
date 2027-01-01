@@ -107,6 +107,7 @@ sharing: they contain system/process names and test-site log contents.
 | `TestHistory64Publication` | diload, dilookup | D-767: the previous chain stays visible across the 2^32 boundary, even with short slot writes |
 | `TestHistory64LookupLockError` | dhisctl | D-767: a failed shared lock on an unaligned slot is an error, not a miss |
 | `TestHistory64LongChain` | diload, dilookup, didump | D-767: find and reject a duplicate at the end of a 5,003-entry chain |
+| `TestHistoryRecordShortRead` | dilookup, diload | D-767: after a partial record read, find the stored entry and reject a duplicate in both index widths |
 | `TestHistoryFullRefused` | diablo | D-204: after a first article the dhistory is grown (sparse, about 112GB on tmpfs) to 2^32 - 2 records. The article that gets the last record number (2^32 - 2) is stored (235), found (435) and cancelled by `dcancel -h` (its record is found through the hash chain). The next one is refused with 436 twice (not stored, not in the history), the one before is still found, one record is appended, and "dhistory is full" is logged once. Skipped where the file system cannot hold such a sparse file. **Fails** on main: the next article is taken (235) under record number 0 |
 | `TestGeneralLogNotWritable` | diablo | with an unwritable `path_generallog`, diablo reports it and keeps accepting articles instead of crashing |
 | `TestHostCacheLastPeerRemoved` | diablo, dprimehostcache | removing the last `inhost` empties `dhosts.cache`, and the former peer gets a permission denial, not "label missing" |
