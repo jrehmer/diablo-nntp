@@ -35,7 +35,8 @@ func TestCompressedOverviewFullTempKeepsReader(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// the site must stay visible under the new /tmp
-			base, err := os.MkdirTemp(filepath.Dir(bin(t)), "gt-")
+			// one letter: this TMPDIR adds to the build path, and shortDir limits its length
+			base, err := os.MkdirTemp(filepath.Dir(bin(t)), "g")
 			if err != nil {
 				t.Fatal(err)
 			}

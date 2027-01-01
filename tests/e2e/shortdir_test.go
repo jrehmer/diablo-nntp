@@ -21,7 +21,7 @@ func shortDir(tb testing.TB) string {
 	// the programs and Go refuse a path that leaves no octet of sun_path for the final NUL
 	most := len(syscall.RawSockaddrUnix{}.Path) - 1 - len(longestSocket)
 	if n := len(filepath.Clean(os.TempDir())); n > most {
-		tb.Fatalf("TMPDIR has %d octets, at most %d are possible for the sockets of a test site: set a shorter one", n, most)
+		tb.Fatalf("TMPDIR %s has %d octets, at most %d are possible for the sockets of a test site: set a shorter one", os.TempDir(), n, most)
 	}
 	base, err := os.MkdirTemp("", "e2e")
 	if err != nil {
