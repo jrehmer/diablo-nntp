@@ -197,23 +197,53 @@ func TestHistory64DowngradeFull(t *testing.T) {
 	src := strings.ReplaceAll(lseekFailSource, "whence != SEEK_SET", "whence != SEEK_END")
 	src = strings.ReplaceAll(src, "errno = EIO;\n\treturn -1;", "return 16 + 4*262144 + 28LL*4294967295LL;")
 	so := preloadShim(t, "full", src)
-	s := NewSite(t, SiteOptions{NoStart: true, Config: map[string]string{"historyindex": "64"}})
-	hist := tableHistory(t, s)
-	before, err := os.ReadFile(hist)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.WriteFile(t, "narrow.config", s.ReadFile(t, "diablo.config")+"\nhistoryindex 32\n")
-	real, err := filepath.EvalSymlinks(hist)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, in, out, done := histCmd(t, s, []string{lockFaultEnv(so), "LSEEKFAIL=" + real + ".new"}, "dhisexpire", "-a", "-C", filepath.Join(s.Dir, "narrow.config"), hist)
-	in.Close()
-	if err := <-done; err == nil || !strings.Contains(out.String(), "HistoryAdd: write failed") {
-		t.Fatalf("expected full destination: %v %s", err, out)
-	}
-	if after, err := os.ReadFile(hist); err != nil || !bytes.Equal(before, after) || fileExists(hist+".new") {
-		t.Fatalf("failed conversion left a different history or a partial copy: %v", err)
+	for _, method := range []string{"hash", "siphash"} {
+		t.Run(method, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{Config: map[string]string{"historyindex": "64", "msgidhash": method}})
+			hist := filepath.Join(s.Dir, "dhistory")
+			p := s.Peer(t)
+			send := func() string {
+				t.Helper()
+				id := msgID(t)
+				if code := offer(t, p, id, newArticle(id, "e2e.test", "failed conversion", "body")); code != 235 {
+					t.Fatalf("IHAVE %s: %d", id, code)
+				}
+				return id
+			}
+			old := send()
+			info, err := os.Stat(hist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(hist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.WriteFile(t, "narrow.config", s.ReadFile(t, "diablo.config")+"\nhistoryindex 32\n")
+			real, err := filepath.EvalSymlinks(hist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, in, out, done := histCmd(t, s, []string{lockFaultEnv(so), "LSEEKFAIL=" + real + ".new"}, "dhisexpire", "-a", "-C", filepath.Join(s.Dir, "narrow.config"), hist)
+			in.Close()
+			if err := <-done; err == nil || !strings.Contains(out.String(), "HistoryAdd: write failed") {
+				t.Fatalf("expected full destination: %v %s", err, out)
+			}
+			if after, err := os.ReadFile(hist); err != nil || !bytes.Equal(before, after) || fileExists(hist+".new") {
+				t.Fatalf("failed conversion left a different history or a partial copy: %v", err)
+			}
+			now, err := os.Stat(hist)
+			if err != nil || !os.SameFile(info, now) {
+				t.Fatalf("history replaced: %v", err)
+			}
+			p.ExpectCmd(435, "IHAVE %s", old)
+			fresh := send()
+			p.ExpectCmd(205, "QUIT")
+			for _, id := range []string{old, fresh} {
+				if _, ok := histExp(t, s, hist, id); !ok {
+					t.Fatalf("missing %s after failed conversion", id)
+				}
+			}
+		})
 	}
 }

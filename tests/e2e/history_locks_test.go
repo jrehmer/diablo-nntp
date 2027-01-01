@@ -226,13 +226,28 @@ func TestHistoryAddDuringDhisexpire(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		start, n int64
+		convert  bool
 	}{
-		{"append", 4, 4},
-		{"chain", 0, 0},
+		{"append", 4, 4, false},
+		{"chain", 0, 0, false},
+		{"convert-append", 4, 4, true},
+		{"convert-chain", 0, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := NewSite(t, SiteOptions{NoStart: true})
 			hist := newHistory(t, s)
+			expire := []string{"-a", hist}
+			want := histMagic(t, hist)
+			if tc.convert {
+				width := "64"
+				if want == 0xa1b2c3d6 {
+					width, want = "32", 0xa1b2c3d4
+				} else {
+					want = 0xa1b2c3d6
+				}
+				s.WriteFile(t, "switch.config", s.ReadFile(t, "diablo.config")+"\nhistoryindex "+width+"\n")
+				expire = append([]string{"-C", filepath.Join(s.Dir, "switch.config")}, expire...)
+			}
 			release := holdHistLock(t, hist, tc.start, tc.n)
 			defer release()
 
@@ -244,7 +259,7 @@ func TestHistoryAddDuringDhisexpire(t *testing.T) {
 				t.Fatalf("diload did not wait for the test's lock: %v\n%s", err, out.String())
 			}
 
-			xcmd, xin, xout, xdone := histCmd(t, s, nil, "dhisexpire", "-a", hist)
+			xcmd, xin, xout, xdone := histCmd(t, s, nil, "dhisexpire", expire...)
 			xin.Close()
 			// main finishes at once; the fix waits for diload's chain lock
 			_ = waitLockWaiter(xcmd.Process.Pid, xdone)
@@ -256,6 +271,9 @@ func TestHistoryAddDuringDhisexpire(t *testing.T) {
 			}
 			if err := <-xdone; err != nil {
 				t.Fatalf("dhisexpire -a: %v\n%s", err, xout.String())
+			}
+			if got := histMagic(t, hist); got != want {
+				t.Fatalf("magic %#x, want %#x", got, want)
 			}
 			if _, found := histExp(t, s, hist, "02345678.09abcdef"); !found {
 				t.Errorf("the record added during dhisexpire is not in the new history\ndiload:\n%s\ndhisexpire:\n%s",
