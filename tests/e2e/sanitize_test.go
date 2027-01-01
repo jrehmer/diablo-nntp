@@ -47,7 +47,8 @@ var sanRun *sanitizeRun
 
 // asanBuild reports whether DIABLO_BIN is an AddressSanitizer build. Resident sizes say
 // little there: ASan keeps freed memory in quarantine instead of reusing it, so a check
-// that wants the resident size flat is left out (the rest of its test still runs).
+// that wants the resident size flat is left out (the rest of its test still runs). It also
+// ignores mlock(), and has a malloc() of its own, as some preloaded test libraries have.
 func asanBuild() bool {
 	bin := os.Getenv(EnvBin)
 	if bin == "" {
