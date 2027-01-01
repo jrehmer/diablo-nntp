@@ -1253,17 +1253,15 @@ cancelXrefCmp(const void *a, const void *b)
  * (WriteOverview(): "<host> <group>:<number> ..."), or, in xref slave mode
  * (readerxrefslavehost), the feed's Xref: header whose numbers it took
  * (AssignArticleNo(); an Xref: of another host is stripped, dreaderd/feed.c
- * ValidXRef()).  Either way the numbers are the reader's own.  An article
- * fed with two Xref: headers is numbered by the last one, so the last one,
- * with its continuation lines, is read.
+ * ValidXRef()).  Either way the numbers are the reader's own.  When more
+ * than one Xref remains, read the last one with its continuation lines.
  *
  * The feed reads the value with zallocStrTrim2(): CR and LF removed, white
  * space trimmed at both ends and after a ','; a NUL ends it.  The same call
  * makes xs_Feed here, so xs_Feed is byte for byte what the feed matched.
- * The feed numbers a group by the first place right after a ' ' that starts
- * with "<group>:", if a positive decimal that fits an article number follows
- * there, ended by a space, a tab or the end; else it gives the group no
- * number.
+ * XrefLocator() takes the first "<group>:" after a space or, if there is
+ * none, the first after a tab.  The feed assigns a number only for a
+ * positive decimal that fits, ended by a space, a tab or the end.
  * xs_Buf is xs_Feed with ' ' and '\t' made NULs: every place the feed can
  * match starts a token here.  cancelXrefFind() counts a group as named by
  * any token starting with "<group>:" (a group name may hold a ':'), so a
@@ -1387,19 +1385,18 @@ cancelXrefDigits(const char *d, artno_t *pnum)
  * cancelXrefFind() - the numbers *xs gives group, into nums (two at most),
  * and how many; -1 if no token starts with "<group>:" (the article is not
  * in that group), 0 if some do but give no number to look up (the group is
- * scanned).  First, in every mode, the number a feed in xref slave mode
- * takes (AssignArticleNo()): at the first token, in place order, that comes
- * right after a ' ' in xs_Feed, the rest after "<group>:" if that is a
- * number cancelXrefDigits() takes.  If it is not, today's feed gave the
+ * scanned).  First, in every mode, try the first "<group>:" after a
+ * space in xs_Feed if present, using the number after the colon if it is
+ * one cancelXrefDigits() takes.  If it is not, today's feed gave the
  * group no number (it dropped the group), but a feed before the Xref number
  * validation took strtoll() of what follows there, 1 if that was below 1,
  * and an article it stored is still in the overview after an upgrade: that
  * number is used instead, so such a copy is still reached by number (a
- * copy the new feed did not store is simply not found there).  Then, if
- * another, the number of the first
- * token that is "<group>:" and digits only (WriteOverview()'s form, the one
- * that counts outside xref slave mode; it tells the right token apart when
- * another group's name starts with "<group>:").  A number is only used once
+ * copy the new feed did not store is simply not found there).  Also try
+ * the first "<group>:" with a valid digits-only number, if different.
+ * This finds a feed's tab-separated entry when none follows a space.
+ * It also finds WriteOverview()'s number when another group's name
+ * starts with "<group>:".  A number is only used once
  * FindCanceledMsgAt() has checked that the record is the article.  Each
  * group of a cancel is looked for once with a loaded Xref, and a token is
  * in the run of as many groups as it has ':' at most; each reading of

@@ -36,7 +36,8 @@ is not verified (exit 2).
 It has 40 or 64 hex digits: a good signature by a version 3 (PGP 2.x) key,
 whose fingerprint has 32, or one made with MD5 (hash algorithm 1 in the
 VALIDSIG line) is refused (exit 2) whatever the verifier, as both are
-insecure; gpgv 1.x still checks them.
+insecure; gpgv 1.x still reads version 3 keys, and before 1.4.20 it accepts
+MD5 too.
 Two signatures in one X-PGP-Sig are refused (exit 3).
 .PP
 Then follows a line for each name a

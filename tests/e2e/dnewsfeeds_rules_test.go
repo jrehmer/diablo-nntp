@@ -8,6 +8,7 @@ package e2e
 import (
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -485,5 +486,155 @@ func TestDnewsfeedsGrouprefSelf(t *testing.T) {
 				t.Errorf("%q logged %d times in %d loads, want %d (once per line):\n%s", c.warning, n, len(c.cases), want, g)
 			}
 		})
+	}
+}
+
+// TestDnewsfeedsGroupdefGlobalSpamalias (D-711): "spamalias" in "groupdef GLOBAL", the form that
+// samples/dnewsfeeds shows, keeps an article with that site or user at the end of its Path from
+// every label, also when the groupdef takes it from another groupdef or stands beside a label
+// GLOBAL. Of two labels GLOBAL only the last one counts, as before. Fails before the fix: the
+// label is fed.
+func TestDnewsfeedsGroupdefGlobalSpamalias(t *testing.T) {
+	const old = "label GLOBAL\n    spamalias old.example\nend\n"
+	for _, c := range []struct{ name, global string }{
+		{"groupdef", "groupdef GLOBAL\n    spamalias spam.example\nend\n"},
+		{"groupref in the groupdef", "groupdef SPAM\n    spamalias spam.example\nend\ngroupdef GLOBAL\n    groupref SPAM\nend\n"},
+		{"below label GLOBAL", GlobalLabel + "groupdef GLOBAL\n    spamalias spam.example\nend\n"},
+		{"above label GLOBAL", "groupdef GLOBAL\n    spamalias spam.example\nend\n" + GlobalLabel},
+		{"below two labels GLOBAL", old + GlobalLabel + "groupdef GLOBAL\n    spamalias spam.example\nend\n"},
+		{"two labels GLOBAL", old + "label GLOBAL\n    spamalias spam.example\nend\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: c.global + outLabel("out", "    addgroup *\n")})
+			if got := matched(t, s, "e2e.test", 100, "a!spam.example!x"); len(got) != 0 {
+				t.Errorf("Path through spam.example: matched %v, want none", got)
+			}
+			for _, path := range []string{"a!good.example!x", "a!old.example!x"} {
+				if got := matched(t, s, "e2e.test", 100, path); !slices.Equal(got, []string{"out"}) {
+					t.Errorf("Path %s: matched %v, want [out]", path, got)
+				}
+			}
+		})
+	}
+}
+
+// TestDnewsfeedsArttypesLines (D-712): a second "arttypes" line of a label or groupdef adds to the
+// first one, as if both were one list. Fails before the fix: the second line is dropped.
+func TestDnewsfeedsArttypesLines(t *testing.T) {
+	const two, not = "    arttypes binary\n    arttypes control\n", "    arttypes all\n    arttypes !control\n"
+	for _, c := range []struct {
+		name, opts, defs string
+		want             map[string]bool // arttype: fed
+	}{
+		{"adds", two, "", map[string]bool{"binary": true, "control": true, "default": false}},
+		{"takes away", not, "", map[string]bool{"binary": true, "control": false, "default": true}},
+		{"in a groupdef", "    groupref T\n", "groupdef T\n" + two + "end\n", map[string]bool{"binary": true, "control": true, "default": false}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: GlobalLabel + c.defs + outLabel("out", "    addgroup *\n"+c.opts)})
+			for typ, want := range c.want {
+				out := s.Run(t, "dfeedtest", "-n", "e2e.test", "-t", typ)
+				if got := strings.Contains(out, "Matched: out"); got != want {
+					t.Errorf("-t %s: fed %v, want %v\n%s", typ, got, want, out)
+				}
+			}
+		})
+	}
+}
+
+// TestFeederNoPrecomReject (D-713): a second connection that offers a Message-ID which the first
+// one is about to send is told to try later (431), also with "noprecomreject" in the label, or
+// there or in its groupdef over "precomreject" in GLOBAL; "precomreject" refuses it (438). Fails
+// before the fix: "noprecomreject" refuses it too.
+func TestFeederNoPrecomReject(t *testing.T) {
+	const yes = "label GLOBAL\n    precomreject\nend\n"
+	for _, c := range []struct {
+		name, global, opts, defs string
+		want                     int
+	}{
+		{"not set", GlobalLabel, "", "", 431},
+		{"precomreject", GlobalLabel, "    precomreject\n", "", 438},
+		{"noprecomreject", GlobalLabel, "    noprecomreject\n", "", 431},
+		{"over GLOBAL", yes, "    noprecomreject\n", "", 431},
+		{"in GLOBAL", yes, "", "", 438},
+		{"in a groupdef over GLOBAL", yes, "    groupref N\n", "groupdef N\n    noprecomreject\nend\n", 431},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := NewSite(t, SiteOptions{Newsfeeds: c.global + c.defs +
+				"label peer\n    inhost " + PeerIP + "\n    alias e2e.peer\n    addgroup *\n" + c.opts + "end\n"})
+			id := msgID(t)
+			p, q := s.Peer(t), s.Peer(t)
+			p.ExpectCmd(238, "CHECK %s", id)
+			q.ExpectCmd(c.want, "CHECK %s", id)
+			p.ExpectCmd(205, "QUIT")
+			q.ExpectCmd(205, "QUIT")
+		})
+	}
+}
+
+// TestDfeedtestMessageIDAndPath (D-714): dfeedtest matches a hashfeed label by the Message-ID of
+// -M or of the article of -a, and the alias and maxpath of a label by the Path of that article.
+// Fails before the fix: hashfeed takes an empty Message-ID, and the Path is the number of its
+// elements.
+func TestDfeedtestMessageIDAndPath(t *testing.T) {
+	mode := hashfeedModes[0]
+	s := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: GlobalLabel +
+		outLabel("one", "    addgroup *\n    hashfeed 1/2\n") + outLabel("two", "    addgroup *\n    hashfeed 2/2\n") +
+		outLabel("short", "    addgroup *\n    maxpath 2\n")})
+	spam := NewSite(t, SiteOptions{NoStart: true, Newsfeeds: "label GLOBAL\n    spamalias spam.example\nend\n" + outLabel("out", "    addgroup *\n")})
+	article := func(s *Site, path, id, eol string) []string {
+		t.Helper()
+		cmd := exec.Command(filepath.Join(s.Bin, "dfeedtest"), "-a")
+		cmd.Dir = s.Dir
+		cmd.Env = append(os.Environ(), s.Env...)
+		cmd.Stdin = strings.NewReader(strings.Join([]string{"Path: " + strings.ReplaceAll(path, "\n", eol), "Newsgroups: e2e.test", "Message-ID: " + id, "", "body", ""}, eol))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("dfeedtest -a: %v\n%s", err, out)
+		}
+		var labels []string
+		for _, l := range strings.Split(string(out), "\n") {
+			if v, ok := strings.CutPrefix(l, "Matched: "); ok {
+				labels = append(labels, v)
+			}
+		}
+		slices.Sort(labels)
+		return labels
+	}
+	for i, id := range mode.messageIDs(2) {
+		bucket := []string{"one", "two"}[i]
+		out := s.Run(t, "dfeedtest", "-n", "e2e.test", "-M", id)
+		if other := []string{"two", "one"}[i]; !strings.Contains(out, "Matched: "+bucket+"\n") || strings.Contains(out, "Matched: "+other+"\n") {
+			t.Errorf("-M %s: want %s and not %s\n%s", id, bucket, other, out)
+		}
+		for _, eol := range []string{"\n", "\r\n"} {
+			for path, want := range map[string][]string{
+				"a!not-for-mail":         {bucket, "short"},
+				"a!b!not-for-mail":       {bucket},
+				"e2e.short!not-for-mail": {bucket},
+				"a ! not-for-mail":       {bucket, "short"},
+				"a!\n not-for-mail":      {bucket, "short"},
+				"a!b\n !not-for-mail":    {bucket},
+				"a\n\tb\n not-for-mail":  {bucket},
+				"e2e.short\n !x":         {bucket},
+			} {
+				slices.Sort(want)
+				if got := article(s, path, id, eol); !slices.Equal(got, want) {
+					t.Errorf("-a, Path %q, %s, line end %q: matched %v, want %v", path, id, eol, got, want)
+				}
+			}
+			// diablo keeps the first 16383 bytes of a Path: the alias of a label just inside, and one byte past it
+			head := strings.Repeat(strings.Repeat("a!", 100)+"\n ", 81)
+			for path, want := range map[string]int{head + strings.Repeat("a!", 88): 0, head + strings.Repeat("a!", 87) + "aa!": 1} {
+				if got := article(s, path+"e2e."+bucket, id, eol); len(got) != want {
+					t.Errorf("-a, Path cut at 16383 bytes, line end %q: matched %v, want %d", eol, got, want)
+				}
+			}
+			for path, want := range map[string]int{"a!good.example!x": 1, "a!spam.example !x": 0, "a\n spam.example\n !x": 0} {
+				if got := article(spam, path, id, eol); len(got) != want {
+					t.Errorf("-a, Path %q, line end %q, spamalias spam.example: matched %v, want %d", path, eol, got, want)
+				}
+			}
+		}
 	}
 }

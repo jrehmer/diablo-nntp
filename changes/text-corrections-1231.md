@@ -1,0 +1,3 @@
+- The default of `hsize` is 16 million entries (64 MB), and a slot of `hiscachesize` takes 24 bytes on a 64-bit system. The sample and the manual pages now say so (D-688).
+- `samples/dreader.access`: of several matching lines with an `auth`, the last one that accepts the login applies, not the first. dreaderd did not change (D-413).
+- `README.PGP`: how to see that a hierarchy has a PGP 2.x key, which a current GnuPG cannot use (D-375).

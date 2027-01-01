@@ -209,6 +209,25 @@ main(void)
     PCPid = 1000004;
     r = PreCommit("<c@x>", PC_PRECOMM);
     printf("delcomm clears our own entry: %s\n", r == 0 ? "yes" : "no");
+
+    /*
+     * D-737: a DELCOMM frees no entry of another process: its precommit, and
+     * where the cache keeps postcommits too, one of an article in the history.
+     */
+    PCPid = 1000005;
+    (void)PreCommit("<d@x>", PC_PRECOMM);
+    PCPid = 1000006;
+    (void)PreCommit("<d@x>", PC_DELCOMM);
+    r = PreCommit("<d@x>", PC_PRECOMM);
+    printf("other process kept: %s\n", r == -2 ? "yes" : "no");
+#if DO_PCOMMIT_POSTCACHE
+    (void)PreCommit("<d@x>", PC_POSTCOMM);
+    (void)PreCommit("<d@x>", PC_DELCOMM);
+    r = PreCommit("<d@x>", PC_PRECOMM);
+    printf("postcommit kept: %s\n", r == -1 ? "yes" : "no");
+#else
+    printf("postcommit kept: yes\n");
+#endif
     return 0;
 }
 `
@@ -235,5 +254,11 @@ func TestPrecommitDelcommLeavesOtherSlot(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "delcomm clears our own entry: yes") {
 		t.Errorf("the DELCOMM left our own precommit entry, so another process's CHECK is refused:\n%s", out)
+	}
+	if !strings.Contains(string(out), "other process kept: yes") {
+		t.Errorf("the DELCOMM freed the reservation of another process:\n%s", out)
+	}
+	if !strings.Contains(string(out), "postcommit kept: yes") {
+		t.Errorf("the DELCOMM removed the postcommit entry of an article in the history:\n%s", out)
 	}
 }
