@@ -187,6 +187,24 @@ func TestPgpverifyExitStatusDecides(t *testing.T) {
 	})
 }
 
+// TestPgpverifyTempWriteFails (D-780): the temporary files of pgpverify cannot be written, here for
+// a file-size limit, as on a full disk: exit status 2 and the reason, not "bad signature".
+func TestPgpverifyTempWriteFails(t *testing.T) {
+	gpgv := pgpvGoodsigGpgv(t, t.TempDir(), 1) // as gpgv answers to an empty file
+	cmd := exec.Command("/bin/sh", "-c", `trap '' XFSZ; ulimit -f 0 || exit 99; exec "$0" "$1"`, filepath.Join(bin(t), "pgpverify"), gpgv)
+	tmp := t.TempDir()
+	cmd.Env = append(os.Environ(), pgpverifyConfig(t), "TMPDIR="+tmp)
+	cmd.Stdin = bytes.NewReader(pgpGoodArt)
+	out, err := cmd.CombinedOutput()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 2 || !strings.Contains(string(out), "cannot write") {
+		t.Errorf("%v, want exit status 2 and the reason\n%s", err, out)
+	}
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+		t.Errorf("files left: %v", left)
+	}
+}
+
 // TestPgpverifySigchldIgnored: pgpverify started with SIGCHLD ignored (through a C wrapper the
 // test compiles, which sets SIG_IGN and execs it) gets gpgv's exit status, as when it is started
 // with the default handling. A stand-in gpgv prints a GOODSIG line for e2e-key and exits 0 or 1.

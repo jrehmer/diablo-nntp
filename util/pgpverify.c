@@ -519,6 +519,20 @@ PutStripped(FILE *fo, const char *text)
     }
 }
 
+/* Close a temporary file.  Returns 0, with a message, when it could not be
+ * written in full: the verifier would call the signature bad. */
+static int
+CloseTemp(FILE *fo, const char *file)
+{
+    int failed = ferror(fo);
+
+    if (fclose(fo) != 0)
+	failed = 1;
+    if (failed)
+	fprintf(stderr, "pgpverify: cannot write %s: %s\n", file, strerror(errno));
+    return(!failed);
+}
+
 /* Read one physical status line, draining it before reporting an overlong or
  * NUL-containing line.  A fragment must never be parsed as another record. */
 static int
@@ -611,7 +625,12 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
     }
     fprintf(fo, "\n");
     PutStripped(fo, Body);	/* including its final newline, as signed */
-    fclose(fo);
+    if (!CloseTemp(fo, msgfile)) {
+	close(sfd);
+	unlink(msgfile);
+	unlink(sigfile);
+	return(2);
+    }
 
     /*
      * ASCII-armored signature
@@ -634,7 +653,11 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
     if (name > signature && name[-1] != '\n')
 	fputc('\n', fo);
     fprintf(fo, "-----END PGP SIGNATURE-----\n");
-    fclose(fo);
+    if (!CloseTemp(fo, sigfile)) {
+	unlink(msgfile);
+	unlink(sigfile);
+	return(2);
+    }
 
     /*
      * gpgv --status-fd 1 [--keyring K] sigfile msgfile
