@@ -72,6 +72,10 @@ msgidhash unchanged and run dhisexpire with
 .BR \-a .
 If more than 4,294,967,294 records would remain in a 32-bit history,
 the rebuild fails and the old history stays in place.
+Before you install an older version, remove the historyindex line from
+diablo.config: older programs do not start with it.
+Going back to 32 can fail while a very busy feed is connected; the old
+history then stays in use.  Run it again with less traffic.
 .PP
 Note that if the ``-a'' option is not used, the new history file
 could become stale immediately and should not be used if the
