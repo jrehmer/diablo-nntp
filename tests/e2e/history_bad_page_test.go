@@ -90,7 +90,7 @@ func TestHistoryBadPage(t *testing.T) {
 		{"dspoolrefeed, once", true, []string{"dspoolrefeed", "dhistory"}, "dspoolrefeed: 3 history entries", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := NewSite(t, SiteOptions{NoStart: true})
+			s := NewSite(t, SiteOptions{Config: map[string]string{"historyindex": "32"}, NoStart: true})
 			hist := tableHistory(t, s)
 			// an empty directory in the spool: dexpire leaves the records of a
 			// spool object without any directory as they are (D-675)
@@ -151,7 +151,7 @@ func TestHistoryBadPage(t *testing.T) {
 		})
 	}
 	t.Run("refeed queue after a short read", func(t *testing.T) {
-		s := NewSite(t, SiteOptions{Newsfeeds: OutNewsfeeds})
+		s := NewSite(t, SiteOptions{Config: map[string]string{"historyindex": "32"}, Newsfeeds: OutNewsfeeds})
 		s.Inject(t, "e2e.test", 3)
 		want := s.waitQueue(t, OutLabel, 3)
 		st, err := os.Stat(filepath.Join(s.Dir, "dhistory"))

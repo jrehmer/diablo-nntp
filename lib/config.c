@@ -123,6 +123,7 @@ initDOpts(void)
     DOpts.ReaderGroupHashMethod.gh_dirtype = HASHGRP_DIR_BIT;
     DOpts.ReaderGroupHashMethod.gh_dirlvl = 1;
     DOpts.ReaderGroupHashMethod.gh_dirinfo[0] = 2;
+    DOpts.History64 = 0;
     DOpts.HashSize = 16 * 1024 * 1024;
     DOpts.FeederBufferSize = 1;
     DOpts.FeederMaxArtSize = 10000000;
@@ -342,6 +343,10 @@ LoadDiabloConfig(int ac, char **av)
 		    optErr = SetGroupHashMethod(opt, &DOpts.ReaderGroupHashMethod);
 		    if (optErr != 0)
 			logit(LOG_CRIT, "Illegal reader group hash: %s", opt);
+		} else if (strcasecmp(cmd, "historyindex") == 0) {
+		    optErr = strcmp(opt, "32") && strcmp(opt, "64");
+		    if (!optErr)
+			DOpts.History64 = !strcmp(opt, "64");
 		} else if (strcasecmp(cmd, "hsize") == 0) {
 		    uint32 n = bsizetol(opt);
 
@@ -1099,6 +1104,8 @@ dumpConfigFeeder(FILE *fo, char *cmd)
     }
     if (cmd == NULL || strcasecmp(cmd, "msgidhash") == 0)
 	fprintf(fo, "*msgidhash: %s\n", MsgIdHashName(DOpts.MsgIdHashMethod));
+    if (cmd == NULL || strcasecmp(cmd, "historyindex") == 0)
+	fprintf(fo, "*historyindex: %d\n", DOpts.History64 ? 64 : 32);
     if (cmd == NULL || strcasecmp(cmd, "hsize") == 0)
 	fprintf(fo, "*hsize: %d\n", DOpts.HashSize);
     if (cmd == NULL || strcasecmp(cmd, "feederactive") == 0)

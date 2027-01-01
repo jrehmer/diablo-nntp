@@ -268,6 +268,7 @@ typedef struct BindList {
 struct DiabloOpts {
     int HashMethod;
     uint32 HashSize;
+    int History64;		/* create a version 4 history */
     int FeederXRefSlave;
     int FeederXRefSync;
     int FeederActiveEnabled;
@@ -371,13 +372,14 @@ typedef struct HistHead {
     uint16	version;	/* version of history file	*/
     uint16	henSize;	/* size of history entry	*/
     uint16	headSize;	/* size of history header	*/
-    uint16	msgidHash;	/* version 3: MSGIDHASH_* of the entries */
+    uint16	msgidHash;	/* version 3 and later: MSGIDHASH_* of the entries */
 } HistHead;
 
 #define HMAGIC		((uint32)0xA1B2C3D4)	/* versions 1 and 2 */
 #define HMAGIC3		((uint32)0xA1B2C3D5)	/* version 3 (msgidhash siphash) */
-#define HMAGIC_OK(m)	((m) == HMAGIC || (m) == HMAGIC3)
-#define HLIVEMAGIC(hh)	(((hh)->version >= 3) ? HMAGIC3 : HMAGIC)
+#define HMAGIC4		((uint32)0xA1B2C3D6)	/* 64-bit record numbers */
+#define HMAGIC_OK(m)	((m) == HMAGIC || (m) == HMAGIC3 || (m) == HMAGIC4)
+#define HLIVEMAGIC(hh)	((hh)->version == 4 ? HMAGIC4 : (hh)->version >= 3 ? HMAGIC3 : HMAGIC)
 #define HDEADMAGIC	((uint32)0xDEADF5E6)
 #define HDEADLOCK	8	/* dhisexpire locks bytes 8-11 while it is dead */
 #define HUPDLOCK	12	/* bytes 12-15: HistoryLockUpdates() */
@@ -393,7 +395,7 @@ typedef struct HistHead {
  * not read (the header's padding until then).  The field takes no room:
  * sizeof(HistHead) stays 16.
  */
-#define HVERSION	3
+#define HVERSION	4
 #define HVERSION_HASH	2	/* the version written for msgidhash hash */
 
 /*
@@ -476,7 +478,12 @@ typedef struct CacheHitEntry {
  *  h.iter == -1 for rejected articles
  */
 
-typedef uint32  HistIndex;
+/* Only the link and the hash slots grew in version 4. In memory use
+ * the wide form for every version. Sizes here are in bytes on disk. */
+typedef unsigned long long HistIndex;
+#define HistSlotSize(v)	((v) == 4 ? 8U : 4U)
+#define HistRecSize(v)	(24U + HistSlotSize(v))
+#define HistExpOffset(v) (offsetof(History, exp) - (sizeof(History) - HistRecSize(v)))
 
 typedef struct History {
     HistIndex 	next;		/* next link			*/

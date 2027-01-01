@@ -198,6 +198,9 @@ func holdHistLock(t *testing.T, hist string, start, n int64) (release func()) {
 		}
 		start = int64(binary.NativeEndian.Uint16(hh[12:])) // headSize
 		n = int64(binary.NativeEndian.Uint32(hh[4:])) * 4  // hashSize entries
+		if binary.NativeEndian.Uint16(hh[8:]) == 4 {
+			n *= 2
+		}
 	}
 	lk := syscall.Flock_t{Type: syscall.F_WRLCK, Whence: 0, Start: start, Len: n}
 	if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lk); err != nil {
@@ -628,7 +631,7 @@ func setMagic(t *testing.T, f *os.File, magic uint32) {
 // (dilookup exits at once on a dead history, writers wait for the lock and
 // never see the history come back) and on e3f746a (writers spin).
 func TestHistoryFirstOpenOfDeadHistory(t *testing.T) {
-	const hmagic, hdead, bad = 0xA1B2C3D4, 0xDEADF5E6, 0x12345678
+	const hdead, bad = 0xDEADF5E6, 0x12345678
 	for _, tool := range []string{"diload", "dhisctl", "dilookup"} {
 		for _, magic := range []uint32{hdead, bad} {
 			name := tool + "/dead"
@@ -638,6 +641,7 @@ func TestHistoryFirstOpenOfDeadHistory(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				s := NewSite(t, SiteOptions{NoStart: true})
 				hist := newHistory(t, s)
+				hmagic := histMagic(t, hist)
 				f, err := os.OpenFile(hist, os.O_RDWR, 0)
 				if err != nil {
 					t.Fatal(err)

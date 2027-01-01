@@ -1344,7 +1344,7 @@ DoArticle(History *h, const char *id, char *nglist, char *dist,
 	    ++LoadCount;
 	} else if (r == 0) {
 	    if (UnExpireOpt) {
-		uint32 pos;
+		HistIndex pos;
 
 		/* wait for a dhisexpire here, not with an old copy of the record */
 		if (ForReal && HistoryLockUpdates() < 0) {
@@ -1353,9 +1353,9 @@ DoArticle(History *h, const char *id, char *nglist, char *dist,
 		}
 		pos = HistoryPosLookupByHash(h->hv, &htmp);
 		htmp.exp &= ~EXPF_EXPIRED;
-		if (pos != -1 && ForReal && htmp.iter == h->iter &&
+		if (pos != (HistIndex)-1 && ForReal && htmp.iter == h->iter &&
 					htmp.boffset == h->boffset &&
-					HistoryStoreExp(&htmp, (HistIndex)pos) < 0) {
+					HistoryStoreExp(&htmp, pos) < 0) {
 		    fprintf(stderr, "Unable to update the history entry for %s: %s\n",
 						id, strerror(errno));
 		    exit(1);

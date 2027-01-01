@@ -32,7 +32,7 @@ int DeadWait = 60;	/* -w: seconds to wait for writers once dead */
 int HupIgnored = 0;	/* SIGHUP was ignored at the start (nohup) */
 
 void DoUnDead(int fd);
-void DoExpire(int fd, int hsize, int rsize);
+void DoExpire(int fd, uint32 hsize, int rsize);
 int ServerCmd(char *cmd);
 void Fail(char *fname, char *errmsg);
 void OpenBackup(void);
@@ -310,8 +310,8 @@ main(int ac, char **av)
 {
     int fd;
     int i;
-    int hsize = 1024 * 1024;
-    int rsize = sizeof(History);
+    uint32 hsize = 1024 * 1024;
+    int rsize;
     struct stat st;
     struct sigaction sa;
 
@@ -468,9 +468,9 @@ main(int ac, char **av)
 	 * A damaged header must not make the record size 0 (division by
 	 * zero below) or smaller than a record (reads past each one).
 	 */
-	if (hh.henSize < sizeof(History) || hh.henSize > 4096) {
+	if (hh.henSize < HistRecSize(hh.version) || hh.henSize > 4096) {
 	    fprintf(stderr, "Corrupted history file - record size %d (expected %d)\n",
-		(int)hh.henSize, (int)sizeof(History));
+		(int)hh.henSize, (int)HistRecSize(hh.version));
 	    exit(1);
 	}
 	rsize = hh.henSize;
@@ -481,7 +481,7 @@ main(int ac, char **av)
 	lseek(fd, hh.headSize, 0);
 
 	if (!QuietOpt)
-	    printf("Hash table has %d entries, record size %d\n",
+	    printf("Hash table has %u entries, record size %d\n",
 	    hsize,
 	    rsize
 	);
@@ -534,7 +534,7 @@ DoUnDead(int fd)
 }
 
 void
-DoExpire(int fd, int hsize, int rsize)
+DoExpire(int fd, uint32 hsize, int rsize)
 {
     char *hbuf;
     int hlen = rsize * 4096;
@@ -542,15 +542,11 @@ DoExpire(int fd, int hsize, int rsize)
     int rememberMins = DOpts.RememberSecs / 60;
     uint32 gmt = time(NULL) / 60;
     off_t seekpos = 0;
-    uint32 totalentries = 0;
-    uint32 okcount = 0;
-    uint32 count = 0;
-    uint32 failed = 0;
-    uint32 ExpireDropCount = 0;
-    uint32 ExpireKeepCount = 0;
-    uint32 MaxAgeCount = 0;
+    HistIndex totalentries, okcount = 0, count = 0, failed = 0;
+    HistIndex ExpireDropCount = 0, ExpireKeepCount = 0, MaxAgeCount = 0;
+    off_t table = (off_t)hsize * HistSlotSize(HistoryVersion);
     int r;
-    History *h;
+    History entry, *h = &entry;
     struct stat newSt = { 0 };
     int finished = 0;
     int synced = 0;
@@ -565,10 +561,7 @@ DoExpire(int fd, int hsize, int rsize)
 	exit(1);
     }
 
-    if (HistoryVersion > 1)
-	seekpos = lseek(fd, hsize * sizeof(HistIndex) + rsize, 1);
-    else
-	seekpos = lseek(fd, hsize * sizeof(HistIndex), 1);
+    seekpos = lseek(fd, table + rsize, SEEK_CUR);
 
     {
 	struct stat st;
@@ -577,9 +570,9 @@ DoExpire(int fd, int hsize, int rsize)
 	    fprintf(stderr, "Unable to fstat history: %s\n", strerror(errno));
 	    exit(1);
 	}
-	totalentries = (uint32)(((off_t)st.st_size - seekpos) / rsize);
+	totalentries = (st.st_size - seekpos) / rsize;
 	if (!QuietOpt)
-	    printf("History entries start at offset %lld, %d records\n",
+	    printf("History entries start at offset %lld, %llu records\n",
 				(long long)seekpos, totalentries);
     }
 
@@ -737,7 +730,7 @@ DoExpire(int fd, int hsize, int rsize)
 		 */
 		nrsignal(SIGALRM, sigWait);
 		alarm(DeadWait);
-		r = rflock(fd, HeadSize, (off_t)hsize * sizeof(HistIndex),
+		r = rflock(fd, HeadSize, table,
 						XLOCK_EX|XLOCK_INTR);
 		alarm(0);
 		nrsignal(SIGALRM, SIG_IGN);
@@ -750,7 +743,7 @@ DoExpire(int fd, int hsize, int rsize)
 		    logit(LOG_ERR, "dhisexpire: %s", emsg);
 		    Fail(NewFileName, emsg);
 		}
-		if (rflock(fd, HeadSize, (off_t)hsize * sizeof(HistIndex),
+		if (rflock(fd, HeadSize, table,
 							XLOCK_UN) < 0)
 		    Fail(NewFileName, "Unable to unlock the history hash chains");
 		if (lseek(fd, seekpos, SEEK_SET) == -1)
@@ -808,11 +801,11 @@ DoExpire(int fd, int hsize, int rsize)
 	    if (count++ > totalentries)
 		totalentries = count;
 	    if (ShowProgress && ((count % 32768) == 0)) {
-		printf("%u/%u  (%d%%)   \r", count, totalentries,
+		printf("%llu/%llu  (%d%%)   \r", count, totalentries,
 				(int)((double)count * 100 / totalentries));
 	    }
 
-	    h = (History *)(hbuf + i * rsize);
+	    HistoryDecode(h, hbuf + i * rsize, HistoryVersion);
 
 	    /*
 	     * If we specified a maximum age, then deal with it
@@ -849,7 +842,7 @@ DoExpire(int fd, int hsize, int rsize)
     if (DonePause == 3 && ServerCmd("go") == 0)		/* Got signal */
 	Fail(NewFileName, "Unable to resume diablo server");
     if (ShowProgress && totalentries > 0)
-	printf("%u/%u  (%d%%)   \n", count, totalentries,
+	printf("%llu/%llu  (%d%%)   \n", count, totalentries,
 				(int)((double)count * 100 / totalentries));
     if (!QuietOpt) {
 	elapsed = (tend.tv_sec + tend.tv_usec / 1000000.0) -
@@ -857,13 +850,13 @@ DoExpire(int fd, int hsize, int rsize)
 	if (elapsed == 0)
 	    elapsed = 1;
         printf("%.3f seconds\n", elapsed);
-        printf("%u entries processed (%.0f per second)\n",
+        printf("%llu entries processed (%.0f per second)\n",
 					count, (double)count / elapsed);
-        printf("%u entries kept\n", okcount);
-        printf("%u entries failed\n", failed);
-        printf("%u expired entries kept\n", ExpireKeepCount);
-        printf("%u expired entries dropped\n", ExpireDropCount);
-        printf("%u dropped as beyond max age\n", MaxAgeCount);
+        printf("%llu entries kept\n", okcount);
+        printf("%llu entries failed\n", failed);
+        printf("%llu expired entries kept\n", ExpireKeepCount);
+        printf("%llu expired entries dropped\n", ExpireDropCount);
+        printf("%llu dropped as beyond max age\n", MaxAgeCount);
     }
 #ifdef USE_DEADMAGIC
     if (OldStaysDead)
