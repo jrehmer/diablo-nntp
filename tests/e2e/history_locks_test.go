@@ -442,14 +442,28 @@ func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 }
 
 // TestDcancelEntryGoneMeanwhile (D-269): dcancel -s of the last two articles of a spool file waits for the
-// lock that dhisexpire has (the test holds it), and meanwhile the history loses the entry of one of them, as
-// by dhisexpire for an old one. Both articles are removed, and the exit status is 0. Fails when dcancel
+// lock that dhisexpire has. The test holds it, and puts a new history in place that lacks the entry of one of
+// them, as dhisexpire does for an old one. Both articles are removed, and the exit status is 0. Fails when dcancel
 // looks the entry up again after the wait: it left the whole file as it was.
 func TestDcancelEntryGoneMeanwhile(t *testing.T) {
 	s := NewSite(t, SiteOptions{})
 	ids := s.Inject(t, "e2e.test", 3)
 	waitSpoolClosed(t, s)
 	hist := filepath.Join(s.Dir, "dhistory")
+	b, err := os.ReadFile(hist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hist+".n", b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	editRecord(t, s, hist+".n", ids[2], 0) // another hash: no entry for this article
+	// open until the end: a close here would give back the lock of this process
+	old, err := os.OpenFile(hist, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
 	release := holdHistLock(t, hist, 12, 4)
 	defer release()
 	cmd, in, out, done := histCmd(t, s, nil, "dcancel", "-s")
@@ -458,7 +472,10 @@ func TestDcancelEntryGoneMeanwhile(t *testing.T) {
 	if err := waitLockWaiter(cmd.Process.Pid, done); err != nil {
 		t.Errorf("dcancel does not wait: %v", err)
 	}
-	editRecord(t, s, hist, ids[2], 0) // another hash: no entry for this article
+	setMagic(t, old, 0xDEADF5E6)
+	if err := os.Rename(hist+".n", hist); err != nil {
+		t.Fatal(err)
+	}
 	release()
 	if err := <-done; err != nil {
 		t.Errorf("dcancel -s: %v\n%s", err, out.String())
