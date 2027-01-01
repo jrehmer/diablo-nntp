@@ -6,6 +6,8 @@ package e2e
 import (
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -134,56 +136,70 @@ func msgid250Served(t *testing.T, c *client.Conn, num, id string) {
 	}
 }
 
-// TestMessageID250NoCheckOldPeer: dnewslink -I (check off: TAKETHIS without CHECK) and a peer that
-// answers as the feeder of 7.0-REL does for a Message-ID of 250 octets: 438 with the id to CHECK,
-// 501 without it to TAKETHIS. Input: a queue file with an article of 249 octets, one of 250 and a
-// short one, and a second queue file behind it. Expected: CHECK for the one of 250 octets only,
-// TAKETHIS once for each of the others, both queue files done. With a TAKETHIS for the long one
-// the 501 fails the connection, on every run: its line stays, and the second file is not reached.
+// TestMessageID250NoCheckOldPeer: dnewslink -I (check off: TAKETHIS without CHECK). Input: a queue file
+// with an article of 249 octets, one of 250 and a short one, and a second queue file behind it. The
+// article of 250 octets is offered with CHECK, the others are not, and both queue files are done.
+//   - a peer that answers as the feeder of 7.0-REL does for 250 octets, 438 with the id to CHECK and
+//     501 without it to TAKETHIS: each of the others comes once, and the feed log has the refusal of
+//     the CHECK. With a TAKETHIS for the long one the 501 fails the connection, on every run: its
+//     line stays, and the second file is not reached.
+//   - a peer that wants it: all four come once, in the order of the queue. Without the wait for the
+//     reply to the CHECK the short one overtakes it.
 func TestMessageID250NoCheckOldPeer(t *testing.T) {
-	s := NewSite(t, SiteOptions{NoStart: true})
-	dnlSpool(t, s)
-	long := longID(t, 250)
-	others := []string{longID(t, 249), msgID(t), msgID(t)}
-	srv := fakeserver.New(t, fakeserver.Options{Greeting: "200 fake", Handler: fakeserver.LineHandler(
-		func(_ *fakeserver.Conn, line string) ([]string, bool) {
-			cmd, id, _ := strings.Cut(line, " ")
-			switch strings.ToLower(cmd) {
-			case "mode":
-				return []string{"203 stream ok"}, false
-			case "quit":
-				return []string{"205 bye"}, true
-			case "check":
-				if id == long {
-					return []string{"438 " + id + " Bad Message-ID"}, false
-				}
-				return []string{"238 " + id}, false
-			case "takethis":
-				if id == long {
-					return []string{"501 Syntax error: message-id required"}, false
-				}
-				return []string{"239 " + id}, false
+	for _, old := range []bool{true, false} {
+		t.Run(map[bool]string{true: "old peer", false: "wanted"}[old], func(t *testing.T) {
+			s := NewSite(t, SiteOptions{NoStart: true})
+			dnlSpool(t, s)
+			ids := []string{longID(t, 249), longID(t, 250), msgID(t), msgID(t)}
+			long, want := ids[1], ids
+			if old {
+				want = []string{ids[0], ids[2], ids[3]}
 			}
-			return nil, false // a line of an article
-		})})
-	const entry = "D.00000001/B.0001 %s %d,99\n"
-	s.WriteFile(t, "dqueue/out.S00000", fmt.Sprintf(entry+entry+entry, others[0], 0, long, 100, others[1], 200))
-	s.WriteFile(t, "dqueue/out.S00001", fmt.Sprintf(entry, others[2], 300))
-	out, err := s.TryRun("dnewslink", "-I", "-N", "2", "-S", "0", "-b", "out.S%05d", "-h", "127.0.0.1",
-		"-P", strconv.Itoa(srv.Port()), "-t", "20", "-w", "1")
-	t.Logf("dnewslink: err=%v\n%s", err, out)
-	sent := map[string][]string{}
-	for _, l := range srv.Lines() {
-		cmd, id, _ := strings.Cut(l, " ")
-		sent[strings.ToLower(cmd)] = append(sent[strings.ToLower(cmd)], id)
-	}
-	if !slices.Equal(sent["check"], []string{long}) || !slices.Equal(sent["takethis"], others) {
-		t.Errorf("CHECK for %q, want only %q; TAKETHIS for %q, want %q", sent["check"], long, sent["takethis"], others)
-	}
-	for _, id := range append(others, long) {
-		if f := outqFilesWith(t, s, id); f != nil {
-			t.Errorf("%s is still in the queue files %q", id, f)
-		}
+			srv := fakeserver.New(t, fakeserver.Options{Greeting: "200 fake", Handler: fakeserver.LineHandler(
+				func(_ *fakeserver.Conn, line string) ([]string, bool) {
+					cmd, id, _ := strings.Cut(line, " ")
+					switch strings.ToLower(cmd) {
+					case "mode":
+						return []string{"203 stream ok"}, false
+					case "quit":
+						return []string{"205 bye"}, true
+					case "check":
+						if id == long && old {
+							return []string{"438 " + id + " Bad Message-ID"}, false
+						}
+						return []string{"238 " + id}, false
+					case "takethis":
+						if id == long && old {
+							return []string{"501 Syntax error: message-id required"}, false
+						}
+						return []string{"239 " + id}, false
+					}
+					return nil, false // a line of an article
+				})})
+			const entry = "D.00000001/B.0001 %s %d,99\n"
+			s.WriteFile(t, "dqueue/out.S00000", fmt.Sprintf(entry+entry+entry, ids[0], 0, long, 100, ids[2], 200))
+			s.WriteFile(t, "dqueue/out.S00001", fmt.Sprintf(entry, ids[3], 300))
+			out, err := s.TryRun("dnewslink", "-I", "-Aall", "-N", "2", "-S", "0", "-b", "out.S%05d", "-h", "127.0.0.1",
+				"-P", strconv.Itoa(srv.Port()), "-t", "20", "-w", "1")
+			t.Logf("dnewslink: err=%v\n%s", err, out)
+			sent := map[string][]string{}
+			for _, l := range srv.Lines() {
+				cmd, id, _ := strings.Cut(l, " ")
+				sent[strings.ToLower(cmd)] = append(sent[strings.ToLower(cmd)], id)
+			}
+			if !slices.Equal(sent["check"], []string{long}) || !slices.Equal(sent["takethis"], want) {
+				t.Errorf("CHECK for %q, want only %q; TAKETHIS for %q, want %q", sent["check"], long, sent["takethis"], want)
+			}
+			for _, id := range ids {
+				if f := outqFilesWith(t, s, id); f != nil {
+					t.Errorf("%s is still in the queue files %q", id, f)
+				}
+			}
+			log, err := os.ReadFile(filepath.Join(s.Dir, "log", "feedlog.127.0.0.1"))
+			if err != nil || old && !strings.Contains(string(log), long+" refused stream 438 ") {
+				t.Errorf("feed log: %v, want the refusal of the CHECK:\n%s", err, log)
+			}
+		})
 	}
 }
 
