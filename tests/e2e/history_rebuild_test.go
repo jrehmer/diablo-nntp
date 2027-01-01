@@ -775,12 +775,13 @@ func rebuildLongerRest(a [][]byte) []rebuildPiece {
 	return []rebuildPiece{{a[0], 0}, {a[1], 1}, {a[2][len(a[1]):], -1}}
 }
 
-// spoolReadShim builds spoolReadSource with its own malloc() and free(). AddressSanitizer replaces
-// these two as well, and a program with both ends with a segmentation fault at its start.
+// spoolReadShim builds spoolReadSource, for an AddressSanitizer build with NO_GUARD: a program with
+// the malloc() of both ends with a segmentation fault at its start, and AddressSanitizer itself
+// finds a read past the end of a buffer.
 func spoolReadShim(t *testing.T) string {
 	t.Helper()
 	if asanBuild() {
-		t.Skip("AddressSanitizer build: the injector has its own malloc()")
+		return preloadShim(t, "spoolread", withMark("#define NO_GUARD\n"+spoolReadSource))
 	}
 	return preloadShim(t, "spoolread", withMark(spoolReadSource))
 }
@@ -994,7 +995,7 @@ func TestHistoryRebuildReadsInsideFile(t *testing.T) {
 				t.Fatalf("setup: the file has %d bytes, not whole pages", n)
 			}
 			stdout, stderr, exit := rebuildRun(t, s, s.Dir, "-Q", "-a")
-			if c.oldFmt && len(shimMarked(mark, "guard page behind ")) == 0 {
+			if c.oldFmt && !asanBuild() && len(shimMarked(mark, "guard page behind ")) == 0 {
 				t.Fatalf("setup: no page that cannot be read was put behind %s", rel)
 			}
 			if exit != 0 {

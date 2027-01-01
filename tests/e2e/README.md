@@ -714,7 +714,7 @@ sharing: they contain system/process names and test-site log contents.
 | `TestDiabloCtlZeroWaitAllowsOneStatusRequest` | diablo-ctl | A zero wait accepts a prompt reply and limits a stalled probe. |
 | `TestDiabloCtlZeroWaitDoesNotRetryHungStartup` | diablo-ctl | Check once before launch and once after launch with no retry. |
 | `TestDiabloCtlZeroStopWaitWithoutPIDDoesNotHideRunningDaemon` | diablo-ctl | A live reply still counts when the stop wait is zero. |
-| `TestDlockhistoryUsesStoredMethod` | dlockhistory | Linux checks locked memory with both history methods and a whole-file control. |
+| `TestDlockhistoryUsesStoredMethod` | dlockhistory | Linux checks locked memory with both history methods and a whole-file control (skipped in an ASan build). |
 | `TestDlockhistoryDoesNotCreateHistory` | dlockhistory | A missing history at startup or between replacements is never created. |
 | `TestDlockhistorySleepOption`, `TestDspaminfoClearNeedsCache` | dlockhistory, dspaminfo | `dlockhistory -f -s 1` keeps running; `dspaminfo -c 0` without `-B`/`-N` is refused. **Fail** on main before this fix: dlockhistory crashes (SIGSEGV), dspaminfo selects both caches |
 | `TestDlockhistoryAllGrows` | dlockhistory | `-a` keeps a growing file locked: a small append changes nothing, growth by 1/64 locks the larger file before the old lock is dropped, a replaced file is locked anew. **Fails** on main before this fix: the whole file was unlocked and locked again after every size change (and nothing was printed) |
@@ -1784,7 +1784,7 @@ an earlier plain build at the same `DIABLO_BIN`. The programs run slower, so a t
 that measures time can fail where the plain build passes. ASan keeps freed
 memory in quarantine instead of reusing it, so on an `address` build the checks
 that want a resident size to stay flat are left out (`asanBuild`); the rest of
-those tests runs. ASan sees overflows between allocations, not inside one of
+those tests runs. `TestDlockhistoryUsesStoredMethod` is skipped, as ASan ignores `mlock()`. ASan sees overflows between allocations, not inside one of
 Diablo's own memory pools (`lib/zalloc.c`).
 
 ### One distro container, locally
