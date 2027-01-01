@@ -456,7 +456,8 @@
     An article with a Supersedes header is always accepted and stored,
     whatever readercanlock is set to.  The article it replaces is removed
     only if a cancel of that article would be allowed: the dcontrol.ctl
-    'cancel' rule must match the From of the new article, and readercanlock
+    'cancel' rule must match the sender of the new article (the address in
+    Sender, or in From when there is no Sender), and readercanlock
     checks the Cancel-Key of the new article against the Cancel-Lock of the
     old one.  So under require-auth an old article without a Cancel-Lock
     (most articles from other sites) stays, next to its replacement; under
