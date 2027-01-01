@@ -216,7 +216,7 @@ void ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs);
 void ExpireBySpool(Group *group, int fd, OverHead *oh);
 void ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs);
 int RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldDataEntries, int newDataEntries, int *fdl);
-int rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverArt *oa, OverArt *ob, const char *dirPath, int oldDataEntriesMask, int newDataEntriesMask, artno_t artNo);
+int rewriteDataFile(Group *group, const char *cacheBase, off_t cacheSize, const OverArt *oa, OverArt *ob, const char *dirPath, int oldDataEntriesMask, int newDataEntriesMask, artno_t artNo);
 int ResizeGroup(Group *group, int fd, OverHead *oh, int maxArts, int OldDataEntries, int *fdl, int *rewriteFd);
 static int rangeHasRecords(const OverArt *oa, long long n, artno_t base, int entries, artno_t startNo, artno_t endNo);
 static int rangeHasData(const OverArt *oa, long long n, artno_t base, int entries, artno_t startNo, artno_t endNo);
@@ -4112,8 +4112,7 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
     int ok = 1;
     char ovPath1[PATH_MAX];
     char ovPath2[PATH_MAX];
-    int tmpfd;
-    unsigned char *zmap, *tmpmap, *zpos;
+    unsigned char *zmap, *zpos;
     size_t hl;
     unsigned long zlen;
     z_stream z;
@@ -4239,7 +4238,7 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 
     {
 	const char *cacheBase = NULL;
-	int cacheSize = 0;
+	off_t cacheSize = 0;
 	artno_t cacheArtBase = -1;
 	ReceiptScan scan = RECEIPT_SCAN(group, oh);
 
@@ -4288,11 +4287,10 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 		    printf("Opening: %s\n", path);
 		/*
 		 * A source that is there but cannot be read (open, stat,
-		 * map or unpack fails, /tmp full included) stops the
-		 * group, like a failure to write: its records would be
-		 * left out and the original removed.  Only a data. file
-		 * that does not exist (ENOENT, plain and .gz) is a range
-		 * without data.
+		 * map or unpack fails) stops the group, like a failure to
+		 * write: its records would be left out and the original
+		 * removed.  Only a data. file that does not exist (ENOENT,
+		 * plain and .gz) is a range without data.
 		 */
 		cfd = dataOpen(path);
 		if (cfd < 0 && errno != ENOENT) {
@@ -4301,6 +4299,10 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 		} else if (cfd >= 0) {
 		    if (fstat(cfd, &st) != 0) {
 			printf("Unable to stat %s: %s\n", path, strerror(errno));
+			ok = 0;
+		    } else if ((off_t)(size_t)st.st_size != st.st_size) {
+			/* over 4 GB on a 32-bit system */
+			printf("%s is too large to map\n", path);
 			ok = 0;
 		    } else if (st.st_size > 0) {
 			cacheBase = xmap(NULL, st.st_size, PROT_READ, MAP_SHARED, cfd, 0);
@@ -4319,100 +4321,73 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 					group->gr_Iter,
 					&DOpts.ReaderGroupHashMethod));
 		    if ((cfd = dataOpen(path)) >= 0) {
-			/* Atomic creation prevents the tmpnam/open race. */
-			char tmpfile[] = "/tmp/diablo-over-XXXXXX";
-			tmpfd = mkstemp(tmpfile);
+			st.st_size = 0;
+			fstat(cfd, &st);
 
-			if (! (tmpfd < 0)) {
-			    st.st_size = 0;
-			    fstat(cfd, &st);
+			zmap = xmap(NULL, st.st_size, PROT_READ, MAP_SHARED, cfd, 0);
+			if (! zmap) {
+			    printf("Unable to xmap for gzcat %s: %s\n",
+				path, strerror(errno));
+			    ok = 0;
+			} else {
+			    zpos = zmap + (st.st_size >= 18 ? st.st_size - 4 : 0);
+			    zlen = st.st_size < 18 ? 0 :
+				   (((unsigned)zpos[0] & 0xff) |
+				   ((unsigned)zpos[1] & 0xff) << 8 |
+				   ((unsigned)zpos[2] & 0xff) << 16 |
+				   ((unsigned)zpos[3] & 0xff) << 24);
 
-			    zmap = xmap(NULL, st.st_size, PROT_READ, MAP_SHARED, cfd, 0);
-			    if (! zmap) {
-		    		printf("Unable to xmap for gzcat %s: %s\n",
-					path, strerror(errno));
-				close(tmpfd);
+			    if (zlen == 0 && gzEmpty(zmap, st.st_size) &&
+				!rangeHasData(oaBase, n, cacheArtBase,
+				    oldDataEntries, startNo, endNo)) {
+				/*
+				 * an empty data file, gzipped, for a range
+				 * whose records have no data (trackonly)
+				 */
+			    } else if (zlen == 0 || zlen > (64 * 1048576)) {
+				printf("Bad zlen %d for gzcat %s\n",
+					    (int)zlen, path);
 				ok = 0;
 			    } else {
-				zpos = zmap + (st.st_size >= 18 ? st.st_size - 4 : 0);
-				zlen = st.st_size < 18 ? 0 :
-				       (((unsigned)zpos[0] & 0xff) |
-				       ((unsigned)zpos[1] & 0xff) << 8 |
-				       ((unsigned)zpos[2] & 0xff) << 16 |
-				       ((unsigned)zpos[3] & 0xff) << 24);
+				/* in memory: a full /tmp would end the run with SIGBUS */
+				void *mem = mmap(NULL, zlen, PROT_READ|PROT_WRITE,
+						MAP_ANON|MAP_PRIVATE, -1, 0);
 
-				if (zlen == 0 && gzEmpty(zmap, st.st_size) &&
-				    !rangeHasData(oaBase, n, cacheArtBase,
-					oldDataEntries, startNo, endNo)) {
-				    /*
-				     * an empty data file, gzipped, for a range
-				     * whose records have no data (trackonly)
-				     */
-				    xunmap((void *)zmap, st.st_size);
-				    close(tmpfd);
-				} else if (zlen == 0 || zlen > (64 * 1048576)) {
-				    printf("Bad zlen %d for gzcat %s\n",
-						(int)zlen, path);
-				    xunmap((void *)zmap, st.st_size);
-				    close(tmpfd);
+				if (mem == (void *)-1) {
+				    printf("No memory to unpack %s: %s\n", path, strerror(errno));
 				    ok = 0;
 				} else {
-				    /* a mapping past the end of the file would fault */
-				    if (ftruncate(tmpfd, zlen) < 0)
-					tmpmap = NULL;
-				    else
-					tmpmap = xmap(NULL, zlen, PROT_READ|PROT_WRITE, MAP_SHARED, tmpfd, 0);
-				    if (! tmpmap) {
-					printf("Unable to xmap for gztmp %s: %s\n", tmpfile, strerror(errno));
-					xunmap((void *)zmap, st.st_size);
-					close(tmpfd);
-					ok = 0;
+				    // handle gzip headers
+				    hl = gzHeaderLen(zmap, st.st_size);
+				    bzero(&z, sizeof(z));
+				    if (hl == 0) {
+					z.msg = "bad gzip header";
+					code = Z_DATA_ERROR;
 				    } else {
-					// handle gzip headers
-					hl = gzHeaderLen(zmap, st.st_size);
-					bzero(&z, sizeof(z));
-					if (hl == 0) {
-					    z.msg = "bad gzip header";
-					    code = Z_DATA_ERROR;
-					} else {
 					// begin uncompress
 					z.next_in = zmap + hl;
 					z.avail_in = st.st_size - hl;
 
-					z.next_out = tmpmap;
+					z.next_out = mem;
 					z.avail_out = zlen;
 
 					inflateInit2(&z, -MAX_WBITS);
 					code = inflate(&z, Z_FINISH);
 					inflateEnd(&z);
-					}
+				    }
 
-					if (code != Z_STREAM_END) {
-					    printf("inflate error (%i) for gzcat %s: %s\n",
-					     	code, path, z.msg);
-					    xunmap((void *)zmap, st.st_size);
-					    xunmap((void *)tmpmap, zlen);
-					    close(tmpfd);
-					    ok = 0;
-					} else {
-					    xunmap((void *)zmap, st.st_size);
-
-					    cacheBase = (char *)tmpmap;
-					    cacheSize = zlen;
-					    /* The mapping survives closing the descriptor. */
-					    close(tmpfd);
-					}
+				    if (code != Z_STREAM_END) {
+					printf("inflate error (%i) for gzcat %s: %s\n",
+						code, path, z.msg);
+					xunmap(mem, zlen);
+					ok = 0;
+				    } else {
+					cacheBase = mem;
+					cacheSize = zlen;
 				    }
 				}
 			    }
-			    if (unlink(tmpfile) < 0) {
-				printf("Unable to remove gztmp %s: %s\n",
-					tmpfile, strerror(errno));
-			    }
-			} else {
-			    printf("Unable to open/create gztmp %s: %s\n",
-				tmpfile, strerror(errno));
-			    ok = 0;
+			    xunmap((void *)zmap, st.st_size);
 			}
 		    } else if (errno != ENOENT) {
 			printf("Unable to open %s: %s\n", path, strerror(errno));
@@ -4717,7 +4692,7 @@ rangeHasRecords(const OverArt *oa, long long n, artno_t base, int entries, artno
  */
 
 int
-rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverArt *oa, OverArt *ob, const char *dirPath, int oldDataEntriesMask, int newDataEntriesMask, artno_t artNo)
+rewriteDataFile(Group *group, const char *cacheBase, off_t cacheSize, const OverArt *oa, OverArt *ob, const char *dirPath, int oldDataEntriesMask, int newDataEntriesMask, artno_t artNo)
 {
     artno_t oldArtBase, newArtBase;
     static FileCacheList *fc = NULL;
@@ -4794,13 +4769,28 @@ rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverAr
 	fc->fc_Fd >= 0 && 
 	oa->oa_SeekPos >= 0 &&
 	oa->oa_Bytes > 0 &&
-	oa->oa_SeekPos + oa->oa_Bytes < cacheSize &&
-	cacheBase[oa->oa_SeekPos + oa->oa_Bytes] == 0 && 	  /* guard */
+	(off_t)oa->oa_SeekPos + oa->oa_Bytes < cacheSize &&
+	cacheBase[(off_t)oa->oa_SeekPos + oa->oa_Bytes] == 0 && 	  /* guard */
 	(oa->oa_SeekPos == 0 || cacheBase[oa->oa_SeekPos-1] == 0) /* guard */
 
     ) {
+	off_t pos = lseek(fc->fc_Fd, 0L, 1);
+
+	if (pos < 0) {
+	    printf("Unable to seek in the new data file of %s: %s\n",
+				group->gr_GroupName, strerror(errno));
+	    failed = 1;
+	    return(-1);
+	}
+	/* the index has 32 bits for the place in the file (D-251) */
+	if (pos + oa->oa_Bytes >= 0x7FFFFFFF) {
+	    printf("the new data file of %s would reach 2 GB: use a smaller 'e' in dexpire.ctl\n",
+							group->gr_GroupName);
+	    failed = 1;
+	    return(-1);
+	}
 	*ob = *oa;
-	ob->oa_SeekPos = lseek(fc->fc_Fd, 0L, 1);
+	ob->oa_SeekPos = pos;
 	if (write(fc->fc_Fd, cacheBase + oa->oa_SeekPos, oa->oa_Bytes + 1) != oa->oa_Bytes + 1) {
 	    lseek(fc->fc_Fd, ob->oa_SeekPos, 0);
 	    if (ftruncate(fc->fc_Fd, ob->oa_SeekPos) < 0)
@@ -4826,7 +4816,7 @@ rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverAr
 	    ((cacheBase == NULL) ? "source-missing" :
 	    (fc->fc_Fd < 0) ? "dest-failure" :
 	    (oa->oa_Bytes <= 0) ? "source-bounds1" :
-	    (oa->oa_SeekPos + oa->oa_Bytes >= cacheSize) ? "source-bounds2" :
+	    ((off_t)oa->oa_SeekPos + oa->oa_Bytes >= cacheSize) ? "source-bounds2" :
 	    "source-corrupt")
 	);
 	ob->oa_ArtNo = -2;
@@ -4839,7 +4829,7 @@ rewriteDataFile(Group *group, const char *cacheBase, int cacheSize, const OverAr
 	    ((cacheBase == NULL) ? "source-missing" :
 	    (fc->fc_Fd < 0) ? "dest-failure" :
 	    (oa->oa_Bytes <= 0) ? "source-bounds1" :
-	    (oa->oa_SeekPos + oa->oa_Bytes >= cacheSize) ? "source-bounds2" :
+	    ((off_t)oa->oa_SeekPos + oa->oa_Bytes >= cacheSize) ? "source-bounds2" :
 	    "source-corrupt")
 	);
     }
