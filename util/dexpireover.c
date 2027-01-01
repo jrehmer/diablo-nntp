@@ -245,6 +245,13 @@ static int dataFileStale(Group *group, artno_t artBase, const char *path,
 static void removeStaleDataFile(Group *group, artno_t artBase, const char *path);
 static int gzNameTaken(Group *group, const char *path, artno_t artBase, int hier, char *why, size_t whySize);
 
+/* The names of a directory: readNames(). */
+typedef struct DirName {
+    struct DirName *next;
+    char d_name[1];
+} DirName;
+
+static DirName *readNames(DIR *dir, const char *path);
 static void reportLeftOut(void);
 static void leaveOut(Group *group);
 static int lockIndexAlone(Group *group, int fd);
@@ -289,6 +296,9 @@ static int LeftOutPipe[2];	/* -p: the workers tell the master */
 char *Wild;
 bucket_t *dexpover_msgid_hash;
 static int GroupHomeFd = AT_FDCWD;
+static DIR *HomeDir;		/* the group home, */
+static DirName *HomeNames;	/* and its names, read before -p forks */
+static int DirFailed = 0;	/* directories not read to the end */
 static int TempLockFd = -1;
 int ParallelIdx = 0;
 int ActiveCTS0 = 0;		/* time of the dactive.kp scan */
@@ -468,6 +478,13 @@ main(int ac, char **av)
 
     if (UseExpireFromFile)
 	ReadDExpOverList();
+
+    /*
+     * Worker 0 of -p renames files at the top of the group home (D-338)
+     * while the others look for their directories there: one list for all.
+     */
+    HomeDir = opendir(PatExpand(GroupHomePat));
+    HomeNames = readNames(HomeDir, PatExpand(GroupHomePat));
 
     /*
      * fork off parallel copies of dexpireover at this point
@@ -725,7 +742,7 @@ main(int ac, char **av)
 	write(LeftOutPipe[1], &LeftOut, sizeof(LeftOut)) == sizeof(LeftOut))
 	LeftOut = 0;
     reportLeftOut();
-    return((CompressFailed || RewriteFailed || LeftOut) ? 1 : 0);
+    return((CompressFailed || RewriteFailed || LeftOut || DirFailed) ? 1 : 0);
 }
 
 static void
@@ -1298,10 +1315,53 @@ EntryIsLink(const char *name)
     return(lstat(name, &lst) == 0 && S_ISLNK(lst.st_mode));
 }
 
+/*
+ * readNames() - all names in the directory path, which dir reads.  The loops
+ * below work on this list and not on readdir(): meanwhile new files are
+ * renamed into the directory, and on tmpfs of NetBSD readdir() then ended
+ * early, so that groups were left out, or gave the same groups again and
+ * again (D-764).  dir is NULL when opendir() failed.  After an error the run
+ * goes on with the names it has, and its exit status is 1.
+ */
+static DirName *
+readNames(DIR *dir, const char *path)
+{
+    DirName *names = NULL;
+    DirName **end = &names;
+    den_t *den;
+
+    while (dir != NULL && (errno = 0, den = readdir(dir)) != NULL) {
+	size_t len = strlen(den->d_name);
+
+	if ((*end = malloc(sizeof(DirName) + len)) == NULL) {
+	    fprintf(stderr, "Out of memory for the names of a directory\n");
+	    exit(1);
+	}
+	memcpy((*end)->d_name, den->d_name, len + 1);
+	(*end)->next = NULL;
+	end = &(*end)->next;
+    }
+    if (errno != 0 && errno != ENOENT) {	/* ENOENT: removed meanwhile */
+	fprintf(stderr, "Unable to read all of directory %s: %s\n", path, strerror(errno));
+	++DirFailed;
+    }
+    return(names);
+}
+
+static void
+freeNames(DirName *names)
+{
+    DirName *next;
+
+    for (; names != NULL; names = next) {
+	next = names->next;
+	free(names);
+    }
+}
+
 void
 ScanDirectories(void)
 {
-    DIR *dir;
     int level = 0;
     DirFrame home;
     struct stat hst;
@@ -1323,13 +1383,13 @@ ScanDirectories(void)
     home.df_Dev = hst.st_dev;
     home.df_Ino = hst.st_ino;
     home.df_Up = NULL;
-    if ((dir = opendir(".")) != NULL) {
-	den_t *den;
+    if (HomeDir != NULL) {
+	DirName *den;
 	struct stat st;
 	DirFrame top;
 
-	GroupHomeFd = dirfd(dir);
-	while ((den = readdir(dir)) != NULL) {
+	GroupHomeFd = dirfd(HomeDir);
+	for (den = HomeNames; den != NULL; den = den->next) {
 	    /*
 	     * The first character of a layout directory is alphanumeric,
 	     * but for md5-64 "\N" it can also be '+' or '-' (the base64
@@ -1403,7 +1463,8 @@ ScanDirectories(void)
 		scanDirectory(PatExpand(GroupHomePat), den->d_name, &level, signDir, &top);
 	    }
 	}
-	closedir(dir);
+	freeNames(HomeNames);
+	closedir(HomeDir);
     }
 
     /*
@@ -1542,14 +1603,15 @@ static void
 scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 								int top)
 {
-    DIR *dir2;
+    DIR *dir2 = opendir(".");
+    DirName *names = readNames(dir2, path);
 
-    if ((dir2 = opendir(".")) != NULL) {
-	den_t *den2;
+    if (dir2 != NULL) {
+	DirName *den2;
 	struct stat st;
 	DirFrame sub;
 
-	while ((den2 = readdir(dir2)) != NULL) {
+	for (den2 = names; den2 != NULL; den2 = den2->next) {
 	    if (strcmp(den2->d_name, ".") == 0 || strcmp(den2->d_name, "..") == 0)
 		continue;
 	    if (top && !hierName(den2->d_name))
@@ -1578,8 +1640,10 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 	    if (MustExit)
 		exit(1);
 	}
+	freeNames(names);
 	rewinddir(dir2);
-	while ((den2 = readdir(dir2)) != NULL) {
+	names = readNames(dir2, path);
+	for (den2 = names; den2 != NULL; den2 = den2->next) {
 	    const char *temp = den2->d_name;
 	    const char *live;
 	    char expanded[HIER_FILE_NAME_MAX + 2];
@@ -1660,6 +1724,7 @@ scanFiles(const char *path, int *level, int noLinks, const DirFrame *dirs,
 	    if (MustExit)
 		exit(1);
 	}
+	freeNames(names);
 	closedir(dir2);
     }
 }

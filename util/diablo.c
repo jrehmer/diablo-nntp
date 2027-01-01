@@ -1987,6 +1987,11 @@ DoPipe(int fd)
 		WritePath(npath);
 		WriteArtLog(npath, bytes, artType, nglist);
 	    }
+	} else if (strcmp(s1, "TESTED") == 0) {
+	    char *n = strtok(NULL, "\t\n");
+
+	    if (n != NULL)
+		TtlStats.ArtsTested += strtod(n, NULL);
 	} else if (strncmp(s1, "FLUSH", 5) == 0) {
 	    flushFeeds(0);
 	}
@@ -2579,7 +2584,6 @@ DoSession(int fd, int count)
 	    const char *msgid = MsgId(msgarg, &msgidbuf);
 	    int pre = 0;
 
-	    TtlStats.ArtsTested += 1.0;
 	    DoArtStats(STATS_OFFERED, STATS_IHAVE, 0);
 
 	    /*
@@ -2702,7 +2706,6 @@ DoSession(int fd, int count)
 	    const char *msgid = MsgId(msgarg, &msgidbuf);
 	    int pre = 0;
 
-	    TtlStats.ArtsTested += 1.0;
 	    DoArtStats(STATS_OFFERED, STATS_CHECK, 0);
 
 	    /*
@@ -2790,7 +2793,6 @@ DoSession(int fd, int count)
 		alreadyResponded = 1;
 	    }
 	    if (!alreadyResponded) {
-		TtlStats.ArtsTested += 1.0;
 		DoArtStats(0, STATS_TAKETHIS, 0);
 		if (ArtHashIsFiltered(msgid)) {
 		    LogIncoming("%s - %s %s", HLabel, msgid, "IFILTER");
@@ -5531,6 +5533,15 @@ LogSession(void)
     time_t t = time(NULL);
     int32 dt = t - SessionMark;
     int32 nuse;
+    int tested = Stats.RecStats.Stats[STATS_IHAVE] +
+		    Stats.RecStats.Stats[STATS_CHECK] +
+		    Stats.RecStats.Stats[STATS_TAKETHIS];
+
+    /* the total is kept and printed by the master, not by this child */
+    if (FeedFo != NULL && tested > 0) {
+	fprintf(FeedFo, "TESTED\t%d\n", tested);
+	fflush(FeedFo);
+    }
 
     nuse = Stats.RecStats.Stats[STATS_CHECK] +
 					Stats.RecStats.Stats[STATS_IHAVE];
@@ -5586,7 +5597,7 @@ LogSession(void)
 		HAddr
     );
     if (Stats.RecStats.Stats[STATS_REJECTED] > 0)
-	logit(LOG_INFO, "%-20s rejstats rej=%d failsafe=%d misshdrs=%d tooold=%d grpfilt=%d intspamfilt=%d extspamfilt=%d incfilter=%d nospool=%d ioerr=%d notinactv=%d pathtab=%d ngtab=%d posdup=%d hdrerr=%d toosmall=%d incompl=%d nul=%d nobytes=%d proto=%d msgidmis=%d nohdrend=%d bighdr=%d barecr=%d err=%d addr=%s",
+	logit(LOG_INFO, "%-20s rejstats rej=%d failsafe=%d misshdrs=%d tooold=%d grpfilt=%d intspamfilt=%d extspamfilt=%d incfilter=%d nospool=%d ioerr=%d notinactv=%d pathtab=%d ngtab=%d posdup=%d hdrerr=%d toosmall=%d incompl=%d nul=%d nobytes=%d proto=%d msgidmis=%d nohdrend=%d bighdr=%d barecr=%d err=%d toobig=%d addr=%s",
 	HName,
 	Stats.RecStats.Stats[STATS_REJECTED],
 	Stats.RecStats.Stats[STATS_REJ_FAILSAFE],
@@ -5613,6 +5624,7 @@ LogSession(void)
 	Stats.RecStats.Stats[STATS_REJ_BIGHEADER],
 	Stats.RecStats.Stats[STATS_REJ_BARECR],
 	Stats.RecStats.Stats[STATS_REJ_ERR],
+	Stats.RecStats.Stats[STATS_REJ_TOOBIG],
 	HAddr
     );
     bzero(&Stats, sizeof(Stats));

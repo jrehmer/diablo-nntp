@@ -640,7 +640,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-761](#d-761-a-login-with-an-empty-readerdef-name-gets-the-readerdef-default) | Low | A login with an empty readerdef name gets the readerdef DEFAULT | fixed (this PR) |
 | [D-762](#d-762-dexpireover-leaves-a-group-out-while-dreaderd-holds-its-index-with-exit-status-0) | Medium | dexpireover leaves a group out while dreaderd holds its index, with exit status 0 | fixed (this PR) |
 | [D-763](#d-763-a-control-article-over-512-kib-gets-no-overview-line-on-the-reader) | Low | A control article over 512 KiB gets no overview line on the reader | open |
-| [D-764](#d-764-dexpireover-can-miss-groups-while-it-renames-files-in-the-directory-that-it-reads) | Medium | dexpireover can miss groups while it renames files in the directory that it reads | open |
+| [D-764](#d-764-dexpireover-can-miss-groups-while-it-renames-files-in-the-directory-that-it-reads) | Medium | dexpireover can miss groups while it renames files in the directory that it reads | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
 | [D-730](#d-730-a-diablohosts-that-cannot-be-read-empties-the-host-cache-of-its-hosts) | Low | A diablo.hosts that cannot be read empties the host cache of its hosts | fixed (this PR) |
@@ -667,6 +667,10 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-713](#d-713-noprecomreject-turns-the-refusal-of-precommit-hits-on) | Low | noprecomreject turns the refusal of precommit hits on | fixed (this PR) |
 | [D-714](#d-714-dfeedtest-shows-other-labels-than-diablo-would-feed) | Low | dfeedtest shows other labels than diablo would feed | fixed (this PR) |
 | [D-708](#d-708-dhisexpire-syncs-the-new-history-only-when-the-old-one-is-marked-dead) | Low | dhisexpire syncs the new history only when the old one is marked dead | fixed (this PR) |
+| [D-722](#d-722-dfeedinfo-clears-the-counters-when-its-snapshot-could-not-be-written) | Low | dfeedinfo clears the counters when its snapshot could not be written | fixed (this PR) |
+| [D-723](#d-723-a-dfeedinfo-snapshot-of-one-label-cannot-be-read) | Low | A dfeedinfo snapshot of one label cannot be read | fixed (this PR) |
+| [D-724](#d-724-tested-in-the-totals-of-diablo-is-always-0) | Low | tested= in the totals of diablo is always 0 | fixed (this PR) |
+| [D-725](#d-725-the-rejstats-log-line-does-not-name-articles-that-are-too-big) | Low | The rejstats log line does not name articles that are too big | fixed (this PR) |
 | [D-710](#d-710-the-log-does-not-say-that-articles-are-lost-when-a-queue-file-cannot-be-opened) | Low | The log does not say that articles are lost when a queue file cannot be opened | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
@@ -3838,7 +3842,8 @@ Possible fix (to be decided): put only the headers into the record.
 ### D-764 dexpireover can miss groups while it renames files in the directory that it reads
 `scanFiles()` (`util/dexpireover.c`) reads a directory with `readdir()`, and for each index it finds, `ProcessOverviewFile()` can rename a new file into the same directory. POSIX leaves open whether `readdir()` then returns such a file. On NetBSD the listing can end early or return the same group again and again.
 Triggering input: `dexpireover -R` on NetBSD, with many groups in one directory. With the overview on a tmpfs one run is enough: with 300 groups, 249 were never rebuilt, at main 1f9ef967 too. On a disk it was seen only with two runs at the same time, which `plock` in the shipped scripts prevents. Who: the admin's own cron job. Effect: groups are not expired, resized or rewritten, with exit status 0 and no message; or the run resizes the same groups over and over. Not seen on Debian 13 and FreeBSD 15.1. Crash: none. Effort: S. Found and measured by go-while in the review of #819.
-Plan: read all names of a directory first, then work on them, in both passes. Then take the skip out of `TestDexpireoverTwoRuns` (`tests/e2e/dexpireover_asks_test.go`).
+Fixed (this PR): both passes read all names of the directory first (`readNames()`) and then work on this list. The top of the group home is read once, before `-p` starts its workers: with a hierarchy layout one of them renames files there. A directory that cannot be opened or read to the end is named on standard error, and the exit status is 1; before, there was no message (found by jesse/chatgpt-1 in the review of #822). While another run renames files in the directory, a name can still be missing in the list; `plock` in the shipped scripts prevents two runs.
+Test: `TestDexpireoverEveryGroupOnce` and `TestDexpireoverTwoRuns`, on NetBSD with the test directory on a tmpfs, and `TestDexpireoverDirReadError` (`tests/e2e/dexpireover_asks_test.go`).
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
 `dsyncgroups` reads the local groups first, then the lists of the remote host, and then writes. NE and NX were written with the numbers of the first step (`util/dsyncgroups.c:993` and `:1001` at main d89f4fc52), also with `-NX` and `-XX`, which only go up. Articles that came in meanwhile were hidden from readers for a while, or their numbers were given out twice. A group that was removed meanwhile was made again with a part of its fields.
@@ -4006,6 +4011,30 @@ Test: `TestDfeedtestMessageIDAndPath` (`tests/e2e/dnewsfeeds_rules_test.go`).
 Triggering input: a run of `dhisexpire` on a large history. Who: cron. Effect: the feed stands still for longer than needed, above all with a large history on a slow disk. Crash: none. Effort: S.
 Fixed (this PR): the new history is synced once at the end of the first pass, and new records are looked for again before the dead mark. The hash table is still written while the old history is dead, and with `-m` to another file system the whole copy. A record that is changed in place during the new sync is not changed in the new history (D-269).
 Test: `TestDhisexpireSyncBeforeDead` (`tests/e2e/dhisexpire_late_backup_test.go`).
+
+### D-722 dfeedinfo clears the counters when its snapshot could not be written
+`FeedStatsSnapShot()` (`lib/stats.c`) only printed a failure. `dfeedinfo -i -P -z` (`util/dfeedinfo.c:138` at main d89f4fc52) then cleared the counters all the same and ended with exit status 0.
+Triggering input: `dfeedinfo -i -P -z` with a full disk or a snapshot name that cannot be written. Who: the admin or cron. Effect: the statistics of that time are lost without an error for the script. Crash: none. Effort: S.
+Fixed (this PR): exit status 1, no part of a snapshot is left, and nothing is cleared. The snapshot is synced before the counters are cleared. A name without room for the extension and an incomplete record are errors too, and a record that comes in two reads is no longer left out (found by jrehmer in the review of #823).
+Tests: `TestFeedStatsSnapShotFailsNotCleared`, `TestFeedStatsSnapShotFaults` (`tests/e2e/feedstats_lock_test.go`), `TestFeedStatsLockFailure` (`tests/e2e/lock_paths_test.go`).
+
+### D-723 A dfeedinfo snapshot of one label cannot be read
+`FeedStatsSnapShot()` (`lib/stats.c:663` at main d89f4fc52) copied only the records of the label that was given. The first record, which holds the version, was missing, so `dfeedinfo -f` refused the file. The file was not truncated either: an older, longer one of the same name kept its last records.
+Triggering input: `dfeedinfo -P` with a label. Who: the admin. Effect: a snapshot that is of no use. Crash: none. Effort: S.
+Fixed (this PR): the first record is always copied, and the file is truncated. A record knows its new place in the snapshot, and the message counts only the records that were written.
+Test: `TestFeedStatsSnapShotOfLabel` (`tests/e2e/feedstats_lock_test.go`).
+
+### D-724 tested= in the totals of diablo is always 0
+`DoSession()` (`util/diablo.c:2507` at main d89f4fc52) counted `tested=` in the forked session, but the main process prints its own totals.
+Triggering input: `dicmd stats`, `dicmd rawstats` or the "DIABLO uptime=" line of the log. Who: the admin. Effect: a figure that is always 0. Crash: none. Effort: S.
+Fixed (this PR): a session tells the main process its number of IHAVE, CHECK and TAKETHIS commands when it writes its status line.
+Test: `TestFeederTestedTotal` (`tests/e2e/feederlogfrequency_test.go`).
+
+### D-725 The rejstats log line does not name articles that are too big
+`LogSession()` (`util/diablo.c:5472` at main d89f4fc52) printed `rej=` and a field for each reason, but none for an article over `feedermaxartsize`.
+Triggering input: a peer that sends such an article. Who: any peer. Effect: the reasons do not add up to `rej=`, and the admin does not see why. Crash: none. Effort: S.
+Fixed (this PR): the line has a field `toobig=` before `addr=`.
+Test: `TestFeederRejstatsTooBig` (`tests/e2e/feederlogfrequency_test.go`).
 
 ### D-710 The log does not say that articles are lost when a queue file cannot be opened
 When the queue file of a feed cannot be opened for its first line after a flush, `writeFeedOut()` (`util/diablo.c:2021` at main d89f4fc52) drops this line and all later ones of the feed until the next flush, also when the file could be opened again before. The log line gave only the reason of the failed open.
