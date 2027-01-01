@@ -4300,6 +4300,10 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
 		    if (fstat(cfd, &st) != 0) {
 			printf("Unable to stat %s: %s\n", path, strerror(errno));
 			ok = 0;
+		    } else if ((off_t)(size_t)st.st_size != st.st_size) {
+			/* over 4 GB on a 32-bit system */
+			printf("%s is too large to map\n", path);
+			ok = 0;
 		    } else if (st.st_size > 0) {
 			cacheBase = xmap(NULL, st.st_size, PROT_READ, MAP_SHARED, cfd, 0);
 			if (cacheBase == NULL) {
