@@ -1982,8 +1982,11 @@ TestReaderMaxConnPerHostFeedApart 0.02
 TestReaderMaxConnPerHostSet 0.04
 TestReaderNewgroupsThenListPattern 1.72
 TestReaderOverviewCompressedDuplicate 0.08
+TestReaderOverviewHeaderCrosspost 2.00
 TestReaderOverviewHeaderCut 0.20
 TestReaderOverviewHeaderReadError 0.70
+TestReaderOverviewHeaderMovedAway 0.20
+TestReaderOverviewLastNoIndex 0.50
 TestReaderPartialLineBuffers 9.85
 TestReaderPipedGeneralLog 3.07
 TestReaderProxiedClientSameReaderdef 0.81

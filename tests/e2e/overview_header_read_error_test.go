@@ -308,3 +308,139 @@ func TestDcancelOverviewHeaderReadError(t *testing.T) {
 	}
 }
 
+// crossSite is overHeadSite with one article in e2e.other too.
+func crossSite(t *testing.T) (s *Site, st *fakeserver.Store, over string) {
+	t.Helper()
+	s, st, _, over = overHeadSite(t)
+	st.AddGroup("e2e.other", "other")
+	startReaderEnv(t, s)
+	feedReader(t, s, st, "e2e.other", newArticle(msgID(t), "e2e.other", "kept", "body"))
+	s.Proc.Stop()
+	return s, st, over
+}
+
+// crossOver is what OVER lists in group.
+func crossOver(t *testing.T, s *Site, group string) []string {
+	t.Helper()
+	c := s.Reader(t)
+	defer c.Close()
+	c.ExpectCmd(211, "GROUP %s", group)
+	c.ExpectCmd(224, "OVER 1-")
+	return c.ReadDotLines()
+}
+
+// TestReaderOverviewHeaderCrosspost (D-781): an article to e2e.other and e2e.test while the index
+// of e2e.test cannot be read (read) or opened (open: a directory has its name). Each offer gets 400
+// and writes to neither group: both offers that follow would write it to e2e.other again. In both
+// orders of the Newsgroups line. Then the index works again, and the next offer gets 235 and one
+// record in each group, with the next number.
+func TestReaderOverviewHeaderCrosspost(t *testing.T) {
+	so := overHeadFailShim(t)
+	for _, call := range []string{"read", "open"} {
+		for _, order := range []struct{ name, groups string }{
+			{"healthy-first", "e2e.other,e2e.test"}, {"healthy-last", "e2e.test,e2e.other"},
+		} {
+			t.Run(call+"/"+order.name, func(t *testing.T) {
+				s, st, over := crossSite(t)
+				on := filepath.Join(s.Dir, "on")
+				if call == "open" {
+					if err := os.Rename(over, over+".aside"); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(over, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					touch(t, on)
+				}
+				startReaderEnv(t, s, lockFaultEnv(so), "OVERHEAD_CALL=read", "OVERHEAD_PATH=/o.0.e2e.test", "OVERHEAD_ON="+on)
+				id := msgID(t)
+				art := newArticle(id, order.groups, "cross", "body")
+				for range 3 {
+					offerFails(t, s, "IHAVE", id, art)
+				}
+				wantNE(t, s, "e2e.other", 1)
+				wantNE(t, s, "e2e.test", 3)
+				if l := crossOver(t, s, "e2e.other"); len(l) != 1 {
+					t.Errorf("e2e.other after 3 offers: %q, want its one article", l)
+				}
+				if call == "open" {
+					if err := os.Remove(over); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(over+".aside", over); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.Remove(on); err != nil {
+					t.Fatal(err)
+				}
+				feedReader(t, s, st, "e2e.test", art)
+				for group, want := range map[string]int{"e2e.other": 2, "e2e.test": 4} {
+					testkit.WaitFor(t, testkit.Deadline(), group, func() bool { return len(crossOver(t, s, group)) >= want })
+					l := crossOver(t, s, group)
+					if len(l) != want || strings.Count(strings.Join(l, "\n"), "\t"+id+"\t") != 1 {
+						t.Errorf("%s after the repair: %q, want %d lines, one of them %s", group, l, want, id)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestReaderOverviewHeaderMovedAway (D-781): the error stays, and the index file is moved away. The
+// next article makes a new index: the group lists it alone, with the next number. Passes before and
+// after.
+func TestReaderOverviewHeaderMovedAway(t *testing.T) {
+	so := overHeadFailShim(t)
+	s, st, _, over := overHeadSite(t)
+	on := filepath.Join(s.Dir, "on")
+	touch(t, on)
+	startReaderEnv(t, s, lockFaultEnv(so), "OVERHEAD_CALL=read", "OVERHEAD_PATH=/o.0.e2e.test", "OVERHEAD_ON="+on)
+	if err := os.Rename(over, over+".aside"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(on); err != nil {
+		t.Fatal(err)
+	}
+	id := msgID(t)
+	feedReader(t, s, st, "e2e.test", newArticle(id, "e2e.test", "after", "body"))
+	testkit.WaitFor(t, testkit.Deadline(), "the new article", func() bool { return len(crossOver(t, s, "e2e.test")) > 0 })
+	if l := crossOver(t, s, "e2e.test"); len(l) != 1 || !strings.HasPrefix(l[0], "4\t") || !strings.Contains(l[0], id) {
+		t.Errorf("OVER lists %q, want article 4 alone", l)
+	}
+}
+
+// TestReaderOverviewLastNoIndex (D-781): LAST in a group whose index can no longer be opened looks
+// for it once, as NEXT does, not once for each number below the current article.
+func TestReaderOverviewLastNoIndex(t *testing.T) {
+	st, spool := spoolStore(t)
+	st.AddGroup("e2e.other", "other")
+	// one cached index in one reader process: the one of e2e.other puts out that of e2e.test
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{
+		"readergrouphash": "hierarchy", "readerforks": "1", "readerovcache": "1"}})
+	for range 5 {
+		feedReader(t, s, st, "e2e.test", newArticle(msgID(t), "e2e.test", "one", "body"))
+	}
+	feedReader(t, s, st, "e2e.other", newArticle(msgID(t), "e2e.other", "one", "body"))
+	over := filepath.Join(strings.TrimSpace(s.Run(t, "dpath", "group")), "e2e", "o.0.e2e.test")
+	c, other := s.Reader(t), s.Reader(t)
+	c.ExpectCmd(211, "GROUP e2e.test")
+	testkit.WaitFor(t, testkit.Deadline(), "article 5", func() bool { code, _, _ := c.TryCmd("STAT 5"); return code == 223 })
+	other.ExpectCmd(211, "GROUP e2e.other")
+	other.ExpectCmd(223, "STAT 1")
+	if err := os.Rename(over, over+".aside"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(over, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const line = "Error on overview open/create for group e2e.test: "
+	before := strings.Count(generalLog(s), line)
+	c.ExpectCmd(422, "LAST")
+	c.ExpectCmd(111, "DATE")
+	testkit.WaitFor(t, testkit.Deadline(), "the log line", func() bool { return strings.Count(generalLog(s), line) > before })
+	time.Sleep(200 * time.Millisecond)
+	if n := strings.Count(generalLog(s), line) - before; n != 1 {
+		t.Errorf("LAST wrote %d log lines about the index, want 1", n)
+	}
+}
