@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-while/nntp-testkit/client"
 )
 
 // Check every byte, including the reserved entry and a non-empty chain.
@@ -421,19 +423,19 @@ func TestHistory64LongChain(t *testing.T) {
 		t.Error("trace omitted the oldest entry")
 	}
 
-	// the same chain in a history of version 3
+	// the same chain after the way back to 32 bits
 	s.WriteFile(t, "diablo.config", strings.Replace(s.ReadFile(t, "diablo.config"), "historyindex\t64", "historyindex\t32", 1))
 	if out := s.Run(t, "dhisexpire", "-a", "-r0", hist); !strings.Contains(out, "5003 entries kept") {
-		t.Fatalf("dhisexpire -a to version 3:\n%s", out)
+		t.Fatalf("dhisexpire -a to 32 bits:\n%s", out)
 	}
 	if _, ok := histExp(t, s, hist, id); !ok {
-		t.Error("version 3: oldest entry missed")
+		t.Error("32 bits: oldest entry missed")
 	}
 	if out, stderr, err := runWithStdin(s, dumpLine(7, 16), "diload", hist); err != nil || !strings.Contains(out, "0/1 entries loaded") {
-		t.Errorf("version 3: duplicate: %v %s %s", err, out, stderr)
+		t.Errorf("32 bits: duplicate: %v %s %s", err, out, stderr)
 	}
 	if out := s.Run(t, "didump", "-H", id, hist); !strings.Contains(out, " [1,0 ") {
-		t.Error("version 3: trace omitted the oldest entry")
+		t.Error("32 bits: trace omitted the oldest entry")
 	}
 }
 
@@ -464,44 +466,109 @@ func TestHistoryRecordShortRead(t *testing.T) {
 	}
 }
 
+// lostHistory is a running site with a history whose last n records are lost, as after a power
+// failure that the hash table survived. The four articles are in four chains.
+func lostHistory(t *testing.T, config map[string]string, n int64, env ...string) (*Site, []string) {
+	t.Helper()
+	s := NewSite(t, SiteOptions{Config: config})
+	s.Env = append(s.Env, env...)
+	var ids []string
+	slots := map[uint32]bool{}
+	for len(ids) < 4 {
+		id := msgID(t)
+		hv, _ := dilookupHash(t, s, filepath.Join(s.Dir, "diablo.config"), id)
+		var h1, h2 uint32
+		if _, err := fmt.Sscanf(hv, "%x.%x", &h1, &h2); err != nil {
+			t.Fatalf("hash %q: %v", hv, err)
+		}
+		if slot := (h1 ^ h2) & (256<<10 - 1); !slots[slot] {
+			slots[slot] = true
+			ids = append(ids, id)
+		}
+	}
+	p := s.Peer(t)
+	for _, id := range ids {
+		wantOffer(t, p, id, 235)
+	}
+	p.ExpectCmd(205, "QUIT")
+	s.shutdown(t)
+	hist := filepath.Join(s.Dir, "dhistory")
+	st, err := os.Stat(hist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := int64(28)
+	if config["historyindex"] == "64" {
+		rec = 32
+	}
+	if err := os.Truncate(hist, st.Size()-n*rec); err != nil {
+		t.Fatal(err)
+	}
+	rebuildStart(t, s)
+	return s, ids
+}
+
+func wantOffer(t *testing.T, p *client.Conn, id string, code int) {
+	t.Helper()
+	if got := offer(t, p, id, newArticle(id, "e2e.test", "x", "body")); got != code {
+		t.Errorf("IHAVE %s: %d, want %d", id, got, code)
+	}
+}
+
+// lostConfigs are the versions 2, 3 and 4 of the history.
+var lostConfigs = []map[string]string{
+	{"historyindex": "32", "msgidhash": "hash"},
+	{"historyindex": "32", "msgidhash": "siphash"},
+	{"historyindex": "64", "msgidhash": "siphash"},
+}
+
 // TestHistoryLostRecords: a power failure can keep the hash table and lose the last records. An
-// article whose slot names a lost record is taken again. With historyindex 64 it got 436 until the
-// file had grown past that record.
+// article whose slot names a lost record is taken again, and its chain does not go on in the
+// record of another article. With historyindex 64 it got 436 until the file had grown past the
+// lost record.
 func TestHistoryLostRecords(t *testing.T) {
-	for _, tc := range []struct {
-		width string
-		rec   int64
-	}{{"32", 28}, {"64", 32}} {
-		t.Run(tc.width, func(t *testing.T) {
-			s := NewSite(t, SiteOptions{Config: map[string]string{"historyindex": tc.width}})
-			hist := filepath.Join(s.Dir, "dhistory")
-			ids := []string{msgID(t), msgID(t), msgID(t), msgID(t)}
+	for v, config := range lostConfigs {
+		t.Run(fmt.Sprintf("version%d", v+2), func(t *testing.T) {
+			s, ids := lostHistory(t, config, 2)
 			p := s.Peer(t)
-			want := func(id string, code int) {
-				t.Helper()
-				if got := offer(t, p, id, newArticle(id, "e2e.test", "x", "body")); got != code {
-					t.Errorf("IHAVE of article %d: %d, want %d", slices.Index(ids, id), got, code)
-				}
-			}
+			wantOffer(t, p, ids[3], 235) // gets the number that the slot of ids[2] still has
+			wantOffer(t, p, ids[2], 235)
 			for _, id := range ids {
-				want(id, 235)
+				wantOffer(t, p, id, 435)
 			}
 			p.ExpectCmd(205, "QUIT")
-			s.shutdown(t)
-			st, err := os.Stat(hist)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Truncate(hist, st.Size()-2*tc.rec); err != nil {
-				t.Fatal(err)
-			}
-			rebuildStart(t, s)
-			p = s.Peer(t)
-			want(ids[3], 235) // its slot names the record after the next one
-			want(ids[2], 235)
 			for _, id := range ids {
-				want(id, 435)
+				out := s.Run(t, "didump", "-H", id, filepath.Join(s.Dir, "dhistory"))
+				if strings.Count(out, " gm=") != 1 {
+					t.Errorf("the chain of %s has more than its own record:\n%s", id, out)
+				}
 			}
+		})
+	}
+}
+
+// TestHistoryLostRecordSlotFull: the slot of an article names the lost last record, so the record
+// that is added for it gets the same number. When the slot cannot be written then, the article is
+// refused (436) and must not count as known: it is not in the spool.
+func TestHistoryLostRecordSlotFull(t *testing.T) {
+	src := strings.ReplaceAll(histFailSource, "if (fail(fd))", "if ((len == 8 || len == 4) && fail(fd))")
+	for v, config := range lostConfigs {
+		t.Run(fmt.Sprintf("version%d", v+2), func(t *testing.T) {
+			so := preloadShim(t, "slotfail", src)
+			flag := filepath.Join(t.TempDir(), "full")
+			s, ids := lostHistory(t, config, 1, lockFaultEnv(so), "HISTFAIL_FLAG="+flag)
+			if err := os.WriteFile(flag, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			p := s.Peer(t)
+			wantOffer(t, p, ids[3], 436)
+			p.ExpectCmd(205, "QUIT")
+			if err := os.Remove(flag); err != nil {
+				t.Fatal(err)
+			}
+			p = s.Peer(t)
+			wantOffer(t, p, ids[3], 235)
+			p.ExpectCmd(223, "STAT %s", ids[3])
 			p.ExpectCmd(205, "QUIT")
 		})
 	}
