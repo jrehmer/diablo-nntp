@@ -1331,7 +1331,7 @@ DoArticle(History *h, const char *id, char *nglist, char *dist,
 		 htmp.boffset != h->boffset || htmp.bsize != h->bsize) &&
 		!articleThere(&htmp, id)) {
 	    /* its article is not there any more */
-	    r = ForReal ? HistoryStore(h, &htmp) : 1;
+	    r = ForReal ? HistoryStore(h, &htmp, 0) : 1;
 	    if (r < 0) {
 		fprintf(stderr, "Unable to update the history entry for %s: %s\n",
 						id, strerror(errno));

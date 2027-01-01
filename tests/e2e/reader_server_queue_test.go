@@ -557,13 +557,21 @@ func halfServer(t *testing.T, half bool) (*fakeserver.Server, func(part string))
 	return srv, func(part string) { parts <- part }
 }
 
-// changeHosts writes dserver.hosts with a time of age seconds ago: old enough to be read, and
-// another time than that of the file as loaded.
+// changeHosts writes dserver.hosts with a time of at least age seconds ago: old enough to be read,
+// and another second than that of the file as loaded.
 func changeHosts(t *testing.T, s *Site, age int, lines string) {
 	t.Helper()
+	file := filepath.Join(s.Dir, "dserver.hosts")
+	before, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s.WriteFile(t, "dserver.hosts", lines)
 	mtime := time.Now().Add(-time.Duration(age) * time.Second)
-	if err := os.Chtimes(filepath.Join(s.Dir, "dserver.hosts"), mtime, mtime); err != nil {
+	if mtime.Unix() == before.ModTime().Unix() {
+		mtime = mtime.Add(-time.Second)
+	}
+	if err := os.Chtimes(file, mtime, mtime); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -716,6 +724,7 @@ func TestReaderPostServerRemovedAfterArticle(t *testing.T) {
 	statusIn(t, c, 40*time.Second, 240, "POST when its server was removed")
 	c.ExpectCmd(111, "DATE")
 	checkWhole(t, sink.got(), id, []string{"body"})
+	old.WaitClosed(t, 1, 10*time.Second) // it sees the end when it reads
 	if n := old.Count("IHAVE"); n != 1 || old.Closed() != 1 {
 		t.Errorf("the removed server got %d IHAVE, %d connections closed, want 1 and 1", n, old.Closed())
 	}

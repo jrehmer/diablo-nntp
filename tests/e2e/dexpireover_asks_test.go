@@ -225,6 +225,10 @@ func startExpiry(t *testing.T, s *Site, args ...string) func() (string, int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	cmd := exec.CommandContext(ctx, filepath.Join(s.Bin, "dexpireover"), args...)
 	cmd.Dir, cmd.Env = s.Dir, append(os.Environ(), s.Env...)
+	// the workers of -p too
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
 	out := new(strings.Builder)
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
@@ -340,6 +344,18 @@ func TestDexpireoverDirReadError(t *testing.T) {
 				}
 			}
 		}
+	}
+	// a directory that cannot be entered: before, "Unable to chdir" on standard output and exit status 0
+	if os.Getuid() == 0 {
+		return
+	}
+	s.Env = env
+	if err := os.Chmod(home, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(home, 0o755)
+	if out, code := startExpiry(t, s, "-a")(); code != 1 || !strings.Contains(out, "Unable to chdir("+home+"): ") {
+		t.Errorf("a directory that cannot be entered: exit status %d, want 1 and a message\n%s", code, out)
 	}
 }
 
