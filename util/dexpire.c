@@ -64,6 +64,7 @@ typedef struct FileSystem {
     char		*path;		/* a directory on it, to ask again */
     struct FileSystem	*space;		/* the first one that it shares its free
 					 * space with, or itself */
+    int			credited;	/* space that another one freed was added */
     struct FileSystem	*next;
 } FileSystem;
 
@@ -742,6 +743,26 @@ cleanupDirectories(void)
 	if (part->spaceok || part->unsure || underUnsure(part->partname))
 	    continue;
 
+	/*
+	 * Something was removed on a file system that shares its free space
+	 * with this one.  Ask this one again before more goes: with a large
+	 * block size it can have more free now than the sum says.  The sum
+	 * stays when that is more, as ZFS shows freed space late, or when
+	 * the file system does not answer.  As after a removal below, this is
+	 * not done for dirsize and maxsize.
+	 */
+	if (part->filesys->credited && !NotForReal &&
+			part->expmethod != EXM_DIRSIZE && !part->maxsize &&
+			(part->minfree || part->minfreefiles)) {
+	    spacefree = freeSpaceOn(part->partname, 0, &freefiles);
+	    if (part->filesys->fsfree != SPACE_UNKNOWN &&
+			part->filesys->fsfree < spacefree)
+		part->filesys->fsfree = spacefree;
+	    if (part->filesys->fsfreefiles >= 0 &&
+			part->filesys->fsfreefiles < freefiles)
+		part->filesys->fsfreefiles = freefiles;
+	    part->filesys->credited = 0;
+	}
 	spacefree = part->filesys->fsfree;
 	freefiles = part->filesys->fsfreefiles;
 #if 0
@@ -913,6 +934,7 @@ cleanupDirectories(void)
 		fs->fsfree += remdisk;
 	    if (fs->fsfreefiles >= 0)
 		fs->fsfreefiles += c;
+	    fs->credited = 1;
 	    allclean = 0;
 	}
 	/*
@@ -1880,6 +1902,7 @@ findFileSys(char *path)
     f->fswarned = 0;
     f->path = path;
     f->space = f;
+    f->credited = 0;
     if (DebugOpt > 1)
 	printf("ADD FS: %s\n", path);
     for (pf = FileSystems; pf != f; pf = pf->next) {

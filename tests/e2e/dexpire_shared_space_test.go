@@ -376,6 +376,11 @@ func TestDexpireSharedFreeSpace(t *testing.T) {
 		// each file system goes by its own number. One pool, two recordsizes: P.02 rounds down
 		// to 100 MiB, P.01 has 102912 KiB, and both have enough
 		{"pool_rounded_down", []string{"0,4096,-1", "0,1048576,-1"}, "105381888,-2,0", []string{"minfree 102656k", "minfree 102400k"}, nil, nil, []int{0, 0}, 1},
+		// the directory of P.01 fills the next MiB, so that P.02, which has more free then than
+		// its first number and 64 KiB, needs none
+		{"pool_cross_block", []string{"0,4096,-1", "0,1048576,-1"}, "105840640,-2,0", []string{"minfree 101m"}, nil, nil, []int{1, 0}, 2},
+		// the same with free files, of which ZFS has one for each 512 bytes: short of 3
+		{"pool_file_limit", one[:2], zfs, []string{fmt.Sprintf("minfreefiles %d", (free+3*dir-dir/2)/512)}, nil, nil, []int{2, 1}, 2},
 		// two disks whose numbers differ by less than a block of P.02: P.01 is short of 2
 		{"disks_within_a_block", []string{"0,4096,-1", "1,1048576,-1"}, "104726528,1000,2 104857600,1000,2", []string{"minfree 100m"}, nil, nil, []int{2, 0}, 2},
 		// P.02 is asked first with 99 MiB (question 6), and has the 100 MiB of P.01 when they are
