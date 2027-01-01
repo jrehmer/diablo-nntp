@@ -181,8 +181,8 @@ func listProbe(t *testing.T, addr string) time.Duration {
 // A LIST ACTIVE whose 999,000-byte wildmat matches no group writes nothing before its final ".",
 // so the output buffer never ended a pass of the scan: one pass went through the whole active
 // file, a match over the whole wildmat for each group, and another client of the reader process
-// waited for the end of it. Now a pass looks at no more than about 128 KiB of wildmat (here one
-// group), and the reader serves its other clients between passes.
+// waited for the end of it. Now a pass looks at about 128 KiB of wildmat, and at one group when
+// the wildmat is longer, as here. The reader serves its other clients between passes.
 //
 // While the LIST runs, the test connects again and again (50 ms apart), reads the greeting and
 // asks for the DATE (listProbe). The longest of these must take less than a quarter of the
