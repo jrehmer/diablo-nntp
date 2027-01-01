@@ -118,7 +118,7 @@ func TestDsyncgroupsUnknownOption(t *testing.T) {
 	if after := s.ReadFile(t, "dactive.kp"); !strings.Contains(after, "e2e.made") {
 		t.Errorf("dsyncgroups %q: e2e.made is not in the active file:\n%s", args, after)
 	}
-	for _, o := range []string{"-NB", "-NE", "-NX", "-NBE", "-NR", "-X", "-XE", "-XX", "-d", "-d2", "-d0x1"} {
+	for _, o := range []string{"-NB", "-NE", "-NX", "-NBE", "-NR", "-X", "-XE", "-XX", "-NB,E", "-XE,X", "-d", "-d2", "-d0x1"} {
 		s.Run(t, "dsyncgroups", "-G", list, "-z", o)
 	}
 }
