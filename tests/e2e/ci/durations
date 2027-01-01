@@ -2021,3 +2021,5 @@ TestWireBareLFSeparatorFraming 0.10
 TestXclientAddrFamilies 0.01
 TestXzverHalfCloseFreesState 59.54
 TestXzverReply 0.06
+TestDgrpctlExitStatus 0.12
+TestDsyncgroupsExitStatus 0.12
