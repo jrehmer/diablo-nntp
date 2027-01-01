@@ -107,6 +107,7 @@ func TestAdmHourlyExpireHistoryError(t *testing.T) {
 		{"read", withMark(badPageSource), "were not checked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel() // hourly.expire waits some seconds (-s4)
 			so := preloadShim(t, "adm"+tc.name, tc.source)
 			s := NewSite(t, SiteOptions{
 				NoStart:  true,
