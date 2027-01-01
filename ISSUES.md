@@ -668,6 +668,10 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-713](#d-713-noprecomreject-turns-the-refusal-of-precommit-hits-on) | Low | noprecomreject turns the refusal of precommit hits on | fixed (this PR) |
 | [D-714](#d-714-dfeedtest-shows-other-labels-than-diablo-would-feed) | Low | dfeedtest shows other labels than diablo would feed | fixed (this PR) |
 | [D-708](#d-708-dhisexpire-syncs-the-new-history-only-when-the-old-one-is-marked-dead) | Low | dhisexpire syncs the new history only when the old one is marked dead | fixed (this PR) |
+| [D-722](#d-722-dfeedinfo-clears-the-counters-when-its-snapshot-could-not-be-written) | Low | dfeedinfo clears the counters when its snapshot could not be written | fixed (this PR) |
+| [D-723](#d-723-a-dfeedinfo-snapshot-of-one-label-cannot-be-read) | Low | A dfeedinfo snapshot of one label cannot be read | fixed (this PR) |
+| [D-724](#d-724-tested-in-the-totals-of-diablo-is-always-0) | Low | tested= in the totals of diablo is always 0 | fixed (this PR) |
+| [D-725](#d-725-the-rejstats-log-line-does-not-name-articles-that-are-too-big) | Low | The rejstats log line does not name articles that are too big | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -4014,6 +4018,30 @@ Test: `TestDfeedtestMessageIDAndPath` (`tests/e2e/dnewsfeeds_rules_test.go`).
 Triggering input: a run of `dhisexpire` on a large history. Who: cron. Effect: the feed stands still for longer than needed, above all with a large history on a slow disk. Crash: none. Effort: S.
 Fixed (this PR): the new history is synced once at the end of the first pass, and new records are looked for again before the dead mark. The hash table is still written while the old history is dead, and with `-m` to another file system the whole copy.
 Test: `TestDhisexpireSyncBeforeDead` (`tests/e2e/dhisexpire_late_backup_test.go`).
+
+### D-722 dfeedinfo clears the counters when its snapshot could not be written
+`FeedStatsSnapShot()` (`lib/stats.c`) only printed a failure. `dfeedinfo -i -P -z` (`util/dfeedinfo.c:138` at main d89f4fc52) then cleared the counters all the same and ended with exit status 0.
+Triggering input: `dfeedinfo -i -P -z` with a full disk or a snapshot name that cannot be written. Who: the admin or cron. Effect: the statistics of that time are lost without an error for the script. Crash: none. Effort: S.
+Fixed (this PR): exit status 1, no part of a snapshot is left, and nothing is cleared. The snapshot is synced before the counters are cleared. A name without room for the extension and an incomplete record are errors too, and a record that comes in two reads is no longer left out (found by jrehmer in the review of #823).
+Tests: `TestFeedStatsSnapShotFailsNotCleared`, `TestFeedStatsSnapShotFaults` (`tests/e2e/feedstats_lock_test.go`), `TestFeedStatsLockFailure` (`tests/e2e/lock_paths_test.go`).
+
+### D-723 A dfeedinfo snapshot of one label cannot be read
+`FeedStatsSnapShot()` (`lib/stats.c:663` at main d89f4fc52) copied only the records of the label that was given. The first record, which holds the version, was missing, so `dfeedinfo -f` refused the file. The file was not truncated either: an older, longer one of the same name kept its last records.
+Triggering input: `dfeedinfo -P` with a label. Who: the admin. Effect: a snapshot that is of no use. Crash: none. Effort: S.
+Fixed (this PR): the first record is always copied, and the file is truncated. A record knows its new place in the snapshot, and the message counts only the records that were written.
+Test: `TestFeedStatsSnapShotOfLabel` (`tests/e2e/feedstats_lock_test.go`).
+
+### D-724 tested= in the totals of diablo is always 0
+`DoSession()` (`util/diablo.c:2507` at main d89f4fc52) counted `tested=` in the forked session, but the main process prints its own totals.
+Triggering input: `dicmd stats`, `dicmd rawstats` or the "DIABLO uptime=" line of the log. Who: the admin. Effect: a figure that is always 0. Crash: none. Effort: S.
+Fixed (this PR): a session tells the main process its number of IHAVE, CHECK and TAKETHIS commands when it writes its status line.
+Test: `TestFeederTestedTotal` (`tests/e2e/feederlogfrequency_test.go`).
+
+### D-725 The rejstats log line does not name articles that are too big
+`LogSession()` (`util/diablo.c:5472` at main d89f4fc52) printed `rej=` and a field for each reason, but none for an article over `feedermaxartsize`.
+Triggering input: a peer that sends such an article. Who: any peer. Effect: the reasons do not add up to `rej=`, and the admin does not see why. Crash: none. Effort: S.
+Fixed (this PR): the line has a field `toobig=` before `addr=`.
+Test: `TestFeederRejstatsTooBig` (`tests/e2e/feederlogfrequency_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.

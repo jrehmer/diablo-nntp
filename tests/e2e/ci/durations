@@ -907,6 +907,11 @@ TestFeedLFOnlyBodyControl 0.06
 TestFeedNoXrefLongXRefHost 0.12
 TestFeedSpamAliasLongPathElements 0.24
 TestFeedStatsHostLock 3.06
+TestFeedStatsSnapShotOfLabel 0.02
+TestFeedStatsSnapShotFaults 0.50
+TestFeedStatsSnapShotFailsNotCleared 0.03
+TestFeederRejstatsTooBig 0.06
+TestFeederTestedTotal 0.03
 TestFeedStatsLockFailure 0.26
 TestFeedWriteLongFirstPathElement 0.68
 TestFeederNewPeerBrokenQueue 0.14

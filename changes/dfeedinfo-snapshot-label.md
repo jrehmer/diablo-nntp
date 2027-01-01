@@ -1,0 +1,1 @@
+- `dfeedinfo -P` with a label: the snapshot can be read with `dfeedinfo -f`, and an older file of the same name is truncated (D-723).

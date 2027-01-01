@@ -134,8 +134,9 @@ main(int ac, char **av)
 	else
 	    FeedStatsDump(stdout, hostname, raw, FSTATS_SPOOLDETAIL);
     }
-    if (snapshot)
-	FeedStatsSnapShot(stdout, hostname, snapext);
+    /* without the snapshot, -z would lose the counters */
+    if (snapshot && FeedStatsSnapShot(stdout, hostname, snapext) < 0)
+	return(1);
     if (zerostats && (instats || indetstats))
 	FeedStatsClear(stdout, hostname, FSTATS_IN);
     if (zerostats && outstats)
