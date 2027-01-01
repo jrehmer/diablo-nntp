@@ -1489,6 +1489,7 @@ TestReaderListScanComplete 2.47
 TestReaderListScanYields 7.63
 TestReaderListWildcardLinear 2.06
 TestReaderListWildcardTime 0.06
+TestReaderListWildmatCommas 0.06
 TestReaderListWildmatMaxLen 0.06
 TestReaderListWildmatMaxLenOption 0.13
 TestReaderLocalSpoolBody 0.14

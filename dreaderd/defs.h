@@ -650,6 +650,8 @@ typedef struct Connection {
     int		co_ListRec;
     int		co_ListRecLen;
     char	*co_ListPat;
+    struct GroupList *co_ListPats;	/* the patterns of co_ListPat in a LIST */
+    int		co_ListPatsSize;	/* bytes allocated for co_ListPats */
     char	*co_ListHdrs;
     char	*co_ListMsgId;	/* the message-id of a message-id list */
     artno_t	co_ListBegNo;
