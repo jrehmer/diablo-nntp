@@ -676,6 +676,10 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-727](#d-727-diablo-ctl-does-not-say-that-the-downtime-was-not-checked) | Low | diablo-ctl does not say that the downtime was not checked | fixed (this PR) |
 | [D-728](#d-728-dumphist-can-keep-a-dead-history-as-the-snapshot) | Low | dumphist can keep a dead history as the snapshot | fixed (this PR) |
 | [D-729](#d-729-weeklyreader-is-skipped-when-the-daily-run-still-works) | Low | weekly.reader is skipped when the daily run still works | fixed (this PR) |
+| [D-716](#d-716-a-feed-only-process-of-dreaderd-never-reads-a-changed-dexpirectl) | Low | A feed-only process of dreaderd never reads a changed dexpire.ctl | fixed (this PR) |
+| [D-717](#d-717-the-control-log-says-no-chg-for-a-moderator-and-description-that-changed) | Low | The control log says "no chg" for a moderator and description that changed | fixed (this PR) |
+| [D-718](#d-718-noxrefhostupdate-and-noreadpath-do-nothing-for-article-and-head-by-number) | Low | noxrefhostupdate and noreadpath do nothing for ARTICLE and HEAD by number | fixed (this PR) |
+| [D-719](#d-719-taking-a-server-out-of-dserverhosts-cuts-the-article-that-is-coming-from-it) | Low | Taking a server out of dserver.hosts cuts the article that is coming from it | fixed (this PR) |
 | [D-590](#d-590-a-part-of-an-overview-index-record-stays-when-the-disk-refuses-both-writes) | Low | A part of an overview index record stays when the disk refuses both writes | open |
 | [D-591](#d-591-doverctl-clean-can-remove-the-overview-of-a-late-article) | Medium | doverctl clean can remove the overview of a late article | fixed (this PR) |
 | [D-592](#d-592-doverctl-clean-can-interrupt-the-restore-of-a-compressed-overview-block) | Low | doverctl clean can interrupt the restore of a compressed overview block | fixed (this PR) |
@@ -4070,6 +4074,31 @@ Test: `TestAdmDumphistDeadHistory` (`tests/e2e/ctl_check_test.go`).
 Triggering input: a daily run that is not done when the weekly one starts. Who: cron on a large reader. Effect: the overview files are not rewritten for another week. Crash: none. Effort: S.
 Fixed (this PR): `weekly.reader` waits for the lock.
 Test: `TestAdmWeeklyReaderWaits` (`tests/e2e/adm_test.go`).
+
+### D-716 A feed-only process of dreaderd never reads a changed dexpire.ctl
+A reader process looks at dexpire.ctl every 30 seconds, a feed-only process (`readerfeedforks`) read it only at its start (`ReaderTask()`, `dreaderd/reader.c:431` at main d89f4fc52). The feed creates the overview index of a new group, with the `a` and `e` values it knows.
+Triggering input: a change of `a` or `e` in dexpire.ctl while dreaderd runs, then the first article of a new group. Who: the admin. Effect: the index of the new group gets the old size, until dreaderd is started again. Crash: none. Effort: S.
+Fixed (this PR): the feed-only process looks at the file too.
+Test: `TestReaderDexpireCtlFeedOnlyReload` (`tests/e2e/dexpire_ctl_reload_test.go`).
+
+### D-717 The control log says "no chg" for a moderator and description that changed
+`CtlNewGroup()` (`dreaderd/control.c:1995` at main d89f4fc52) released the new moderator and description before it wrote the "updated group" line. Releasing sets the pointers to NULL, so the line always said `no chg`.
+Triggering input: a newgroup control message for an existing group. Who: the sender of a control message that `control.ctl` allows. Effect: the log and the control mail hide a change of the active file. Crash: none. Effort: S.
+Fixed (this PR): the strings are released after the line is written.
+Test: `TestNewgroupUpdateLogged` (`tests/e2e/newgroup_description_test.go`).
+
+### D-718 noxrefhostupdate and noreadpath do nothing for ARTICLE and HEAD by number
+By number the header comes from the overview through `DumpOVHeaders()` (`dreaderd/nntp.c:1047` and `:1062` at main d89f4fc52), which put the cluster name into Path and Xref without looking at the two options. By Message-ID they work.
+Triggering input: a vserver with `noxrefhostupdate` or `noreadpath`, and ARTICLE or HEAD by number. Who: any reader of that vserver. Effect: the same article has another Path or Xref line by number than by Message-ID, and the option does not do what the admin set. Crash: none. Effort: S.
+Fixed (this PR): `DumpOVHeaders()` looks at both options.
+Test: `TestReaderPathXrefKeptByNumber` (`tests/e2e/path_xref_whole_test.go`).
+
+### D-719 Taking a server out of dserver.hosts cuts the article that is coming from it
+`setServerClosedRemovals()` (`dreaderd/server.c:228` at main d89f4fc52) closed the connection to a removed server at once. When a part of an article had gone to the client already, the client got the rest cut off, with a line of text and the end mark, so the reply looked complete.
+Triggering input: a server is taken out of dserver.hosts while clients read articles from it. Who: the admin. Effect: a reader that happens to fetch an article at that moment gets a damaged one without an error code. Crash: none. Effort: S.
+Fixed (this PR): such a connection takes no new request, those that wait behind the article go to other servers, and it is closed after the article, or one to two minutes later when the article does not end (60 seconds, then the next look at all connections). The same goes for an ARTICLE by number of which only the status line and the header are out (found by jrehmer in the review of #827); when that one does not end, another server that may take it is asked for the body. A request that none of the servers left in the file may take is refused at once, when they are all connected; without any server left it waits.
+A server that is put back meanwhile, also with another port, is used again only when the old connection is closed.
+Tests: `TestReaderSpoolServerRemovedMidArticle`, `TestReaderPostServerRemovedAfterArticle` (`tests/e2e/reader_server_queue_test.go`).
 
 ### D-590 A part of an overview index record stays when the disk refuses both writes
 When the write of an overview index record fails, `WriteOverview()` (`dreaderd/group.c`) puts the old record back (#663). If that write fails too, a part of the new record can stay. A reader process that had read the header ahead can then still answer HEAD for that article, and once the next article is at the same place in the data file, HEAD can give that one's header. Before #663 the part always stayed. Triggering input: a feed on a disk that refuses two writes into an existing file, one of them after 28 of 32 octets. Who: nobody in practice. Crash: none. Effect: an article that the feed refused is shown, or the wrong header for its number. By reading, not run; found by jesse/chatgpt-1 in the review of #663. Effort: S.

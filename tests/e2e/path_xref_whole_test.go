@@ -179,6 +179,40 @@ func TestReaderPathXrefWhole(t *testing.T) {
 	}
 }
 
+// TestReaderPathXrefKeptByNumber (D-718): a vserver with noxrefhostupdate or noreadpath changed
+// the Xref or Path line all the same when the article was asked for by number, where the header
+// comes from the overview. ARTICLE and HEAD by number must give both lines as by Message-ID.
+func TestReaderPathXrefKeptByNumber(t *testing.T) {
+	const cluster = "news.example.test"
+	const path, xref = "Path: a.example!not-for-mail", "Xref: spool.example.test e2e.test:1"
+	const newPath, newXref = "Path: " + cluster + "!a.example!not-for-mail", "Xref: " + cluster + " e2e.test:1"
+	for _, tc := range []struct{ option, path, xref string }{
+		{"noxrefhostupdate yes", newPath, xref},
+		{"noreadpath yes", path, newXref},
+	} {
+		t.Run(tc.option, func(t *testing.T) {
+			st, spool := spoolStore(t)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool,
+				Config: map[string]string{"readerxrefslavehost": "spool.example.test"},
+				Access: strings.Replace(DefaultReaderAccess, "    hostname "+PathHost+"\n",
+					"    hostname "+PathHost+"\n    clustername "+cluster+"\n    "+tc.option+"\n", 1)})
+			id := msgID(t)
+			rest, _ := splitArticle(newArticle(id, "e2e.test", "as stored"))
+			feedReader(t, s, st, "e2e.test", slices.Concat([]string{path}, rest[1:], []string{xref, "", "body"}))
+			c := s.Reader(t)
+			waitCount(t, c, "e2e.test", 1)
+			head := slices.Concat([]string{tc.path}, rest[1:], []string{tc.xref})
+			for _, arg := range []string{id, "1"} {
+				c.ExpectCmd(220, "ARTICLE %s", arg)
+				sameLines(t, "ARTICLE "+arg, c.ReadDotLines(), slices.Concat(head, []string{"", "body"}))
+				c.ExpectCmd(221, "HEAD %s", arg)
+				sameLines(t, "HEAD "+arg, c.ReadDotLines(), head)
+			}
+			c.ExpectCmd(205, "QUIT")
+		})
+	}
+}
+
 // TestLocalspoolPathXrefWhole: the same articles, read from the file of the spool server
 // (localspool=), come out as when they are fetched over NNTP, byte for byte. Not the one with a
 // header of more than 256 KiB: dreaderd fetches it over NNTP in any case (ACC_LOCAL_MAX in

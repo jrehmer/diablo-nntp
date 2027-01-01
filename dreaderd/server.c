@@ -40,6 +40,7 @@ static void queueRequestList(ServReq **base, ServReq ***tail, int type, int maxq
 int queueServerRequest(ServReq *sreq, int type, int maxq);
 void queueDesc(ServReq *sreq, ForkDesc *desc);
 static int refuseServerRequest(ServReq *sreq, int type);
+static void releaseRequests(Connection *conn, ServReq **psreq);
 int requeueServerRequest(Connection *conn, ServReq *sreq, int type, int maxq);
 int AddServer(char *bindinfo, int txbufsize, int rxbufsize, const char *host, int type, int port, int flags, int pri, char *groups, const char *localspool, char *hashfeed, int cache, int cachemin, int cachemax, int cacheabletime, int retention, char *groupdef, double rratio, double cratio, char *login, char *password, int timeout, int timewarn);
 void NNServerPrime1(Connection *conn);
@@ -225,7 +226,28 @@ setServerClosedRemovals(ForkDesc *desc)
 
     if ((conn = desc->d_Data) != NULL) {
 	if (conn->co_Flags & COF_MAYCLOSESRV) {
-	    NNServerTerminate(conn);
+	    ServReq *sreq = conn->co_SReq;
+
+	    if (sreq != NULL && sreq->sr_CConn != NULL &&
+		    (sreq->sr_SpoolOutput ||	/* a POST leaves co_ArtMode as it was */
+		     (!sreq->sr_Post && sreq->sr_CConn->co_ArtMode == COM_BODYNOSTAT))) {
+		/*
+		 * A part of the article is out (COM_BODYNOSTAT: its status
+		 * line and header, by number), closing now would cut it:
+		 * NNServerIdle() closes after the reply.  Flag T, at most
+		 * 60 seconds from now, ends one that does not come.
+		 */
+		int left = time(NULL) - sreq->sr_SentTime + 60;
+
+		if (conn->co_Desc->d_Timeout == 0 || conn->co_Desc->d_Timeout > left)
+		    conn->co_Desc->d_Timeout = left;
+		conn->co_Flags |= COF_BROKEN;
+		releaseRequests(conn, &sreq->sr_Next);
+		conn->co_Desc->d_Count = THREAD_LIMSIZE;	/* no new request */
+		QueueServerRequests();
+	    } else {
+		NNServerTerminate(conn);
+	    }
 	}
     }
 }
@@ -971,12 +993,24 @@ QueueServerRequests(void)
     queueRequestList(&SWriteBase, &PSWrite, THREAD_POST, THREAD_PSIZE);
 }
 
+/* not a server that is out of dserver.hosts and only finishes its article */
+static int
+cbServerStays(void *cbData, void *data)
+{
+    Connection *conn = data;
+
+    return(!((conn->co_Flags & COF_MAYCLOSESRV) && (conn->co_Flags & COF_BROKEN)));
+}
+
 int
 cbQueueReqFindThread(void *cbData, void *data)
 {
     int result;
     ServReq *sreq = cbData;
     Connection *conn = data;
+
+    if (!cbServerStays(NULL, conn))
+	return(0);
 
     if (conn->co_RequestHash &&
 	    !HM_CheckForMatch(conn->co_RequestHash, (mid_t)sreq->sr_MsgId))
@@ -1076,7 +1110,8 @@ refuseServerRequest(ServReq *sreq, int type)
      * When the process ends, the main loop deletes the connections one after
      * the other: that a server is gone says nothing then.
      */
-    if (TerminatePending || away || servers == 0)
+    if (TerminatePending || away || servers == 0 ||
+	    FindLeastUsedThread(type, INT_MAX, 0, NULL, -1, cbServerStays, NULL) == NULL)
 	return(0);
     logit(LOG_INFO, "No server of dserver.hosts may take request %s", sreq->sr_MsgId);
     if (type == THREAD_POST) {
@@ -1710,6 +1745,42 @@ NNServerIdle(Connection *conn)
 }
 
 /*
+ * releaseRequests() - put the requests of a server from *psreq on back on the
+ *		       waiting list: QueueServerRequests() finds others.
+ */
+static void
+releaseRequests(Connection *conn, ServReq **psreq)
+{
+    ServReq *sreq;
+
+    while ((sreq = *psreq) != NULL) {
+	*psreq = sreq->sr_Next;
+	--conn->co_Desc->d_Count;
+	if (sreq->sr_CConn == NULL) {
+	    /* client has gone, don't requeue */
+	    FreeSReq(sreq);
+	} else {
+	    requeueDropCache(sreq);
+	    sreq->sr_Next = NULL;
+	    sreq->sr_SConn = NULL;
+	    sreq->sr_MaxPri = 0;	/* starts over */
+	    sreq->sr_Time = time(NULL);
+	    if (conn->co_Desc->d_Type == THREAD_POST) {
+	        *PSWrite = sreq;
+	        PSWrite = &sreq->sr_Next;
+	    } else {
+	        *PSRead = sreq;
+	        PSRead = &sreq->sr_Next;
+	    }
+	}
+	if (conn->co_Desc->d_Type == THREAD_POST)
+	    --NWriteServAct;
+	else
+	    --NReadServAct;
+    }
+}
+
+/*
  * NNServerTerminate() - terminate a server connection.  Usually occurs
  *			 if the server goes down or the related process
  *			 on the server is killed.   Any client request
@@ -1766,31 +1837,7 @@ NNServerTerminate(Connection *conn)
 	MBFree(&sreq->sr_CConn->co_ArtBuf);
 	NNFinishSReq(conn, notAvailableReply(sreq), 0);
     }
-    while ((sreq = conn->co_SReq) != NULL) {
-	conn->co_SReq = sreq->sr_Next;
-	--conn->co_Desc->d_Count;
-	if (sreq->sr_CConn == NULL) {
-	    /* client has gone, don't requeue */
-	    FreeSReq(sreq);
-	} else {
-	    requeueDropCache(sreq);
-	    sreq->sr_Next = NULL;
-	    sreq->sr_SConn = NULL;
-	    sreq->sr_MaxPri = 0;	/* starts over */
-	    sreq->sr_Time = time(NULL);
-	    if (conn->co_Desc->d_Type == THREAD_POST) {
-	        *PSWrite = sreq;
-	        PSWrite = &sreq->sr_Next;
-	    } else {
-	        *PSRead = sreq;
-	        PSRead = &sreq->sr_Next;
-	    }
-	}
-	if (conn->co_Desc->d_Type == THREAD_POST)
-	    --NWriteServAct;
-	else
-	    --NReadServAct;
-    }
+    releaseRequests(conn, &conn->co_SReq);
 
     /*
      * If we bumped the active count for the duration of the startup and

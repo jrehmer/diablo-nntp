@@ -1971,6 +1971,7 @@ TestReaderSpoolHeadersIgnored 0.02
 TestReaderSpoolReplyMsgIdMismatch 7.20
 TestReaderXrefSlaveDuplicate 1.10
 TestReaderXrefSlaveFolded 0.75
+TestReaderSpoolServerRemovedMidArticle 10.79
 TestReaderXrefSlaveNumber 0.20
 TestReaderXrefSlaveNumberTabSeparator 0.02
 TestReplacedConfigKeywordsRefused 0.01
