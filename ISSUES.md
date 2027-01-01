@@ -644,6 +644,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-764](#d-764-dexpireover-can-miss-groups-while-it-renames-files-in-the-directory-that-it-reads) | Medium | dexpireover can miss groups while it renames files in the directory that it reads | fixed (this PR) |
 | [D-765](#d-765-dhisctl--e-can-put-back-an-old-spool-number) | Low | dhisctl -e can put back an old spool number | open |
 | [D-779](#d-779-dgrpctl-and-dsyncgroups-go-on-after-an-unknown-option) | Medium | dgrpctl and dsyncgroups go on after an unknown option | open |
+| [D-780](#d-780-an-overview-index-whose-header-cannot-be-read-is-emptied) | Medium | An overview index whose header cannot be read is emptied | open |
 | [D-766](#d-766-the-control-log-says-ok-after-a-newgroup-or-rmgroup-that-did-nothing) | Low | The control log says ok after a newgroup or rmgroup that did nothing | fixed (this PR) |
 | [D-768](#d-768-a-long-header-name-in-hdr-keeps-the-other-clients-of-its-reader-process-waiting) | Medium | A long header name in HDR keeps the other clients of its reader process waiting | fixed (this PR) |
 | [D-769](#d-769-on-a-full-zfs-dataset-dexpire-leaves-the-history-entries-of-removed-articles) | Low | On a full ZFS dataset dexpire leaves the history entries of removed articles | open |
@@ -3902,6 +3903,11 @@ Plan: change only the flag, under the lock, as `HistoryExpire()` does.
 `util/dgrpctl.c`, `main()` (`:145`; lines at main 1b02e530): an unknown option prints the usage text, and then the command is carried out. `util/dsyncgroups.c` (`:538`) prints "Unknown option" and goes on, too.
 Triggering input: `dgrpctl -z rmgroup x`, by an admin who takes `-z` for a dry run, as it is one in dsyncgroups: the group is removed. Who: the local admin. Effect: a change that was not wanted; the numbers of a removed group are lost. Crash: none. By reading, not run. Effort: S.
 Plan: end with status 1 at an unknown option, before anything is read or changed.
+
+### D-780 An overview index whose header cannot be read is emptied
+`GetOverInfo()` in `dreaderd/group.c` (`:2015`; lines at main cfcd1724) and in `util/dcancel.c` (`:1041`) read the header of the index file `over.*`. Any result but the whole header counts as a new or a bad file, also a read error (-1, for example EIO). The file is then cut to 0 and made again (`dreaderd/group.c:2038`, `util/dcancel.c:1057`).
+Triggering input: a disk or a network file system that fails for a moment while dreaderd opens a group, or dcancel works on it. Who: nobody on purpose. Effect: the group is empty for the readers; its data files are there, but nothing names the articles in them. Crash: none. By reading; the same code in `util/dgrpctl.c` was shown by a run. Found in the work on D-351. Effort: S.
+Plan: a read error leaves the file as it is, with a line in the log, and the group cannot be opened for the moment, as in `util/dgrpctl.c` since D-351. Look at the other places that make a file again, as D-352 and D-339.
 
 ### D-766 The control log says ok after a newgroup or rmgroup that did nothing
 `dreaderd/control.c` (lines at main ee0ea4f0): `CtlNewGroup()` (`:1889`) and `CtlRmGroup()` (`:2045`) return no error when they do nothing, so the control log and the control mail end with ">> processing completed ok". Three cases, by reading. The group name is not valid: the log has ">> Newgroup: Illegal newsgroup name" or ">> Rmgroup: Illegal newsgroup name" before the last line. A newgroup for a name that is too long for the reader's files: the log has "not created" and the reason. An rmgroup for a group that does not exist: no line says so.
