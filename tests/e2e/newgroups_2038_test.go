@@ -6,6 +6,7 @@ package e2e
 import (
 	"bytes"
 	"debug/elf"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -83,6 +84,7 @@ func TestNewgroupsAfter2038(t *testing.T) {
 	}{
 		// the first one also builds the cache
 		{"19990101 000000", all},
+		// the creation second of y2000 (and below of last): that group is not listed
 		{"20000101 000000", all[1:]},
 		{"20371231 235959", all[1:]},
 		{"20380119 031406", all[1:]},
@@ -150,7 +152,8 @@ func TestNewgroupsAfter2038(t *testing.T) {
 }
 
 // NEWNEWS reads its date as NEWGROUPS does: a date after 2038 lists no article that
-// arrived before it, also where time_t has 32 bits.
+// arrived before it, also where time_t has 32 bits. An article that arrived in the
+// asked second is listed (a group created in it is not: TestNewgroupsAfter2038).
 func TestNewnewsAfter2038(t *testing.T) {
 	st, spool := spoolStore(t)
 	access := strings.Replace(DefaultReaderAccess, "readerdef rp\n", "readerdef rp\n    allownewnews yes\n", 1)
@@ -166,6 +169,33 @@ func TestNewnewsAfter2038(t *testing.T) {
 		{"20000101 000000", []string{id}},
 		{"20380119 031408", nil},
 		{"21000101 000000", nil},
+	} {
+		c.ExpectCmd(230, "NEWNEWS e2e.test %s GMT", q.date)
+		if got := c.ReadDotLines(); !slices.Equal(got, q.want) {
+			t.Errorf("NEWNEWS %s GMT: %q, want %q", q.date, got, q.want)
+		}
+	}
+
+	// set the arrival time of article 1 to 1700000000 (2023-11-14 22:13:20 UTC)
+	index := overFilePath(t, s)
+	b, err := os.ReadFile(index)
+	if err != nil || len(b) < 16 {
+		t.Fatalf("read overview index: %v (%d bytes)", err, len(b))
+	}
+	o := binary.NativeEndian
+	head := int(o.Uint32(b[8:]))
+	p := head + 32 // slot 1, sizeof(OverArt) in dreaderd/defs.h
+	if p+32 > len(b) || o.Uint32(b[p:]) != 1 {
+		t.Fatalf("no record of article 1 at %d of %d", p, len(b))
+	}
+	o.PutUint32(b[p+24:], 1700000000) // oa_TimeRcvd
+	writeOver(t, index, b)
+	for _, q := range []struct {
+		date string
+		want []string
+	}{
+		{"20231114 221320", []string{id}},
+		{"20231114 221321", nil},
 	} {
 		c.ExpectCmd(230, "NEWNEWS e2e.test %s GMT", q.date)
 		if got := c.ReadDotLines(); !slices.Equal(got, q.want) {
