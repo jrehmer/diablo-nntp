@@ -203,6 +203,9 @@ TestDcancelReaderNewArticle 1
 TestDcancelReaderNumber 1
 TestDcancelReaderStaleRecord 1
 TestDcancelRewriteStoresLatestRecord 0.34
+TestDcancelEntryGoneMeanwhile 0.30
+TestDcancelSameFileAgain 0.60
+TestHistoryUpdatesWait 0.50
 TestDcancelSpoolFileFault 0.21
 TestDcancelSpoolFileGone 12.64
 TestDcancelSpoolFileInUse 0.11
@@ -474,6 +477,10 @@ TestDhisexpireTrialLinkTwoRuns 0.20
 TestDhisexpireHistoryStatFails 0.30
 TestDhisexpirePartialLastRecord 0.34
 TestDhisexpireTwoRuns 0.45
+TestDhisexpireUpdateWaits 0.40
+TestDhisexpireUpdateTimeout 10.05
+TestDhisexpireEarlyStatFails 0.05
+TestDcancelWaitsDeadHistory 2.00
 TestDhistorySaveBiweeklyAtrim 0.09
 TestDhistorySaveDumphist 0.12
 TestDhistorySaveDumphistNoDir 0.04
@@ -1842,6 +1849,7 @@ TestDnewslinkStatOptionUnknown 0.00
 TestDnewslinkWriteTimeoutWithAnswers 5.00
 TestDnocemCtlReadError 0.05
 TestDnocemFeeder 0.06
+TestDnocemFeederWaits 0.60
 TestDnocemGpgvGoodsigExitNonzero 0.05
 TestDnocemIssuerName 0.11
 TestDnocemIssuerUid 0.26
