@@ -4784,7 +4784,7 @@ rewriteDataFile(Group *group, const char *cacheBase, off_t cacheSize, const Over
 	}
 	/* the index has 32 bits for the place in the file (D-251) */
 	if (pos + oa->oa_Bytes >= 0x7FFFFFFF) {
-	    printf("the new data file of %s would reach 2 GB (see 'e' in dexpire.ctl)\n",
+	    printf("the new data file of %s would reach 2 GB: use a smaller 'e' in dexpire.ctl\n",
 							group->gr_GroupName);
 	    failed = 1;
 	    return(-1);
