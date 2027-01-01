@@ -352,6 +352,8 @@ articleGroups(const char *progname, const char *mid, char *buf, int bufLen)
 	    dup2(nul, 2);
 	close(fds[0]);
 	close(fds[1]);
+	if (DiabloConfigFile != NULL)	/* that of -C, for dreadart too */
+	    setenv("DIABLO_CONFIG_PATH", DiabloConfigFile, 1);
 	execl(path, "dreadart", "-h", mid, (char *)NULL);
 	_exit(127);
     }
@@ -623,6 +625,7 @@ main(int ac, char **av)
 	    return(2);
 	}
 	if (newsgroups == NULL) {
+	    loadConfig(ac, av);		/* dreadart gets its name */
 	    if (!articleGroups(av[0], mid, groups, sizeof(groups))) {
 		fprintf(stderr, "dcanlock: cannot read the Newsgroups of %s with dreadart; give them with -n\n", mid);
 		return(2);

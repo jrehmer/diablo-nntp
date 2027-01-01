@@ -1,0 +1,4 @@
+- dicmd: `debug` with a label turns debugging on for it (D-775).
+- diablo: no pause of two seconds for each peer when there is no spool directory (D-776).
+- dcanlock: `cancel` reads the article with the `diablo.config` of `-C` (D-777).
+- diablo: a greatest age in `ARTICLE`, `HEAD` and `BODY` no longer refuses a new article after the clock went back (D-778).
