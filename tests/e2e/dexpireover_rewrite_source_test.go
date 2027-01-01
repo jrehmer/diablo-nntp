@@ -59,10 +59,15 @@ lseek(int fd, off_t off, int whence)
 }
 
 #ifndef __sun	/* 64-bit illumos names lseek64 lseek */
-off_t
-lseek64(int fd, off_t off, int whence)
+#ifdef __GLIBC__	/* off_t can have 32 bits */
+#define off64 off64_t
+#else
+#define off64 off_t
+#endif
+off64
+lseek64(int fd, off64 off, int whence)
 {
-    off_t (*real)(int, off_t, int) = (off_t (*)(int, off_t, int))dlsym(RTLD_NEXT, "lseek64");
+    off64 (*real)(int, off64, int) = (off64 (*)(int, off64, int))dlsym(RTLD_NEXT, "lseek64");
 
     return big(fd, off, whence) ? 0x7FFFFFF0 : real(fd, off, whence);
 }
@@ -71,12 +76,12 @@ lseek64(int fd, off_t off, int whence)
 
 // TestDexpireoverRewriteMakesLargeData (D-774): a larger "e" in dexpire.ctl can put so many records
 // into one new data file that it passes 2 GiB. The index then got negative places, without a
-// message. The group keeps its files now, with exit status 1.
+// message. The group keeps its data files now, with exit status 1.
 func TestDexpireoverRewriteMakesLargeData(t *testing.T) {
 	s, _, _, found := rewriteFixture(t)
 	s.Env = append(s.Env, lockFaultEnv(preloadShim(t, "bigdata", bigDataSource)))
 	out, err := s.TryRun("dexpireover", "-R", "-v")
-	if !rewriteExit1(err) || !strings.Contains(out, "the new data file of e2e.test would be larger than 2 GB") {
+	if !rewriteExit1(err) || !strings.Contains(out, "the new data file of e2e.test would reach 2 GB") {
 		t.Errorf("dexpireover -R: %v, want exit status 1 and a message\n%s", err, out)
 	}
 	if ok, why := found(); !ok || why != "record at offset 10" {

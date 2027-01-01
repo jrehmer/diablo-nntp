@@ -4776,9 +4776,15 @@ rewriteDataFile(Group *group, const char *cacheBase, off_t cacheSize, const Over
     ) {
 	off_t pos = lseek(fc->fc_Fd, 0L, 1);
 
+	if (pos < 0) {
+	    printf("Unable to seek in the new data file of %s: %s\n",
+				group->gr_GroupName, strerror(errno));
+	    failed = 1;
+	    return(-1);
+	}
 	/* the index has 32 bits for the place in the file (D-251) */
-	if (pos < 0 || pos + oa->oa_Bytes >= 0x7FFFFFFF) {
-	    printf("the new data file of %s would be larger than 2 GB (see 'e' in dexpire.ctl)\n",
+	if (pos + oa->oa_Bytes >= 0x7FFFFFFF) {
+	    printf("the new data file of %s would reach 2 GB (see 'e' in dexpire.ctl)\n",
 							group->gr_GroupName);
 	    failed = 1;
 	    return(-1);
