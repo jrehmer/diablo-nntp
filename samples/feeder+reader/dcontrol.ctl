@@ -26,9 +26,10 @@
 ##			fits, the whole line or the address in it.  For
 ##			checkgroups lines only the sender's address counts.
 ##			In the address, any character but letters, digits and
-##			-+_.@% is a _: write _ or ? for it.  A doit line whose
-##			pattern has such a character, as a space or "<", is
-##			also compared with the whole From line.
+##			-+_.@% is a _, and so is a - at its start: write _ or
+##			? for it.  A doit line whose pattern has a character
+##			that is a _ there, as a space or "<", is also compared
+##			with the whole From line.
 ##	<newsgroups>	Pattern that must match the newsgroup being
 ##			newgroup'd or rmgroup'd.  For checkgroups it limits
 ##			the groups that may be changed; it is ignored
