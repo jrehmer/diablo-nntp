@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	testkit "github.com/go-while/nntp-testkit"
 	"io"
 	"os"
@@ -441,6 +442,80 @@ func TestDcancelRewriteStoresLatestRecord(t *testing.T) {
 	}
 }
 
+// lockAndCopy does what dhisexpire -a does: it takes the lock for updates and copies hist to hist.n.
+// install puts the copy in place, marks the old history dead and gives the lock back. The test
+// process must not open hist in between: the close would give back the lock.
+func lockAndCopy(t *testing.T, hist string) (install func()) {
+	t.Helper()
+	b, err := os.ReadFile(hist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hist+".n", b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.OpenFile(hist, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { old.Close() })
+	release := holdHistLock(t, hist, 12, 4)
+	t.Cleanup(release)
+	return func() {
+		t.Helper()
+		setMagic(t, old, 0xDEADF5E6)
+		if err := os.Rename(hist+".n", hist); err != nil {
+			t.Fatal(err)
+		}
+		release()
+	}
+}
+
+// TestHistoryUpdatesWait (D-269): dcancel -h (HistoryExpire()) and a diloadfromspool that puts a wrong
+// place right (HistoryStore()) wait for the lock of dhisexpire, and their change is in the new history.
+// Fails when the function does not take the lock.
+func TestHistoryUpdatesWait(t *testing.T) {
+	wait := func(t *testing.T, s *Site, hist, stdin, prog string, args ...string) {
+		t.Helper()
+		install := lockAndCopy(t, hist)
+		cmd, in, out, done := histCmd(t, s, nil, prog, args...)
+		io.WriteString(in, stdin)
+		in.Close()
+		if err := waitLockWaiter(cmd.Process.Pid, done); err != nil {
+			t.Errorf("%s does not wait: %v", prog, err)
+		}
+		install()
+		if err := <-done; err != nil {
+			t.Errorf("%s: %v\n%s", prog, err, out.String())
+		}
+	}
+	t.Run("dcancel", func(t *testing.T) {
+		s := NewSite(t, SiteOptions{})
+		id := s.Inject(t, "e2e.test", 1)[0]
+		hist := filepath.Join(s.Dir, "dhistory")
+		wait(t, s, hist, id+"\n", "dcancel", "-h")
+		if exp, found := histExp(t, s, hist, id); !found || exp&expfExpired == 0 {
+			t.Errorf("the cancel is not in the new history (found %t, exp %#x)", found, exp)
+		}
+	})
+	t.Run("diloadfromspool", func(t *testing.T) {
+		s := NewSite(t, SiteOptions{NoStart: true, Setup: PrimeHostCache})
+		ids, hist := rebuildIDs(t, 2), filepath.Join(s.Dir, "dhistory")
+		dir := fmt.Sprintf("D.%08x/", rebuildSlot())
+		os.Remove(hist)
+		rebuildWrite(t, s, dir+"B.0001", rebuildArt(rebuildText(ids[0]), false))
+		rebuildRun(t, s, s.Dir, "-a", "-q", "-F", hist)
+		rebuildWrite(t, s, dir+"B.0001", rebuildArt(rebuildText(ids[1], "X-Fill: x"), false))
+		rebuildWrite(t, s, dir+"B.0003", rebuildArt(rebuildText(ids[0]), false))
+		in := *s // the same site, started in the spool
+		in.Dir = filepath.Join(s.Dir, "spool", "news")
+		wait(t, &in, hist, "", "diloadfromspool", "-q", "-F", hist, dir+"B.0003")
+		if l := rebuildLookup(s, hist, ids[0]); !strings.Contains(l, "B.0003") {
+			t.Errorf("the right place is not in the new history: %s", l)
+		}
+	})
+}
+
 // TestDcancelEntryGoneMeanwhile (D-269): dcancel -s of the last two articles of a spool file waits for the
 // lock that dhisexpire has. The test holds it, and puts a new history in place that lacks the entry of one of
 // them, as dhisexpire does for an old one. Both articles are removed, and the exit status is 0. Fails when dcancel
@@ -450,33 +525,15 @@ func TestDcancelEntryGoneMeanwhile(t *testing.T) {
 	ids := s.Inject(t, "e2e.test", 3)
 	waitSpoolClosed(t, s)
 	hist := filepath.Join(s.Dir, "dhistory")
-	b, err := os.ReadFile(hist)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(hist+".n", b, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	install := lockAndCopy(t, hist)
 	editRecord(t, s, hist+".n", ids[2], 0) // another hash: no entry for this article
-	// open until the end: a close here would give back the lock of this process
-	old, err := os.OpenFile(hist, os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer old.Close()
-	release := holdHistLock(t, hist, 12, 4)
-	defer release()
 	cmd, in, out, done := histCmd(t, s, nil, "dcancel", "-s")
 	io.WriteString(in, ids[1]+"\n"+ids[2]+"\n")
 	in.Close()
 	if err := waitLockWaiter(cmd.Process.Pid, done); err != nil {
 		t.Errorf("dcancel does not wait: %v", err)
 	}
-	setMagic(t, old, 0xDEADF5E6)
-	if err := os.Rename(hist+".n", hist); err != nil {
-		t.Fatal(err)
-	}
-	release()
+	install()
 	if err := <-done; err != nil {
 		t.Errorf("dcancel -s: %v\n%s", err, out.String())
 	}

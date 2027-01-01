@@ -204,6 +204,7 @@ TestDcancelReaderNumber 1
 TestDcancelReaderStaleRecord 1
 TestDcancelRewriteStoresLatestRecord 0.34
 TestDcancelEntryGoneMeanwhile 0.30
+TestHistoryUpdatesWait 0.50
 TestDcancelSpoolFileFault 0.21
 TestDcancelSpoolFileGone 12.64
 TestDcancelSpoolFileInUse 0.11

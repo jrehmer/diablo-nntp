@@ -215,7 +215,7 @@ func TestDhisexpireEarlyStatFails(t *testing.T) {
 
 // TestDcancelWaitsDeadHistory (D-269): dcancel -s waits for a dhisexpire without -a, which leaves the
 // history marked dead. dcancel ends with exit status 1; the spool file is as before, with no copy of
-// it left beside it.
+// it left beside it. dexpire says that the history is marked dead, not that it is corrupted.
 func TestDcancelWaitsDeadHistory(t *testing.T) {
 	so := preloadShim(t, "latebackup", lateBackupSource)
 	s := NewSite(t, SiteOptions{})
@@ -265,6 +265,9 @@ func TestDcancelWaitsDeadHistory(t *testing.T) {
 	}
 	if got := lateExitStatus(t, <-ddone); got != 1 {
 		t.Errorf("dcancel: exit status %d, want 1\n%s", got, dout.String())
+	}
+	if o, err := s.TryRun("dexpire", "-a", "-c0", "-h1"); lateExitStatus(t, err) != 1 || !strings.Contains(o, hist+" is marked dead") {
+		t.Errorf("dexpire with a dead history: %v, want exit status 1 and that reason\n%s", err, o)
 	}
 	if spool() != before {
 		t.Errorf("the spool has changed\n%s", dout.String())
