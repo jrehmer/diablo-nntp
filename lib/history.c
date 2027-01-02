@@ -295,8 +295,15 @@ HistoryOpen(const char *fileName, int hflags)
 	openflags = O_RDWR|O_CREAT;
 
     if (HFlags & HGF_EXCHECK && stat(fileName, &st) == 0) {
-	fprintf(stderr, "%s in fast mode already exists - exiting\n",
-						fileName);
+	/*
+	 * Only dhisexpire asks for this check, for its new history.  That can
+	 * be named as the history itself, which must not be removed.
+	 */
+	fprintf(stderr, "%s already exists - exiting.  dhisexpire writes the new "
+	    "history to this file; an earlier run can have left it.  Remove it "
+	    "only if it is not the history being expired, no other dhisexpire is "
+	    "running and no other program writes this file.  Then run dhisexpire "
+	    "again.\n", fileName);
 	exit(1);
     }
     fd = open(fileName, openflags, 0644);
