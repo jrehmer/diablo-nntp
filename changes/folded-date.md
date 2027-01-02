@@ -1,1 +1,1 @@
-- `diablo`, `dreaderd`: a `Date:` header whose date begins or goes on in the next line is read. Before, only the first line counted: `strictdate yes` refused such an article, and without it an old one passed `feedermaxacceptage` (D-797).
+- `diablo`, `dreaderd`: a `Date:` header whose first line alone is no date is read with its next lines. Before, only the first line counted: `strictdate yes` refused such an article, and without it an old one passed `feedermaxacceptage`. A first line that is a date, also one without a time, counts alone, as before (D-797).

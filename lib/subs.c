@@ -15,7 +15,7 @@ Prototype int AddrConfigFlag(const char *host);
 Prototype char *ConfigGets(char *buf, int size, FILE *fi, int *tooLong);
 Prototype const char *PatSubst(char *buf, size_t size, const char *pat, const char *dir);
 Prototype void diablo_strlcpy(char *d, const char *s, int ssize, int dsize);
-Prototype void DateUnfold(char *d, int dsize, const char *s, int n);
+Prototype int DateUnfold(char *d, int dsize, const char *s, int n);
 Prototype void NormalizeNewsgroups(char *ng);
 Prototype int NewsgroupsSpaceInName(const char *ng);
 Prototype int DistributionAdd(DistScan *ds, char *d, int dsize, const char *s, int n, int how);
@@ -93,17 +93,19 @@ diablo_strlcpynl(char *d, const char *s, int ssize, int dsize)
 /*
  * DateUnfold() - add a continuation line of a folded Date: header, n bytes at
  * s, to the value in d, when that can not be read as a date without it.
+ * Returns 0 when the value takes no more lines: it is a date, or d is full.
  */
-void
+int
 DateUnfold(char *d, int dsize, const char *s, int n)
 {
     int len = strlen(d);
 
     if (len >= dsize - 2 || parsedate(d) != (time_t)-1)
-	return;
+	return(0);
     if (len)
 	d[len++] = ' ';		/* the fold separates two words */
     diablo_strlcpynl(d + len, s, n, dsize - len);
+    return(1);
 }
 
 /*

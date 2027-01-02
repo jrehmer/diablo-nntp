@@ -4081,9 +4081,9 @@ Triggering input: a full disk or wrong rights for `path_dexpover_list` while `de
 Fixed (this PR): `flushExpList()` writes the hashes in blocks with `WriteAll()`, with the list locked, as another `dexpire -S` may add to it at the same time. On an error dexpire names the file, cuts off half a hash, goes on without the list and ends with 1, also when the list cannot be opened. Tests: `TestDexpireListError`, `TestDexpireOverListUnwritable`.
 
 ### D-797 A Date header folded after the colon is not read
-`LoadArticle()` (`util/diablo.c:4333` at main f8565f3e) and `CtlDateBad()` (`dreaderd/control.c:578`) copied only the first line of `Date:`. When the date begins in a continuation line, or the first line is no full date, it could not be read.
+`LoadArticle()` (`util/diablo.c:4333` at main f8565f3e) and `CtlDateBad()` (`dreaderd/control.c:578`) copied only the first line of `Date:`. When the date begins in a continuation line, or the first line alone is no date, it could not be read.
 Triggering input: an article with `Date:` and the date in the next line, which RFC 5322 allows. Who: any poster. Effect: with `strictdate yes` a valid article gets 437 (TAKETHIS 439). With the default, `no`, the age limit of `feedermaxacceptage` is not applied to it, so an old article is taken; with `readercontrolagecheck on` an old control message is carried out. Crash: none. Effort: S.
-Fixed (this PR): `DateUnfold()` (`lib/subs.c`) adds the continuation lines until the date can be read, in both places. A first line that is a date counts alone, as before. Tests: `TestFeederFoldedDate`, `TestControlMessageAge`.
+Fixed (this PR): `DateUnfold()` (`lib/subs.c`) adds the continuation lines until the date can be read, in both places. A first line that is a date, also one without a time, counts alone, as before. Tests: `TestFeederFoldedDate`, `TestControlMessageAge`.
 
 ### D-798 dreaderd reports a start before its control socket is there
 dreaderd detaches, and the process that the admin started ended with 0 as soon as dreader.access was read (D-529). The socket for `drcmd` was made only after that (`dreaderd/main.c:1191-1230` at main f8565f3e), and its errors went to /dev/null.

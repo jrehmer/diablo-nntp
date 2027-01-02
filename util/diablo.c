@@ -3699,7 +3699,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	int distFolded = 0;	/* the header line before was Distribution: or its continuation (D-392) */
 	DistScan distScan;	/* what DistributionAdd() keeps from line to line */
 	int pathFolded = 0;	/* the header line before was Path: or its continuation (D-405) */
-	int dateFolded = 0;	/* the same for Date: */
+	int dateFolded = 0;	/* dateBuf takes more of the Date: header (a continuation line) */
 	PathScan pathScan;	/* what pathAdd() keeps from line to line */
 	int ctlFolded = 0;	/* control takes more of the Control: header (a piece of its line or a continuation line) */
 	int xrefLen = 0;	/* strlen(xrefdata) */
@@ -4061,7 +4061,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    if (ctlFolded)
 			ctlFolded = ctlAdd(control, sizeof(control), p, bytes);
 		    if (dateFolded)
-			DateUnfold(dateBuf, sizeof(dateBuf), p, bytes);
+			dateFolded = DateUnfold(dateBuf, sizeof(dateBuf), p, bytes);
 		} else {
 		    ngFolded = 0;
 		    xrefFolded = 0;

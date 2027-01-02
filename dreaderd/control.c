@@ -581,7 +581,8 @@ CtlDateBad(const char *art, int artLen, char *date, int dateSize)
 	    for (i = e + 1; i < artLen && (art[i] == ' ' || art[i] == '\t'); i = e + 1) {
 		for (e = i; e < artLen && art[e] != '\n'; ++e)
 		    ;
-		DateUnfold(date, dateSize, art + i, e - i);
+		if (!DateUnfold(date, dateSize, art + i, e - i))
+		    break;
 	    }
 	    break;
 	}
