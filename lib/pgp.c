@@ -225,7 +225,14 @@ PGPSignerAccepted(const char *key, const char *signer)
 
 #if DIABLO_PGP_SUPPORT
 
+#define PGP_TIMEOUT	30	/* seconds for one run of pgpverify */
+#define PGP_KILLWAIT	2	/* then seconds from SIGTERM to SIGKILL */
+
 static int WaitChild(pid_t pid, int *wstatus);
+static void sigAlrmPgp(int sigNo);
+
+static volatile pid_t PgpPid;			/* pgpverify, and its process group */
+static volatile sig_atomic_t PgpTimedOut;	/* the time limit was reached */
 
 const char *
 PGPVerify(Control *ctl, const char *art, int artLen)
@@ -330,9 +337,14 @@ PGPSignerMatches(Control *ctl, const char *key, const char *signer, int *pcannot
  * in signer (see PGPSignerMatches()), or the failure.  An answer that does not
  * fit into signer is a failure, it is not cut.  *pcannot (if not
  * NULL) is set when the signature could not be checked at all (pgpverify not
- * runnable, its exit status 2, or its exit status cannot be read), as opposed
- * to a missing or bad signature.  pgpverify is waited for with WaitChild(): a
- * run whose exit status cannot be read is not verified.
+ * runnable, its exit status 2, its exit status cannot be read, or it took too
+ * long), as opposed to a missing or bad signature.  pgpverify is waited for
+ * with WaitChild(): a run whose exit status cannot be read is not verified.
+ *
+ * pgpverify has PGP_TIMEOUT seconds, from its start to its exit status: the
+ * caller's other connections wait meanwhile.  Then sigAlrmPgp() ends it and
+ * what it started (they have a process group of their own), which also ends the
+ * write, read or wait here, and the signature could not be checked (*pcannot).
  *
  * pgpverify is given "-C <file>", the diablo.config this program read
  * (DiabloConfigFile, an absolute path), before the pgpverifyargs: it takes
@@ -369,7 +381,7 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
     }
     pargv[pac] = NULL;
 
-    if ((pid = RunProgramPipe(fds, RPF_STDIN|RPF_STDOUT,
+    if ((pid = RunProgramPipe(fds, RPF_STDIN|RPF_STDOUT|RPF_PGROUP,
 					pargv, NULL)) > 0) {
 	/*
 	 * write article to pgpverify, result answer
@@ -378,6 +390,17 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
 	int n;
 	int lcr = 0;
 	FILE *fo = fdopen(fds[1], "w");
+	struct sigaction sa;
+	struct sigaction osa;
+
+	PgpPid = pid;
+	PgpTimedOut = 0;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = sigAlrmPgp;
+	sa.sa_flags = SA_RESTART;
+	sigemptyset(&sa.sa_mask);
+	sigaction(SIGALRM, &sa, &osa);
+	alarm(PGP_TIMEOUT);
 
 	for (n = 0; n < artLen; ++n) {
 	    if (lcr == 0 && art[n] == '\r') {
@@ -393,7 +416,7 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
 	    lcr = 0;
 	}
 	fflush(fo);
-	if (ferror(fo))
+	if (ferror(fo) && !PgpTimedOut)
 	    logit(LOG_ERR, "write error sending article to pgpverify");
 	fclose(fo);
 
@@ -423,10 +446,30 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
 	    fds[0] = -1;
 	    {
 		int status = 0;
-		int waited = WaitChild(pid, &status);
+		int waited;
+
+		/* pgpverify has ended: end what it started and ignored SIGTERM */
+		if (PgpTimedOut)
+		    kill(-pid, SIGKILL);
+		waited = WaitChild(pid, &status);
+		alarm(0);
+		sigaction(SIGALRM, &osa, NULL);
 
 		pid = -1;
-		if (waited < 0) {
+		if (PgpTimedOut) {
+		    char id[1024];
+		    char what[256];
+
+		    if (CanLockFindHeader(art, artLen, "Message-ID", id, sizeof(id)) <= 0)
+			snprintf(id, sizeof(id), "(no Message-ID)");
+		    /* none when a Supersedes: header is carried out */
+		    if (CanLockFindHeader(art, artLen, "Control", what, sizeof(what)) <= 0)
+			snprintf(what, sizeof(what), "control message");
+		    logit(LOG_ERR, "pgpverify did not end within %d seconds and was ended: "
+			"%s (%s) is not verified", PGP_TIMEOUT, id + strspn(id, " \t"),
+			what + strspn(what, " \t"));
+		    badCmd = "pgp verification program took too long, ended\n";
+		} else if (waited < 0) {
 		    logit(LOG_ERR, "cannot get the exit status of %s: %s",
 			DOpts.PgpVerifyArgs[0], strerror(errno));
 		    badCmd = "cannot get the exit status of the pgp verification program\n";
@@ -474,6 +517,22 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
     if (pcannot)
 	*pcannot = (badCmd != NULL && cannot);
     return(badCmd);
+}
+
+/*
+ * sigAlrmPgp() - pgpverify took too long: SIGTERM to its process group (it
+ *		  removes its temporary files), and SIGKILL if it is still there
+ *		  PGP_KILLWAIT seconds later.
+ */
+static void
+sigAlrmPgp(int sigNo)
+{
+    int e = errno;
+
+    kill(-PgpPid, PgpTimedOut ? SIGKILL : SIGTERM);
+    PgpTimedOut = 1;
+    alarm(PGP_KILLWAIT);
+    errno = e;
 }
 
 /*

@@ -40,6 +40,8 @@ RunProgramPipe(int rfds[3], int flags, char **argv, char **env)
 	    int fd;
 	    int i;
 
+	    if (flags & RPF_PGROUP)
+		setpgid(0, 0);
 	    if (flags & RPF_STDOUT) {
 		dup2(fds[SLAVE_IN], 0);
 	    } else {

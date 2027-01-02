@@ -627,6 +627,7 @@ typedef struct ArtTypeList {
 #define RPF_STDIN	0x0001
 #define RPF_STDOUT	0x0002
 #define RPF_STDERR	0x0004
+#define RPF_PGROUP	0x0008	/* in a process group of its own */
 
 /*
  *  Parameters for ArticleFileName()
