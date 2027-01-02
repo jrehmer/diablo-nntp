@@ -130,6 +130,9 @@ func testFullDiskOpenFile(t *testing.T, spoolCtl string) {
 			t.Errorf("no %q in log/general.log or stderr:\n%s", want, logged)
 		}
 	}
+	if n := logLines(s, "Error writing article file"); n != 2 {
+		t.Errorf("%d lines about a failed write, want one for each of the two sessions:\n%s", n, logged)
+	}
 	if strings.Contains(logged, "unable to open/create article file") {
 		t.Errorf("a spool file could not be created; this test is about writes to an open one:\n%s", logged)
 	}
