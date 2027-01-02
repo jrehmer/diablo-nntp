@@ -99,6 +99,7 @@ typedef struct PathScan {
 
 void DiabloServer(int passedfd);
 void DoAccept(int lfd);
+static void CountReadOnly(int fd);
 void DoPipe(int fd);
 void DoSession(int fd, int count);
 void LogSession(void);
@@ -172,8 +173,9 @@ char	HAddr[64] = "-";	/* the peer's address, for the session's log lines */
 char	HLabel[256];
 int	MaxFds = 0;
 char	PipeMore[MAXFDS];	/* DoPipe() left lines in this pipe's buffer */
+char	PipeReadOnly[MAXFDS];	/* this pipe's session is in ReadOnlyCount */
 int	NumForks = 0;
-int	ReadOnlyCount = 0;
+int	ReadOnlyCount = 0;	/* sessions that take no articles in RO mode */
 int	PausedCount = 0;
 fd_set	RFds;
 Buffer	*PipeAry[MAXFDS];
@@ -550,6 +552,7 @@ static volatile sig_atomic_t SessionExitReq = 0;
 static int SpoolFailRun = 0;
 static volatile sig_atomic_t ReadOnlyNotifyErr = 0;
 static char MasterSockPath[sizeof(((struct sockaddr_un *)0)->sun_path)];
+static char ReadOnlyMsg[64];	/* what sigAlrm() tells the master */
 
 /*
  * In a feeder child, end the session.  The child must still flush its feed
@@ -610,7 +613,7 @@ sigAlrm(int sigNo)
 	ReadOnlyMode = 1;
 	if (DidFork) {
 	    /* Tell the master, with async-signal-safe calls only. */
-	    static const char msg[] = "child-is-readonly\nquit\n";
+	    size_t len = strlen(ReadOnlyMsg);
 	    struct sockaddr_un soun;
 	    int saved = errno;
 	    int ufd;
@@ -622,7 +625,7 @@ sigAlrm(int sigNo)
 		connect(ufd, (struct sockaddr *)&soun,
 		    offsetof(struct sockaddr_un,
 			     sun_path[strlen(soun.sun_path)+1])) < 0 ||
-		write(ufd, msg, sizeof(msg) - 1) != (ssize_t)(sizeof(msg) - 1)) {
+		write(ufd, ReadOnlyMsg, len) != (ssize_t)len) {
 		/* Can't tell the master; end the session (logged later) */
 		ReadOnlyNotifyErr = errno ? errno : EIO;
 		if (ufd >= 0)
@@ -1184,8 +1187,12 @@ DiabloServer(int lfd)
 	    }
 	}
 
-	/* after a pause the history is free: a dumphist still reads it */
-	if ((ReadOnlyMode || PausedCount) && NumForks == ReadOnlyCount &&
+	/*
+	 * After a pause the history is free: a read-only session and a
+	 * dumphist still read it.
+	 */
+	if ((ReadOnlyMode || PausedCount) &&
+			NumForks == (PausedCount ? 0 : ReadOnlyCount) &&
 				    !(PausedCount && DumpHistPid)) {
 	    FinishRetain(RET_PAUSE);
 	}
@@ -1745,6 +1752,8 @@ authenticate:
 
 		snprintf(MasterSockPath, sizeof(MasterSockPath), "%s",
 		    PatRunExpand(DiabloSocketPat));
+		snprintf(ReadOnlyMsg, sizeof(ReadOnlyMsg),
+		    "child-is-readonly %d\nquit\n", (int)getpid());
 
 		if (HasStatusLine)
 		    stprintf("%s", HName);
@@ -1829,6 +1838,9 @@ authenticate:
 		PidAry[fds[0]].tr_Pid = pid;
 		/* The peer address length was checked before forking. */
 		memcpy(PidAry[fds[0]].addr, addrst, strlen(addrst) + 1);
+		/* it has the mode too: refused, or read-only by its label */
+		if (ReadOnlyMode)
+		    CountReadOnly(fds[0]);
 		/*
 		 * A shutdown that began before the child was entered here
 		 * has not told it.
@@ -1858,6 +1870,20 @@ authenticate:
 		logit(LOG_EMERG, "pipe() failed: %s", strerror(errno));
 	    }
 	}
+    }
+}
+
+/*
+ * The session on this pipe takes no articles in read-only mode.  DoPipe()
+ * takes it out of the count when it ends, a new pause or readonly when it
+ * begins to count anew.
+ */
+static void
+CountReadOnly(int fd)
+{
+    if (!PipeReadOnly[fd]) {
+	PipeReadOnly[fd] = 1;
+	++ReadOnlyCount;
     }
 }
 
@@ -2028,6 +2054,10 @@ DoPipe(int fd)
 	 */
 	PidAry[fd].addr[0] = 0;
 	--NumForks;
+	if (PipeReadOnly[fd]) {
+	    PipeReadOnly[fd] = 0;
+	    --ReadOnlyCount;
+	}
     }
 }
 
@@ -5793,6 +5823,7 @@ DoCommand(int ufd)
 		    ++PausedCount;
 		    ReadOnlyMode = 0;
 		    ReadOnlyCount = 0;
+		    bzero(PipeReadOnly, sizeof(PipeReadOnly));
 		    fprintf(fo, "200 Pause, count %d.\n", PausedCount);
 		    if (PausedCount == 1) {
 			int i;
@@ -5807,6 +5838,7 @@ DoCommand(int ufd)
 		    retain = RET_PAUSE;
 		    ReadOnlyMode = 1;
 		    ReadOnlyCount = 0;
+		    bzero(PipeReadOnly, sizeof(PipeReadOnly));
 		    fprintf(fo, "200 Read-only mode %d.\n", ReadOnlyMode);
 		    {
 			int i;
@@ -5818,7 +5850,14 @@ DoCommand(int ufd)
 			}
 		    }
 		} else if (strcmp(s1, "child-is-readonly") == 0) {
-		    ReadOnlyCount++;
+		    pid_t pid = (s2 != NULL) ? (pid_t)atoi(s2) : 0;
+		    int i;
+
+		    /* not one whose pipe has ended: DoPipe() is done with it */
+		    for (i = 0; pid > 0 && i < MaxFds; ++i) {
+			if (PidAry[i].tr_Pid == pid && FD_ISSET(i, &RFds))
+			    CountReadOnly(i);
+		    }
 		} else if (strcmp(s1, "go") == 0) {
 		    int i;
 
@@ -5837,9 +5876,10 @@ DoCommand(int ufd)
 		     * exits with 1, so a script does not take it for a pause
 		     * that is in place (D-754).  dicmd reads to the end of
 		     * the connection then: shutdown() ends it also when a
-		     * rebuild of the host cache has a copy of it.
+		     * rebuild of the host cache has a copy of it.  The
+		     * counter is 0 already for a readonly without a pause.
 		     */
-		    if (PausedCount && --PausedCount == 0) {
+		    if (PausedCount == 0 || --PausedCount == 0) {
 			Retain *ret;
 
 			for (ret = ReBase; ret != NULL; ret = ret->re_Next) {
