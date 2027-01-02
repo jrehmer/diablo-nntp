@@ -52,9 +52,9 @@ ListPatFree(Connection *conn)
  * A '!' before a pattern excludes the groups it matches, and the last pattern
  * that matches a group decides (4.2): GroupFindWild() does that.
  *
- * An empty pattern ("a,,b", "a,") is left out and takes no memory, as in
- * NEWNEWS (ListActiveGroups()).  With nothing but commas co_ListPats stays
- * NULL, and no group matches.  The patterns are one allocation: with readerlistmaxlen 0
+ * An empty pattern ("a,,b", "a,") is left out and gets no entry in
+ * co_ListPats, as in NEWNEWS (ListActiveGroups()).  With nothing but commas
+ * co_ListPats stays NULL, and no group matches.  The patterns are one allocation: with readerlistmaxlen 0
  * there can be some 500000 of them.
  */
 static void
