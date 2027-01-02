@@ -660,7 +660,9 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-771](#d-771-ignoreauthinfo-is-taken-from-an-access-line-that-did-not-apply) | Low | ignoreauthinfo is taken from an access line that did not apply | fixed (this PR) |
 | [D-772](#d-772-430-in-the-middle-of-a-list-when-the-article-goes-away) | Low | 430 in the middle of a list when the article goes away | fixed (this PR) |
 | [D-782](#d-782-dexpire-ends-with-0-when-the-history-cannot-be-read-or-written) | Low | dexpire ends with 0 when the history cannot be read or written | fixed (this PR) |
+| [D-784](#d-784-dsyncgroups-takes-the-next-option-as-the-value-of-an-option) | Medium | dsyncgroups takes the next option as the value of an option | fixed (this PR) |
 | [D-785](#d-785-dexpireover-shrinks-the-overview-index-of-a-quiet-group-too-far) | Medium | dexpireover shrinks the overview index of a quiet group too far | open |
+| [D-788](#d-788-dgrpctl-listgrouphash-takes-an-unknown-md5-form-for-another-method) | Low | dgrpctl listgrouphash takes an unknown md5 form for another method | fixed (this PR) |
 | [D-792](#d-792-empty-patterns-in-a-list-wildmat-take-memory-that-is-not-used) | Low | Empty patterns in a LIST wildmat take memory that is not used | open |
 | [D-793](#d-793-list-moderators-and-other-lists-ignore-arguments-and-a-question-mark-matches-one-byte) | Low | LIST MODERATORS and other lists ignore arguments, and a question mark matches one byte | open |
 | [D-794](#d-794-with-native-overview-newnews-misses-articles-that-arrive-after-january-2038) | Low | With native overview, NEWNEWS misses articles that arrive after January 2038 | open |
@@ -4012,11 +4014,21 @@ Triggering input: a disk or network file system with errors, or a full one where
 Fixed (this PR): exit status 1 in both cases, as Jesse decided, also when only `close()` reports the failed write. `adm/hourly.expire` passes it on. The other cases with status 1 are in dexpire(8); any other problem that dexpire reports and goes on from stays at 0.
 Tests: `TestDexpireHistoryWriteFails`, `TestHistoryBadPage`, `TestAdmHourlyExpireHistoryError`.
 
+### D-784 dsyncgroups takes the next option as the value of an option
+An option of `util/dsyncgroups.c` that takes a value took the next word as it, also when that word was the next option.
+Triggering input: a value left out, for example by an empty variable in a script: `dsyncgroups -G list -D -M -z`. Who: the local admin. Effect: `-z` became the value of `-M`, so the run was no dry run, and groups that are not in the list were deleted.
+Fixed (this PR): after `-B`, `-f`, `-F`, `-G`, `-h`, `-M`, `-p` and `-w` a separate word that begins with "-" is refused with "Missing argument" and status 1, before the active file or a list is read; a value that begins with "-" is written in the same word. `-M` takes one status letter (y, m, n, x or j). `-u` and `-U` still take any word, as a password or a user name may begin with "-"; `-n` and `-P` checked their value before. Test: `TestDsyncgroupsUnknownOption`.
+
 ### D-785 dexpireover shrinks the overview index of a quiet group too far
 `dexpireover -a`, `-s` and `-R` make the index of a group smaller when less than half of it is used, one step a run, down to about 1.5 times the articles present and no fewer than 32 slots (`resizeFloor()` and the resize that follows `getFirstArtAge()` in `util/dexpireover.c:2225` and `:2640-2715`, `oe_MinArts` in `lib/expire.c:41`; lines at main 6fc1ba428). `dreaderd` never makes it larger, and article N takes the slot of N modulo the size (`GetOverArt()`, `dreaderd/group.c:2206`).
 Triggering input: a group with few articles, some runs of `dexpireover -a` (`adm/daily.reader`), then more new articles than the index has slots, before the next run. Who: nobody on purpose: cron, and a group that suddenly gets many articles. Effect: the new records take the slots of the old ones, which are gone from `OVER` for good; by Message-ID the articles can still be read. Crash: none. Effort: S.
 Seen in runs on Debian and FreeBSD: 10 articles, five `-a` runs (32 slots), 40 more: articles 1 to 18 are no longer listed. No race is needed. 7.0.2-REL does the same.
 A way out today: a minimum for the groups in `dexpire.ctl`, for example `*:x30:i512`. Plan, as Jesse decided: the default minimum (`i` in `dexpire.ctl`) becomes 512 in place of 32, in a PR of its own, with the text on `i` in `samples/dexpire.ctl`; that costs about 16 KB for each small group.
+
+### D-788 dgrpctl listgrouphash takes an unknown md5 form for another method
+`SetGroupHashMethod()` (`lib/config.c`) sets the method before it has read all of the name, and `dgrpctl listgrouphash` looks at the method only.
+Triggering input: `dgrpctl listgrouphash 'x.*' md5-128`. Who: the local admin. Effect: the names of md5-32 are listed, with status 0; the same with `listgrouphashfile`.
+Fixed (this PR): letters or other text between `md5`, `md5-32` or `md5-64` and the first `:`, `/` or `\`, another number after `md5-`, and a value out of range leave no method, so `dgrpctl` refuses them with status 1. Text directly after a number of `:B`, `/N` or `\N` is still ignored (`md5-32/4x` is `md5-32/4`). `md5`, `md5-32`, `md5-64` and the forms with `:B`, `/N` and `\N` work as before. A name such as `md5x/4`, which `readergrouphash` in diablo.config took for `md5-32/4`, is now refused there too. Test: `TestDgrpctlUnknownOption`.
 
 ### D-792 Empty patterns in a LIST wildmat take memory that is not used
 `ListPatSet()` (`dreaderd/list.c:61` at main 6fc1ba428) makes room for one pattern more than the wildmat has commas, and `strtok()` leaves the empty patterns out, so 16 bytes (64-bit system) stay unused for each of them.
