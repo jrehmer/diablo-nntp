@@ -14,12 +14,12 @@ import (
 // the two groups: 1000 turns of 100 groups, and the line stays under CLIENT_MAXLINE (1 MiB).
 const newnewsTurnsNames = 100000
 
-// newnewsTurnsLine returns a NEWNEWS line for e2e.test, newnewsTurnsNames missing groups and
+// newnewsTurnsLine returns a NEWNEWS line for e2e.test, n missing groups and
 // e2e.other. A list of plain names is walked from its end: e2e.other first, e2e.test last.
-func newnewsTurnsLine() string {
+func newnewsTurnsLine(n int) string {
 	var sb strings.Builder
 	sb.WriteString("NEWNEWS e2e.test")
-	for i := 0; i < newnewsTurnsNames; i++ {
+	for i := 0; i < n; i++ {
 		fmt.Fprintf(&sb, ",x%07d", i)
 	}
 	sb.WriteString(",e2e.other 000101 000000 GMT\r\n")
@@ -89,7 +89,7 @@ func TestReaderNewnewsTurns(t *testing.T) {
 	largeGroupHighIn(t, s, "e2e.test", 1)
 	largeGroupHighIn(t, s, "e2e.other", 1)
 
-	line := newnewsTurnsLine()
+	line := newnewsTurnsLine(newnewsTurnsNames)
 	other, otherR := newnewsTurnsDial(t, s)
 	date := func(when string) {
 		t.Helper()
@@ -140,8 +140,9 @@ func TestReaderNewnewsTurns(t *testing.T) {
 }
 
 // TestReaderNewnewsAfterIdle (D-250): idletimeout 5, and a client that sends NEWNEWS after 6 quiet
-// seconds. The idle check runs every 30 seconds, so the command is mostly there before it. The
-// walk, which takes many passes, must not be taken for idle time in the first of them: the list
+// seconds. The idle check runs every 30 seconds, so the command is mostly there before it; its line
+// is short, as it also runs when only a part of a line has come. The walk, which takes four passes,
+// must not be taken for idle time in the first of them: the list
 // comes, and the DATE after it is answered. Passes before the turns too. When the idle check came
 // before the command, the client gets its 400 and tries again.
 func TestReaderNewnewsAfterIdle(t *testing.T) {
@@ -151,7 +152,7 @@ func TestReaderNewnewsAfterIdle(t *testing.T) {
 	for try := 1; try <= 3; try++ {
 		nc, r := newnewsTurnsDial(t, s)
 		time.Sleep(6 * time.Second)
-		if _, err := nc.Write([]byte(newnewsTurnsLine() + "DATE\r\n")); err != nil {
+		if _, err := nc.Write([]byte(newnewsTurnsLine(300) + "DATE\r\n")); err != nil {
 			continue // closed by the idle check
 		}
 		l, err := r.ReadString('\n')
