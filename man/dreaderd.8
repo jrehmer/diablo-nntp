@@ -145,6 +145,9 @@ for dreaderd is dserver.hosts and the command line arguments given
 to dreaderd when it is run.
 With an error in dreader.access dreaderd does not start: it prints and
 logs what is wrong, with the line, and its exit status is 1.
+The same holds when the socket for
+.BR drcmd (8)
+cannot be made.
 A running dreaderd that finds an error in a changed dreader.access logs
 it and keeps the rules it has.
 A changed file without an error applies to new connections and logins.

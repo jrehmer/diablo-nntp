@@ -30,6 +30,12 @@ func ageAgo(d time.Duration) string { return time.Now().Add(-d).UTC().Format(tim
 
 const ageDay = 24 * time.Hour
 
+// ageEdge returns a Date 10 minutes inside limit, in the zone -1200: without its time it is 12 to
+// 36 hours earlier for a server in UTC, and so outside.
+func ageEdge(limit time.Duration) string {
+	return time.Now().Add(10*time.Minute - limit).In(time.FixedZone("", -12*3600)).Format(time.RFC1123Z)
+}
+
 // ageRefused returns the lines of the general log about control messages refused for their Date.
 func ageRefused(s *Site) []string {
 	var out []string
@@ -218,8 +224,8 @@ func TestControlAgeCheckRestart(t *testing.T) {
 // strictdate is offered each one too. Expected: a group is made for each message inside the
 // limit; each one outside makes none and has one line in the general log that names the group and
 // the reason; with strictdate yes that is so for the unreadable Date too. The spaces and the
-// comment change nothing. Of a folded Date only the first line counts, so one folded before the
-// date is unreadable. diablo takes those whose group is made and refuses the others. All are
+// comment change nothing. A Date folded before the date is read too (D-797).
+// diablo takes those whose group is made and refuses the others. All are
 // stored in control.newgroup. An old newgroup that only a log line of dcontrol.ctl matches is not
 // reported as refused. "drcmd config" shows the option. Fails when dreaderd has the option but
 // does not check (every group is made), and when it reads the Date otherwise than diablo.
@@ -239,6 +245,7 @@ func TestControlMessageAge(t *testing.T) {
 			st, spool := spoolStore(t)
 			c.config["readercontrolagecheck"] = "on"
 			s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", "control.newgroup"}, Config: c.config,
+				Env:   []string{"TZ=UTC0"},
 				Files: map[string]string{"dcontrol.ctl": "newgroup:*:e2e.*:doit\nnewgroup:*:local.*:log\n"}})
 			if out := s.Run(t, "drcmd", "config", "readercontrolagecheck"); !strings.Contains(out, "readercontrolagecheck: 1") {
 				t.Errorf("drcmd config readercontrolagecheck: %q", out)
@@ -251,9 +258,13 @@ func TestControlMessageAge(t *testing.T) {
 				{"e2e.future-inside", "", ageAgo(6*time.Hour - c.limit), "", ""},
 				{"e2e.future-outside", "", ageAgo(-6*time.Hour - c.limit), "", outside},
 				{"e2e.unreadable", "", "banana", "", c.bad},
-				{"e2e.fold-first-now", "\r\n ", "", ageAgo(0), c.bad},
-				{"e2e.fold-first-old", "\r\n ", "", ageAgo(c.limit + 6*time.Hour), c.bad},
+				{"e2e.fold-first-now", "\r\n ", "", ageAgo(0), ""},
+				{"e2e.fold-first-old", "\r\n ", "", ageAgo(c.limit + 6*time.Hour), outside},
 			}
+			// weekday, date and time in a line each: the date alone would be midnight, outside
+			edge := ageEdge(c.limit)
+			msgs = append(msgs, struct{ group, before, date, after, why string }{
+				"e2e.fold-parts-inside", edge[:4] + "\r\n ", edge[5:16], "\r\n " + edge[17:], ""})
 			for name, at := range map[string]struct {
 				age time.Duration
 				why string
@@ -271,7 +282,7 @@ func TestControlMessageAge(t *testing.T) {
 					remember += "\n" + k + " " + c.config[k]
 				}
 			}
-			feeder := NewSite(t, SiteOptions{Config: map[string]string{"remember": remember}}).Peer(t)
+			feeder := NewSite(t, SiteOptions{Env: []string{"TZ=UTC0"}, Config: map[string]string{"remember": remember}}).Peer(t)
 			defer feeder.ExpectCmd(205, "QUIT")
 			var arts [][]string
 			for _, m := range msgs {
