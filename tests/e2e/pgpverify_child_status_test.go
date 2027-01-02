@@ -520,7 +520,7 @@ func TestPgpverifyReaderSigchldIgnored(t *testing.T) {
 // pgpvWaitFaultSource is an LD_PRELOAD library whose waitpid(), while the file named by
 // WAITFAULT_FLAG exists, reaps the child as usual but then fails with ECHILD and leaves *status
 // as it was, as a waitpid() that gives no status does. Each such result is marked (shim_mark).
-// Calls with options other than 0, or for any child (pid -1 or less), go through.
+// Calls with options other than 0 or WNOHANG, or for any child (pid -1 or less), go through.
 const pgpvWaitFaultSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #include <dlfcn.h>
@@ -547,7 +547,7 @@ waitpid(pid_t pid, int *status, int options)
     if (status != NULL)
 	saved = *status;
     r = real(pid, status, options);
-    if (r > 0 && pid > 0 && options == 0 && flag != NULL && access(flag, F_OK) == 0) {
+    if (r > 0 && pid > 0 && (options == 0 || options == WNOHANG) && flag != NULL && access(flag, F_OK) == 0) {
 	if (status != NULL)
 	    *status = saved;
 	shim_mark("waitpid of %ld: no status (ECHILD)", (long)r);

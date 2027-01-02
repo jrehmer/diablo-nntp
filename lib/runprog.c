@@ -40,6 +40,8 @@ RunProgramPipe(int rfds[3], int flags, char **argv, char **env)
 	    int fd;
 	    int i;
 
+	    if (flags & RPF_PGROUP)
+		setpgid(0, 0);
 	    if (flags & RPF_STDOUT) {
 		dup2(fds[SLAVE_IN], 0);
 	    } else {
@@ -68,6 +70,9 @@ RunProgramPipe(int rfds[3], int flags, char **argv, char **env)
 	    _exit(9);
 	}
 	if (pid > 0) {
+	    /* here too, so that the group is there whichever runs first */
+	    if (flags & RPF_PGROUP)
+		setpgid(pid, pid);
 	    if (flags & RPF_STDIN) {
 		rfds[0] = fds[MASTER_IN];
 		fds[MASTER_IN] = -1;

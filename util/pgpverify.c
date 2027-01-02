@@ -75,6 +75,11 @@ static int WaitChild(pid_t pid, int *wstatus);
 static char *ArtGets(char *buf, size_t size);
 static size_t ArtRead(char *buf, size_t size);
 static void ConfigExit(void);
+static void sigTerm(int sigNo);
+
+/* the temporary files of VerifyGpgv(), once they exist, for sigTerm() */
+static const char *volatile TempMsg;
+static const char *volatile TempSig;
 
 /*
  * Set while diablo.config is read.  LoadDiabloConfig() exits 1 when it
@@ -529,6 +534,24 @@ TempError(const char *file)
     logit(LOG_ERR, "pgpverify: cannot write %s: %s", file, strerror(error));
 }
 
+/*
+ * sigTerm() - dreaderd ends a pgpverify that takes too long with SIGTERM
+ *	       (lib/pgp.c, PGPSigner()): remove the temporary files, unless
+ *	       -d2 keeps them, then end by the signal as without a handler.
+ */
+static void
+sigTerm(int sigNo)
+{
+    if (DebugOpt < 2) {
+	if (TempMsg != NULL)
+	    unlink(TempMsg);
+	if (TempSig != NULL)
+	    unlink(TempSig);
+    }
+    signal(sigNo, SIG_DFL);
+    raise(sigNo);
+}
+
 /* Close a temporary file.  Returns 0, with a message, when it could not be
  * written in full: the verifier would call the signature bad. */
 static int
@@ -580,8 +603,8 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
 	   char *sheaders, const char *signature)
 {
     const char *tmpdir = getenv("TMPDIR");
-    char msgfile[PATH_MAX];
-    char sigfile[PATH_MAX];
+    static char msgfile[PATH_MAX];	/* static: sigTerm() has them too */
+    static char sigfile[PATH_MAX];
     char homeenv[PATH_MAX];
     char defring[PATH_MAX];
     char *gargv[20];	/* up to 10 from argv, 6 of ours, NULL */
@@ -604,21 +627,33 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
     FILE *fo;
     FILE *fi;
     const char *name;
+    sigset_t term;
 
     if (tmpdir == NULL || *tmpdir == 0)
 	tmpdir = "/tmp";
     snprintf(msgfile, sizeof(msgfile), "%s/pgpverify.msg.XXXXXX", tmpdir);
     snprintf(sigfile, sizeof(sigfile), "%s/pgpverify.sig.XXXXXX", tmpdir);
+    /*
+     * SIGTERM waits until sigTerm() knows both files, and then comes
+     * through, also when what started us had it blocked
+     */
+    sigemptyset(&term);
+    sigaddset(&term, SIGTERM);
+    sigprocmask(SIG_BLOCK, &term, NULL);
+    rsignal(SIGTERM, sigTerm);
     if ((mfd = mkstemp(msgfile)) < 0) {
 	TempError(msgfile);
 	return(2);
     }
+    TempMsg = msgfile;
     if ((sfd = mkstemp(sigfile)) < 0) {
 	TempError(sigfile);
 	close(mfd);
 	unlink(msgfile);
 	return(2);
     }
+    TempSig = sigfile;
+    sigprocmask(SIG_UNBLOCK, &term, NULL);
 
     /*
      * signed text

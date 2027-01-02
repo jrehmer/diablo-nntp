@@ -1999,6 +1999,8 @@ TestPathFoldedLongLine 0.01
 TestPathFoldedTabRefused 0.01
 TestPgpverifyAddress 0.11
 TestPgpverifyExitStatusDecides 0.08
+TestPgpverifyLateAnswer 7.12
+TestPgpverifyLateSignalSeen 0.10
 TestPgpverifyLongHeaderLine 0.04
 TestPgpverifyNames 0.02
 TestPgpverifyOneSignature 0.01
@@ -2009,6 +2011,8 @@ TestPgpverifySigchldIgnored 0.07
 TestPgpverifySignerFingerprint 0.01
 TestPgpverifyStatusLineBoundaries 0.01
 TestPgpverifyTempWriteFails 0.05
+TestPgpverifyTermRemovesTemp 0.09
+TestPgpverifyTimeLimit 9.20
 TestPgpverifyV3KeyMD5Refused 0.13
 TestPgpverifyWaitStatusUnreadable 0.17
 TestReaderAccessLegacytraceRefused 0.01
