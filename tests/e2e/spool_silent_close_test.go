@@ -304,86 +304,70 @@ func TestReaderSpoolClosesSilentlyOtherGoes(t *testing.T) {
 }
 
 // TestReaderSpoolClosesSilentlyOtherGoesEachTime (D-611): the same, but the other server is back
-// each time and goes away each time with the request in its queue, as it closes at the articles of
-// other clients. The request is over after ten closes at the latest.
+// each time and goes away each time with the request in its queue, as it closes at the article of
+// another client. The tenth close is the end: the client has its 430 then, although the other
+// server is in service and could take the request once more.
+//
+// The steps of a round follow each other: the first server has the request, the other one gets in
+// service, a fresh client makes it busy, the first server closes, the other one closes.
 func TestReaderSpoolClosesSilentlyOtherGoesEachTime(t *testing.T) {
 	const most = 10 // endedMax in spoolReplyEnded()
 	id := msgID(t)
 	var site atomic.Pointer[Site]
-	tries := func() int { // the closes from the fifth on
-		return strings.Count(generalLog(site.Load()), "connection closed without a reply to "+id)
-	}
-	until := func(d time.Duration, ok func() bool) bool {
-		for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-			if ok() {
-				return true
+	logged := func(what string) int { return strings.Count(generalLog(site.Load()), what) }
+	end := make(chan struct{}) // the servers wait for nothing any more
+	defer close(end)
+	until := func(ok func() bool) {
+		for late := time.After(30 * time.Second); !ok(); {
+			select {
+			case <-end:
+				return
+			case <-late:
+				return
+			case <-time.After(20 * time.Millisecond):
 			}
 		}
-		return false
 	}
-	start := make(chan struct{})
-	round := make(chan struct{}, 100) // the first server has the request again
-	var holds atomic.Bool             // the other server has an article to answer
-	asked, others, lost := &atomic.Int32{}, &atomic.Int32{}, &atomic.Int32{}
+	service := make(chan struct{}, most) // lets the other server get in service once
+	var busy atomic.Bool                 // it has an article to answer
+	asked, others := &atomic.Int32{}, &atomic.Int32{}
 	bad := replylessServer(t, "127.0.0.1", id, 1<<30, asked, func(_ *fakeserver.Conn, n int32) {
 		if n >= silentTries {
-			round <- struct{}{}
-			until(5*time.Second, holds.Load)
+			until(busy.Load)
 		}
 	}, nil)
+	closed := "spool server 127.0.0.1: connection closed without a reply to " + id
 	srv := replylessServer(t, "127.0.0.2", "", 1<<30, others, func(*fakeserver.Conn, int32) {
-		n := tries()
-		holds.Store(true)
-		if until(2*time.Second, func() bool { return tries() > n }) {
-			lost.Add(1)
-			time.Sleep(50 * time.Millisecond)
-		}
-		holds.Store(false)
+		n := logged(closed)
+		busy.Store(true)
+		until(func() bool { return logged(closed) > n })
+		time.Sleep(50 * time.Millisecond)
+		busy.Store(false)
 	}, func() {
 		select {
-		case <-start:
-		case <-time.After(60 * time.Second):
+		case <-service:
+		case <-end:
+		case <-time.After(50 * time.Second):
 		}
 	})
-	s := NewReaderSite(t, ReaderOptions{Spool: bad, Access: accessWith("maxconnperhost 0"), Config: map[string]string{"readerthreads": "40"}, Files: map[string]string{
+	s := NewReaderSite(t, ReaderOptions{Spool: bad, Config: map[string]string{"readerthreads": "20"}, Files: map[string]string{
 		"dserver.hosts": fmt.Sprintf("127.0.0.1\ts1p%dM\n127.0.0.2\ts1p%dM\n", bad.Port(), srv.Port())}})
 	site.Store(s)
 	defer keepBusy(t, s)()
 	waitSpoolConnects(t, s, "127.0.0.1")
-	var clients []*client.Conn // of other articles, one for each round
-	for range 2 * most {
-		o := s.Reader(t)
-		o.ExpectCmd(111, "DATE")
-		clients = append(clients, o)
-	}
 	c := s.Reader(t)
-	c.Deadline = 90 * time.Second
 	c.MustSend("ARTICLE " + id + "\r\n")
-	testkit.WaitFor(t, 60*time.Second, "the fifth request at the first server", func() bool { return asked.Load() == silentTries })
-	close(start)
-	waitSpoolConnects(t, s, "127.0.0.2")
-	reply := make(chan string, 1)
-	go func() {
-		_, line, err := c.ReadStatus()
-		reply <- fmt.Sprintf("%s %v", line, err)
-	}()
-	for got := ""; got == ""; {
-		select {
-		case got = <-reply:
-			if !strings.HasPrefix(got, "430 ") {
-				t.Errorf("ARTICLE: %q after %d commands at the first server, want 430", got, asked.Load())
-			}
-		case <-round:
-			time.Sleep(200 * time.Millisecond) // the other server is in service too
-			if len(clients) > 0 {
-				clients[0].MustSend("ARTICLE <other" + fmt.Sprint(len(clients)) + "." + id[1:] + "\r\n")
-				clients = clients[1:]
-			}
-		}
+	for n := silentTries; n <= most; n++ {
+		testkit.WaitFor(t, 40*time.Second, fmt.Sprintf("request %d at the first server", n), func() bool { return int(asked.Load()) == n })
+		service <- struct{}{}
+		testkit.WaitFor(t, 20*time.Second, "the other server in service", func() bool {
+			return logged("mode-reader(127.0.0.2) 200") == n-silentTries+1
+		})
+		s.Reader(t).MustSend(fmt.Sprintf("ARTICLE <other%d.%s\r\n", n, id[1:]))
 	}
-	t.Logf("%d commands for the article at the first server, lost %d times by the other one", asked.Load(), lost.Load())
-	if n := asked.Load(); n > most {
-		t.Errorf("%d commands for the article at the first server, want at most %d", n, most)
-	}
+	statusIn(t, c, 20*time.Second, 430, "ARTICLE")
 	c.ExpectCmd(111, "DATE")
+	if n, m := asked.Load(), logged("spool server 127.0.0.2: connection closed without a reply to "+id); n != most || m != 0 {
+		t.Errorf("the article was asked for %d times at the first server and %d times at the other one, want %d and 0", n, m, most)
+	}
 }
