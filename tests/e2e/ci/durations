@@ -1764,6 +1764,8 @@ TestFeedBesideCompress 1.16
 TestLateArticleBesideCompress 1.00
 TestDexpireoverCompressTwoRuns 0.50
 TestDexpireoverCompressAfterRewrite 1.00
+TestDexpireoverMinimumKeepsBurst 0.12
+TestDexpireoverMinimumAndMaximum 0.87
 TestNewsgroupsTab 0.62
 TestNewsgroupsTabChecks 0.07
 TestFeederRefusedMessageID 0.55
