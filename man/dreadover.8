@@ -62,11 +62,27 @@ Use this diablo.config instead of the default.
 .PP
 .B \-d[n]
 .PP
-Set the debug level.
+Accepted, without an effect.
 .PP
 .B \-V
 .PP
 Print the version and exit.
+
+.SH "EXIT STATUS"
+0, or 1 after a usage error, when the active file cannot be opened (\fB\-a\fP,
+\fB\-h\fP), and when a damaged or unreadable file or record was reported: an
+over file that cannot be read or has a wrong header, one without article slots
+(only with group:article; \fB\-a\fP, \fB\-h\fP and \fB\-H\fP show 0 slots),
+an overview line that cannot be read, or a data file that is missing.
+With \fB\-v\fP a compressed data file (.gz) that is cut off right behind its
+last overview line is reported too, when that line is asked for.
+Without \fB\-v\fP the data files are not read.
+.PP
+The status stays 0 for an article that is not there (not found, cancelled,
+expired, or artNoMismatch, also with \fB\-f\fP), for a record of readerxover
+trackonly, which has no overview line, and for a group that has no over
+file, as before its first article, also when the file with its name belongs
+to another group.
 
 .SH "SEE ALSO"
 dcancel(8),

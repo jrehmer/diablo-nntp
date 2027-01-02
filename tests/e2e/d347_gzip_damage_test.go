@@ -203,9 +203,8 @@ func TestD347DreadoverGzipDataError(t *testing.T) {
 			}
 
 			out, err := s.TryRun("dreadover", "-v", "e2e.test:1")
-			// exit 0 also on damaged data: this pins D-359 (e), dreadover exits 0 after it
-			// reported a read error
-			if err != nil {
+			// exit 1 only on damaged data (D-359 e)
+			if (err != nil) != (kind == "damaged") {
 				t.Errorf("dreadover -v: %v\n%s", err, out)
 			}
 			if kind != "damaged" {
@@ -415,9 +414,8 @@ func TestD347GzipTrailerError(t *testing.T) {
 		b[len(b)-8] ^= 0xff // the first byte of the CRC32
 		writeOver(t, data+".gz", b)
 		out, err := s.TryRun("dreadover", "-v", "e2e.test:1")
-		// exit 0 after the report: this pins D-359 (e)
-		if err != nil {
-			t.Errorf("dreadover -v: %v\n%s", err, out)
+		if err == nil {
+			t.Errorf("dreadover -v exits 0 after the report (D-359 e):\n%s", out)
 		}
 		if !strings.Contains(out, "Cannot read overview data: "+data+".gz"+zerr) {
 			t.Errorf("the bad CRC32 of the .gz is not reported:\n%s", out)
