@@ -137,6 +137,71 @@ func TestInstallConfigFiles(t *testing.T) {
 	}
 }
 
+// TestInstallNamesLeftNewScript (D-790): the script in adm is the new version and an older
+// <script>.new of an earlier installation lies beside it: it is named, and left as it is.
+func TestInstallNamesLeftNewScript(t *testing.T) {
+	root := sourceRoot(t)
+	stage := t.TempDir()
+	adm := filepath.Join(stage, "news", "adm")
+	install(t, root, "install", stage)
+	rot, err := os.ReadFile(filepath.Join(root, "samples", "adm", "rot"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst, left := filepath.Join(adm, "rot"), filepath.Join(adm, "rot.new")
+	note := "NOTE: " + left + " is left from an earlier installation"
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	same := func(path string, want []byte) {
+		t.Helper()
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s was changed (%v): %q", path, err, got)
+		}
+	}
+
+	// The same as the new version: nothing to say.
+	write(left, rot)
+	if out := install(t, root, "install", stage); strings.Contains(out, note) {
+		t.Errorf("a .new that is the new version is named:\n%s", out)
+	}
+
+	old := []byte("# an older script\n")
+	write(left, old)
+	for _, mode := range []string{"install", "bininstall"} {
+		if out := install(t, root, mode, stage); !strings.Contains(out, note) {
+			t.Errorf("%s does not name the older rot.new:\n%s", mode, out)
+		}
+		same(left, old)
+		same(dst, rot)
+	}
+
+	// A changed script gets the new version as .new, as before, and no second note.
+	write(dst, []byte("# local change\n"))
+	out := install(t, root, "install", stage)
+	if !strings.Contains(out, "NOTE: "+dst+" differs from the new version, which is "+left) || strings.Contains(out, note) {
+		t.Errorf("with a changed script:\n%s", out)
+	}
+	same(left, rot)
+
+	// A live installation, by root: the same note.
+	t.Run("live", func(t *testing.T) {
+		s := newOwnedSite(t, false)
+		left := filepath.Join(s.home, "adm", "rot.new")
+		// not with write(): its t is that of the test above
+		if err := os.WriteFile(left, old, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		s.want("install", 0, "NOTE: "+left+" is left from an earlier installation")
+		if got, err := os.ReadFile(left); err != nil || !bytes.Equal(got, old) {
+			t.Errorf("%s was changed (%v): %q", left, err, got)
+		}
+	})
+}
+
 // TestInstallConvertsConfigSymlinks: an earlier install's symlink /news/dnewsfeeds ->
 // /news/samples/dnewsfeeds becomes a real file with the content in use, before samples/ is
 // replaced; with install and with bininstall.

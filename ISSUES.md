@@ -666,6 +666,9 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-786](#d-786-a-control-message-is-carried-out-although-its-article-got-400) | Medium | A control message is carried out although its article got 400 | fixed (this PR) |
 | [D-787](#d-787-a-cancel-is-lost-while-an-overview-index-cannot-be-used) | Low | A cancel is lost while an overview index cannot be used | fixed (this PR) |
 | [D-788](#d-788-dgrpctl-listgrouphash-takes-an-unknown-md5-form-for-another-method) | Low | dgrpctl listgrouphash takes an unknown md5 form for another method | fixed (this PR) |
+| [D-789](#d-789-dcancel-uses-an-overview-index-of-a-newer-version) | Low | dcancel uses an overview index of a newer version | fixed (this PR) |
+| [D-790](#d-790-an-older-new-script-stays-beside-the-new-one-without-a-word) | Low | An older .new script stays beside the new one without a word | fixed (this PR) |
+| [D-791](#d-791-dhisexpire-does-not-say-what-to-do-about-a-left-over-dhistorynew) | Low | dhisexpire does not say what to do about a left-over dhistory.new | fixed (this PR) |
 | [D-792](#d-792-empty-patterns-in-a-list-wildmat-take-memory-that-is-not-used) | Low | Empty patterns in a LIST wildmat take memory that is not used | fixed (this PR) |
 | [D-793](#d-793-list-moderators-and-other-lists-ignore-arguments-and-a-question-mark-matches-one-byte) | Low | LIST MODERATORS and other lists ignore arguments, and a question mark matches one byte | partly fixed (this PR: the arguments of LIST) |
 | [D-794](#d-794-with-native-overview-newnews-misses-articles-that-arrive-after-january-2038) | Low | With native overview, NEWNEWS misses articles that arrive after January 2038 | open |
@@ -4055,6 +4058,24 @@ Tests: `TestCancelOverviewIndexFails`, `TestCancelDeepCopyAfterError`, `TestCanc
 `SetGroupHashMethod()` (`lib/config.c`) sets the method before it has read all of the name, and `dgrpctl listgrouphash` looks at the method only.
 Triggering input: `dgrpctl listgrouphash 'x.*' md5-128`. Who: the local admin. Effect: the names of md5-32 are listed, with status 0; the same with `listgrouphashfile`.
 Fixed (this PR): letters or other text between `md5`, `md5-32` or `md5-64` and the first `:`, `/` or `\`, another number after `md5-`, and a value out of range leave no method, so `dgrpctl` refuses them with status 1. Text directly after a number of `:B`, `/N` or `\N` is still ignored (`md5-32/4x` is `md5-32/4`). `md5`, `md5-32`, `md5-64` and the forms with `:B`, `/N` and `\N` work as before. A name such as `md5x/4`, which `readergrouphash` in diablo.config took for `md5-32/4`, is now refused there too. Test: `TestDgrpctlUnknownOption`.
+
+### D-789 dcancel uses an overview index of a newer version
+`GetOverInfo()` in `util/dcancel.c` (`:1021`; lines at main 6fc1ba428) logs `Incorrect overview version` for an index with a newer version, takes the lock and does not look at the version again: it goes on. `dreaderd/group.c` refuses such an index, before and after the lock.
+Triggering input: `dcancel -r` for a group whose `over.*` file a program with a newer overview format has written. Who: the local admin; no released version writes a newer format than 4 today. Effect: dcancel writes into an index whose layout it does not know, and one that has only a header is cut and made again in the old format. Crash: none. Shown by a test. Effort: S.
+Fixed (this PR): as dreaderd, dcancel leaves such an index as it is, says `<group>: incorrect overview version`, writes the log line and goes on with the next input line. Also an index that is installed while it waits for the lock.
+Tests: `TestDcancelFutureOverviewVersion`, `TestDcancelFutureOverviewVersionAfterLock`.
+
+### D-790 An older .new script stays beside the new one without a word
+`install-portable.sh` (`:841`; lines at main 6fc1ba428) writes `adm/<script>.new` when the installed script differs from the new one. When the installed script is already the new one, an older `<script>.new` of an earlier installation stays, and nothing says so.
+Triggering input: going back to an older release, which puts its script beside the newer one as `.new`, and upgrading again. Who: the local admin. Effect: an admin who then moves the `.new` file over the script, as after a usual upgrade, has the older script again. Crash: none. Effort: S.
+Fixed (this PR): the installer names such a file and says not to move it over the script before looking at both. It does not remove or change it, as it can have the admin's changes. A symbolic link is not read.
+Test: `TestInstallNamesLeftNewScript`.
+
+### D-791 dhisexpire does not say what to do about a left-over dhistory.new
+`HistoryOpen()` (`lib/history.c:297`; lines at main 6fc1ba428) ends with `<file> in fast mode already exists - exiting` when the file for the new history of dhisexpire is there.
+Triggering input: `dhisexpire` while the file for the new history is there: after a run that was interrupted, or, once `dhisexpire -u` has made the old history valid again, after a run without `-a`; also when the history itself is named as the new one. Who: the local admin. Effect: every rebuild stops, and the message does not say what to do. Crash: none. Effort: S.
+Fixed (this PR): the message names the file and says to remove it only if it is not the history being expired, no other dhisexpire runs and no other program writes it. dhisexpire(8) says when the file is left, and that after a run without `-a` the old history needs `-u` before it is rebuilt again.
+Tests: `TestDhisexpireNewHistoryLeft`, `TestDhisexpireNoteWithoutA`.
 
 ### D-792 Empty patterns in a LIST wildmat take memory that is not used
 `ListPatSet()` (`dreaderd/list.c:61` at main 6fc1ba428) makes room for one pattern more than the wildmat has commas, and `strtok()` leaves the empty patterns out, so 16 bytes (64-bit system) stay unused for each of them.
