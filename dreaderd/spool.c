@@ -558,6 +558,7 @@ NNSpoolResponse1(Connection *conn)
     int len;
     int code;
     int unexpected;
+    int whereis = (conn->co_Func == NNGetLocal1);	/* answered, ARTICLE not sent yet */
 
     conn->co_Func = NNSpoolResponse1;
     conn->co_State = "spres1";
@@ -692,7 +693,8 @@ NNSpoolResponse1(Connection *conn)
 	else
             NNFinishSReq(conn, "430 No such article\r\n", 1);
     } else if (len < 0) {
-	spoolReplyEnded(conn, conn->co_RMBuf.mh_NoNL);	/* a part of the line? */
+	/* a part of the line, or closed right after the reply to WHEREIS? */
+	spoolReplyEnded(conn, conn->co_RMBuf.mh_NoNL || whereis);
     } else {
 	/* else we haven't got the response yet */
 	/* note that we get here at least every 30s or so via forceallcheck */
