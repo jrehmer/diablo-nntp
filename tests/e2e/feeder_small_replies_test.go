@@ -16,7 +16,20 @@ import (
 // and ends, and once there is room the first article is taken.
 // **Fails** on main 444ea729: the session ends at the first article without a reply.
 func TestFeederQuotaTryAgain(t *testing.T) {
-	so := preloadShim(t, "quota", strings.ReplaceAll(fullDiskSource, "ENOSPC", "EDQUOT"))
+	spoolCreateFails(t, "EDQUOT")
+}
+
+// TestFeederReadOnlyDiskTryAgain (D-796): the same with EROFS, as on a disk that the system made
+// read-only after an error, when the directory for the spool files is there already.
+// **Fails** on main 6fc1ba42: the session ends at the first article without a reply.
+func TestFeederReadOnlyDiskTryAgain(t *testing.T) {
+	spoolCreateFails(t, "EROFS")
+}
+
+// spoolCreateFails is the test with the error name from errno.h.
+func spoolCreateFails(t *testing.T, name string) {
+	t.Helper()
+	so := preloadShim(t, "create"+name, strings.ReplaceAll(fullDiskSource, "ENOSPC", name))
 	flag := filepath.Join(t.TempDir(), "full")
 	s := NewSite(t, SiteOptions{Env: []string{lockFaultEnv(so), "FULLDISK_FLAG=" + flag}})
 	p := s.Peer(t)
@@ -25,16 +38,16 @@ func TestFeederQuotaTryAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := msgID(t)
-	art := newArticle(id, "e2e.test", "over the quota", "body")
+	art := newArticle(id, "e2e.test", "no room", "body")
 	p.ExpectCmd(335, "IHAVE %s", id)
 	p.MustSend(client.Stuff(art))
-	p.ExpectStatus(436, "IHAVE over the quota")
+	p.ExpectStatus(436, "IHAVE with "+name)
 	if l := feederLogs(s); !strings.Contains(l, "unable to open/create article file") || strings.Contains(l, "aborting") {
 		t.Errorf("want a log line about the spool file that does not say \"aborting\", as the session goes on:\n%s", l)
 	}
 	for i := 1; i < spoolBackOffAfter; i++ {
 		id := msgID(t)
-		fullSpoolTake(t, p, 431, id, newArticle(id, "e2e.test", "over the quota", "body"), "IOError", "TAKETHIS over the quota")
+		fullSpoolTake(t, p, 431, id, newArticle(id, "e2e.test", "no room", "body"), "IOError", "TAKETHIS with "+name)
 	}
 	fullSpoolEnded(t, p)
 

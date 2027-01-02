@@ -115,8 +115,8 @@ func testSpoolHeaderWriteFailure(t *testing.T, s *Site, flag string) {
 
 	logged := generalLog(s) + s.Proc.Stderr()
 	for _, want := range []string{"spool article header write failed: No space left on device", "Error writing article file (No space left on device)"} {
-		if n := strings.Count(logged, want); n != 2 {
-			t.Errorf("%q is logged %d times, want 2:\n%s", want, n, logged)
+		if n := strings.Count(logged, want); n != 1 {
+			t.Errorf("%q is logged %d times, want once in ten seconds:\n%s", want, n, logged)
 		}
 	}
 }

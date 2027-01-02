@@ -99,8 +99,8 @@ do any expire work.
 Tell dexpire to not perform the file removal pass. i.e: Nothing will
 be done unless the ``-h1'' option is used, in which case only the
 history update will be done to expire entries not found on the spool.
-Leftover A.xxxxxxxx directories, of removals that did not finish, are removed
-all the same.
+Leftover A.xxxxxxxx directories, of removals that did not finish, are the
+exception: with ``-a'' they are removed all the same, also without ``-h1''.
 .PP
 .B \-h0|1
 .PP
@@ -204,7 +204,9 @@ show it yet.
 .B \-u
 This option marks all expired entries in dhistory as unexpired. It should
 not be used with other options (except '-a', which is required if changes
-are to be made). Note that the articles will be expired
+are to be made, '-S', which limits it to the entries of one spool object, and
+'-C' and '-f', which choose the config and the history file).
+Note that the articles will be expired
 again during the next normal dexpire run. The option is useful in the
 case of accidently expired articles (possibly due to a bug).
 .PP
@@ -251,6 +253,8 @@ had them.
 With \-S and \-h1 DExpire does not look whether the spool object is empty, so
 make sure first that its disk is mounted.
 Without \-a nothing is changed.
+With \-o the exit status is 1 as well when the list for dexpireover could
+not be opened or written; the run goes on all the same.
 Otherwise it is 0,
 also when DExpire has reported a problem and gone on.
 .PP

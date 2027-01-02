@@ -81,3 +81,47 @@ func TestReaderFutureOverviewVersion(t *testing.T) {
 		})
 	}
 }
+
+// TestDcancelFutureOverviewVersion (D-789): dcancel -r refuses an index of a newer version, as dreaderd
+// does: it says so, goes on with the next line and leaves the file as it is. Before, it cancelled in a
+// populated index, and made one with only a header anew.
+func TestDcancelFutureOverviewVersion(t *testing.T) {
+	for _, headerOnly := range []bool{false, true} {
+		name := "populated"
+		if headerOnly {
+			name = "header_only"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, _, over := overReaderSite(t)
+			data, err := os.ReadFile(over)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(data) < 16 || binary.NativeEndian.Uint32(data) != 4 {
+				t.Fatalf("expected a version 4 index, got %d bytes", len(data))
+			}
+			if headerOnly {
+				data = data[:binary.NativeEndian.Uint32(data[8:])]
+			}
+			binary.NativeEndian.PutUint32(data, 5)
+			writeOver(t, over, data)
+
+			out, err := runWith(t, s, "e2e.test:1\ne2e.other:1\n", nil, "dcancel", "-r")
+			if err != nil {
+				t.Errorf("dcancel -r: %v", err)
+			}
+			for _, w := range []string{"e2e.test: incorrect overview version", "Unable to cancel 1 in e2e.test", "1 in e2e.other cancelled"} {
+				if !strings.Contains(out, w) {
+					t.Errorf("no %q in the output of dcancel -r:\n%s", w, out)
+				}
+			}
+			after, err := os.ReadFile(over)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(after, data) {
+				t.Errorf("dcancel changed the version 5 index (%d bytes before, %d after)", len(data), len(after))
+			}
+		})
+	}
+}

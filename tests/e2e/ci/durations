@@ -479,6 +479,7 @@ TestDhisexpireLongFileName 0.01
 TestDhisexpireMLinksOnSameFilesystem 0.04
 TestDhisexpireMSymlinkNewHistory 0.04
 TestDhisexpireNoteWithoutA 0.05
+TestDhisexpireNewHistoryLeft 0.02
 TestDhisexpireRemember 0.08
 TestDhisexpireSeekFailureKeepsHistory 0.15
 TestDhisexpireWriterTimeout 1.02
@@ -782,6 +783,8 @@ TestDreadartShortSize 0.30
 TestDreadartShortSpoolCloses 0.2
 TestDreaderdOverDirRemovedBeforeCreate 1.00
 TestDreaderdOverDirRemovedBeforeMkdir 1.00
+TestDreadoverExitStatus 0.04
+TestDreadoverGzipCutInTrailer 0.09
 TestDreadoverHeaderOnlyOver 0.02
 TestDreadoverLargeArtnum 0.15
 TestDrequeueLongCSize 0.00
@@ -845,7 +848,7 @@ TestDsyncgroupsShortActiveLine 0.01
 TestDsyncgroupsUpwardPreview 0.01
 TestEarlyCancelNewsgroupsSpace 1.50
 TestFailedWriteKeepsHigherNumber 0.10
-TestFailedWriteKeepsNumber 1.00
+TestFailedWriteKeepsNumber 1.30
 TestFailedWriteRecreatedGroup 0.20
 TestFeederAgeRefusalReleasesArticle 4.51
 TestFeederArticleKeepsSpoolLock 0.04
@@ -861,12 +864,12 @@ TestFeederDroppedXrefDotLine 2.78
 TestFeederDuplicateHeaderReason 0.02
 TestFeederExitWithoutCleanupIsQuick 0.03
 TestFeederFlushKeepsSyslogName 5.31
-TestFeederFullDiskBacksOff 10.18
+TestFeederFullDiskBacksOff 1.10
 TestFeederGroupdefMaxsize 0.31
-TestFeederFullDiskCountsWriteFailuresInARow 19.58
-TestFeederFullDiskOpenFileBacksOff 11.26
-TestFeederFullDiskOpenFileBacksOffCompressed 11.23
-TestFeederFullDiskTryAgain 2.16
+TestFeederFullDiskCountsWriteFailuresInARow 1.10
+TestFeederFullDiskOpenFileBacksOff 2.10
+TestFeederFullDiskOpenFileBacksOffCompressed 2.10
+TestFeederFullDiskTryAgain 1.10
 TestFeederFullSpoolFileKeepsLock 0.04
 TestFeederHeaderDotLine 0.25
 TestFeederHeaderEndsAtDotLF 2.16
@@ -896,7 +899,8 @@ TestFeederNeedsNewsfeeds 0.02
 TestFeederNulCommandLine 0.04
 TestFeederOutqRunning 0.04
 TestFeederPidFileOfNewerMaster 0.03
-TestFeederQuotaTryAgain 10.06
+TestFeederQuotaTryAgain 1.10
+TestFeederReadOnlyDiskTryAgain 1.10
 TestFeederPieceBoundaryHeaderArtType 0.11
 TestFeederLogProgramNoPort 0.50
 TestFeederLogProgramNoSocket 1.60
@@ -1053,6 +1057,7 @@ TestInitWrappers 0.01
 TestInspectionOutputFailure 0.00
 TestInstallConfigFiles 4.52
 TestInstallConvertsConfigSymlinks 2.28
+TestInstallNamesLeftNewScript 12.68
 TestInstallKeepsDirectoryModes 1.89
 TestInstallNeedsBuiltPrograms 0.00
 TestInstallConfigLinkKept 0.57
@@ -1464,6 +1469,8 @@ TestReaderForksInvalid 0.15
 TestReaderForksNumber 1.06
 TestReaderFutureOverviewVersion 0.30
 TestReaderFutureOverviewVersionAfterLock 0.04
+TestDcancelFutureOverviewVersion 0.10
+TestDcancelFutureOverviewVersionAfterLock 0.09
 TestReaderGroupNoIndexCreate 0.14
 TestReaderGroupsByMessageId 0.38
 TestReaderGrowingPostsMemory 2.00
@@ -1771,6 +1778,8 @@ TestFeedBesideCompress 1.16
 TestLateArticleBesideCompress 1.00
 TestDexpireoverCompressTwoRuns 0.50
 TestDexpireoverCompressAfterRewrite 1.00
+TestDexpireoverMinimumKeepsBurst 0.12
+TestDexpireoverMinimumAndMaximum 1.22
 TestNewsgroupsTab 0.62
 TestNewsgroupsTabChecks 0.07
 TestFeederRefusedMessageID 0.55
@@ -2065,5 +2074,7 @@ TestDsyncgroupsExitStatus 0.12
 TestDsyncgroupsFileReadError 0.10
 TestDsyncgroupsLongLineReadError 0.10
 TestDsyncgroupsUnknownOption 0.15
+TestUnconfirmedNameNotLogged 0.13
+TestFeederNoSpoolDirectory 4.20
 TestFeederFoldedDate 0.60
 TestReaderStartControlSocket 0.60
