@@ -79,7 +79,8 @@ left of the quota.
 .PP
 DExpire takes spool directories on different file systems to share their
 free space when they report the same number of free files and free space that
-differs by less than a block, as the datasets of one pool do.
+differs by less than the larger of their two block sizes, as the datasets of
+one pool do.
 Where neither reports a number of free files, their free space must be the
 same and not zero.
 What it removes on one of them then counts as free on the others, too.
@@ -98,6 +99,8 @@ do any expire work.
 Tell dexpire to not perform the file removal pass. i.e: Nothing will
 be done unless the ``-h1'' option is used, in which case only the
 history update will be done to expire entries not found on the spool.
+Leftover A.xxxxxxxx directories, of removals that did not finish, are removed
+all the same.
 .PP
 .B \-h0|1
 .PP
@@ -239,11 +242,14 @@ least one article in that rest that is not expired,
 and when DExpire could not read the history to its end or could not write
 to it.
 Articles that are gone from the spool may then still be valid in the
-history; a later run of ``dexpire \-a \-c0 \-h1'' marks them expired and
-removes nothing from the spool.
+history; a later run of ``dexpire \-a \-c0 \-h1'' marks them expired.
+It removes no D.xxxxxxxx directory, only leftover A.xxxxxxxx ones, see
+\-c0.
 After such an error with \-u, run ``dexpire \-a \-u'' again.
-Give either command the \-f and \-C options of the run that failed, if it had
-them.
+Give either command the \-C, \-f and \-S options of the run that failed, if it
+had them.
+With \-S and \-h1 DExpire does not look whether the spool object is empty, so
+make sure first that its disk is mounted.
 Without \-a nothing is changed.
 Otherwise it is 0,
 also when DExpire has reported a problem and gone on.
