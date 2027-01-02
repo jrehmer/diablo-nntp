@@ -3697,6 +3697,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	DistScan distScan;	/* what DistributionAdd() keeps from line to line */
 	int pathFolded = 0;	/* the header line before was Path: or its continuation (D-405) */
 	PathScan pathScan;	/* what pathAdd() keeps from line to line */
+	int hdrFailed = 0;	/* the spool header of the article could not be written */
 	int ctlFolded = 0;	/* control takes more of the Control: header (a piece of its line or a continuation line) */
 	int xrefLen = 0;	/* strlen(xrefdata) */
 	int bytes;
@@ -4718,8 +4719,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		     */
 		    if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0) {
 			buffer->bu_Error = errno;
-			logit(LOG_CRIT, "spool article header write failed: %s",
-							strerror(errno));
+			hdrFailed = 1;
 		    }
 		    bsetfd(buffer, artFd);
 		    /*
@@ -4768,8 +4768,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		artHdr.StoreLen = compressedSize;
 		if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0) {
 		    buffer->bu_Error = errno;	/* as above */
-		    logit(LOG_CRIT, "spool article header write failed: %s",
-							strerror(errno));
+		    hdrFailed = 1;
 		}
 		lseek(artFd, filePos, SEEK_SET);
 	    }
@@ -4976,9 +4975,13 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	if (retcode == RCOK && buffer != NULL) {
 	    int rcode;
 	    if ((rcode = berror(buffer)) != 0) {
-		(void)spoolFailPause();	/* failsafe */
-		logit(LOG_CRIT, "%s Error writing article file (%s) addr=%s",
+		if (spoolFailPause()) {	/* failsafe */
+		    if (hdrFailed)
+			logit(LOG_CRIT, "spool article header write failed: %s",
+							strerror(rcode));
+		    logit(LOG_CRIT, "%s Error writing article file (%s) addr=%s",
 						HName, strerror(rcode), HAddr);
+		}
 		DoArtStats(STATS_REJECTED, STATS_REJ_FAILSAFE, size);
 		DEBUGLOG(msgid, "FileWriteError");
 		SETREJECT("FileWriteError");
@@ -6402,6 +6405,7 @@ ArticleFileCached(const char *path)
  * spoolFailPause() - an article could not be written to the spool: wait a
  *		      second and return 1, or return 0 at once when the
  *		      last pause is less than SPOOL_FAIL_PAUSE seconds ago.
+ *		      The callers log the article only with a pause.
  */
 int
 spoolFailPause(void)
