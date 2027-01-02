@@ -1,0 +1,1 @@
+- `dexpireover -n` (a dry run) now prints the same number of expired articles for a group as the real run when the run also changes the size of its index (`-a`, `-s`, `-R`) (D-759). Before, it could also count articles that the new size leaves out. What a real run does is unchanged.

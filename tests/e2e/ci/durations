@@ -547,6 +547,7 @@ TestDicmdConfigRejectArtsWithBareCR 0.03
 TestDicmdDescriptor0 0.15
 TestDicmdDumphistBackground 11.09
 TestDicmdDumphistPause 1.40
+TestDicmdGoEndsWaitingPause 11.08
 TestDicmdIdle 14.00
 TestDicmdLongLine 0.03
 TestDicmdWaitingBehindFlush 0.09
@@ -878,6 +879,7 @@ TestFeederHeaderEndsAtDotLF 2.16
 TestFeederHeaderTooBigReason 0.56
 TestFeederHistoryWriteFailureTryAgain 0.17
 TestFeederIdleClosesRemovedSpoolFiles 10.07
+TestFeederListenBacklog 0.09
 TestFeederLogFrequency 3.11
 TestFeederLogFrequencyDicmd 1.09
 TestFeederLogProgramNoHistory 0.07
@@ -1789,6 +1791,7 @@ TestFeedBesideCompress 1.16
 TestLateArticleBesideCompress 1.00
 TestDexpireoverCompressTwoRuns 0.50
 TestDexpireoverCompressAfterRewrite 1.00
+TestDexpireoverDryRunCount 2.40
 TestDexpireoverMinimumKeepsBurst 0.12
 TestDexpireoverMinimumAndMaximum 1.22
 TestNewsgroupsTab 0.62
@@ -1881,6 +1884,8 @@ TestDhisexpireNewHistoryStat 0.05
 TestDhisexpireSignalAfterSwap 0.11
 TestDhisexpireSignalBeforeSwap 0.06
 TestDhisexpireSyncBeforeDead 0.35
+TestDhisexpireUndeadReplaced 0.15
+TestDhisexpireUndeadWhileRunning 0.10
 TestDhistorySaveOtherFilesystem 0.08
 TestDiabloCtlConfOwner 0.00
 TestDiabloCtlRootOldSite 0.00

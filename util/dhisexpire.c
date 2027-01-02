@@ -433,6 +433,27 @@ main(int ac, char **av)
 	HistHead hh;
 
 	if (UnDead) {
+	    struct stat now;
+
+	    /*
+	     * A dhisexpire at work holds this lock while the history is
+	     * dead: it puts the new one in place, and programs that find
+	     * the old one alive would go on with it after that (D-803).
+	     */
+	    if (hflock(fd, HDEADLOCK, XLOCK_EX|XLOCK_NB) < 0) {
+		if (errno == EAGAIN || errno == EACCES)
+		    fprintf(stderr, "A dhisexpire is at work on %s: wait until it has ended. The history was not changed.\n",
+			FileName);
+		else
+		    fprintf(stderr, "Unable to lock the history dead marker: %s. The history was not changed.\n",
+			strerror(errno));
+		exit(1);
+	    }
+	    /* it can have put the new one in place since our open */
+	    if (stat(FileName, &now) < 0 || now.st_dev != st.st_dev || now.st_ino != st.st_ino) {
+		fprintf(stderr, "%s was replaced or moved away meanwhile: this run changed nothing\n", FileName);
+		exit(1);
+	    }
 	    DoUnDead(fd);
 	    close(fd);
 	    return(0);

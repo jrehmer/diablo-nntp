@@ -2,9 +2,12 @@ package e2e
 
 import (
 	"bufio"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -204,6 +207,108 @@ func TestDicmdDumphistPause(t *testing.T) {
 		if line, err := pause.ReadString('\n'); line != want || err != nil {
 			t.Fatalf("pause returned %q, %v, want %q", line, err, want)
 		}
+	}
+	s.Dicmd(t, "go")
+}
+
+// TestDicmdGoEndsWaitingPause: two "dicmd pause" wait for a running dumphist (D-754). The first
+// "dicmd go" leaves the counter at 1, and both wait on. The second brings it to 0: both return,
+// with a 400 line and exit status 1, as the pause was never in place. A rebuild of the host cache
+// that began meanwhile holds copies of their connections: diablo.hosts is a named pipe, so that
+// rebuild waits until the test opens the other end. The next pause works.
+func TestDicmdGoEndsWaitingPause(t *testing.T) {
+	dir := t.TempDir()
+	prog := filepath.Join(dir, "dump")
+	started := filepath.Join(dir, "started")
+	release := filepath.Join(dir, "release")
+	script := "#!/bin/sh\ncd '" + dir + "' || exit 2\n: > started\nn=0\n" +
+		"while [ ! -f release ] && [ $n -lt 120 ]; do sleep 1; n=$((n+1)); done\n"
+	if err := os.WriteFile(prog, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := NewSite(t, SiteOptions{Config: map[string]string{"path_dumphist": prog}})
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o644) })
+	type result struct {
+		out string
+		err error
+	}
+	dicmd := func(cmd string) <-chan result {
+		c := make(chan result, 1)
+		go func() {
+			out, err := s.TryRun("dicmd", cmd)
+			c <- result{out, err}
+		}()
+		return c
+	}
+	paused := func(want string) {
+		t.Helper()
+		testkit.WaitFor(t, testkit.Deadline(), want, func() bool {
+			return strings.Contains(s.Dicmd(t, "status"), want+" ")
+		})
+	}
+
+	dump := dicmd("dumphist")
+	testkit.WaitFor(t, testkit.Deadline(), "the dumphist program", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
+	first := dicmd("pause")
+	paused("Paused=1")
+	second := dicmd("pause")
+	paused("Paused=2")
+
+	s.Dicmd(t, "go")
+	paused("Paused=1")
+	select {
+	case r := <-first:
+		t.Errorf("the first pause returned with the counter at 1: %q, %v", r.out, r.err)
+	case r := <-second:
+		t.Errorf("the second pause returned with the counter at 1: %q, %v", r.out, r.err)
+	case <-time.After(1500 * time.Millisecond): // more than one pass of the main loop
+	}
+
+	// diablo looks for a changed diablo.hosts every 10 s
+	hosts := filepath.Join(s.Dir, "diablo.hosts")
+	rebuilds := func() int { return strings.Count(generalLog(s), "Rebuilding host cache") }
+	before := rebuilds()
+	tlMkfifo(t, hosts)
+	endRebuild := func() {
+		f, err := os.OpenFile(hosts, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		_ = os.Remove(hosts)
+		if err == nil {
+			f.Close()
+		}
+	}
+	t.Cleanup(endRebuild)
+	testkit.WaitFor(t, 40*time.Second, "a rebuild of the host cache", func() bool { return rebuilds() > before })
+
+	s.Dicmd(t, "go")
+	for i, c := range []<-chan result{first, second} {
+		want := []string{"200 Pause, count 1.\n", "200 Pause, count 2.\n"}[i] +
+			"400 Ended by go before it was complete\n"
+		select {
+		case r := <-c:
+			var ee *exec.ExitError
+			if r.out != want || !errors.As(r.err, &ee) || ee.ExitCode() != 1 {
+				t.Errorf("pause %d ended by go: %q, %v, want %q and exit status 1", i+1, r.out, r.err, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("pause %d still waits 5 s after the go that ended it", i+1)
+		}
+	}
+	endRebuild()
+	if g := s.Peer(t).Greeting; !strings.HasPrefix(g, "200") {
+		t.Errorf("greeting after the last go: %q, want 200, not paused", g)
+	}
+
+	if err := os.WriteFile(release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-dump; r.err != nil {
+		t.Errorf("dicmd dumphist: %q, %v", r.out, r.err)
+	}
+	if out := s.Dicmd(t, "pause"); !strings.Contains(out, "200 Operation Complete") {
+		t.Errorf("the next pause: %q, want it complete", out)
 	}
 	s.Dicmd(t, "go")
 }

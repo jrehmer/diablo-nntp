@@ -300,6 +300,10 @@ static DIR *HomeDir;		/* the group home, */
 static DirName *HomeNames;	/* and its names, read before -p forks */
 static int DirFailed = 0;	/* directories not read to the end */
 static int TempLockFd = -1;
+/* -n: the index of the group in hand as the real run would have it on disk
+ * now, NULL while that is the file as it is. */
+static OverArt *DryIndex = NULL;
+static long long DrySlots = 0;
 int ParallelIdx = 0;
 int ActiveCTS0 = 0;		/* time of the dactive.kp scan */
 int ActiveScanOff = 0;		/* last dactive.kp record scanned ... */
@@ -2236,9 +2240,45 @@ resizeFloor(const Group *group, int oldSize)
     return(span < oldSize ? (int)span : oldSize);
 }
 
+/*
+ * -n: copy the index into memory.  The expiry then marks the articles there
+ * which a real run marks in the file, and ResizeGroup() sees the marks.
+ */
+static void
+dryCopyIndex(Group *group, int fd, const OverHead *oh)
+{
+    struct stat st;
+    long long bytes;
+
+    if (fstat(fd, &st) != 0)
+	return;
+    DrySlots = (st.st_size - oh->oh_HeadSize) / (long long)sizeof(OverArt);
+    if (DrySlots <= 0)
+	return;		/* damaged: the expiry says so */
+    bytes = DrySlots * sizeof(OverArt);
+    if ((long long)(size_t)bytes != bytes)
+	errno = EFBIG;	/* 32-bit system: more than malloc() can be asked for */
+    else
+	DryIndex = malloc(bytes);
+    if (DryIndex == NULL || lseek(fd, oh->oh_HeadSize, SEEK_SET) < 0 ||
+	x64read(fd, DryIndex, bytes) != bytes) {
+	fprintf(stderr, "Unable to read over.* file for group %s: %s\n",
+				group->gr_GroupName, strerror(errno));
+	exit(1);
+    }
+}
+
 static void
 expireGroup(Group *group, int fd, OverHead *oh, int expireSecs)
 {
+    OverHead resized;
+
+    /* -n after a resize: the file still has the old size */
+    if (DryIndex != NULL && group->gr_DryMaxArts > 0) {
+	resized = *oh;
+	resized.oh_MaxArts = group->gr_DryMaxArts;
+	oh = &resized;
+    }
     if (UseExpireBySpool)
 	ExpireBySpool(group, fd, oh);
     else if (UseExpireFromFile)
@@ -2709,7 +2749,10 @@ again:
 			     * an article that came during the expiry could
 			     * take the place of the oldest one.
 			     */
-			    if (rewrite && ForReal && numArts <= maxArts) {
+			    if (rewrite && numArts <= maxArts) {
+				if (!ForReal && (UseExpireBySpool ||
+					UseExpireFromFile || UseExpireByDays))
+				    dryCopyIndex(group, fd, &oh);
 				expireGroup(group, fd, &oh, expireSecs);
 				expired = 1;
 			    }
@@ -2743,6 +2786,12 @@ again:
 				close(fd);
 				resized = 1;
 				goto again;
+			    } else if (!ForReal) {
+				/* the same as above for -R, without files */
+				if (group->gr_StartNo > start)
+				    expired = 0;
+				else if (expired)
+				    group->gr_StartNo = start;
 			    }
 			}
 		    }
@@ -2762,6 +2811,8 @@ again:
 		    if (rewrite)
 			(void)RewriteData(group, fd, &oh, dirPath, OldDataEntries, save.oe_DataSize, &fdLocked);
 		}
+		free(DryIndex);
+		DryIndex = NULL;
 	    } else {
 		printf("group %s, file \"%s\" bad file header\n",
 		    group->gr_GroupName,
@@ -3795,12 +3846,16 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
      */
 
     n = (st.st_size - oh->oh_HeadSize) / sizeof(OverArt);
+    if (DryIndex != NULL)
+	n = DrySlots;
     if (oh->oh_MaxArts <= 0 || n < oh->oh_MaxArts) {
 	fprintf(stderr, "Over file of group %s has no article slots (damaged header?) - skipped\n", group->gr_GroupName);
 	return;
     }
 
-    oaBase = xmap(NULL, n * sizeof(OverArt), PROT_READ, MAP_SHARED, fd, oh->oh_HeadSize);
+    oaBase = DryIndex;
+    if (oaBase == NULL)
+	oaBase = xmap(NULL, n * sizeof(OverArt), PROT_READ, MAP_SHARED, fd, oh->oh_HeadSize);
     if (oaBase == NULL) {
 	fprintf(stderr, "Unable to xmap over.* file for group %s (%lld) in ExpireByDays (%s)\n", group->gr_GroupName, n, strerror(errno));
 	return;
@@ -3848,6 +3903,8 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
 	    }
 	    if (!marked)
 		saveMarker(&scan, fd, i, &snapshot);
+	    if (DryIndex != NULL)
+		DryIndex[i] = snapshot;
 	    if (stepExpiredPrefix(group, first, step, oa)) {
 		++jumped;
 		if (marked || oa->oa_ArtNo == -2)
@@ -3873,7 +3930,8 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
 	    group->gr_GroupName
 	);
     }
-    xunmap((void *)oaBase, n * sizeof(OverArt));
+    if (oaBase != DryIndex)
+	xunmap((void *)oaBase, n * sizeof(OverArt));
 }
 
 /*
@@ -3904,12 +3962,16 @@ ExpireBySpool(Group *group, int fd, OverHead *oh)
      */
 
     n = (st.st_size - oh->oh_HeadSize) / sizeof(OverArt);
+    if (DryIndex != NULL)
+	n = DrySlots;
     if (oh->oh_MaxArts <= 0 || n < oh->oh_MaxArts) {
 	fprintf(stderr, "Over file of group %s has no article slots (damaged header?) - skipped\n", group->gr_GroupName);
 	return;
     }
 
-    oaBase = xmap(NULL, n * sizeof(OverArt), PROT_READ, MAP_SHARED, fd, oh->oh_HeadSize);
+    oaBase = DryIndex;
+    if (oaBase == NULL)
+	oaBase = xmap(NULL, n * sizeof(OverArt), PROT_READ, MAP_SHARED, fd, oh->oh_HeadSize);
     if (oaBase == NULL) {
 	fprintf(stderr, "Unable to xmap over.* file for group %s (%lld) in ExpireBySpool (%s)\n", group->gr_GroupName, n, strerror(errno));
 	return;
@@ -3953,6 +4015,8 @@ ExpireBySpool(Group *group, int fd, OverHead *oh)
 	    }
 	    if (!marked)
 		saveMarker(&scan, fd, i, &snapshot);
+	    if (DryIndex != NULL)
+		DryIndex[i] = snapshot;
 	    if (stepExpiredPrefix(group, first, step, oa)) {
 		++jumped;
 		if (marked || oa->oa_ArtNo == -2)
@@ -3977,7 +4041,8 @@ ExpireBySpool(Group *group, int fd, OverHead *oh)
 	    group->gr_GroupName
 	);
     }
-    xunmap((void *)oaBase, n * sizeof(OverArt));
+    if (oaBase != DryIndex)
+	xunmap((void *)oaBase, n * sizeof(OverArt));
 }
 
 /*
@@ -4011,12 +4076,16 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
      */
 
     n = (st.st_size - oh->oh_HeadSize) / sizeof(OverArt);
+    if (DryIndex != NULL)
+	n = DrySlots;
     if (oh->oh_MaxArts <= 0 || n < oh->oh_MaxArts) {
 	fprintf(stderr, "Over file of group %s has no article slots (damaged header?) - skipped\n", group->gr_GroupName);
 	return;
     }
 
-    oaBase = xmap(NULL, n * sizeof(OverArt), PROT_READ, MAP_SHARED, fd, oh->oh_HeadSize);
+    oaBase = DryIndex;
+    if (oaBase == NULL)
+	oaBase = xmap(NULL, n * sizeof(OverArt), PROT_READ, MAP_SHARED, fd, oh->oh_HeadSize);
     if (oaBase == NULL) {
 	fprintf(stderr, "Unable to xmap over.* file for group %s (%lld) in ExpireFromFile (%s)\n", group->gr_GroupName, n, strerror(errno));
 	return;
@@ -4059,6 +4128,8 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
 	    }
 	    if (!marked)
 		saveMarker(&scan, fd, i, &snapshot);
+	    if (DryIndex != NULL)
+		DryIndex[i] = snapshot;
 	    if (stepExpiredPrefix(group, first, step, oa)) {
 		++jumped;
 		if (marked || oa->oa_ArtNo == -2)
@@ -4084,7 +4155,8 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
 	    group->gr_GroupName
 	);
     }
-    xunmap((void *)oaBase, n * sizeof(OverArt));
+    if (oaBase != DryIndex)
+	xunmap((void *)oaBase, n * sizeof(OverArt));
 }
 
 /* -R removes the originals next: a crash must find the new files' data on disk */
@@ -5035,7 +5107,7 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 	 */
 
 	for (i = group->gr_StartNo; i <= group->gr_EndNo; ++i) {
-	    OverArt *op = &oa[(i & 0x7FFFFFFFFFFFFFFFLL) % oh->oh_MaxArts];
+	    OverArt *op = &(DryIndex != NULL ? DryIndex : oa)[(i & 0x7FFFFFFFFFFFFFFFLL) % oh->oh_MaxArts];
 
 	    if (OA_ARTNOEQ(i, op->oa_ArtNo) || hasReceipt(&scan, op, i)) {
 		OverArt *copy = &ob[(i & 0x7FFFFFFFFFFFFFFFLL) % newSize];
@@ -5137,9 +5209,14 @@ ResizeGroup(Group *group, int fd, OverHead *oh, int newSize, int OldDataEntries,
 	    }
 	    *oh = next;
 	    replaced = 1;
+	    free(ob);
+	} else {
+	    /* kept for the expiry, which the real run does on this index */
+	    free(DryIndex);
+	    DryIndex = ob;
+	    DrySlots = newSize;
 	}
 
-	free(ob);
 #ifdef	READOA
 	free(oa);
 #else

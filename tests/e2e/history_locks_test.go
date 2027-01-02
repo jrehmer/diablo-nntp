@@ -834,6 +834,95 @@ func TestHistoryFirstOpenOfDeadHistory(t *testing.T) {
 	}
 }
 
+// TestDhisexpireUndeadWhileRunning (D-803): dhisexpire -u on a history that a running dhisexpire
+// has marked dead is refused with exit 1 and the mark stays; when that run has ended, -u removes
+// the mark. The test holds the lock of the running dhisexpire (bytes 8-11).
+// **Fails** without the fix: -u made the old history valid again.
+func TestDhisexpireUndeadWhileRunning(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	hist := newHistory(t, s)
+	live, dead := histMagic(t, hist), uint32(0xDEADF5E6)
+	f, err := os.OpenFile(hist, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	setMagic(t, f, dead)
+	lk := syscall.Flock_t{Type: syscall.F_WRLCK, Start: 8, Len: 4}
+	if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lk); err != nil {
+		t.Fatal(err)
+	}
+	// read through f: closing another descriptor of the file would drop the lock
+	magic := func() uint32 {
+		var m [4]byte
+		if _, err := f.ReadAt(m[:], 0); err != nil {
+			t.Fatal(err)
+		}
+		return binary.NativeEndian.Uint32(m[:])
+	}
+	if out := runRefused(t, s, "dhisexpire", "-u", hist); !strings.Contains(out, "A dhisexpire is at work on ") {
+		t.Errorf("dhisexpire -u while another one is at work:\n%s", out)
+	}
+	if m := magic(); m != dead {
+		t.Errorf("magic %08x after the refused -u, want %08x", m, dead)
+	}
+	lk.Type = syscall.F_UNLCK
+	if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lk); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.TryRun("dhisexpire", "-u", hist); err != nil {
+		t.Errorf("dhisexpire -u after the other one has ended: %v\n%s", err, out)
+	}
+	if m := magic(); m != live {
+		t.Errorf("magic %08x after -u, want %08x", m, live)
+	}
+}
+
+// undeadSwapSource is an LD_PRELOAD shim: dhistory.new becomes dhistory before the first lock on
+// bytes 8-11, that of the dead mark.
+const undeadSwapSource = `#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#define WRAP(name) int name(int fd, int cmd, ...) { \
+    static int done; \
+    va_list va; \
+    void *arg; \
+    va_start(va, cmd); arg = va_arg(va, void *); va_end(va); \
+    if (cmd == F_SETLK && ((struct flock *)arg)->l_start == 8 && !done++) \
+	rename("dhistory.new", "dhistory"); \
+    return ((int (*)(int, int, ...))dlsym(RTLD_NEXT, #name))(fd, cmd, arg); }
+WRAP(fcntl)
+#ifdef __linux__
+WRAP(fcntl64)
+#endif
+`
+
+// TestDhisexpireUndeadReplaced (D-803): the running dhisexpire puts the new history in place after
+// -u has opened the old one and before -u has its lock: exit 1, and the old file, which programs can
+// have open, stays marked dead. **Fails** without the second look at the name.
+func TestDhisexpireUndeadReplaced(t *testing.T) {
+	so := preloadShim(t, "undeadswap", undeadSwapSource)
+	s := NewSite(t, SiteOptions{NoStart: true})
+	hist := newHistory(t, s)
+	s.WriteFile(t, "dhistory.new", s.ReadFile(t, "dhistory"))
+	f, err := os.OpenFile(hist, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	setMagic(t, f, 0xDEADF5E6)
+	s.Env = append(s.Env, "LD_PRELOAD="+so)
+	if out := runRefused(t, s, "dhisexpire", "-u", hist); !strings.Contains(out, "was replaced or moved away meanwhile") {
+		t.Errorf("dhisexpire -u on a history that was replaced:\n%s", out)
+	}
+	var m [4]byte
+	if _, err := f.ReadAt(m[:], 0); err != nil || binary.NativeEndian.Uint32(m[:]) != 0xDEADF5E6 {
+		t.Errorf("the old history is not marked dead any more: %x (%v)", m, err)
+	}
+}
+
 // pwriteHoldSource is an LD_PRELOAD shim: with PWHOLD=dir, the first 2-byte
 // pwrite (an exp update) creates dir/reached and waits for dir/go, before
 // the write, or after it with PWAFTER set.

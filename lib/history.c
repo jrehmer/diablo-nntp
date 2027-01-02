@@ -390,9 +390,9 @@ HistoryOpen(const char *fileName, int hflags)
 	    }
 	    if (DoingReOpen)
 		return(-2);
-	    logit(LOG_NOTICE, "%s is marked dead, waiting for the new history (dhisexpire -u revives it)",
+	    logit(LOG_NOTICE, "%s is marked dead, waiting for the new history",
 		fileName);
-	    fprintf(stderr, "%s is marked dead, waiting for the new history (dhisexpire -u revives it)\n",
+	    fprintf(stderr, "%s is marked dead, waiting for the new history\n",
 		fileName);
 	    reopenWait();
 	    return(0);

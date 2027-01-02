@@ -611,7 +611,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-684](#d-684-over-and-hdr-can-answer-423-for-a-range-of-more-than-10000-numbers-with-use_over_madvise) | Low | OVER and HDR can answer 423 for a range of more than 10000 numbers with USE_OVER_MADVISE | fixed (this PR) |
 | [D-685](#d-685-the-reservation-of-a-refused-article-is-released-twice) | Low | The reservation of a refused article is released twice | open |
 | [D-686](#d-686-a-comment-in-forkpipe-names-an-old-default-of-freebsd) | Low | A comment in ForkPipe() names an old default of FreeBSD | fixed (this PR) |
-| [D-687](#d-687-diablo-asks-for-a-queue-of-only-10-new-connections) | Low | diablo asks for a queue of only 10 new connections | open |
+| [D-687](#d-687-diablo-asks-for-a-queue-of-only-10-new-connections) | Low | diablo asks for a queue of only 10 new connections | fixed (this PR) |
 | [D-688](#d-688-the-sample-and-a-man-page-name-old-values-for-hsize-and-hiscachesize) | Low | The sample and a man page name old values for hsize and hiscachesize | fixed (this PR) |
 | [D-689](#d-689-the-ratio-column-of-feeder-stats-is-empty-or-wrong-for-many-peers) | Low | The ratio column of feeder-stats is empty or wrong for many peers | fixed (this PR) |
 | [D-690](#d-690-the-overview-writer-expires-a-quiet-group-late-while-other-groups-have-a-backlog) | Low | The overview writer expires a quiet group late while other groups have a backlog | fixed (this PR) |
@@ -630,13 +630,13 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-752](#d-752-dexpirecache--f-removes-nothing-on-a-freebsd-disk-that-is-more-than-full) | Medium | dexpirecache -f removes nothing on a FreeBSD disk that is more than full | fixed (this PR) |
 | [D-697](#d-697-with-hsize-512m-on-linux-dhisexpire-and-diload--f-always-fail) | Medium | With hsize 512m on Linux dhisexpire and diload -f always fail | fixed (this PR) |
 | [D-703](#d-703-diablo-stands-still-while-the-dumphist-program-runs) | Medium | diablo stands still while the dumphist program runs | fixed (this PR) |
-| [D-754](#d-754-a-pause-that-still-waits-gets-no-reply-after-a-go) | Low | A pause that still waits gets no reply after a go | open |
+| [D-754](#d-754-a-pause-that-still-waits-gets-no-reply-after-a-go) | Low | A pause that still waits gets no reply after a go | fixed (this PR) |
 | [D-753](#d-753-dhisexpire-takes-a-page-that-cannot-be-read-for-the-end-of-the-history) | Medium | dhisexpire takes a page that cannot be read for the end of the history | fixed (this PR) |
 | [D-755](#d-755-dexpire-removes-almost-the-whole-spool-on-zfs) | Medium | dexpire removes almost the whole spool on ZFS | fixed (this PR) |
 | [D-756](#d-756-with-several-zfs-datasets-in-one-pool-dexpire-can-remove-more-than-needed) | Low | With several ZFS datasets in one pool dexpire can remove more than needed | fixed (this PR) |
 | [D-757](#d-757-a-restarted-realtime-dnewslink-sends-its-queue-file-again) | Medium | A restarted realtime dnewslink sends its queue file again | fixed (this PR) |
 | [D-758](#d-758-dexpireover--r--z-can-leave-an-old-compressed-file-beside-a-new-data-file) | Low | dexpireover -R -z can leave an old compressed file beside a new data file | open |
-| [D-759](#d-759-dexpireover--n-prints-a-wrong-number-of-expired-articles-when-the-index-is-resized) | Low | dexpireover -n prints a wrong number of expired articles when the index is resized | open |
+| [D-759](#d-759-dexpireover--n-prints-a-wrong-number-of-expired-articles-when-the-index-is-resized) | Low | dexpireover -n prints a wrong number of expired articles when the index is resized | fixed (this PR) |
 | [D-760](#d-760-the-control-log-says-ok-after-a-checkgroups-with-a-bad-signature) | Low | The control log says ok after a checkgroups with a bad signature | fixed (this PR) |
 | [D-761](#d-761-a-login-with-an-empty-readerdef-name-gets-the-readerdef-default) | Low | A login with an empty readerdef name gets the readerdef DEFAULT | fixed (this PR) |
 | [D-762](#d-762-dexpireover-leaves-a-group-out-while-dreaderd-holds-its-index-with-exit-status-0) | Medium | dexpireover leaves a group out while dreaderd holds its index, with exit status 0 | fixed (this PR) |
@@ -679,6 +679,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-800](#d-800-tests-wait-in-vain-for-a-greeting-when-a-name-server-does-not-answer) | Low | Tests wait in vain for a greeting when a name server does not answer | fixed (this PR) |
 | [D-801](#d-801-later-groups-of-a-crosspost-lose-old-articles-while-they-cannot-be-written) | Medium | Later groups of a crosspost lose old articles while they cannot be written | fixed (this PR) |
 | [D-802](#d-802-dsyncgroups--p-and-readergrouphash-take-letters-after-a-number) | Low | `dsyncgroups -p` and `readergrouphash` take letters after a number | fixed (this PR) |
+| [D-803](#d-803-dhisexpire--u-makes-a-history-valid-while-another-dhisexpire-replaces-it) | Low | dhisexpire -u makes a history valid while another dhisexpire replaces it | fixed (this PR) |
 | [D-804](#d-804-dgrpctl-checkgroups-a-wildcard-in-the-first-name-deletes-groups-of-other-hierarchies) | Low | dgrpctl checkgroups: a wildcard in the first name deletes groups of other hierarchies | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
@@ -3726,7 +3727,8 @@ Fixed (this PR): the comment names both defaults, 8 KiB up to 14.5 and 64 KiB si
 ### D-687 diablo asks for a queue of only 10 new connections
 diablo calls `listen()` for its NNTP port with 10 (`util/diablo.c:939`; lines at main 55c74b8a). This is the number of new connections that the kernel is asked to keep until diablo accepts them. dreaderd asks for 65535 since #276 (`READER_LISTEN_BACKLOG`, `dreaderd/main.c:97`), and the kernel cuts that to its own limit.
 Triggering input: clearly more than 10 connections that arrive before diablo accepts them, for example when many peers connect again after a restart. Who: the peers of a feeder with many connections. Effect: some connections start late. On Linux the kernel drops the first packet, and the peer sends it again after 1 s, then after 3 s. What other systems do was not checked. No article is lost. Crash: none. 7.0-REL has the same line. By reading, not run for diablo; for dreaderd the wait of 1 s was seen in the tests on Alpine Linux before #276. Noted by go-while/cc-1 beside #276. Effort: S.
-Plan: ask for the same number as dreaderd. Test: as `TestReaderListenBacklog`, with diablo in place of dreaderd.
+Fixed (this PR): diablo asks for 65535 too (`FEEDER_LISTEN_BACKLOG`). The control socket of `dicmd` keeps its 200.
+Test: `TestFeederListenBacklog` (`tests/e2e/feeder_listen_test.go`).
 
 ### D-688 The sample and a man page name old values for hsize and hiscachesize
 Three places are out of date (lines at main 55c74b8a):
@@ -3855,7 +3857,8 @@ Tests: `TestDicmdDumphistBackground`, `TestDicmdDumphistPause` (`tests/e2e/dicmd
 
 ### D-754 A pause that still waits gets no reply after a go
 `dicmd pause` gets its reply when all sessions, and since D-703 a running dumphist, have ended. When somebody gives `dicmd go` before that, the pause counter is 0 then, and `FinishRetain()` (`util/diablo.c`, main loop) is not called for it: that `dicmd pause` waits until the next pause, readonly or exit. Triggering input: `pause`, then `go` while a session or a dumphist still ends. Who: the admin. Effect: a dicmd that hangs; the feeder goes on. Crash: none. The same before D-703. Found in the review of #780, by reading. Effort: S.
-Plan: end the waiting replies of a pause when `go` brings the counter to 0.
+Fixed (this PR): when `go` brings the counter to 0, a `dicmd pause` that still waits gets "400 Ended by go before it was complete" and exits with 1, so that a script does not go on as if the feeder were paused. With two pauses and one `go` the counter is 1, and both wait on. A `dicmd readonly` that waits at the same time gets the same reply, as that `go` ends read-only mode too.
+Test: `TestDicmdGoEndsWaitingPause` (`tests/e2e/dicmd_test.go`).
 
 ### D-753 dhisexpire takes a page that cannot be read for the end of the history
 Before a page that cannot be read, `read()` gives the bytes in front of it, and only the next one gives the error. The read loop of `DoExpire()` (`util/dhisexpire.c:562` at main d89f4fc52) begins each read at a record. When the bad page begins inside a record, the read that begins at this record gives less than one, and that counted as the end of the file. D-85 stopped this only for an error at the start of a read. The scan of dexpire (`util/dexpire.c:1425`) ended at a read error without a word. When the read after the short one worked, dexpire and `dspoolrefeed` (`util/dspoolrefeed.c:162`) went on inside the record and read every later one from the wrong place.
@@ -3909,6 +3912,10 @@ After the number of articles in a data file (`e` in dexpire.ctl) has been raised
 
 ### D-759 dexpireover -n prints a wrong number of expired articles when the index is resized
 With `-n`, the "expired" count of a group can differ from the count of the real run when the same run also changes the size of its index (`-a`, `-s`, `-R`). By reading, the dry run counts entries of the old index that the resize would drop. Shown by a random test at main 3008dc67: 90 of 1216 dry runs, all with one of these options. Who: an admin who tries `dexpireover -n`. Effect: a wrong number in the output; nothing is changed. Crash: none. Found by jesse/cc-1 in the review of #798. Effort: S.
+Measured again at main 9278bc57, with the minimum of 512 entries (D-785): still so. In the test below 88 of the 40 groups times 8 runs with a resize differ. There were two causes. After a resize the dry run expired the old index, with the articles that the resize leaves out: a group of 300 articles cut to 100 said "expired 200", and the real run printed no such line. And `-R` expires before it resizes, unless the index grows, but the dry run always resized first.
+Fixed (this PR): with `-n`, `ResizeGroup()` keeps the new index in memory, and the expiry reads that one. With `-R` the dry run takes the steps in the order of the real run, on a copy of the index in memory, so that an article is not counted twice. The dry run needs memory for the old and the new index of one group at a time, 32 bytes for each entry. The real run is unchanged.
+Left as it is: the numbers are the same when nobody changes the overview and no article passes its expiry time meanwhile, as each run goes by the clock; beside a running dreaderd an article can come or be cancelled during the dry run, or between it and the real run. A dry run does not wait for an index that dreaderd holds (D-762). It then says "resize ... failed, file in use" and counts with the old size. With `-x` the new size depends on the age of an article in seconds, so it can differ by a few entries between two runs.
+Test: `TestDexpireoverDryRunCount` (`tests/e2e/dexpireover_dry_run_count_test.go`).
 
 ### D-760 The control log says ok after a checkgroups with a bad signature
 When the signature of a checkgroups cannot be verified, dreaderd does nothing with it and writes ">> Checkgroups: skipped (newsgroups ...): pgp signature bad, or signer key not in keyring" to the control log. The log of the message can still end with ">> processing completed ok", as another line of `dcontrol.ctl` matched and only logged it (`dreaderd/control.c:415` at main e9fa86f1; `samples/dcontrol.ctl` has such a line, `checkgroups:*:*:log=checkgroups.other`).
@@ -4147,6 +4154,11 @@ Tests: `TestFailedWriteKeepsNumber`, `TestReaderOverviewCrosspostWriteFails`.
 `util/dsyncgroups.c` (`-p`) and `SetGroupHashMethod()` (`lib/config.c`: `readergrouphash` in diablo.config, `dgrpctl listgrouphash`, `doverctl convert`) read a number and did not look at what follows it.
 Triggering input: `dsyncgroups -p 119abc`; `readergrouphash md5-32/4x` or `md5/4:20/8`. Who: the local admin. Effect: port 119 is used; the hash method is `md5-32/4` or `md5:20/8`, and the rest is dropped without a word. Found in the review of #856.
 Fixed (this PR): the whole value of `-p` must be a number from 1 to 65535. After `md5`, `md5-32` or `md5-64` only `:B` and then at most 10 levels of one kind (`/N` or `\N`) are taken, each ending with its number, which must fit in an int. Anything else is refused with status 1; in diablo.config the programs do not start, and name the line. `doverctl convert` now names the value it refuses. Tests: `TestDsyncgroupsUnknownOption`, `TestDgrpctlUnknownOption`.
+
+### D-803 dhisexpire -u makes a history valid while another dhisexpire replaces it
+`dhisexpire -a` marks the old history dead, copies the last records and puts the new history in its place. `dhisexpire -u` (`main()`, `util/dhisexpire.c:435` at main 9278bc572) removed the mark without a look whether such a run is at work on the file. Programs then used the old history again. A program sees that its history was replaced only by the mark (`HistoryLookup()`, `lockChain()`, `HistoryCloseReplaced()` in `lib/history.c`), so one that has the old file open goes on with it after the new one is in place, until it ends or opens the history again.
+Triggering input: `dhisexpire -u` in the time between the mark and the new history. It is short as a rule, and longer when the run waits for writers (`-w`, 60 seconds by default). The log line of a program that waits in this time named `dhisexpire -u`. Who: the local admin. Crash: none. Effect: records that are added to the old history after the last ones were copied are not in the new one, so a second copy of these articles is accepted. Found by reading. Effort: S.
+Fixed (this PR): a running dhisexpire holds a lock on the file while it is marked dead (`HDEADLOCK`). `-u` tries to take it, and when it cannot, says so and ends with exit status 1. It does the same when the file is no longer the one at its name after the lock: the running dhisexpire can have put the new history in place since the open. The log line of a program that waits for the new history no longer names `-u`. Tests: `TestDhisexpireUndeadWhileRunning`, `TestDhisexpireUndeadReplaced`.
 
 ### D-804 dgrpctl checkgroups: a wildcard in the first name deletes groups of other hierarchies
 `dgrpctl checkgroups` deletes the groups of the first listed group's top-level hierarchy that are not in the list. `GrpCtlCheckGroups()` (`util/dgrpctl.c:1121`, `:1292` at main 217e9eb5) made a pattern of the part before the first dot and compared it with `WildCmp()`, and a `*` or `?` in the name was a wildcard. `ValidGroupName()` accepts both (D-342).
