@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	testkit "github.com/go-while/nntp-testkit"
 )
 
 // clockAt gives the environment that sets the clock of time() to at, which can be moved with
@@ -72,6 +74,32 @@ func TestReaderArrivalAfter2038(t *testing.T) {
 		if (code == 220) != (age < 10) {
 			t.Errorf("ARTICLE 1 after %d days, retention= of 10 days: %d %s", age, code, line)
 		}
+	}
+}
+
+// cacheabletime=: an article that arrived in 2040 goes into the reader's cache until it is
+// older than that.
+func TestReaderCacheableTimeAfter2038(t *testing.T) {
+	arrival := time.Date(2040, 1, 1, 12, 0, 0, 0, time.UTC)
+	env, setClock := clockAt(t, arrival)
+	st, spool := spoolStore(t)
+	hosts := "127.0.0.1\ts1p" + strings.TrimPrefix(spool.Addr(), "127.0.0.1:") + "\tcache=on cacheabletime=864000\n" // 10 days
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Env: env, Config: map[string]string{"readercache": "on"},
+		Files: map[string]string{"dserver.hosts": hosts}})
+	for range 2 {
+		feedReader(t, s, st, "e2e.test", newArticle(msgID(t), "e2e.test", "arrives in 2040", "body"))
+	}
+
+	// article 1 when it is too old for the cache, then article 2 when it is not
+	for i, age := range []int{11, 9} {
+		setClock(arrival.AddDate(0, 0, age))
+		if ok, d := readArticleOnce(t, s, "e2e.test", i+1); !ok {
+			t.Fatalf("article %d after %d days: %s", i+1, age, d)
+		}
+	}
+	testkit.WaitFor(t, 10*time.Second, "article 2 in the cache", func() bool { return cacheFiles(t, s) > 0 })
+	if n := cacheFiles(t, s); n != 1 {
+		t.Errorf("%d files in the cache, want only article 2", n)
 	}
 }
 
