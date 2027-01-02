@@ -443,6 +443,58 @@ func TestDcanlockCancelNewsgroups(t *testing.T) {
 	if out, code := run("<found@example>"); code != 2 || !strings.Contains(out, "give them with -n") {
 		t.Errorf("a Newsgroups list of %d bytes: exit %d, output %q", len(strings.Join(groups, ",")), code, out)
 	}
+
+	// D-NNN1: nothing after the colon, the whole value on the folded line
+	folded := "#!/bin/sh\nprintf 'Newsgroups:\\r\\n e2e.test,e2e.other\\r\\n\\r\\n'\n"
+	if err := os.WriteFile(filepath.Join(dir, "dreadart"), []byte(folded), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, code = run("<found@example>")
+	if code != 0 {
+		t.Errorf("the value on the folded line: exit %d, output %q", code, out)
+	} else if head, _ := splitCancel(t, out); headerValue(head, "Newsgroups") != "e2e.test,e2e.other" {
+		t.Errorf("the value on the folded line: Newsgroups %q", headerValue(head, "Newsgroups"))
+	}
+
+	// D-NNN1: dcanlock reads the first 65535 bytes of the headers. A list that this cuts off
+	// is an error; a list that is whole within them is used. The stand-in ignores SIGPIPE, as
+	// a dreadart whose output is all in the pipe also ends with status 0.
+	const read = 65535
+	for _, c := range []struct {
+		name, before, after string // the headers that end and start at byte 65535
+		ok                  bool
+	}{
+		{"cut in a name", "Newsgroups: e2e.test,e2e.ot", "her\r\nSubject: s\r\n", false},
+		{"cut before a folded line", "Newsgroups: e2e.test\r\n", " e2e.other\r\nSubject: s\r\n", false},
+		{"cut before the line end", "Newsgroups: e2e.test,e2e.other", "\r\nSubject: s\r\n", false},
+		{"whole list", "Newsgroups: e2e.test,e2e.other\r\nS", "ubject: s\r\n", true},
+	} {
+		start := "Path: x\r\nX-Pad: "
+		pad := strings.Repeat("a", read-len(start)-len("\r\n")-len(c.before))
+		head := filepath.Join(dir, "headers")
+		if err := os.WriteFile(head, []byte(start+pad+"\r\n"+c.before+c.after+"\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cat := "#!/bin/sh\ntrap '' PIPE\ncat '" + head + "' 2>/dev/null\nexit 0\n"
+		if err := os.WriteFile(filepath.Join(dir, "dreadart"), []byte(cat), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, code := run("<found@example>")
+		if !c.ok {
+			if code != 2 || !strings.Contains(out, "give them with -n") {
+				t.Errorf("%s: exit %d, output %q", c.name, code, out)
+			}
+			continue
+		}
+		if code != 0 {
+			t.Errorf("%s: exit %d, output %q", c.name, code, out)
+			continue
+		}
+		got, _ := splitCancel(t, out)
+		if g := headerValue(got, "Newsgroups"); g != "e2e.test,e2e.other" {
+			t.Errorf("%s: Newsgroups %q", c.name, g)
+		}
+	}
 }
 
 // TestDcanlockCancelNewsgroupsSpace (D-638): white space between two names of Newsgroups:,
