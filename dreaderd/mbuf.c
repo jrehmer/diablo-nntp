@@ -54,6 +54,7 @@ MBFlush(Connection *conn, MBufHead *mh)
 	return;
 #endif
     mh->mh_LineTail = NULL;
+    mh->mh_WriteTail = NULL;
 
     /*
      * Try to flush mbuf's, but if a timer gets set we have a delayed-write
@@ -204,6 +205,7 @@ MBFree(MBufHead *mh)
     }
     mh->mh_LineTail = NULL;
     mh->mh_LineBytes = 0;
+    mh->mh_WriteTail = NULL;
     mh->mh_Bytes = 0;
     mh->mh_TotalBytes = 0.0;
     mh->mh_Wait = 0;
@@ -263,11 +265,12 @@ void
 MBWrite(MBufHead *mh, const void *data, int len)
 {
     /*
-     * Goes on from mbuf to mbuf: a line of an article can take thousands
-     * of them, and looking for the last one from the head each time would
+     * Goes on from mbuf to mbuf, and the next call goes on from the last
+     * one (mh_WriteTail): an article can take thousands of them, and
+     * looking for the last one from the head for each line of it would
      * take a time that grows with the square of its length.
      */
-    MBuf **pmbuf = &mh->mh_MBuf;
+    MBuf **pmbuf = mh->mh_WriteTail ? &mh->mh_WriteTail : &mh->mh_MBuf;
 
     /*
      * If nothing is queued, attempt to write the data buffer
@@ -300,6 +303,7 @@ MBWrite(MBufHead *mh, const void *data, int len)
 	if (n > len)
 	    n = len;
 	bcopy(data, mbuf->mb_Buf + mbuf->mb_Size, n);
+	mh->mh_WriteTail = mbuf;
 	mbuf->mb_Size += n;
 	mh->mh_Bytes += n;
 	mh->mh_TotalBytes += n;
@@ -493,6 +497,7 @@ MBCopy(MBufHead *m1, MBufHead *m2)
     }
     m1->mh_LineTail = NULL;
     m2->mh_LineTail = NULL;
+    m1->mh_WriteTail = NULL;
 
     for (pmbuf = &m2->mh_MBuf; (mbuf = *pmbuf) != NULL; pmbuf = &mbuf->mb_Next)
 	;
@@ -554,6 +559,7 @@ MBRead(MBufHead *mh, void *data, int len)
     if (mh->mh_Fd >= 0)
 	FD_CLR(mh->mh_Fd, &RFds);
     mh->mh_LineTail = NULL;
+    mh->mh_WriteTail = NULL;
 
     while (len) {
 	MBuf *mbuf;
@@ -684,6 +690,7 @@ MBReadLine(MBufHead *mh, char **pptr)
 
     if (mh->mh_Fd >= 0)
 	FD_CLR(mh->mh_Fd, &RFds);
+    mh->mh_WriteTail = NULL;
 
     /*
      * Look for the newline in what is buffered.  If the last call
@@ -1017,6 +1024,7 @@ MBNormalize(MBufHead *mh, int *plen)
     int bytes = 0;
 
     mh->mh_LineTail = NULL;
+    mh->mh_WriteTail = NULL;
     for (scan = mh->mh_MBuf; scan; scan = scan->mb_Next) {
 	bytes += scan->mb_Size - scan->mb_Index;
     }
