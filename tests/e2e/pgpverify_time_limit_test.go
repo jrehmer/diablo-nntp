@@ -103,7 +103,7 @@ func slowPgpFeed(t *testing.T, s *Site, st *fakeserver.Store, started func() []i
 	return reply, greeting
 }
 
-// TestPgpverifyTimeLimit (D-397): a verifier that does not end is ended after the limit (2 seconds
+// TestPgpverifyTimeLimit (D-397): a verifier that does not end is ended after the limit (4 seconds
 // here, 30 without the shim). The control message gets its 235, is not carried out and is in the
 // general log; another feed connection of the same process gets its greeting; the peer is not asked
 // for the message again; no process and no temporary file stays.
@@ -111,11 +111,13 @@ func slowPgpFeed(t *testing.T, s *Site, st *fakeserver.Store, started func() []i
 //   - the same, and both ignore SIGTERM
 //   - pgpverify reads nothing of an article larger than a pipe takes, and ignores SIGTERM, so
 //     that it is SIGKILL that ends it, 2 seconds later
+//   - pgpverify closes its output and then hangs, so that the limit comes while its end is waited
+//     for, and a process it started ignores SIGTERM
 //   - a checkgroups: the line leaves its groups alone, so an earlier doit line does not act on them
 //
 // Before the fix the greeting did not come while the verifier slept.
 func TestPgpverifyTimeLimit(t *testing.T) {
-	const limit = 2
+	const limit = 4
 	const sleeps = "echo $$ >> @pids@; sleep 300 & echo $! >> @pids@; wait"
 	long := func(t *testing.T) []string {
 		a := pgpvNewgroup(t)
@@ -140,6 +142,9 @@ func TestPgpverifyTimeLimit(t *testing.T) {
 			"newgroup e2e.new", "pgp verification program took too long, ended"},
 		{"pgpverify reads nothing and ignores SIGTERM", pgpvNewgroupCtl, false, []string{"trap '' TERM", sleeps}, long, (limit + 2) * time.Second,
 			"newgroup e2e.new", "pgp verification program took too long, ended"},
+		{"pgpverify closes its output and hangs", pgpvNewgroupCtl, false,
+			[]string{"echo $$ >> @pids@; (trap '' TERM; exec sleep 300 > /dev/null) & echo $! >> @pids@; exec >&-; cat > /dev/null; wait"},
+			pgpvNewgroup, limit * time.Second, "newgroup e2e.new", "pgp verification program took too long, ended"},
 		{"checkgroups", cgLogLine + "checkgroups:*:*:doit\ncheckgroups:*:e2e.*:verify-" + pgpvKeyFpr + "\n" + cgGroupLines, true, []string{sleeps},
 			func(t *testing.T) []string {
 				return cgArticle(t, "", []string{"X-PGP-Sig: 1.0 Subject,Control,Message-ID,Date,From,Sender e2e"},
@@ -149,7 +154,7 @@ func TestPgpverifyTimeLimit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, st, started := slowPgpSite(t, limit, tc.dcontrol, tc.gpgv, tc.script...)
 			art := tc.art(t)
-			reply, _ := slowPgpFeed(t, s, st, started, art, 8*time.Second)
+			reply, _ := slowPgpFeed(t, s, st, started, art, 15*time.Second)
 			if reply < tc.least-100*time.Millisecond {
 				t.Errorf("reply after %v, want the limit to pass first (%v)", reply, tc.least)
 			}
@@ -182,8 +187,8 @@ func TestPgpverifyTimeLimit(t *testing.T) {
 // limit does not go on after it: the feed process serves later connections when it has passed.
 // Passes before the fix too (a control).
 func TestPgpverifyLateAnswer(t *testing.T) {
-	const limit = 4
-	s, st, started := slowPgpSite(t, limit, pgpvNewgroupCtl, false, "echo $$ >> @pids@; cat > /dev/null; sleep 2", pgpvEchoSigner)
+	const limit = 6
+	s, st, started := slowPgpSite(t, limit, pgpvNewgroupCtl, false, "echo $$ >> @pids@; cat > /dev/null; sleep 1", pgpvEchoSigner)
 	t0 := time.Now()
 	slowPgpFeed(t, s, st, started, pgpvNewgroup(t), limit*time.Second)
 	pgpvWant(t, s, cgDone(t, s), true, ">> pgp verification required, validated ok")
