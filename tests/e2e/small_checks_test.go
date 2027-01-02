@@ -13,7 +13,8 @@ import (
 
 // TestDexpireOverListUnwritable (D-105): dexpire -o writes the hashes of the expired articles
 // to the dexpover list. When that file cannot be opened it says so and expires anyway. Before,
-// it wrote to and closed the NULL FILE pointer and crashed, so the spool was not expired.
+// it wrote to and closed the NULL FILE pointer and crashed, so the spool was not expired. The exit
+// status is 1 (D-795; 0 before).
 func TestDexpireOverListUnwritable(t *testing.T) {
 	s := NewSite(t, SiteOptions{
 		Config: map[string]string{"path_dexpover_list": "%s/missing-dir/dexpover.dat"},
@@ -40,8 +41,8 @@ expire * trad
 	newerSpoolDir(t, s)
 
 	out, err := s.TryRun("dexpire", "-a", "-o", "-v")
-	if err != nil {
-		t.Fatalf("dexpire -a -o with an unwritable list: %v\n%s", err, out)
+	if got := exitCode(t, out, err); got != 1 {
+		t.Errorf("dexpire -a -o with an unwritable list: exit status %d, want 1\n%s", got, out)
 	}
 	if !strings.Contains(out, "Error opening") {
 		t.Errorf("dexpire did not report the list it could not open:\n%s", out)

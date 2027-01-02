@@ -152,8 +152,9 @@ func TestNewgroupsAfter2038(t *testing.T) {
 }
 
 // NEWNEWS reads its date as NEWGROUPS does: a date after 2038 lists no article that
-// arrived before it, also where time_t has 32 bits. An article that arrived in the
-// asked second is listed (a group created in it is not: TestNewgroupsAfter2038).
+// arrived before the effective cutoff, which is the date, or with a 32-bit time_t
+// at most 2038-01-19 03:14:07. An article that arrived in that second is listed
+// (a group created in it is not: TestNewgroupsAfter2038).
 func TestNewnewsAfter2038(t *testing.T) {
 	st, spool := spoolStore(t)
 	access := strings.Replace(DefaultReaderAccess, "readerdef rp\n", "readerdef rp\n    allownewnews yes\n", 1)

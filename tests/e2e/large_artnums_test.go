@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -834,8 +835,9 @@ type staleOpts struct {
 	sameID bool // N is fed with article 1's Message-ID
 	slave  bool // xref slave mode: the numbers come from the articles' Xref:
 	bareLF bool // control messages (group control.cancel) whose headers end with a bare LF: the
-	// Xref: goes after the body
-	emptyLine  bool // with bareLF: an empty body line, before which the Xref: goes
+	// Xref: goes after the header (after the body in an oldRecord)
+	emptyLine  bool // with bareLF: an empty body line, before which the Xref: of an oldRecord goes
+	oldRecord  bool // with bareLF: the two records are written again as up to 7.0.2, with the body
 	msgidForms bool // the article's Message-ID: folded onto a second line
 	emptyHost  bool // dreaderd -X '': the reader writes "Xref:  e2e.test:<n>" (no host)
 
@@ -961,7 +963,89 @@ func newStaleSite(t *testing.T, o staleOpts) (*Site, string, string, string) {
 	if a, b := largeRecordSize(t, s, g, 1), largeRecordSize(t, s, g, staleN); a == "" || a != b {
 		t.Fatalf("overview record sizes of 1 and %d: %q and %q, want the same (the test's premise)", int64(staleN), a, b)
 	}
+	if o.oldRecord {
+		oldRecords(t, s, g, a, n)
+	}
 	return s, g, idA, idN
+}
+
+// oldRecords writes the two records of newStaleSite again as dreaderd up to 7.0.2 wrote them for
+// a control message whose header ends with a bare LF: the header, that blank line and the body,
+// with the reader's Xref: line after the body, or before its first empty line. Since D-763 a
+// record has the header and the Xref: line only. a and n are the two articles as fed. Each
+// record is the only one in its data file, at offset 0.
+func oldRecords(t *testing.T, s *Site, g string, a, n []string) {
+	t.Helper()
+	f := strings.Fields(s.Run(t, "dgrpctl", "listgrouphashfile", g))
+	if len(f) != 2 || !strings.HasPrefix(filepath.Base(f[0]), "over.0.") {
+		t.Fatalf("dgrpctl listgrouphashfile %s: %q", g, f)
+	}
+	over := filepath.Join(strings.TrimSpace(s.Run(t, "dpath", "group")), f[0])
+	files, err := filepath.Glob(filepath.Join(filepath.Dir(over), "data.*."+strings.TrimPrefix(filepath.Base(over), "over.0.")))
+	if err != nil || len(files) != 2 {
+		t.Fatalf("data files of %s: %q %v, want 2", g, files, err)
+	}
+	index, err := os.ReadFile(over)
+	if err != nil || len(index) < 16 {
+		t.Fatalf("over file of %s: %v (%d bytes)", g, err, len(index))
+	}
+	order := binary.NativeEndian
+	head := int(order.Uint32(index[8:]))
+	slots := int64((len(index) - head) / 32) // sizeof(OverArt)
+	write := func(path string, b []byte, off int) {
+		w, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.WriteAt(b, int64(off)); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := 0
+	for _, art := range []struct {
+		no    int64
+		lines []string
+	}{{1, a}, {staleN, n}} {
+		p := head + int(art.no%slots)*32
+		for _, data := range files {
+			b, err := os.ReadFile(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, _, _ := bytes.Cut(b, []byte{0})
+			if !bytes.HasSuffix(rec, fmt.Appendf(nil, " %s:%d\r\n", g, art.no)) {
+				continue
+			}
+			// oa_SeekPos and oa_Bytes of the slot
+			if pos, size := order.Uint32(index[p+4:]), order.Uint32(index[p+8:]); pos != 0 || int(size) != len(rec) {
+				t.Fatalf("slot of %d: offset %d, %d bytes, want 0 and %d", art.no, pos, size, len(rec))
+			}
+			x := bytes.LastIndex(rec[:len(rec)-2], []byte("\r\n")) + 2 // the Xref: line
+			_, body := splitArticle(art.lines)
+			at := slices.Index(body, "")
+			if at < 0 {
+				at = len(body)
+			}
+			old := string(rec[:x]) + "\n"
+			for _, l := range body[:at] {
+				old += l + "\r\n"
+			}
+			old += string(rec[x:])
+			for _, l := range body[at:] {
+				old += l + "\r\n"
+			}
+			write(data, []byte(old+"\x00"), 0)
+			write(over, order.AppendUint32(nil, uint32(len(old))), p+8)
+			done++
+			break
+		}
+	}
+	if done != 2 {
+		t.Fatalf("%d of the 2 records of %s found in %q", done, g, files)
+	}
 }
 
 // TestReaderLargeArtnumsStaleRecord: in the fixture of newStaleSite, S is no article: above
@@ -971,10 +1055,10 @@ func newStaleSite(t *testing.T, o staleOpts) (*Site, string, string, string) {
 // Message-IDs; the same Message-ID fed twice (the reader numbers it again); the same in xref
 // slave mode (e2e.test the second Xref: entry); the same with dreaderd -X and an empty host (an Xref: with no
 // host, the entry its first word); distinct Message-IDs as control messages (in
-// control.cancel) with a bare-LF blank line, so the stored header has no Xref: and the
-// Message-ID hash decides; the same Message-ID as such control messages, where the reader's
-// own Xref: line decides (after the body, or before an empty body line, as WriteOverview()
-// put it). Each: STAT, HEAD, BODY and ARTICLE of S answer 423; OVER, XOVER,
+// control.cancel) with a bare-LF blank line, in records written as up to 7.0.2, with the body
+// (oldRecords()), so the stored header has no Xref: and the Message-ID hash decides; the same
+// Message-ID as such control messages, where the reader's own Xref: line decides (after the
+// body, or before an empty body line, as WriteOverview() put it). Each: STAT, HEAD, BODY and ARTICLE of S answer 423; OVER, XOVER,
 // HDR, XHDR and XPAT of S list nothing (a hole inside the window); OVER, XOVER, HDR and
 // LISTGROUP of S-1..N list only N; LAST from N answers 422; STAT and HEAD of N work;
 // general.log has no "corrupt overview entry". **Fails** on 6e7519f0 (every variant: STAT S
@@ -991,9 +1075,9 @@ func TestReaderLargeArtnumsStaleRecord(t *testing.T) {
 		{"sameid", staleOpts{sameID: true}},
 		{"sameid-xrefslave", staleOpts{sameID: true, slave: true}},
 		{"sameid-emptyhost", staleOpts{sameID: true, emptyHost: true}},
-		{"distinct-control-barelf", staleOpts{bareLF: true}},
-		{"sameid-control-barelf", staleOpts{sameID: true, bareLF: true}},
-		{"sameid-control-barelf-emptyline", staleOpts{sameID: true, bareLF: true, emptyLine: true}},
+		{"distinct-control-barelf", staleOpts{bareLF: true, oldRecord: true}},
+		{"sameid-control-barelf", staleOpts{sameID: true, bareLF: true, oldRecord: true}},
+		{"sameid-control-barelf-emptyline", staleOpts{sameID: true, bareLF: true, emptyLine: true, oldRecord: true}},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			s, g, _, idN := newStaleSite(t, v.o)

@@ -488,7 +488,7 @@ NNGetLocal1(Connection *conn)
 			logit(LOG_ERR, "NNGetLocal1 : problem while openning file %s",
 							filepath);
 		    } else {
-			logit(LOG_ERR, "NNGetLocal1 : problem while seeking file %s offset %i",
+			logit(LOG_ERR, "NNGetLocal1 : problem while seeking file %s offset %ld",
 							filepath, offset);
 		    }
 		    close(lf);

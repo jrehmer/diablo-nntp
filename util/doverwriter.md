@@ -57,7 +57,7 @@ The paths below are examples. Run the conversion and `doverwriter` as the user t
    readernocem off
    ```
 
-   Keep `readerforks` at 1 or more. Test with `dreaderd -t`, then start dreaderd. It does not start unless `dactive.kp` has the same groups and numbers as at the conversion.
+   Keep `readerforks` at 1 or more. Test with `dreaderd -t`, then start dreaderd. Give `dreaderd -t` the options that you start dreaderd with, such as `-p`: without `-p`, and without a `path` or `readerpath` line in `diablo.config`, it prints the usage text and ends with 1. It does not start unless `dactive.kp` has the same groups and numbers as at the conversion.
 
 7. **Start one feed and look.** Send a crosspost. GROUP and OVER must show it in each of its groups, and ARTICLE must return it: the bodies still come from the spool. Then start the other feeds.
 
