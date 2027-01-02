@@ -1998,6 +1998,7 @@ TestPathFoldedTabRefused 0.01
 TestPgpverifyAddress 0.11
 TestPgpverifyExitStatusDecides 0.08
 TestPgpverifyLateAnswer 7.12
+TestPgpverifyLateSignalSeen 0.10
 TestPgpverifyLongHeaderLine 0.04
 TestPgpverifyNames 0.02
 TestPgpverifyOneSignature 0.01

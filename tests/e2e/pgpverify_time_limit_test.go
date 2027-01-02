@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -54,9 +55,12 @@ kill(pid_t pid, int sig)
 
     if (reaped > 0 && pid == -reaped && tmp != NULL) {
 	char path[4200];
+	int fd;
 
 	snprintf(path, sizeof(path), "%s/late-signal", tmp);
-	close(open(path, O_CREAT|O_WRONLY, 0644));
+	if ((fd = open(path, O_CREAT|O_WRONLY, 0644)) < 0)
+	    abort();		/* the process is then missing: the test fails */
+	close(fd);
 	errno = ESRCH;
 	return -1;
     }
@@ -322,6 +326,64 @@ func TestPgpverifyLateAnswer(t *testing.T) {
 				t.Errorf("a signal to the process group after pgpverify was waited for (%v)", err)
 			}
 		})
+	}
+}
+
+// lateSignalSource waits for a child as dreaderd does, and then sends signal 0, which does
+// nothing, to the process group of that number. It exits 0 when kill() says that there is none.
+const lateSignalSource = `#include <errno.h>
+#include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+int
+main(void)
+{
+    pid_t pid = fork();
+    int status;
+
+    if (pid == 0)
+	_exit(0);
+    if (pid < 0)
+	return 2;
+    while (waitpid(pid, &status, WNOHANG) == 0)
+	usleep(1000);
+    return (kill(-pid, 0) < 0 && errno == ESRCH) ? 0 : 1;
+}
+`
+
+// TestPgpverifyLateSignalSeen: the preloaded library of the tests above does see a signal to the
+// process group of a process that was waited for: the file "late-signal" is there, and without a
+// directory for it the program is aborted.
+func TestPgpverifyLateSignalSeen(t *testing.T) {
+	shim := preloadShim(t, "alarmshim", alarmShimSource)
+	dir := t.TempDir()
+	prog := filepath.Join(dir, "latesignal")
+	if err := os.WriteFile(prog+".c", []byte(lateSignalSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-o", prog, prog + ".c"}
+	if runtime.GOOS == "illumos" {
+		args = append([]string{"-m64"}, args...) // as the library (preloadShim)
+	}
+	if out, err := exec.Command(shimCC(t), args...).CombinedOutput(); err != nil {
+		t.Fatalf("compiling the program: %v\n%s", err, out)
+	}
+	run := func(tmp string) error {
+		cmd := exec.Command(prog)
+		cmd.Env = append(os.Environ(), lockFaultEnv(shim), "TMPDIR="+tmp)
+		return cmd.Run()
+	}
+	if err := run(dir); err != nil {
+		t.Errorf("the program: %v, want exit status 0", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "late-signal")); err != nil {
+		t.Errorf("the signal was not seen: %v", err)
+	}
+	var ee *exec.ExitError
+	if err := run(filepath.Join(dir, "none")); !errors.As(err, &ee) || ee.Sys().(syscall.WaitStatus).Signal() != syscall.SIGABRT {
+		t.Errorf("without a directory for the file: %v, want SIGABRT", err)
 	}
 }
 
