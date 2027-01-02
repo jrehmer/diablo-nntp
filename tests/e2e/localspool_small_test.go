@@ -16,7 +16,7 @@ import (
 )
 
 // TestLocalspoolWhereisTooLarge (D-422): a fake spool server names the file of an article with an
-// offset or a length of 2^32 and more, or of 2^31 and more. Nothing is read from the file: the
+// offset or a length of 2^32 and more, a length of 2^31 and more, or both close to 2^63. Nothing is read from the file: the
 // article is fetched with ARTICLE, the client gets all of it by message-id and its body by
 // number, and the next command is answered. The control is the right offset and length: no
 // ARTICLE. Fails before the fix with 2^32: the value lost its upper bits. A length then cut the
