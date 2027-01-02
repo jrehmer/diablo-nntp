@@ -53,7 +53,8 @@ func TestDexpireoverMinimumKeepsBurst(t *testing.T) {
 // TestDexpireoverMinimumAndMaximum (D-785): the slots of the index of a group with 10 articles
 // after dexpireover -a has run until nothing changes. The default minimum of 512 gives way to a
 // smaller maximum (`j`) in dexpire.ctl, and a minimum in dexpire.ctl (`i`) wins over `j`, also
-// when the two are in different lines. An index smaller than the minimum is made larger.
+// when the two are in different lines. `j0` is no maximum. An index smaller than the minimum is
+// made larger, but -a leaves a difference of 20 slots or less alone.
 func TestDexpireoverMinimumAndMaximum(t *testing.T) {
 	for _, tc := range []struct {
 		name, ctl string
@@ -61,7 +62,11 @@ func TestDexpireoverMinimumAndMaximum(t *testing.T) {
 	}{
 		{"default", "*:x30:a2048", 512},
 		{"small index grows", "*:x30:a32", 512},
+		{"index of 491 grows", "*:x30:a491", 512},
+		{"index of 492 stays", "*:x30:a492", 492},
 		{"maximum below the default", "*:x30:j100", 100},
+		{"maximum below 32", "*:x30:j16", 16},
+		{"no maximum", "*:x30:a2048:j0", 512},
 		{"maximum above the default", "*:x30:a2048:j1000", 512},
 		{"maximum in another line", "*:x30\ne2e.*:j100", 100},
 		{"minimum", "*:x30:i32", 32},

@@ -27,8 +27,8 @@
 #	iMINARTS	Specify the minimum number of articles that
 #			an overview file will possibly contain. The
 #			default is 512, or the value of 'j' if that
-#			is less than 512. If both are given and 'i'
-#			is larger than 'j', 'i' is used.
+#			is above 0 and below 512. If both are given
+#			and 'i' is larger than 'j', 'i' is used.
 #
 #	jMAXARTS	Specify the maximum number of articles that
 #			an overview file will possibly contain. The
