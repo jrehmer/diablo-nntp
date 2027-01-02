@@ -145,7 +145,7 @@ func wantArticles(t *testing.T, s *Site, low, high int, ids []string, have ...in
 // be written, the article is taken as number 11.
 //
 // **Fails** without the fix: each offer uses a number. NE is 19, GROUP answers `211 8 12 19`, and
-// after dexpireover -a no article is left.
+// after dexpireover -a no article is left. The same in the crosspost to two groups that fail (D-801).
 func TestFailedWriteKeepsNumber(t *testing.T) {
 	old := []int{3, 4, 5, 6, 7, 8, 9, 10}
 	for _, tc := range []struct{ name, cmd string }{{"IHAVE", "IHAVE"}, {"TAKETHIS", "TAKETHIS"}} {
