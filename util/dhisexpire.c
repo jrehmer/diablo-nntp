@@ -435,8 +435,8 @@ main(int ac, char **av)
 	if (UnDead) {
 	    /*
 	     * A dhisexpire at work holds this lock while the history is
-	     * dead: it puts the new one in place, and what is added to the
-	     * old one until then would be lost (D-803).
+	     * dead: it puts the new one in place, and programs that find
+	     * the old one alive would go on with it after that (D-803).
 	     */
 	    if (hflock(fd, HDEADLOCK, XLOCK_EX|XLOCK_NB) < 0) {
 		if (errno == EAGAIN || errno == EACCES)

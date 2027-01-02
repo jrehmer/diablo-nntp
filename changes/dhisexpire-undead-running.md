@@ -1,1 +1,1 @@
-- `dhisexpire -u` is refused while another `dhisexpire` is replacing the history (D-803). Before, it made the old history valid again, and the records added to it until the new one was in place were lost.
+- `dhisexpire -u` is refused while another `dhisexpire` is replacing the history (D-803). Before, it made the old history valid again, and programs that had it open could go on with it after the new one was in place. What they added was not in the new history.

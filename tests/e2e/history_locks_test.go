@@ -837,8 +837,7 @@ func TestHistoryFirstOpenOfDeadHistory(t *testing.T) {
 // TestDhisexpireUndeadWhileRunning (D-803): dhisexpire -u on a history that a running dhisexpire
 // has marked dead is refused with exit 1 and the mark stays; when that run has ended, -u removes
 // the mark. The test holds the lock of the running dhisexpire (bytes 8-11).
-// **Fails** without the fix: -u made the old history valid, and records added to it were lost
-// when the new one was put in place.
+// **Fails** without the fix: -u made the old history valid again.
 func TestDhisexpireUndeadWhileRunning(t *testing.T) {
 	s := NewSite(t, SiteOptions{NoStart: true})
 	hist := newHistory(t, s)

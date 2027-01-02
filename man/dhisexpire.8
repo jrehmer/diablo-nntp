@@ -97,7 +97,8 @@ available). The ``-u'' option can be used on the old history file
 to set the correct header magic, so that it can be used again.
 While a running dhisexpire has the file marked dead, ``-u'' is refused with
 exit status 1: that run replaces the file, or makes it usable again when it
-fails.
+fails. Without ``-a'' it leaves the file marked dead: use ``-u'' when the run
+has ended.
 .PP
 The name of the history file is a required option. The new history
 path/filename can be (optionally) specified as an extra option.
