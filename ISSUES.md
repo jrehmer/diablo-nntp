@@ -4006,12 +4006,12 @@ Test: `TestSQLiteReaderError` has the 403. The moment of a cancel cannot be hit 
 ### D-782 dexpire ends with 0 when the history cannot be read or written
 `updateHistory()` (`util/dexpire.c:1687-1702` at main 7db8d45a3) reports a failed write of an expired mark, and a history that cannot be read to its end, and goes on. The exit status stayed 0.
 Triggering input: a disk or network file system with errors, or a full one where a write in place needs room (ZFS). Who: nobody on purpose. Effect: articles that are gone from the spool stay valid in the history, and a cron job does not see it. Crash: none. Effort: S.
-Fixed (this PR): exit status 1 in both cases, as Jesse decided, also when only `close()` reports the failed write. `adm/hourly.expire` passes it on. The other cases with status 1 are in dexpire(8); any other problem that dexpire reports and goes on from stays at 0.
+Fixed (this PR): exit status 1 in both cases, as Jesse decided, also when only `close()` reports the failed write. `adm/hourly.expire` passes it on. The other cases with status 1 are in dexpire(8); any other problem that dexpire reports and goes on from stays at 0 (the list of `-o`: 1 since D-795).
 Tests: `TestDexpireHistoryWriteFails`, `TestHistoryBadPage`, `TestAdmHourlyExpireHistoryError`.
 
 ### D-795 dexpire -o ends with 0 when its list cannot be written
 `updateHistory()` in `util/dexpire.c` (`:1455`, `:1700`, `:1716`; lines at main 6fc1ba42) writes the hash of each expired article to the list for `dexpireover -o`. When the list cannot be opened, dexpire says so and ends with 0. The results of `fwrite()` and `fclose()` are not looked at. A disk that gets full can leave half a hash at the end of the file, and `ReadDExpOverList()` in `util/dexpireover.c` then reads each hash added later from the wrong place.
-Triggering input: a full disk or wrong rights for `path_dexpover_list` while `dexpire -a -o` runs. Who: nobody on purpose; the admin who reads the exit status. Effect: the missing articles stay in the overview until their `x` age, and nobody is told. Crash: none. By reading. Effort: S.
+Triggering input: a full disk or wrong rights for `path_dexpover_list` while `dexpire -a -o` runs. Who: nobody on purpose; the admin who reads the exit status. Effect: the missing articles stay in the overview longer, at most until their `x` age when dexpire.ctl has one. The exit status does not say so, and a failed write is not reported at all. Crash: none. By reading. Effort: S.
 Fixed (this PR): `flushExpList()` writes the hashes in blocks with `WriteAll()`. On an error dexpire names the file, cuts off half a hash, goes on without the list and ends with 1, also when the list cannot be opened. Tests: `TestDexpireListError`, `TestDexpireOverListUnwritable`.
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
