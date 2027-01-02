@@ -842,6 +842,11 @@ if [ "$mode" != uninstall ]; then
             echo "NOTE: $dst differs from the new version, which is $dst.new" >&2
         else
             copy_file "$src" "$dst" "$bits"
+            # A .new of an earlier installation, such as the older script after going back and
+            # upgrading again, is only named: it can have the admin's changes.  A link is not read.
+            if [ -f "$dst.new" ] && [ ! -L "$dst.new" ] && ! same "$src" "$dst.new"; then
+                echo "NOTE: $dst.new is left from an earlier installation and differs from the new version.  $dst is the new version.  Do not move $dst.new over it before you have looked at both" >&2
+            fi
         fi
     done
     if [ -n "$incomplete" ]; then
