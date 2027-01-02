@@ -1381,25 +1381,32 @@ historySwapped(void)
  *		    that fails, say so and go on without the list: dexpire
  *		    ends with status 1.  Half a hash at the end is cut off:
  *		    dexpireover would read all hashes added later wrongly
- *		    (D-795).
+ *		    (D-795).  Under a lock on the list: a dexpire for other
+ *		    spools (-S) may add to it at the same time.
  */
 static void
 flushExpList(void)
 {
     int bytes = ExpListCount * (int)sizeof(hash_t);
+    int locked;
     struct stat st;
 
     ExpListCount = 0;
-    if (ExpListFd < 0 || bytes == 0 || WriteAll(ExpListFd, ExpListBuf, bytes) == 0)
+    if (ExpListFd < 0 || bytes == 0)
 	return;
+    locked = (xflock(ExpListFd, XLOCK_EX) == 0);
+    if (locked && WriteAll(ExpListFd, ExpListBuf, bytes) == 0) {
+	xflock(ExpListFd, XLOCK_UN);
+	return;
+    }
     fprintf(stderr, "Error writing %s: %s: articles expired by this run are missing in it\n",
 	PatDbExpand(DExpireOverListPat), strerror(errno));
     ExitStatus = 1;
-    if (fstat(ExpListFd, &st) == 0 && st.st_size % (off_t)sizeof(hash_t) != 0 &&
+    if (locked && fstat(ExpListFd, &st) == 0 && st.st_size % (off_t)sizeof(hash_t) != 0 &&
 	ftruncate(ExpListFd, st.st_size - st.st_size % (off_t)sizeof(hash_t)) < 0)
 	fprintf(stderr, "Error truncating %s: %s\n",
 	    PatDbExpand(DExpireOverListPat), strerror(errno));
-    close(ExpListFd);
+    close(ExpListFd);			/* and the lock */
     ExpListFd = -1;
 }
 
