@@ -372,6 +372,7 @@ func TestPgpverifyLateSignalSeen(t *testing.T) {
 	}
 	run := func(tmp string) error {
 		cmd := exec.Command(prog)
+		cmd.Dir = dir // where a core file of the abort goes
 		cmd.Env = append(os.Environ(), lockFaultEnv(shim), "TMPDIR="+tmp)
 		return cmd.Run()
 	}
