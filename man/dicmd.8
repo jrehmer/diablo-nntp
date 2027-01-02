@@ -33,7 +33,7 @@ that a
 .B go
 ended before it was complete, and for a
 .B readonly
-that waited at the same time.  With commands from standard input it is that
+that still waited then.  With commands from standard input it is that
 of the last command, so a script gives
 .B dicmd pause
 on its own.
@@ -100,6 +100,11 @@ new connections are refused with 502 unless their dnewsfeeds label has
 in which case they are read-only connections as well.  The reply comes
 once all children have switched.  End it with
 .BR go .
+If a
+.B go
+that leaves the pause counter at zero comes before the reply, this
+.B dicmd readonly
+ends as a pause does: with the 400 line and exit status 1.
 .PP
 .B exit
 \- asks diablo to kill its children, flush its queue file(s), and exit.

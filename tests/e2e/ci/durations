@@ -549,8 +549,10 @@ TestDicmdDescriptor0 0.15
 TestDicmdDumphistBackground 11.09
 TestDicmdDumphistPause 1.40
 TestDicmdGoEndsWaitingPause 11.08
+TestDicmdGoEndsWaitingReadonly 1.62
 TestDicmdIdle 14.00
 TestDicmdLongLine 0.03
+TestDicmdReadonlyEndedSessions 7.75
 TestDicmdWaitingBehindFlush 0.09
 TestDidumpFollowReadError 0.27
 TestDidumpReadError 0.17
