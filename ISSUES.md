@@ -660,6 +660,9 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-771](#d-771-ignoreauthinfo-is-taken-from-an-access-line-that-did-not-apply) | Low | ignoreauthinfo is taken from an access line that did not apply | fixed (this PR) |
 | [D-772](#d-772-430-in-the-middle-of-a-list-when-the-article-goes-away) | Low | 430 in the middle of a list when the article goes away | fixed (this PR) |
 | [D-782](#d-782-dexpire-ends-with-0-when-the-history-cannot-be-read-or-written) | Low | dexpire ends with 0 when the history cannot be read or written | fixed (this PR) |
+| [D-789](#d-789-dcancel-uses-an-overview-index-of-a-newer-version) | Low | dcancel uses an overview index of a newer version | fixed (this PR) |
+| [D-790](#d-790-an-older-new-script-stays-beside-the-new-one-without-a-word) | Low | An older .new script stays beside the new one without a word | fixed (this PR) |
+| [D-791](#d-791-dhisexpire-does-not-say-what-to-do-about-a-left-over-dhistorynew) | Low | dhisexpire does not say what to do about a left-over dhistory.new | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
 | [D-730](#d-730-a-diablohosts-that-cannot-be-read-empties-the-host-cache-of-its-hosts) | Low | A diablo.hosts that cannot be read empties the host cache of its hosts | fixed (this PR) |
@@ -4007,6 +4010,24 @@ Test: `TestSQLiteReaderError` has the 403. The moment of a cancel cannot be hit 
 Triggering input: a disk or network file system with errors, or a full one where a write in place needs room (ZFS). Who: nobody on purpose. Effect: articles that are gone from the spool stay valid in the history, and a cron job does not see it. Crash: none. Effort: S.
 Fixed (this PR): exit status 1 in both cases, as Jesse decided, also when only `close()` reports the failed write. `adm/hourly.expire` passes it on. The other cases with status 1 are in dexpire(8); any other problem that dexpire reports and goes on from stays at 0.
 Tests: `TestDexpireHistoryWriteFails`, `TestHistoryBadPage`, `TestAdmHourlyExpireHistoryError`.
+
+### D-789 dcancel uses an overview index of a newer version
+`GetOverInfo()` in `util/dcancel.c` (`:1021`; lines at main 6fc1ba428) logs `Incorrect overview version` for an index with a newer version, takes the lock and does not look at the version again: it goes on. `dreaderd/group.c` refuses such an index, before and after the lock.
+Triggering input: `dcancel -r` for a group whose `over.*` file a program with a newer overview format has written. Who: the local admin; no released version writes a newer format than 4 today. Effect: dcancel writes into an index whose layout it does not know, and one that has only a header is cut and made again in the old format. Crash: none. Shown by a test. Effort: S.
+Fixed (this PR): as dreaderd, dcancel leaves such an index as it is, says `<group>: incorrect overview version`, writes the log line and goes on with the next input line. Also an index that is installed while it waits for the lock.
+Tests: `TestDcancelFutureOverviewVersion`, `TestDcancelFutureOverviewVersionAfterLock`.
+
+### D-790 An older .new script stays beside the new one without a word
+`install-portable.sh` (`:841`; lines at main 6fc1ba428) writes `adm/<script>.new` when the installed script differs from the new one. When the installed script is already the new one, an older `<script>.new` of an earlier installation stays, and nothing says so.
+Triggering input: going back to an older release, which puts its script beside the newer one as `.new`, and upgrading again. Who: the local admin. Effect: an admin who then moves the `.new` file over the script, as after a usual upgrade, has the older script again. Crash: none. Effort: S.
+Fixed (this PR): the installer names such a file and says not to move it over the script before looking at both. It does not remove or change it, as it can have the admin's changes. A symbolic link is not read.
+Test: `TestInstallNamesLeftNewScript`.
+
+### D-791 dhisexpire does not say what to do about a left-over dhistory.new
+`HistoryOpen()` (`lib/history.c:297`; lines at main 6fc1ba428) ends with `<file> in fast mode already exists - exiting` when the file for the new history of dhisexpire is there.
+Triggering input: `dhisexpire -a` after a run that was interrupted, or after a run without `-a`. Who: the local admin. Effect: every run stops until the file is removed, and the message does not say that. Crash: none. Effort: S.
+Fixed (this PR): the message names the file and says to remove it if no other dhisexpire runs and no other program writes it. dhisexpire(8) says when the file is left.
+Test: `TestDhisexpireNewHistoryLeft`.
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
 `dsyncgroups` reads the local groups first, then the lists of the remote host, and then writes. NE and NX were written with the numbers of the first step (`util/dsyncgroups.c:993` and `:1001` at main d89f4fc52), also with `-NX` and `-XX`, which only go up. Articles that came in meanwhile were hidden from readers for a while, or their numbers were given out twice. A group that was removed meanwhile was made again with a part of its fields.
