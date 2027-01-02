@@ -20,7 +20,8 @@ import (
 //
 // D-802: so are letters after a number of :B, /N or \N and parts in another order than :B,
 // then levels of one kind, on the command line and in diablo.config. Fails before: status 0,
-// and the letters or the misplaced part are dropped.
+// and the letters or the misplaced part are dropped. doverctl convert names the value it
+// refuses. Fails before: the value is taken, or not named.
 func TestDgrpctlUnknownOption(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Groups: []string{"e2e.test"}, NoStart: true})
 	for _, args := range [][]string{
@@ -82,6 +83,16 @@ func TestDgrpctlUnknownOption(t *testing.T) {
 			if out := s.Run(t, "dgrpctl", cmd, "e2e.*", hash); !strings.HasSuffix(out, " e2e.test\n") {
 				t.Errorf("%s with hash %s:\n%s", cmd, hash, out)
 			}
+		}
+	}
+
+	for _, c := range []struct{ src, dst, want string }{
+		{"md5-32/4x", "crc", "Missing or bad src hash method: md5-32/4x\n"},
+		{"crc", "md5/4:20/8", "Missing or bad dst hash method: md5/4:20/8\n"},
+	} {
+		out, err := s.TryRun("doverctl", "convert", c.src, c.dst)
+		if got := exitCode(t, out, err); got != 1 || !strings.Contains(out, c.want) {
+			t.Errorf("doverctl convert %s %s: exit status %d, want 1 and %q:\n%s", c.src, c.dst, got, c.want, out)
 		}
 	}
 

@@ -185,11 +185,11 @@ main(int ac, char **av)
 	if (*ptr != '-') {
 	    if (strcmp(ptr, "convert") == 0) {
 		if (++i >= ac || SetGroupHashMethod(av[i], &SrcHash) != 0) {
-		    printf("Missing or bad src hash method\n");
+		    printf("Missing or bad src hash method%s%s\n", i < ac ? ": " : "", i < ac ? av[i] : "");
 		    Usage(av[0]);
 		}
 		if (++i >= ac || SetGroupHashMethod(av[i], &DstHash) != 0) {
-		    printf("Missing or bad dst hash method\n");
+		    printf("Missing or bad dst hash method%s%s\n", i < ac ? ": " : "", i < ac ? av[i] : "");
 		    Usage(av[0]);
 		}
 		if (bcmp(&SrcHash, &DstHash, sizeof(SrcHash)) == 0) {
