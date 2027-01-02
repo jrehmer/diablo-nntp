@@ -2747,7 +2747,8 @@ again:
 			     * take the place of the oldest one.
 			     */
 			    if (rewrite && numArts <= maxArts) {
-				if (!ForReal)
+				if (!ForReal && (UseExpireBySpool ||
+					UseExpireFromFile || UseExpireByDays))
 				    dryCopyIndex(group, fd, &oh);
 				expireGroup(group, fd, &oh, expireSecs);
 				expired = 1;

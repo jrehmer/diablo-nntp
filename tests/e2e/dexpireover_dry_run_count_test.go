@@ -100,10 +100,10 @@ func dryLines(out string) map[string]string {
 // TestDexpireoverDryRunCount (D-759): `dexpireover -n` prints the same lines "expired", "resized"
 // and "adjust" for each group as the run without -n from the same files, when the run also changes
 // the size of the index: one that shrinks, one that grows and one that stays, with each way to
-// expire (-y, -e, -o) and with -s, -a and -R. Some groups are made by hand, the others by chance
-// from a fixed seed. Before, the dry run also counted articles of the old index that the resize
-// leaves out. It changes no file. Not with -x: the new size then depends on the age of an article
-// in seconds, and the two runs are not in the same second.
+// expire (-y, -e, -o) and with -s, -a and -R, and with -s and -R alone, which expire nothing. Some
+// groups are made by hand, the others by chance from a fixed seed. Before, the dry run also counted
+// articles of the old index that the resize leaves out. It changes no file. Not with -x: the new
+// size then depends on the age of an article in seconds, and the two runs are not in the same second.
 func TestDexpireoverDryRunCount(t *testing.T) {
 	oldTo := func(n int) func(int) byte {
 		return func(art int) byte {
@@ -214,7 +214,7 @@ func TestDexpireoverDryRunCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mode := range []string{"-y", "-a", "-y -s", "-y -R", "-a -R", "-o", "-o -s", "-o -R",
-		"-e", "-e -s", "-e -R"} {
+		"-e", "-e -s", "-e -R", "-s", "-R"} {
 		t.Run(strings.ReplaceAll(mode, " ", ""), func(t *testing.T) {
 			args := append(strings.Fields(mode), "-v")
 			dry := dryLines(s.Run(t, "dexpireover", append(args, "-n")...))
