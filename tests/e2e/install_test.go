@@ -202,6 +202,56 @@ func TestInstallNamesLeftNewScript(t *testing.T) {
 	})
 }
 
+// TestUninstallKeepsChangedNewScript (D-NNN2): uninstall removes adm/<script>.new only when it
+// is a file with the content of the script it installs. A changed one and a symbolic link stay,
+// each with a NOTE.
+func TestUninstallKeepsChangedNewScript(t *testing.T) {
+	root := sourceRoot(t)
+	stage := t.TempDir()
+	adm := filepath.Join(stage, "news", "adm")
+	install(t, root, "install", stage)
+	changed, link := filepath.Join(adm, "rot.new"), filepath.Join(adm, "dumphist.new")
+	local := []byte("# local change\n")
+	if err := os.WriteFile(changed, local, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// a link to an unchanged copy of its script: a link is not read
+	if err := os.Symlink(filepath.Join(root, "samples", "adm", "dumphist"), link); err != nil {
+		t.Fatal(err)
+	}
+	// an unchanged copy of its script
+	unchanged := filepath.Join(adm, "biweekly.atrim.new")
+	atrim, err := os.ReadFile(filepath.Join(root, "samples", "adm", "biweekly.atrim"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unchanged, atrim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	out := install(t, root, "uninstall", stage)
+	if got, err := os.ReadFile(changed); err != nil || !bytes.Equal(got, local) {
+		t.Errorf("the changed rot.new is not there as it was (%v): %q", err, got)
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Errorf("the link dumphist.new was removed: %v", err)
+	}
+	for _, kept := range []string{changed, link} {
+		if !strings.Contains(out, "NOTE: "+kept+" was not removed") {
+			t.Errorf("uninstall does not name %s:\n%s", kept, out)
+		}
+	}
+	if _, err := os.Lstat(unchanged); !os.IsNotExist(err) {
+		t.Errorf("the unchanged .new was not removed: %v", err)
+	}
+	if strings.Contains(out, unchanged) {
+		t.Errorf("uninstall names the unchanged .new:\n%s", out)
+	}
+	if _, err := os.Lstat(filepath.Join(adm, "rot")); !os.IsNotExist(err) {
+		t.Errorf("uninstall left adm/rot: %v", err)
+	}
+}
+
 // TestInstallConvertsConfigSymlinks: an earlier install's symlink /news/dnewsfeeds ->
 // /news/samples/dnewsfeeds becomes a real file with the content in use, before samples/ is
 // replaced; with install and with bininstall.
