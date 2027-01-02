@@ -1314,7 +1314,7 @@ NNServerRequest(Connection *conn, const char *grp, const char *msgid, const int 
     sreq->sr_HeadOnly = (req == SREQ_HDR);
     sreq->sr_Post = (req == SREQ_POST);
     sreq->sr_Cache = NULL;
-    sreq->sr_TimeRcvd = TimeRcvd;
+    sreq->sr_TimeRcvd = (unsigned int)TimeRcvd;	/* as in oa_TimeRcvd */
     sreq->sr_GrpIter = grpIter;
     sreq->sr_endNo = endNo;
 

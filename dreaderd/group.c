@@ -1814,7 +1814,7 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 		ovart.oa_SeekPos = pos;
 	    ovart.oa_Bytes = actLen - 1;	/* do not include \0 */
 	    ovart.oa_MsgHash = hv;
-	    ovart.oa_TimeRcvd = (int)time(NULL);
+	    ovart.oa_TimeRcvd = (unsigned int)time(NULL);
 	    ovart.oa_ArtSize = (conn->co_ByteCounter > 0.0 ? conn->co_ByteCounter : conn->co_BytesHeader);
 	    /*
 	     * D-174: the body line count, counted here on a full feed, or
@@ -2429,7 +2429,8 @@ GetOverRecord(OverInfo *ov, artno_t artno, int *plen, int *alen, int *plines, Ti
 	}
     }
 
-    if (tr && tr->tr_Time > oa->oa_TimeRcvd)
+    /* long long: a date before 1970 is negative, also in a 32-bit time_t */
+    if (tr && (long long)tr->tr_Time > oa->oa_TimeRcvd)
 	return(NULL);
 
     if (TimeRcvd)
@@ -2581,7 +2582,7 @@ ProcessOverMmapNeed(OverInfo *ov, OverStoreRange *range, artno_t artend,
 	if ( (oa == NULL)
 		|| (! OA_ARTNOEQ(i, oa->oa_ArtNo)) 
 		|| (! OA_ARTVALID(oa))		/* never written (D-344) */
-		|| (tr && tr->tr_Time > oa->oa_TimeRcvd)
+		|| (tr && (long long)tr->tr_Time > oa->oa_TimeRcvd)
 		|| (oa->oa_SeekPos < 0)
 	) {
 	    /* move artno to first available article */
@@ -2716,7 +2717,7 @@ ScanMappedOverviewRange(OverInfo *ov, OverStoreRange *range)
 	oa = GetOverArt(ov, range->next, NULL);
 
 	if (oa==NULL || ! OA_ARTNOEQ(range->next, oa->oa_ArtNo) || ! OA_ARTVALID(oa)) continue;
-	if (tr && tr->tr_Time > oa->oa_TimeRcvd) continue;
+	if (tr && (long long)tr->tr_Time > oa->oa_TimeRcvd) continue;
     	if (oa->oa_SeekPos == -1) continue;
 
 	/* check mmap */
