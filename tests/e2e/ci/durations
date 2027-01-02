@@ -1318,6 +1318,7 @@ TestPostQueuedKeepsMessageID 0.16
 TestPostRefusedThenNewMessageID 0.06
 TestPostRequeueWholeArticle 12.58
 TestPostServerClosesInsideReply 6.00
+TestPostServerClosesOtherGoesEachTime 47.00
 TestPostServerNeverAnswersArticle 61.00
 TestPostServerNeverAnswersIhave 61.00
 TestPostServerNextAddress 75.00
