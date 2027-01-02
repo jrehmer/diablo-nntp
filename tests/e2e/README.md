@@ -1803,6 +1803,10 @@ The tests need a system where 127.0.0.2 can be used as a source address; some
 dial from 127.0.0.3 to 127.0.0.6 as well, and the CI jobs add 127.0.0.2, 127.0.0.3,
 127.0.0.4, 127.0.0.5, 127.0.0.6, 127.0.0.9 and 127.0.0.10
 (`for ip in 2 3 4 5 6 9 10` in `.github/workflows/ci-matrix.yml`).
+Give these addresses names in `/etc/hosts` too, as the CI jobs do (the step "Map
+loopback peer names" in the same file). Otherwise `dreaderd` asks the real name
+server for the name before it greets a test client, and one lost answer makes a
+test fail with `greeting from 127.0.0.2: i/o timeout` (D-800).
 Linux routes all of 127.0.0.0/8 to the loopback interface. Elsewhere add the
 addresses first (the commands below show 127.0.0.2; repeat them for the others,
 on illumos with a name of its own after `lo0/`):
