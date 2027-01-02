@@ -45,7 +45,7 @@ func xpatSite(t *testing.T, config map[string]string) (*Site, string, *client.Co
 const (
 	xpatRefused  = 501 // "501 Argument too long"
 	xpatServed   = 221 // 221 and the article's line
-	xpatNotInGrp = 412 // "412 Not in a newsgroup" (no group selected)
+	xpatNotInGrp = 412 // "412 No newsgroup selected"
 )
 
 // checkXPat sends "XPAT Subject <target> <pat>". want xpatRefused: the reply must be "501
@@ -90,7 +90,7 @@ func checkXPat(t *testing.T, c *client.Conn, target, pat string, want int) {
 // Subject 1-1 with a 498-byte pattern gets "501 Argument too long" and the connection goes on
 // (DATE gets 111); a 497-byte one gets 221 and the article's line. By message-id, a 498-byte
 // pattern gets 501 too and a 497-byte one 221 and "0 xpat bound". On a connection that has
-// selected no group a 498-byte pattern gets 501 (before "412 Not in a newsgroup": refused
+// selected no group a 498-byte pattern gets 501 (before "412 No newsgroup selected": refused
 // before any other work) and a 497-byte one 412. "drcmd config readerxpatmaxlen" shows
 // "readerxpatmaxlen: 497".
 //
