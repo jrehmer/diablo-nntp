@@ -816,8 +816,8 @@ typedef struct ServReq {
     int		sr_SpoolOutput;	/* the fetch moved data to the client's transmit buffer */
     int		sr_Post;	/* 1: a POST (SWrite, post servers), 0: a fetch */
     int		sr_Ended;	/* replies that have begun and did not end, see spoolReplyEnded(),
-				 * or articles with no answer, see postNoAnswer() */
-    int		sr_Silent;	/* connections closed without any reply, see spoolReplyEnded() */
+				 * or posts with no answer, see postNoAnswer() */
+    int		sr_Silent;	/* connections closed without any reply, see the same two */
 } ServReq;
 
 #define SREQ_RETRIEVE	1

@@ -119,7 +119,9 @@ spoolAsksWhereis(Connection *conn)
  *		       request that has begun and does not come to its end is
  *		       the last from this server: the request goes to the next
  *		       one or is answered as not found, and NNServerIdle()
- *		       closes the connection.  A connection that closes without
+ *		       closes the connection.  A reply that is not there, or not
+ *		       whole, when its time (flag T) is over is the same: begun
+ *		       is 1 for it.  A connection that closes without
  *		       any reply has a limit of its own, silentMax: the server
  *		       may be restarted, and the request waits for it.  When the
  *		       next server is lost with the request in its queue, the
@@ -558,7 +560,7 @@ NNGetLocal1(Connection *conn)
 	/* note that we get here at least every 30s or so via forceallcheck */
 	if (conn->co_Desc->d_Timeout && (time(NULL) > sreq->sr_SentTime + conn->co_Desc->d_Timeout)) {
 	    logit(LOG_ERR, "Timeout elapsed waiting for %s to answer request %s (1), closing spool server", conn->co_Desc->d_Id, sreq->sr_MsgId);
-	    NNServerTerminate(conn);
+	    spoolReplyEnded(conn, 1);
 	}
     }
 }
@@ -716,7 +718,7 @@ NNSpoolResponse1(Connection *conn)
 	/* note that we get here at least every 30s or so via forceallcheck */
 	if (conn->co_Desc->d_Timeout && (time(NULL) > sreq->sr_SentTime + conn->co_Desc->d_Timeout)) {
 	    logit(LOG_ERR, "Timeout elapsed waiting for %s to answer request %s (2), closing spool server", conn->co_Desc->d_Id, sreq->sr_MsgId);
-	    NNServerTerminate(conn);
+	    spoolReplyEnded(conn, 1);
 	}
     }
 }
@@ -792,7 +794,7 @@ NNSpoolHdrResponse(Connection *conn)
 	       time(NULL) > sreq->sr_SentTime + conn->co_Desc->d_Timeout) {
 	logit(LOG_ERR, "Timeout waiting for %s HEAD %s, closing spool server",
 	    conn->co_Desc->d_Id, sreq->sr_MsgId);
-	NNServerTerminate(conn);
+	spoolReplyEnded(conn, 1);
     }
 }
 
@@ -965,7 +967,7 @@ NNSpoolResponse2(Connection *conn)
 	/* note that we get here at least every 30s or so via forceallcheck */
 	if (conn->co_Desc->d_Timeout && (time(NULL) > sreq->sr_SentTime + conn->co_Desc->d_Timeout)) {
 	    logit(LOG_ERR, "Timeout elapsed waiting for %s to answer request %s (3), closing spool server", conn->co_Desc->d_Id, sreq->sr_MsgId);
-	    NNServerTerminate(conn);
+	    spoolReplyEnded(conn, 1);
 	}
     }
 }
@@ -1084,7 +1086,7 @@ NNSpoolResponse3(Connection *conn)
 	/* note that we get here at least every 30s or so via forceallcheck */
 	if (conn->co_Desc->d_Timeout && (time(NULL) > sreq->sr_SentTime + conn->co_Desc->d_Timeout)) {
 	    logit(LOG_ERR, "Timeout elapsed waiting for %s to answer request %s (4), closing spool server", conn->co_Desc->d_Id, sreq->sr_MsgId);
-	    NNServerTerminate(conn);
+	    spoolReplyEnded(conn, 1);
 	}
     }
 }
