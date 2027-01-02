@@ -675,6 +675,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-795](#d-795-dexpire--o-ends-with-0-when-its-list-cannot-be-written) | Low | dexpire -o ends with 0 when its list cannot be written | fixed (this PR) |
 | [D-800](#d-800-tests-wait-in-vain-for-a-greeting-when-a-name-server-does-not-answer) | Low | Tests wait in vain for a greeting when a name server does not answer | fixed (this PR) |
 | [D-801](#d-801-later-groups-of-a-crosspost-lose-old-articles-while-they-cannot-be-written) | Medium | Later groups of a crosspost lose old articles while they cannot be written | fixed (this PR) |
+| [D-803](#d-803-dhisexpire--u-makes-a-history-valid-while-another-dhisexpire-replaces-it) | Low | dhisexpire -u makes a history valid while another dhisexpire replaces it | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
 | [D-730](#d-730-a-diablohosts-that-cannot-be-read-empties-the-host-cache-of-its-hosts) | Low | A diablo.hosts that cannot be read empties the host cache of its hosts | fixed (this PR) |
@@ -4116,6 +4117,11 @@ Triggering input: a crosspost to three groups, the first one is written, and the
 Fixed (this PR): before such a group is skipped, its index and its data file are opened and locked, as a write does first. When that fails, its number is given back, as that of the group that failed first. The Xref of the copy in the first group then names a number that another article can get after the repair, as it does for the group that failed first.
 Not changed: a later group whose files can be opened keeps its number used, one for each offer, as the Xref names it. That is also so when only the write would fail there, for example on a full disk.
 Tests: `TestFailedWriteKeepsNumber`, `TestReaderOverviewCrosspostWriteFails`.
+
+### D-803 dhisexpire -u makes a history valid while another dhisexpire replaces it
+`dhisexpire -a` marks the old history dead, copies the last records and puts the new history in its place. `dhisexpire -u` (`main()`, `util/dhisexpire.c:435` at main 9278bc572) removed the mark without a look whether such a run is at work on the file. Programs then added records to the old history again, and the running dhisexpire, which had copied the last records already, put the new history in place without them.
+Triggering input: `dhisexpire -u` in the time between the mark and the new history. It is short as a rule, and longer when the run waits for writers (`-w`, 60 seconds by default). The log line of a program that waits in this time names `dhisexpire -u`. Who: the local admin. Crash: none. Effect: articles that came in meanwhile are not in the history, so a second copy is accepted. Found by reading. Effort: S.
+Fixed (this PR): a running dhisexpire holds a lock on the file while it is marked dead (`HDEADLOCK`). `-u` tries to take it, and when it cannot, says so and ends with exit status 1. Test: `TestDhisexpireUndeadWhileRunning`.
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
 `dsyncgroups` reads the local groups first, then the lists of the remote host, and then writes. NE and NX were written with the numbers of the first step (`util/dsyncgroups.c:993` and `:1001` at main d89f4fc52), also with `-NX` and `-XX`, which only go up. Articles that came in meanwhile were hidden from readers for a while, or their numbers were given out twice. A group that was removed meanwhile was made again with a part of its fields.

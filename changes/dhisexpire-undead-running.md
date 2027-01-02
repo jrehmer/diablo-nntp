@@ -1,0 +1,1 @@
+- `dhisexpire -u` is refused while another `dhisexpire` is replacing the history (D-803). Before, it made the old history valid again, and the records added to it until the new one was in place were lost.

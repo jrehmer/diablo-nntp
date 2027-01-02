@@ -834,6 +834,52 @@ func TestHistoryFirstOpenOfDeadHistory(t *testing.T) {
 	}
 }
 
+// TestDhisexpireUndeadWhileRunning (D-803): dhisexpire -u on a history that a running dhisexpire
+// has marked dead is refused with exit 1 and the mark stays; when that run has ended, -u removes
+// the mark. The test holds the lock of the running dhisexpire (bytes 8-11).
+// **Fails** without the fix: -u made the old history valid, and records added to it were lost
+// when the new one was put in place.
+func TestDhisexpireUndeadWhileRunning(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	hist := newHistory(t, s)
+	live, dead := histMagic(t, hist), uint32(0xDEADF5E6)
+	f, err := os.OpenFile(hist, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	setMagic(t, f, dead)
+	lk := syscall.Flock_t{Type: syscall.F_WRLCK, Start: 8, Len: 4}
+	if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lk); err != nil {
+		t.Fatal(err)
+	}
+	// read through f: closing another descriptor of the file would drop the lock
+	magic := func() uint32 {
+		var m [4]byte
+		if _, err := f.ReadAt(m[:], 0); err != nil {
+			t.Fatal(err)
+		}
+		return binary.NativeEndian.Uint32(m[:])
+	}
+	out, err := s.TryRun("dhisexpire", "-u", hist)
+	if err == nil || !strings.Contains(out, "A dhisexpire is at work on ") {
+		t.Errorf("dhisexpire -u while another one is at work: %v\n%s", err, out)
+	}
+	if m := magic(); m != dead {
+		t.Errorf("magic %08x after the refused -u, want %08x", m, dead)
+	}
+	lk.Type = syscall.F_UNLCK
+	if err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lk); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.TryRun("dhisexpire", "-u", hist); err != nil {
+		t.Errorf("dhisexpire -u after the other one has ended: %v\n%s", err, out)
+	}
+	if m := magic(); m != live {
+		t.Errorf("magic %08x after -u, want %08x", m, live)
+	}
+}
+
 // pwriteHoldSource is an LD_PRELOAD shim: with PWHOLD=dir, the first 2-byte
 // pwrite (an exp update) creates dir/reached and waits for dir/go, before
 // the write, or after it with PWAFTER set.
