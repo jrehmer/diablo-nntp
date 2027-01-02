@@ -856,8 +856,9 @@ func countOver(t *testing.T, s *Site, group, id string) int {
 // TestReaderOverviewCrosspostWriteFails (D-783): a crosspost to five groups; the data files of the
 // second and the fourth cannot be opened. Three offers: one 400 each. With own numbers the first
 // group keeps what was written, and gets it again with each offer; the groups from the second on have
-// no record. The numbers of the groups after the one that failed stay used, as the Xref in the first
-// group names them: another article in the last group gets the next one. In xref slave mode the groups that can be written have it from the first offer on, once.
+// no record. The numbers of the third and the last group stay used, as the Xref in the first
+// group names them: another article in the last group gets the next one. That of the fourth goes back,
+// as that of the second (D-801). In xref slave mode the groups that can be written have it from the first offer on, once.
 // After the repair one offer writes it where it is missing.
 func TestReaderOverviewCrosspostWriteFails(t *testing.T) {
 	groups := []string{"e2e.a", "e2e.b", "e2e.c", "e2e.d", "e2e.e"}
@@ -881,7 +882,7 @@ func TestReaderOverviewCrosspostWriteFails(t *testing.T) {
 			for range 3 {
 				offerFails(t, s, "IHAVE", id, art)
 			}
-			want, ne := []int{3, 0, 0, 0, 0}, []int{4, 1, 4, 4, 4}
+			want, ne := []int{3, 0, 0, 0, 0}, []int{4, 1, 4, 1, 4}
 			if slave {
 				want, ne = []int{1, 0, 1, 0, 1}, []int{2, 2, 2, 2, 2}
 			}

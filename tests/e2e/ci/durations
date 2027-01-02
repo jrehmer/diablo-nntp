@@ -849,7 +849,7 @@ TestDsyncgroupsShortActiveLine 0.01
 TestDsyncgroupsUpwardPreview 0.01
 TestEarlyCancelNewsgroupsSpace 1.50
 TestFailedWriteKeepsHigherNumber 0.10
-TestFailedWriteKeepsNumber 1.00
+TestFailedWriteKeepsNumber 1.30
 TestFailedWriteRecreatedGroup 0.20
 TestFeederAgeRefusalReleasesArticle 4.51
 TestFeederArticleKeepsSpoolLock 0.04

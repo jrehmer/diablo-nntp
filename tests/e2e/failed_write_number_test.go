@@ -145,7 +145,7 @@ func wantArticles(t *testing.T, s *Site, low, high int, ids []string, have ...in
 // be written, the article is taken as number 11.
 //
 // **Fails** without the fix: each offer uses a number. NE is 19, GROUP answers `211 8 12 19`, and
-// after dexpireover -a no article is left.
+// after dexpireover -a no article is left. The same in the crosspost to two groups that fail (D-801).
 func TestFailedWriteKeepsNumber(t *testing.T) {
 	old := []int{3, 4, 5, 6, 7, 8, 9, 10}
 	for _, tc := range []struct{ name, cmd string }{{"IHAVE", "IHAVE"}, {"TAKETHIS", "TAKETHIS"}} {
@@ -203,6 +203,44 @@ func TestFailedWriteKeepsNumber(t *testing.T) {
 			if line, records := expiryOver(t, s, "e2e.other", 1, 2); line != "211 1 1 1 e2e.other" || len(records) != 1 || records[1] != id {
 				t.Errorf("e2e.other: %q, OVER %v, want article 1 %s", line, records, id)
 			}
+		})
+	}
+
+	// D-801: neither of the two groups after the one that was written can be written. The second of
+	// them is not written after the first has failed, and its number is free again all the same.
+	for _, tc := range []struct {
+		name string
+		conf map[string]string
+	}{{"", nil}, {" trackonly", trackonlyConfig(t)}} {
+		t.Run("crosspost to two groups that fail"+tc.name, func(t *testing.T) {
+			s, ids := failedWriteSite(t, tc.conf)
+			s.Run(t, "dgrpctl", "newgroup", "e2e.third", "y")
+			blockData(t, s, "e2e.third", 1, 9)
+			unblock := blockData(t, s, "e2e.test", 11, 19)
+			id := msgID(t)
+			art := newArticle(id, "e2e.other,e2e.third,e2e.test", "offered again", "body")
+			for range 9 {
+				offerFails(t, s, "IHAVE", id, art)
+			}
+			wantNE(t, s, "e2e.other", 9)
+			wantNE(t, s, "e2e.third", 0)
+			wantNE(t, s, "e2e.test", 10)
+			if tc.conf != nil {
+				return // no header is stored
+			}
+			wantArticles(t, s, 3, 10, ids, old...)
+			s.Proc.Stop()
+			expireOver(t, s, "-a", "-v")
+			restartReader(t, s)
+			wantNE(t, s, "e2e.test", 10)
+			wantArticles(t, s, 3, 10, ids, old...)
+
+			unblock()
+			next := msgID(t)
+			p := s.dialFrom(t, PeerIP)
+			expiryIhave(t, p, next, newArticle(next, "e2e.test", "another", "body"))
+			p.ExpectCmd(205, "QUIT")
+			wantArticles(t, s, 4, 11, append(ids, next), 4, 5, 6, 7, 8, 9, 10, 11)
 		})
 	}
 
