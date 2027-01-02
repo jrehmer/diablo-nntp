@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -43,7 +42,7 @@ const silentTries = 5
 // replylessServer is a spool server that closes the connection without a reply when it is asked for
 // the article bad, the first closes times. It has every article (silentArticle), and counts the
 // commands for bad in asked, a WHEREIS and the ARTICLE after it as two. It does not know WHEREIS, so
-// dreaderd asks with ARTICLE then. before, if not nil, is called with the count ahead of each
+// dreaderd asks with ARTICLE then. With bad "" it closes at every article. before, if not nil, is called with the count ahead of each
 // close, mode ahead of the reply to "mode reader".
 func replylessServer(t *testing.T, ip, bad string, closes int32, asked *atomic.Int32, before func(c *fakeserver.Conn, n int32), mode func()) *fakeserver.Server {
 	t.Helper()
@@ -66,7 +65,7 @@ func replylessServer(t *testing.T, ip, bad string, closes int32, asked *atomic.I
 				continue
 			}
 			head, body := splitArticle(silentArticle(f[1]))
-			if f[1] == bad {
+			if f[1] == bad || bad == "" {
 				if n := asked.Add(1); n <= closes {
 					if before != nil {
 						before(c, n)
@@ -207,48 +206,39 @@ func TestReaderSpoolClosesSilentlyThenAnswer(t *testing.T) {
 }
 
 // TestReaderSpoolClosesAfterWhereis (D-611): with localspool=, a server that answers WHEREIS and
-// closes before dreaderd has sent the ARTICLE after it has not closed without a reply: after four
+// then closes, before or after the ARTICLE that follows, has not closed without a reply: after four
 // such closes and one of these the request is still asked again and gets its article. When it does
-// this each time it counts as a reply that was cut, and the second one is the last (D-582). The
-// reader process is stopped meanwhile, so that it finds the reply and the close together.
+// this each time it counts as a reply that was cut, and the second one is the last (D-582).
 func TestReaderSpoolClosesAfterWhereis(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		silent int32 // closes without a reply, before those after the reply to WHEREIS
-		closes int32 // all of them
-		want   int
-		asked  int32
+		name    string
+		article bool  // closes when the ARTICLE is there, not at once
+		silent  int32 // closes without a reply, before those after the reply to WHEREIS
+		closes  int32 // all of them
+		want    int
+		asked   int32 // without the ARTICLE before such a close
 	}{
-		{"once", silentTries - 1, silentTries, 220, silentTries + 2}, // WHEREIS and ARTICLE at the end
-		{"each time", 0, 1 << 30, 430, 2},
+		{"once, at once", false, silentTries - 1, silentTries, 220, silentTries + 2}, // WHEREIS and ARTICLE at the end
+		{"once, at the article", true, silentTries - 1, silentTries, 220, silentTries + 2},
+		{"each time, at once", false, 0, 1 << 30, 430, 2},
+		{"each time, at the article", true, 0, 1 << 30, 430, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			id := msgID(t)
 			asked := &atomic.Int32{}
-			readers := make(chan []int, 1)
 			srv := replylessServer(t, "127.0.0.1", id, tc.closes, asked, func(c *fakeserver.Conn, n int32) {
-				if n <= tc.silent {
-					return
-				}
-				pids := <-readers
-				readers <- pids
-				for _, p := range pids {
-					_ = syscall.Kill(p, syscall.SIGSTOP)
-				}
-				_ = c.WriteLines("500 unknown command")
-				_ = c.Raw().Close()
-				time.Sleep(200 * time.Millisecond)
-				for _, p := range pids {
-					_ = syscall.Kill(p, syscall.SIGCONT)
+				if n > tc.silent {
+					_ = c.WriteLines("500 unknown command")
+					if tc.article {
+						_, _ = c.ReadLine()
+					}
 				}
 			}, nil)
 			s := NewReaderSite(t, ReaderOptions{Spool: srv, Files: map[string]string{
 				"dserver.hosts": fmt.Sprintf("127.0.0.1\ts1p%dM\tlocalspool=/nonexistent\n", srv.Port())}})
 			defer keepBusy(t, s)()
 			c := s.Reader(t)
-			readerPids(t, s, 1)
-			readers <- readerPidsFrom(s.Proc.Stderr(), procChildren(t, s.Proc.Pid()))
 			c.MustSend("ARTICLE " + id + "\r\n")
 			if tc.want == 220 {
 				wantSilentArticle(t, c, 90*time.Second, id, "ARTICLE")
@@ -311,4 +301,83 @@ func TestReaderSpoolClosesSilentlyOtherGoes(t *testing.T) {
 	if n := asked.Load(); n != silentTries+1 {
 		t.Errorf("%d commands for the article at the first server, want %d", n, silentTries+1)
 	}
+}
+
+// TestReaderSpoolClosesSilentlyOtherGoesEachTime (D-611): the same, but the other server is back
+// each time and goes away each time with the request in its queue, as it closes at the articles of
+// other clients. The request is over after ten closes at the latest.
+func TestReaderSpoolClosesSilentlyOtherGoesEachTime(t *testing.T) {
+	const most = 10 // endedMax in spoolReplyEnded()
+	id := msgID(t)
+	var s *Site
+	tries := func() int { // the closes from the fifth on
+		return strings.Count(generalLog(s), "connection closed without a reply to "+id)
+	}
+	until := func(d time.Duration, ok func() bool) {
+		for end := time.Now().Add(d); !ok() && time.Now().Before(end); {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	start, gone := make(chan struct{}), make(chan struct{})
+	defer close(gone)
+	var holds atomic.Bool // the other server has an article to answer
+	asked, others, lost := &atomic.Int32{}, &atomic.Int32{}, &atomic.Int32{}
+	bad := replylessServer(t, "127.0.0.1", id, 1<<30, asked, func(_ *fakeserver.Conn, n int32) {
+		if n >= silentTries {
+			until(8*time.Second, holds.Load)
+		}
+	}, nil)
+	srv := replylessServer(t, "127.0.0.2", "", 1<<30, others, func(*fakeserver.Conn, int32) {
+		n := tries()
+		holds.Store(true)
+		until(3*time.Second, func() bool { return tries() > n })
+		if tries() > n {
+			lost.Add(1)
+			time.Sleep(100 * time.Millisecond)
+		}
+		holds.Store(false)
+	}, func() {
+		select {
+		case <-start:
+			time.Sleep(300 * time.Millisecond) // after the first server
+		case <-gone:
+		}
+	})
+	s = NewReaderSite(t, ReaderOptions{Spool: bad, Files: map[string]string{
+		"dserver.hosts": fmt.Sprintf("127.0.0.1\ts1p%dM\n127.0.0.2\ts1p%dM\n", bad.Port(), srv.Port())}})
+	defer keepBusy(t, s)()
+	waitSpoolConnects(t, s, "127.0.0.1")
+	c := s.Reader(t)
+	c.MustSend("ARTICLE " + id + "\r\n")
+	testkit.WaitFor(t, 60*time.Second, "the fifth request at the first server", func() bool { return asked.Load() == silentTries })
+	close(start)
+	waitSpoolConnects(t, s, "127.0.0.2")
+	other := s.Reader(t)
+	other.Deadline = 90 * time.Second
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() { // one article after the other, so that the other server is busy
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
+			code, _, err := other.TryCmd(fmt.Sprintf("ARTICLE <other%d.%s", i, id[1:]))
+			if err != nil {
+				return
+			}
+			if code == 220 {
+				other.ReadDotLines()
+			}
+		}
+	}()
+	statusIn(t, c, 90*time.Second, 430, "ARTICLE")
+	close(stop)
+	c.ExpectCmd(111, "DATE")
+	t.Logf("%d commands for the article at the first server, lost %d times by the other one", asked.Load(), lost.Load())
+	if n := asked.Load(); n > most || lost.Load() < 2 {
+		t.Errorf("%d commands for the article at the first server, want at most %d; the other one lost it %d times, want 2 or more", n, most, lost.Load())
+	}
+	<-done
 }
