@@ -1,0 +1,1 @@
+- `dgrpctl checkgroups` takes the hierarchy of the first listed group literally (D-804). Before, a `*` or `?` before the first dot of that name was a wildcard: a list that began with a line of text such as `*.test groups` deleted, with `exec`, every group with a dot in its name that was not in the list.

@@ -377,12 +377,21 @@ Usage(void)
     exit(1);
 }
 
+/* Once the pid and status are written, a failed start must undo both. */
+static void
+StartFailed(void)
+{
+    remove(PidFile);
+    remove(RTStatus);
+    exit(1);
+}
+
 int
 main(int ac, char **av)
 {
     int i;
     int passedfd = -1;
-    int startfd = -1;	/* to the parent, until the access rules are read */
+    int startfd = -1;	/* to the parent, until drcmd can connect */
     int autoCpus = 0;	/* readerforks auto: the CPUs found */
 
     /*
@@ -1154,18 +1163,9 @@ main(int ac, char **av)
     InitCancelCache();
 
     InstallAccessCache();
-    if (AccessStart < 0) {
-	/* told on the terminal and in the log (D-529) */
-	remove(PidFile);
-	remove(RTStatus);
-	exit(1);
-    }
+    if (AccessStart < 0)
+	StartFailed();
     AccessStart = 0;
-    LogCopyFd = -1;
-    if (startfd >= 0) {
-	(void)WriteAll(startfd, "", 1);	/* for StartResult(): dreaderd goes on */
-	close(startfd);
-    }
 
 #ifdef	READER_BAN_LISTS
     bzero(&UserBan, sizeof(UserBan));
@@ -1177,13 +1177,13 @@ main(int ac, char **av)
     if (DOpts.ReaderForks < 0 || DOpts.ReaderForks > 1024 ||
 	DOpts.ReaderFeedForks < 0 || DOpts.ReaderFeedForks > 1024
     ) {
-	fprintf(stderr, "readerforks/readerfeedforks outside 0..1024\n");
-	exit(1);
+	logit(LOG_ERR, "readerforks/readerfeedforks outside 0..1024");
+	StartFailed();
     }
     ReaderPids = malloc((DOpts.ReaderForks + DOpts.ReaderFeedForks) * sizeof(pid_t));
     if (ReaderPids == NULL) {
-	perror("malloc ReaderPids");
-	exit(1);
+	logit(LOG_ERR, "malloc ReaderPids: %s", strerror(errno));
+	StartFailed();
     }
     bzero(ReaderPids, (DOpts.ReaderForks + DOpts.ReaderFeedForks) * sizeof(pid_t));
 
@@ -1192,29 +1192,29 @@ main(int ac, char **av)
      */
     {
         struct sockaddr_un soun;
-        const char *sockpath;
+        char sockpath[PATH_MAX];	/* logit() uses the buffer of PatRunExpand() too */
 
         bzero(&soun, sizeof(soun));
 
         if ((ufd = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) {
-            perror("udom-socket");
-            exit(1);
+            logit(LOG_ERR, "udom-socket: %s", strerror(errno));
+            StartFailed();
         }
         (void)fcntl(ufd, F_SETFD, FD_CLOEXEC);	/* not for a log program */
         soun.sun_family = AF_UNIX;
 
-        sockpath = PatRunExpand(DReaderSocketPat);
+        snprintf(sockpath, sizeof(sockpath), "%s", PatRunExpand(DReaderSocketPat));
         if (strlen(sockpath) >= sizeof(soun.sun_path)) {
-            fprintf(stderr, "socket path too long: %s\n", sockpath);
-            exit(1);
+            logit(LOG_ERR, "socket path too long: %s", sockpath);
+            StartFailed();
         }
         snprintf(soun.sun_path, sizeof(soun.sun_path), "%s", sockpath);
         remove(soun.sun_path);
         if (bind(ufd, (struct sockaddr *)&soun,
 			offsetof(struct sockaddr_un,
 				sun_path[strlen(soun.sun_path)+1])) < 0) {
-            perror("udom-bind");
-            exit(1);
+            logit(LOG_ERR, "udom-bind %s: %s", soun.sun_path, strerror(errno));
+            StartFailed();
         }
         chmod(soun.sun_path, 0770);
 
@@ -1225,12 +1225,20 @@ main(int ac, char **av)
 #endif
 
         if (listen(ufd, 10) < 0) {
-            perror("udom-listen");
-            exit(1);
+            logit(LOG_ERR, "udom-listen %s: %s", soun.sun_path, strerror(errno));
+            remove(soun.sun_path);
+            StartFailed();
         }
 
 	AddThread("drcmd", ufd, -1, THREAD_DRCMD, -1, 0);
     }
+
+    LogCopyFd = -1;
+    if (startfd >= 0) {
+	(void)WriteAll(startfd, "", 1);	/* for StartResult(): dreaderd goes on */
+	close(startfd);
+    }
+
     /*
      * accept()/pipe-processing loop, fork child processes as required
      * to maintain requested parameters (initial fork is done as part of
@@ -2415,7 +2423,7 @@ DnsRefuseFlush(void)
  * StartResult() - the process that the admin started, once it has forked the
  * daemon: print the error lines that come through the pipe fd (LogCopyFd of the
  * daemon) and exit.  The status is 0 when a 0 byte comes: the daemon has read
- * dreader.access and goes on.  The end of the pipe without one means that it
+ * dreader.access and is listening for drcmd.  EOF without that byte means it
  * has ended: 1.
  */
 static void

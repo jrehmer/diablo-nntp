@@ -331,8 +331,8 @@ func TestReaderSpoolClosesNumberedArticle(t *testing.T) {
 }
 
 // TestReaderSpoolClosesWithoutReply (D-582): a spool server that closes the connection without any
-// reply, as while it is restarted, does not count: the request waits for it, and the client gets
-// the article the fourth time.
+// reply, as while it is restarted, does not count as a cut reply: the request waits for it, and the
+// client gets the article the fourth time. For the limit see TestReaderSpoolAlwaysClosesSilently.
 func TestReaderSpoolClosesWithoutReply(t *testing.T) {
 	art := newArticle(msgID(t), "e2e.test", "restarted", "body")
 	spool, asked := articleServer(t, "127.0.0.1", func(c *fakeserver.Conn, n int32, _, id string) bool {
