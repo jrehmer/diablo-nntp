@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -348,6 +349,10 @@ RUN(open64)
 // in dactive.kp when the program read that file, and was removed before the scan of the directories, so that
 // it is not new to the program. Expected: the files stay. For the other group a dreaderd process can have
 // gone past this over file without having written ITER. A second one, finding it gone, would use iteration 1.
+//
+// third_group_above: the other group has its article, and so iteration 2, before the removed one is
+// removed. Expected: the files of iteration 1 stay, as the program cannot tell whether a dreaderd process is
+// still on its way up for that group.
 func TestRemovedGroupFilesNewGroup(t *testing.T) {
 	so := preloadShim(t, "runat", runAtSource)
 	const holder, removed, other = "e2e.m0015", "e2e.m0021", "e2e.m0031"
@@ -358,6 +363,7 @@ func TestRemovedGroupFilesNewGroup(t *testing.T) {
 			holding bool   // while the data file is removed, else before the over file is opened
 			known   bool   // the group is in dactive.kp at the start of the run
 		}{
+			{"third_group_above", "", false, false},
 			{"while_removing_other_group", other, true, false},
 			{"while_removing_same_group", removed, true, false},
 			{"before_the_check_other_group", other, false, false},
@@ -381,6 +387,13 @@ func TestRemovedGroupFilesNewGroup(t *testing.T) {
 						t.Fatalf("test setup: %v", err)
 					}
 				}
+				if tc.made == "" {
+					s.Run(t, "dgrpctl", "newgroup", other, "y")
+					feedAndWait(t, s, st, other, "1")
+					if _, err := os.Stat(strings.TrimSuffix(over, ".1.o.32.0") + ".2.o.32.0"); err != nil {
+						t.Fatalf("test setup: %v", err)
+					}
+				}
 				s.Proc.Stop()
 				s.Run(t, "dgrpctl", "rmgroup", removed)
 
@@ -388,7 +401,9 @@ func TestRemovedGroupFilesNewGroup(t *testing.T) {
 				mark, release := filepath.Join(work, "mark"), filepath.Join(work, "go")
 				dgrpctl := "'" + filepath.Join(s.Bin, "dgrpctl") + "' "
 				env := []string{lockFaultEnv(so)}
-				if tc.holding {
+				if tc.made == "" {
+					touch(t, mark)
+				} else if tc.holding {
 					startReaderEnv(t, s)
 					env = append(env, "RUN_REMOVE_AT="+filepath.Base(data), "RUN_REMOVE_CMD=touch '"+mark+
 						"'; i=0; while [ ! -e '"+release+"' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done")
@@ -446,5 +461,66 @@ func TestRemovedGroupFilesNewGroup(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestRemovedGroupFilesHigherInUse (D-323): three groups with the same md5 hash and directory have the
+// iterations 0, 1 and 2. The last two are removed while dreaderd runs, so that a process of it still has the
+// over file of iteration 2 open. Then the program runs, the group of iteration 2 is made again, and the
+// same dreaderd takes an article for it.
+// Expected: OVER gives the article in a dreaderd started afterwards. **Fails** when the program removes the
+// files of iteration 1 meanwhile: the new dreaderd then looks for the group there. When the group is
+// removed for good and no dreaderd runs, two runs remove the files of both iterations.
+func TestRemovedGroupFilesHigherInUse(t *testing.T) {
+	groups := []string{"e2e.m0015", "e2e.m0021", "e2e.m0031"} // by iteration
+	for _, tool := range removedGroupTools {
+		t.Run(tool.name, func(t *testing.T) {
+			st, spool := spoolStore(t)
+			s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: append([]string{"e2e.test"}, groups...),
+				Config: map[string]string{"readergrouphash": "md5-32:2/256"}})
+			base := filepath.Join(strings.TrimSpace(s.Run(t, "dpath", "group")), strings.TrimSuffix(cleanDirsOver(t, s, groups[0]), ".0.o.32.0"))
+			var files []string
+			for i, g := range groups {
+				if i == 2 { // so that only the files of iteration 2 are open later
+					s.Proc.Stop()
+					startReaderEnv(t, s)
+				}
+				feedAndWait(t, s, st, g, "1")
+				for _, f := range []string{"o", "d"} {
+					f = fmt.Sprintf("%s.%d.%s.32.0", base, i, f)
+					if _, err := os.Stat(f); err != nil {
+						t.Fatalf("test setup: %v", err)
+					}
+					files = append(files, f)
+				}
+			}
+			s.Run(t, "dgrpctl", "rmgroup", groups[1])
+			s.Run(t, "dgrpctl", "rmgroup", groups[2])
+			out := s.Run(t, tool.name, tool.args...)
+			s.Run(t, "dgrpctl", "newgroup", groups[2], "y")
+			feedReader(t, s, st, "e2e.test", newArticle(msgID(t), groups[2], "after", "body"))
+			s.Proc.Stop()
+			startReaderEnv(t, s)
+			c := s.Reader(t)
+			c.ExpectCmd(211, "GROUP %s", groups[2])
+			if code, line := c.Cmd("OVER 1-"); code != 224 {
+				t.Errorf("OVER 1- in the group made again: %q, want its article", line)
+			} else if l := c.ReadDotLines(); len(l) != 1 || !strings.Contains(l[0], "\tafter\t") {
+				t.Errorf("OVER 1- in the group made again: %q, want its article", l)
+			}
+			s.Proc.Stop()
+			s.Run(t, "dgrpctl", "rmgroup", groups[2])
+			for range 2 {
+				out += s.Run(t, tool.name, tool.args...)
+			}
+			for i, f := range files {
+				if _, err := os.Stat(f); (err == nil) != (i < 2) {
+					t.Errorf("%s after two runs without dreaderd: %v", filepath.Base(f), err)
+				}
+			}
+			if t.Failed() {
+				t.Logf("%s:\n%s", tool.name, out)
+			}
+		})
 	}
 }

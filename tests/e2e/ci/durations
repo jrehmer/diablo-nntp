@@ -1195,7 +1195,8 @@ TestReaderRemovedGroupRequireGroup 0.05
 TestReaderRemovedGroupWindow 0.05
 TestRemovedGroupFiles 0.60
 TestRemovedGroupFilesKept 0.90
-TestRemovedGroupFilesNewGroup 3.00
+TestRemovedGroupFilesNewGroup 3.20
+TestRemovedGroupFilesHigherInUse 0.35
 TestReaderRemovedReaderdef 0.15
 TestReaderRemovedReaderdefTimeout 13.00
 TestReaderRemovedReaderdefVserver 0.10

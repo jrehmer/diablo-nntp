@@ -3193,8 +3193,11 @@ IterSettled(const char *Hash, int iter)
  * again, after the look at the active file dreaderd waits for the lock at the
  * over file.  Then it finds st_nlink 0 and makes a new one, or goes past it
  * when a removal failed.  So none of its files is removed.
+ * With an over file of a higher iteration for Hash in the directory the files
+ * stay until that one is gone: a dreaderd that has it open still can go on
+ * with it when its group is made again, and the others must get there too.
  * Without an over file nothing holds the iteration, and the data files stay.
- * Nothing is printed while the lock is held (OverFileFree()).
+ * No removal is printed while the lock is held (OverFileFree()).
  *
  * Called with the over file.  It is removed before the scan comes to the data
  * files (data); with -n they are there still, and not reported again.
@@ -3221,6 +3224,7 @@ RemovedGroupFiles(const char *dirPath, const char *name, int data, const char *H
     int failed = 0;
     int gone = 0;
     int error = 0;
+    int higher = 0;
     int fd;
 
     for (group = GHash[hv.h1 & GHMASK]; group; group = group->gr_Next) {
@@ -3241,7 +3245,7 @@ RemovedGroupFiles(const char *dirPath, const char *name, int data, const char *H
 		IterSettled(Hash, iter) &&
 		KPDBReadRecord(KDBActive, owner, 0, &recLen) == NULL;
     }
-    if (gone && !data) {
+    if (gone) {
 	DIR *dir = opendir(".");
 	den_t *den;
 	struct stat st;
@@ -3253,8 +3257,11 @@ RemovedGroupFiles(const char *dirPath, const char *name, int data, const char *H
 	    int type = ExtractGroupHashInfo(den->d_name,
 			DOpts.ReaderGroupHashMethod.gh_type, h, &artBase, &n);
 
-	    if (type == HASHGRP_NONE || !(type & HASHGRPTYPE_DATA) || n != iter ||
-		strcmp(h, Hash) != 0 || lstat(den->d_name, &st) != 0 || !S_ISREG(st.st_mode))
+	    if (type == HASHGRP_NONE || strcmp(h, Hash) != 0)
+		continue;
+	    if ((type & HASHGRPTYPE_OVER) && n > iter)
+		higher = 1;
+	    if (!(type & HASHGRPTYPE_DATA) || n != iter || lstat(den->d_name, &st) != 0 || !S_ISREG(st.st_mode))
 		continue;
 	    if ((d = calloc(1, sizeof(*d) + strlen(den->d_name))) == NULL) {
 		errno = ENOMEM;
@@ -3268,16 +3275,19 @@ RemovedGroupFiles(const char *dirPath, const char *name, int data, const char *H
 	    snprintf(why, sizeof(why), "directory not read (%s)", strerror(errno));
 	    failed = 1;
 	    gone = 0;
+	} else if (higher) {
+	    snprintf(why, sizeof(why), "below one of a higher iteration");
+	    gone = 0;
 	}
 	if (dir != NULL)
 	    closedir(dir);
-	for (d = list; gone && ForReal && d != NULL && bad == NULL; d = d->next) {
+	for (d = list; gone && !data && ForReal && d != NULL && bad == NULL; d = d->next) {
 	    if (remove(d->name) != 0) {
 		error = errno;
 		bad = d;
 	    }
 	}
-	if (gone && ForReal && bad == NULL && remove(over) != 0)
+	if (gone && !data && ForReal && bad == NULL && remove(over) != 0)
 	    error = errno;
     }
     close(fd);		/* drops the lock */
@@ -3285,7 +3295,7 @@ RemovedGroupFiles(const char *dirPath, const char *name, int data, const char *H
 	printf("over file \"%s/%s\" %s - kept\n", dirPath, over, why);
     if (!gone && failed)
 	++Failures;
-    for (d = list; gone && d != NULL; d = (d == bad) ? NULL : d->next) {
+    for (d = list; gone && !data && d != NULL; d = (d == bad) ? NULL : d->next) {
 	++BadGroups;
 	printf("Group for over file not found, removing %s/%s\n", dirPath, d->name);
 	if (d != bad)
