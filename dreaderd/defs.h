@@ -801,7 +801,7 @@ typedef struct ServReq {
     time_t	sr_Time;	/* time of request, for the slow answer log (d_Timewarn) */
     time_t	sr_SentTime;	/* when its server got it, for d_Timeout */
     FILE	*sr_Cache;	/* cache write (locked for duration)	*/
-    unsigned int sr_TimeRcvd;	/* article received time (NNRetrieveHead), 0: not known */
+    long long	sr_TimeRcvd;	/* article received time (NNRetrieveHead), 0: not known */
     int		sr_Rolodex;	/* see server.c		*/
     int		sr_NoPass;	/* see server.c		*/
     int		sr_Pri;		/* priority of the first server asked	*/
