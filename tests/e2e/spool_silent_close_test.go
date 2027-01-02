@@ -363,7 +363,7 @@ func TestReaderSpoolClosesSilentlyOtherGoesEachTime(t *testing.T) {
 				return
 			case <-time.After(500 * time.Millisecond):
 			}
-			code, _, err := other.TryCmd(fmt.Sprintf("ARTICLE <other%d.%s", i, id[1:]))
+			code, _, err := other.TryCmd("ARTICLE <other%d.%s", i, id[1:])
 			if err != nil {
 				return
 			}
