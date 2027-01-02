@@ -29,7 +29,10 @@
 ##			-+_.@% is a _, and so is a - at its start: write _ or
 ##			? for it.  A doit line whose pattern has a character
 ##			that is a _ there, as a space or "<", is also compared
-##			with the whole From line.
+##			with the whole From line.  A - is not one of those:
+##			in a doit line without a signature check and with no
+##			such character, an address in the pattern that begins
+##			with - matches no sender, so write _ or ? there.
 ##	<newsgroups>	Pattern that must match the newsgroup being
 ##			newgroup'd or rmgroup'd.  For checkgroups it limits
 ##			the groups that may be changed; it is ignored
