@@ -24,12 +24,14 @@ import (
 // seconds; every other alarm stays as it is. With $ALARMSHIM_BLOCK a program starts with SIGALRM
 // and SIGTERM blocked. With $ALARMSHIM_REAP SIGALRM comes at the moment waitpid() with WNOHANG has
 // got a status, where SIGALRM has a handler. A signal to the process group of a process that was
-// waited for makes the file "late-signal" in $TMPDIR. With $ALARMSHIM_LATE an alarm(0) ends with SIGALRM, as when the time is over while it is
-// being cancelled; not where SIGALRM has its default action, which would end the program. With
-// $TERMSHIM=n the nth mkstemp() of a program ends with SIGTERM.
+// waited for is not sent but makes the file "late-signal" in $TMPDIR. With $ALARMSHIM_LATE an
+// alarm(0) ends with SIGALRM, as when the time is over while it is being cancelled; not where
+// SIGALRM has its default action, which would end the program. With $TERMSHIM=n the nth mkstemp()
+// of a program ends with SIGTERM.
 const alarmShimSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -55,6 +57,8 @@ kill(pid_t pid, int sig)
 
 	snprintf(path, sizeof(path), "%s/late-signal", tmp);
 	close(open(path, O_CREAT|O_WRONLY, 0644));
+	errno = ESRCH;
+	return -1;
     }
     return ((kill_fn)dlsym(RTLD_NEXT, "kill"))(pid, sig);
 }
@@ -234,16 +238,16 @@ func TestPgpverifyTimeLimit(t *testing.T) {
 		log      string
 	}{
 		{"gpgv sleeps", nil, pgpvNewgroupCtl, true, []string{sleeps}, pgpvNewgroup, limit * time.Second,
-			"newgroup e2e.new", "pgp verification program took too long, ended"},
+			"newgroup e2e.new", "pgp verification program took too long"},
 		{"signals blocked at the start", []string{"ALARMSHIM_BLOCK=1"}, pgpvNewgroupCtl, true, []string{sleeps}, pgpvNewgroup, limit * time.Second,
-			"newgroup e2e.new", "pgp verification program took too long, ended"},
+			"newgroup e2e.new", "pgp verification program took too long"},
 		{"gpgv ignores SIGTERM", nil, pgpvNewgroupCtl, true, []string{"trap '' TERM", sleeps}, pgpvNewgroup, limit * time.Second,
-			"newgroup e2e.new", "pgp verification program took too long, ended"},
+			"newgroup e2e.new", "pgp verification program took too long"},
 		{"pgpverify reads nothing and ignores SIGTERM", nil, pgpvNewgroupCtl, false, []string{"trap '' TERM", sleeps}, long, (limit + 2) * time.Second,
-			"newgroup e2e.new", "pgp verification program took too long, ended"},
+			"newgroup e2e.new", "pgp verification program took too long"},
 		{"pgpverify closes its output and hangs", nil, pgpvNewgroupCtl, false,
 			[]string{"echo $$ >> @pids@; (trap '' TERM; exec sleep 90 > /dev/null) & echo $! >> @pids@; exec >&-; cat > /dev/null; wait"},
-			pgpvNewgroup, limit * time.Second, "newgroup e2e.new", "pgp verification program took too long, ended"},
+			pgpvNewgroup, limit * time.Second, "newgroup e2e.new", "pgp verification program took too long"},
 		{"checkgroups", nil, cgLogLine + "checkgroups:*:*:doit\ncheckgroups:*:e2e.*:verify-" + pgpvKeyFpr + "\n" + cgGroupLines, true, []string{sleeps},
 			func(t *testing.T) []string {
 				return cgArticle(t, "", []string{"X-PGP-Sig: 1.0 Subject,Control,Message-ID,Date,From,Sender e2e"},
@@ -261,7 +265,7 @@ func TestPgpverifyTimeLimit(t *testing.T) {
 			pgpvWant(t, s, cgDone(t, s), false, tc.log)
 
 			head, _ := splitArticle(art)
-			want := fmt.Sprintf("pgpverify did not end within 30 seconds and was ended: %s (Control: %s) is not verified", headerValue(head, "Message-ID"), tc.command)
+			want := fmt.Sprintf("pgpverify was not done within 30 seconds: %s (Control: %s) is not verified", headerValue(head, "Message-ID"), tc.command)
 			if !logWithin(s, 5*time.Second, want) {
 				t.Errorf("general log without %q:\n%s", want, generalLog(s))
 			}
@@ -298,7 +302,7 @@ func TestPgpverifyLateAnswer(t *testing.T) {
 	}{
 		{"within the limit", nil, true, ">> pgp verification required, validated ok"},
 		{"alarm while it is cancelled", []string{"ALARMSHIM_LATE=1"}, true, ">> pgp verification required, validated ok"},
-		{"alarm before the exit status", []string{"ALARMSHIM_REAP=1"}, false, "pgp verification program took too long, ended"},
+		{"alarm before the exit status", []string{"ALARMSHIM_REAP=1"}, false, "pgp verification program took too long"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -311,11 +315,11 @@ func TestPgpverifyLateAnswer(t *testing.T) {
 			if n := feedForks(s); n != 1 {
 				t.Errorf("%d feed processes were started, want 1", n)
 			}
-			if log := generalLog(s); strings.Contains(log, "pgpverify did not end") == tc.made {
+			if log := generalLog(s); strings.Contains(log, "pgpverify was not done") == tc.made {
 				t.Errorf("general log:\n%s", log)
 			}
-			if _, err := os.Stat(filepath.Join(s.Dir, "tmp", "late-signal")); err == nil {
-				t.Errorf("a signal went to the process group after pgpverify was waited for")
+			if _, err := os.Stat(filepath.Join(s.Dir, "tmp", "late-signal")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a signal to the process group after pgpverify was waited for (%v)", err)
 			}
 		})
 	}

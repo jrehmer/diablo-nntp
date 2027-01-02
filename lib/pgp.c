@@ -480,10 +480,10 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
 		    /* an article with only a Supersedes: header has none */
 		    if (CanLockFindHeader(art, artLen, "Control", what, sizeof(what)) <= 0)
 			snprintf(what, sizeof(what), "not shown");
-		    logit(LOG_ERR, "pgpverify did not end within %d seconds and was ended: "
+		    logit(LOG_ERR, "pgpverify was not done within %d seconds: "
 			"%s (Control: %s) is not verified", PGP_TIMEOUT, id + strspn(id, " \t"),
 			what + strspn(what, " \t"));
-		    badCmd = "pgp verification program took too long, ended\n";
+		    badCmd = "pgp verification program took too long\n";
 		} else if (waited < 0) {
 		    logit(LOG_ERR, "cannot get the exit status of %s: %s",
 			DOpts.PgpVerifyArgs[0], strerror(err));
@@ -578,7 +578,11 @@ WaitChild(pid_t pid, int *wstatus)
 	    break;
 	usleep(1000);
     }
-    /* the limit counts until the status is here: no signal any more */
+    /*
+     * An alarm up to here counts, also one that came just after the status:
+     * a message is rather not verified than verified too late.  pgpverify
+     * has ended by itself then, and no signal is sent any more.
+     */
     err = errno;
     PgpLimitReached();
     errno = err;
