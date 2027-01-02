@@ -627,11 +627,17 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
     FILE *fo;
     FILE *fi;
     const char *name;
+    sigset_t term;
+    sigset_t omask;
 
     if (tmpdir == NULL || *tmpdir == 0)
 	tmpdir = "/tmp";
     snprintf(msgfile, sizeof(msgfile), "%s/pgpverify.msg.XXXXXX", tmpdir);
     snprintf(sigfile, sizeof(sigfile), "%s/pgpverify.sig.XXXXXX", tmpdir);
+    /* SIGTERM waits until sigTerm() knows both files */
+    sigemptyset(&term);
+    sigaddset(&term, SIGTERM);
+    sigprocmask(SIG_BLOCK, &term, &omask);
     rsignal(SIGTERM, sigTerm);
     if ((mfd = mkstemp(msgfile)) < 0) {
 	TempError(msgfile);
@@ -645,6 +651,7 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
 	return(2);
     }
     TempSig = sigfile;
+    sigprocmask(SIG_SETMASK, &omask, NULL);
 
     /*
      * signed text

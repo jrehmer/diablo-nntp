@@ -233,7 +233,6 @@ static void sigAlrmPgp(int sigNo);
 
 static volatile pid_t PgpPid;			/* pgpverify, and its process group */
 static volatile sig_atomic_t PgpTimedOut;	/* the time limit was reached */
-static volatile sig_atomic_t PgpSignal;		/* what sigAlrmPgp() sends next */
 
 const char *
 PGPVerify(Control *ctl, const char *art, int artLen)
@@ -343,9 +342,10 @@ PGPSignerMatches(Control *ctl, const char *key, const char *signer, int *pcannot
  * with WaitChild(): a run whose exit status cannot be read is not verified.
  *
  * pgpverify has PGP_TIMEOUT seconds, from its start to its exit status: the
- * caller's other connections wait meanwhile.  Then sigAlrmPgp() ends it and
- * what it started (they have a process group of their own), which also ends the
- * write, read or wait here, and the signature could not be checked (*pcannot).
+ * caller's other connections wait meanwhile.  Then sigAlrmPgp(), or
+ * WaitChild(), ends it and what it started (they have a process group of their
+ * own), which also ends the write, read or wait here, and the signature could
+ * not be checked (*pcannot).
  *
  * pgpverify is given "-C <file>", the diablo.config this program read
  * (DiabloConfigFile, an absolute path), before the pgpverifyargs: it takes
@@ -393,15 +393,20 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
 	FILE *fo = fdopen(fds[1], "w");
 	struct sigaction sa;
 	struct sigaction osa;
+	sigset_t alrm;
+	sigset_t omask;
 
 	PgpPid = pid;
 	PgpTimedOut = 0;
-	PgpSignal = SIGTERM;
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = sigAlrmPgp;
 	sa.sa_flags = SA_RESTART;
 	sigemptyset(&sa.sa_mask);
 	sigaction(SIGALRM, &sa, &osa);
+	/* what started dreaderd can have left it blocked */
+	sigemptyset(&alrm);
+	sigaddset(&alrm, SIGALRM);
+	sigprocmask(SIG_UNBLOCK, &alrm, &omask);
 	alarm(PGP_TIMEOUT);
 
 	for (n = 0; n < artLen; ++n) {
@@ -449,19 +454,20 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
 	    {
 		int status = 0;
 		int waited;
+		int err;
 
 		/*
-		 * pgpverify ends now, or has ended.  What it started can
-		 * ignore SIGTERM, and there is no second signal once pgpverify
-		 * is waited for: from here on it is SIGKILL.  The group is
-		 * sure to be ours until then.
+		 * No handler from here on: WaitChild() looks for the
+		 * alarm itself.  One that is still to come is dropped
+		 * (SIG_IGN) before the old handling is back.
 		 */
-		PgpSignal = SIGKILL;
-		if (PgpTimedOut)
-		    kill(-pid, SIGKILL);
+		sigprocmask(SIG_BLOCK, &alrm, NULL);
 		waited = WaitChild(pid, &status);
+		err = errno;
 		alarm(0);
+		signal(SIGALRM, SIG_IGN);
 		sigaction(SIGALRM, &osa, NULL);
+		sigprocmask(SIG_SETMASK, &omask, NULL);
 
 		pid = -1;
 		if (PgpTimedOut) {
@@ -479,7 +485,7 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
 		    badCmd = "pgp verification program took too long, ended\n";
 		} else if (waited < 0) {
 		    logit(LOG_ERR, "cannot get the exit status of %s: %s",
-			DOpts.PgpVerifyArgs[0], strerror(errno));
+			DOpts.PgpVerifyArgs[0], strerror(err));
 		    badCmd = "cannot get the exit status of the pgp verification program\n";
 		} else if (!WIFEXITED(status)) {
 		    ;			/* killed: "Unable to exec" stands */
@@ -528,24 +534,29 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
 }
 
 /*
- * sigAlrmPgp() - pgpverify took too long: SIGTERM to its process group (it
- *		  removes its temporary files), and SIGKILL if it is still there
- *		  PGP_KILLWAIT seconds later.
+ * sigAlrmPgp() - pgpverify took too long while the article is written or the
+ *		  answer read: SIGTERM to its process group (it removes its
+ *		  temporary files), and SIGKILL if it is still there PGP_KILLWAIT
+ *		  seconds later.  WaitChild() does the rest.
  */
 static void
 sigAlrmPgp(int sigNo)
 {
     int e = errno;
 
-    kill(-PgpPid, PgpSignal);
-    PgpSignal = SIGKILL;
+    kill(-PgpPid, PgpTimedOut ? SIGKILL : SIGTERM);
     PgpTimedOut = 1;
     alarm(PGP_KILLWAIT);
     errno = e;
 }
 
 /*
- * WaitChild() - wait for the child pid to end, again after EINTR.
+ * WaitChild() - wait for pgpverify (pid) to end, again after EINTR.  Its answer
+ *		 is read, so it ends within a moment; when the time limit is
+ *		 reached, before or here (SIGALRM is blocked and then pending),
+ *		 SIGKILL ends it and what it started.  Its process group is only
+ *		 signalled while it has not been waited for: until then the
+ *		 number cannot belong to another one.
  *		 Returns 0 with its wait status in *wstatus, or -1 with
  *		 errno set when waitpid() gives no status for it (for
  *		 example ECHILD when the process runs with SIGCHLD ignored:
@@ -556,14 +567,21 @@ static int
 WaitChild(pid_t pid, int *wstatus)
 {
     pid_t r;
+    sigset_t pend;
 
-    while ((r = waitpid(pid, wstatus, 0)) < 0 && errno == EINTR)
-	;
-    if (r == pid)
-	return(0);
-    if (r >= 0)
-	errno = ECHILD;
-    return(-1);
+    for (;;) {
+	sigemptyset(&pend);
+	if (sigpending(&pend) == 0 && sigismember(&pend, SIGALRM) == 1)
+	    PgpTimedOut = 1;
+	if (PgpTimedOut)
+	    kill(-pid, SIGKILL);
+	r = waitpid(pid, wstatus, WNOHANG);
+	if (r == pid)
+	    return(0);
+	if (r < 0 && errno != EINTR)
+	    return(-1);
+	usleep(1000);
+    }
 }
 
 #endif
