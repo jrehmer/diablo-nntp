@@ -1436,6 +1436,8 @@ SetGroupHashMethod(const char *opt, GroupHashType *pmethod)
 	pmethod->gh_hierfull = 1;
     } else if (strncasecmp(opt, "md5", 3) == 0) {
 	const char *p;
+	char *end;
+	long long num;
 	int v;
 	pmethod->gh_type = HASHGRP_32MD5;
 	pmethod->gh_sigbytes = 22;
@@ -1457,8 +1459,33 @@ SetGroupHashMethod(const char *opt, GroupHashType *pmethod)
 	    }
 	    opt += strspn(opt, "0123456789");
 	}
-	/* "md5x" or "md5-32x" is not md5 (D-788) */
-	if (*opt != 0 && strchr(":/\\", *opt) == NULL)
+	/*
+	 * After the name only ":B", then "/N" or "\N" levels of one kind, in
+	 * that order, each ending with its number.  Anything else is refused:
+	 * "md5x" or "md5-32x" is not md5 (D-788), and the parsing below would
+	 * drop letters after a number, a part in the wrong place, as the "/4"
+	 * of "md5/4:20/8", and levels after the tenth, and would cut a number
+	 * that does not fit in an int (D-802).
+	 */
+	p = opt;
+	if (*p == ':') {
+	    num = strtoll(p + 1, &end, 10);
+	    if (num < 0 || num > INT_MAX)
+		goto unknown;
+	    p = end;
+	}
+	if (*p == '/' || *p == '\\') {
+	    char sep = *p;
+	    int levels = 0;
+
+	    while (*p == sep) {
+		num = strtoll(p + 1, &end, 10);
+		if (++levels > 10 || num < 0 || num > INT_MAX)
+		    goto unknown;
+		p = end;
+	    }
+	}
+	if (*p != 0)
 	    goto unknown;
 	if ((p = strchr(opt, ':')) != NULL) {
 	    p++;

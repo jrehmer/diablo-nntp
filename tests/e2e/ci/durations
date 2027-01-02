@@ -230,6 +230,7 @@ TestDcanlockCancel 0.04
 TestDcanlockCancelBody 0.02
 TestDcanlockCancelDreadartPath 0.02
 TestDcanlockCancelNewsgroups 0.03
+TestDcanlockCancelNewsgroupsSpace 0.20
 TestDcanlockCancelPost 0.08
 TestDcanlockCancelWithdraw 0.08
 TestDcanlockErrors 0.03
@@ -2081,3 +2082,5 @@ TestDsyncgroupsLongLineReadError 0.10
 TestDsyncgroupsUnknownOption 0.15
 TestUnconfirmedNameNotLogged 0.13
 TestFeederNoSpoolDirectory 4.20
+TestOverviewToolsNoIndexCreate 0.09
+TestOverviewToolsRootThenFeed 0.08
