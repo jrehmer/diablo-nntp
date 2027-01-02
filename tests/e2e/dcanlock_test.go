@@ -444,7 +444,7 @@ func TestDcanlockCancelNewsgroups(t *testing.T) {
 		t.Errorf("a Newsgroups list of %d bytes: exit %d, output %q", len(strings.Join(groups, ",")), code, out)
 	}
 
-	// D-NNN1: nothing after the colon, the whole value on the folded line
+	// D-805: nothing after the colon, the whole value on the folded line
 	folded := "#!/bin/sh\nprintf 'Newsgroups:\\r\\n e2e.test,e2e.other\\r\\n\\r\\n'\n"
 	if err := os.WriteFile(filepath.Join(dir, "dreadart"), []byte(folded), 0o755); err != nil {
 		t.Fatal(err)
@@ -456,7 +456,7 @@ func TestDcanlockCancelNewsgroups(t *testing.T) {
 		t.Errorf("the value on the folded line: Newsgroups %q", headerValue(head, "Newsgroups"))
 	}
 
-	// D-NNN1: dcanlock reads the first 65535 bytes of the headers. A list that this cuts off
+	// D-805: dcanlock reads the first 65535 bytes of the headers. A list that this cuts off
 	// is an error; a list that is whole within them is used. The stand-in ignores SIGPIPE, as
 	// a dreadart whose output is all in the pipe also ends with status 0.
 	const read = 65535

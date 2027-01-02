@@ -202,7 +202,7 @@ func TestInstallNamesLeftNewScript(t *testing.T) {
 	})
 }
 
-// TestUninstallKeepsChangedNewScript (D-NNN2): uninstall removes adm/<script>.new only when it
+// TestUninstallKeepsChangedNewScript (D-806): uninstall removes adm/<script>.new only when it
 // is a file with the content of the script it installs. A changed one and a symbolic link stay,
 // each with a NOTE.
 func TestUninstallKeepsChangedNewScript(t *testing.T) {

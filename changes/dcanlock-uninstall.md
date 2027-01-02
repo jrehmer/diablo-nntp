@@ -1,0 +1,2 @@
+- `dcanlock cancel` without `-n` now reads a `Newsgroups:` header whose value starts on the next line. When the groups of an article with very long headers (64 KiB or more) cannot be read whole, it asks for `-n`; before, the cancel could go to a cut-off list of groups (D-805).
+- `uninstall` no longer removes a changed `adm/<script>.new`, or one that is a symbolic link: it keeps it and names it in a NOTE (D-806).
