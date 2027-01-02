@@ -1319,6 +1319,7 @@ TestPostRefusedThenNewMessageID 0.06
 TestPostRequeueWholeArticle 12.58
 TestPostServerClosesInsideReply 6.00
 TestPostServerNeverAnswersArticle 61.00
+TestPostServerNeverAnswersIhave 61.00
 TestPostServerNextAddress 75.00
 TestPrecommitDelcommLeavesOtherSlot 0.26
 TestProcessInspectionParsers 0.00
@@ -2046,6 +2047,7 @@ TestReaderSparseOverviewRange 0.02
 TestReaderSpoolBareLFDotFraming 13.49
 TestReaderSpoolHdrBareLFDot 0.02
 TestReaderSpoolHeadersIgnored 0.02
+TestReaderSpoolNeverAnswers 66.00
 TestReaderSpoolReplyMsgIdMismatch 7.20
 TestReaderXrefSlaveDuplicate 1.10
 TestReaderXrefSlaveFolded 0.75

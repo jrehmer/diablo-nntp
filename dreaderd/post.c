@@ -1611,7 +1611,8 @@ NNPostResponse1(Connection *conn)
      * The first time the connection closes inside the line, it is lost as
      * one that closes before the line: the post goes to the next one.  The
      * second time the client gets the part of the line in a 441, also when
-     * it is one of a 335: nobody is there to take the article.
+     * it is one of a 335: nobody is there to take the article.  A post
+     * that got no answer before (postNoAnswer()) counts as the first time.
      */
     cut = (len > 0 && conn->co_RMBuf.mh_NoNL);
     if (cut && conn->co_SReq->sr_Ended++ == 0) {
