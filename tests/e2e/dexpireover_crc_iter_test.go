@@ -430,8 +430,7 @@ func TestDexpireoverWildOverFileUnusable(t *testing.T) {
 // a file whose group is not in its table only when the live ITER equals the file's iteration
 // (the group removed and created again during the run); with ITER still below it, the new
 // iteration's files were removed as "Group for over file not found". doverctl's
-// IterInProgress() keeps a file when the live ITER is at most its iteration (since D-323 only when
-// the over file at that ITER does not name the group, or the one of the file's iteration may).
+// IterInProgress() keeps a file when the live ITER is at most its iteration.
 //
 // Input: e2e.test (NB=1, NE=300) with ITER=L in dactive.kp and, for the iteration F, the over
 // file (header names e2e.test) and a data file of F in the crc layout (`over.0.<hash>.F`,

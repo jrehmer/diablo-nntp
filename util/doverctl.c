@@ -49,8 +49,8 @@ static int ReadOverHead(const char *path, OverHead *oh, char *why, size_t whySiz
 static int OverHeadGroup(const OverHead *oh, const char *group, char *other, size_t otherSize);
 static int OverHeadDataEntries(const OverHead *oh);
 Group *FindGroupByName(const char *groupName);
-static int OverFileForeign(const Group *group, int iter);
 int IterInProgress(char *Hash, int iter);
+static int RemovedGroupFiles(const char *dirPath, const char *name, int data, const char *Hash, int iter);
 int ScanActive(int convert, int newOnly);
 int RescanActive(void);
 static void ScanInterrupted(int convert, int done, int handled, int early);
@@ -1629,8 +1629,7 @@ ConvertHash(const char *group, GroupHashType *srcHash, GroupHashType *dstHash, i
      * range, skips a combined clean.  dreaderd goes up from ITER past files
      * that name other groups, finds the files and writes the ITER itself;
      * clean and dexpireover keep files of an iteration at or above the ITER
-     * of a group whose over file at its ITER does not name it
-     * (IterInProgress(), D-285, D-319, D-323).  ITER written first and the files
+     * (IterInProgress(), D-285, D-319).  ITER written first and the files
      * not moved would lose the group instead: with a crc or md5 source a
      * second run looks for its files under the new ITER.  SIGINT, SIGHUP and
      * SIGTERM only set MustExit, which the scan looks at between groups.
@@ -1926,19 +1925,11 @@ FindGroupByName(const char *groupName)
  * that has not changed yet does not show it.  Files of a lower iteration
  * than the group has now stay stale (a group removed and created again).
  * ITER is read from the live record, not from the table (D-285).
- * The writer goes up from ITER only past an over file that names another
- * group.  So a group whose over file at its ITER names it takes no higher
- * iteration, and the file is not its: it is one of a removed group with the
- * same hash, unless the over file of iteration iter names the group or does
- * not tell whose it is (D-323).  Before that answer the active file is
- * looked at again: a group made since has its record before its files.
- * Called in the directory of the file.
  */
 int
 IterInProgress(char *Hash, int iter)
 {
     Group *group;
-    int settled = 0;
     hash_t hv = hhash(Hash);
 
     for (group = GHash[hv.h1 & GHMASK]; group; group = group->gr_Next) {
@@ -1952,14 +1943,11 @@ IterInProgress(char *Hash, int iter)
 		continue;
 	    cur = (int)strtoul(KPDBGetField(rec, recLen, "ITER", NULL, "0"), NULL, 10);
 	    KPDBUnlock(KDBActive, rec);
-	    if (cur <= iter && (!OverFileIsGroups(group, cur) ||
-				!OverFileForeign(group, iter)))
-		return(1);
 	    if (cur <= iter)
-		settled = 1;
+		return(1);
 	}
     }
-    return(settled && RescanActive() && IterInProgress(Hash, iter));
+    return(0);
 }
 
 /*
@@ -1974,22 +1962,6 @@ OverFileIsGroups(const Group *group, int iter)
 						&DOpts.ReaderGroupHashMethod);
 
     return(OverPathGroup(ovpath, group->gr_GroupName, NULL, 0, NULL, 0) == 1);
-}
-
-/*
- * OverFileForeign() - the over file of iteration iter for group names another
- * group or does not exist.  0 when it names the group, or when it is there
- * and does not tell whose it is.  Called in the directory of the file.
- */
-static int
-OverFileForeign(const Group *group, int iter)
-{
-    const char *ovpath = GFName(group->gr_GroupName, GRPFTYPE_OVER, 0, 0, iter,
-						&DOpts.ReaderGroupHashMethod);
-    struct stat st;
-    int r = OverPathGroup(ovpath, group->gr_GroupName, NULL, 0, NULL, 0);
-
-    return(r == 0 || (r == -2 && lstat(ovpath, &st) != 0 && errno == ENOENT));
 }
 
 /*
@@ -3180,6 +3152,127 @@ OverFileFree(int fd, const char *path, char *why, size_t size, int *failed)
 }
 
 /*
+ * RemovedGroupFiles() - IterInProgress() keeps the file name, of iteration
+ * iter for Hash, for a group that may take the iteration.  When the over file
+ * of the iteration names a group that is gone, none can: dreaderd goes past
+ * an over file that names another group (D-323).  Then the over file is
+ * removed here with the data files of the iteration.  All is done under the
+ * lock of OverFileFree(), the over file last: who opens it meanwhile waits,
+ * and then finds the name of the other group, or st_nlink 0 and makes a new
+ * one.  So a group made or made again now has none of its files removed.
+ * Without an over file nothing holds the iteration, and the data files stay.
+ * Nothing is printed while the lock is held (OverFileFree()).
+ *
+ * Called with the over file.  It is removed before the scan comes to the data
+ * files (data); with -n they are there still, and not reported again.
+ * Returns 0 when the file is left alone.  Called in dirPath.
+ */
+static int
+RemovedGroupFiles(const char *dirPath, const char *name, int data, const char *Hash, int iter)
+{
+    typedef struct Removed {
+	struct Removed *next;
+	int error;
+	char name[1];
+    } Removed;
+    Removed *list = NULL;
+    Removed **end = &list;
+    Removed *r;
+    Group *group;
+    hash_t hv = hhash(Hash);
+    char over[PATH_MAX];
+    char owner[sizeof(((OverHead *)0)->oh_Gname) + 1];
+    char why[128];
+    OverHead oh;
+    int recLen;
+    int failed = 0;
+    int gone = 0;
+    int error = 0;
+    int fd;
+
+    for (group = GHash[hv.h1 & GHMASK]; group; group = group->gr_Next) {
+	if (strcmp(group->gr_Hash, Hash) == 0)
+	    break;
+    }
+    if (group == NULL || (data && ForReal))
+	return(0);
+    snprintf(over, sizeof(over), "%s", GFName(group->gr_GroupName,
+		GRPFTYPE_OVER, 0, 0, iter, &DOpts.ReaderGroupHashMethod));
+    if ((!data && strcmp(name, over) != 0) || (fd = open(over, O_RDWR)) < 0)
+	return(0);
+    why[0] = 0;
+    if (OverFileFree(fd, over, why, sizeof(why), &failed) &&
+	OverHeadBad(fd, NULL, &oh) == OH_GOOD && oh.oh_Version > 1) {
+	snprintf(owner, sizeof(owner), "%.*s", (int)sizeof(oh.oh_Gname), oh.oh_Gname);
+	gone = strcmp(GFHash(owner, &DOpts.ReaderGroupHashMethod), Hash) == 0 &&
+		KPDBReadRecord(KDBActive, owner, 0, &recLen) == NULL;
+    }
+    if (gone && !data) {
+	DIR *dir = opendir(".");
+	den_t *den;
+	struct stat st;
+
+	while (dir != NULL && (errno = 0, den = readdir(dir)) != NULL) {
+	    char h[PATH_MAX];
+	    artno_t artBase;
+	    int n = 0;
+	    int type = ExtractGroupHashInfo(den->d_name,
+			DOpts.ReaderGroupHashMethod.gh_type, h, &artBase, &n);
+
+	    if (type == HASHGRP_NONE || !(type & HASHGRPTYPE_DATA) || n != iter ||
+		strcmp(h, Hash) != 0 || lstat(den->d_name, &st) != 0 || !S_ISREG(st.st_mode))
+		continue;
+	    if ((r = calloc(1, sizeof(*r) + strlen(den->d_name))) == NULL) {
+		errno = ENOMEM;
+		break;
+	    }
+	    strcpy(r->name, den->d_name);
+	    *end = r;
+	    end = &r->next;
+	}
+	error = (dir == NULL || errno != 0) ? (errno ? errno : EIO) : 0;
+	if (dir != NULL)
+	    closedir(dir);
+	for (r = list; r != NULL; r = r->next) {
+	    if (ForReal && remove(r->name) != 0) {
+		r->error = errno;
+		error = errno;
+	    }
+	}
+	if (error == 0 && ForReal && remove(over) != 0)
+	    error = errno;
+    }
+    close(fd);		/* drops the lock */
+    if (!gone) {
+	if (why[0] && !data && (VerboseOpt || failed))
+	    printf("over file \"%s/%s\" %s - kept\n", dirPath, over, why);
+	if (failed)
+	    ++Failures;
+	return(0);
+    }
+    if (data)
+	return(1);
+    while ((r = list) != NULL) {
+	list = r->next;
+	++BadGroups;
+	printf("Group for over file not found, removing %s/%s\n", dirPath, r->name);
+	if (r->error)
+	    printf("Unable to remove %s/%s: %s\n", dirPath, r->name, strerror(r->error));
+	else
+	    ++RemovedFiles;
+	free(r);
+    }
+    ++BadGroups;
+    printf("Group for over file not found, removing %s/%s\n", dirPath, over);
+    if (error) {
+	printf("Unable to remove %s/%s: %s\n", dirPath, over, strerror(error));
+	++Failures;
+    } else
+	++RemovedFiles;
+    return(1);
+}
+
+/*
  * ProcessFile() - process over. and data. files.  All over. files
  *			   are processed first. 
  *
@@ -3398,9 +3491,10 @@ ProcessFile(const char *dirPath, const char *name, int top)
      * group of a file in another directory (D-336), which no ITER changes.
      */
     if (group == NULL && groupZ == NULL && !hier && IterInProgress(Hash, iter)) {
-	/* a known group may be taking this iteration (D-285) */
-	if (VerboseOpt)
-	    printf("file of a group changing its iteration, or it cannot be told whose it is, left alone: %s\n", path);
+	/* a known group is taking this iteration (D-285), or a removed one had it */
+	if (!RemovedGroupFiles(dirPath, name, (type & HASHGRPTYPE_DATA) != 0, Hash, iter) &&
+	    VerboseOpt)
+	    printf("file of a group changing its iteration, left alone: %s\n", path);
 	return;
     }
     if (group == NULL && groupZ == NULL && top &&
