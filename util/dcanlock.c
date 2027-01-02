@@ -378,30 +378,31 @@ articleGroups(const char *progname, const char *mid, char *buf, int bufLen)
 	if (len == 0)
 	    break;				/* end of the headers */
 	if (len > 11 && strncasecmp(p, "Newsgroups:", 11) == 0) {
-	    int i = 11;
-	    int o = 0;
+	    const char *s;
+	    char *d;
+	    size_t n;
 
-	    for (;;) {			/* the value, with its folded lines */
-		for (; i < len; ++i) {
-		    if (isspace((unsigned char)p[i]))
-			continue;
-		    if (o + 1 >= bufLen)
-			return(0);	/* a cut list would name other groups */
-		    buf[o++] = p[i];
-		}
-		if (e && (e[1] == ' ' || e[1] == '\t')) {
-		    p = e + 1;
-		    e = strchr(p, '\n');
-		    len = e ? e - p : (int)strlen(p);
-		    if (len > 0 && p[len - 1] == '\r')
-			--len;
-		    i = 0;
-		    continue;
-		}
-		break;
+	    /* the value ends at the first line end that no folded line follows */
+	    while (e && (e[1] == ' ' || e[1] == '\t'))
+		e = strchr(e + 1, '\n');
+	    if (e)
+		*e = 0;
+	    /*
+	     * A plain comma list, as dreaderd makes it: CR and LF are dropped,
+	     * also a CR inside a name, and then white space between two names
+	     * without a comma separates them too (D-206, D-638).
+	     */
+	    for (s = d = p + 11; *s; ++s) {
+		if (*s != '\r' && *s != '\n')
+		    *d++ = *s;
 	    }
-	    buf[o] = 0;
-	    return(o > 0);
+	    *d = 0;
+	    NormalizeNewsgroups(p + 11);
+	    n = strlen(p + 11);
+	    if (n >= (size_t)bufLen)
+		return(0);	/* a cut list would name other groups */
+	    memcpy(buf, p + 11, n + 1);
+	    return(n > 0);
 	}
 	if (e == NULL)
 	    break;
