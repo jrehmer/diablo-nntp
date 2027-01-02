@@ -599,7 +599,7 @@ GrpCtlGroupInfo(char *group)
 			OA_ARTNOSET(nb));
 	}
 	t = (time_t)oa.oa_TimeRcvd;
-	printf("  Time received: %d = %s", oa.oa_TimeRcvd,
+	printf("  Time received: %u = %s", oa.oa_TimeRcvd,
 		ctime_r(&t, tbuf) ? tbuf : "?\n");
     }
     return(NULL);
