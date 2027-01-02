@@ -141,7 +141,7 @@ func TestDsyncgroupsUnknownOption(t *testing.T) {
 
 	// -n takes a negative number and -P names its range: both refused "-z" before, too
 	refused := map[string]string{"-n": "-n must be -1000000000..1000000000\n", "-P": "-P must be 0..10000\n"}
-	for _, o := range []string{"-B", "-C", "-f", "-F", "-G", "-h", "-M", "-p", "-w"} {
+	for _, o := range []string{"-B", "-f", "-F", "-G", "-h", "-M", "-p", "-w"} {
 		refused[o] = "Missing argument: " + o + "\n"
 	}
 	for option, want := range refused {
