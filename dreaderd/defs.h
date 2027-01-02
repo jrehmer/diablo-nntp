@@ -516,6 +516,12 @@ typedef struct MBufHead {
      */
     MBuf	*mh_LineTail;
     int		mh_LineBytes;
+    /*
+     * The mbuf the last MBWrite() ended in: the next one looks for the end
+     * of the list from there.  NULL = from its head.  Every function that
+     * takes mbufs off the list resets it to NULL.
+     */
+    MBuf	*mh_WriteTail;
 } MBufHead;
 
 /*

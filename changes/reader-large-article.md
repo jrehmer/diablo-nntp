@@ -1,0 +1,1 @@
+- `dreaderd`: a very large article of short lines no longer keeps the other clients of its reader process waiting for many seconds while it is fetched from the spool server, and posting one is faster too. An article of 100 MiB in lines of 128 bytes took 18 seconds on a test machine, and takes less than half a second now (D-601).
