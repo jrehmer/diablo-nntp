@@ -1629,9 +1629,11 @@ TestReaderSessionTimeoutListWhole 7.02
 TestReaderSessionTimeoutQueuedReply 7.50
 TestReaderSessionTimeoutSpoolArticleWhole 4.97
 TestReaderSpoolAlwaysClosesSilently 21.00
+TestReaderSpoolClosesAfterWhereis 26.00
 TestReaderSpoolClosesEachTime 40.00
 TestReaderSpoolClosesInsideLine 8.00
 TestReaderSpoolClosesNumberedArticle 6.00
+TestReaderSpoolClosesSilentlyOtherGoes 27.00
 TestReaderSpoolClosesSilentlyThenAnswer 20.00
 TestReaderSpoolClosesWithoutReply 17.00
 TestReaderSpoolLineTooLong 12.00

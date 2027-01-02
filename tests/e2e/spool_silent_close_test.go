@@ -269,7 +269,8 @@ func TestReaderSpoolClosesAfterWhereis(t *testing.T) {
 // again, but one more close ends it there: the client has its 430 after six commands.
 func TestReaderSpoolClosesSilentlyOtherGoes(t *testing.T) {
 	id := msgID(t)
-	start, ready, leave := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	start, ready, leave, end := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer close(end)
 	wait := func(c <-chan struct{}) {
 		select {
 		case <-c:
@@ -285,18 +286,19 @@ func TestReaderSpoolClosesSilentlyOtherGoes(t *testing.T) {
 	}, nil)
 	srv := replylessServer(t, "127.0.0.2", slowID, 1, slow, func(*fakeserver.Conn, int32) { wait(leave) }, func() {
 		if wait(start); modes.Add(1) > 1 {
-			time.Sleep(40 * time.Second) // does not come back in time
+			wait(end) // does not come back
 		}
 	})
 	s := NewReaderSite(t, ReaderOptions{Spool: bad, Files: map[string]string{
 		"dserver.hosts": fmt.Sprintf("127.0.0.1\ts1p%dM\n127.0.0.2\ts1p%dM\n", bad.Port(), srv.Port())}})
 	defer keepBusy(t, s)()
 	waitSpoolConnects(t, s, "127.0.0.1")
-	c, other := s.Reader(t), s.Reader(t)
+	c := s.Reader(t)
 	c.MustSend("ARTICLE " + id + "\r\n")
 	testkit.WaitFor(t, 90*time.Second, "the fifth request at the first server", func() bool { return asked.Load() == silentTries })
 	close(start)
 	waitSpoolConnects(t, s, "127.0.0.2")
+	other := s.Reader(t) // only now: a client has 10 seconds for its first command
 	other.MustSend("ARTICLE " + slowID + "\r\n")
 	testkit.WaitFor(t, 30*time.Second, "the other article at the other server", func() bool { return slow.Load() == 1 })
 	close(ready)
