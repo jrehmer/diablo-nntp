@@ -44,14 +44,15 @@ func replyCode(t *testing.T, c *client.Conn, cmd string) (int, string) {
 // Setup: e2e.gone with three articles and e2e.void without any. For each command of needGroup one
 // client selects each group; then dgrpctl rmgroup removes both.
 // Expected: the command answers 412, and so does a STAT 1 after it. A bad range is still 501, and
-// STAT, OVER and HDR of a message-id, which need no group, answer as before. GROUP answers 411. When
-// e2e.gone is made again and has a new article, a client that got the 412 gets it again until it
-// sends GROUP, and then reads the new article.
+// STAT, OVER and HDR of a message-id, which need no group, answer as without the fix (OVER looks only
+// in the selected group: 430). GROUP answers 411. When e2e.gone is made again and has a new article,
+// a client that got the 412 gets it again until it sends GROUP, and then reads the new article.
 // **Fails** without the fix: an empty list, 411, 420, 421, 422 or 423, as the command may be.
 func TestReaderRemovedGroup(t *testing.T) {
 	st, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", "e2e.gone", "e2e.void"},
-		Config: map[string]string{"readerthreads": "64"}}) // all clients at the same time
+		// all clients at the same time
+		Access: accessWith("maxconnperhost 0"), Config: map[string]string{"readerthreads": "64"}})
 	ids := []string{msgID(t), msgID(t), msgID(t)}
 	for _, id := range ids {
 		feedReader(t, s, st, "e2e.test", newArticle(id, "e2e.gone", "subject", "body"))
@@ -91,7 +92,7 @@ func TestReaderRemovedGroup(t *testing.T) {
 		cmd  string
 	}{
 		{501, "OVER x"}, {501, "STAT x"},
-		{224, "OVER " + ids[0]}, {225, "HDR Message-ID " + ids[0]}, {223, "STAT " + ids[0]},
+		{430, "OVER " + ids[0]}, {225, "HDR Message-ID " + ids[0]}, {223, "STAT " + ids[0]},
 		{411, "GROUP e2e.gone"}, {411, "LISTGROUP e2e.gone"}, {412, "NEXT"},
 	} {
 		if code, line := replyCode(t, other, r.cmd); code != r.code {

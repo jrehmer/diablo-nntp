@@ -1183,7 +1183,7 @@ TestNulTakethisFraming 0.12
 TestOfflineOverviewSQLite 8.00
 TestReaderLimitsVserverReload 0.11
 TestReaderLimitsVserversWithoutInterface 0.11
-TestReaderRemovedGroup 0.60
+TestReaderRemovedGroup 0.21
 TestReaderRemovedGroupRequireGroup 0.05
 TestReaderRemovedReaderdef 0.15
 TestReaderRemovedReaderdefTimeout 13.00
