@@ -66,7 +66,7 @@ func replylessServer(t *testing.T, ip string, art []string, bad string, closes i
 // TestReaderSpoolAlwaysClosesSilently (D-611): the client gets its 430, or 423 by number, after the
 // fifth close, and is in step. The log names the server and the article. A client whose request
 // stands behind it at the same server gets its article then. With two such servers the closes of
-// both count.
+// both count, and the other one is asked once more when it is in service at the fifth.
 func TestReaderSpoolAlwaysClosesSilently(t *testing.T) {
 	for _, tc := range []struct {
 		name, cmd string
@@ -121,8 +121,9 @@ func TestReaderSpoolAlwaysClosesSilently(t *testing.T) {
 			}
 			c.ExpectCmd(111, "DATE")
 			statusIn(t, other, 60*time.Second, 220, "the client behind it")
-			if n := asked.Load(); n != silentTries {
-				t.Errorf("%d commands for the article at the spool server, want %d", n, silentTries)
+			// the other one of two can be in service again at the fifth close, and is asked once then
+			if n := int(asked.Load()); n < silentTries || n >= silentTries+tc.servers {
+				t.Errorf("%d commands for the article at the spool server, want %d, and up to %d more", n, silentTries, tc.servers-1)
 			}
 			line := fmt.Sprintf("connection closed without a reply to %s (failed try %d), not asked again", id, silentTries)
 			testkit.WaitFor(t, 15*time.Second, "the log line", func() bool { return strings.Contains(generalLog(s), line) })
