@@ -230,6 +230,7 @@ TestDcanlockCancel 0.04
 TestDcanlockCancelBody 0.02
 TestDcanlockCancelDreadartPath 0.02
 TestDcanlockCancelNewsgroups 0.03
+TestDcanlockCancelNewsgroupsSpace 0.20
 TestDcanlockCancelPost 0.08
 TestDcanlockCancelWithdraw 0.08
 TestDcanlockErrors 0.03
@@ -1184,6 +1185,9 @@ TestNulTakethisFraming 0.12
 TestOfflineOverviewSQLite 8.00
 TestReaderLimitsVserverReload 0.11
 TestReaderLimitsVserversWithoutInterface 0.11
+TestReaderRemovedGroup 0.21
+TestReaderRemovedGroupRequireGroup 0.05
+TestReaderRemovedGroupWindow 0.05
 TestReaderRemovedReaderdef 0.15
 TestReaderRemovedReaderdefTimeout 13.00
 TestReaderRemovedReaderdefVserver 0.10
@@ -1618,6 +1622,7 @@ TestReaderRateLimitRangeHighRate 0.57
 TestReaderRateLimitTaxCountsFeed 3.93
 TestReaderReadErrorLogged 0.20
 TestReaderReadsGzipData 0.14
+TestReaderEmptyGroupReplies 0.05
 TestReaderRefusedGroupPostsMemory 1.65
 TestReaderRepeatedGroupNotActive 0.06
 TestReaderRepeatedGroupOneNumber 0.09
@@ -2076,5 +2081,7 @@ TestDsyncgroupsLongLineReadError 0.10
 TestDsyncgroupsUnknownOption 0.15
 TestUnconfirmedNameNotLogged 0.13
 TestFeederNoSpoolDirectory 4.20
+TestOverviewToolsNoIndexCreate 0.09
+TestOverviewToolsRootThenFeed 0.08
 TestFeederFoldedDate 0.60
 TestReaderStartControlSocket 0.60

@@ -76,6 +76,8 @@ Specify the remote NNTP host to connect to.  This is a required option.
 .B \-p port
 Specify the port number on the remote host to connect to.  The default is
 port 119.
+A value that is not a number from 1 to 65535, such as \fB119abc\fR, is
+refused with exit status 1.
 .PP
 .B \-G filename
 Specify the filename to use as input that would normally come from

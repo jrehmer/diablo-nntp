@@ -546,8 +546,19 @@ main(int ac, char **av)
 	    }
 	    break;
 	case 'p':
-	    ptr = (*ptr) ? ptr : av[++i];
-	    port = strtol(ptr, NULL, 0);
+	    {
+		/* the whole word: "119abc" was taken for 119 (D-802) */
+		char *e;
+		long v;
+
+		ptr = (*ptr) ? ptr : av[++i];
+		v = strtol(ptr, &e, 0);
+		if (e == ptr || *e != 0 || v < 1 || v > 65535) {
+		    fprintf(stderr, "Illegal port option: -p %s\n", ptr);
+		    exit(1);
+		}
+		port = (int)v;
+	    }
 	    break;
 	case 'U':
 	    username = (*ptr) ? ptr : av[++i];
@@ -588,10 +599,6 @@ main(int ac, char **av)
 	if (ac == 1)
 	    Usage();
 	fprintf(stderr, "Missing host/filename option\n");
-	exit(1);
-    }
-    if (port <= 0) {
-	fprintf(stderr, "Illegal port option\n");
 	exit(1);
     }
     if (wild && strlen(wild) > 128) {
