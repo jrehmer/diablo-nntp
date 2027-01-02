@@ -207,6 +207,8 @@ once for every few dexpireover runs.
 The limit is a percentage of the local number, not a number of articles:
 with an end number of 1000 and 1500 on the remote host, \fB\-NE \-P20\fR
 stores 1200.
+The increase in percent is rounded down before it is compared with the limit,
+and when the limit applies the number still goes up by at least one.
 It also applies to the NX field (see \-X).
 .PP
 .B \-z

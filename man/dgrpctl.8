@@ -146,8 +146,10 @@ If a \fIhash\fR is given, it is the name of a hash method, as for
 \fBreadergrouphash\fR in \fBdiablo.config\fR, and the hash codes are
 shown as that method makes them.
 \fBmd5\fR, \fBmd5\-32\fR and \fBmd5\-64\fR may be given without directory levels.
-An unknown name or value, such as \fBmd5\-128\fR, is refused with exit status 1,
-and nothing is listed.
+An unknown name, such as \fBmd5\-128\fR or \fBmd5x\fR, and a value out of range are
+refused with exit status 1, and nothing is listed.
+Text directly after a number of :B, /N or \eN may be ignored:
+\fBmd5\-32/4x\fR is taken as \fBmd5\-32/4\fR.
 For example:
 .in +0.5i
 .nf
