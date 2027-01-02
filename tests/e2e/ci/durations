@@ -2073,5 +2073,6 @@ TestDsyncgroupsExitStatus 0.12
 TestDsyncgroupsFileReadError 0.10
 TestDsyncgroupsLongLineReadError 0.10
 TestDsyncgroupsUnknownOption 0.15
+TestUnconfirmedNameNotLogged 0.13
 TestOverviewToolsNoIndexCreate 0.09
 TestOverviewToolsRootThenFeed 0.08
