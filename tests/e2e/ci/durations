@@ -547,7 +547,7 @@ TestDicmdConfigRejectArtsWithBareCR 0.03
 TestDicmdDescriptor0 0.15
 TestDicmdDumphistBackground 11.09
 TestDicmdDumphistPause 1.40
-TestDicmdGoEndsWaitingPause 2.50
+TestDicmdGoEndsWaitingPause 11.08
 TestDicmdIdle 14.00
 TestDicmdLongLine 0.03
 TestDicmdWaitingBehindFlush 0.09
@@ -879,7 +879,7 @@ TestFeederHeaderEndsAtDotLF 2.16
 TestFeederHeaderTooBigReason 0.56
 TestFeederHistoryWriteFailureTryAgain 0.17
 TestFeederIdleClosesRemovedSpoolFiles 10.07
-TestFeederListenBacklog 0.50
+TestFeederListenBacklog 0.09
 TestFeederLogFrequency 3.11
 TestFeederLogFrequencyDicmd 1.09
 TestFeederLogProgramNoHistory 0.07
