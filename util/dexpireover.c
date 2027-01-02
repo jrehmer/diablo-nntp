@@ -3346,7 +3346,9 @@ iterSettled(const char *Hash, int iter, const char *dirPath)
  * printed after the lock is dropped: a printf() can block.
  *
  * Called with the over file.  It is removed before the scan comes to the data
- * files (data); with -n they are there still, and not reported again.
+ * files (data); with -n they are there still, and not reported again.  With
+ * two removed groups -n names the files of the higher iteration only, as
+ * that one is there still: a run can remove both.
  * Returns 0 when the file is left alone.  Called in dirPath.  The same as
  * RemovedGroupFiles() in doverctl.
  */
