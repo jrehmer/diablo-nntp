@@ -1,0 +1,1 @@
+- `dreaderd`: a `pgpverify` that does not end within 30 seconds is ended, together with the `gpgv` it has started. The control message is then not verified, so it is not carried out, and the general log names it. Before, the message and all other feed connections of the same `dreaderd` process waited for as long as `pgpverify` ran (D-397).
