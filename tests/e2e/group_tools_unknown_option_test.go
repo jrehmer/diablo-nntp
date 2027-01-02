@@ -69,14 +69,16 @@ func TestDgrpctlUnknownOption(t *testing.T) {
 			"md5x/4", "md532", "md5_64", "md5-32x", "md5-32x/4", "md5-32:0", "md5:201",
 			"md5-64/0", `md5-32\0`,
 			"md5-32:20x", "md5-32:20x/4", "md5-32/4x", "md5-32/4x/4", "md5-32/4/4x", `md5-64\2x`,
-			"md5/4:20", "md5/4:20/8", `md5/4\2`, `md5\2/4`, "md5:20:30/4"} {
+			"md5/4:20", "md5/4:20/8", `md5/4\2`, `md5\2/4`, "md5:20:30/4",
+			"md5-32/2/2/2/2/2/2/2/2/2/2/7", "md5-32/4294967300", "md5:4294967316/4"} {
 			out, err := s.TryRun("dgrpctl", cmd, "e2e.*", hash)
 			if got := exitCode(t, out, err); got != 1 || out != ">> listgrouphash: unknown hash: "+hash+"\n" {
 				t.Errorf("%s with hash %s: exit status %d, want 1\n%s", cmd, hash, got, out)
 			}
 		}
 		for _, hash := range []string{"crc", "md5", "MD5", "md5-32", "md5-64", "md5-32:20", "md5:16/4",
-			"md5-64:20/16", "md5-32/4/4", `md5-64\2\2`, "hierarchy", "hierarchy-full"} {
+			"md5-64:20/16", "md5-32/4/4", `md5-64\2\2`, "md5-32/2/2/2/2/2/2/2/2/2/2",
+			"hierarchy", "hierarchy-full"} {
 			if out := s.Run(t, "dgrpctl", cmd, "e2e.*", hash); !strings.HasSuffix(out, " e2e.test\n") {
 				t.Errorf("%s with hash %s:\n%s", cmd, hash, out)
 			}
@@ -113,7 +115,7 @@ func TestDgrpctlUnknownOption(t *testing.T) {
 // status letter. Fails before: "-M -z" was no dry run, and -D deleted e2e.test.
 //
 // D-802: the whole value of -p is a port number from 1 to 65535. Fails before: "119abc" was
-// taken for 119 and 65655 was taken as it stood, and the list was applied.
+// taken for 119 and 65536 was taken as it stood, and the list was applied.
 func TestDsyncgroupsUnknownOption(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Groups: []string{"e2e.test"}, NoStart: true})
 	s.WriteFile(t, "list.txt", "e2e.made 10 1 y\n.\n")
