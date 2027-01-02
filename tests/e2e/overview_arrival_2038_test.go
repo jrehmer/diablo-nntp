@@ -197,7 +197,7 @@ func TestOverviewToolsArrivalAfter2038(t *testing.T) {
 		t.Errorf("the SQLite snapshot has %s (%v), want article 1 with the time 2147483648", out, err)
 	}
 	for _, c := range []struct{ hours, rows int }{{23, 1}, {25, 0}} { // an age limit of one day
-		out := convert("convert", fmt.Sprintf("%s.%d", db, c.hours), "*:x3650:l1\n", "--as-of", fmt.Sprint(arrival+c.hours*3600))
+		out := convert("convert", fmt.Sprintf("%s.%d", db, c.hours), "*:x3650:l1\n", "--as-of", fmt.Sprint(arrival+int64(c.hours)*3600))
 		if want := fmt.Sprintf("converted 2 groups and %d rows", c.rows); !strings.Contains(out, want) {
 			t.Errorf("age limit of a day, %d hours after the arrival: %q, want %q", c.hours, out, want)
 		}
