@@ -106,6 +106,16 @@ func TestDhisexpireNoteWithoutA(t *testing.T) {
 	if !strings.Contains(out, "stays marked dead") {
 		t.Errorf("no note that the old history stays dead:\n%s", out)
 	}
+	// As dhisexpire(8) says: to move the new one away is not enough, the old history needs -u.
+	if err := os.Rename(s.Dir+"/dhistory.new", s.Dir+"/dhistory.kept"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.TryRun("dhisexpire", "-a", s.Dir+"/dhistory"); err == nil {
+		t.Errorf("dhisexpire rebuilt a history that is marked dead:\n%s", out)
+	}
+	if err := os.Rename(s.Dir+"/dhistory.kept", s.Dir+"/dhistory.new"); err != nil {
+		t.Fatal(err)
+	}
 	h, rerr := os.ReadFile(s.Dir + "/dhistory")
 	if rerr != nil || len(h) < 8 || !bytes.Equal(h[:4], deadMagic) {
 		t.Errorf("dhistory is not marked dead after a run without -a (%v)", rerr)
@@ -117,10 +127,21 @@ func TestDhisexpireNoteWithoutA(t *testing.T) {
 	if rerr != nil || len(h) < 8 || bytes.Equal(h[:4], deadMagic) {
 		t.Errorf("dhistory is still marked dead after dhisexpire -u (%v)", rerr)
 	}
+	// D-791: the new history of the first run is still there. Without it the rebuild works.
+	if out, err := s.TryRun("dhisexpire", "-a", s.Dir+"/dhistory"); err == nil || !strings.Contains(out, "dhistory.new already exists") {
+		t.Errorf("dhisexpire with the new history of the first run there: %v\n%s", err, out)
+	}
+	if err := os.Remove(s.Dir + "/dhistory.new"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.TryRun("dhisexpire", "-a", s.Dir+"/dhistory"); err != nil {
+		t.Errorf("dhisexpire after -u and without dhistory.new: %v\n%s", err, out)
+	}
 }
 
 // TestDhisexpireNewHistoryLeft (D-791): a dhistory.new that an earlier run left: dhisexpire names the
-// file, says what to do, and changes nothing. Without the file it runs.
+// file, says what to do, and changes nothing. Without the file it runs. Named as the new history, the
+// history itself is refused the same way, and the message says not to remove that one.
 func TestDhisexpireNewHistoryLeft(t *testing.T) {
 	s := NewSite(t, SiteOptions{NoStart: true})
 	hist := newHistory(t, s)
@@ -136,7 +157,8 @@ func TestDhisexpireNewHistoryLeft(t *testing.T) {
 	if err == nil {
 		t.Errorf("dhisexpire ran with %s.new there:\n%s", hist, out)
 	}
-	for _, w := range []string{hist + ".new already exists", "no other dhisexpire is running", "remove it and run dhisexpire again"} {
+	advice := []string{"Remove it only if it is not the history being expired", "no other dhisexpire is running"}
+	for _, w := range append(advice, hist+".new already exists") {
 		if !strings.Contains(out, w) {
 			t.Errorf("no %q in the output:\n%s", w, out)
 		}
@@ -148,6 +170,18 @@ func TestDhisexpireNewHistoryLeft(t *testing.T) {
 	}
 	if err := os.Remove(hist + ".new"); err != nil {
 		t.Fatal(err)
+	}
+	out, err = s.TryRun("dhisexpire", "-a", hist, hist)
+	if err == nil {
+		t.Errorf("dhisexpire ran with the history named as the new one:\n%s", out)
+	}
+	for _, w := range append(advice, hist+" already exists") {
+		if !strings.Contains(out, w) {
+			t.Errorf("no %q in the output:\n%s", w, out)
+		}
+	}
+	if got, err := os.ReadFile(hist); err != nil || !bytes.Equal(got, before) {
+		t.Errorf("%s was changed (%v)", hist, err)
 	}
 	if out, err := s.TryRun("dhisexpire", "-a", hist); err != nil {
 		t.Errorf("dhisexpire without %s.new: %v\n%s", hist, err, out)

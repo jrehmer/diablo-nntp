@@ -4025,9 +4025,9 @@ Test: `TestInstallNamesLeftNewScript`.
 
 ### D-791 dhisexpire does not say what to do about a left-over dhistory.new
 `HistoryOpen()` (`lib/history.c:297`; lines at main 6fc1ba428) ends with `<file> in fast mode already exists - exiting` when the file for the new history of dhisexpire is there.
-Triggering input: `dhisexpire -a` after a run that was interrupted, or after a run without `-a`. Who: the local admin. Effect: every run stops until the file is removed, and the message does not say that. Crash: none. Effort: S.
-Fixed (this PR): the message names the file and says to remove it if no other dhisexpire runs and no other program writes it. dhisexpire(8) says when the file is left.
-Test: `TestDhisexpireNewHistoryLeft`.
+Triggering input: `dhisexpire` while the file for the new history is there: after a run that was interrupted, or, once `dhisexpire -u` has made the old history valid again, after a run without `-a`; also when the history itself is named as the new one. Who: the local admin. Effect: every rebuild stops, and the message does not say what to do. Crash: none. Effort: S.
+Fixed (this PR): the message names the file and says to remove it only if it is not the history being expired, no other dhisexpire runs and no other program writes it. dhisexpire(8) says when the file is left, and that after a run without `-a` the old history needs `-u` before it is rebuilt again.
+Tests: `TestDhisexpireNewHistoryLeft`, `TestDhisexpireNoteWithoutA`.
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
 `dsyncgroups` reads the local groups first, then the lists of the remote host, and then writes. NE and NX were written with the numbers of the first step (`util/dsyncgroups.c:993` and `:1001` at main d89f4fc52), also with `-NX` and `-XX`, which only go up. Articles that came in meanwhile were hidden from readers for a while, or their numbers were given out twice. A group that was removed meanwhile was made again with a part of its fields.
