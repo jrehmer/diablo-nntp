@@ -2256,7 +2256,10 @@ dryCopyIndex(Group *group, int fd, const OverHead *oh)
     if (DrySlots <= 0)
 	return;		/* damaged: the expiry says so */
     bytes = DrySlots * sizeof(OverArt);
-    DryIndex = malloc(bytes);
+    if ((long long)(size_t)bytes != bytes)
+	errno = EFBIG;	/* 32-bit system: more than malloc() can be asked for */
+    else
+	DryIndex = malloc(bytes);
     if (DryIndex == NULL || lseek(fd, oh->oh_HeadSize, SEEK_SET) < 0 ||
 	x64read(fd, DryIndex, bytes) != bytes) {
 	fprintf(stderr, "Unable to read over.* file for group %s: %s\n",
