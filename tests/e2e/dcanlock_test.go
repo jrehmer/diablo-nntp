@@ -457,23 +457,25 @@ func TestDcanlockCancelNewsgroups(t *testing.T) {
 	}
 
 	// D-805: dcanlock reads the first 65535 bytes of the headers. A list that this cuts off
-	// is an error; a list that is whole within them is used, if dreadart ends with status 0,
-	// as it does when the rest of its output fits in the pipe. The stand-in ignores SIGPIPE
-	// for that.
+	// is an error, and so is one that may be cut off: nothing follows it within them. A list
+	// with the start of the next header behind it is used, if dreadart ends with status 0, as
+	// it does when the rest of its output fits in the pipe. The stand-in ignores SIGPIPE for
+	// that.
 	const read = 65535
 	for _, c := range []struct {
 		name, before, after string // the headers that end and start at byte 65535
 		ok                  bool
 	}{
-		{"cut in a name", "Newsgroups: e2e.test,e2e.ot", "her\r\nSubject: s\r\n", false},
-		{"cut before a folded line", "Newsgroups: e2e.test\r\n", " e2e.other\r\nSubject: s\r\n", false},
-		{"cut before the line end", "Newsgroups: e2e.test,e2e.other", "\r\nSubject: s\r\n", false},
-		{"whole list", "Newsgroups: e2e.test,e2e.other\r\nS", "ubject: s\r\n", true},
+		{"cut in a name", "Newsgroups: e2e.test,e2e.ot", "her\r\nSubject: s\r\n\r\n", false},
+		{"cut before a folded line", "Newsgroups: e2e.test\r\n", " e2e.other\r\nSubject: s\r\n\r\n", false},
+		{"cut before the line end", "Newsgroups: e2e.test,e2e.other", "\r\nSubject: s\r\n\r\n", false},
+		{"the headers end at the limit", "Newsgroups: e2e.test,e2e.other\r\n", "", false},
+		{"whole list", "Newsgroups: e2e.test,e2e.other\r\nS", "ubject: s\r\n\r\n", true},
 	} {
 		start := "Path: x\r\nX-Pad: "
 		pad := strings.Repeat("a", read-len(start)-len("\r\n")-len(c.before))
 		head := filepath.Join(dir, "headers")
-		if err := os.WriteFile(head, []byte(start+pad+"\r\n"+c.before+c.after+"\r\n"), 0o644); err != nil {
+		if err := os.WriteFile(head, []byte(start+pad+"\r\n"+c.before+c.after), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		cat := "#!/bin/sh\ntrap '' PIPE\ncat '" + head + "' 2>/dev/null\nexit 0\n"

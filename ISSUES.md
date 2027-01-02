@@ -4157,7 +4157,7 @@ Fixed (this PR): the names are compared with the literal hierarchy. Not changed:
 Fixed (this PR): a line with nothing after the colon is read with its folded lines; a full buffer with nothing read after the header is an error that asks for `-n`. Not changed: a `dreadart` that is still writing when `dcanlock` closes the pipe ends by SIGPIPE, and `-n` is asked for, also when the list was whole. Test: `TestDcanlockCancelNewsgroups`.
 
 ### D-806 uninstall removes a changed .new script
-`install-portable.sh`, uninstall (`:876` at main 8e433b17) removed `adm/<script>.new` without looking at it, so one with changes of the admin was lost without a word. The installer otherwise leaves such a file and names it (D-790). Who: an admin who runs `uninstall`. Effort: S. Found by reading.
+`install-portable.sh`, uninstall (`:876` at main 8e433b17) removed `adm/<script>.new` without looking at it, so one with changes of the admin was lost without a word. An install leaves a changed `.new` and names it when the script itself is unchanged or missing (D-790); when the script has changes too, it writes the new version over the `.new`. Who: an admin who runs `uninstall`. Effort: S. Found by reading.
 Fixed (this PR): the `.new` is removed only when it is a file with the content of the script of this release. Else, also when it is a symbolic link, it stays and a NOTE names it. Test: `TestUninstallKeepsChangedNewScript`.
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
