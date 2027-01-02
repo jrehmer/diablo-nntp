@@ -3270,12 +3270,14 @@ EnterGroup(const char *groupName, artno_t begNo, artno_t endNo, int lmts, int ct
  * group.  So a group whose over file at its ITER names it takes no higher
  * iteration, and the file is not its: it is one of a removed group with the
  * same hash, unless the over file of iteration iter names the group or does
- * not tell whose it is (D-323).
+ * not tell whose it is (D-323).  Before that answer the active file is
+ * looked at again: a group made since has its record before its files.
  */
 static int
 currentIter(char *Hash, int iter, const char *dirPath)
 {
     Group *group;
+    int settled = 0;
     hash_t hv = hhash(Hash);
 
     for (group = GHash[hv.h1 & GHMASK]; group; group = group->gr_Next) {
@@ -3292,9 +3294,11 @@ currentIter(char *Hash, int iter, const char *dirPath)
 	    if (cur <= iter && (OverFileOwner(group, cur, dirPath) != 1 ||
 				OverFileOwner(group, iter, dirPath) != 0))
 		return(1);
+	    if (cur <= iter)
+		settled = 1;
 	}
     }
-    return(0);
+    return(settled && rescanActive() > 0 && currentIter(Hash, iter, dirPath));
 }
 
 /*

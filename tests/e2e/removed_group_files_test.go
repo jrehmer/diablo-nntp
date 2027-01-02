@@ -214,3 +214,101 @@ func TestRemovedGroupFilesKept(t *testing.T) {
 		}
 	}
 }
+
+// runAtOpenSource runs the shell command RUN_CMD once, just before the process opens a file with
+// the name RUN_AT (without its directory) for the first time.
+const runAtOpenSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int
+open_run(const char *real, const char *path, int flags, mode_t mode)
+{
+    static int done;
+    int (*next)(const char *, int, ...) = (int (*)(const char *, int, ...))dlsym(RTLD_NEXT, real);
+    const char *at = getenv("RUN_AT");
+    const char *cmd = getenv("RUN_CMD");
+    const char *name = strrchr(path, '/');
+
+    if (!done && at != NULL && cmd != NULL && strcmp(name ? name + 1 : path, at) == 0) {
+	char *copy = strdup(cmd);
+
+	done = 1;
+	unsetenv("LD_PRELOAD");
+	unsetenv("LD_PRELOAD_64");
+	unsetenv("RUN_AT");
+	if (copy == NULL || system(copy) != 0)
+	    abort();
+	free(copy);
+    }
+    return next(path, flags, mode);
+}
+
+#define RUN(name) \
+int \
+name(const char *path, int flags, ...) \
+{ \
+    mode_t mode = 0; \
+    if (flags & O_CREAT) { \
+	va_list ap; \
+	va_start(ap, flags); \
+	mode = (mode_t)va_arg(ap, int); \
+	va_end(ap); \
+    } \
+    return open_run(#name, path, flags, mode); \
+}
+RUN(open)
+#if defined(__linux__) && !defined(open64)
+RUN(open64)
+#endif
+`
+
+// TestRemovedGroupFilesNewGroup (D-323): a group is made while the program decides about a file
+// with the hash of the group.
+// Setup: the group A with an over file of iteration 0, and a data file of iteration 1 without an
+// over file, as a removed group can leave it. When the program has looked for new groups, and
+// asks for the over file of iteration 1, the group B with the same hash is made and gets this over
+// file, as dreaderd does it at the first article, before ITER is written.
+// Expected: `doverctl clean` and `dexpireover -a` see B and keep the data file, which B uses now.
+// **Fails** when the active file is not looked at again before the removal.
+func TestRemovedGroupFilesNewGroup(t *testing.T) {
+	so := preloadShim(t, "runatopen", runAtOpenSource)
+	for _, tool := range removedGroupTools {
+		t.Run(tool.name, func(t *testing.T) {
+			s, home := overSite(t, nil)
+			s.Run(t, "dgrpctl", "newgroup", crcCollideA, "y")
+			dir, hash := groupFiles(t, s, crcCollideA)
+			dir = filepath.Join(home, dir)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			over, data := filepath.Join(dir, "over.0."+hash+".1"), filepath.Join(dir, "data.0."+hash+".1")
+			writeOver(t, filepath.Join(dir, "over.0."+hash), dexpireoverOverFile(crcCollideA))
+			writeOver(t, data, []byte("data of iteration 1"))
+			work := t.TempDir()
+			writeOver(t, filepath.Join(work, "over"), dexpireoverOverFile(crcCollideB))
+			writeOver(t, filepath.Join(work, "run"), []byte("set -e\n'"+filepath.Join(s.Bin, "dgrpctl")+"' newgroup "+crcCollideB+
+				" y\ncp '"+filepath.Join(work, "over")+"' '"+over+"'\n"))
+
+			out, err := runWith(t, s, "", []string{lockFaultEnv(so), "RUN_AT=" + filepath.Base(over),
+				"RUN_CMD=sh '" + filepath.Join(work, "run") + "'"}, tool.name, tool.args...)
+
+			if err != nil {
+				t.Errorf("%s: %v", tool.name, err)
+			}
+			if _, err := os.Stat(over); err != nil {
+				t.Errorf("test setup or removal: %v", err)
+			}
+			if _, err := os.Stat(data); err != nil {
+				t.Errorf("the data file of the new group was removed: %v", err)
+			}
+			if t.Failed() {
+				t.Logf("%s:\n%s", tool.name, out)
+			}
+		})
+	}
+}

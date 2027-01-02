@@ -1629,7 +1629,8 @@ ConvertHash(const char *group, GroupHashType *srcHash, GroupHashType *dstHash, i
      * range, skips a combined clean.  dreaderd goes up from ITER past files
      * that name other groups, finds the files and writes the ITER itself;
      * clean and dexpireover keep files of an iteration at or above the ITER
-     * (IterInProgress(), D-285, D-319).  ITER written first and the files
+     * of a group whose over file at its ITER does not name it
+     * (IterInProgress(), D-285, D-319, D-323).  ITER written first and the files
      * not moved would lose the group instead: with a crc or md5 source a
      * second run looks for its files under the new ITER.  SIGINT, SIGHUP and
      * SIGTERM only set MustExit, which the scan looks at between groups.
@@ -1929,12 +1930,15 @@ FindGroupByName(const char *groupName)
  * group.  So a group whose over file at its ITER names it takes no higher
  * iteration, and the file is not its: it is one of a removed group with the
  * same hash, unless the over file of iteration iter names the group or does
- * not tell whose it is (D-323).  Called in the directory of the file.
+ * not tell whose it is (D-323).  Before that answer the active file is
+ * looked at again: a group made since has its record before its files.
+ * Called in the directory of the file.
  */
 int
 IterInProgress(char *Hash, int iter)
 {
     Group *group;
+    int settled = 0;
     hash_t hv = hhash(Hash);
 
     for (group = GHash[hv.h1 & GHMASK]; group; group = group->gr_Next) {
@@ -1951,9 +1955,11 @@ IterInProgress(char *Hash, int iter)
 	    if (cur <= iter && (!OverFileIsGroups(group, cur) ||
 				!OverFileForeign(group, iter)))
 		return(1);
+	    if (cur <= iter)
+		settled = 1;
 	}
     }
-    return(0);
+    return(settled && RescanActive() && IterInProgress(Hash, iter));
 }
 
 /*
