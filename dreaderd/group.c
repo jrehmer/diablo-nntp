@@ -848,10 +848,13 @@ NNFeedOverview(Connection *conn)
 	    r = WriteOverview(conn, ANABase, group, xref, art, overviewLen, msgid);
 	    art[overviewLen] = endCh;
 	    /*
-	     * This group is done: when descriptors run short, its index and
-	     * data file can be closed for the next ones (OvCacheReclaim()).
+	     * This group is written: its index is given back, so that when
+	     * descriptors run short it and the group's data file can be closed
+	     * for the next ones (OvCacheReclaim()).  Not after an error: the
+	     * next groups would be written with the descriptors that this
+	     * frees, and the article gets 400 all the same.
 	     */
-	    {
+	    if (r == 0) {
 		ArtNumAss *an;
 
 		for (an = ANABase; an; an = an->an_Next) {
@@ -882,7 +885,7 @@ NNFeedOverview(Connection *conn)
 	    ANABase = an->an_Next;
 	    if (large || noIndex)
 		ReturnArticleNo(an, an->an_GroupName);
-	    PutOverInfo(an->an_Ov);	/* not written (400); else NULL */
+	    PutOverInfo(an->an_Ov);	/* not written or skipped; else NULL */
 	    zfree(&conn->co_MemPool, an, sizeof(ArtNumAss));
 	    ++numbered;
 	}

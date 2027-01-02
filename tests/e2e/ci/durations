@@ -1996,6 +1996,7 @@ TestReaderOverviewHeaderCrosspost 4.00
 TestReaderOverviewHeaderSmallCache 1.00
 TestReaderOverviewCrosspostManyGroups 2.00
 TestReaderOverviewCrosspostFewDescriptors 0.50
+TestReaderOverviewCrosspostNoDataFile 2.50
 TestReaderOverviewHeaderCut 0.20
 TestReaderOverviewHeaderReadError 0.70
 TestReaderOverviewHeaderMovedAway 0.20

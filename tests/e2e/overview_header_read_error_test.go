@@ -2,11 +2,17 @@ package e2e
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -594,6 +600,103 @@ func TestReaderOverviewCrosspostFewDescriptors(t *testing.T) {
 	}
 	testkit.WaitFor(t, testkit.Deadline(), "the last group", func() bool { return len(crossOver(t, s, groups[59])) > 0 })
 	for _, g := range groups {
+		if l := crossOver(t, s, g); len(l) != 1 || !strings.Contains(l[0], "\t"+id+"\t") {
+			t.Errorf("%s: %q, want one line, %s", g, l, id)
+		}
+	}
+}
+
+// TestReaderOverviewCrosspostNoDataFile (D-781): as TestReaderOverviewCrosspostFewDescriptors, with
+// a limit of the files that the feed process has open anyway and the 60 indexes: not one data file
+// can be opened. The offer gets 400 and no group has a record. With 100 open files one offer is
+// accepted and each group has the article once. The index of a group whose write failed must stay
+// held for that: given back, its descriptor goes to the next group, which is written although the
+// article gets 400. Linux only: the open files are counted in /proc.
+func TestReaderOverviewCrosspostNoDataFile(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the open files of the feed process are counted in /proc")
+	}
+	st, spool := spoolStore(t)
+	var groups []string
+	for i := range 60 {
+		g := fmt.Sprintf("e2e.g%02d", i)
+		groups = append(groups, g)
+		st.AddGroup(g, "many")
+	}
+	st.AddGroup("e2e.warm", "one article first")
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: append(slices.Clone(groups), "e2e.warm"),
+		Config: map[string]string{"readergrouphash": "hierarchy", "readerovcache": "1"}})
+	s.Proc.Stop()
+	// start runs dreaderd with a limit of n open files and returns a peer connection that has
+	// fed one article, so that the feed process has open what it keeps
+	start := func(n int) *client.Conn {
+		t.Helper()
+		startWithDescriptors(t, s, n)
+		p := s.dialFrom(t, PeerIP)
+		id := msgID(t)
+		p.ExpectCmd(335, "IHAVE %s", id)
+		p.MustSend(client.Stuff(newArticle(id, "e2e.warm", "first", "body")))
+		p.ExpectStatus(235, "IHAVE "+id)
+		return p
+	}
+	records := func(id string) (n int) {
+		t.Helper()
+		c := s.Reader(t)
+		defer c.Close()
+		for _, g := range groups {
+			c.ExpectCmd(211, "GROUP %s", g)
+			if code, _ := c.Cmd("OVER 1-"); code == 224 {
+				n += strings.Count(strings.Join(c.ReadDotLines(), "\n"), "\t"+id+"\t")
+			}
+		}
+		return n
+	}
+
+	p := start(100)
+	m := regexp.MustCompile(`forked feed child process (\d+)`).FindStringSubmatch(s.Proc.Stderr())
+	if m == nil {
+		t.Fatalf("no feed process in:\n%s", s.Proc.Stderr())
+	}
+	pid, _ := strconv.Atoi(m[1])
+	all, _ := openFiles(pid, "")
+	over, _ := openFiles(pid, "/spool/group/e2e/")
+	open := len(all) - len(over) // the overview files are closed for the next group
+	p.Close()
+	s.Proc.Stop()
+
+	p = start(open + len(groups))
+	defer p.Close()
+	id := msgID(t)
+	art := newArticle(id, strings.Join(groups, ","), "many", "body")
+	p.ExpectCmd(335, "IHAVE %s", id)
+	p.MustSend(client.Stuff(art))
+	if code, line, err := p.ReadStatus(); err != nil || line != "400 Error writing data" {
+		t.Fatalf("limit %d: %d %q %v, want 400 Error writing data", open+len(groups), code, line, err)
+	}
+	// each group whose data file fails writes the line again; then the connection is closed
+	for {
+		code, line, err := p.ReadStatus()
+		if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) {
+			break
+		}
+		if err != nil || line != "400 Error writing data" {
+			t.Fatalf("after the 400: %d %q %v, want the connection closed", code, line, err)
+		}
+	}
+	time.Sleep(time.Second) // for the records that are still written
+	if n := records(id); n != 0 {
+		t.Fatalf("after the 400: %d records, want none", n)
+	}
+	// it was a data file that could not be opened, not an index
+	if log := generalLog(s); !strings.Contains(log, "error locking overview data for e2e.g00: ") {
+		t.Errorf("limit %d: no failed data file in the log:\n%s", open+len(groups), log)
+	}
+	s.Proc.Stop()
+
+	startFewDescriptors(t, s)
+	feedReader(t, s, st, groups[0], art)
+	for _, g := range groups {
+		testkit.WaitFor(t, testkit.Deadline(), g, func() bool { return len(crossOver(t, s, g)) > 0 })
 		if l := crossOver(t, s, g); len(l) != 1 || !strings.Contains(l[0], "\t"+id+"\t") {
 			t.Errorf("%s: %q, want one line, %s", g, l, id)
 		}

@@ -451,11 +451,17 @@ func TestReaderFullSlotsDelayedClose(t *testing.T) {
 // connections may wait on descriptors below 75.
 func startFewDescriptors(t *testing.T, s *Site, args ...string) {
 	t.Helper()
+	startWithDescriptors(t, s, 100, args...)
+}
+
+// startWithDescriptors starts the site's dreaderd with a limit of n open files.
+func startWithDescriptors(t *testing.T, s *Site, n int, args ...string) {
+	t.Helper()
 	l := listenOn(t, s)
 	_, port, _ := net.SplitHostPort(s.Addr)
 	s.Proc = startOnListener(t, l, proc.Options{
 		Path: "/bin/sh",
-		Args: append([]string{"-c", `ulimit -n 100 && exec "$0" "$@"`, filepath.Join(s.Bin, "dreaderd"),
+		Args: append([]string{"-c", fmt.Sprintf(`ulimit -n %d && exec "$0" "$@"`, n), filepath.Join(s.Bin, "dreaderd"),
 			"-d", "-p", PathHost, "-h", PathHost, "-P", "[127.0.0.1]:" + port, "-b", listenFDArg}, args...),
 		Env: s.Env,
 		Dir: s.Dir,
