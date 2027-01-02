@@ -28,6 +28,7 @@ Prototype int StoreErrorReply(Connection *conn);
 Prototype int GroupBounds(Connection *conn, const char *group, artno_t *pbeg, artno_t *pend);
 Prototype void SetGroup(Connection *conn, const char *group, artno_t artBeg, artno_t artEnd, int empty);
 Prototype int ArtNoWindow(const char *group, artno_t *pbeg, artno_t *pend);
+Prototype int NoGroupReply(Connection *conn);
 Prototype const char *ArtDeniedReply(const Connection *conn);
 Prototype int ArtAccessCheckNeeded(const Connection *conn);
 Prototype const char *ArtAccessDenied(const Connection *conn, const char *hdr, int len, int complete);
@@ -541,6 +542,35 @@ SelectGroup(Connection *conn, const char *group)
 }
 
 /*
+ * NoGroupReply() - no group is selected, or the one that was has been removed
+ *		    since (no record in the active file): answer 412 and
+ *		    return 1.  For each command that needs the group.
+ *		    RFC 3977 wants 412 for an invalid group and does not say
+ *		    what a removed one is (D-683).  It is no longer selected
+ *		    then: a new group of that name has other articles under
+ *		    these numbers.
+ *		    The lookup keeps the record it found, so ArtNoWindow()
+ *		    after it does not search again.
+ */
+int
+NoGroupReply(Connection *conn)
+{
+    int recLen;
+
+    if (conn->co_GroupName != NULL) {
+	if (KPDBReadRecord(KDBActive, conn->co_GroupName, 0, &recLen) != NULL)
+	    return(0);
+	GroupStats(conn);
+	zfreeStr(&conn->co_MemPool, &conn->co_GroupName);
+	/* as before the first GROUP: badRange() looks at the numbers too */
+	conn->co_ArtNo = conn->co_ArtBeg = conn->co_ArtEnd = 0;
+    }
+    MBLogPrintf(conn, &conn->co_TMBuf, "412 No newsgroup selected\r\n");
+    NNCommand(conn);
+    return(1);
+}
+
+/*
  * NoCurrentArticle() - the selected group has no current article (it is
  *			empty, or the current number is outside it): RFC 3977
  *			answers 420 then.  A number above the range of GROUP
@@ -664,11 +694,8 @@ NNTPLast(Connection *conn, char **pptr)
 	NNCommand(conn);
 	return;
     }
-    if (conn->co_GroupName == NULL) {
-	MBLogPrintf(conn, &conn->co_TMBuf, "412 No newsgroup selected\r\n");
-	NNCommand(conn);
+    if (NoGroupReply(conn))
 	return;
-    }
     if (NoCurrentArticle(conn)) {
 	if (StoreErrorReply(conn))
 	    return;
@@ -740,11 +767,8 @@ NNTPNext(Connection *conn, char **pptr)
 	NNCommand(conn);
 	return;
     }
-    if (conn->co_GroupName == NULL) {
-	MBLogPrintf(conn, &conn->co_TMBuf, "412 No newsgroup selected\r\n");
-	NNCommand(conn);
+    if (NoGroupReply(conn))
 	return;
-    }
     if (NoCurrentArticle(conn)) {
 	if (StoreErrorReply(conn))
 	    return;
@@ -814,19 +838,13 @@ NNArticleRetrieve(Connection *conn, const char *artid, const char *artopts, int 
      * 9223372036854775807 is no number and gets the 501 below (D-344)
      */
     if (conn->co_Auth.dr_ReaderDef->rd_RequireGroupCmd &&
-		conn->co_GroupName == NULL &&
 		!(artid != NULL && artid[0] != '<' && IsArticleNumber(artid) &&
-		  artno_parse(artid, NULL, &tooBig) < 0)) {
-	MBLogPrintf(conn, &conn->co_TMBuf, "412 Not in a newsgroup\r\n");
-	NNCommand(conn);
+		  artno_parse(artid, NULL, &tooBig) < 0) &&
+		NoGroupReply(conn))
 	return;
-    }
     if (artid == NULL) {
-	if (conn->co_GroupName == NULL) {
-	    MBLogPrintf(conn, &conn->co_TMBuf, "412 Not in a newsgroup\r\n");
-	    NNCommand(conn);
+	if (NoGroupReply(conn))
 	    return;
-	}
 	if (NoCurrentArticle(conn)) {
 	    if (StoreErrorReply(conn))
 		return;
@@ -848,11 +866,8 @@ NNArticleRetrieve(Connection *conn, const char *artid, const char *artopts, int 
 	    NNCommand(conn);
 	    return;
 	}
-	if (conn->co_GroupName == NULL) {
-	    MBLogPrintf(conn, &conn->co_TMBuf, "412 Not in a newsgroup\r\n");
-	    NNCommand(conn);
+	if (NoGroupReply(conn))
 	    return;
-	}
 	NNArticleRetrieveByArtNo(conn, artno_input(conn->co_ArtBeg, conn->co_ArtEnd, artNo, conn->co_Numbering), 0);
     } else {
 	artid = MsgId(artid, NULL);

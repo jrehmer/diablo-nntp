@@ -457,6 +457,7 @@ TestDgrpctlArgsStartingWithC 0.60
 TestDgrpctlCheckgroupsCommandsQuoted 1.65
 TestDgrpctlCheckgroupsLongDescriptionStable 0.01
 TestDgrpctlCheckgroupsNameAlone 0.03
+TestDgrpctlCheckgroupsWildcardName 0.03
 TestDgrpctlCheckgroupsPrintsAfterUnlock 0.56
 TestDgrpctlGroupinfoLongDescription 0.01
 TestDgrpctlGroupinfoTimes 0.01
@@ -1185,6 +1186,9 @@ TestNulTakethisFraming 0.12
 TestOfflineOverviewSQLite 8.00
 TestReaderLimitsVserverReload 0.11
 TestReaderLimitsVserversWithoutInterface 0.11
+TestReaderRemovedGroup 0.21
+TestReaderRemovedGroupRequireGroup 0.05
+TestReaderRemovedGroupWindow 0.05
 TestReaderRemovedReaderdef 0.15
 TestReaderRemovedReaderdefTimeout 13.00
 TestReaderRemovedReaderdefVserver 0.10
@@ -1619,6 +1623,7 @@ TestReaderRateLimitRangeHighRate 0.57
 TestReaderRateLimitTaxCountsFeed 3.93
 TestReaderReadErrorLogged 0.20
 TestReaderReadsGzipData 0.14
+TestReaderEmptyGroupReplies 0.05
 TestReaderRefusedGroupPostsMemory 1.65
 TestReaderRepeatedGroupNotActive 0.06
 TestReaderRepeatedGroupOneNumber 0.09
@@ -1630,9 +1635,14 @@ TestReaderSessionTimeoutFeedNotReadingClosed 79.33
 TestReaderSessionTimeoutListWhole 7.02
 TestReaderSessionTimeoutQueuedReply 7.50
 TestReaderSessionTimeoutSpoolArticleWhole 4.97
+TestReaderSpoolAlwaysClosesSilently 21.00
+TestReaderSpoolClosesAfterWhereis 26.00
 TestReaderSpoolClosesEachTime 40.00
 TestReaderSpoolClosesInsideLine 8.00
 TestReaderSpoolClosesNumberedArticle 6.00
+TestReaderSpoolClosesSilentlyOtherGoes 30.00
+TestReaderSpoolClosesSilentlyOtherGoesEachTime 47.00
+TestReaderSpoolClosesSilentlyThenAnswer 20.00
 TestReaderSpoolClosesWithoutReply 17.00
 TestReaderSpoolLineTooLong 12.00
 TestReaderStatusActFeedApart 0.07
@@ -2079,3 +2089,5 @@ TestUnconfirmedNameNotLogged 0.13
 TestFeederNoSpoolDirectory 4.20
 TestOverviewToolsNoIndexCreate 0.09
 TestOverviewToolsRootThenFeed 0.08
+TestFeederFoldedDate 0.60
+TestReaderStartControlSocket 0.60

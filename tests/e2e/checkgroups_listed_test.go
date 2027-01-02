@@ -107,3 +107,23 @@ func TestDgrpctlCheckgroupsNameAlone(t *testing.T) {
 		t.Errorf("want e2e.new made, e2e.gone deleted and no group from the two boundary lines:\n%s", out)
 	}
 }
+
+// TestDgrpctlCheckgroupsWildcardName (D-804): a list for dgrpctl checkgroups that begins with a line
+// of text whose first word is "*.test". Only groups of the hierarchy of the first listed name can be
+// deleted, here none, as no other name begins with "*.": with exec every group stays, without it no
+// rmgroup command is printed. **Fails** without the fix: "*.*" matched each name with a dot.
+func TestDgrpctlCheckgroupsWildcardName(t *testing.T) {
+	groups := []string{"e2e.test", "e2e.more", "misc.test"}
+	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Groups: groups, NoStart: true})
+	s.WriteFile(t, "checkgroups", "*.test groups, as of January\ne2e.test\tTest.\n")
+	cg := s.Dir + "/checkgroups"
+	if out := s.Run(t, "dgrpctl", "checkgroups", cg); strings.Contains(out, "rmgroup") {
+		t.Errorf("dgrpctl checkgroups wants to remove groups:\n%s", out)
+	}
+	out := s.Run(t, "dgrpctl", "checkgroups", "exec", cg)
+	for _, g := range groups {
+		if kpFields(t, s, g) == nil {
+			t.Errorf("%s was deleted:\n%s", g, out)
+		}
+	}
+}
