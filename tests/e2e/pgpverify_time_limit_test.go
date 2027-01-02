@@ -156,7 +156,7 @@ func TestPgpverifyTimeLimit(t *testing.T) {
 			pgpvWant(t, s, cgDone(t, s), false, tc.log)
 
 			head, _ := splitArticle(art)
-			want := fmt.Sprintf("pgpverify did not end within 30 seconds and was ended: %s (%s) is not verified", headerValue(head, "Message-ID"), tc.command)
+			want := fmt.Sprintf("pgpverify did not end within 30 seconds and was ended: %s (Control: %s) is not verified", headerValue(head, "Message-ID"), tc.command)
 			if !logWithin(s, 5*time.Second, want) {
 				t.Errorf("general log without %q:\n%s", want, generalLog(s))
 			}

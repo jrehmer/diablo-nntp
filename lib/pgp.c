@@ -233,6 +233,7 @@ static void sigAlrmPgp(int sigNo);
 
 static volatile pid_t PgpPid;			/* pgpverify, and its process group */
 static volatile sig_atomic_t PgpTimedOut;	/* the time limit was reached */
+static volatile sig_atomic_t PgpSignal;		/* what sigAlrmPgp() sends next */
 
 const char *
 PGPVerify(Control *ctl, const char *art, int artLen)
@@ -395,6 +396,7 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
 
 	PgpPid = pid;
 	PgpTimedOut = 0;
+	PgpSignal = SIGTERM;
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = sigAlrmPgp;
 	sa.sa_flags = SA_RESTART;
@@ -448,7 +450,13 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
 		int status = 0;
 		int waited;
 
-		/* pgpverify has ended: end what it started and ignored SIGTERM */
+		/*
+		 * pgpverify ends now, or has ended.  What it started can
+		 * ignore SIGTERM, and there is no second signal once pgpverify
+		 * is waited for: from here on it is SIGKILL.  The group is
+		 * sure to be ours until then.
+		 */
+		PgpSignal = SIGKILL;
 		if (PgpTimedOut)
 		    kill(-pid, SIGKILL);
 		waited = WaitChild(pid, &status);
@@ -462,11 +470,11 @@ PGPSigner(const char *art, int artLen, char *signer, int signerSize, int *pcanno
 
 		    if (CanLockFindHeader(art, artLen, "Message-ID", id, sizeof(id)) <= 0)
 			snprintf(id, sizeof(id), "(no Message-ID)");
-		    /* none when a Supersedes: header is carried out */
+		    /* an article with only a Supersedes: header has none */
 		    if (CanLockFindHeader(art, artLen, "Control", what, sizeof(what)) <= 0)
-			snprintf(what, sizeof(what), "control message");
+			snprintf(what, sizeof(what), "not shown");
 		    logit(LOG_ERR, "pgpverify did not end within %d seconds and was ended: "
-			"%s (%s) is not verified", PGP_TIMEOUT, id + strspn(id, " \t"),
+			"%s (Control: %s) is not verified", PGP_TIMEOUT, id + strspn(id, " \t"),
 			what + strspn(what, " \t"));
 		    badCmd = "pgp verification program took too long, ended\n";
 		} else if (waited < 0) {
@@ -529,7 +537,8 @@ sigAlrmPgp(int sigNo)
 {
     int e = errno;
 
-    kill(-PgpPid, PgpTimedOut ? SIGKILL : SIGTERM);
+    kill(-PgpPid, PgpSignal);
+    PgpSignal = SIGKILL;
     PgpTimedOut = 1;
     alarm(PGP_KILLWAIT);
     errno = e;
