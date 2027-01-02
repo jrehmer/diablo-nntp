@@ -47,7 +47,7 @@ func TestOverviewToolsNoIndexCreate(t *testing.T) {
 			before := groupTree(t, s)
 
 			out, err := runWith(t, s, "e2e.empty.one:1\ne2e.test:1\n", nil, "dcancel", "-r")
-			if err != nil || !strings.Contains(out, "Unable to cancel 1 in e2e.empty.one") ||
+			if err != nil || !strings.Contains(out, "Unable to cancel 1 in e2e.empty.one\n") ||
 				!strings.Contains(out, "1 in e2e.test cancelled\n") {
 				t.Errorf("dcancel -r (err %v), want exit 0, \"Unable to cancel 1 in e2e.empty.one\" and \"1 in e2e.test cancelled\":\n%s", err, out)
 			}

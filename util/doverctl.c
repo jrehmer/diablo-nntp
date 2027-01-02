@@ -1918,8 +1918,8 @@ FindGroupByName(const char *groupName)
  * IterInProgress() - the file of iteration iter for Hash belongs to no group
  * in the table, but a group we know by Hash may be taking it right now.  A
  * group whose hash is already used by another gets the next iteration: the
- * writer (dreaderd, dcancel, dgrpctl) creates the files of iteration n and
- * writes ITER=n into dactive.kp only afterwards, so a file of the group's
+ * writer (dreaderd) creates the files of iteration n and writes ITER=n into
+ * dactive.kp only afterwards, so a file of the group's
  * current iteration or a higher one can be that group's, and an append count
  * that has not changed yet does not show it.  Files of a lower iteration
  * than the group has now stay stale (a group removed and created again).
