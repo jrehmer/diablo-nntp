@@ -34,13 +34,15 @@ func raisedSizeFiles(t *testing.T, home string) map[string]string {
 }
 
 // TestDexpireoverRaisedFileSizeOldGz (D-758): after "e" (articles per data file) is raised,
-// `dexpireover -a -R -z` removes the old compressed files that a new data file replaces.
+// `dexpireover -a -R -z` removes the old compressed file that a new data file replaces.
 // Input: 40 articles in each group, dexpire.ctl "*:x30:e4:F0:Z0", `dexpireover -z` compresses the
-// files from 0 to 36. Then NB is set to 22 and e to 16: the first new file starts at 16, below the
-// old file of 20 where the removal began. Then `-a -R -z` and `-z`.
-// Expected: both exit 0 without "Unable to compress", OVER 22-40 gives the rows of before after
-// each of them, and where the group is rewritten only the compressed files from 16 and from 32 are
-// left. e2e.x and e2e.x.gz share a directory with "hierarchy" and are not rewritten (D-325); with
+// files from 0 to 36 (the files of e2e.x.gz stay plain: their names end in ".gz" already). Then NB
+// is set to 30 and e to 16: the first new file starts at 16, below the old file of 28 where the
+// removal began. Then `-a -R -z -d2` and `-z`.
+// Expected: both exit 0 without "Unable to compress", OVER 30-40 gives the rows of before after
+// each of them, and where the group is rewritten only the data files from 16 and from 32 are left,
+// compressed but for e2e.x.gz. The rewrite removes no file from 20 or from 24: the scan removes
+// those. e2e.x and e2e.x.gz share a directory with "hierarchy" and are not rewritten (D-325); with
 // "hierarchy-full" both are.
 // Fails before the fix: "Unable to compress" and exit status 1 in every case that is rewritten.
 func TestDexpireoverRaisedFileSizeOldGz(t *testing.T) {
@@ -74,8 +76,11 @@ func TestDexpireoverRaisedFileSizeOldGz(t *testing.T) {
 			s.Proc.Stop()
 
 			home := strings.TrimSpace(s.Run(t, "dpath", "group"))
-			var want []string
+			var want, between []string
 			for name, from := range raisedSizeFiles(t, home) {
+				if from == "20" || from == "24" {
+					between = append(between, name)
+				}
 				if from == "16" || from == "32" {
 					// -z takes the files of e2e.x.gz for compressed ones already
 					if !strings.HasSuffix(name, ".gz") {
@@ -90,21 +95,34 @@ func TestDexpireoverRaisedFileSizeOldGz(t *testing.T) {
 			}
 			expireOver(t, s, "-z", "-v")
 			for _, g := range tc.groups {
-				s.Run(t, "dgrpctl", "adjust", g, "NB", "=22")
+				s.Run(t, "dgrpctl", "adjust", g, "NB", "=30")
 			}
 			s.WriteFile(t, "dexpire.ctl", "*:x30:e16:F0:Z0\n")
 
-			for _, args := range [][]string{{"-a", "-R", "-z", "-v"}, {"-z", "-v"}} {
-				if out := expireOver(t, s, args...); strings.Contains(out, "Unable to compress") {
+			for _, args := range [][]string{{"-a", "-R", "-z", "-v", "-d2"}, {"-z", "-v"}} {
+				out := expireOver(t, s, args...)
+				if strings.Contains(out, "Unable to compress") {
 					t.Errorf("dexpireover %q reports \"Unable to compress\"", args)
+				}
+				if args[0] == "-a" {
+					for _, g := range tc.groups {
+						if !tc.rewritten && !strings.Contains(out, gpLine(g)) {
+							t.Errorf("no %q", gpLine(g))
+						}
+					}
+					for _, name := range between {
+						if strings.Contains(out, "Remove: "+name+"\n") {
+							t.Errorf("the rewrite removes %s", name)
+						}
+					}
 				}
 				restartReader(t, s)
 				c := s.Reader(t)
 				for _, g := range tc.groups {
 					c.ExpectCmd(211, "GROUP %s", g)
-					c.ExpectCmd(224, "OVER 22-40")
-					if got := c.ReadDotLines(); !slices.Equal(got, rows[g][21:]) {
-						t.Errorf("after dexpireover %q, OVER 22-40 of %s:\nbefore %q\nafter  %q", args, g, rows[g][21:], got)
+					c.ExpectCmd(224, "OVER 30-40")
+					if got := c.ReadDotLines(); !slices.Equal(got, rows[g][29:]) {
+						t.Errorf("after dexpireover %q, OVER 30-40 of %s:\nbefore %q\nafter  %q", args, g, rows[g][29:], got)
 					}
 				}
 				c.ExpectCmd(205, "QUIT")
