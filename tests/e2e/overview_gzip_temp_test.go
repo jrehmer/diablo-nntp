@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -35,8 +36,8 @@ func TestCompressedOverviewFullTempKeepsReader(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// the site must stay visible under the new /tmp
-			// one letter: this TMPDIR adds to the build path, and shortDir limits its length
-			base, err := os.MkdirTemp(filepath.Dir(bin(t)), "g")
+			// no prefix: this TMPDIR adds to the build path, and shortDir limits its length
+			base, err := os.MkdirTemp(filepath.Dir(bin(t)), "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -45,6 +46,10 @@ func TestCompressedOverviewFullTempKeepsReader(t *testing.T) {
 					t.Errorf("remove compressed overview temporary root: %v", err)
 				}
 			})
+			// the same limit as in shortDir, which could only say "set a shorter TMPDIR"
+			if most := len(syscall.RawSockaddrUnix{}.Path) - 1 - len(longestSocket); len(base) > most {
+				t.Fatalf("%s, made beside the build %s, has %d octets, at most %d are possible for the sockets of a test site: build in a shorter path", base, bin(t), len(base), most)
+			}
 			t.Setenv("TMPDIR", base)
 			st, spool := spoolStore(t)
 			// readercrash: the handler sees which signal it was (blocked while its handler runs) and
