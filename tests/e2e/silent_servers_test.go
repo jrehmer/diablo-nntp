@@ -200,8 +200,15 @@ func TestPostServerNeverAnswersIhave(t *testing.T) {
 // one post. From the fifth close on the post waits at another server, which is busy with the post
 // of another client and goes away with both, so the post starts over and the first server gets it
 // again. The tenth close is the end: the client has its 441 then, although the other server is in
-// service and could take the post once more. As TestReaderSpoolClosesSilentlyOtherGoesEachTime.
+// service and could take the post once more, also when the first server closes inside its reply
+// that time, for the first time. As TestReaderSpoolClosesSilentlyOtherGoesEachTime.
 func TestPostServerClosesOtherGoesEachTime(t *testing.T) {
+	t.Run("no reply", func(t *testing.T) { t.Parallel(); postOtherGoesEachTime(t, "") })
+	t.Run("the last one is cut", func(t *testing.T) { t.Parallel(); postOtherGoesEachTime(t, "33") })
+}
+
+// postOtherGoesEachTime: last is what the first server sends before the tenth close.
+func postOtherGoesEachTime(t *testing.T, last string) {
 	const most = 10 // endedMax in postNoAnswer()
 	id := msgID(t)
 	var site atomic.Pointer[Site]
@@ -249,8 +256,12 @@ func TestPostServerClosesOtherGoesEachTime(t *testing.T) {
 		if msgid != id {
 			return takePost(c)
 		}
-		if asked.Add(1) >= silentTries {
+		n := asked.Add(1)
+		if n >= silentTries {
 			until(busy.Load)
+		}
+		if n == most {
+			_, _ = c.Raw().Write([]byte(last))
 		}
 		return false
 	})
@@ -295,6 +306,8 @@ func TestPostServerClosesOtherGoesEachTime(t *testing.T) {
 	}
 	statusIn(t, c, 20*time.Second, 441, "POST")
 	c.ExpectCmd(111, "DATE")
+	c.ExpectCmd(205, "QUIT")
+	waitPostfail(t, s, 1)
 	if n, m := asked.Load(), others.Load(); n != most || m != 0 {
 		t.Errorf("the post was offered %d times to the first server and %d times to the other one, want %d and 0", n, m, most)
 	}

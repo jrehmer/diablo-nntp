@@ -1615,9 +1615,8 @@ NNPostResponse1(Connection *conn)
      * that got no answer before (postNoAnswer()) counts as the first time.
      */
     cut = (len > 0 && conn->co_RMBuf.mh_NoNL);
-    if (cut && conn->co_SReq->sr_Ended++ == 0) {
-	forgetServerAddr(conn);		/* begin with the first address */
-	NNServerTerminate(conn);
+    if (cut && conn->co_SReq->sr_Ended == 0) {
+	postNoAnswer(conn, 0);		/* counts it, for endedMax too */
 	return;
     }
     if (len > 0) {
