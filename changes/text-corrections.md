@@ -1,1 +1,1 @@
-- `dexpire(8)` says which file systems `dexpire` counts as sharing their free space, and gives the whole commands to run after a history it could not read or write. `samples/dcontrol.ctl` says that a `doit` line whose sender pattern begins with `-` matches nothing.
+- `dexpire(8)` says which file systems `dexpire` counts as sharing their free space, and gives the whole commands to run after a history it could not read or write. `samples/dcontrol.ctl` says to write `_` or `?` for a `-` that begins a sender address in a `doit` line.
