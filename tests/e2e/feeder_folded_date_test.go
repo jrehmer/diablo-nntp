@@ -5,7 +5,6 @@ package e2e
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-while/nntp-testkit/client"
 )
@@ -16,13 +15,12 @@ import (
 // before, so a continuation line cannot make it unreadable.
 func TestFeederFoldedDate(t *testing.T) {
 	now, old := ageAgo(0), ageAgo(30*ageDay)
-	// 10 minutes inside the limit of 14 days; midnight of that day is mostly outside.
-	edge := ageAgo(14*ageDay - 10*time.Minute)
+	edge := ageEdge(14 * ageDay)
 	fri := now[:4] // the weekday with its comma: no date
 	fold := func(date string, at int) string { return date[:at] + "\r\n " + date[at:] }
-	for _, strict := range []string{"no", "yes"} {
+	for strict, unreadable := range map[string]int{"no": 235, "yes": 437} {
 		t.Run("strictdate "+strict, func(t *testing.T) {
-			s := NewSite(t, SiteOptions{Config: map[string]string{"remember": "14", "strictdate": strict}})
+			s := NewSite(t, SiteOptions{Env: []string{"TZ=UTC0"}, Config: map[string]string{"remember": "14", "strictdate": strict}})
 			p := s.Peer(t)
 			for _, c := range []struct {
 				name, date string
@@ -36,6 +34,10 @@ func TestFeederFoldedDate(t *testing.T) {
 				{"nothing, date and time in a line each", "\r\n " + edge[5:16] + "\r\n " + edge[17:], 235},
 				{"after 60 spaces", fri + "\r\n" + strings.Repeat(" ", 60) + now[5:], 235},
 				{"after 60 tabs", fri + "\r\n" + strings.Repeat("\t", 60) + now[5:], 235},
+				{"weekday and date in a line of 257 bytes", fri + strings.Repeat(" ", 242) + now[5:16] + "\r\n " + now[17:], 235},
+				{"1023 bytes in one line", fri + strings.Repeat(" ", 993) + now[5:], 235},
+				{"a line too long, year at the limit", fri + strings.Repeat(" ", 1010) + now[5:16] + "\r\n " + now[17:], unreadable},
+				{"lines too long together, year at the limit", fri + "\r\n (" + strings.Repeat("x", 1006) + ")" + now[5:16] + "\r\n " + now[17:], unreadable},
 				{"after a long comment", "(" + strings.Repeat("x", 46) + ")\r\n " + now, 235},
 				{"old, weekday, day and the rest", old[:4] + "\r\n " + old[5:7] + "\r\n " + old[8:], 437},
 				{"old, after the colon", "\r\n " + old, 437},

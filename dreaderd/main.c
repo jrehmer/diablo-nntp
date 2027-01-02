@@ -1192,7 +1192,7 @@ main(int ac, char **av)
      */
     {
         struct sockaddr_un soun;
-        char *sockpath;
+        char sockpath[PATH_MAX];	/* logit() uses the buffer of PatRunExpand() too */
 
         bzero(&soun, sizeof(soun));
 
@@ -1203,13 +1203,12 @@ main(int ac, char **av)
         (void)fcntl(ufd, F_SETFD, FD_CLOEXEC);	/* not for a log program */
         soun.sun_family = AF_UNIX;
 
-        sockpath = strdup(PatRunExpand(DReaderSocketPat));	/* logit() uses that buffer too */
+        snprintf(sockpath, sizeof(sockpath), "%s", PatRunExpand(DReaderSocketPat));
         if (strlen(sockpath) >= sizeof(soun.sun_path)) {
             logit(LOG_ERR, "socket path too long: %s", sockpath);
             StartFailed();
         }
         snprintf(soun.sun_path, sizeof(soun.sun_path), "%s", sockpath);
-        free(sockpath);
         remove(soun.sun_path);
         if (bind(ufd, (struct sockaddr *)&soun,
 			offsetof(struct sockaddr_un,

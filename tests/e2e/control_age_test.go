@@ -30,6 +30,12 @@ func ageAgo(d time.Duration) string { return time.Now().Add(-d).UTC().Format(tim
 
 const ageDay = 24 * time.Hour
 
+// ageEdge returns a Date 10 minutes inside limit, in the zone -1200: without its time it is 12 to
+// 36 hours earlier for a server in UTC, and so outside.
+func ageEdge(limit time.Duration) string {
+	return time.Now().Add(10*time.Minute - limit).In(time.FixedZone("", -12*3600)).Format(time.RFC1123Z)
+}
+
 // ageRefused returns the lines of the general log about control messages refused for their Date.
 func ageRefused(s *Site) []string {
 	var out []string
@@ -239,6 +245,7 @@ func TestControlMessageAge(t *testing.T) {
 			st, spool := spoolStore(t)
 			c.config["readercontrolagecheck"] = "on"
 			s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", "control.newgroup"}, Config: c.config,
+				Env:   []string{"TZ=UTC0"},
 				Files: map[string]string{"dcontrol.ctl": "newgroup:*:e2e.*:doit\nnewgroup:*:local.*:log\n"}})
 			if out := s.Run(t, "drcmd", "config", "readercontrolagecheck"); !strings.Contains(out, "readercontrolagecheck: 1") {
 				t.Errorf("drcmd config readercontrolagecheck: %q", out)
@@ -255,7 +262,7 @@ func TestControlMessageAge(t *testing.T) {
 				{"e2e.fold-first-old", "\r\n ", "", ageAgo(c.limit + 6*time.Hour), outside},
 			}
 			// weekday, date and time in a line each: the date alone would be midnight, outside
-			edge := ageAgo(c.limit - 10*time.Minute)
+			edge := ageEdge(c.limit)
 			msgs = append(msgs, struct{ group, before, date, after, why string }{
 				"e2e.fold-parts-inside", edge[:4] + "\r\n ", edge[5:16], "\r\n " + edge[17:], ""})
 			for name, at := range map[string]struct {
@@ -275,7 +282,7 @@ func TestControlMessageAge(t *testing.T) {
 					remember += "\n" + k + " " + c.config[k]
 				}
 			}
-			feeder := NewSite(t, SiteOptions{Config: map[string]string{"remember": remember}}).Peer(t)
+			feeder := NewSite(t, SiteOptions{Env: []string{"TZ=UTC0"}, Config: map[string]string{"remember": remember}}).Peer(t)
 			defer feeder.ExpectCmd(205, "QUIT")
 			var arts [][]string
 			for _, m := range msgs {

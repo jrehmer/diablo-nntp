@@ -3733,7 +3733,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	int ngPiece = 0;	/* the next piece of this line goes on in nglist (D-209) */
 	char npath[MAXLINE];
 	char xrefdata[MAXLINE];
-	char dateBuf[256];	/* and date[] for CtlDateBad(), dreaderd/control.c */
+	char dateBuf[1024];	/* and date[] for CtlDateBad(), dreaderd/control.c */
 	char subject[80];
 	/*
 	 * the posting host for the spam filter: a host name of up to 255
@@ -4335,8 +4335,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 			   strncasecmp(p, "Date:", 5) == 0) {
 		    hdrDate++;
 		    if (DOpts.FeederMaxAcceptAge > 0) {
-		    	diablo_strlcpynl(dateBuf, p + 5, bytes - 5 - aflen, sizeof(dateBuf));
-			dateFolded = 1;
+			dateFolded = DateFirst(dateBuf, sizeof(dateBuf),
+						p + 5, bytes - 5 - aflen);
 		    }
 		} else if (hch == 'n' &&
 			   bytes >= 18 && 
