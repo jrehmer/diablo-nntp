@@ -186,6 +186,17 @@ func TestInstallNamesLeftNewScript(t *testing.T) {
 		t.Errorf("with a changed script:\n%s", out)
 	}
 	same(left, rot)
+
+	// A live installation, by root: the same note.
+	t.Run("live", func(t *testing.T) {
+		s := newOwnedSite(t, false)
+		left := filepath.Join(s.home, "adm", "rot.new")
+		write(left, old)
+		s.want("install", 0, "NOTE: "+left+" is left from an earlier installation")
+		if got, err := os.ReadFile(left); err != nil || !bytes.Equal(got, old) {
+			t.Errorf("%s was changed (%v): %q", left, err, got)
+		}
+	})
 }
 
 // TestInstallConvertsConfigSymlinks: an earlier install's symlink /news/dnewsfeeds ->
