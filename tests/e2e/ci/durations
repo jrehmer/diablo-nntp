@@ -415,6 +415,7 @@ TestDexpireoverHierarchyGzOneReadingCovers 0.15
 TestDexpireoverHierarchyGzWild 0.10
 TestDexpireoverHierarchyIter 0.05
 TestDexpireOverListUnwritable 12.04
+TestDexpireListError 24.10
 TestDexpireoverDryRunKeepsList 0.05
 TestDexpireoverLockTimeoutKept 1.02
 TestDexpireoverMaintenanceWait 1.12
