@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -212,14 +213,16 @@ func TestDicmdDumphistPause(t *testing.T) {
 
 // TestDicmdGoEndsWaitingPause: two "dicmd pause" wait for a running dumphist (D-754). The first
 // "dicmd go" leaves the counter at 1, and both wait on. The second brings it to 0: both return,
-// with a 400 line and exit status 1, as the pause was never in place. The next pause works.
+// with a 400 line and exit status 1, as the pause was never in place. A rebuild of the host cache
+// that began meanwhile holds copies of their connections: diablo.hosts is a named pipe, so that
+// rebuild waits until the test opens the other end. The next pause works.
 func TestDicmdGoEndsWaitingPause(t *testing.T) {
 	dir := t.TempDir()
 	prog := filepath.Join(dir, "dump")
 	started := filepath.Join(dir, "started")
 	release := filepath.Join(dir, "release")
 	script := "#!/bin/sh\ncd '" + dir + "' || exit 2\n: > started\nn=0\n" +
-		"while [ ! -f release ] && [ $n -lt 60 ]; do sleep 1; n=$((n+1)); done\n"
+		"while [ ! -f release ] && [ $n -lt 120 ]; do sleep 1; n=$((n+1)); done\n"
 	if err := os.WriteFile(prog, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -264,6 +267,23 @@ func TestDicmdGoEndsWaitingPause(t *testing.T) {
 	case <-time.After(1500 * time.Millisecond): // more than one pass of the main loop
 	}
 
+	// diablo looks for a changed diablo.hosts every 10 s
+	hosts := filepath.Join(s.Dir, "diablo.hosts")
+	rebuilds := func() int { return strings.Count(generalLog(s), "Rebuilding host cache") }
+	before := rebuilds()
+	if err := syscall.Mkfifo(hosts, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	endRebuild := func() {
+		f, err := os.OpenFile(hosts, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		_ = os.Remove(hosts)
+		if err == nil {
+			f.Close()
+		}
+	}
+	t.Cleanup(endRebuild)
+	testkit.WaitFor(t, 40*time.Second, "a rebuild of the host cache", func() bool { return rebuilds() > before })
+
 	s.Dicmd(t, "go")
 	for i, c := range []<-chan result{first, second} {
 		want := []string{"200 Pause, count 1.\n", "200 Pause, count 2.\n"}[i] +
@@ -278,6 +298,7 @@ func TestDicmdGoEndsWaitingPause(t *testing.T) {
 			t.Errorf("pause %d still waits 5 s after the go that ended it", i+1)
 		}
 	}
+	endRebuild()
 	if g := s.Peer(t).Greeting; !strings.HasPrefix(g, "200") {
 		t.Errorf("greeting after the last go: %q, want 200, not paused", g)
 	}
