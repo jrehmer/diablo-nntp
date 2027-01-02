@@ -660,6 +660,8 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-771](#d-771-ignoreauthinfo-is-taken-from-an-access-line-that-did-not-apply) | Low | ignoreauthinfo is taken from an access line that did not apply | fixed (this PR) |
 | [D-772](#d-772-430-in-the-middle-of-a-list-when-the-article-goes-away) | Low | 430 in the middle of a list when the article goes away | fixed (this PR) |
 | [D-782](#d-782-dexpire-ends-with-0-when-the-history-cannot-be-read-or-written) | Low | dexpire ends with 0 when the history cannot be read or written | fixed (this PR) |
+| [D-784](#d-784-dsyncgroups-takes-the-next-option-as-the-value-of-an-option) | Medium | dsyncgroups takes the next option as the value of an option | fixed (this PR) |
+| [D-788](#d-788-dgrpctl-listgrouphash-takes-an-unknown-md5-form-for-another-method) | Low | dgrpctl listgrouphash takes an unknown md5 form for another method | fixed (this PR) |
 | [D-789](#d-789-dcancel-uses-an-overview-index-of-a-newer-version) | Low | dcancel uses an overview index of a newer version | fixed (this PR) |
 | [D-790](#d-790-an-older-new-script-stays-beside-the-new-one-without-a-word) | Low | An older .new script stays beside the new one without a word | fixed (this PR) |
 | [D-791](#d-791-dhisexpire-does-not-say-what-to-do-about-a-left-over-dhistorynew) | Low | dhisexpire does not say what to do about a left-over dhistory.new | fixed (this PR) |
@@ -4011,6 +4013,16 @@ Triggering input: a disk or network file system with errors, or a full one where
 Fixed (this PR): exit status 1 in both cases, as Jesse decided, also when only `close()` reports the failed write. `adm/hourly.expire` passes it on. The other cases with status 1 are in dexpire(8); any other problem that dexpire reports and goes on from stays at 0.
 Tests: `TestDexpireHistoryWriteFails`, `TestHistoryBadPage`, `TestAdmHourlyExpireHistoryError`.
 
+### D-784 dsyncgroups takes the next option as the value of an option
+An option of `util/dsyncgroups.c` that takes a value took the next word as it, also when that word was the next option.
+Triggering input: a value left out, for example by an empty variable in a script: `dsyncgroups -G list -D -M -z`. Who: the local admin. Effect: `-z` became the value of `-M`, so the run was no dry run, and groups that are not in the list were deleted.
+Fixed (this PR): after `-B`, `-f`, `-F`, `-G`, `-h`, `-M`, `-p` and `-w` a separate word that begins with "-" is refused with "Missing argument" and status 1, before the active file or a list is read; a value that begins with "-" is written in the same word. `-M` takes one status letter (y, m, n, x or j). `-u` and `-U` still take any word, as a password or a user name may begin with "-"; `-n` and `-P` checked their value before. Test: `TestDsyncgroupsUnknownOption`.
+
+### D-788 dgrpctl listgrouphash takes an unknown md5 form for another method
+`SetGroupHashMethod()` (`lib/config.c`) sets the method before it has read all of the name, and `dgrpctl listgrouphash` looks at the method only.
+Triggering input: `dgrpctl listgrouphash 'x.*' md5-128`. Who: the local admin. Effect: the names of md5-32 are listed, with status 0; the same with `listgrouphashfile`.
+Fixed (this PR): letters or other text between `md5`, `md5-32` or `md5-64` and the first `:`, `/` or `\`, another number after `md5-`, and a value out of range leave no method, so `dgrpctl` refuses them with status 1. Text directly after a number of `:B`, `/N` or `\N` is still ignored (`md5-32/4x` is `md5-32/4`). `md5`, `md5-32`, `md5-64` and the forms with `:B`, `/N` and `\N` work as before. A name such as `md5x/4`, which `readergrouphash` in diablo.config took for `md5-32/4`, is now refused there too. Test: `TestDgrpctlUnknownOption`.
+
 ### D-789 dcancel uses an overview index of a newer version
 `GetOverInfo()` in `util/dcancel.c` (`:1021`; lines at main 6fc1ba428) logs `Incorrect overview version` for an index with a newer version, takes the lock and does not look at the version again: it goes on. `dreaderd/group.c` refuses such an index, before and after the lock.
 Triggering input: `dcancel -r` for a group whose `over.*` file a program with a newer overview format has written. Who: the local admin; no released version writes a newer format than 4 today. Effect: dcancel writes into an index whose layout it does not know, and one that has only a header is cut and made again in the old format. Crash: none. Shown by a test. Effort: S.
@@ -4028,6 +4040,7 @@ Test: `TestInstallNamesLeftNewScript`.
 Triggering input: `dhisexpire` while the file for the new history is there: after a run that was interrupted, or, once `dhisexpire -u` has made the old history valid again, after a run without `-a`; also when the history itself is named as the new one. Who: the local admin. Effect: every rebuild stops, and the message does not say what to do. Crash: none. Effort: S.
 Fixed (this PR): the message names the file and says to remove it only if it is not the history being expired, no other dhisexpire runs and no other program writes it. dhisexpire(8) says when the file is left, and that after a run without `-a` the old history needs `-u` before it is rebuilt again.
 Tests: `TestDhisexpireNewHistoryLeft`, `TestDhisexpireNoteWithoutA`.
+
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
 `dsyncgroups` reads the local groups first, then the lists of the remote host, and then writes. NE and NX were written with the numbers of the first step (`util/dsyncgroups.c:993` and `:1001` at main d89f4fc52), also with `-NX` and `-XX`, which only go up. Articles that came in meanwhile were hidden from readers for a while, or their numbers were given out twice. A group that was removed meanwhile was made again with a part of its fields.
