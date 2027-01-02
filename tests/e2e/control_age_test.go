@@ -254,6 +254,10 @@ func TestControlMessageAge(t *testing.T) {
 				{"e2e.fold-first-now", "\r\n ", "", ageAgo(0), ""},
 				{"e2e.fold-first-old", "\r\n ", "", ageAgo(c.limit + 6*time.Hour), outside},
 			}
+			// weekday, date and time in a line each: the date alone would be midnight, outside
+			edge := ageAgo(c.limit - 10*time.Minute)
+			msgs = append(msgs, struct{ group, before, date, after, why string }{
+				"e2e.fold-parts-inside", edge[:4] + "\r\n ", edge[5:16], "\r\n " + edge[17:], ""})
 			for name, at := range map[string]struct {
 				age time.Duration
 				why string

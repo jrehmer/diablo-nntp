@@ -322,7 +322,7 @@ ExecuteControl(Connection *conn, const char *ctlMsg, const char *art, int artLen
 	if (DOpts.ReaderControlAgeCheck && SupersedeBy == NULL &&
 	    ((ctl->ct_Flags & CTF_EXECUTE) || strcasecmp(cmd[0], "checkgroups") == 0)
 	) {
-	    char date[64];		/* the size of dateBuf in LoadArticle() */
+	    char date[256];		/* the size of dateBuf in LoadArticle() */
 
 	    if ((badCmd = CtlDateBad(art, artLen, date, sizeof(date))) != NULL) {
 		logit(LOG_NOTICE, "control %s %s refused: %s: %s", cmd[0],
@@ -556,8 +556,8 @@ CtlLogArticle(FILE *fo, const char *art, int artLen)
  * CtlDateBad() - why a control message with this Date is not acted on, or NULL:
  * feedermaxacceptage and strictdate, as the feeder applies them to every
  * article (LoadArticle(), util/diablo.c).  The Date is copied to date as there:
- * without the spaces before it, with the continuation lines that a folded one
- * needs to be read (DateUnfold()), and cut when it is too long.  So both apply
+ * without the spaces before it, with its continuation lines when the first line
+ * alone is no date (DateUnfold()), and cut when it is too long.  So both apply
  * the same rule, each at its own time, to an article with one Date header whose
  * lines fit in one input buffer of the feeder.
  */
@@ -568,6 +568,7 @@ CtlDateBad(const char *art, int artLen, char *date, int dateSize)
     long long dt;
     int i;
     int e;
+    int more = 1;
 
     *date = 0;
     for (i = 0; i < artLen; i = e + 1) {
@@ -578,11 +579,10 @@ CtlDateBad(const char *art, int artLen, char *date, int dateSize)
 	if (e - i >= 5 && strncasecmp(art + i, "Date:", 5) == 0) {
 	    diablo_strlcpynl(date, art + i + 5, e - i - 5, dateSize);
 	    /* the continuation lines of a folded Date, as diablo reads them */
-	    for (i = e + 1; i < artLen && (art[i] == ' ' || art[i] == '\t'); i = e + 1) {
+	    for (i = e + 1; more && i < artLen && (art[i] == ' ' || art[i] == '\t'); i = e + 1) {
 		for (e = i; e < artLen && art[e] != '\n'; ++e)
 		    ;
-		if (!DateUnfold(date, dateSize, art + i, e - i))
-		    break;
+		more = DateUnfold(date, dateSize, art + i, e - i, more);
 	    }
 	    break;
 	}

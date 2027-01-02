@@ -15,7 +15,7 @@ Prototype int AddrConfigFlag(const char *host);
 Prototype char *ConfigGets(char *buf, int size, FILE *fi, int *tooLong);
 Prototype const char *PatSubst(char *buf, size_t size, const char *pat, const char *dir);
 Prototype void diablo_strlcpy(char *d, const char *s, int ssize, int dsize);
-Prototype int DateUnfold(char *d, int dsize, const char *s, int n);
+Prototype int DateUnfold(char *d, int dsize, const char *s, int n, int more);
 Prototype void NormalizeNewsgroups(char *ng);
 Prototype int NewsgroupsSpaceInName(const char *ng);
 Prototype int DistributionAdd(DistScan *ds, char *d, int dsize, const char *s, int n, int how);
@@ -92,20 +92,35 @@ diablo_strlcpynl(char *d, const char *s, int ssize, int dsize)
 
 /*
  * DateUnfold() - add a continuation line of a folded Date: header, n bytes at
- * s, to the value in d, when that can not be read as a date without it.
- * Returns 0 when the value takes no more lines: it is a date, or d is full.
+ * s, to the value in d, which begins with the first line.  more is 1 for the
+ * first continuation line, then what this function returned: 0 when d takes no
+ * more lines.  A first line that is a date counts alone.  Else all lines
+ * count, as the time can be in the last one.  When they do not fit, d gets
+ * empty: a date that is cut could be read as another one.
  */
 int
-DateUnfold(char *d, int dsize, const char *s, int n)
+DateUnfold(char *d, int dsize, const char *s, int n, int more)
 {
     int len = strlen(d);
 
-    if (len >= dsize - 2 || parsedate(d) != (time_t)-1)
+    if (more == 1 && parsedate(d) != (time_t)-1)
 	return(0);
-    if (len)
-	d[len++] = ' ';		/* the fold separates two words */
-    diablo_strlcpynl(d + len, s, n, dsize - len);
-    return(1);
+    while (n > 0 && isspace((unsigned char)*s)) {
+	++s;
+	--n;
+    }
+    while (n > 0 && isspace((unsigned char)s[n - 1]))
+	--n;
+    if (n <= 0)
+	return(2);
+    if (n >= dsize - len - 1) {
+	*d = 0;
+	return(0);
+    }
+    d[len++] = ' ';		/* the fold separates two words */
+    memcpy(d + len, s, n);
+    d[len + n] = 0;
+    return(2);
 }
 
 /*
