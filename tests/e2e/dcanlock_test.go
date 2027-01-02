@@ -446,7 +446,8 @@ func TestDcanlockCancelNewsgroups(t *testing.T) {
 }
 
 // TestDcanlockCancelNewsgroupsSpace (D-638): white space between two names of Newsgroups:,
-// also a fold, separates them, as it does for dreaderd (D-206). The article is in the spool of
+// also a fold, separates them, as it does for dreaderd (D-206), and a CR inside a name is
+// dropped, as dreaderd drops it. The article is in the spool of
 // a feeder, where the dreadart next to dcanlock reads it, and in both groups of a reader. The
 // cancel that dcanlock writes without -n names both groups and removes it from both. Fails
 // before: the two names are joined to one, and the article stays.
@@ -462,9 +463,9 @@ func TestDcanlockCancelNewsgroupsSpace(t *testing.T) {
 		code, _ := c.Cmd("STAT %d", n)
 		return code
 	}
-	// a cancel takes no number in these groups, so the targets are 1, 2, 3, 4
+	// a cancel takes no number in these groups, so the targets are 1, 2, 3, ...
 	for i, list := range []string{"e2e.test e2e.other", "e2e.test\r\n\te2e.other",
-		"e2e.test , e2e.other", "e2e.test,\r\n e2e.other"} {
+		"e2e.test , e2e.other", "e2e.test,\r\n e2e.other", "e2e.te\rst e2e.other"} {
 		n := i + 1
 		mid := msgID(t)
 		art := newArticle(mid, list, "target", "body")

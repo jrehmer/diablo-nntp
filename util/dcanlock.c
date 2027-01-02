@@ -378,6 +378,8 @@ articleGroups(const char *progname, const char *mid, char *buf, int bufLen)
 	if (len == 0)
 	    break;				/* end of the headers */
 	if (len > 11 && strncasecmp(p, "Newsgroups:", 11) == 0) {
+	    const char *s;
+	    char *d;
 	    size_t n;
 
 	    /* the value ends at the first line end that no folded line follows */
@@ -386,9 +388,15 @@ articleGroups(const char *progname, const char *mid, char *buf, int bufLen)
 	    if (e)
 		*e = 0;
 	    /*
-	     * A plain comma list, as dreaderd makes it: white space between
-	     * two names without a comma separates them too (D-206, D-638).
+	     * A plain comma list, as dreaderd makes it: CR and LF are dropped,
+	     * also a CR inside a name, and then white space between two names
+	     * without a comma separates them too (D-206, D-638).
 	     */
+	    for (s = d = p + 11; *s; ++s) {
+		if (*s != '\r' && *s != '\n')
+		    *d++ = *s;
+	    }
+	    *d = 0;
 	    NormalizeNewsgroups(p + 11);
 	    n = strlen(p + 11);
 	    if (n >= (size_t)bufLen)

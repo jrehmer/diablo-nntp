@@ -2925,7 +2925,7 @@ Fixed in #702 with case 1 of D-657, which is the same fault: `-Q` gives the list
 
 ### D-638 dcanlock joins two group names that have only white space between them
 `util/dcanlock.c`, `articleGroups()` (`:371-399` at main 9ba175c8) drops all white space of the `Newsgroups:` value. That is right beside a comma, but `a.x a.y`, which dreaderd files in both groups since D-206, becomes `a.xa.y`. Who: an admin who makes a cancel with `dcanlock` without `-n` for such an article. Effect: the cancel names a group that does not exist and removes nothing. Crash: none, exploit: none. By reading, not run. Effort: S.
-Fixed (this PR): `articleGroups()` gives the value to `NormalizeNewsgroups()`, which makes the comma list that dreaderd makes (D-206). Test: `TestDcanlockCancelNewsgroupsSpace`.
+Fixed (this PR): `articleGroups()` drops CR and LF from the value, as dreaderd does, and gives it to `NormalizeNewsgroups()`, which makes the comma list that dreaderd makes (D-206). Test: `TestDcanlockCancelNewsgroupsSpace`.
 
 ### D-417 A build without libcanlock logs a correct Cancel-Key as not matching
 `dreaderd/control.c` (`:819`; lines at main 44a374d3): in a build without libcanlock, when a cancel's Cancel-Key is checked against its target's Cancel-Lock, a correct key is logged as `refused, Cancel-Key does not match`. Observed on a SmartOS test zone (a build without libcanlock) at f62b41aa. The message points the administrator at the key instead of the build. Main only: Cancel-Lock checking is newer than the 6-CUR-20261024-BWH release.
