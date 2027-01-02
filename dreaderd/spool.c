@@ -107,23 +107,28 @@ spoolReadLine(Connection *conn, char **pptr)
  *		       the last from this server: the request goes to the next
  *		       one or is answered as not found, and NNServerIdle()
  *		       closes the connection.  A connection that closes without
- *		       any reply does not count: the server may be restarted,
- *		       and the request waits for it.
+ *		       any reply has a limit of its own, silentMax: the server
+ *		       may be restarted, and the request waits for it.
  */
 static void
 spoolReplyEnded(Connection *conn, int begun)
 {
+    const int silentMax = 5;		/* a restart closes once or twice */
     ServReq *sreq = conn->co_SReq;
 
     if (begun && !conn->co_RMBuf.mh_RError)	/* a long line: NNServerTerminate() */
 	forgetServerAddr(conn);		/* asked again: at another address first */
-    if (!begun || sreq->sr_CConn == NULL || sreq->sr_SpoolOutput ||
-	    conn->co_RMBuf.mh_RError || sreq->sr_Ended++ == 0) {
+    if (sreq->sr_CConn == NULL || sreq->sr_SpoolOutput || conn->co_RMBuf.mh_RError ||
+	    (begun ? sreq->sr_Ended++ == 0 : ++sreq->sr_Silent < silentMax)) {
 	NNServerTerminate(conn);
 	return;
     }
-    logit(LOG_ERR, "spool server %s: connection closed before the end of the reply to %s, not asked again",
-	conn->co_Desc->d_Id, sreq->sr_MsgId);
+    if (begun)
+	logit(LOG_ERR, "spool server %s: connection closed before the end of the reply to %s, not asked again",
+	    conn->co_Desc->d_Id, sreq->sr_MsgId);
+    else
+	logit(LOG_ERR, "spool server %s: connection closed without a reply to %s (failed try %d), not asked again",
+	    conn->co_Desc->d_Id, sreq->sr_MsgId, sreq->sr_Silent);
     conn->co_Flags |= COF_BROKEN;
     conn->co_ServerArticleMiscErrorCount++;
     MBFree(&sreq->sr_CConn->co_ArtBuf);
