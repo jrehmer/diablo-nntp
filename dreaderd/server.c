@@ -1016,8 +1016,9 @@ cbQueueReqFindThread(void *cbData, void *data)
 	    !HM_CheckForMatch(conn->co_RequestHash, (mid_t)sreq->sr_MsgId))
 	return(0);
 
+    /* int: an article from the future has a negative age, also with a 32-bit time_t */
     if (conn->co_Retention > 0 && sreq->sr_TimeRcvd &&
-	    conn->co_Retention < (time(NULL) - sreq->sr_TimeRcvd))
+	    conn->co_Retention < (int)(time(NULL) - sreq->sr_TimeRcvd))
 	return(0);
 
     /*
