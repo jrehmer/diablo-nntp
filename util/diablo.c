@@ -105,6 +105,7 @@ int SendArticle(const char *data, int fsize, FILE *fo, int doHead, int doBody);
 static int SendWireArticle(const char *art, int size, uint32 artHdrLen, FILE *fo, int doHead, int doBody);
 void ArticleFileInit(void);
 int ArticleFile(History *h, off_t *pbpos);
+int spoolFailPause(void);
 void ArticleFileCloseAll(void);
 void ArticleFileCacheFlush(time_t t);
 void ArticleFileIdle(Buffer *bi);
@@ -525,16 +526,19 @@ static volatile sig_atomic_t SessionExitReq = 0;
 
 /*
  * Articles this session could not write to the spool in a row: the spool
- * file could not be created (a full disk, an I/O error, no descriptors), or
- * writing to the open file failed (the disk filled up since).  Each such
+ * file could not be created (a full or read-only disk, no directory, an I/O
+ * error, no descriptors), or writing to the open file failed (the disk
+ * filled up since).  Each such
  * article is answered try-again; after SPOOL_FAIL_BACKOFF in a row the
  * session answers 400 and ends, so the peer backs off and reconnects later
- * instead of offering one article after another that cannot be stored (each
- * costs a second, in ArticleFile() or LoadArticle()).  A stored article sets
- * the count back to 0.  An article refused for what it is, or one the history
- * could not record, does not change it.
+ * instead of offering one article after another that cannot be stored.  The
+ * session pauses for it at most once in SPOOL_FAIL_PAUSE seconds
+ * (spoolFailPause()): the articles for other disks wait behind it.  A
+ * stored article sets the count back to 0.  An article refused for what it
+ * is, or one the history could not record, does not change it.
  */
 #define SPOOL_FAIL_BACKOFF	10
+#define SPOOL_FAIL_PAUSE	10
 static int SpoolFailRun = 0;
 static volatile sig_atomic_t ReadOnlyNotifyErr = 0;
 static char MasterSockPath[sizeof(((struct sockaddr_un *)0)->sun_path)];
@@ -2489,7 +2493,7 @@ DoSession(int fd, int count)
 	if (SpoolFailRun >= SPOOL_FAIL_BACKOFF) {
 	    logit(LOG_NOTICE, "%s: %d articles in a row could not be written to the spool, asking the peer to back off addr=%s",
 		HName, SpoolFailRun, HAddr);
-	    xfprintf(fo, "400 %s: no space in the spool, try again later\r\n",
+	    xfprintf(fo, "400 %s: cannot write to the spool, try again later\r\n",
 		DOpts.FeederHostName);
 	    fflush(fo);
 	    break;
@@ -4972,7 +4976,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	if (retcode == RCOK && buffer != NULL) {
 	    int rcode;
 	    if ((rcode = berror(buffer)) != 0) {
-		sleep(1);		/* failsafe */
+		(void)spoolFailPause();	/* failsafe */
 		logit(LOG_CRIT, "%s Error writing article file (%s) addr=%s",
 						HName, strerror(rcode), HAddr);
 		DoArtStats(STATS_REJECTED, STATS_REJ_FAILSAFE, size);
@@ -6394,6 +6398,24 @@ ArticleFileCached(const char *path)
     return(-1);
 }
 
+/*
+ * spoolFailPause() - an article could not be written to the spool: wait a
+ *		      second and return 1, or return 0 at once when the
+ *		      last pause is less than SPOOL_FAIL_PAUSE seconds ago.
+ */
+int
+spoolFailPause(void)
+{
+    static time_t last = 0;
+    time_t now = time(NULL);
+
+    if (now >= last && now - last < SPOOL_FAIL_PAUSE)
+	return(0);
+    sleep(1);
+    last = time(NULL);
+    return(1);
+}
+
 int
 ArticleFile(History *h, off_t *pbpos)
 {
@@ -6539,15 +6561,15 @@ ArticleFile(History *h, off_t *pbpos)
 	    goesOn = (noDir || openErr == ENOSPC || openErr == EDQUOT ||
 			openErr == EIO || openErr == EROFS ||
 			openErr == EMFILE || openErr == ENFILE);
-	    logit(LOG_CRIT, "unable to open/create article file %s (%s)%s",
-			path, strerror(openErr), goesOn ? "" : " - aborting");
-	    /*
-	     * The intermediate directory is missing
-	     */
-
-	    sleep(1);
-	    if (goesOn)
+	    if (goesOn) {
+		if (spoolFailPause())
+		    logit(LOG_CRIT, "unable to open/create article file %s (%s)",
+					path, strerror(openErr));
 		break;
+	    }
+	    logit(LOG_CRIT, "unable to open/create article file %s (%s) - aborting",
+			path, strerror(openErr));
+	    sleep(1);
 
 	    /*
 	     * Any other error should not happen, so if it does, abort

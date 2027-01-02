@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestFeederFullDiskTryAgain: when no spool file can be created because the disk is full
@@ -69,7 +70,7 @@ func TestFeederFullDiskTryAgain(t *testing.T) {
 // TestFeederFullDiskBacksOff: after 10 articles in a row whose spool file could not be created
 // (each answered 431), the session answers 400 and ends, so the peer backs off and reconnects
 // later instead of offering article after article that cannot be stored. Before, every
-// article got its own 431 (and a second's wait) for as long as the peer kept sending. Once
+// article got its own 431 for as long as the peer kept sending. Once
 // there is room again, a new connection takes articles.
 func TestFeederFullDiskBacksOff(t *testing.T) {
 	so := preloadShim(t, "fulldisk", fullDiskSource)
@@ -138,7 +139,8 @@ mkdir(const char *path, mode_t mode)
 // a stored article, and an article for the other spool object, or for a metaspool that stores
 // nothing, is taken. An article for the failing one gets 431 with the reason, and is taken on
 // the same connection once the directory can be made. The same for a connection that was open
-// before the slot began, whose next article allocates the spools again.
+// before the slot began, whose next article allocates the spools again. Refused articles do not hold
+// up the others. In the next slot the directory of the spool object itself is missing: the same.
 func TestFeederNoSpoolDirectory(t *testing.T) {
 	so := preloadShim(t, "nospooldir", withMark(noSpoolDirSource))
 	for _, open := range []bool{false, true} {
@@ -192,13 +194,36 @@ func TestFeederNoSpoolDirectory(t *testing.T) {
 			id, art := take(p, 431, "e2e.bad", "IOError/Missing-dir")
 			take(p, 431, "e2e.bad", "IOError/Missing-dir")
 			take(p, 239, "e2e.none", "")
-			take(p, 239, "e2e.good", "")
+			start := time.Now() // each refused article took a second, and the good ones waited
+			for range 6 {
+				take(p, 431, "e2e.bad", "IOError/Missing-dir")
+				take(p, 239, "e2e.good", "")
+			}
+			if d := time.Since(start); d > 4*time.Second {
+				t.Errorf("six refused articles and six for the other spool object took %v", d)
+			}
 
 			if err := os.Remove(flag); err != nil {
 				t.Fatal(err)
 			}
 			fullSpoolTake(t, p, 239, id, art, "", "TAKETHIS once the directory can be made")
 			p.ExpectCmd(223, "STAT %s", id)
+
+			// the next slot, and the directory of the spool object is not there, as of a disk that is not mounted
+			news := filepath.Join(s.Dir, "spool", "news", "P.01")
+			if err := os.Rename(news, news+".away"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(shift, []byte("1200"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			id, art = take(p, 431, "e2e.bad", "IOError/Missing-dir")
+			take(p, 239, "e2e.good", "")
+			p.ExpectCmd(430, "STAT %s", id)
+			if err := os.Rename(news+".away", news); err != nil {
+				t.Fatal(err)
+			}
+			fullSpoolTake(t, p, 239, id, art, "", "TAKETHIS once the spool object is there again")
 			p.ExpectCmd(205, "QUIT")
 			if l := feederLogs(s); !strings.Contains(l, "Unable to create article dir") {
 				t.Errorf("no log line about the directory:\n%s", l)
