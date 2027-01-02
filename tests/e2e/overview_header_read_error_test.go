@@ -664,41 +664,55 @@ func TestReaderOverviewCrosspostNoDataFile(t *testing.T) {
 	p.Close()
 	s.Proc.Stop()
 
-	p = start(open + len(groups))
-	defer p.Close()
-	id := msgID(t)
-	art := newArticle(id, strings.Join(groups, ","), "many", "body")
-	p.ExpectCmd(335, "IHAVE %s", id)
-	p.MustSend(client.Stuff(art))
-	if code, line, err := p.ReadStatus(); err != nil || line != "400 Error writing data" {
-		t.Fatalf("limit %d: %d %q %v, want 400 Error writing data", open+len(groups), code, line, err)
-	}
-	// each group whose data file fails writes the line again; then the connection is closed
-	for {
+	// The process can have some files fewer open than the one that was counted: go down until the
+	// first data file cannot be opened. Above that limit the article is accepted.
+	var id string
+	var art []string
+	for n := open + len(groups); ; n-- {
+		if n < open+len(groups)-5 {
+			t.Fatalf("accepted with %d to %d open files, want 400 Error writing data", n+1, open+len(groups))
+		}
+		p := start(n)
+		id = msgID(t)
+		art = newArticle(id, strings.Join(groups, ","), "many", "body")
+		p.ExpectCmd(335, "IHAVE %s", id)
+		p.MustSend(client.Stuff(art))
 		code, line, err := p.ReadStatus()
-		if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) {
-			break
+		if err == nil && code == 235 {
+			p.Close()
+			s.Proc.Stop()
+			continue
 		}
-		if err != nil || line != "400 Error writing data" {
-			t.Fatalf("after the 400: %d %q %v, want the connection closed", code, line, err)
+		// each group whose data file fails writes the line again; then the connection is closed
+		for first := true; ; first = false {
+			if !first && (errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
+				break
+			}
+			if err != nil || line != "400 Error writing data" {
+				t.Fatalf("limit %d: %d %q %v, want 400 Error writing data and the connection closed", n, code, line, err)
+			}
+			code, line, err = p.ReadStatus()
 		}
+		p.Close()
+		time.Sleep(time.Second) // for the records that are still written
+		if got := records(id); got != 0 {
+			t.Fatalf("limit %d: after the 400: %d records, want none", n, got)
+		}
+		// it was a data file that could not be opened, not an index
+		if log := generalLog(s); !strings.Contains(log, "error locking overview data for e2e.g00: ") {
+			t.Errorf("limit %d: no failed data file in the log:\n%s", n, log)
+		}
+		s.Proc.Stop()
+		break
 	}
-	time.Sleep(time.Second) // for the records that are still written
-	if n := records(id); n != 0 {
-		t.Fatalf("after the 400: %d records, want none", n)
-	}
-	// it was a data file that could not be opened, not an index
-	if log := generalLog(s); !strings.Contains(log, "error locking overview data for e2e.g00: ") {
-		t.Errorf("limit %d: no failed data file in the log:\n%s", open+len(groups), log)
-	}
-	s.Proc.Stop()
 
 	startFewDescriptors(t, s)
 	feedReader(t, s, st, groups[0], art)
 	for _, g := range groups {
-		testkit.WaitFor(t, testkit.Deadline(), g, func() bool { return len(crossOver(t, s, g)) > 0 })
-		if l := crossOver(t, s, g); len(l) != 1 || !strings.Contains(l[0], "\t"+id+"\t") {
-			t.Errorf("%s: %q, want one line, %s", g, l, id)
+		lines := func() int { return strings.Count(strings.Join(crossOver(t, s, g), "\n"), "\t"+id+"\t") }
+		testkit.WaitFor(t, testkit.Deadline(), g, func() bool { return lines() > 0 })
+		if n := lines(); n != 1 {
+			t.Errorf("%s: %d lines of %s, want one", g, n, id)
 		}
 	}
 }
