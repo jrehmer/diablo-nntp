@@ -2,11 +2,10 @@ package e2e
 
 import (
 	"net"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
-
-	testkit "github.com/go-while/nntp-testkit"
 )
 
 // TestFeederListenBacklog: while diablo is stopped, the kernel completes handshakes into its
@@ -44,15 +43,7 @@ func TestFeederListenBacklog(t *testing.T) {
 		t.Errorf("only %d connections fit in the listen backlog of the stopped diablo, want %d", len(cs), want)
 	}
 	// it still serves once it has worked through the closed ones
-	testkit.WaitFor(t, 20*time.Second, "a greeting after the backlog drained", func() bool {
-		c, err := net.DialTimeout("tcp", s.Addr, 2*time.Second)
-		if err != nil {
-			return false
-		}
-		defer c.Close()
-		c.SetReadDeadline(time.Now().Add(5 * time.Second))
-		b := make([]byte, 3)
-		n, _ := c.Read(b)
-		return string(b[:n]) == "200"
-	})
+	if g := s.Peer(t).Greeting; !strings.HasPrefix(g, "200") {
+		t.Errorf("greeting after the backlog drained: %q, want 200", g)
+	}
 }

@@ -5826,10 +5826,12 @@ DoCommand(int ufd)
 		    }
 
 		    /*
-		     * A pause that still waits for sessions or a dumphist
-		     * to end is over too.  Without the "." line dicmd exits
-		     * with 1, so a script does not take it for a pause that
-		     * is in place (D-754).
+		     * A pause or readonly that still waits for sessions or
+		     * a dumphist is over too.  Without the "." line dicmd
+		     * exits with 1, so a script does not take it for a pause
+		     * that is in place (D-754).  dicmd reads to the end of
+		     * the connection then: shutdown() ends it also when a
+		     * rebuild of the host cache has a copy of it.
 		     */
 		    if (PausedCount && --PausedCount == 0) {
 			Retain *ret;
@@ -5838,6 +5840,8 @@ DoCommand(int ufd)
 			    if (ret->re_What == RET_PAUSE && ret->re_Fo) {
 				fprintf(ret->re_Fo,
 				    "400 Ended by go before it was complete\n");
+				fflush(ret->re_Fo);
+				shutdown(fileno(ret->re_Fo), SHUT_WR);
 				fclose(ret->re_Fo);
 				ret->re_Fo = NULL;
 			    }

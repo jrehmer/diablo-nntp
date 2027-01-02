@@ -3850,7 +3850,7 @@ Tests: `TestDicmdDumphistBackground`, `TestDicmdDumphistPause` (`tests/e2e/dicmd
 
 ### D-754 A pause that still waits gets no reply after a go
 `dicmd pause` gets its reply when all sessions, and since D-703 a running dumphist, have ended. When somebody gives `dicmd go` before that, the pause counter is 0 then, and `FinishRetain()` (`util/diablo.c`, main loop) is not called for it: that `dicmd pause` waits until the next pause, readonly or exit. Triggering input: `pause`, then `go` while a session or a dumphist still ends. Who: the admin. Effect: a dicmd that hangs; the feeder goes on. Crash: none. The same before D-703. Found in the review of #780, by reading. Effort: S.
-Fixed (this PR): when `go` brings the counter to 0, a `dicmd pause` that still waits gets "400 Ended by go before it was complete" and exits with 1, so that a script does not go on as if the feeder were paused. With two pauses and one `go` the counter is 1, and both wait on.
+Fixed (this PR): when `go` brings the counter to 0, a `dicmd pause` that still waits gets "400 Ended by go before it was complete" and exits with 1, so that a script does not go on as if the feeder were paused. With two pauses and one `go` the counter is 1, and both wait on. A `dicmd readonly` that waits at the same time gets the same reply, as that `go` ends read-only mode too.
 Test: `TestDicmdGoEndsWaitingPause` (`tests/e2e/dicmd_test.go`).
 
 ### D-753 dhisexpire takes a page that cannot be read for the end of the history

@@ -31,7 +31,9 @@ that sends no dot).  It is also 1 for a
 .B pause
 that a
 .B go
-ended before it was complete.
+ended before it was complete, and for a
+.B readonly
+that waited at the same time.
 .PP
 The following commands are available:
 .PP
@@ -74,8 +76,9 @@ If a
 brings the counter back to zero before the pause is complete, the reply is
 "400 Ended by go before it was complete" and
 .B dicmd
-exits with 1: the server is not paused.  A script that works on the history
-must go on only when
+exits with 1: the server is not paused, and this pause needs no other
+.BR go .
+A script that works on the history must go on only when
 .B dicmd pause
 exits with 0.
 .PP

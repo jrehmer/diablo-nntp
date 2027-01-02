@@ -278,7 +278,9 @@ func TestDicmdGoEndsWaitingPause(t *testing.T) {
 			t.Errorf("pause %d still waits 5 s after the go that ended it", i+1)
 		}
 	}
-	s.Peer(t) // not paused
+	if g := s.Peer(t).Greeting; !strings.HasPrefix(g, "200") {
+		t.Errorf("greeting after the last go: %q, want 200, not paused", g)
+	}
 
 	if err := os.WriteFile(release, nil, 0o644); err != nil {
 		t.Fatal(err)
