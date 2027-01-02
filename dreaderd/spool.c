@@ -98,6 +98,19 @@ spoolReadLine(Connection *conn, char **pptr)
 }
 
 /*
+ * spoolAsksWhereis() - whether the request goes out as WHEREIS (localspool=),
+ *			with an ARTICLE only after the reply to it.
+ */
+static int
+spoolAsksWhereis(Connection *conn)
+{
+    ServReq *sreq = conn->co_SReq;
+
+    return(conn->co_Desc->d_LocalSpool && !sreq->sr_HeadOnly && sreq->sr_MaxAge == 0 &&
+	!(sreq->sr_CConn && sreq->sr_CConn->co_ArtMode == COM_NOCEMFETCH));
+}
+
+/*
  * spoolReplyEnded() - the connection ended before the end of the reply; begun
  *		       is 0 when nothing of the reply came.  As long as nothing
  *		       has gone to the client, NNServerTerminate() has the
@@ -107,27 +120,37 @@ spoolReadLine(Connection *conn, char **pptr)
  *		       the last from this server: the request goes to the next
  *		       one or is answered as not found, and NNServerIdle()
  *		       closes the connection.  A connection that closes without
- *		       any reply does not count: the server may be restarted,
- *		       and the request waits for it.
+ *		       any reply has a limit of its own, silentMax: the server
+ *		       may be restarted, and the request waits for it.  When the
+ *		       next server is lost with the request in its queue, the
+ *		       request starts over and can come back; endedMax of these
+ *		       closes, of both kinds, are the end at any server.
  */
 static void
 spoolReplyEnded(Connection *conn, int begun)
 {
+    const int silentMax = 5;		/* a restart closes once or twice */
+    const int endedMax = 10;
     ServReq *sreq = conn->co_SReq;
 
     if (begun && !conn->co_RMBuf.mh_RError)	/* a long line: NNServerTerminate() */
 	forgetServerAddr(conn);		/* asked again: at another address first */
-    if (!begun || sreq->sr_CConn == NULL || sreq->sr_SpoolOutput ||
-	    conn->co_RMBuf.mh_RError || sreq->sr_Ended++ == 0) {
+    if (sreq->sr_CConn == NULL || sreq->sr_SpoolOutput || conn->co_RMBuf.mh_RError ||
+	    ((begun ? sreq->sr_Ended++ == 0 : ++sreq->sr_Silent < silentMax) &&
+	     sreq->sr_Ended + sreq->sr_Silent < endedMax)) {
 	NNServerTerminate(conn);
 	return;
     }
-    logit(LOG_ERR, "spool server %s: connection closed before the end of the reply to %s, not asked again",
-	conn->co_Desc->d_Id, sreq->sr_MsgId);
+    if (begun)
+	logit(LOG_ERR, "spool server %s: connection closed before the end of the reply to %s, not asked again",
+	    conn->co_Desc->d_Id, sreq->sr_MsgId);
+    else
+	logit(LOG_ERR, "spool server %s: connection closed without a reply to %s (failed try %d), not asked again",
+	    conn->co_Desc->d_Id, sreq->sr_MsgId, sreq->sr_Silent);
     conn->co_Flags |= COF_BROKEN;
     conn->co_ServerArticleMiscErrorCount++;
     MBFree(&sreq->sr_CConn->co_ArtBuf);
-    NNFinishSReq(conn, notAvailableReply(sreq), 1);
+    NNFinishSReq(conn, notAvailableReply(sreq), sreq->sr_Ended + sreq->sr_Silent < endedMax);
 }
 
 /*
@@ -180,8 +203,7 @@ NNSpoolCommand1(Connection *conn)
 	MBPrintf(&conn->co_TMBuf, "head %s%s\r\n", sreq->sr_MsgId, smaxage);
 	conn->co_ServerArticleRequestedCount++;
 	NNSpoolResponse1(conn);
-    } else if (conn->co_Desc->d_LocalSpool && sreq->sr_MaxAge == 0 &&
-	    !(sreq->sr_CConn && sreq->sr_CConn->co_ArtMode == COM_NOCEMFETCH)) {
+    } else if (spoolAsksWhereis(conn)) {
 	/*
 	 * the local spool file goes straight to the client's output
 	 * (NNSendLocalArticle()); the body of a feed's NoCeM notice
@@ -687,7 +709,8 @@ NNSpoolResponse1(Connection *conn)
 	else
             NNFinishSReq(conn, "430 No such article\r\n", 1);
     } else if (len < 0) {
-	spoolReplyEnded(conn, conn->co_RMBuf.mh_NoNL);	/* a part of the line? */
+	/* a part of the line?  Or WHEREIS was answered before this ARTICLE */
+	spoolReplyEnded(conn, conn->co_RMBuf.mh_NoNL || spoolAsksWhereis(conn));
     } else {
 	/* else we haven't got the response yet */
 	/* note that we get here at least every 30s or so via forceallcheck */

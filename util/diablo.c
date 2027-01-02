@@ -3704,6 +3704,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	int distFolded = 0;	/* the header line before was Distribution: or its continuation (D-392) */
 	DistScan distScan;	/* what DistributionAdd() keeps from line to line */
 	int pathFolded = 0;	/* the header line before was Path: or its continuation (D-405) */
+	int dateFolded = 0;	/* dateBuf takes more of the Date: header: see DateUnfold() */
 	PathScan pathScan;	/* what pathAdd() keeps from line to line */
 	int hdrFailed = 0;	/* the spool header of the article could not be written */
 	int ctlFolded = 0;	/* control takes more of the Control: header (a piece of its line or a continuation line) */
@@ -3738,7 +3739,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	int ngPiece = 0;	/* the next piece of this line goes on in nglist (D-209) */
 	char npath[MAXLINE];
 	char xrefdata[MAXLINE];
-	char dateBuf[64];
+	char dateBuf[1024];	/* and date[] for CtlDateBad(), dreaderd/control.c */
 	char subject[80];
 	/*
 	 * the posting host for the spam filter: a host name of up to 255
@@ -4065,12 +4066,16 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 			artError |= LAERR_PATHTAB;
 		    if (ctlFolded)
 			ctlFolded = ctlAdd(control, sizeof(control), p, bytes);
+		    if (dateFolded)
+			dateFolded = DateUnfold(dateBuf, sizeof(dateBuf),
+							p, bytes, dateFolded);
 		} else {
 		    ngFolded = 0;
 		    xrefFolded = 0;
 		    distFolded = 0;
 		    pathFolded = 0;
 		    ctlFolded = 0;
+		    dateFolded = 0;
 		}
 
 		hch = tolower((unsigned char)*p);
@@ -4336,7 +4341,8 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 			   strncasecmp(p, "Date:", 5) == 0) {
 		    hdrDate++;
 		    if (DOpts.FeederMaxAcceptAge > 0) {
-		    	diablo_strlcpynl(dateBuf, p + 5, bytes - 5 - aflen, sizeof(dateBuf));
+			dateFolded = DateFirst(dateBuf, sizeof(dateBuf),
+						p + 5, bytes - 5 - aflen);
 		    }
 		} else if (hch == 'n' &&
 			   bytes >= 18 && 
