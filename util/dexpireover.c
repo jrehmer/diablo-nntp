@@ -226,7 +226,8 @@ static int writeActiveField(Group *group, const char *tok, const char *data);
 static int deleteStaleGroup(Group *group, int t);
 static int enterActiveRecord(int recOff, int recLen, int late);
 static int rescanActive(void);
-static int currentIter(char *Hash, int iter);
+static int currentIter(char *Hash, int iter, const char *dirPath);
+static int OverFileOwner(const Group *group, int iter, const char *dirPath);
 /* hierDirClass(): where a hierarchy file is for a group (D-336) */
 #define HIERDIR_OFF	0
 #define HIERDIR_IN	1
@@ -2429,9 +2430,9 @@ ProcessOverviewFile(const char *dirPath, const char *name, int type, int top)
 	 * finds any group of the name, so currentIter() could only find the
 	 * group of a file in another directory (D-336), which no ITER changes.
 	 */
-	if (Wild == NULL && !hier && currentIter(Hash, iter)) {
+	if (Wild == NULL && !hier && currentIter(Hash, iter, dirPath)) {
 	    if (VerboseOpt)
-		printf("file of a group recreated or changing its iteration, left alone: %s\n", path);
+		printf("file of a group recreated or changing its iteration, or it cannot be told whose it is, left alone: %s\n", path);
 	} else if (Wild == NULL && top && type == 1 && !overNamesGroup(path, Hash)) {
 	    /*
 	     * The top of the group home is where an admin keeps files too: an
@@ -3265,9 +3266,14 @@ EnterGroup(const char *groupName, artno_t begNo, artno_t endNo, int lmts, int ct
  * table, read before, has the old iteration.  Files of a lower iteration than
  * the group has now stay stale.  The same rule as IterInProgress() in
  * doverctl.  ITER is read from the live record, not from the table.
+ * dreaderd goes up from ITER only past an over file that names another
+ * group.  So a group whose over file at its ITER names it takes no higher
+ * iteration, and the file is not its: it is one of a removed group with the
+ * same hash, unless the over file of iteration iter names the group or does
+ * not tell whose it is (D-323).
  */
 static int
-currentIter(char *Hash, int iter)
+currentIter(char *Hash, int iter, const char *dirPath)
 {
     Group *group;
     hash_t hv = hhash(Hash);
@@ -3283,7 +3289,8 @@ currentIter(char *Hash, int iter)
 		continue;
 	    cur = (int)strtoul(KPDBGetField(rec, recLen, "ITER", NULL, "0"), NULL, 10);
 	    KPDBUnlock(KDBActive, rec);
-	    if (cur <= iter)
+	    if (cur <= iter && (OverFileOwner(group, cur, dirPath) != 1 ||
+				OverFileOwner(group, iter, dirPath) != 0))
 		return(1);
 	}
     }
@@ -3292,9 +3299,9 @@ currentIter(char *Hash, int iter)
 
 /*
  * OverFileOwner() - who the over file of iteration iter for group in dirPath
- * belongs to by its header: 1 = names group, 0 = no such file, an unreadable
- * header or another group's name, -1 = a header of version 1, which has no
- * name.
+ * belongs to by its header: 1 = names group, 0 = no such file or another
+ * group's name, -1 = a header of version 1, which has no name, -2 = the file
+ * or its header cannot be read.
  */
 static int
 OverFileOwner(const Group *group, int iter, const char *dirPath)
@@ -3302,15 +3309,18 @@ OverFileOwner(const Group *group, int iter, const char *dirPath)
     char ovpath[PATH_MAX];
     OverHead oh;
     int fd;
-    int r = 0;
+    int r = -2;
     int n;
 
     n = snprintf(ovpath, sizeof(ovpath), "%s/%s", dirPath,
 			GFName(group->gr_GroupName, GRPFTYPE_OVER, 0, 0, iter,
 						&DOpts.ReaderGroupHashMethod));
     if (n < 0 || (size_t)n >= sizeof(ovpath))
-	return(0);
-    if ((fd = open(ovpath, O_RDONLY)) >= 0) {
+	return(r);
+    if ((fd = open(ovpath, O_RDONLY)) < 0) {
+	if (errno == ENOENT)
+	    r = 0;
+    } else {
 	if (read(fd, &oh, sizeof(oh)) == sizeof(oh) &&
 	    oh.oh_Version >= 1 && oh.oh_Version <= OH_VERSION &&
 	    oh.oh_ByteOrder == OH_BYTEORDER) {
@@ -3568,7 +3578,7 @@ FindGroupByHash(char *Hash, int iter, int hier, const char *dirPath)
 
 	    if (r == 1)
 		return(group);
-	    if (r < 0)
+	    if (r == -1)
 		v1 = 1;
 	}
     }

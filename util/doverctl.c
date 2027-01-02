@@ -49,6 +49,7 @@ static int ReadOverHead(const char *path, OverHead *oh, char *why, size_t whySiz
 static int OverHeadGroup(const OverHead *oh, const char *group, char *other, size_t otherSize);
 static int OverHeadDataEntries(const OverHead *oh);
 Group *FindGroupByName(const char *groupName);
+static int OverFileForeign(const Group *group, int iter);
 int IterInProgress(char *Hash, int iter);
 int ScanActive(int convert, int newOnly);
 int RescanActive(void);
@@ -1924,6 +1925,11 @@ FindGroupByName(const char *groupName)
  * that has not changed yet does not show it.  Files of a lower iteration
  * than the group has now stay stale (a group removed and created again).
  * ITER is read from the live record, not from the table (D-285).
+ * The writer goes up from ITER only past an over file that names another
+ * group.  So a group whose over file at its ITER names it takes no higher
+ * iteration, and the file is not its: it is one of a removed group with the
+ * same hash, unless the over file of iteration iter names the group or does
+ * not tell whose it is (D-323).  Called in the directory of the file.
  */
 int
 IterInProgress(char *Hash, int iter)
@@ -1942,7 +1948,8 @@ IterInProgress(char *Hash, int iter)
 		continue;
 	    cur = (int)strtoul(KPDBGetField(rec, recLen, "ITER", NULL, "0"), NULL, 10);
 	    KPDBUnlock(KDBActive, rec);
-	    if (cur <= iter)
+	    if (cur <= iter && (!OverFileIsGroups(group, cur) ||
+				!OverFileForeign(group, iter)))
 		return(1);
 	}
     }
@@ -1961,6 +1968,22 @@ OverFileIsGroups(const Group *group, int iter)
 						&DOpts.ReaderGroupHashMethod);
 
     return(OverPathGroup(ovpath, group->gr_GroupName, NULL, 0, NULL, 0) == 1);
+}
+
+/*
+ * OverFileForeign() - the over file of iteration iter for group names another
+ * group or does not exist.  0 when it names the group, or when it is there
+ * and does not tell whose it is.  Called in the directory of the file.
+ */
+static int
+OverFileForeign(const Group *group, int iter)
+{
+    const char *ovpath = GFName(group->gr_GroupName, GRPFTYPE_OVER, 0, 0, iter,
+						&DOpts.ReaderGroupHashMethod);
+    struct stat st;
+    int r = OverPathGroup(ovpath, group->gr_GroupName, NULL, 0, NULL, 0);
+
+    return(r == 0 || (r == -2 && lstat(ovpath, &st) != 0 && errno == ENOENT));
 }
 
 /*
@@ -3369,9 +3392,9 @@ ProcessFile(const char *dirPath, const char *name, int top)
      * group of a file in another directory (D-336), which no ITER changes.
      */
     if (group == NULL && groupZ == NULL && !hier && IterInProgress(Hash, iter)) {
-	/* a known group is taking this iteration (D-285) */
+	/* a known group may be taking this iteration (D-285) */
 	if (VerboseOpt)
-	    printf("file of a group changing its iteration, left alone: %s\n", path);
+	    printf("file of a group changing its iteration, or it cannot be told whose it is, left alone: %s\n", path);
 	return;
     }
     if (group == NULL && groupZ == NULL && top &&
