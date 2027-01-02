@@ -77,6 +77,13 @@ free space of the whole pool.
 If the dataset has a quota and less is left of it, minfree means what is
 left of the quota.
 .PP
+DExpire takes spool directories on different file systems to share their
+free space when they report the same free space and the same number of free
+files, as the datasets of one pool do.
+What it removes on one of them then counts as free on the others, too.
+A dataset that reports other numbers, as with a quota or a reservation, is
+counted for itself, and more than needed can be removed there.
+.PP
 .B \-a
 .PP
 This option tells dexpire to actually remove files. The default is
@@ -230,8 +237,9 @@ least one article in that rest that is not expired,
 and when DExpire could not read the history to its end or could not write
 to it.
 Articles that are gone from the spool may then still be valid in the
-history; a later run with \-h1 marks them expired.
-After such an error with \-u, run it again with \-u.
+history; a later run of ``dexpire \-a \-h1'' marks them expired.
+After such an error with \-u, run ``dexpire \-a \-u'' again.
+Without \-a nothing is changed.
 Otherwise it is 0,
 also when DExpire has reported a problem and gone on.
 .PP
