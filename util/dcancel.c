@@ -956,15 +956,16 @@ again:
 	ov->ov_OFd = -1;
 	if (snprintf(path, sizeof(path), "%s/%s", PatExpand(GroupHomePat),
 				gfname) >= (int)sizeof(path)) {
-	    errno = ENAMETOOLONG;
 	    logit(LOG_ERR, "Overview path too long for group %s", group);
-	} else if (MakeGroupDirectory(path) == -1)
-		logit(LOG_ERR, "Error on overview dir open/create: %s (%s)",
-						path, strerror(errno));
-	    else
-		ov->ov_OFd = xopen(O_RDWR|O_CREAT, 0644, "%s", path);
+	    errno = ENAMETOOLONG;
+	} else
+	    ov->ov_OFd = xopen(O_RDWR, 0, "%s", path);
 	}
-	if (ov->ov_OFd < 0) {
+	if (ov->ov_OFd < 0 && errno == ENOENT) {
+	    /* no index yet: a group without articles, only the feed makes it */
+	    dcancelFreeOverInfo(ov);
+	    ov = NULL;
+	} else if (ov->ov_OFd < 0) {
 	    logit(LOG_ERR, "Error on overview open/create for group %s: %s (%s)",
 						group, path, strerror(errno));
 	    dcancelFreeOverInfo(ov);

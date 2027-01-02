@@ -332,8 +332,8 @@ func TestOverToolsHierarchyFullSwitchLeftovers(t *testing.T) {
 // (#523): a file in the group's directory of the other hierarchy layout may be the live file of
 // a dreaderd started before readergrouphash was changed, also when the group has an over file in
 // its directory of the configured layout. Such an over file appears without the new layout being
-// in use: a remnant (here an empty file), `dcancel -r group:N` run after the change (dcancel
-// opens the over file of the configured layout with O_CREAT), or the copy left by an earlier
+// in use: a remnant (here an empty file), `dcancel -r group:N` run after the change (before
+// D-223 was fixed dcancel made the over file of the configured layout), or the copy left by an earlier
 // switch the other way. The tools must lose nothing of the files the old dreaderd uses, and
 // dexpireover must not move the first article number (NB) of such a group by what its over file
 // of the configured layout lacks. x.y and a.b have their files at the top of the group home in
@@ -344,7 +344,7 @@ func TestOverToolsHierarchyFullSwitchLeftovers(t *testing.T) {
 // dexpire.ctl "*:x30:e4:i32", 6 articles crossposted to all, OVER 1-6 of each read, dreaderd stopped
 // (its files are as a running one would leave them); readergrouphash changed to hierarchy-full;
 // then e2e/x/o.0.e2e.x.gz written empty, `dcancel -r` with "a.b.c:1", "x.y:1" and "a.b:1" (it
-// makes the over files a/b/o.0.a.b.c, x/o.0.x.y and a/o.0.a.b), and o/1/o.0.o.1.2 a copy of
+// writes the headers of the over files a/b/o.0.a.b.c, x/o.0.x.y and a/o.0.a.b, made empty before), and o/1/o.0.o.1.2 a copy of
 // o.1/o.0.o.1.2. Subtests dexpireover (`-a -v`) and doverctl (`-v clean`). Expected: the
 // hierarchy files of every group but e2e.test (over file, d.0, d.4) are there with the same
 // bytes; readergrouphash set back to hierarchy and dreaderd started, OVER 1-6 of every group is
@@ -383,12 +383,22 @@ func TestOverToolsHierarchySwitchLiveOldLayout(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeOver(t, filepath.Join(home, "e2e", "x", "o.0.e2e.x.gz"), nil)
-			// dcancel after the change
+			// dcancel after the change: before D-223 it made the over file and its directory,
+			// now it only fills one that is there
+			made := []string{"a.b.c", "x.y", "a.b"}
+			for _, g := range made {
+				f := filepath.Join(home, swRel(g, "hierarchy-full"))
+				if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				writeOver(t, f, nil)
+			}
 			out, err := runWith(t, s, "a.b.c:1\nx.y:1\na.b:1\n", nil, "dcancel", "-r")
 			t.Logf("dcancel -r a.b.c:1 x.y:1 a.b:1: %v\n%s", err, out)
-			for _, g := range []string{"a.b.c", "x.y", "a.b"} {
-				if f := filepath.Join(home, swRel(g, "hierarchy-full")); !hfxExists(f) {
-					t.Errorf("dcancel -r did not make %s", swRel(g, "hierarchy-full"))
+			for _, g := range made {
+				fi, err := os.Stat(filepath.Join(home, swRel(g, "hierarchy-full")))
+				if err != nil || fi.Size() == 0 {
+					t.Errorf("dcancel -r did not write %s: %v", swRel(g, "hierarchy-full"), err)
 				}
 			}
 			// the copy of an earlier switch

@@ -23,6 +23,7 @@ OverInfo * GetOverInfo(const char *group);
 const OverArt * GetOverArt(OverInfo *ov, artno_t artno, off_t *ppos);
 
 KPDB *KDBActive;
+static int NoOverIndex = 0;	/* GetOverInfo(): the group has no index yet */
 
 /*
  * The active file is the reader's (D-334): the default, or -s with the server
@@ -457,7 +458,7 @@ GrpCtlMassCancel(char *group)
 	    } else {
 		ExitStatus = 1;	/* removed meanwhile */
 	    }
-	} else {
+	} else if (!NoOverIndex) {	/* without an index: nothing to cancel */
 	    ExitStatus = 1;	/* no overview: nothing could be cancelled */
 	}
     } else {
@@ -1361,15 +1362,16 @@ again:
 	    ov->ov_OFd = -1;
 	    if (snprintf(path, sizeof(path), "%s/%s", PatExpand(GroupHomePat),
 				gfname) >= (int)sizeof(path)) {
-		errno = ENAMETOOLONG;
 		logit(LOG_ERR, "Overview path too long for group %s", group);
-	    } else if (MakeGroupDirectory(path) == -1)
-		logit(LOG_ERR, "Error on overview dir open/create: %s (%s)",
-						path, strerror(errno));
-	    else
-		ov->ov_OFd = xopen(O_RDWR|O_CREAT, 0644, "%s", path);
+		errno = ENAMETOOLONG;
+	    } else
+		ov->ov_OFd = xopen(O_RDWR, 0, "%s", path);
 	}
-	if (ov->ov_OFd < 0) {
+	if (ov->ov_OFd < 0 && errno == ENOENT) {
+	    /* no index yet: a group without articles, only the feed makes it */
+	    NoOverIndex = 1;
+	    ov = NULL;
+	} else if (ov->ov_OFd < 0) {
 	    logit(LOG_ERR, "Error on overview open/create for group %s: %s (%s)",
 						group, path, strerror(errno));
 	    ov = NULL;
