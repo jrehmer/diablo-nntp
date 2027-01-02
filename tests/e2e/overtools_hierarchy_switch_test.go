@@ -341,7 +341,7 @@ func TestOverToolsHierarchyFullSwitchLeftovers(t *testing.T) {
 // their NB is kept by the over file found there, not by the scan.
 //
 // Input: groups e2e.test, e2e.x.gz, a.b.c, o.1.2, x.y and a.b; readergrouphash hierarchy,
-// dexpire.ctl "*:x30:e4", 6 articles crossposted to all, OVER 1-6 of each read, dreaderd stopped
+// dexpire.ctl "*:x30:e4:i32", 6 articles crossposted to all, OVER 1-6 of each read, dreaderd stopped
 // (its files are as a running one would leave them); readergrouphash changed to hierarchy-full;
 // then e2e/x/o.0.e2e.x.gz written empty, `dcancel -r` with "a.b.c:1", "x.y:1" and "a.b:1" (it
 // makes the over files a/b/o.0.a.b.c, x/o.0.x.y and a/o.0.a.b), and o/1/o.0.o.1.2 a copy of
@@ -363,7 +363,7 @@ func TestOverToolsHierarchySwitchLiveOldLayout(t *testing.T) {
 			spool := fakeserver.New(t, fakeserver.Options{Store: st})
 			s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: groups,
 				Config: map[string]string{"readergrouphash": "hierarchy"},
-				Files:  map[string]string{"dexpire.ctl": "*:x30:e4\n"}})
+				Files:  map[string]string{"dexpire.ctl": "*:x30:e4:i32\n"}})
 			home := strings.TrimSpace(s.Run(t, "dpath", "group"))
 			swFeed(t, s, st, groups, swArts, "live")
 			before := map[string][]string{}
