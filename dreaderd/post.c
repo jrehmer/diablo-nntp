@@ -43,6 +43,7 @@ Prototype void NNPostCommand1(Connection *conn);
 Prototype void PostLogRefused(Connection *conn, const char *msgid, const char *reply);
 
 void NNPostResponse1(Connection *conn);
+static void postNoAnswer(Connection *conn, int silent);
 Prototype void NNPostArticle1(Connection *conn);
 void NNPostResponse2(Connection *conn);
 int MailIfModerated(char *groups, Connection *conn, const char **perr);
@@ -1610,12 +1611,13 @@ NNPostResponse1(Connection *conn)
      * The first time the connection closes inside the line, it is lost as
      * one that closes before the line: the post goes to the next one.  The
      * second time the client gets the part of the line in a 441, also when
-     * it is one of a 335: nobody is there to take the article.
+     * it is one of a 335: nobody is there to take the article.  A post
+     * that got no answer before (postNoAnswer()) counts as the first time.
      */
     cut = (len > 0 && conn->co_RMBuf.mh_NoNL);
-    if (cut && conn->co_SReq->sr_Ended++ == 0) {
-	forgetServerAddr(conn);		/* begin with the first address */
-	len = -1;
+    if (cut && conn->co_SReq->sr_Ended == 0) {
+	postNoAnswer(conn, 0);		/* counts it, for endedMax too */
+	return;
     }
     if (len > 0) {
 	int code;
@@ -1661,7 +1663,7 @@ NNPostResponse1(Connection *conn)
 	    NNFinishSReq(conn, errMsg, 0);
 	}
     } else if (len < 0 || postServerTimedOut(conn)) {
-	NNServerTerminate(conn);
+	postNoAnswer(conn, len < 0);
     } /* else we haven't gotten the reponse yet */
 }
 
@@ -1732,32 +1734,41 @@ postFreeIHaveMsgId(Connection *cc)
 }
 
 /*
- * postNoAnswer() - the post server asked for the article, but the connection
- *		    ended, or its time (flag T) was over, before the answer.
+ * postNoAnswer() - the connection ended, or its time (flag T) was over, before
+ *		    the post server had answered the article, or the IHAVE.
  *		    The post is offered again, once: that has no end with a
  *		    server that does it each time.  After the second time
  *		    another post server that is connected gets it, or the
  *		    client a 441.  A reply to IHAVE that was cut counts as
- *		    one of the two.  A connection that ends before any reply
- *		    does not count: the server may be restarted, and the post
- *		    waits for it.  As spoolReplyEnded().
+ *		    one of the two.  A connection that closes before any
+ *		    reply to IHAVE (silent) has a limit of its own, silentMax:
+ *		    the server may be restarted, and the post waits for it.
+ *		    When the next server is lost too, the post can come back;
+ *		    endedMax of all these are the end at any server.  As
+ *		    spoolReplyEnded().
  */
 static void
-postNoAnswer(Connection *conn)
+postNoAnswer(Connection *conn, int silent)
 {
     static const char reply[] = "441 No answer from the post server to this article\r\n";
+    const int silentMax = 5;		/* a restart closes once or twice */
+    const int endedMax = 10;
     ServReq *sreq = conn->co_SReq;
     Connection *cc = sreq ? sreq->sr_CConn : NULL;
 
-    if (cc == NULL || sreq->sr_Ended++ == 0) {
-	forgetServerAddr(conn);		/* begin with the first address */
+    if (cc == NULL ||
+	    ((silent ? ++sreq->sr_Silent < silentMax : sreq->sr_Ended++ == 0) &&
+	     sreq->sr_Ended + sreq->sr_Silent < endedMax)) {
+	if (!silent)
+	    forgetServerAddr(conn);	/* begin with the first address */
 	NNServerTerminate(conn);
 	return;
     }
-    logit(LOG_ERR, "post server %s: no answer to the article of post %s (failed try %d)",
-	conn->co_Desc->d_Id, sreq->sr_MsgId, sreq->sr_Ended);
+    logit(LOG_ERR, "post server %s: no answer to the %s of post %s (failed try %d)",
+	conn->co_Desc->d_Id, conn->co_Func == NNPostResponse1 ? "IHAVE" : "article",
+	sreq->sr_MsgId, silent ? sreq->sr_Silent : sreq->sr_Ended);
     conn->co_Flags |= COF_BROKEN;
-    NNFinishSReq(conn, reply, 1);
+    NNFinishSReq(conn, reply, sreq->sr_Ended + sreq->sr_Silent < endedMax);
     if (cc->co_SReq == NULL) {	/* no other server has it now */
 	PostLogRefused(cc, cc->co_IHaveMsgId, reply);
 	cc->co_Auth.dr_PostFailCount++;
@@ -1826,7 +1837,7 @@ NNPostResponse2(Connection *conn)
 	    NNFinishSReq(conn, errMsg, 0);
 	}
     } else if (len < 0 || postServerTimedOut(conn)) {
-	postNoAnswer(conn);
+	postNoAnswer(conn, 0);
     } /* else we haven't gotten the reponse yet */
 }
 
