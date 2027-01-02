@@ -1034,21 +1034,42 @@ func TestCancelOverviewIndexFails(t *testing.T) {
 // only the Xref of the copy in e2e.third leads there. The index of e2e.other cannot be written: 400,
 // the copy in e2e.test goes, and the one in e2e.third stays, as the next offer needs it. After the
 // repair that offer gets 235, and no copy is left.
+//
+// In the second case there is no copy in e2e.third, and the index of e2e.other cannot be read. Its
+// share goes to e2e.test, where the copy is found; with both indexes that would be too deep. So it
+// is cancelled at once, and not kept for an offer that would not find it. The copy in e2e.other is
+// beyond the limit, as it would be without the error.
 func TestCancelDeepCopyAfterError(t *testing.T) {
+	for _, tc := range []struct {
+		call, groups string
+		failed, done []bool // is the target in e2e.test, e2e.other, e2e.third: after the 400, the 235
+	}{
+		{"pwrite", "e2e.third,e2e.test,e2e.other", []bool{false, true, true}, []bool{false, false, false}},
+		{"read", "e2e.test,e2e.other", []bool{false, true, false}, []bool{false, true, false}},
+	} {
+		t.Run(tc.call, func(t *testing.T) { cancelDeepCopy(t, tc.call, tc.groups, tc.failed, tc.done) })
+	}
+}
+
+func cancelDeepCopy(t *testing.T, call, groups string, failed, done []bool) {
+	t.Helper()
 	so := overHeadFailShim(t)
 	s, st := cancelScanBare(t, nil, "e2e.test", "e2e.other")
 	target := msgID(t)
-	feedReader(t, s, st, "e2e.test", newArticle(target, "e2e.test,e2e.other,e2e.third", "target", "body"))
-	waitTop(t, s, 1, "e2e.test", "e2e.other", "e2e.third")
+	feedReader(t, s, st, "e2e.test", newArticle(target, groups, "target", "body"))
+	waitTop(t, s, 1, strings.Split(groups, ",")...)
 	fillAbove(t, s, st, cancelScanBigNE, "e2e.test", "e2e.other")
 	index := strings.Fields(s.Run(t, "dgrpctl", "listgrouphashfile", "e2e.other"))[0]
 	s.Proc.Stop()
 	on := filepath.Join(s.Dir, "on")
 	touch(t, on)
-	startReaderEnv(t, s, lockFaultEnv(so), "OVERHEAD_CALL=pwrite", "OVERHEAD_PATH=/"+index, "OVERHEAD_ON="+on)
-	cancel := cancelArticle(t, target, "e2e.third,e2e.test,e2e.other")
-	check := func(when string, want ...bool) {
+	startReaderEnv(t, s, lockFaultEnv(so), "OVERHEAD_CALL="+call, "OVERHEAD_PATH=/"+index, "OVERHEAD_ON="+on)
+	cancel := cancelArticle(t, target, groups)
+	check := func(when string, want []bool) {
 		t.Helper()
+		os.Remove(on)
+		s.Proc.Stop() // no reader process keeps an index that could not be read
+		startReaderEnv(t, s)
 		r := s.Reader(t)
 		defer r.Close()
 		for i, g := range []string{"e2e.test", "e2e.other", "e2e.third"} {
@@ -1063,12 +1084,9 @@ func TestCancelDeepCopyAfterError(t *testing.T) {
 		}
 	}
 	offerFails(t, s, "IHAVE", headerValue(cancel, "Message-ID"), cancel)
-	check("after the 400", false, true, true)
-	if err := os.Remove(on); err != nil {
-		t.Fatal(err)
-	}
-	feedReader(t, s, st, "e2e.third", cancel)
-	check("after the 235", false, false, false)
+	check("after the 400", failed)
+	feedReader(t, s, st, "e2e.test", cancel)
+	check("after the 235", done)
 }
 
 // TestCancelAcceptedAsBefore (D-787): cancels that get 235 although not all of their groups can be

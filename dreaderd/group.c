@@ -102,6 +102,7 @@ Prototype const OverArt *GetOverArt(OverInfo *ov, artno_t artNo, off_t *ppos);
 int AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char *xref, int approved, const char *art, int artLen, const char *msgid);
 static int ArtNumAssigned(const ArtNumAss *an, const char *group);
 static void ReturnArticleNo(const ArtNumAss *an, const char *group);
+static int OverviewDuplicate(OverInfo *ov, artno_t artNo, hash_t hv);
 static void TakeBackOverview(Connection *conn, const ArtNumAss *an, const char *group, const char *msgid);
 static int OverNameTooLong(const char *group, int gftype, artno_t artBase, int iter);
 static void SkipLongGroup(Connection *conn, const char *group, char *logbuf);
@@ -1379,7 +1380,8 @@ assigned:
 
 /*
  * ReturnArticleNo() - D-671: group (its pointer in the list an) has no
- *		       record for the number that AssignArticleNo() gave it.
+ *		       record (any more) for the number that
+ *		       AssignArticleNo() gave it.
  *		       Lower NE by one again: else each new offer of the
  *		       article takes another number, and the oldest articles
  *		       fall out of the range of the index.
@@ -1436,6 +1438,8 @@ ReturnArticleNo(const ArtNumAss *an, const char *group)
 static void
 TakeBackOverview(Connection *conn, const ArtNumAss *an, const char *group, const char *msgid)
 {
+    hash_t hv = msgidhash(msgid);
+
     while (an != NULL && an->an_GroupName != group)
 	an = an->an_Next;
     while (an != NULL && (an = an->an_Next) != NULL) {
@@ -1446,7 +1450,8 @@ TakeBackOverview(Connection *conn, const ArtNumAss *an, const char *group, const
 	snprintf(name, sizeof(name), "%.*s", an->an_GroupLen, an->an_GroupName);
 	if ((ov = OpenOverInfo(name, 0)) == NULL)
 	    continue;
-	if (CancelOverArt(ov, an->an_ArtNo)) {
+	/* not the article of a group removed and made again meanwhile */
+	if (OverviewDuplicate(ov, an->an_ArtNo, hv) && CancelOverArt(ov, an->an_ArtNo)) {
 	    ReturnArticleNo(an, an->an_GroupName);
 	    snprintf(logbuf, sizeof(logbuf), "%s %s:%lld taken back", msgid, name, an->an_ArtNo);
 	    LogCmd(conn, '-', logbuf);
@@ -2901,7 +2906,8 @@ OverMsgIdCheck(OverInfo *ov, artno_t artNo, const char *msgid)
  * cancelRange() - NB and NE of group (ov its index), read under the record
  *		   lock, NB raised so that the range holds no more numbers
  *		   than the index has slots, plus one, as the cancel's scan
- *		   has always looked at.  0 if the record cannot be read.
+ *		   has always looked at (not raised without an index, ov
+ *		   NULL).  0 if the record cannot be read.
  */
 static int
 cancelRange(OverInfo *ov, const char *group, artno_t *pbeg, artno_t *pend)
@@ -2914,7 +2920,7 @@ cancelRange(OverInfo *ov, const char *group, artno_t *pbeg, artno_t *pend)
     *pbeg = strtoll(KPDBGetField(rec, recLen, "NB", NULL, "-1"), NULL, 10);
     *pend = strtoll(KPDBGetField(rec, recLen, "NE", NULL, "-1"), NULL, 10);
     KPDBUnlock(KDBActive, rec);
-    if (*pend - *pbeg > ov->ov_MaxArts)
+    if (ov != NULL && *pend - *pbeg > ov->ov_MaxArts)
 	*pbeg = *pend - ov->ov_MaxArts;
     return(1);
 }
@@ -2963,6 +2969,8 @@ CancelOverInfo(const char *group)
  *		      FindCanceledMsg() would look at to search all of it
  *		      (0 when it has no index), and in *pbeg and *pend the
  *		      range of numbers that is (*pend < *pbeg when none).
+ *		      With an index that cannot be used it is 0 too, with the
+ *		      range from the active file.
  *		      CtlCancel() shares its lookup limit out by these
  *		      numbers and hands the range to FindCanceledMsg().
  */
@@ -2974,6 +2982,7 @@ CancelScanSize(const char *group, artno_t *pbeg, artno_t *pend)
     artno_t artBeg;
     artno_t artEnd;
     artno_t n = 0;
+    int errors = CancelOverErrors;
 
     *pbeg = 1;
     *pend = 0;
@@ -2986,6 +2995,9 @@ CancelScanSize(const char *group, artno_t *pbeg, artno_t *pend)
 	    *pend = artEnd;
 	}
 	PutOverInfo(ov);
+    } else if (CancelOverErrors != errors && cancelRange(NULL, group, &artBeg, &artEnd)) {
+	*pbeg = artBeg;
+	*pend = artEnd;
     }
     return(n);
 }

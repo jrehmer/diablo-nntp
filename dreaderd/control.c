@@ -1638,6 +1638,8 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
     CancelXrefs xs;
     OverInfo *xrefOv = NULL;	/* the copy whose Xref: was loaded */
     artno_t xrefNo = -1;
+    artno_t xrefDepth = 0;	/* the records looked at to find it */
+    int xrefGroup = -1;
     int nAlloc;
     int ng;
     int i;
@@ -1832,6 +1834,8 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 	if (loaded) {
 	    xrefOv = ov;
 	    xrefNo = artNo;
+	    xrefDepth = allowed - left;
+	    xrefGroup = i;
 	} else {
 	    cancelCopy(ov, artNo, ckey, &count, &executed, &refused, &whyExec, &whyRefused);
 	}
@@ -1852,8 +1856,22 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
      * When a group could not be searched, or a copy not be marked, the cancel
      * comes again (D-787).  Then the copy whose Xref: has the numbers of the
      * others stays: without it a copy deep in a big group would not be found.
+     * But only if the next lookup is sure to find it: its share can be smaller
+     * then, as a group with an index that could not be used (cg_Need 0 here)
+     * needs one too.  And not for a Supersedes, which is not run again.
      */
-    if (xrefOv != NULL && CancelOverErrors) {
+    if (xrefOv != NULL && CancelOverErrors && SupersedeBy == NULL) {
+	for (i = 0; i < ng; ++i) {
+	    if (cg[i].cg_Need == 0 && cg[i].cg_End >= cg[i].cg_Beg)
+		cg[i].cg_Need = cg[i].cg_End - cg[i].cg_Beg + 1;
+	}
+	cancelShares(conn, cg, ng, CANCEL_MSGID_SCAN);
+	if (xrefDepth > cg[xrefGroup].cg_Share)
+	    xrefGroup = -1;
+    } else {
+	xrefGroup = -1;
+    }
+    if (xrefGroup >= 0) {
 	++count;
 	if (refused++ == 0)
 	    whyRefused = "not done, error in another group";

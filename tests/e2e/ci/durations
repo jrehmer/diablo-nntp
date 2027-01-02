@@ -1704,6 +1704,7 @@ TestSupersedeLockSeparate 0.27
 TestSupersedeLockTrackonly 0.14
 TestSupersedeLockWarningNoLibcanlock 0.00
 TestSupersedeLogLine 0.07
+TestTakenBackRecreatedGroup 0.50
 TestTakethisLongLineFraming 2.63
 TestTakethisRefusedFraming 1.56
 TestTextBinaryArtType 0.14

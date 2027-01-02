@@ -239,11 +239,11 @@ func TestFailedWriteKeepsNumber(t *testing.T) {
 	})
 }
 
-// offerWaits offers the article id to e2e.other and e2e.test on a new connection and returns when it
+// offerWaits offers the article id to groups (e2e.other and e2e.test) on a new connection and returns when it
 // has the number n in e2e.test. dreaderd first gives the numbers and then writes to the groups in
 // their order. The test holds the lock of the data file in e2e.other, so nothing is written to
-// e2e.test, and none of its files is opened, until unlock is called.
-func offerWaits(t *testing.T, s *Site, n int, id string) (p *client.Conn, unlock func()) {
+// the group after it, and none of its files is opened, until unlock is called.
+func offerWaits(t *testing.T, s *Site, n int, id, groups string) (p *client.Conn, unlock func()) {
 	t.Helper()
 	data := overDataPath(t, s, "e2e.other", 1)
 	if err := os.MkdirAll(filepath.Dir(data), 0o777); err != nil {
@@ -266,7 +266,7 @@ func offerWaits(t *testing.T, s *Site, n int, id string) (p *client.Conn, unlock
 	}
 	p = s.dialFrom(t, PeerIP)
 	p.ExpectCmd(335, "IHAVE %s", id)
-	p.MustSend(client.Stuff(newArticle(id, "e2e.other,e2e.test", "first", "body")))
+	p.MustSend(client.Stuff(newArticle(id, groups, "first", "body")))
 	testkit.WaitFor(t, testkit.Deadline(), fmt.Sprintf("the number %d for %s", n, id), func() bool {
 		return kpFields(t, s, "e2e.test")["NE"] == fmt.Sprintf("%010d", n)
 	})
@@ -290,7 +290,7 @@ func TestFailedWriteKeepsHigherNumber(t *testing.T) {
 	s, ids := failedWriteSite(t, map[string]string{"readerfeedforks": "2"})
 	blockData(t, s, "e2e.test", 11, 11)
 	first, second := msgID(t), msgID(t)
-	slow, unlock := offerWaits(t, s, 11, first)
+	slow, unlock := offerWaits(t, s, 11, first, "e2e.other,e2e.test")
 	defer slow.Close()
 	p := s.dialFrom(t, PeerIP)
 	defer p.Close()
@@ -329,7 +329,7 @@ func TestFailedWriteRecreatedGroup(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readerfeedforks": "2"},
 		Files: map[string]string{"dexpire.ctl": "*:x30:a8:i8:j8:e1\n"}})
 	old, second, third := msgID(t), msgID(t), msgID(t)
-	slow, unlock := offerWaits(t, s, 1, old)
+	slow, unlock := offerWaits(t, s, 1, old, "e2e.other,e2e.test")
 	defer slow.Close()
 
 	s.Run(t, "dgrpctl", "rmgroup", group)
@@ -362,6 +362,45 @@ func TestFailedWriteRecreatedGroup(t *testing.T) {
 	p.ExpectCmd(205, "QUIT")
 	wantNE(t, s, group, 2)
 	wantArticles(t, s, 1, 2, []string{second, third}, 1, 2)
+}
+
+// TestTakenBackRecreatedGroup (D-783): an article is written to e2e.test and waits for e2e.other.
+// e2e.test is removed and made again, and another article is stored there with the same number.
+// Then the write to e2e.other fails: 400. What was written to e2e.test is taken back only when it
+// is still that article: the other one stays.
+func TestTakenBackRecreatedGroup(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Config: map[string]string{"readerfeedforks": "2"},
+		Files: map[string]string{"dexpire.ctl": "*:x30:a8:i8:j8:e1\n"}})
+	old, second := msgID(t), msgID(t)
+	slow, unlock := offerWaits(t, s, 1, old, "e2e.test,e2e.other")
+	defer slow.Close()
+	testkit.WaitFor(t, testkit.Deadline(), "the first article in e2e.test", func() bool {
+		_, records := expiryOver(t, s, "e2e.test", 1, 1)
+		return records[1] == old
+	})
+
+	s.Run(t, "dgrpctl", "rmgroup", "e2e.test")
+	s.Run(t, "dgrpctl", "newgroup", "e2e.test", "y")
+	p := s.dialFrom(t, PeerIP)
+	defer p.Close()
+	expiryIhave(t, p, second, newArticle(second, "e2e.test", "second", "body"))
+	wantArticles(t, s, 1, 1, []string{second}, 1)
+
+	data := overDataPath(t, s, "e2e.other", 1)
+	if err := os.Rename(data, filepath.Join(s.Dir, "aside")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if code, line, err := slow.ReadStatus(); err != nil || line != "400 Error writing data" {
+		t.Fatalf("the old article: %d %q %v, want 400 Error writing data", code, line, err)
+	}
+	wantClosed(t, slow, "the old article")
+	wantNE(t, s, "e2e.other", 0)
+	wantArticles(t, s, 1, 1, []string{second}, 1)
 }
 
 // TestRefusedRecordKeepsNumber (D-671): dreaderd refuses an article for good after it has given it
