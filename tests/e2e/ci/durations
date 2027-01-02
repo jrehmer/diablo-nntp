@@ -230,6 +230,7 @@ TestDcanlockCancel 0.04
 TestDcanlockCancelBody 0.02
 TestDcanlockCancelDreadartPath 0.02
 TestDcanlockCancelNewsgroups 0.03
+TestDcanlockCancelNewsgroupsSpace 0.20
 TestDcanlockCancelPost 0.08
 TestDcanlockCancelWithdraw 0.08
 TestDcanlockErrors 0.03

@@ -17,6 +17,10 @@ import (
 // D-788: an unknown form of md5, or a value out of range after it, is refused too. Fails
 // before: the names of another method are listed, status 0. The valid forms work, and so
 // does readergrouphash in diablo.config.
+//
+// D-802: so are letters after a number of :B, /N or \N and parts in another order than :B,
+// then levels of one kind, on the command line and in diablo.config. Fails before: status 0,
+// and the letters or the misplaced part are dropped.
 func TestDgrpctlUnknownOption(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Groups: []string{"e2e.test"}, NoStart: true})
 	for _, args := range [][]string{
@@ -63,7 +67,9 @@ func TestDgrpctlUnknownOption(t *testing.T) {
 	for _, cmd := range []string{"listgrouphash", "listgrouphashfile"} {
 		for _, hash := range []string{"nosuchhash", "md5-128", "md5-16/4", "md5-128/4", "md5x",
 			"md5x/4", "md532", "md5_64", "md5-32x", "md5-32x/4", "md5-32:0", "md5:201",
-			"md5-64/0", `md5-32\0`} {
+			"md5-64/0", `md5-32\0`,
+			"md5-32:20x", "md5-32:20x/4", "md5-32/4x", "md5-32/4x/4", "md5-32/4/4x", `md5-64\2x`,
+			"md5/4:20", "md5/4:20/8", `md5/4\2`, `md5\2/4`, "md5:20:30/4"} {
 			out, err := s.TryRun("dgrpctl", cmd, "e2e.*", hash)
 			if got := exitCode(t, out, err); got != 1 || out != ">> listgrouphash: unknown hash: "+hash+"\n" {
 				t.Errorf("%s with hash %s: exit status %d, want 1\n%s", cmd, hash, got, out)
@@ -79,7 +85,8 @@ func TestDgrpctlUnknownOption(t *testing.T) {
 
 	config := s.ReadFile(t, "diablo.config")
 	for hash, valid := range map[string]bool{"md5-32/4": true, "md5-64:20/16": true, `md5-64\2\2`: true,
-		"md5x/4": false, "md5-128/4": false} {
+		"md5x/4": false, "md5-128/4": false, "md5-32:20x/4": false, "md5-32/4x": false,
+		"md5/4:20/8": false, `md5/4\2`: false} {
 		s.WriteFile(t, "hash.config", config+"\nreadergrouphash "+hash+"\n")
 		out, err := s.TryRun("dgrpctl", "-C"+filepath.Join(s.Dir, "hash.config"), "listgrouphash", "e2e.*")
 		want := 0
@@ -88,6 +95,9 @@ func TestDgrpctlUnknownOption(t *testing.T) {
 		}
 		if got := exitCode(t, out, err); got != want {
 			t.Errorf("readergrouphash %s: exit status %d, want %d\n%s", hash, got, want, out)
+		}
+		if !valid && !strings.Contains(out, "Unknown diablo.config command: readergrouphash "+hash+"\n") {
+			t.Errorf("readergrouphash %s: the option and the value are not named:\n%s", hash, out)
 		}
 	}
 }
@@ -101,6 +111,9 @@ func TestDgrpctlUnknownOption(t *testing.T) {
 //
 // D-784: a next word that starts with "-" is not the argument of an option, and -M takes one
 // status letter. Fails before: "-M -z" was no dry run, and -D deleted e2e.test.
+//
+// D-802: the whole value of -p is a port number from 1 to 65535. Fails before: "119abc" was
+// taken for 119 and 65655 was taken as it stood, and the list was applied.
 func TestDsyncgroupsUnknownOption(t *testing.T) {
 	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", Groups: []string{"e2e.test"}, NoStart: true})
 	s.WriteFile(t, "list.txt", "e2e.made 10 1 y\n.\n")
@@ -163,6 +176,25 @@ func TestDsyncgroupsUnknownOption(t *testing.T) {
 		if after := s.ReadFile(t, "dactive.kp"); after != before {
 			t.Errorf("dsyncgroups %q changed the active file:\n%s", m, after)
 		}
+	}
+	for _, p := range [][]string{{"-p", "119abc"}, {"-p119abc"}, {"-p", "119 "}, {"-p", ""}, {"-p", "nntp"},
+		{"-p", "0"}, {"-p", "65536"}, {"-p", "4294967415"}} {
+		before := s.ReadFile(t, "dactive.kp")
+		value := strings.TrimPrefix(p[0], "-p")
+		if len(p) > 1 {
+			value = p[1]
+		}
+		want := "Illegal port option: -p " + value + "\n"
+		out, err := s.TryRun("dsyncgroups", append([]string{"-G", list, "-g", "-D"}, p...)...)
+		if got := exitCode(t, out, err); got != 1 || out != want {
+			t.Errorf("dsyncgroups %q: exit status %d, want 1 and %q:\n%s", p, got, want, out)
+		}
+		if after := s.ReadFile(t, "dactive.kp"); after != before {
+			t.Errorf("dsyncgroups %q changed the active file:\n%s", p, after)
+		}
+	}
+	for _, p := range []string{"-p1", "-p119", "-p65535", "-p0x77"} {
+		s.Run(t, "dsyncgroups", "-G", list, "-z", p)
 	}
 	for _, m := range []string{"y", "m", "n", "x", "j"} {
 		s.Run(t, "dsyncgroups", "-G", list, "-z", "-M", m)

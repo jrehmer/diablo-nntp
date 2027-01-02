@@ -430,7 +430,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-416](#d-416-an-executed-cancel-withdraws-the-overview-entry-only-and-the-article-can-still-be-retrieved-by-message-id) | Low | An executed cancel withdraws the overview entry only; the article can still be retrieved by Message-ID | open |
 | [D-621](#d-621-a-cancel-misses-groups-with-white-space-before-the-comma-in-newsgroups) | Low | A cancel misses groups with white space before the comma in Newsgroups | fixed (this PR) |
 | [D-637](#d-637-diloadfromspool--q-a-tab-or-only-a-space-in-the-newsgroups-list-hides-groups-from-drequeue) | Low | diloadfromspool -Q: a TAB or only a space in the Newsgroups list hides groups from drequeue | fixed (#702) |
-| [D-638](#d-638-dcanlock-joins-two-group-names-that-have-only-white-space-between-them) | Low | dcanlock joins two group names that have only white space between them | open |
+| [D-638](#d-638-dcanlock-joins-two-group-names-that-have-only-white-space-between-them) | Low | dcanlock joins two group names that have only white space between them | fixed (this PR) |
 | [D-417](#d-417-a-build-without-libcanlock-logs-a-correct-cancel-key-as-not-matching) | Low | A build without libcanlock logs a correct Cancel-Key as not matching | fixed (this PR) |
 | [D-418](#d-418-the-disk-full-back-off-ignores-write-failures-on-an-already-open-spool-file) | Medium | The disk-full back-off ignores write failures on an already open spool file | fixed (this PR) |
 | [D-419](#d-419-edquot-when-a-spool-file-is-created-ends-the-session-without-a-reply) | Low | EDQUOT when a spool file is created ends the session without a reply | fixed (this PR) |
@@ -674,6 +674,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-794](#d-794-with-native-overview-newnews-misses-articles-that-arrive-after-january-2038) | Low | With native overview, NEWNEWS misses articles that arrive after January 2038 | open |
 | [D-795](#d-795-dexpire--o-ends-with-0-when-its-list-cannot-be-written) | Low | dexpire -o ends with 0 when its list cannot be written | fixed (this PR) |
 | [D-800](#d-800-tests-wait-in-vain-for-a-greeting-when-a-name-server-does-not-answer) | Low | Tests wait in vain for a greeting when a name server does not answer | fixed (this PR) |
+| [D-802](#d-802-dsyncgroups--p-and-readergrouphash-take-letters-after-a-number) | Low | `dsyncgroups -p` and `readergrouphash` take letters after a number | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
 | [D-730](#d-730-a-diablohosts-that-cannot-be-read-empties-the-host-cache-of-its-hosts) | Low | A diablo.hosts that cannot be read empties the host cache of its hosts | fixed (this PR) |
@@ -2924,7 +2925,7 @@ Fixed in #702 with case 1 of D-657, which is the same fault: `-Q` gives the list
 
 ### D-638 dcanlock joins two group names that have only white space between them
 `util/dcanlock.c`, `articleGroups()` (`:371-399` at main 9ba175c8) drops all white space of the `Newsgroups:` value. That is right beside a comma, but `a.x a.y`, which dreaderd files in both groups since D-206, becomes `a.xa.y`. Who: an admin who makes a cancel with `dcanlock` without `-n` for such an article. Effect: the cancel names a group that does not exist and removes nothing. Crash: none, exploit: none. By reading, not run. Effort: S.
-Plan: put a comma where white space stands between two names. e2e test: `dcanlock` for an article with `a.x a.y`, and the article is gone from both groups.
+Fixed (this PR): `articleGroups()` gives the value to `NormalizeNewsgroups()`, which makes the comma list that dreaderd makes (D-206). Test: `TestDcanlockCancelNewsgroupsSpace`.
 
 ### D-417 A build without libcanlock logs a correct Cancel-Key as not matching
 `dreaderd/control.c` (`:819`; lines at main 44a374d3): in a build without libcanlock, when a cancel's Cancel-Key is checked against its target's Cancel-Lock, a correct key is logged as `refused, Cancel-Key does not match`. Observed on a SmartOS test zone (a build without libcanlock) at f62b41aa. The message points the administrator at the key instead of the build. Main only: Cancel-Lock checking is newer than the 6-CUR-20261024-BWH release.
@@ -4106,6 +4107,11 @@ Fixed (this PR): `flushExpList()` writes the hashes in blocks with `WriteAll()`,
 A test matter. dreaderd looks up the name of a new client before it greets it. On a test machine without a name for 127.0.0.2 in `/etc/hosts` that query goes to the real name server, and the test can time out when the lookup takes longer than the 5 s that it waits for the greeting (`nulLineConn.line()` in `tests/e2e/deeprev_nul_cmdline_test.go`).
 On our Debian machines, with two name servers, one lost answer took about 5 s: the resolver waited that long before it asked the second server. Seen as `greeting from 127.0.0.2: ... i/o timeout` in `TestTakethisRefusedFraming` and `TestTakethisLongLineFraming`. Shown on Debian: 16 of 240 tests failed under load, and none of 240 at the same time with the addresses named; each of the 18 missing greetings belongs to a dreaderd whose DNS query was open for about 5 s. On a running site a slow lookup can delay the greeting, or lead to `400 Server too busy` for a client that waits in the queue; see D-700.
 Fixed (this PR): `tests/e2e/README.md` says to name the addresses in `/etc/hosts`, as the CI jobs do. No change in dreaderd.
+
+### D-802 dsyncgroups -p and readergrouphash take letters after a number
+`util/dsyncgroups.c` (`-p`) and `SetGroupHashMethod()` (`lib/config.c`: `readergrouphash` in diablo.config, `dgrpctl listgrouphash`, `doverctl convert`) read a number and did not look at what follows it.
+Triggering input: `dsyncgroups -p 119abc`; `readergrouphash md5-32/4x` or `md5/4:20/8`. Who: the local admin. Effect: port 119 is used; the hash method is `md5-32/4` or `md5:20/8`, and the rest is dropped without a word. Found in the review of #856.
+Fixed (this PR): the whole value of `-p` must be a number from 1 to 65535. After `md5`, `md5-32` or `md5-64` only `:B` and then levels of one kind (`/N` or `\N`) are taken, each ending with its number. Anything else is refused with status 1; in diablo.config the programs do not start, and name the line. Tests: `TestDsyncgroupsUnknownOption`, `TestDgrpctlUnknownOption`.
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
 `dsyncgroups` reads the local groups first, then the lists of the remote host, and then writes. NE and NX were written with the numbers of the first step (`util/dsyncgroups.c:993` and `:1001` at main d89f4fc52), also with `-NX` and `-XX`, which only go up. Articles that came in meanwhile were hidden from readers for a while, or their numbers were given out twice. A group that was removed meanwhile was made again with a part of its fields.

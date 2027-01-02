@@ -445,6 +445,57 @@ func TestDcanlockCancelNewsgroups(t *testing.T) {
 	}
 }
 
+// TestDcanlockCancelNewsgroupsSpace (D-638): white space between two names of Newsgroups:,
+// also a fold, separates them, as it does for dreaderd (D-206). The article is in the spool of
+// a feeder, where the dreadart next to dcanlock reads it, and in both groups of a reader. The
+// cancel that dcanlock writes without -n names both groups and removes it from both. Fails
+// before: the two names are joined to one, and the article stays.
+func TestDcanlockCancelNewsgroupsSpace(t *testing.T) {
+	skipWithoutDcanlock(t)
+	feeder := NewSite(t, SiteOptions{})
+	reader, st := canLockSiteAny(t, "all")
+	c := reader.Reader(t)
+	defer c.ExpectCmd(205, "QUIT")
+	groups := []string{"e2e.test", "e2e.other"}
+	stat := func(g string, n int) int {
+		c.ExpectCmd(211, "GROUP %s", g)
+		code, _ := c.Cmd("STAT %d", n)
+		return code
+	}
+	// a cancel takes no number in these groups, so the targets are 1, 2, 3, 4
+	for i, list := range []string{"e2e.test e2e.other", "e2e.test\r\n\te2e.other",
+		"e2e.test , e2e.other", "e2e.test,\r\n e2e.other"} {
+		n := i + 1
+		mid := msgID(t)
+		art := newArticle(mid, list, "target", "body")
+		p := feeder.dialFrom(t, PeerIP)
+		p.ExpectCmd(335, "IHAVE %s", mid)
+		p.MustSend(client.Stuff(art))
+		p.ExpectStatus(235, "IHAVE of the target")
+		p.ExpectCmd(205, "QUIT")
+		feedReader(t, reader, st, groups[0], art)
+		testkit.WaitFor(t, testkit.Deadline(), "the article in both groups", func() bool {
+			return stat(groups[0], n) == 223 && stat(groups[1], n) == 223
+		})
+
+		out, code := dcanlock(t, feeder, "", "-L", "-f", "admin@example.invalid", "cancel", mid)
+		if code != 0 {
+			t.Fatalf("Newsgroups: %q: dcanlock cancel: exit %d: %s", list, code, out)
+		}
+		head, _ := splitCancel(t, out)
+		if got := headerValue(head, "Newsgroups"); got != "e2e.test,e2e.other" {
+			t.Errorf("Newsgroups: %q: the cancel has %q", list, got)
+		}
+		// feedReader returns after the cancel has been carried out
+		feedReader(t, reader, st, groups[0], strings.Split(strings.ReplaceAll(strings.TrimRight(out, "\r\n"), "\r\n", "\n"), "\n"))
+		for _, g := range groups {
+			if code := stat(g, n); code != 423 {
+				t.Errorf("Newsgroups: %q: STAT of the target in %s: %d, want 423", list, g, code)
+			}
+		}
+	}
+}
+
 // TestDcanlockCancelDreadartPath: started by name (found through PATH), dcanlock uses the dreadart
 // of the directory it was found in, not the first dreadart on PATH.
 func TestDcanlockCancelDreadartPath(t *testing.T) {
