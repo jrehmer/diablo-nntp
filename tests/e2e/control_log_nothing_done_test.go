@@ -5,11 +5,12 @@ import (
 	"testing"
 )
 
-// TestControlLogEndNothingDone (D-766): a newgroup or rmgroup with an illegal group name, and a
-// newgroup of a name that is too long, ends the control log with ">> processing failed", with the
-// reason on a line before it. One that made, changed or removed a group ends with
-// ">> processing completed ok" as before, also a newgroup that says what the group has already,
-// and an rmgroup of a group that does not exist, which says so on a line.
+// TestControlLogEndNothingDone (D-766): for a newgroup or rmgroup with an illegal group name, and a
+// newgroup of a name that is too long, the processing status line of the control log is
+// ">>NAME>> processing failed", with the reason on a line before it. For one that made, changed or
+// removed a group it is ">> processing completed ok" as before, also for a newgroup that says what
+// the group has already, and for an rmgroup of a group that does not exist, which says so on a line.
+// The line about the mail comes after the status line.
 func TestControlLogEndNothingDone(t *testing.T) {
 	long := longName(hierNameMax+1, 'a')
 	const rules = cgLogLine + cgGroupLines
@@ -45,8 +46,8 @@ func TestControlLogEndNothingDone(t *testing.T) {
 	}
 }
 
-// TestControlLogEndNothingDoneMail (D-766): the mail of a mail line has the line and the end of
-// the log, here for an rmgroup of a group that does not exist.
+// TestControlLogEndNothingDoneMail (D-766): the mail of a mail line has the line and the
+// processing status line of the log, here for an rmgroup of a group that does not exist.
 func TestControlLogEndNothingDoneMail(t *testing.T) {
 	if !haveFakeSendmail() {
 		t.Skip("needs ci/fake-sendmail as the system's sendmail")
