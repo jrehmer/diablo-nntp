@@ -346,31 +346,24 @@ MZWriteIt(Connection *conn, const void *data, int len, int flush)
     static char compoutbuf[65536];
     int r, got;
 
-    // cheap/quick sanity check
-    if (len >= 60000) {
-	logit(LOG_CRIT, "MZWrite: buffer %d too large", len);
-	return(-1);
-    }
-
     conn->co_ZStream->avail_in = len;
     conn->co_ZStream->next_in = (Bytef *)data;
 
-    conn->co_ZStream->avail_out = sizeof(compoutbuf);
-    conn->co_ZStream->next_out = (Bytef *)compoutbuf;
+    /* a full buffer: deflate() can have more, also of the pieces before (D-600) */
+    do {
+	conn->co_ZStream->avail_out = sizeof(compoutbuf);
+	conn->co_ZStream->next_out = (Bytef *)compoutbuf;
 
-    r = deflate(conn->co_ZStream, flush);
+	r = deflate(conn->co_ZStream, flush);
 
-    if (r != Z_OK && (flush == Z_FINISH && r != Z_STREAM_END)) {
-	logit(LOG_CRIT, "MZWrite: unable to deflate %d", r);
-	return(-1);
-    }
-    if (r == Z_OK && conn->co_ZStream->avail_out == 0) {
-	logit(LOG_CRIT, "MZWrite: avail_out zero, this should not happen");
-	return(-1);
-    }
-    got = sizeof(compoutbuf) - conn->co_ZStream->avail_out;
-    if (got)
-        MBWrite(conn->co_TMZBufP, compoutbuf, got);
+	if (r == Z_STREAM_ERROR) {
+	    logit(LOG_CRIT, "MZWrite: unable to deflate %d", r);
+	    return(-1);
+	}
+	got = sizeof(compoutbuf) - conn->co_ZStream->avail_out;
+	if (got)
+	    MBWrite(conn->co_TMZBufP, compoutbuf, got);
+    } while (conn->co_ZStream->avail_out == 0);
     return(r);
 }
 

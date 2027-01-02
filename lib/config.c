@@ -1406,7 +1406,10 @@ SetHashMethod(const char *opt, int *pmethod)
  *   header db files.
  *
  * Returns: 0 = success
- *	    1 = error
+ *	    1 = error.  gh_type is HASHGRP_NONE for a name or a value that is
+ *		not known.  "md5", "md5-32" and "md5-64", with or without ":B",
+ *		give 1 as well, as they name no directory levels, but gh_type
+ *		is set: "dgrpctl listgrouphash" takes them.
  */
 int
 SetGroupHashMethod(const char *opt, GroupHashType *pmethod)
@@ -1450,15 +1453,19 @@ SetGroupHashMethod(const char *opt, GroupHashType *pmethod)
 		    pmethod->gh_type = HASHGRP_64MD5;
 		    break;
 		default:
-		    return(1);
+		    goto unknown;
 	    }
+	    opt += strspn(opt, "0123456789");
 	}
+	/* "md5x" or "md5-32x" is not md5 (D-788) */
+	if (*opt != 0 && strchr(":/\\", *opt) == NULL)
+	    goto unknown;
 	if ((p = strchr(opt, ':')) != NULL) {
 	    p++;
 	    opt = p;
 	    v = atoi(p);
 	    if (v < 1 || v > 200)
-		return(1);
+		goto unknown;
 	    pmethod->gh_sigbytes = v;
 	}
 	if ((p = strchr(opt, '\\')) != NULL) {
@@ -1470,7 +1477,7 @@ SetGroupHashMethod(const char *opt, GroupHashType *pmethod)
 		opt = p;
 		v = atoi(p);
 		if (v < 1 || v > 9)
-		    return(1);
+		    goto unknown;
 		pmethod->gh_dirinfo[pmethod->gh_dirlvl] = v;
 		pmethod->gh_dirlvl++;
 		if (pmethod->gh_dirlvl > 9)
@@ -1485,7 +1492,7 @@ SetGroupHashMethod(const char *opt, GroupHashType *pmethod)
 		opt = p;
 		v = atoi(p);
 		if (v < 1)
-		    return(1);
+		    goto unknown;
 		pmethod->gh_dirinfo[pmethod->gh_dirlvl] = v;
 		pmethod->gh_dirlvl++;
 		if (pmethod->gh_dirlvl > 9)
@@ -1498,6 +1505,11 @@ SetGroupHashMethod(const char *opt, GroupHashType *pmethod)
 	return(1);
     }
     return(0);
+
+unknown:
+    /* the type is set above: take it back (D-788) */
+    pmethod->gh_type = HASHGRP_NONE;
+    return(1);
 }
 
 int

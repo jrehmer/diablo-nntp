@@ -83,6 +83,48 @@ func TestXzverReply(t *testing.T) {
 	c.ExpectStatus(111, "DATE after XZVER")
 }
 
+// TestXzverLongHeaders (D-600): the articles have Subjects of 60000 times "a", of 14000 and then 59000
+// random octets, and of 200000 random octets, more than the 64 KiB that dreaderd gives deflate() at a time.
+// XZVER of one, of the middle two and of all inflates to the lines of XOVER, and the DATE sent with it is
+// answered.
+// **Fails** without the fix: a value of 60000 octets or more is missing. zlib keeps the 14000 octets
+// until the 59000 come, which is more than 64 KiB then: that part was lost, and the list did not inflate.
+func TestXzverLongHeaders(t *testing.T) {
+	st, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool})
+	rnd := rand.New(rand.NewSource(1))
+	random := func(n int) string {
+		b := make([]byte, 0, n)
+		for len(b) < n {
+			if c := byte(rnd.Intn(256)); !strings.ContainsRune("\x00\t\r\n ", rune(c)) {
+				b = append(b, c)
+			}
+		}
+		return string(b)
+	}
+	for _, subj := range []string{strings.Repeat("a", 60000), random(14000), random(59000), random(200000)} {
+		feedReader(t, s, st, "e2e.test", newArticle(msgID(t), "e2e.test", subj, "body"))
+	}
+	for _, tc := range []struct {
+		ran    string
+		octets int
+	}{{"1", 60000}, {"2-3", 73000}, {"4", 200000}, {"1-", 333000}} {
+		c := s.Reader(t) // a new one: after a list that does not inflate this one is out of step
+		c.MaxLine = -1
+		waitCount(t, c, "e2e.test", 4)
+		c.ExpectCmd(224, "XOVER %s", tc.ran)
+		want := c.RawUntilDot()
+		c.MustSend("XZVER " + tc.ran + "\r\nDATE\r\n")
+		c.ExpectStatus(224, "XZVER "+tc.ran)
+		got, err := inflate(t, c)
+		if err != nil || len(want) < tc.octets || !bytes.Equal(got, want) {
+			t.Errorf("XZVER %s inflates to %d octets (%v), want the %d octets of XOVER, more than %d", tc.ran, len(got), err, len(want), tc.octets)
+			continue
+		}
+		c.ExpectStatus(111, "DATE after XZVER "+tc.ran)
+	}
+}
+
 // TestXzverHalfCloseFreesState (D-253): a client sends XZVER, shuts down its sending side and
 // does not read. The list stops when the buffers are full, and the reader closes the connection in
 // the middle of the list: at the latest when none of the output has gone out for idletimeout, which
