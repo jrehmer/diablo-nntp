@@ -229,6 +229,7 @@ PGPSignerAccepted(const char *key, const char *signer)
 #define PGP_KILLWAIT	2	/* then seconds from SIGTERM to SIGKILL */
 
 static int WaitChild(pid_t pid, int *wstatus);
+static int PgpLimitReached(void);
 static void sigAlrmPgp(int sigNo);
 
 static volatile pid_t PgpPid;			/* pgpverify, and its process group */
@@ -567,21 +568,36 @@ static int
 WaitChild(pid_t pid, int *wstatus)
 {
     pid_t r;
-    sigset_t pend;
+    int err;
 
     for (;;) {
-	sigemptyset(&pend);
-	if (sigpending(&pend) == 0 && sigismember(&pend, SIGALRM) == 1)
-	    PgpTimedOut = 1;
-	if (PgpTimedOut)
+	if (PgpLimitReached())
 	    kill(-pid, SIGKILL);
 	r = waitpid(pid, wstatus, WNOHANG);
-	if (r == pid)
-	    return(0);
-	if (r < 0 && errno != EINTR)
-	    return(-1);
+	if (r == pid || (r < 0 && errno != EINTR))
+	    break;
 	usleep(1000);
     }
+    /* the limit counts until the status is here: no signal any more */
+    err = errno;
+    PgpLimitReached();
+    errno = err;
+    return(r == pid ? 0 : -1);
+}
+
+/*
+ * PgpLimitReached() - whether the time limit was reached: sigAlrmPgp() has run,
+ *		       or SIGALRM, which WaitChild()'s caller blocks, is pending.
+ */
+static int
+PgpLimitReached(void)
+{
+    sigset_t pend;
+
+    sigemptyset(&pend);
+    if (sigpending(&pend) == 0 && sigismember(&pend, SIGALRM) == 1)
+	PgpTimedOut = 1;
+    return(PgpTimedOut);
 }
 
 #endif

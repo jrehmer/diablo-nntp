@@ -628,16 +628,18 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
     FILE *fi;
     const char *name;
     sigset_t term;
-    sigset_t omask;
 
     if (tmpdir == NULL || *tmpdir == 0)
 	tmpdir = "/tmp";
     snprintf(msgfile, sizeof(msgfile), "%s/pgpverify.msg.XXXXXX", tmpdir);
     snprintf(sigfile, sizeof(sigfile), "%s/pgpverify.sig.XXXXXX", tmpdir);
-    /* SIGTERM waits until sigTerm() knows both files */
+    /*
+     * SIGTERM waits until sigTerm() knows both files, and then comes
+     * through, also when what started us had it blocked
+     */
     sigemptyset(&term);
     sigaddset(&term, SIGTERM);
-    sigprocmask(SIG_BLOCK, &term, &omask);
+    sigprocmask(SIG_BLOCK, &term, NULL);
     rsignal(SIGTERM, sigTerm);
     if ((mfd = mkstemp(msgfile)) < 0) {
 	TempError(msgfile);
@@ -651,7 +653,7 @@ VerifyGpgv(char **argv, const char *keyring, const char *version,
 	return(2);
     }
     TempSig = sigfile;
-    sigprocmask(SIG_SETMASK, &omask, NULL);
+    sigprocmask(SIG_UNBLOCK, &term, NULL);
 
     /*
      * signed text

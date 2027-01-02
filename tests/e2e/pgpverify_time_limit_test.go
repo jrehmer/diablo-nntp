@@ -22,17 +22,65 @@ import (
 
 // alarmShimSource is an LD_PRELOAD shim. alarm(30), the time limit for pgpverify, is $ALARMSHIM
 // seconds; every other alarm stays as it is. With $ALARMSHIM_BLOCK a program starts with SIGALRM
-// blocked. With $ALARMSHIM_LATE an alarm(0) ends with SIGALRM, as when the time is over while it is
+// and SIGTERM blocked. With $ALARMSHIM_REAP SIGALRM comes at the moment waitpid() with WNOHANG has
+// got a status, where SIGALRM has a handler. A signal to the process group of a process that was
+// waited for makes the file "late-signal" in $TMPDIR. With $ALARMSHIM_LATE an alarm(0) ends with SIGALRM, as when the time is over while it is
 // being cancelled; not where SIGALRM has its default action, which would end the program. With
 // $TERMSHIM=n the nth mkstemp() of a program ends with SIGTERM.
 const alarmShimSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 typedef unsigned int (*alarm_fn)(unsigned int);
 typedef int (*mkstemp_fn)(char *);
+typedef int (*kill_fn)(pid_t, int);
+typedef pid_t (*waitpid_fn)(pid_t, int *, int);
+
+static pid_t reaped;
+
+int
+kill(pid_t pid, int sig)
+{
+    const char *tmp = getenv("TMPDIR");
+
+    if (reaped > 0 && pid == -reaped && tmp != NULL) {
+	char path[4200];
+
+	snprintf(path, sizeof(path), "%s/late-signal", tmp);
+	close(open(path, O_CREAT|O_WRONLY, 0644));
+    }
+    return ((kill_fn)dlsym(RTLD_NEXT, "kill"))(pid, sig);
+}
+
+/* SIGALRM to this process, unless that would end it */
+static void
+late(void)
+{
+    struct sigaction sa;
+
+    if (sigaction(SIGALRM, NULL, &sa) == 0 && sa.sa_handler != SIG_DFL && sa.sa_handler != SIG_IGN)
+	kill(getpid(), SIGALRM);
+}
+
+pid_t
+waitpid(pid_t pid, int *status, int options)
+{
+    pid_t r = ((waitpid_fn)dlsym(RTLD_NEXT, "waitpid"))(pid, status, options);
+
+    if (r > 0 && r == pid && options == WNOHANG) {
+	reaped = r;
+	if (getenv("ALARMSHIM_REAP") != NULL)
+	    late();
+    }
+    return r;
+}
 
 __attribute__((constructor)) static void
 blockAlarm(void)
@@ -43,6 +91,7 @@ blockAlarm(void)
 	return;
     sigemptyset(&set);
     sigaddset(&set, SIGALRM);
+    sigaddset(&set, SIGTERM);
     sigprocmask(SIG_BLOCK, &set, NULL);
 }
 
@@ -55,12 +104,8 @@ alarm(unsigned int secs)
     if (secs == 30 && s != NULL)
 	secs = atoi(s);
     r = ((alarm_fn)dlsym(RTLD_NEXT, "alarm"))(secs);
-    if (secs == 0 && getenv("ALARMSHIM_LATE") != NULL) {
-	struct sigaction sa;
-
-	if (sigaction(SIGALRM, NULL, &sa) == 0 && sa.sa_handler != SIG_DFL)
-	    kill(getpid(), SIGALRM);
-    }
+    if (secs == 0 && getenv("ALARMSHIM_LATE") != NULL)
+	late();
     return r;
 }
 
@@ -158,7 +203,7 @@ func slowPgpFeed(t *testing.T, s *Site, st *fakeserver.Store, started func() []i
 // general log; another feed connection of the same process gets its greeting; the peer is not asked
 // for the message again; no process and no temporary file stays.
 //   - gpgv sleeps, in a process that a script started
-//   - the same, with dreaderd started with SIGALRM blocked
+//   - the same, with dreaderd started with SIGALRM and SIGTERM blocked
 //   - the same as the first, and both ignore SIGTERM
 //   - pgpverify reads nothing of an article larger than a pipe takes, and ignores SIGTERM, so
 //     that it is SIGKILL that ends it, 2 seconds later
@@ -190,7 +235,7 @@ func TestPgpverifyTimeLimit(t *testing.T) {
 	}{
 		{"gpgv sleeps", nil, pgpvNewgroupCtl, true, []string{sleeps}, pgpvNewgroup, limit * time.Second,
 			"newgroup e2e.new", "pgp verification program took too long, ended"},
-		{"SIGALRM blocked at the start", []string{"ALARMSHIM_BLOCK=1"}, pgpvNewgroupCtl, true, []string{sleeps}, pgpvNewgroup, limit * time.Second,
+		{"signals blocked at the start", []string{"ALARMSHIM_BLOCK=1"}, pgpvNewgroupCtl, true, []string{sleeps}, pgpvNewgroup, limit * time.Second,
 			"newgroup e2e.new", "pgp verification program took too long, ended"},
 		{"gpgv ignores SIGTERM", nil, pgpvNewgroupCtl, true, []string{"trap '' TERM", sleeps}, pgpvNewgroup, limit * time.Second,
 			"newgroup e2e.new", "pgp verification program took too long, ended"},
@@ -240,27 +285,37 @@ func TestPgpverifyTimeLimit(t *testing.T) {
 
 // TestPgpverifyLateAnswer (D-397): an answer that comes late, but within the limit, counts, and the
 // limit does not go on after it: the feed process serves later connections when it has passed. So
-// it does when the alarm comes at the moment it is cancelled. Passes before the fix too, which had
-// no alarm (a control).
+// it does when the alarm comes at the moment it is cancelled. When it comes before dreaderd has the
+// exit status, the good answer does not count. No signal goes to the process group after that. The
+// first two cases pass before the fix too, which had no alarm.
 func TestPgpverifyLateAnswer(t *testing.T) {
 	const limit = 6
 	for _, tc := range []struct {
 		name string
 		env  []string
-	}{{"within the limit", nil}, {"alarm while it is cancelled", []string{"ALARMSHIM_LATE=1"}}} {
+		made bool
+		log  string
+	}{
+		{"within the limit", nil, true, ">> pgp verification required, validated ok"},
+		{"alarm while it is cancelled", []string{"ALARMSHIM_LATE=1"}, true, ">> pgp verification required, validated ok"},
+		{"alarm before the exit status", []string{"ALARMSHIM_REAP=1"}, false, "pgp verification program took too long, ended"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s, st, started := slowPgpSite(t, limit, tc.env, pgpvNewgroupCtl, false, "echo $$ >> @pids@; cat > /dev/null; sleep 1", pgpvEchoSigner)
 			t0 := time.Now()
 			slowPgpFeed(t, s, st, started, pgpvNewgroup(t), limit*time.Second)
-			pgpvWant(t, s, cgDone(t, s), true, ">> pgp verification required, validated ok")
+			pgpvWant(t, s, cgDone(t, s), tc.made, tc.log)
 			time.Sleep(time.Until(t0.Add((limit + 1) * time.Second))) // the limit has passed
 			feedReader(t, s, st, "e2e.test", newArticle(msgID(t), "e2e.test", "after the limit", "hello"))
 			if n := feedForks(s); n != 1 {
 				t.Errorf("%d feed processes were started, want 1", n)
 			}
-			if log := generalLog(s); strings.Contains(log, "pgpverify did not end") {
+			if log := generalLog(s); strings.Contains(log, "pgpverify did not end") == tc.made {
 				t.Errorf("general log:\n%s", log)
+			}
+			if _, err := os.Stat(filepath.Join(s.Dir, "tmp", "late-signal")); err == nil {
+				t.Errorf("a signal went to the process group after pgpverify was waited for")
 			}
 		})
 	}
