@@ -18,11 +18,11 @@ import (
 // silentTries is silentMax in spoolReplyEnded().
 const silentTries = 5
 
-// silentServer is a spool server that closes the connection without a reply when it is asked for
+// replylessServer is a spool server that closes the connection without a reply when it is asked for
 // the article bad, the first closes times. It has every article, and counts the commands for bad in
 // asked. It knows WHEREIS only for bad, so dreaderd asks for the others with ARTICLE. before, if
 // not nil, is called with the count ahead of each close, mode ahead of the reply to "mode reader".
-func silentServer(t *testing.T, ip string, art []string, bad string, closes int32, asked *atomic.Int32, before func(n int32), mode func()) *fakeserver.Server {
+func replylessServer(t *testing.T, ip string, art []string, bad string, closes int32, asked *atomic.Int32, before func(n int32), mode func()) *fakeserver.Server {
 	t.Helper()
 	head, body := splitArticle(art)
 	return fakeserver.New(t, fakeserver.Options{Addr: ip + ":0", Deadline: 3 * time.Minute, Handler: func(c *fakeserver.Conn) {
@@ -91,7 +91,7 @@ func TestReaderSpoolAlwaysClosesSilently(t *testing.T) {
 			var ips []string
 			for i := range tc.servers {
 				ip := fmt.Sprintf("127.0.0.%d", i+1)
-				srv := silentServer(t, ip, art, id, 1<<30, asked, nil, nil)
+				srv := replylessServer(t, ip, art, id, 1<<30, asked, nil, nil)
 				if first == nil {
 					first = srv
 				}
@@ -138,7 +138,7 @@ func TestReaderSpoolClosesSilentlyThenAnswer(t *testing.T) {
 		t.Parallel()
 		id := msgID(t)
 		asked := &atomic.Int32{}
-		srv := silentServer(t, "127.0.0.1", newArticle(id, "e2e.test", "silent", "body"), id, silentTries-1, asked, nil, nil)
+		srv := replylessServer(t, "127.0.0.1", newArticle(id, "e2e.test", "silent", "body"), id, silentTries-1, asked, nil, nil)
 		s := NewReaderSite(t, ReaderOptions{Spool: srv})
 		defer keepBusy(t, s)()
 		c := s.Reader(t)
@@ -160,12 +160,12 @@ func TestReaderSpoolClosesSilentlyThenAnswer(t *testing.T) {
 			}
 		}
 		asked, good := &atomic.Int32{}, &atomic.Int32{}
-		bad := silentServer(t, "127.0.0.1", art, id, 1<<30, asked, func(n int32) {
+		bad := replylessServer(t, "127.0.0.1", art, id, 1<<30, asked, func(n int32) {
 			if n == silentTries {
 				wait(ready)
 			}
 		}, nil)
-		srv := silentServer(t, "127.0.0.2", art, id, 0, good, nil, func() { wait(start) }) // not in service before
+		srv := replylessServer(t, "127.0.0.2", art, id, 0, good, nil, func() { wait(start) }) // not in service before
 		s := NewReaderSite(t, ReaderOptions{Spool: bad, Files: map[string]string{
 			"dserver.hosts": fmt.Sprintf("127.0.0.1\ts1p%dM\n127.0.0.2\ts2p%dM\n", bad.Port(), srv.Port())}})
 		defer keepBusy(t, s)()
