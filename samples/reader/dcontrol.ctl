@@ -21,10 +21,11 @@
 ##	<from>		Pattern that must match the sender's address: the
 ##			one in the Sender line, or in the From line when there
 ##			is no Sender, in upper or lower case.  Only a doit
-##			line goes by this address alone: any other line (drop,
-##			log, mail, verify-) also matches when the From line
-##			fits, the whole line or the address in it.  For
-##			checkgroups lines only the sender's address counts.
+##			line (with no drop after the doit) goes by this
+##			address alone: any other line (drop, log, mail,
+##			verify-) also matches when the From line fits, the
+##			whole line or the address in it.  For checkgroups
+##			lines only the sender's address counts.
 ##			In the address, any character but letters, digits and
 ##			-+_.@% is a _, and so is a - at its start: write _ or
 ##			? for it.  A doit line whose pattern has a character
