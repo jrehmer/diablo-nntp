@@ -343,7 +343,7 @@ Usage(void)
     fprintf(stderr, "  -g            = add missing groups\n");
     fprintf(stderr, "  -i            = sync newsgroup description\n");
     fprintf(stderr, "  -m            = update moderation status\n");
-    fprintf(stderr, "  -M c          = update moderation status to the specified flag\n");
+    fprintf(stderr, "  -M c          = update moderation status to the specified flag (y, m, n, x or j)\n");
     fprintf(stderr, "  -D            = delete local groups in not on remote\n");
     fprintf(stderr, "                  (not if a list line was skipped; with -G only if its last non-blank line is a . line)\n");
     fprintf(stderr, "  -N            = sync begin and end numbers\n");
@@ -355,7 +355,7 @@ Usage(void)
     fprintf(stderr, "  -XE           = sync NX field - feeder sync\n");
     fprintf(stderr, "  -XX           = sync NX but only upwards\n");
     fprintf(stderr, "  -n#           = add # to the remote end number when updating NE or NX\n");
-    fprintf(stderr, "  -P#           = don't sync end number  more than #\n");
+    fprintf(stderr, "  -P#           = increase the end number by at most # percent\n");
     fprintf(stderr, "  -v            = be more verbose about what is being done\n");
     fprintf(stderr, "  -z            = don't actually make changes\n");
     exit(1);
@@ -406,10 +406,14 @@ main(int ac, char **av)
 	/*
 	 * An option that takes an argument, as the last word: without this
 	 * -w, -f or -u would be as if not given, and -p crashes (D-779).
-	 * -B, -n, -P and -C check theirs themselves.
+	 * A next word that starts with "-" is the next option, not the
+	 * argument: "-M -z" was no dry run (D-784).  A user name or a
+	 * password may start with "-", so -U and -u take any word.
+	 * -n (which may be negative) and -P check theirs themselves.
 	 */
-	if (ptr[-1] != 0 && strchr("fFGhMpUuw", ptr[-1]) != NULL &&
-		*ptr == 0 && av[i + 1] == NULL) {
+	if (ptr[-1] != 0 && strchr("BCfFGhMpUuw", ptr[-1]) != NULL &&
+		*ptr == 0 && (av[i + 1] == NULL ||
+		(av[i + 1][0] == '-' && strchr("Uu", ptr[-1]) == NULL))) {
 	    fprintf(stderr, "Missing argument: %s\n", av[i]);
 	    exit(1);
 	}
@@ -479,6 +483,12 @@ main(int ac, char **av)
 	case 'M':
 	    SyncModStatusOpt = 1;
 	    SyncModStatusFlag = (*ptr) ? ptr : av[++i];
+	    /* one status letter, as in a list of the groups */
+	    if (strlen(SyncModStatusFlag) != 1 ||
+		    strchr("ymnxj", *SyncModStatusFlag) == NULL) {
+		fprintf(stderr, "-M must be y, m, n, x or j\n");
+		exit(1);
+	    }
 	    break;
 	case 'N':
 	    if (*ptr == 0) {
