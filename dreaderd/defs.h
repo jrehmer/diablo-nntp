@@ -801,7 +801,7 @@ typedef struct ServReq {
     time_t	sr_Time;	/* time of request, for the slow answer log (d_Timewarn) */
     time_t	sr_SentTime;	/* when its server got it, for d_Timeout */
     FILE	*sr_Cache;	/* cache write (locked for duration)	*/
-    int		sr_TimeRcvd;	/* article received time (NNRetrieveHead) */
+    long long	sr_TimeRcvd;	/* article received time (NNRetrieveHead), 0: not known */
     int		sr_Rolodex;	/* see server.c		*/
     int		sr_NoPass;	/* see server.c		*/
     int		sr_Pri;		/* priority of the first server asked	*/
@@ -880,7 +880,7 @@ typedef struct OverArt {
     int		oa_Bytes;	/* bytes of headers in data.grphash file*/
     hash_t	oa_MsgHash;	/* locate message-id (used by cancel)	*/
     int		oa_ArtSize;	/* used for xover Bytes: header		*/
-    int		oa_TimeRcvd;	/* time received			*/
+    unsigned int oa_TimeRcvd;	/* time received, unsigned: until 2106	*/
     int		oa_Lines;	/* body lines + 1 from the feed, 0: none	*/
 } OverArt;
 

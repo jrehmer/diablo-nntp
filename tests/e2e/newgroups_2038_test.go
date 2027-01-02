@@ -189,18 +189,31 @@ func TestNewnewsAfter2038(t *testing.T) {
 	if p+32 > len(b) || o.Uint32(b[p:]) != 1 {
 		t.Fatalf("no record of article 1 at %d of %d", p, len(b))
 	}
-	o.PutUint32(b[p+24:], 1700000000) // oa_TimeRcvd
-	writeOver(t, index, b)
+	time32 := dreaderdTime32(t)
 	for _, q := range []struct {
+		rcvd uint32
 		date string
 		want []string
 	}{
-		{"20231114 221320", []string{id}},
-		{"20231114 221321", nil},
+		{1700000000, "20231114 221320", []string{id}},
+		{1700000000, "20231114 221321", nil},
+		// arrival times from 2^31 on, which are negative in a signed 32-bit number (D-794)
+		{1<<31 - 1, "20380119 031407", []string{id}},
+		{1 << 31, "19691231 235959", []string{id}},
+		{1 << 31, "20000101 000000", []string{id}},
+		{1 << 31, "20380119 031408", []string{id}},
+		{1 << 31, "20380119 031409", nil},
+		{1<<32 - 1, "21060207 062815", []string{id}},
+		{1<<32 - 1, "21060207 062816", nil},
 	} {
+		if time32 && q.date > "20380119 031407" {
+			q.want = []string{id} // the date counts as 03:14:07
+		}
+		o.PutUint32(b[p+24:], q.rcvd) // oa_TimeRcvd
+		writeOver(t, index, b)
 		c.ExpectCmd(230, "NEWNEWS e2e.test %s GMT", q.date)
 		if got := c.ReadDotLines(); !slices.Equal(got, q.want) {
-			t.Errorf("NEWNEWS %s GMT: %q, want %q", q.date, got, q.want)
+			t.Errorf("arrival time %d, NEWNEWS %s GMT: %q, want %q", q.rcvd, q.date, got, q.want)
 		}
 	}
 }

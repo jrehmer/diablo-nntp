@@ -339,7 +339,7 @@ DReadOver(char *data)
 		close(fd1);
 		continue;
 	    }
-	    printf("\t(trackonly)\treceived=%d\thash=%x.%x\n",
+	    printf("\t(trackonly)\treceived=%u\thash=%x.%x\n",
 		oa.oa_TimeRcvd, oa.oa_MsgHash.h1, oa.oa_MsgHash.h2);
 	    close(fd1);
 	    continue;
@@ -390,7 +390,7 @@ DReadOver(char *data)
 	    return;
 	}
 
-	printf("\tdataFilePos=%d\tsize=%d\treceived=%d\tbytes=%d\thash=%x.%x\n",
+	printf("\tdataFilePos=%d\tsize=%d\treceived=%u\tbytes=%d\thash=%x.%x\n",
 			oa.oa_SeekPos, oa.oa_Bytes, oa.oa_TimeRcvd,
 			oa.oa_ArtSize, oa.oa_MsgHash.h1, oa.oa_MsgHash.h2);
 
