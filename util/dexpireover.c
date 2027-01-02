@@ -227,6 +227,8 @@ static int deleteStaleGroup(Group *group, int t);
 static int enterActiveRecord(int recOff, int recLen, int late);
 static int rescanActive(void);
 static int currentIter(char *Hash, int iter);
+static int iterSettled(const char *Hash, int iter, const char *dirPath);
+static int OverFileOwner(const Group *group, int iter, const char *dirPath);
 static int removedGroupFiles(const char *dirPath, const char *name, int data, const char *Hash, int iter);
 /* hierDirClass(): where a hierarchy file is for a group (D-336) */
 #define HIERDIR_OFF	0
@@ -3295,18 +3297,50 @@ currentIter(char *Hash, int iter)
 }
 
 /*
+ * iterSettled() - no group of the active file can be on its way to iteration
+ * iter for Hash: each one with the hash has a lower ITER, and its over file
+ * there names it, so that dreaderd goes no further for it.  The groups made
+ * since the last look are entered first.  Called with the over file of
+ * iteration iter in dirPath locked: it is not opened here, as a close() would
+ * drop the lock.  The same as IterSettled() in doverctl.
+ */
+static int
+iterSettled(const char *Hash, int iter, const char *dirPath)
+{
+    Group *group;
+    hash_t hv = hhash(Hash);
+
+    (void)rescanActive();
+    for (group = GHash[hv.h1 & GHMASK]; group; group = group->gr_Next) {
+	int recLen;
+	int cur;
+	const char *rec;
+
+	if (strcmp(group->gr_Hash, Hash) != 0 ||
+	    (rec = KPDBReadRecord(KDBActive, group->gr_GroupName, KP_LOCK, &recLen)) == NULL)
+	    continue;
+	cur = (int)strtoul(KPDBGetField(rec, recLen, "ITER", NULL, "0"), NULL, 10);
+	KPDBUnlock(KDBActive, rec);
+	if (cur >= iter || OverFileOwner(group, cur, dirPath) != 1)
+	    return(0);
+    }
+    return(1);
+}
+
+/*
  * removedGroupFiles() - currentIter() keeps the file name, of iteration iter
  * for Hash, for a group that may take the iteration.  When the over file of
- * the iteration names a group that is gone, none can: dreaderd goes past an
- * over file that names another group (D-323).  Then the over file is removed
- * here with the data files of the iteration.  All is done under the exclusive
- * lock at offset 4 that every writer of the over file holds shared, the over
- * file last: who opens it meanwhile waits, and then finds the name of the
- * other group, or st_nlink 0 and makes a new one.  So a group made or made
- * again now has none of its files removed.  An over file with other names
- * (st_nlink above 1) is left alone, as st_nlink would not tell.  Without an
- * over file nothing holds the iteration, and the data files stay.  No removal
- * is printed while the lock is held: a printf() can block.
+ * the iteration names a group that is gone, and no other group is on its way
+ * (iterSettled()), none has files there (D-323).  Then the over file is
+ * removed here with the data files of the iteration.  All is done under the
+ * exclusive lock at offset 4 that every writer of the over file holds shared,
+ * the over file last.  For a group made, or made again, after the look at the
+ * active file dreaderd waits for the lock at the over file.  Then it finds
+ * st_nlink 0 and makes a new one, or goes past it when a removal failed.  So
+ * none of its files is removed.  An over file with other names (st_nlink
+ * above 1) is left alone, as st_nlink would not tell.  Without an over file
+ * nothing holds the iteration, and the data files stay.  The removals are
+ * printed after the lock is dropped: a printf() can block.
  *
  * Called with the over file.  It is removed before the scan comes to the data
  * files (data); with -n they are there still, and not reported again.
@@ -3318,6 +3352,7 @@ removedGroupFiles(const char *dirPath, const char *name, int data, const char *H
 {
     DirName *names = NULL;
     DirName *den;
+    DirName *bad = NULL;	/* this one could not be removed */
     Group *group;
     hash_t hv = hhash(Hash);
     char over[PATH_MAX];
@@ -3349,51 +3384,49 @@ removedGroupFiles(const char *dirPath, const char *name, int data, const char *H
 	oh.oh_Version > 1 && oh.oh_Version <= OH_VERSION) {
 	snprintf(owner, sizeof(owner), "%.*s", (int)sizeof(oh.oh_Gname), oh.oh_Gname);
 	gone = strcmp(GFHash(owner, &DOpts.ReaderGroupHashMethod), Hash) == 0 &&
-		!activeHas(owner);
+		iterSettled(Hash, iter, dirPath) && !activeHas(owner);
     }
-    if (!gone || data) {
-	close(fd);	/* drops the lock */
-	return(gone);
-    }
-    {
+    if (gone && !data) {
 	DIR *dir = opendir(".");
 
-	if (dir == NULL)
-	    error = errno;
-	names = readNames(dir, dirPath);
+	names = readNames(dir, dirPath);	/* prints an error */
+	if (dir == NULL || DirFailed != dirErrors)
+	    gone = 0;
 	if (dir != NULL)
 	    closedir(dir);
-	if (DirFailed != dirErrors)
-	    error = EIO;
-    }
-    for (den = names; den != NULL; den = den->next) {
-	char h[PATH_MAX];
-	artno_t artBase;
-	int n = 0;
-	int type = ExtractGroupHashInfo(den->d_name,
+	for (den = names; gone && den != NULL && bad == NULL; den = den->next) {
+	    char h[PATH_MAX];
+	    artno_t artBase;
+	    int n = 0;
+	    int type = ExtractGroupHashInfo(den->d_name,
 			DOpts.ReaderGroupHashMethod.gh_type, h, &artBase, &n);
 
-	if (type == HASHGRP_NONE || !(type & HASHGRPTYPE_DATA) || n != iter ||
-	    strcmp(h, Hash) != 0 || lstat(den->d_name, &st) != 0 || !S_ISREG(st.st_mode))
-	    den->d_name[0] = 0;		/* not a data file of the iteration */
-	else if (ForReal && remove(den->d_name) != 0)
+	    if (type == HASHGRP_NONE || !(type & HASHGRPTYPE_DATA) || n != iter ||
+		strcmp(h, Hash) != 0 || lstat(den->d_name, &st) != 0 || !S_ISREG(st.st_mode)) {
+		den->d_name[0] = 0;	/* not a data file of the iteration */
+	    } else if (ForReal && remove(den->d_name) != 0) {
+		error = errno;
+		bad = den;
+	    }
+	}
+	if (gone && ForReal && bad == NULL && remove(over) != 0)
 	    error = errno;
     }
-    if (error == 0 && ForReal && remove(over) != 0)
-	error = errno;
     close(fd);		/* drops the lock */
-    for (den = names; den != NULL; den = den->next) {
+    for (den = names; gone && den != NULL; den = (den == bad) ? NULL : den->next) {
 	if (den->d_name[0]) {
 	    ++BadGroups;
 	    printf("Group for over file not found, removing %s/%s\n", dirPath, den->d_name);
 	}
     }
-    freeNames(names);
-    ++BadGroups;
-    printf("Group for over file not found, removing %s/%s\n", dirPath, over);
+    if (gone && !data && bad == NULL) {
+	++BadGroups;
+	printf("Group for over file not found, removing %s/%s\n", dirPath, over);
+    }
     if (error)
-	printf("Unable to remove %s/%s or a data file of it: %s\n", dirPath, over, strerror(error));
-    return(1);
+	printf("Unable to remove %s/%s: %s\n", dirPath, bad ? bad->d_name : over, strerror(error));
+    freeNames(names);
+    return(gone);
 }
 
 /*

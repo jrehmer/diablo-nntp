@@ -117,9 +117,10 @@ func feedAndWait(t *testing.T, s *Site, st *fakeserver.Store, group, count strin
 // Expected: `doverctl clean` and `dexpireover -a` remove the files of iteration 1 only when their over
 // file names B, B is not in dactive.kp, and no process has the over file open. They change nothing when the
 // over file is missing, names a group of dactive.kp, does not tell its group (empty, short, zeros,
-// version 1 or 99, no permission), is locked as dreaderd does it, or has a second name. With -n they
-// name the files they would remove and change nothing.
-// The cases removed_* **fail** without the fix: the files stay.
+// version 1 or 99, no permission), is locked as dreaderd does it, or has a second name, or when the
+// over file of iteration 0 does not name A, so that A can be on its way to another iteration. With -n
+// they name the files they would remove and change nothing.
+// The case removed_group **fails** without the fix: the files stay.
 func TestRemovedGroupFilesKept(t *testing.T) {
 	version := func(b []byte, v uint32) []byte {
 		b = bytes.Clone(b)
@@ -131,7 +132,7 @@ func TestRemovedGroupFilesKept(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
 			second bool   // B is in dactive.kp
-			over0  []byte // of A
+			over0  []byte // of A, nil: none
 			over1  []byte // nil: none
 			state  string // of the over file of iteration 1
 			gone   bool   // the files of iteration 1 are removed
@@ -149,8 +150,9 @@ func TestRemovedGroupFilesKept(t *testing.T) {
 			{"over_unreadable", false, goodA, good, "unreadable", false},
 			{"over_locked", false, goodA, good, "locked", false},
 			{"over_second_name", false, goodA, good, "linked", false},
+			{"over_0_version_1", false, version(goodA, 1), good, "", false},
+			{"over_0_missing", false, nil, good, "", false},
 			{"removed_group", false, goodA, good, "", true},
-			{"removed_group_holder_version_1", false, version(goodA, 1), good, "", true},
 		} {
 			t.Run(tool.name+"/"+tc.name, func(t *testing.T) {
 				if tc.state == "unreadable" && os.Geteuid() == 0 {
@@ -172,12 +174,14 @@ func TestRemovedGroupFilesKept(t *testing.T) {
 					t.Fatal(err)
 				}
 				content := map[string][]byte{
-					"over.0." + hash:             tc.over0,
 					"data.256." + hash:           []byte("data of iteration 0"),
 					"data.0." + hash + ".1":      []byte("data of iteration 1"),
 					"data.256." + hash + ".1.gz": []byte("more data of iteration 1"),
 				}
 				over1 := filepath.Join(dir, "over.0."+hash+".1")
+				if tc.over0 != nil {
+					content["over.0."+hash] = tc.over0
+				}
 				if tc.over1 != nil {
 					content[filepath.Base(over1)] = tc.over1
 				}
@@ -339,10 +343,11 @@ RUN(open64)
 // begun. Expected: the article is taken, and OVER gives it in a dreaderd started afterwards. **Fails** when the
 // over file goes first, and no lock keeps dreaderd from the data file: OVER gives nothing.
 //
-// before_the_check_*: the removed group is made again just before the program opens its over file, when
-// it has looked for new groups. In one case it was also in dactive.kp when the program read that
-// file, and was removed before the scan of the directories, so that it is not new to the program.
-// Expected: its files stay.
+// before_the_check_*: the removed group is made again, or another one with the hash is made, just before the
+// program opens the over file, when it has looked for new groups. In one case the removed group was also
+// in dactive.kp when the program read that file, and was removed before the scan of the directories, so that
+// it is not new to the program. Expected: the files stay. For the other group a dreaderd process can have
+// gone past this over file without having written ITER. A second one, finding it gone, would use iteration 1.
 func TestRemovedGroupFilesNewGroup(t *testing.T) {
 	so := preloadShim(t, "runat", runAtSource)
 	const holder, removed, other = "e2e.m0015", "e2e.m0021", "e2e.m0031"
@@ -355,6 +360,7 @@ func TestRemovedGroupFilesNewGroup(t *testing.T) {
 		}{
 			{"while_removing_other_group", other, true, false},
 			{"while_removing_same_group", removed, true, false},
+			{"before_the_check_other_group", other, false, false},
 			{"before_the_check_same_group", removed, false, false},
 			{"before_the_check_known_group", removed, false, true},
 		} {
@@ -387,7 +393,7 @@ func TestRemovedGroupFilesNewGroup(t *testing.T) {
 					env = append(env, "RUN_REMOVE_AT="+filepath.Base(data), "RUN_REMOVE_CMD=touch '"+mark+
 						"'; i=0; while [ ! -e '"+release+"' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done")
 				} else {
-					env = append(env, "RUN_OPEN_AT="+filepath.Base(over), "RUN_OPEN_CMD="+dgrpctl+"newgroup "+removed+" y && touch '"+mark+"'")
+					env = append(env, "RUN_OPEN_AT="+filepath.Base(over), "RUN_OPEN_CMD="+dgrpctl+"newgroup "+tc.made+" y && touch '"+mark+"'")
 					if tc.known {
 						s.Run(t, "dgrpctl", "newgroup", removed, "y")
 						env = append(env, "RUN_DIR_CMD="+dgrpctl+"rmgroup "+removed)
@@ -431,7 +437,7 @@ func TestRemovedGroupFilesNewGroup(t *testing.T) {
 				} else {
 					for _, f := range []string{over, data} {
 						if _, err := os.Stat(f); err != nil {
-							t.Errorf("a file of the group that was made again was removed: %v", err)
+							t.Errorf("a file was removed: %v", err)
 						}
 					}
 				}
