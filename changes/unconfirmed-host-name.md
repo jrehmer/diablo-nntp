@@ -1,0 +1,1 @@
+- `dreaderd`: with `useverifieddns`, or when an access line for a host name fits, the logs and the headers of a post have the IP address of a client whose reverse DNS name is not confirmed by the forward lookup, as samples/dreader.access says. Before, they had the unconfirmed name. Who is let in does not change, and a confirmed name is logged as before (D-275).

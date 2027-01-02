@@ -783,6 +783,8 @@ TestDreadartShortSize 0.30
 TestDreadartShortSpoolCloses 0.2
 TestDreaderdOverDirRemovedBeforeCreate 1.00
 TestDreaderdOverDirRemovedBeforeMkdir 1.00
+TestDreadoverExitStatus 0.04
+TestDreadoverGzipCutInTrailer 0.09
 TestDreadoverHeaderOnlyOver 0.02
 TestDreadoverLargeArtnum 0.15
 TestDrequeueLongCSize 0.00
@@ -1777,6 +1779,8 @@ TestFeedBesideCompress 1.16
 TestLateArticleBesideCompress 1.00
 TestDexpireoverCompressTwoRuns 0.50
 TestDexpireoverCompressAfterRewrite 1.00
+TestDexpireoverMinimumKeepsBurst 0.12
+TestDexpireoverMinimumAndMaximum 1.22
 TestNewsgroupsTab 0.62
 TestNewsgroupsTabChecks 0.07
 TestFeederRefusedMessageID 0.55
@@ -2071,3 +2075,4 @@ TestDsyncgroupsExitStatus 0.12
 TestDsyncgroupsFileReadError 0.10
 TestDsyncgroupsLongLineReadError 0.10
 TestDsyncgroupsUnknownOption 0.15
+TestUnconfirmedNameNotLogged 0.13

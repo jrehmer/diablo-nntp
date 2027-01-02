@@ -38,7 +38,7 @@ GetOverExpire(const char *groupName, OverExpire *oe)
     oe->oe_ExpireDays = -1.0;
     oe->oe_LimitDays = 0;
     oe->oe_InitArts = 512;
-    oe->oe_MinArts = 32;
+    oe->oe_MinArts = -2;
     oe->oe_MaxArts = 0;
     oe->oe_DataSize = OD_HARTS;
     oe->oe_Next = NULL;
@@ -67,6 +67,15 @@ GetOverExpire(const char *groupName, OverExpire *oe)
     }
     if (oe->oe_LimitDays == -1)
 	oe->oe_LimitDays = oe->oe_ExpireDays;
+    /*
+     * No minimum in dexpire.ctl: as many as a new index has, but not more
+     * than a maximum that is in dexpire.ctl.
+     */
+    if (oe->oe_MinArts == -2) {
+	oe->oe_MinArts = 512;
+	if (oe->oe_MaxArts > 0 && oe->oe_MaxArts < oe->oe_MinArts)
+	    oe->oe_MinArts = oe->oe_MaxArts;
+    }
     if (DebugOpt > 5)
 	dumpOvExpire(oe);
     return(oe->oe_ExpireDays * 24.0 * 60.0 * 60.0);
