@@ -10,7 +10,7 @@
 
 #include "defs.h"
 
-Prototype DirectFileAccess* NewDFA(Connection *conn, int lf, int offset, int size);
+Prototype DirectFileAccess* NewDFA(Connection *conn, int lf, long offset, long size);
 Prototype void DelDFA(Connection *conn);
 Prototype void NNSendLocalArticle(Connection *conn);
 
@@ -24,7 +24,7 @@ DirectFileAccess* dfa_Trash = NULL;
 
 /* Alloc dfa struct */
 DirectFileAccess*
-NewDFA(Connection *conn, int lf, int offset, int size)
+NewDFA(Connection *conn, int lf, long offset, long size)
 {
     ServReq *sreq = conn->co_SReq;
     DirectFileAccess* el=NULL;
@@ -50,9 +50,12 @@ NewDFA(Connection *conn, int lf, int offset, int size)
      * got through, and the client was left waiting for the rest of a body
      * that had already started.  Once the response has started there is no
      * clean way to fail it, so refuse the file here and let the caller fall
-     * back to fetching the article from the spool server.
+     * back to fetching the article from the spool server.  dfa_Size is an
+     * int: a value over INT_MAX is refused too (a spool file ends at
+     * SPOOL_MAX_FILE_SIZE).
      */
-    if (offset < 0 || size < 0 || fstat(lf, &st) != 0 ||
+    if (offset < 0 || size < 0 || offset > INT_MAX || size > INT_MAX ||
+        fstat(lf, &st) != 0 ||
         st.st_size < (off_t)offset + (off_t)size) {
       logit(LOG_ERR, "NewDFA : spool file ends before the end of article %s",
           sreq->sr_MsgId);

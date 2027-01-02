@@ -1,0 +1,1 @@
+- `dreaderd`: with `allownewnews yes` in `dreader.access`, a `NEWNEWS` over many groups no longer keeps the other clients of its reader process waiting until all groups are looked at. They get their turn after every 100 groups. The reply is the same (D-250).

@@ -123,6 +123,9 @@ NNTPNewNews(Connection *conn, char **pptr)
     }
 }
 
+/* Bound the groups of a NEWNEWS pass: those with nothing to list end none. */
+#define NEWNEWS_PASS_GROUPS	100
+
 /*
  * NEWNEWS lists the groups of the list one after the other.  A group with
  * nothing to list (no such group, no overview, no article in range or in the
@@ -136,6 +139,8 @@ NNTPNewNews(Connection *conn, char **pptr)
 void
 NNListNewNews(Connection *conn)
 {
+    int groups = 0;
+
     for (;;) {
 	GroupList *gl;
 
@@ -149,6 +154,16 @@ NNListNewNews(Connection *conn)
 	    conn->co_GroupName = conn->co_SavedGroupName;
 	    conn->co_SavedGroupName = NULL;
 	    NNCommand(conn);
+	    return;
+	}
+	if (++groups > NEWNEWS_PASS_GROUPS) {
+	    /*
+	     * The next pass goes on here.  The walk is no idle time, as when
+	     * it was one pass; output the client does not take is.
+	     */
+	    if (conn->co_TMBuf.mh_MBuf == NULL)
+		conn->co_LastActiveTime = CurTime.tv_sec;
+	    FD_SET(conn->co_Desc->d_Fd, &WFds);
 	    return;
 	}
 	gl = conn->co_ListCacheGroups;
