@@ -4573,7 +4573,16 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
      */
     {
 	artno_t artNo;
-	for (artNo = (startNo & ~(oldDataEntries-1));artNo <= endNo;
+	/*
+	 * When 'e' was raised, the first new data. file starts at or below
+	 * the first old one with an article left.  Start there: an old .gz
+	 * file on the name of a new file would stay beside it, and -z would
+	 * fail on it (D-758).  What lies below startNo is expired.
+	 */
+	int span = (newDataEntries > oldDataEntries) ?
+					newDataEntries : oldDataEntries;
+
+	for (artNo = (startNo & ~(span-1));artNo <= endNo;
 						artNo += oldDataEntries) {
 	    char path1[PATH_MAX];
 	    snprintf(path1, sizeof(path1), "%s/%s", dirPath,

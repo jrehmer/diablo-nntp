@@ -1,0 +1,1 @@
+- After `e` (articles per data file) is raised in `dexpire.ctl`, `dexpireover -a -R -z` no longer leaves an old compressed data file beside the new one (D-758). Before, that run and each later one with `-z` could say `Unable to compress` and end with status 1. A file left by an earlier run goes with the next `dexpireover -a -R`.

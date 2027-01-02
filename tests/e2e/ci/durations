@@ -2096,3 +2096,4 @@ TestOverviewToolsNoIndexCreate 0.09
 TestOverviewToolsRootThenFeed 0.08
 TestFeederFoldedDate 0.60
 TestReaderStartControlSocket 0.60
+TestDexpireoverRaisedFileSizeOldGz 0.80

@@ -635,7 +635,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-755](#d-755-dexpire-removes-almost-the-whole-spool-on-zfs) | Medium | dexpire removes almost the whole spool on ZFS | fixed (this PR) |
 | [D-756](#d-756-with-several-zfs-datasets-in-one-pool-dexpire-can-remove-more-than-needed) | Low | With several ZFS datasets in one pool dexpire can remove more than needed | fixed (this PR) |
 | [D-757](#d-757-a-restarted-realtime-dnewslink-sends-its-queue-file-again) | Medium | A restarted realtime dnewslink sends its queue file again | fixed (this PR) |
-| [D-758](#d-758-dexpireover--r--z-can-leave-an-old-compressed-file-beside-a-new-data-file) | Low | dexpireover -R -z can leave an old compressed file beside a new data file | open |
+| [D-758](#d-758-dexpireover--r--z-can-leave-an-old-compressed-file-beside-a-new-data-file) | Low | dexpireover -R -z can leave an old compressed file beside a new data file | fixed (this PR) |
 | [D-759](#d-759-dexpireover--n-prints-a-wrong-number-of-expired-articles-when-the-index-is-resized) | Low | dexpireover -n prints a wrong number of expired articles when the index is resized | fixed (this PR) |
 | [D-760](#d-760-the-control-log-says-ok-after-a-checkgroups-with-a-bad-signature) | Low | The control log says ok after a checkgroups with a bad signature | fixed (this PR) |
 | [D-761](#d-761-a-login-with-an-empty-readerdef-name-gets-the-readerdef-default) | Low | A login with an empty readerdef name gets the readerdef DEFAULT | fixed (this PR) |
@@ -3906,6 +3906,10 @@ Tests: `tests/e2e/dnewslink_mark_sent_test.go`, `TestFeederOutqMarked`.
 
 ### D-758 dexpireover -R -z can leave an old compressed file beside a new data file
 After the number of articles in a data file (`e` in dexpire.ctl) has been raised, `dexpireover -a -R -z` can leave the old compressed file, for example `data.48.gz`, beside the new `data.48`. That run and each later run with `-z` then say `Unable to compress` for this file and exit with 1, until `dexpireover -a -R` has run once more or the file has expired. Who: an admin who raises `e` on a site that compresses its overview. Effect: the exit status and the message; the articles stay readable. Crash: none. Shown by a run on Debian and FreeBSD. Found by jesse/cc-1 in the review of #796. Effort: S.
+Cause: `RewriteData()` removed the old data files from the one that holds the oldest article left, counted with the old `e`. The first new file, with the larger `e`, can start below that. An old `.gz` file with this start stayed, as only the plain name is written over.
+Fixed (this PR): when `e` was raised, the removal starts where the first new file starts. The old files in this gap hold expired articles only. Which groups are rewritten is unchanged (D-325, D-338), so no file of another group is removed.
+A file that an earlier run left goes with the next `dexpireover -a -R`, as before.
+Test: `TestDexpireoverRaisedFileSizeOldGz` (`tests/e2e/dexpireover_raised_size_test.go`).
 
 ### D-759 dexpireover -n prints a wrong number of expired articles when the index is resized
 With `-n`, the "expired" count of a group can differ from the count of the real run when the same run also changes the size of its index (`-a`, `-s`, `-R`). By reading, the dry run counts entries of the old index that the resize would drop. Shown by a random test at main 3008dc67: 90 of 1216 dry runs, all with one of these options. Who: an admin who tries `dexpireover -n`. Effect: a wrong number in the output; nothing is changed. Crash: none. Found by jesse/cc-1 in the review of #798. Effort: S.
