@@ -52,9 +52,9 @@ ListPatFree(Connection *conn)
  * A '!' before a pattern excludes the groups it matches, and the last pattern
  * that matches a group decides (4.2): GroupFindWild() does that.
  *
- * An empty pattern ("a,,b", "a,") is left out, as in NEWNEWS
- * (ListActiveGroups()).  With nothing but commas co_ListPats stays NULL, and
- * no group matches.  The patterns are one allocation: with readerlistmaxlen 0
+ * An empty pattern ("a,,b", "a,") is left out and takes no memory, as in
+ * NEWNEWS (ListActiveGroups()).  With nothing but commas co_ListPats stays
+ * NULL, and no group matches.  The patterns are one allocation: with readerlistmaxlen 0
  * there can be some 500000 of them.
  */
 static void
@@ -65,16 +65,19 @@ ListPatSet(Connection *conn, const char *wc)
     const char *p;
     char *buf;
     char *ng;
-    int n = 1;
+    int n = 0;
 
     ListPatFree(conn);
     if (wc == NULL)
 	return;
     conn->co_ListPat = zallocStr(&conn->co_MemPool, wc);
-    if (wc[strspn(wc, ",")] == 0)
-	return;
-    for (p = wc; (p = strchr(p, ',')) != NULL; ++p)
+    /* count the patterns that are not empty: the ones strtok() returns below */
+    for (p = wc + strspn(wc, ","); *p; p += strspn(p, ",")) {
 	++n;
+	p += strcspn(p, ",");
+    }
+    if (n == 0)
+	return;
 
     /* room for n patterns, then the copy of the wildmat that strtok() cuts */
     conn->co_ListPatsSize = n * sizeof(GroupList) + strlen(wc) + 1;
@@ -112,6 +115,20 @@ ListPatTooLong(Connection *conn, const char *wc)
 	return(0);
     MBLogPrintf(conn, &conn->co_TMBuf, "501 Argument too long\r\n");
     NNCommand(conn);
+    return(1);
+}
+
+/*
+ * ListExtraArg() - a word is left on the line after the arguments that the
+ * LIST keyword takes: 501 and no list (RFC 3977 3.2.1 and 7.6.1).  pptr is
+ * NULL for LIST without a keyword.  Nonzero: refused, the reply is sent.
+ */
+static int
+ListExtraArg(Connection *conn, char **pptr)
+{
+    if (pptr == NULL || parseword(pptr, " \t") == NULL)
+	return(0);
+    NNBadCommandUse(conn);
     return(1);
 }
 
@@ -272,6 +289,8 @@ NNTPList(Connection *conn, char **pptr)
 void
 NNTPListExtensions(Connection *conn, char **pptr)
 {
+    if (ListExtraArg(conn, pptr))
+	return;
     MBLogPrintf(conn, &conn->co_TMBuf, "202 Extensions supported:\r\n");
     MBLogPrintf(conn, &conn->co_TMBuf, "HDR\r\n");
     MBLogPrintf(conn, &conn->co_TMBuf, "OVER\r\n");
@@ -287,7 +306,7 @@ NNTPListActive(Connection *conn, char **pptr)
 	wc = parseword(pptr, " \t");	/* may also be NULL */
     else
 	wc = "*";
-    if (ListPatTooLong(conn, wc))
+    if (ListExtraArg(conn, pptr) || ListPatTooLong(conn, wc))
 	return;
 
     MBLogPrintf(conn, &conn->co_TMBuf, "215 Newsgroups in form \"group high low flags\".\r\n");
@@ -646,7 +665,7 @@ NNTPListActiveTimes(Connection *conn, char **pptr)
 
     if (pptr)
 	wc = parseword(pptr, " \t");	/* may also be NULL */
-    if (ListPatTooLong(conn, wc))
+    if (ListExtraArg(conn, pptr) || ListPatTooLong(conn, wc))
 	return;
 
     MBLogPrintf(conn, &conn->co_TMBuf, "215 Newsgroup creation times follow\r\n");
@@ -668,6 +687,8 @@ NNTPListHeaders(Connection *conn, char **pptr)
 	NNCommand(conn);
 	return;
     }
+    if (ListExtraArg(conn, pptr))
+	return;
     MBLogPrintf(conn, &conn->co_TMBuf, "215 Field list follows\r\n");
     MBPrintf(&conn->co_TMBuf, ":\r\n");
     if (form != NULL && strcasecmp(form, "range") == 0)
@@ -687,7 +708,7 @@ NNTPListNewsgroups(Connection *conn, char **pptr)
 
     if (pptr)
 	wc = parseword(pptr, " \t");	/* may also be NULL */
-    if (ListPatTooLong(conn, wc))
+    if (ListExtraArg(conn, pptr) || ListPatTooLong(conn, wc))
 	return;
 
     MBLogPrintf(conn, &conn->co_TMBuf, "215 descriptions in form \"group description\"\r\n");
@@ -761,6 +782,9 @@ void
 NNTPListDistributions(Connection *conn, char **pptr)
 {
     FILE *fi;
+
+    if (ListExtraArg(conn, pptr))
+	return;
     MBLogPrintf(conn, &conn->co_TMBuf, "215 Distributions in form \"area description\".\r\n");
 
     if ((fi = fopen(PatLibExpand(DistributionsPat), "r")) != NULL) {
@@ -776,6 +800,8 @@ NNTPListDistribPats(Connection *conn, char **pptr)
 {
     FILE *fi;
 
+    if (ListExtraArg(conn, pptr))
+	return;
     MBLogPrintf(conn, &conn->co_TMBuf, "215 Default distributions in form \"weight:pattern:value\".\r\n");
 
     if ((fi = fopen(PatLibExpand(DistribDotPatsPat), "r")) != NULL) {
@@ -789,6 +815,8 @@ NNTPListDistribPats(Connection *conn, char **pptr)
 void 
 NNTPListOverviewFmt(Connection *conn, char **pptr)
 {
+    if (ListExtraArg(conn, pptr))
+	return;
     MBLogPrintf(conn, &conn->co_TMBuf, "215 Order of fields in overview database.\r\n");
     MBPrintf(&conn->co_TMBuf, "%s.\r\n", OverViewFmt);
     NNCommand(conn);
@@ -797,6 +825,11 @@ NNTPListOverviewFmt(Connection *conn, char **pptr)
 void 
 NNTPListSubscriptions(Connection *conn, char **pptr)
 {
+    /* one wildmat may be given (RFC 6048 2.6); the list is always empty */
+    if (pptr)
+	parseword(pptr, " \t");
+    if (ListExtraArg(conn, pptr))
+	return;
     MBLogPrintf(conn, &conn->co_TMBuf, "215 Subscriptions in form \"group\"\r\n");
     MBPrintf(&conn->co_TMBuf, ".\r\n");
     NNCommand(conn);
@@ -807,6 +840,8 @@ NNTPListModerators(Connection *conn, char **pptr)
 {
     FILE *fi;
 
+    if (ListExtraArg(conn, pptr))
+	return;
     MBLogPrintf(conn, &conn->co_TMBuf, "215 Newsgroup moderators in form \"group-pattern:mail-address-pattern\".\r\n");
     if ((fi = fopen(PatLibExpand(ModeratorsPat), "r")) != NULL) {
 	ListFileLines(conn, fi, 1);
