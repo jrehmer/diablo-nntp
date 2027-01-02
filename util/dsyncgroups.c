@@ -409,9 +409,10 @@ main(int ac, char **av)
 	 * A next word that starts with "-" is the next option, not the
 	 * argument: "-M -z" was no dry run (D-784).  A user name or a
 	 * password may start with "-", so -U and -u take any word.
-	 * -n (which may be negative) and -P check theirs themselves.
+	 * -n (which may be negative) and -P check theirs themselves, and
+	 * LoadDiabloConfig() refused a -C file that it could not open.
 	 */
-	if (ptr[-1] != 0 && strchr("BCfFGhMpUuw", ptr[-1]) != NULL &&
+	if (ptr[-1] != 0 && strchr("BfFGhMpUuw", ptr[-1]) != NULL &&
 		*ptr == 0 && (av[i + 1] == NULL ||
 		(av[i + 1][0] == '-' && strchr("Uu", ptr[-1]) == NULL))) {
 	    fprintf(stderr, "Missing argument: %s\n", av[i]);
