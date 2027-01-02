@@ -309,75 +309,81 @@ func TestReaderSpoolClosesSilentlyOtherGoes(t *testing.T) {
 func TestReaderSpoolClosesSilentlyOtherGoesEachTime(t *testing.T) {
 	const most = 10 // endedMax in spoolReplyEnded()
 	id := msgID(t)
-	var s *Site
+	var site atomic.Pointer[Site]
 	tries := func() int { // the closes from the fifth on
-		return strings.Count(generalLog(s), "connection closed without a reply to "+id)
+		return strings.Count(generalLog(site.Load()), "connection closed without a reply to "+id)
 	}
-	until := func(d time.Duration, ok func() bool) {
-		for end := time.Now().Add(d); !ok() && time.Now().Before(end); {
-			time.Sleep(20 * time.Millisecond)
+	until := func(d time.Duration, ok func() bool) bool {
+		for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if ok() {
+				return true
+			}
 		}
+		return false
 	}
-	start, gone := make(chan struct{}), make(chan struct{})
-	defer close(gone)
-	var holds atomic.Bool // the other server has an article to answer
+	start := make(chan struct{})
+	round := make(chan struct{}, 100) // the first server has the request again
+	var holds atomic.Bool             // the other server has an article to answer
 	asked, others, lost := &atomic.Int32{}, &atomic.Int32{}, &atomic.Int32{}
 	bad := replylessServer(t, "127.0.0.1", id, 1<<30, asked, func(_ *fakeserver.Conn, n int32) {
 		if n >= silentTries {
-			until(8*time.Second, holds.Load)
+			round <- struct{}{}
+			until(5*time.Second, holds.Load)
 		}
 	}, nil)
 	srv := replylessServer(t, "127.0.0.2", "", 1<<30, others, func(*fakeserver.Conn, int32) {
 		n := tries()
 		holds.Store(true)
-		until(3*time.Second, func() bool { return tries() > n })
-		if tries() > n {
+		if until(2*time.Second, func() bool { return tries() > n }) {
 			lost.Add(1)
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(50 * time.Millisecond)
 		}
 		holds.Store(false)
 	}, func() {
 		select {
 		case <-start:
-			time.Sleep(300 * time.Millisecond) // after the first server
-		case <-gone:
+		case <-time.After(60 * time.Second):
 		}
 	})
-	s = NewReaderSite(t, ReaderOptions{Spool: bad, Files: map[string]string{
+	s := NewReaderSite(t, ReaderOptions{Spool: bad, Access: accessWith("maxconnperhost 0"), Config: map[string]string{"readerthreads": "40"}, Files: map[string]string{
 		"dserver.hosts": fmt.Sprintf("127.0.0.1\ts1p%dM\n127.0.0.2\ts1p%dM\n", bad.Port(), srv.Port())}})
+	site.Store(s)
 	defer keepBusy(t, s)()
 	waitSpoolConnects(t, s, "127.0.0.1")
+	var clients []*client.Conn // of other articles, one for each round
+	for range 2 * most {
+		o := s.Reader(t)
+		o.ExpectCmd(111, "DATE")
+		clients = append(clients, o)
+	}
 	c := s.Reader(t)
+	c.Deadline = 90 * time.Second
 	c.MustSend("ARTICLE " + id + "\r\n")
 	testkit.WaitFor(t, 60*time.Second, "the fifth request at the first server", func() bool { return asked.Load() == silentTries })
 	close(start)
 	waitSpoolConnects(t, s, "127.0.0.2")
-	other := s.Reader(t)
-	other.Deadline = 90 * time.Second
-	stop, done := make(chan struct{}), make(chan struct{})
-	go func() { // one article after the other, so that the other server is busy
-		defer close(done)
-		for i := 0; ; i++ {
-			select {
-			case <-stop:
-				return
-			case <-time.After(500 * time.Millisecond):
+	reply := make(chan string, 1)
+	go func() {
+		_, line, err := c.ReadStatus()
+		reply <- fmt.Sprintf("%s %v", line, err)
+	}()
+	for got := ""; got == ""; {
+		select {
+		case got = <-reply:
+			if !strings.HasPrefix(got, "430 ") {
+				t.Errorf("ARTICLE: %q after %d commands at the first server, want 430", got, asked.Load())
 			}
-			code, _, err := other.TryCmd("ARTICLE <other%d.%s", i, id[1:])
-			if err != nil {
-				return
-			}
-			if code == 220 {
-				other.ReadDotLines()
+		case <-round:
+			time.Sleep(200 * time.Millisecond) // the other server is in service too
+			if len(clients) > 0 {
+				clients[0].MustSend("ARTICLE <other" + fmt.Sprint(len(clients)) + "." + id[1:] + "\r\n")
+				clients = clients[1:]
 			}
 		}
-	}()
-	statusIn(t, c, 90*time.Second, 430, "ARTICLE")
-	close(stop)
-	c.ExpectCmd(111, "DATE")
+	}
 	t.Logf("%d commands for the article at the first server, lost %d times by the other one", asked.Load(), lost.Load())
 	if n := asked.Load(); n > most || lost.Load() < 2 {
 		t.Errorf("%d commands for the article at the first server, want at most %d; the other one lost it %d times, want 2 or more", n, most, lost.Load())
 	}
-	<-done
+	c.ExpectCmd(111, "DATE")
 }
