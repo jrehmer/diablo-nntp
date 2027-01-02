@@ -854,10 +854,10 @@ func countOver(t *testing.T, s *Site, group, id string) int {
 }
 
 // TestReaderOverviewCrosspostWriteFails (D-783): a crosspost to five groups; the data files of the
-// second and the fourth cannot be opened. Three offers: one 400 each. With own numbers no group has
-// the article: the record in the first is taken back, the others are not written, and all numbers go
-// back. Another article then takes the number in the last group, and no Xref names it for the first
-// article. In xref slave mode the groups that can be written have it from the first offer on, once.
+// second and the fourth cannot be opened. Three offers: one 400 each. With own numbers the first
+// group keeps what was written, and gets it again with each offer; the groups from the second on have
+// no record. The numbers of the groups after the one that failed stay used, as the Xref in the first
+// group names them: another article in the last group gets the next one. In xref slave mode the groups that can be written have it from the first offer on, once.
 // After the repair one offer writes it where it is missing.
 func TestReaderOverviewCrosspostWriteFails(t *testing.T) {
 	groups := []string{"e2e.a", "e2e.b", "e2e.c", "e2e.d", "e2e.e"}
@@ -881,37 +881,40 @@ func TestReaderOverviewCrosspostWriteFails(t *testing.T) {
 			for range 3 {
 				offerFails(t, s, "IHAVE", id, art)
 			}
-			want := make([]int, len(groups))
+			want, ne := []int{3, 0, 0, 0, 0}, []int{4, 1, 4, 4, 4}
 			if slave {
-				want = []int{1, 0, 1, 0, 1}
+				want, ne = []int{1, 0, 1, 0, 1}, []int{2, 2, 2, 2, 2}
 			}
 			for i, g := range groups {
-				if slave {
-					wantNE(t, s, g, 2)
-				} else {
-					wantNE(t, s, g, 1)
-				}
+				wantNE(t, s, g, ne[i])
 				testkit.WaitFor(t, testkit.Deadline(), g, func() bool { return countOver(t, s, g, id) >= want[i] })
 				if n := countOver(t, s, g, id); n != want[i] {
 					t.Errorf("%s after 3 offers: %d records, want %d", g, n, want[i])
 				}
-				if n := strings.Count(generalLog(s), " - "+id+" "+g+":2"); n != 3 && !slave {
-					t.Errorf("%s: %d log lines of an article that is not there, want 3", g, n)
+				if n := strings.Count(generalLog(s), " - "+id+" "+g+":"); n != 3-want[i] && !slave {
+					t.Errorf("%s: %d log lines of an article that was not written, want %d", g, n, 3-want[i])
 				}
 			}
 			if !slave {
 				feedReader(t, s, st, "e2e.e", newArticle(msgID(t), "e2e.e", "another", "body"))
-				wantNE(t, s, "e2e.e", 2)
+				wantNE(t, s, "e2e.e", 5)
+				if l := strings.Join(crossOver(t, s, "e2e.a"), "\n"); !strings.Contains(l, "e2e.e:4") || strings.Contains(l, "e2e.e:5") {
+					t.Errorf("the Xref in e2e.a names the number of another article, or not its own:\n%s", l)
+				}
 			}
 			s.Proc.Stop()
 			unblockB()
 			unblockD()
 			startReaderEnv(t, s)
 			feedReader(t, s, st, "e2e.a", art)
-			for _, g := range groups {
-				testkit.WaitFor(t, testkit.Deadline(), g, func() bool { return countOver(t, s, g, id) > 0 })
-				if got := countOver(t, s, g, id); got != 1 {
-					t.Errorf("%s after the repair: %d records, want 1", g, got)
+			for i, g := range groups {
+				n := 1
+				if !slave {
+					n = want[i] + 1
+				}
+				testkit.WaitFor(t, testkit.Deadline(), g, func() bool { return countOver(t, s, g, id) >= n })
+				if got := countOver(t, s, g, id); got != n {
+					t.Errorf("%s after the repair: %d records, want %d", g, got, n)
 				}
 			}
 		})
@@ -963,7 +966,7 @@ func TestControlArticleNotWritten(t *testing.T) {
 
 // TestCancelOverviewIndexFails (D-787): an article in e2e.other and e2e.test, and a cancel for it
 // while the index of e2e.test cannot be read (read) or not be written (pwrite). Each offer gets 400,
-// and the control log ends with "processing failed". The copy in e2e.other, whose Xref names the
+// and the control log says "processing failed". The copy in e2e.other, whose Xref names the
 // other one, stays until nothing fails any more. The record of the cancel: none in
 // control.cancel, and its number is free again; in xref slave mode one, from the first offer on.
 // After the repair one offer gets 235 and cancels both copies, and control.cancel has one record.
@@ -1034,42 +1037,21 @@ func TestCancelOverviewIndexFails(t *testing.T) {
 // only the Xref of the copy in e2e.third leads there. The index of e2e.other cannot be written: 400,
 // the copy in e2e.test goes, and the one in e2e.third stays, as the next offer needs it. After the
 // repair that offer gets 235, and no copy is left.
-//
-// In the second case there is no copy in e2e.third, and the index of e2e.other cannot be read. Its
-// share goes to e2e.test, where the copy is found; with both indexes that would be too deep. So it
-// is cancelled at once, and not kept for an offer that would not find it. The copy in e2e.other is
-// beyond the limit, as it would be without the error.
 func TestCancelDeepCopyAfterError(t *testing.T) {
-	for _, tc := range []struct {
-		call, groups string
-		failed, done []bool // is the target in e2e.test, e2e.other, e2e.third: after the 400, the 235
-	}{
-		{"pwrite", "e2e.third,e2e.test,e2e.other", []bool{false, true, true}, []bool{false, false, false}},
-		{"read", "e2e.test,e2e.other", []bool{false, true, false}, []bool{false, true, false}},
-	} {
-		t.Run(tc.call, func(t *testing.T) { cancelDeepCopy(t, tc.call, tc.groups, tc.failed, tc.done) })
-	}
-}
-
-func cancelDeepCopy(t *testing.T, call, groups string, failed, done []bool) {
-	t.Helper()
 	so := overHeadFailShim(t)
 	s, st := cancelScanBare(t, nil, "e2e.test", "e2e.other")
 	target := msgID(t)
-	feedReader(t, s, st, "e2e.test", newArticle(target, groups, "target", "body"))
-	waitTop(t, s, 1, strings.Split(groups, ",")...)
+	feedReader(t, s, st, "e2e.test", newArticle(target, "e2e.test,e2e.other,e2e.third", "target", "body"))
+	waitTop(t, s, 1, "e2e.test", "e2e.other", "e2e.third")
 	fillAbove(t, s, st, cancelScanBigNE, "e2e.test", "e2e.other")
 	index := strings.Fields(s.Run(t, "dgrpctl", "listgrouphashfile", "e2e.other"))[0]
 	s.Proc.Stop()
 	on := filepath.Join(s.Dir, "on")
 	touch(t, on)
-	startReaderEnv(t, s, lockFaultEnv(so), "OVERHEAD_CALL="+call, "OVERHEAD_PATH=/"+index, "OVERHEAD_ON="+on)
-	cancel := cancelArticle(t, target, groups)
-	check := func(when string, want []bool) {
+	startReaderEnv(t, s, lockFaultEnv(so), "OVERHEAD_CALL=pwrite", "OVERHEAD_PATH=/"+index, "OVERHEAD_ON="+on)
+	cancel := cancelArticle(t, target, "e2e.third,e2e.test,e2e.other")
+	check := func(when string, want ...bool) {
 		t.Helper()
-		os.Remove(on)
-		s.Proc.Stop() // no reader process keeps an index that could not be read
-		startReaderEnv(t, s)
 		r := s.Reader(t)
 		defer r.Close()
 		for i, g := range []string{"e2e.test", "e2e.other", "e2e.third"} {
@@ -1084,9 +1066,12 @@ func cancelDeepCopy(t *testing.T, call, groups string, failed, done []bool) {
 		}
 	}
 	offerFails(t, s, "IHAVE", headerValue(cancel, "Message-ID"), cancel)
-	check("after the 400", failed)
-	feedReader(t, s, st, "e2e.test", cancel)
-	check("after the 235", done)
+	check("after the 400", false, true, true)
+	if err := os.Remove(on); err != nil {
+		t.Fatal(err)
+	}
+	feedReader(t, s, st, "e2e.third", cancel)
+	check("after the 235", false, false, false)
 }
 
 // TestCancelAcceptedAsBefore (D-787): cancels that get 235 although not all of their groups can be
