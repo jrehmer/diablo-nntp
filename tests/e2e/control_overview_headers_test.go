@@ -209,7 +209,7 @@ func TestReaderControlOverviewSize(t *testing.T) {
 // TestReaderControlOverviewForms: the record of a newgroup whose header ends with a bare LF, that
 // has no body or no blank line, or that comes by a header-only feed. Each is listed with its Xref
 // and carried out. The description is taken from the body, so it also shows that the message is
-// carried out whole. With a write error the message gets 400, and is carried out whole too, as before.
+// carried out whole. With a write error the message gets 400 and is not carried out (D-786).
 func TestReaderControlOverviewForms(t *testing.T) {
 	const descr = "For your newsgroups file:\r\ne2e.fresh\tA fresh group.\r\n"
 	for _, tc := range []struct {
@@ -250,12 +250,16 @@ func TestReaderControlOverviewForms(t *testing.T) {
 			if _, line, err := p.ReadStatus(); err != nil || line != want {
 				t.Fatalf("IHAVE: %q %v, want %q", line, err, want)
 			}
+			if tc.block {
+				time.Sleep(200 * time.Millisecond)
+				if kpFields(t, s, "e2e.fresh") != nil {
+					t.Error("e2e.fresh was made although the message got 400")
+				}
+				return
+			}
 			testkit.WaitFor(t, testkit.Deadline(), "the new group e2e.fresh", func() bool { return kpFields(t, s, "e2e.fresh") != nil })
 			if strings.Contains(tc.body, "A fresh group.") {
 				testkit.WaitFor(t, testkit.Deadline(), "the description of e2e.fresh", func() bool { return strings.Contains(kpFields(t, s, "e2e.fresh")["GD"], "fresh") })
-			}
-			if tc.block {
-				return
 			}
 			c := s.Reader(t)
 			waitCount(t, c, "control.newgroup", 1)

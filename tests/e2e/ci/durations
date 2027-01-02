@@ -87,6 +87,7 @@ TestBase64PgpArmorMime 0.12
 TestBase64TextNotRejectedAsBinary 0.26
 TestCachedLFSeparator 0.07
 TestCacheFilesPrivate 0.06
+TestCancelAcceptedAsBefore 0.50
 TestCancelLock 1.50
 TestCancelLockEarlyCancel 0.14
 TestCancelLockNoneNoLookup 0.07
@@ -94,6 +95,7 @@ TestCancelLockSupersedes 0.17
 TestCancelLockTrackonlyNone 0.06
 TestCancelLockTrackonlyRefused 0.03
 TestCancelLockWithoutLibcanlock 0.00
+TestCancelOverviewIndexFails 1.20
 TestCancelScanEmptyAndRepeatedNames 0.13
 TestCancelScanHostileTime 0.15
 TestCancelScanLimitLogged 0.16
@@ -159,6 +161,7 @@ TestConfigLongLine 0.00
 TestConfigPathPercent 0.01
 TestConfigWhitespaceBeforeComment 0.02
 TestControlAgeCheckRestart 0.31
+TestControlArticleNotWritten 1.60
 TestControlCancelAge 0.96
 TestControlCheckgroupsAge 0.11
 TestControlCheckgroupsAgeReport 0.21
@@ -1997,6 +2000,8 @@ TestReaderOverviewHeaderSmallCache 1.00
 TestReaderOverviewCrosspostManyGroups 2.00
 TestReaderOverviewCrosspostFewDescriptors 0.50
 TestReaderOverviewCrosspostNoDataFile 2.50
+TestReaderOverviewCrosspostWarmGroup 2.50
+TestReaderOverviewCrosspostWriteFails 0.50
 TestReaderOverviewHeaderCut 0.20
 TestReaderOverviewHeaderReadError 0.70
 TestReaderOverviewHeaderMovedAway 0.20

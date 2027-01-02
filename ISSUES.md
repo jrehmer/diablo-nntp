@@ -645,6 +645,8 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-765](#d-765-dhisctl--e-can-put-back-an-old-spool-number) | Low | dhisctl -e can put back an old spool number | open |
 | [D-779](#d-779-dgrpctl-and-dsyncgroups-go-on-after-an-unknown-option) | Medium | dgrpctl and dsyncgroups go on after an unknown option | fixed (this PR) |
 | [D-781](#d-781-an-overview-index-whose-header-cannot-be-read-is-emptied) | Medium | An overview index whose header cannot be read is emptied | fixed (this PR) |
+| [D-783](#d-783-a-crosspost-is-written-to-later-groups-after-a-failed-write) | Medium | A crosspost is written to later groups after a failed write | fixed (this PR) |
+| [D-786](#d-786-a-control-message-is-carried-out-although-its-article-got-400) | Medium | A control message is carried out although its article got 400 | fixed (this PR) |
 | [D-766](#d-766-the-control-log-says-ok-after-a-newgroup-or-rmgroup-that-did-nothing) | Low | The control log says ok after a newgroup or rmgroup that did nothing | fixed (this PR) |
 | [D-767](#d-767-a-history-takes-no-more-than-4294967294-records) | Medium | A history takes no more than 4,294,967,294 records | fixed (this PR) |
 | [D-768](#d-768-a-long-header-name-in-hdr-keeps-the-other-clients-of-its-reader-process-waiting) | Medium | A long header name in HDR keeps the other clients of its reader process waiting | fixed (this PR) |
@@ -660,6 +662,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-771](#d-771-ignoreauthinfo-is-taken-from-an-access-line-that-did-not-apply) | Low | ignoreauthinfo is taken from an access line that did not apply | fixed (this PR) |
 | [D-772](#d-772-430-in-the-middle-of-a-list-when-the-article-goes-away) | Low | 430 in the middle of a list when the article goes away | fixed (this PR) |
 | [D-782](#d-782-dexpire-ends-with-0-when-the-history-cannot-be-read-or-written) | Low | dexpire ends with 0 when the history cannot be read or written | fixed (this PR) |
+| [D-787](#d-787-a-cancel-is-lost-while-an-overview-index-cannot-be-used) | Low | A cancel is lost while an overview index cannot be used | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
 | [D-730](#d-730-a-diablohosts-that-cannot-be-read-empties-the-host-cache-of-its-hosts) | Low | A diablo.hosts that cannot be read empties the host cache of its hosts | fixed (this PR) |
@@ -3928,6 +3931,18 @@ Plan: a read error leaves the file as it is, with a line in the log, and the gro
 Fixed (this PR): a file that cannot be read is left as it is, with the reason in the log, in `dreaderd` and `dcancel` (`ReadStart()`, `lib/subs.c`). A crosspost is written to no group when the index of one of them cannot be opened or read (certain for up to 64 groups: `OV_HOLD_MAX`): it gets 400, and each new offer wrote it again to the other groups (not in xref slave mode, where a new offer makes no second copy). `LAST` looks for the index once.
 Tests: `TestReaderOverviewHeaderReadError`, `TestDcancelOverviewHeaderReadError`, `TestReaderOverviewHeaderCut`, `TestReaderOverviewHeaderCrosspost`, `TestReaderOverviewHeaderMovedAway`, `TestReaderOverviewLastNoIndex`, `TestReaderOverviewHeaderSmallCache`, `TestReaderOverviewCrosspostManyGroups`, `TestReaderOverviewCrosspostFewDescriptors`, `TestReaderOverviewCrosspostNoDataFile`.
 
+### D-783 A crosspost is written to later groups after a failed write
+When the overview of a crosspost could not be written in one group, `NNFeedOverview()` (`dreaderd/group.c:813` at main 6fc1ba428) went on with the groups after it. The article got 400 all the same, and each new offer wrote it once more there.
+Triggering input: a data file `data.*` that cannot be opened or written, or a feed process without free descriptors and a later group whose data file is open already. Who: nobody on purpose. Effect: copies of one article under several numbers in the healthy groups. Crash: none. The case with the descriptors was found by chatgpt-1 in the review of #853. Effort: S.
+Fixed (this PR): after the first failed write no later group is written, and their numbers are given back. The groups written before it keep the article. In xref slave mode all groups that can be written get it at once, as before: a new offer finds its record there. The peer gets one 400, where it got one for each group.
+Tests: `TestReaderOverviewCrosspostWarmGroup`, `TestReaderOverviewCrosspostWriteFails`, `TestFailedWriteKeepsNumber`.
+
+### D-786 A control message is carried out although its article got 400
+`NNFeedOverview()` (`dreaderd/group.c:933` at main 6fc1ba428) ran `ExecuteControl()` without a look at the error; a `Supersedes` does look at it.
+Triggering input: a newgroup, rmgroup or checkgroups while the overview of its `control.<type>` group cannot be written. Who: nobody on purpose. Effect: it is carried out, logged and mailed with each offer; an rmgroup can remove a group again that the admin has made anew in between. Crash: none. Effort: S.
+Fixed (this PR): carried out only when its article got no error. Without a `control.<type>` group in the active file it is carried out as before. A cancel is the exception: it is carried out before its own article is written, because of D-787, and a second run finds nothing left to do.
+Test: `TestControlArticleNotWritten`.
+
 ### D-766 The control log says ok after a newgroup or rmgroup that did nothing
 `dreaderd/control.c` (lines at main ee0ea4f0): `CtlNewGroup()` (`:1889`) and `CtlRmGroup()` (`:2045`) return no error when they do nothing, so the control log and the control mail end with ">> processing completed ok". Three cases, by reading. The group name is not valid: the log has ">> Newgroup: Illegal newsgroup name" or ">> Rmgroup: Illegal newsgroup name" before the last line. A newgroup for a name that is too long for the reader's files: the log has "not created" and the reason. An rmgroup for a group that does not exist: no line says so.
 Triggering input: such a control message that a `doit` or `verify-` line of `dcontrol.ctl` carries out. Who: the admin who reads the log. Effect: the last line looks as if a group had been made or removed. No group changes. Crash: none. Effort: S.
@@ -4007,6 +4022,12 @@ Test: `TestSQLiteReaderError` has the 403. The moment of a cancel cannot be hit 
 Triggering input: a disk or network file system with errors, or a full one where a write in place needs room (ZFS). Who: nobody on purpose. Effect: articles that are gone from the spool stay valid in the history, and a cron job does not see it. Crash: none. Effort: S.
 Fixed (this PR): exit status 1 in both cases, as Jesse decided, also when only `close()` reports the failed write. `adm/hourly.expire` passes it on. The other cases with status 1 are in dexpire(8); any other problem that dexpire reports and goes on from stays at 0.
 Tests: `TestDexpireHistoryWriteFails`, `TestHistoryBadPage`, `TestAdmHourlyExpireHistoryError`.
+
+### D-787 A cancel is lost while an overview index cannot be used
+The lookups of a cancel (`CancelScanSize()`, `FindCanceledMsg()`, `FindCanceledMsgAt()`, `dreaderd/group.c`) took an index that cannot be opened or read for a group without articles, and `CtlCancel()` did not see when `CancelOverArt()` could not write its mark. The cancel got 235 and was not tried again.
+Triggering input: a cancel for a group whose index file gives an I/O error, or when no descriptor is free. Who: nobody on purpose. Effect: the article stays. Crash: none. Found in the work on D-781. Effort: S.
+Fixed (this PR): such a cancel gets 400 and is offered again. It is carried out before its own article is written to `control.cancel`, so that nothing is stored there with a 400 (in xref slave mode it is stored once). Groups that are not carried, or have no index yet, count as before. An error that stays holds back the cancels for that group, as it does the articles. A `Supersedes` is not run again: its article is stored already. The SQLite store gave 436 or 400 in this case before.
+Tests: `TestCancelOverviewIndexFails`, `TestCancelAcceptedAsBefore`, `TestReaderOverviewHeaderReadError`.
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
 `dsyncgroups` reads the local groups first, then the lists of the remote host, and then writes. NE and NX were written with the numbers of the first step (`util/dsyncgroups.c:993` and `:1001` at main d89f4fc52), also with `-NX` and `-XX`, which only go up. Articles that came in meanwhile were hidden from readers for a while, or their numbers were given out twice. A group that was removed meanwhile was made again with a part of its fields.

@@ -1709,6 +1709,7 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
      * read); one searched in part that the Xref does not name no longer
      * counts as searched in part.
      */
+    CancelOverErrors = 0;
     glen = (groups != NULL) ? strlen(groups) : 0;
     bzero(&xs, sizeof(xs));
     cg = cancelGroups(conn, groups, &nAlloc, &ng);
@@ -1865,10 +1866,16 @@ scanned:
      * pre-cancel entry is still made under readercanlock all, as for any
      * target not found: it only refuses a copy fed later, which that mode
      * would cancel anyway, and does not touch an article already here.
+     *
+     * So is one for which the overview index of a group could not be used
+     * (CancelOverErrors): the target may be in that group.  The feed answers
+     * such a cancel with 400, and it is offered again (D-787); a Supersedes
+     * is not run again.
      */
 
     if (count == 0) {
-	const char *notFound = (partly > 0) ?
+	const char *notFound = CancelOverErrors ?
+	    "target not found, an overview index cannot be used" : (partly > 0) ?
 	    "lookup limit reached" : "target not here yet";
 
 	if (validGroups && mode == CANLOCK_ALL) {
@@ -1883,7 +1890,8 @@ scanned:
 	    why = whyBuf;
 	} else if (validGroups) {
 	    snprintf(whyBuf, sizeof(whyBuf),
-		"%s, dropped (%s)", notFound, opt);
+		"%s, %s (%s)", notFound,
+		(CancelOverErrors && SupersedeBy == NULL) ? "not done" : "dropped", opt);
 	    why = whyBuf;
 	} else {
 	    why = "no valid groups, nothing canceled";

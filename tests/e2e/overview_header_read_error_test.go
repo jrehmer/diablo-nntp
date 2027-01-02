@@ -2,9 +2,7 @@ package e2e
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -32,6 +29,7 @@ import (
 //	lseek	each lseek(), and the read() before it gives 10 bytes only
 //	fstat	each fstat()
 //	fstat2	the fstat() after a read(), which gives 10 bytes only
+//	pwrite	each pwrite()
 const overHeadFailSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #if defined(__NetBSD__)
@@ -113,7 +111,16 @@ __read_chk(int fd, void *buf, size_t len, size_t buflen)
 }
 #endif
 
-#define SHIM(FSTAT, REAL, ST, LSEEK, NAME, OFF)						\
+#define SHIM(FSTAT, REAL, ST, LSEEK, NAME, OFF, PWRITE, PNAME)				\
+ssize_t											\
+PWRITE(int fd, const void *buf, size_t len, OFF pos)					\
+{											\
+    if (strcmp(failing(fd), "pwrite") == 0) {						\
+	errno = EIO;									\
+	return -1;									\
+    }											\
+    return ((ssize_t (*)(int, const void *, size_t, OFF))dlsym(RTLD_NEXT, PNAME))(fd, buf, len, pos);	\
+}											\
 int											\
 FSTAT(int fd, struct ST *st)								\
 {											\
@@ -137,9 +144,9 @@ LSEEK(int fd, OFF off, int whence)							\
     return ((OFF (*)(int, OFF, int))dlsym(RTLD_NEXT, NAME))(fd, off, whence);		\
 }
 
-SHIM(fstat, REAL_FSTAT, stat, lseek, "lseek", off_t)
+SHIM(fstat, REAL_FSTAT, stat, lseek, "lseek", off_t, pwrite, "pwrite")
 #ifdef __GLIBC__	/* the names they have with _FILE_OFFSET_BITS=64 */
-SHIM(fstat64, "fstat64", stat64, lseek64, "lseek64", off64_t)
+SHIM(fstat64, "fstat64", stat64, lseek64, "lseek64", off64_t, pwrite64, "pwrite64")
 #endif
 `
 
@@ -170,8 +177,8 @@ func overHeadSite(t *testing.T) (s *Site, st *fakeserver.Store, ids []string, ov
 // there. It took that for a new file, cut it and made it again: the group was empty for the readers. A
 // failed fstat() made it try again without end. Now the file stays as it is, the log has the reason,
 // and the group is answered as one whose index cannot be opened: no articles, and 400 for a new one
-// from the feed, which is offered again later and then gets the next number. When the disk works again
-// the group is there, without a restart. One failed read alone (once) does no harm, as the header is
+// from the feed, which is offered again later and then gets the next number. A cancel that names the
+// group gets 400 too (D-787). When the disk works again the group is there, without a restart. One failed read alone (once) does no harm, as the header is
 // read twice, nor does a header that comes in parts (short).
 func TestReaderOverviewHeaderReadError(t *testing.T) {
 	so := overHeadFailShim(t)
@@ -215,12 +222,8 @@ func TestReaderOverviewHeaderReadError(t *testing.T) {
 				offerFails(t, s, "IHAVE", id, art)
 				unchanged("IHAVE")
 				wantNE(t, s, "e2e.test", 3)
-				p := s.dialFrom(t, PeerIP)
 				cancel := cancelArticle(t, ids[0], "e2e.test")
-				p.ExpectCmd(335, "IHAVE %s", headerValue(cancel, "Message-ID"))
-				p.MustSend(client.Stuff(cancel))
-				p.ExpectStatus(235, "IHAVE of a cancel")
-				p.Close()
+				offerFails(t, s, "IHAVE", headerValue(cancel, "Message-ID"), cancel)
 				unchanged("the cancel")
 				if err := os.Remove(on); err != nil {
 					t.Fatal(err)
@@ -609,10 +612,21 @@ func TestReaderOverviewCrosspostFewDescriptors(t *testing.T) {
 // TestReaderOverviewCrosspostNoDataFile (D-781): as TestReaderOverviewCrosspostFewDescriptors, with
 // a limit of the files that the feed process has open anyway and the 60 indexes: not one data file
 // can be opened. The offer gets 400 and no group has a record. With 100 open files one offer is
-// accepted and each group has the article once. The index of a group whose write failed must stay
-// held for that: given back, its descriptor goes to the next group, which is written although the
-// article gets 400. Linux only: the open files are counted in /proc.
+// accepted and each group has the article once. Linux only: the open files are counted in /proc.
 func TestReaderOverviewCrosspostNoDataFile(t *testing.T) {
+	crosspostNoDataFile(t, false)
+}
+
+// TestReaderOverviewCrosspostWarmGroup (D-783): the same, but the feed process has the index and the
+// data file of the last of the 60 groups open already, and there is room for the other 59 indexes
+// alone. That group needs no descriptor to be written, and it was, although the article got 400
+// for the groups before it: each offer added a copy there.
+func TestReaderOverviewCrosspostWarmGroup(t *testing.T) {
+	crosspostNoDataFile(t, true)
+}
+
+func crosspostNoDataFile(t *testing.T, targetWarm bool) {
+	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("the open files of the feed process are counted in /proc")
 	}
@@ -624,6 +638,10 @@ func TestReaderOverviewCrosspostNoDataFile(t *testing.T) {
 		st.AddGroup(g, "many")
 	}
 	st.AddGroup("e2e.warm", "one article first")
+	warm := "e2e.warm"
+	if targetWarm {
+		warm = groups[59]
+	}
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: append(slices.Clone(groups), "e2e.warm"),
 		Config: map[string]string{"readergrouphash": "hierarchy", "readerovcache": "1"}})
 	s.Proc.Stop()
@@ -635,7 +653,7 @@ func TestReaderOverviewCrosspostNoDataFile(t *testing.T) {
 		p := s.dialFrom(t, PeerIP)
 		id := msgID(t)
 		p.ExpectCmd(335, "IHAVE %s", id)
-		p.MustSend(client.Stuff(newArticle(id, "e2e.warm", "first", "body")))
+		p.MustSend(client.Stuff(newArticle(id, warm, "first", "body")))
 		p.ExpectStatus(235, "IHAVE "+id)
 		return p
 	}
@@ -661,6 +679,9 @@ func TestReaderOverviewCrosspostNoDataFile(t *testing.T) {
 	all, _ := openFiles(pid, "")
 	over, _ := openFiles(pid, "/spool/group/e2e/")
 	open := len(all) - len(over) // the overview files are closed for the next group
+	if targetWarm {
+		open++ // the data file of the warm group stays open
+	}
 	p.Close()
 	s.Proc.Stop()
 
@@ -683,16 +704,10 @@ func TestReaderOverviewCrosspostNoDataFile(t *testing.T) {
 			s.Proc.Stop()
 			continue
 		}
-		// each group whose data file fails writes the line again; then the connection is closed
-		for first := true; ; first = false {
-			if !first && (errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
-				break
-			}
-			if err != nil || line != "400 Error writing data" {
-				t.Fatalf("limit %d: %d %q %v, want 400 Error writing data and the connection closed", n, code, line, err)
-			}
-			code, line, err = p.ReadStatus()
+		if err != nil || line != "400 Error writing data" {
+			t.Fatalf("limit %d: %d %q %v, want 400 Error writing data", n, code, line, err)
 		}
+		wantClosed(t, p, fmt.Sprintf("limit %d", n)) // one 400, not one for each group
 		p.Close()
 		time.Sleep(time.Second) // for the records that are still written
 		if got := records(id); got != 0 {
@@ -787,4 +802,260 @@ func TestReaderOverviewLastNoIndex(t *testing.T) {
 	if n := strings.Count(generalLog(s), line) - before; n != 1 {
 		t.Errorf("LAST wrote %d log lines about the index, want 1", n)
 	}
+}
+
+// feedErrorSite is a stopped reader with e2e.test, e2e.other and groups, each with one article, and
+// dcontrol.ctl as given.
+func feedErrorSite(t *testing.T, dcontrol string, groups ...string) (*Site, *fakeserver.Store) {
+	t.Helper()
+	st, spool := spoolStore(t)
+	groups = append([]string{"e2e.test", "e2e.other"}, groups...)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: append(slices.Clone(groups), "e2e.empty"),
+		Config: map[string]string{"readergrouphash": "hierarchy", "readercanlock": "all"}, Files: map[string]string{"dcontrol.ctl": dcontrol}})
+	for _, g := range groups {
+		st.AddGroup(g, "x")
+		art := newArticle(msgID(t), g, "first", "body")
+		if kind, ok := strings.CutPrefix(g, "control."); ok {
+			art = withHeaders(art, "Control: "+kind) // no argument: not carried out
+		}
+		feedReader(t, s, st, g, art)
+	}
+	s.Proc.Stop()
+	return s, st
+}
+
+// blockDataFile puts a directory in the place of the data file of the articles 0 to 255 of group, so
+// that dreaderd cannot open it. The function it returns puts the file back.
+func blockDataFile(t *testing.T, s *Site, group string) (unblock func()) {
+	t.Helper()
+	dir, _, _ := strings.Cut(group, ".")
+	data := filepath.Join(strings.TrimSpace(s.Run(t, "dpath", "group")), dir, "d.0."+group)
+	if err := os.Rename(data, data+".aside"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := os.Remove(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(data+".aside", data); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// countOver is how many records of the article id OVER lists in group.
+func countOver(t *testing.T, s *Site, group, id string) int {
+	t.Helper()
+	return strings.Count(strings.Join(crossOver(t, s, group), "\n"), "\t"+id+"\t")
+}
+
+// TestReaderOverviewCrosspostWriteFails (D-783): a crosspost to five groups; the data files of the
+// second and the fourth cannot be opened. Three offers: one 400 each. With own numbers the first
+// group keeps what was written, and gets it again with each offer; the groups from the second on
+// have no record and get their numbers back. In xref slave mode the third and the fifth have it
+// from the first offer on, once. After the repair one offer writes it where it is missing.
+func TestReaderOverviewCrosspostWriteFails(t *testing.T) {
+	groups := []string{"e2e.a", "e2e.b", "e2e.c", "e2e.d", "e2e.e"}
+	for _, slave := range []bool{false, true} {
+		t.Run(fmt.Sprintf("slave=%v", slave), func(t *testing.T) {
+			s, st := feedErrorSite(t, "", groups...)
+			if slave {
+				addConfig(t, s, "readerxrefslavehost\t"+PathHost)
+			}
+			unblockB, unblockD := blockDataFile(t, s, "e2e.b"), blockDataFile(t, s, "e2e.d")
+			startReaderEnv(t, s)
+			id := msgID(t)
+			art := newArticle(id, strings.Join(groups, ","), "cross", "body")
+			if slave {
+				x := "Xref: " + PathHost
+				for _, g := range groups {
+					x += " " + g + ":2"
+				}
+				art = append([]string{x}, art...)
+			}
+			for range 3 {
+				offerFails(t, s, "IHAVE", id, art)
+			}
+			want := []int{3, 0, 0, 0, 0}
+			if slave {
+				want = []int{1, 0, 1, 0, 1}
+			}
+			for i, g := range groups {
+				if slave {
+					wantNE(t, s, g, 2)
+				} else {
+					wantNE(t, s, g, 1+want[i])
+				}
+				testkit.WaitFor(t, testkit.Deadline(), g, func() bool { return countOver(t, s, g, id) >= want[i] })
+				if n := countOver(t, s, g, id); n != want[i] {
+					t.Errorf("%s after 3 offers: %d records, want %d", g, n, want[i])
+				}
+			}
+			s.Proc.Stop()
+			unblockB()
+			unblockD()
+			startReaderEnv(t, s)
+			feedReader(t, s, st, "e2e.a", art)
+			for i, g := range groups {
+				n := 1
+				if !slave {
+					n = want[i] + 1
+				}
+				testkit.WaitFor(t, testkit.Deadline(), g, func() bool { return countOver(t, s, g, id) >= n })
+				if got := countOver(t, s, g, id); got != n {
+					t.Errorf("%s after the repair: %d records, want %d", g, got, n)
+				}
+			}
+		})
+	}
+}
+
+// TestControlArticleNotWritten (D-786): a newgroup and an rmgroup whose article gets 400, as the
+// index of control.newgroup or control.rmgroup cannot be read (index) or its data file not be
+// opened (data). Nothing is carried out with three offers, and the number goes back. After the
+// repair one offer is accepted, and the message is carried out.
+func TestControlArticleNotWritten(t *testing.T) {
+	so := overHeadFailShim(t)
+	for _, kind := range []string{"newgroup", "rmgroup"} {
+		for _, fault := range []string{"index", "data"} {
+			t.Run(kind+"/"+fault, func(t *testing.T) {
+				group := "control." + kind
+				s, st := feedErrorSite(t, "newgroup:*:*:doit\nrmgroup:*:*:doit\n", group)
+				on := filepath.Join(s.Dir, "on")
+				var repair func()
+				if fault == "index" {
+					touch(t, on)
+					repair = func() { os.Remove(on) }
+				} else {
+					repair = blockDataFile(t, s, group)
+				}
+				startReaderEnv(t, s, lockFaultEnv(so), "OVERHEAD_CALL=read", "OVERHEAD_PATH=/o.0."+group, "OVERHEAD_ON="+on)
+				target := map[string]string{"newgroup": "e2e.made", "rmgroup": "e2e.other"}[kind]
+				there := func() bool { return kpFields(t, s, target) != nil }
+				before := there()
+				id := msgID(t)
+				art := withHeaders(newArticle(id, "e2e.test", "cmsg "+kind+" "+target, "body"),
+					"Control: "+kind+" "+target, "Approved: x@example.com")
+				for range 3 {
+					offerFails(t, s, "IHAVE", id, art)
+				}
+				time.Sleep(200 * time.Millisecond)
+				if there() != before {
+					t.Errorf("the %s of %s was carried out although its article got 400", kind, target)
+				}
+				wantNE(t, s, group, 1)
+				repair()
+				feedReader(t, s, st, group, art)
+				testkit.WaitFor(t, testkit.Deadline(), kind+" "+target, func() bool { return there() != before })
+				wantNE(t, s, group, 2)
+			})
+		}
+	}
+}
+
+// TestCancelOverviewIndexFails (D-787): an article in e2e.other and e2e.test, and a cancel for it
+// while the index of e2e.test cannot be read (read) or not be written (pwrite). Each offer gets 400;
+// the copy in e2e.other is cancelled with the first one. The record of the cancel: none in
+// control.cancel, and its number is free again; in xref slave mode one, from the first offer on.
+// After the repair one offer gets 235 and cancels the copy in e2e.test, and control.cancel has one
+// record.
+func TestCancelOverviewIndexFails(t *testing.T) {
+	so := overHeadFailShim(t)
+	for _, tc := range []struct {
+		name, call string
+		slave      bool
+	}{{"read", "read", false}, {"pwrite", "pwrite", false}, {"slave", "read", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, st := feedErrorSite(t, "cancel:*:*:doit\n", "control.cancel")
+			startReaderEnv(t, s)
+			target := msgID(t)
+			feedReader(t, s, st, "e2e.test", newArticle(target, "e2e.other,e2e.test", "target", "body"))
+			s.Proc.Stop()
+			if tc.slave {
+				addConfig(t, s, "readerxrefslavehost\t"+PathHost)
+			}
+			on := filepath.Join(s.Dir, "on")
+			touch(t, on)
+			startReaderEnv(t, s, lockFaultEnv(so), "OVERHEAD_CALL="+tc.call, "OVERHEAD_PATH=/o.0.e2e.test", "OVERHEAD_ON="+on)
+			cancel := cancelArticle(t, target, "e2e.other,e2e.test")
+			id := headerValue(cancel, "Message-ID")
+			if tc.slave {
+				cancel = append([]string{"Xref: " + PathHost + " control.cancel:2"}, cancel...)
+			}
+			for i := range 3 {
+				offerFails(t, s, "IHAVE", id, cancel)
+				if n := countOver(t, s, "e2e.other", target); n != 0 {
+					t.Errorf("offer %d: the copy in e2e.other is still there", i+1)
+				}
+			}
+			records := 0
+			if tc.slave {
+				records = 1
+			}
+			wantNE(t, s, "control.cancel", 1+records)
+			if n := countOver(t, s, "control.cancel", id); n != records {
+				t.Errorf("control.cancel after 3 offers: %d records of the cancel, want %d", n, records)
+			}
+			if err := os.Remove(on); err != nil {
+				t.Fatal(err)
+			}
+			if n := countOver(t, s, "e2e.test", target); n != 1 {
+				t.Fatalf("e2e.test has %d records of the target before the last offer, want 1", n)
+			}
+			feedReader(t, s, st, "control.cancel", cancel)
+			testkit.WaitFor(t, testkit.Deadline(), "the cancel in e2e.test", func() bool { return countOver(t, s, "e2e.test", target) == 0 })
+			wantNE(t, s, "control.cancel", 2)
+			testkit.WaitFor(t, testkit.Deadline(), "the record of the cancel", func() bool { return countOver(t, s, "control.cancel", id) > 0 })
+			if n := countOver(t, s, "control.cancel", id); n != 1 {
+				t.Errorf("control.cancel: %d records of the cancel, want 1", n)
+			}
+		})
+	}
+}
+
+// TestCancelAcceptedAsBefore (D-787): cancels that get 235 although not all of their groups can be
+// looked at: a group that is not carried, a group that never had an article, and, with no line
+// for cancels in dcontrol.ctl, a group whose index cannot be read, as nothing is looked up then.
+// And a cancel whose own article cannot be written (control.cancel cannot be read) gets 400, but
+// cancels its target with the first offer, as before.
+func TestCancelAcceptedAsBefore(t *testing.T) {
+	so := overHeadFailShim(t)
+	start := func(t *testing.T, dcontrol, bad string) (*Site, *fakeserver.Store, string) {
+		t.Helper()
+		s, st := feedErrorSite(t, dcontrol, "control.cancel")
+		startReaderEnv(t, s)
+		target := msgID(t)
+		feedReader(t, s, st, "e2e.other", newArticle(target, "e2e.other", "target", "body"))
+		s.Proc.Stop()
+		on := filepath.Join(s.Dir, "on")
+		touch(t, on)
+		startReaderEnv(t, s, lockFaultEnv(so), "OVERHEAD_CALL=read", "OVERHEAD_PATH=/o.0."+bad, "OVERHEAD_ON="+on)
+		return s, st, target
+	}
+	t.Run("not carried or empty", func(t *testing.T) {
+		s, st, target := start(t, "cancel:*:*:doit\n", "none")
+		feedReader(t, s, st, "control.cancel", cancelArticle(t, target, "e2e.absent,e2e.empty,e2e.other"))
+		testkit.WaitFor(t, testkit.Deadline(), "the cancel", func() bool { return countOver(t, s, "e2e.other", target) == 0 })
+	})
+	t.Run("not carried out", func(t *testing.T) {
+		s, st, target := start(t, "", "e2e.test")
+		feedReader(t, s, st, "control.cancel", cancelArticle(t, target, "e2e.other,e2e.test"))
+		wantNE(t, s, "control.cancel", 2)
+		if n := countOver(t, s, "e2e.other", target); n != 1 {
+			t.Errorf("e2e.other has %d records of the target, want 1", n)
+		}
+	})
+	t.Run("own record", func(t *testing.T) {
+		s, _, target := start(t, "cancel:*:*:doit\n", "control.cancel")
+		cancel := cancelArticle(t, target, "e2e.other")
+		offerFails(t, s, "IHAVE", headerValue(cancel, "Message-ID"), cancel)
+		wantNE(t, s, "control.cancel", 1)
+		if n := countOver(t, s, "e2e.other", target); n != 0 {
+			t.Errorf("e2e.other has %d records of the target, want none", n)
+		}
+	})
 }
