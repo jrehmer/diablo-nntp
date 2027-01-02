@@ -660,6 +660,8 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-771](#d-771-ignoreauthinfo-is-taken-from-an-access-line-that-did-not-apply) | Low | ignoreauthinfo is taken from an access line that did not apply | fixed (this PR) |
 | [D-772](#d-772-430-in-the-middle-of-a-list-when-the-article-goes-away) | Low | 430 in the middle of a list when the article goes away | fixed (this PR) |
 | [D-782](#d-782-dexpire-ends-with-0-when-the-history-cannot-be-read-or-written) | Low | dexpire ends with 0 when the history cannot be read or written | fixed (this PR) |
+| [D-784](#d-784-dsyncgroups-takes-the-next-option-as-the-value-of-an-option) | Medium | dsyncgroups takes the next option as the value of an option | fixed (this PR) |
+| [D-788](#d-788-dgrpctl-listgrouphash-takes-an-unknown-md5-form-for-another-method) | Low | dgrpctl listgrouphash takes an unknown md5 form for another method | fixed (this PR) |
 | [D-795](#d-795-dexpire--o-ends-with-0-when-its-list-cannot-be-written) | Low | dexpire -o ends with 0 when its list cannot be written | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
@@ -4008,6 +4010,16 @@ Test: `TestSQLiteReaderError` has the 403. The moment of a cancel cannot be hit 
 Triggering input: a disk or network file system with errors, or a full one where a write in place needs room (ZFS). Who: nobody on purpose. Effect: articles that are gone from the spool stay valid in the history, and a cron job does not see it. Crash: none. Effort: S.
 Fixed (this PR): exit status 1 in both cases, as Jesse decided, also when only `close()` reports the failed write. `adm/hourly.expire` passes it on. The other cases with status 1 are in dexpire(8); any other problem that dexpire reports and goes on from stays at 0 (the list of `-o`: 1 since D-795).
 Tests: `TestDexpireHistoryWriteFails`, `TestHistoryBadPage`, `TestAdmHourlyExpireHistoryError`.
+
+### D-784 dsyncgroups takes the next option as the value of an option
+An option of `util/dsyncgroups.c` that takes a value took the next word as it, also when that word was the next option.
+Triggering input: a value left out, for example by an empty variable in a script: `dsyncgroups -G list -D -M -z`. Who: the local admin. Effect: `-z` became the value of `-M`, so the run was no dry run, and groups that are not in the list were deleted.
+Fixed (this PR): after `-B`, `-f`, `-F`, `-G`, `-h`, `-M`, `-p` and `-w` a separate word that begins with "-" is refused with "Missing argument" and status 1, before the active file or a list is read; a value that begins with "-" is written in the same word. `-M` takes one status letter (y, m, n, x or j). `-u` and `-U` still take any word, as a password or a user name may begin with "-"; `-n` and `-P` checked their value before. Test: `TestDsyncgroupsUnknownOption`.
+
+### D-788 dgrpctl listgrouphash takes an unknown md5 form for another method
+`SetGroupHashMethod()` (`lib/config.c`) sets the method before it has read all of the name, and `dgrpctl listgrouphash` looks at the method only.
+Triggering input: `dgrpctl listgrouphash 'x.*' md5-128`. Who: the local admin. Effect: the names of md5-32 are listed, with status 0; the same with `listgrouphashfile`.
+Fixed (this PR): letters or other text between `md5`, `md5-32` or `md5-64` and the first `:`, `/` or `\`, another number after `md5-`, and a value out of range leave no method, so `dgrpctl` refuses them with status 1. Text directly after a number of `:B`, `/N` or `\N` is still ignored (`md5-32/4x` is `md5-32/4`). `md5`, `md5-32`, `md5-64` and the forms with `:B`, `/N` and `\N` work as before. A name such as `md5x/4`, which `readergrouphash` in diablo.config took for `md5-32/4`, is now refused there too. Test: `TestDgrpctlUnknownOption`.
 
 ### D-795 dexpire -o ends with 0 when its list cannot be written
 `updateHistory()` in `util/dexpire.c` (`:1455`, `:1700`, `:1716`; lines at main 6fc1ba42) writes the hash of each expired article to the list for `dexpireover -o`. When the list cannot be opened, dexpire says so and ends with 0. The results of `fwrite()` and `fclose()` are not looked at. A disk that gets full can leave half a hash at the end of the file, and `ReadDExpOverList()` in `util/dexpireover.c` then reads each hash added later from the wrong place.
