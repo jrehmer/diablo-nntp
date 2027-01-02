@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	testkit "github.com/go-while/nntp-testkit"
 )
 
 // Rules of dreader.access that gave a client more access than the file says, or less.
@@ -133,6 +135,39 @@ func TestAccessErrorNoStart(t *testing.T) {
 		t.Errorf("start with the error corrected: exit status %d and %q, want 0 and nothing", code, out)
 	}
 	wantVserverGreeting(t, s, "200 ", "greeting with the error corrected")
+}
+
+// A detached start must also wait for the control socket (D-798).
+func TestReaderStartControlSocket(t *testing.T) {
+	s := NewReaderSite(t, ReaderOptions{SpoolAddr: "127.0.0.1:1", NoStart: true})
+	deepRevKillChildren(t, s, "dreaderd")
+	run := filepath.Join(s.Dir, "run")
+	if err := os.Remove(run); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-p", PathHost, "-h", PathHost}
+	out, code := runDreaderd(t, s, args...)
+	if code != 1 || !strings.Contains(out, "udom-bind") || !strings.Contains(out, filepath.Join(run, ".dreadersock")) {
+		t.Fatalf("start without run directory: exit %d, output %q, want 1 and udom-bind", code, out)
+	}
+	for _, name := range []string{"dreaderd.pid", "dreaderd.status"} {
+		if _, err := os.Stat(filepath.Join(s.Dir, "log", name)); !os.IsNotExist(err) {
+			t.Errorf("%s left after failed start (%v)", name, err)
+		}
+	}
+	if err := os.Mkdir(run, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := runDreaderd(t, s, args...); code != 0 || out != "" {
+		t.Fatalf("restart: exit %d, output %q, want 0 and no output", code, out)
+	}
+	if out := s.Run(t, "drcmd", "status"); !strings.Contains(out, "Connect=") {
+		t.Errorf("drcmd status after restart: %q", out)
+	}
+	s.Run(t, "drcmd", "exit")
+	testkit.WaitFor(t, 10*time.Second, "detached reader exit", func() bool {
+		return len(sitePids(t, s, "dreaderd")) == 0
+	})
 }
 
 // TestAccessErrorPortFree (D-529): after a refused start nobody holds the port: a log program

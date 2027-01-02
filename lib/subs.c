@@ -15,6 +15,8 @@ Prototype int AddrConfigFlag(const char *host);
 Prototype char *ConfigGets(char *buf, int size, FILE *fi, int *tooLong);
 Prototype const char *PatSubst(char *buf, size_t size, const char *pat, const char *dir);
 Prototype void diablo_strlcpy(char *d, const char *s, int ssize, int dsize);
+Prototype int DateFirst(char *d, int dsize, const char *s, int n);
+Prototype int DateUnfold(char *d, int dsize, const char *s, int n, int more);
 Prototype void NormalizeNewsgroups(char *ng);
 Prototype int NewsgroupsSpaceInName(const char *ng);
 Prototype int DistributionAdd(DistScan *ds, char *d, int dsize, const char *s, int n, int how);
@@ -87,6 +89,59 @@ void
 diablo_strlcpynl(char *d, const char *s, int ssize, int dsize)
 {
     diablo_strlcpynl2(d, 0, s, ssize, dsize);
+}
+
+/*
+ * DateFirst() - copy the first line of a Date: header, n bytes at s, to d.
+ * Returns 1, for DateUnfold(), or 0 when it does not fit: d is empty then, as
+ * a date that is cut could be read as another one.
+ */
+int
+DateFirst(char *d, int dsize, const char *s, int n)
+{
+    while (n > 0 && isspace((unsigned char)*s)) {
+	++s;
+	--n;
+    }
+    while (n > 0 && isspace((unsigned char)s[n - 1]))
+	--n;
+    *d = 0;
+    if (n >= dsize)
+	return(0);
+    diablo_strlcpynl(d, s, n, dsize);
+    return(1);
+}
+
+/*
+ * DateUnfold() - add a continuation line of a folded Date: header, n bytes at
+ * s, to the value in d.  more is what DateFirst() returned, then what this
+ * function returned: 0 when d takes no more lines.  A first line that is a date
+ * counts alone.  Else all lines count, as the time can be in the last one.
+ * When they do not fit, d gets empty, as in DateFirst().
+ */
+int
+DateUnfold(char *d, int dsize, const char *s, int n, int more)
+{
+    int len = strlen(d);
+
+    if (more == 1 && parsedate(d) != (time_t)-1)
+	return(0);
+    while (n > 0 && isspace((unsigned char)*s)) {
+	++s;
+	--n;
+    }
+    while (n > 0 && isspace((unsigned char)s[n - 1]))
+	--n;
+    if (n <= 0)
+	return(2);
+    if (n >= dsize - len - 1) {
+	*d = 0;
+	return(0);
+    }
+    d[len++] = ' ';		/* the fold separates two words */
+    memcpy(d + len, s, n);
+    d[len + n] = 0;
+    return(2);
 }
 
 /*

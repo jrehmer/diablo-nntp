@@ -1118,7 +1118,7 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 	    p = strchr(hierarchy, '.');
 	    if (p != NULL)
 		*p = 0;
-	    strcat(hierarchy, ".*");
+	    strcat(hierarchy, ".");
 	}
 
 	/*
@@ -1289,7 +1289,8 @@ GrpCtlCheckGroups(int ac, char **av, int pos)
 			groupLen = MAXGNAME - 1;
 		    bcopy(group, grpbuf, groupLen);
 		    grpbuf[groupLen] = 0;
-		    if (WildCmp(hierarchy, grpbuf) == 0) {
+		    /* no pattern: the list can have a '*' in the name (D-804) */
+		    if (strncmp(hierarchy, grpbuf, strlen(hierarchy)) == 0) {
 			GrpList *g;
 			int found = 0;
 			for (g = grpList; g != NULL; g = g->next) {
