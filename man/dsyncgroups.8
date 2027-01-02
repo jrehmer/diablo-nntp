@@ -125,8 +125,12 @@ being one of:
 y        Local postings are allowed
 m        The group is moderated and all postings must be approved
 x        Articles cannot be posted to this newsgroup
+n        No local postings (articles from peers are accepted)
+j        Stored and listed as j; Diablo does not limit posting to the group
 .fi
 .RE
+.PP
+Any other value is refused with exit status 1.
 .PP
 .B \-D
 Specifies that any groups not found on the remote NNTP host be DELETED from
@@ -200,6 +204,11 @@ in preventing dexpireover from wiping out too much of the overview for big
 jumps in the end article number. When used in that context, don't use a
 percentage greater than 20% and ensure that dsyncgroups is only run
 once for every few dexpireover runs.
+The limit is a percentage of the local number, not a number of articles:
+with an end number of 1000 and 1500 on the remote host, \fB\-NE \-P20\fR
+stores 1200.
+It also applies to the NX field (see \-X).
+.PP
 .B \-z
 Run through the motions, but don't actually make any changes.
 .PP
@@ -222,6 +231,11 @@ for example
 .B \-U username, \-u password
 .PP
 Log in to the remote host (AUTHINFO) with this username and password.
+The word after \fB\-U\fR or \fB\-u\fR is always taken as its value, also when it
+begins with "\-": with the value left out, \fB\-u \-z\fR takes the \-z as the
+password, and the run makes changes.
+Write a username or password that begins with "\-" in the same word
+(\fB\-u\-secret\fR), so that it does not look like an option.
 .PP
 .B \-v
 .PP
@@ -241,6 +255,11 @@ exits with status 1 when it cannot run, cannot get the list, or cannot read
 the whole \fB\-G\fR file.
 An unknown option, or an option at the end of the command line that lacks its
 argument, ends it before the active file or a list is read.
+After \fB\-B\fR, \fB\-f\fR, \fB\-F\fR, \fB\-G\fR, \fB\-h\fR, \fB\-M\fR, \fB\-p\fR and
+\fB\-w\fR, a next word that begins with "\-" is not taken as the argument: the
+argument is then missing.
+An argument that does begin with "\-" is written in the same word
+(\fB\-f\-name\fR).
 Options cannot be joined: \fB\-Dz\fR is refused.
 It also exits with status 1 when it did its work only in part: it skipped a
 line of the list of groups, refused an article number, did not create a

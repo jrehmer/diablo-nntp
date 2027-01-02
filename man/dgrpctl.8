@@ -144,7 +144,11 @@ If a \fIwildmat\fR pattern is provided, all groups that match
 the pattern are displayed, along with their hash value.
 If a \fIhash\fR is given, it is the name of a hash method, as for
 \fBreadergrouphash\fR in \fBdiablo.config\fR, and the hash codes are
-shown as that method makes them.  For example:
+shown as that method makes them.
+\fBmd5\fR, \fBmd5\-32\fR and \fBmd5\-64\fR may be given without directory levels.
+An unknown name or value, such as \fBmd5\-128\fR, is refused with exit status 1,
+and nothing is listed.
+For example:
 .in +0.5i
 .nf
 
@@ -206,6 +210,7 @@ dgrpctl takes one pattern.
 For \fBLIST ACTIVE\fR, \fBLIST NEWSGROUPS\fR and \fBLIST ACTIVE.TIMES\fR,
 dreaderd takes several patterns with commas between them, and a ! before
 a pattern excludes groups.
+The last pattern that matches a group decides.
 .P
 The \fIwildmat\fR pattern is accepted by a NNTP/NNRP server in the
 \fBLIST\fR, \fBLIST ACTIVE\fR, \fBLIST NEWSGROUPS\fR, in any other
