@@ -153,10 +153,10 @@ func TestOverviewToolsArrivalAfter2038(t *testing.T) {
 	}
 	o.PutUint32(b[p+24:], arrival) // oa_TimeRcvd
 	// slot 2: a record of readerxover trackonly, which has no data
-	o.PutUint32(b[p+32:], 2)          // oa_ArtNo
-	o.PutUint32(b[p+36:], 1<<32-1)    // oa_SeekPos -1
-	o.PutUint32(b[p+52:], 1<<31)      // oa_ArtSize INT_MIN
-	o.PutUint32(b[p+56:], arrival+1)  // oa_TimeRcvd
+	o.PutUint32(b[p+32:], 2)         // oa_ArtNo
+	o.PutUint32(b[p+36:], 1<<32-1)   // oa_SeekPos -1
+	o.PutUint32(b[p+52:], 1<<31)     // oa_ArtSize INT_MIN
+	o.PutUint32(b[p+56:], arrival+1) // oa_TimeRcvd
 	writeOver(t, index, b)
 
 	for _, c := range []struct{ name, arg1, arg2, want string }{
