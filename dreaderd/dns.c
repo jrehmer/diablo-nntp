@@ -2212,7 +2212,9 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 		    continue;
 	    }
 	    MatchType = 2;
-	    StoreDnsHost(dres, fqdn, ipname);
+	    /* an unconfirmed name is not logged; the line does not apply, see below */
+	    if (!dres->dr_DnsMismatch)
+		StoreDnsHost(dres, fqdn, ipname);
 	}
 	if (*alp->ad_IdentUser) {
 	    if (!DoneIdent && !*dres->dr_IdentUser) {
@@ -2247,12 +2249,6 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 			alp->ad_Reader);
 
 	SetAuthDetails(dres, alp->ad_Reader);
-
-	/*
-	 * Do we log with the hostname
-	 */
-	if (dres->dr_ReaderDef->rd_UseVerifiedDns && fqdn && *fqdn)
-	    StoreDnsHost(dres, fqdn, ipname);
 
 	/*
 	 *  We can optionally deny an entry that doesn't have a DNS entry,
