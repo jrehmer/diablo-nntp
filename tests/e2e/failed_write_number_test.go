@@ -206,6 +206,44 @@ func TestFailedWriteKeepsNumber(t *testing.T) {
 		})
 	}
 
+	// D-801: neither of the two groups after the one that was written can be written. The second of
+	// them is not written after the first has failed, and its number is free again all the same.
+	for _, tc := range []struct {
+		name string
+		conf map[string]string
+	}{{"", nil}, {" trackonly", trackonlyConfig(t)}} {
+		t.Run("crosspost to two groups that fail"+tc.name, func(t *testing.T) {
+			s, ids := failedWriteSite(t, tc.conf)
+			s.Run(t, "dgrpctl", "newgroup", "e2e.third", "y")
+			blockData(t, s, "e2e.third", 1, 9)
+			unblock := blockData(t, s, "e2e.test", 11, 19)
+			id := msgID(t)
+			art := newArticle(id, "e2e.other,e2e.third,e2e.test", "offered again", "body")
+			for range 9 {
+				offerFails(t, s, "IHAVE", id, art)
+			}
+			wantNE(t, s, "e2e.other", 9)
+			wantNE(t, s, "e2e.third", 0)
+			wantNE(t, s, "e2e.test", 10)
+			if tc.conf != nil {
+				return // no header is stored
+			}
+			wantArticles(t, s, 3, 10, ids, old...)
+			s.Proc.Stop()
+			expireOver(t, s, "-a", "-v")
+			restartReader(t, s)
+			wantNE(t, s, "e2e.test", 10)
+			wantArticles(t, s, 3, 10, ids, old...)
+
+			unblock()
+			next := msgID(t)
+			p := s.dialFrom(t, PeerIP)
+			expiryIhave(t, p, next, newArticle(next, "e2e.test", "another", "body"))
+			p.ExpectCmd(205, "QUIT")
+			wantArticles(t, s, 4, 11, append(ids, next), 4, 5, 6, 7, 8, 9, 10, 11)
+		})
+	}
+
 	t.Run("first article of a group", func(t *testing.T) {
 		_, spool := spoolStore(t)
 		s := NewReaderSite(t, ReaderOptions{Spool: spool, Files: map[string]string{"dexpire.ctl": "*:x30:a8:i8:j8:e1\n"}})
