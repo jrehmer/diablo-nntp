@@ -264,7 +264,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-245](#d-245-commands-buffered-before-the-session-byte-limit-still-run) | Low | Commands buffered before the session byte limit still run | fixed (#463) |
 | [D-246](#d-246-nnspoolresponsescrap-continues-as-the-220-path) | Low | NNSpoolResponseScrap continues as the 220 path | fixed (this PR) |
 | [D-247](#d-247-a-requeue-skips-a-same-priority-spool-server-that-has-the-article) | Low | A requeue skips a same-priority spool server that has the article | fixed (this PR) |
-| [D-248](#d-248-the-newgroups-cache-is-built-from-the-first-connections-listgroups) | Low | The NEWGROUPS cache is built from the first connection's listgroups | open |
+| [D-248](#d-248-the-newgroups-cache-is-built-from-the-first-connections-listgroups) | Low | The NEWGROUPS cache is built from the first connection's listgroups | fixed (#469) |
 | [D-249](#d-249-newnews-runs-the-next-pipelined-command-inside-its-list) | Low | NEWNEWS runs the next pipelined command inside its list | fixed (#461) |
 | [D-250](#d-250-newnews-with-a-wide-wildmat-walks-all-groups-in-one-turn) | Low | NEWNEWS with a wide wildmat walks all groups in one turn | fixed (this PR) |
 | [D-251](#d-251-an-overview-data-file-over-2-gb-stops-the-reader-process) | Low | An overview data file over 2 GB stops the reader process | partly fixed (#663: the reader process goes on; articles past 2 GB are still missing) |
@@ -390,7 +390,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-373](#d-373-readernocem-never-queues-a-notice-from-a-header-only-feed-and-logs-nothing) | Medium | `readernocem` never queues a notice from a header-only feed, and logs nothing | fixed (#553) |
 | [D-374](#d-374-dexpireover--z-alone-prints-the-usage-text) | Low | `dexpireover -z` alone prints the usage text | fixed (this PR) |
 | [D-375](#d-375-readmepgp-does-not-say-that-pgp-2-signatures-cannot-be-checked-with-a-current-gnupg) | Medium | README.PGP does not say that PGP-2 signatures cannot be checked with a current GnuPG | partly fixed (this PR) |
-| [D-376](#d-376-readmepgp-says-freebsds-gnupg1-conflicts-with-gnupg) | Low | README.PGP says FreeBSD's gnupg1 conflicts with gnupg | open |
+| [D-376](#d-376-readmepgp-says-freebsds-gnupg1-conflicts-with-gnupg) | Low | README.PGP says FreeBSD's gnupg1 conflicts with gnupg | fixed (this PR) |
 | [D-377](#d-377-pgpverify-fails-on-an-x-pgp-sig-whose-header-list-has-spaces-after-the-commas) | Low | pgpverify fails on an X-PGP-Sig whose header list has spaces after the commas | open |
 | [D-378](#d-378-a-nul-byte-in-a-posted-or-fed-article-is-accepted-and-the-overview-loses-the-headers-after-it) | Low | A NUL byte in a posted or fed article is accepted, and the overview loses the headers after it | partly fixed (this PR) |
 | [D-379](#d-379-post-and-the-feeder-accept-header-lines-that-are-not-header-fields) | Low | POST and the feeder accept header lines that are not header fields (`NoColon`, `: value`, `From : y`, a bare CR) | partly fixed (this PR) |
@@ -2087,7 +2087,7 @@ Fixed (this PR): `FindLeastUsedThread()` takes the servers of one priority one a
 
 ### D-248 The NEWGROUPS cache is built from the first connection's listgroups
 `dreaderd/list.c:240-243`, `:291-292` and `:177-181` build the NEWGROUPS cache filtered by the first connection's listgroups and serve it to all, so other readerdefs see too many or too few groups. Who: a reader client. Crash: none. Effect: a wrong group list (group names only). Conditions: several readerdefs with different listgroups. Found in go-while's deep review round 2 of main 1c80d48f; shown from the code, not run. Effort: S.
-Plan: build the cache unfiltered and filter per connection on output.
+Fixed (#469): the cache is built without the listgroups, and each connection filters it. Tests: `tests/e2e/newgroups_listgroups_test.go`.
 
 ### D-249 NEWNEWS runs the next pipelined command inside its list
 `dreaderd/xover.c:600-606` calls `NNCommand()` at the end of each group, which reads the next pipelined command (`dreaderd/reader.c:1279`; the `co_FCounter` guard at `:1256-1266` only puts it off to a later pass), so that command runs, now or on the next pass, and answers inside the 230 block. Lines are at main 9dc51c18. Who: a reader client that pipelines after NEWNEWS. Crash: none. Effect: only its own session. Conditions: `allownewnews` (opt-in). Found in go-while's deep review round 2 of main 1c80d48f; shown from the code, not run. Effort: S.
@@ -2736,7 +2736,7 @@ Plan: (2) Separately, and only after its own review: whether to describe or ship
 
 ### D-376 README.PGP says FreeBSD's gnupg1 conflicts with gnupg
 `README.PGP:40` (main c8d2b887) lists `pkg install gnupg1` as "(gpgv 1.4; conflicts with gnupg)". On FreeBSD 15.0, `gnupg1-1.4.23_4` installed next to `gnupg-2.4.8` with no conflict (that gnupg package installs only `gpg2` and `gpgv2`), but gnupg1's `gpg` replaced the `gpg` link to `gpg2`. This holds only for the versions tested: the gnupg1 port's Makefile has `CONFLICTS_INSTALL= gnupg-2.5*` (freebsd-ports a9844c5f), so with GnuPG 2.5 packages the two do conflict. Who: FreeBSD admins following the README. Effect: the note is wrong for gnupg 2.4 and right for 2.5. Conditions: FreeBSD 15.0 with gnupg 2.4.8 and gnupg1 1.4.23_4, seen on one test guest; other releases and versions not checked. Effort: S.
-Plan: name the tested combination instead of a general rule, keeping the 2.5 conflict explicit: "conflicts with the gnupg 2.5 packages; on FreeBSD 15.0, gnupg1 1.4.23_4 installed next to gnupg 2.4.8, and took over the `gpg` name".
+Fixed (this PR): README.PGP names the conflict with GnuPG 2.5 and the versions that were installed side by side.
 
 ### D-377 pgpverify fails on an X-PGP-Sig whose header list has spaces after the commas
 `util/pgpverify.c` (lines at main c8d2b887) splits `X-PGP-Sig` at spaces into version, signed-header list and signature (`:251-253`), and later rebuilds the signed text as `X-Signed-Headers: <list>` followed by each header in the list (`:411-415`). A header list written `Subject, Control, ...` is cut after `Subject,`, and the rest of the list is taken as part of the signature, so the message can never verify (exit 3; gpgv reports `NODATA`). Seen with the real uk.* checkgroups `<checkgroups-uk.STAR-20080913181243$67a5@gradwell.net>` on the test guests; not checked whether other signers write such lists. Who: sites carrying such a hierarchy. Effect: its control messages are not executed. Conditions: a signer that puts spaces in the list. Effort: S to M.
