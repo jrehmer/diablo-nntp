@@ -895,10 +895,10 @@ RewriteFiles(void)
 	printf("SPOOL: %d\n", H_SPOOL(hl_spool->h.exp));
 	hl_dir = hl_spool;
 	while (hl_dir != NULL) {
-	    printf(" DIR: D.%08x\n", hl_spool->h.gmt);
+	    printf(" DIR: D.%08x\n", hl_dir->h.gmt);
 	    hl_file = hl_dir;
 	    while (hl_file != NULL) {
-		printf("   FILE: B.%04x\n", hl_spool->h.iter);
+		printf("   FILE: B.%04x\n", hl_file->h.iter);
 		hl = hl_file;
 		while (hl != NULL) {
 		    PrintHistory(&hl->h);
