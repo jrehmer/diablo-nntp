@@ -118,3 +118,38 @@ func TestDhisexpireNoteWithoutA(t *testing.T) {
 		t.Errorf("dhistory is still marked dead after dhisexpire -u (%v)", rerr)
 	}
 }
+
+// TestDhisexpireNewHistoryLeft (D-791): a dhistory.new that an earlier run left: dhisexpire names the
+// file, says what to do, and changes nothing. Without the file it runs.
+func TestDhisexpireNewHistoryLeft(t *testing.T) {
+	s := NewSite(t, SiteOptions{NoStart: true})
+	hist := newHistory(t, s)
+	left := []byte("left by an earlier run")
+	if err := os.WriteFile(hist+".new", left, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(hist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.TryRun("dhisexpire", "-a", hist)
+	if err == nil {
+		t.Errorf("dhisexpire ran with %s.new there:\n%s", hist, out)
+	}
+	for _, w := range []string{hist + ".new already exists", "no other dhisexpire is running", "remove it and run dhisexpire again"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("no %q in the output:\n%s", w, out)
+		}
+	}
+	for path, want := range map[string][]byte{hist: before, hist + ".new": left} {
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s was changed (%v)", path, err)
+		}
+	}
+	if err := os.Remove(hist + ".new"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.TryRun("dhisexpire", "-a", hist); err != nil {
+		t.Errorf("dhisexpire without %s.new: %v\n%s", hist, err, out)
+	}
+}

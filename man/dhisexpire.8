@@ -82,6 +82,12 @@ could become stale immediately and should not be used if the
 diablo server is accepting incoming articles, otherwise some articles
 will not be recorded in the new history.
 .PP
+dhisexpire does not start while the file for the new history exists (by default
+path_to_history/dhistory.new). A run without ``-a'' leaves the new history there,
+and a run that was interrupted can have left an incomplete one. If no other
+dhisexpire is running and no other program writes that file, remove it, or move
+it away, and run dhisexpire again.
+.PP
 When disabling the live history file to switch to the new one, the
 history header magic flag is modified to prevent diablo processes from
 using the file (they auto-detect and switch to the new one if
