@@ -873,7 +873,12 @@ else
         [ -f "$src" ] || continue
         dst="$root/adm/${src##*/}"
         if [ -f "$dst" ] && same "$src" "$dst"; then rm -f "$dst"; fi
-        rm -f "$dst.new"
+        # A .new can have the admin's changes: only an unchanged copy goes.  A link is not read.
+        if [ -f "$dst.new" ] && [ ! -L "$dst.new" ] && same "$src" "$dst.new"; then
+            rm -f "$dst.new"
+        elif [ -e "$dst.new" ] || [ -L "$dst.new" ]; then
+            echo "NOTE: $dst.new was not removed: it is not an unchanged copy of the script of this release" >&2
+        fi
     done
     # Preserve locally modified samples and manual pages.
     files=$(scan samples -type f)

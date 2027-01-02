@@ -321,7 +321,8 @@ sameDirProgram(const char *self, const char *program, char *path, int pathLen)
 /*
  * articleGroups() - the Newsgroups header of the article mid in the spool,
  * read with dreadart (which sits next to this program), into buf.  Returns
- * 1 on success.  No shell: mid is passed as an argument.
+ * 1 on success; 0 also when the list may be cut off, as only the start of a
+ * long header block is read.  No shell: mid is passed as an argument.
  */
 static int
 articleGroups(const char *progname, const char *mid, char *buf, int bufLen)
@@ -332,6 +333,7 @@ articleGroups(const char *progname, const char *mid, char *buf, int bufLen)
     int fds[2];
     int n = 0;
     int r;
+    int full;
     int status;
     pid_t pid;
     char *p;
@@ -364,6 +366,7 @@ articleGroups(const char *progname, const char *mid, char *buf, int bufLen)
     close(fds[1]);
     while (n < (int)sizeof(data) - 1 && (r = read(fds[0], data + n, sizeof(data) - 1 - n)) > 0)
 	n += r;
+    full = (n == (int)sizeof(data) - 1);	/* there may have been more */
     close(fds[0]);
     data[n] = 0;
     if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
@@ -377,7 +380,8 @@ articleGroups(const char *progname, const char *mid, char *buf, int bufLen)
 	    --len;
 	if (len == 0)
 	    break;				/* end of the headers */
-	if (len > 11 && strncasecmp(p, "Newsgroups:", 11) == 0) {
+	/* 11: nothing after the colon, the value is on the folded lines */
+	if (len >= 11 && strncasecmp(p, "Newsgroups:", 11) == 0) {
 	    const char *s;
 	    char *d;
 	    size_t n;
@@ -385,6 +389,12 @@ articleGroups(const char *progname, const char *mid, char *buf, int bufLen)
 	    /* the value ends at the first line end that no folded line follows */
 	    while (e && (e[1] == ' ' || e[1] == '\t'))
 		e = strchr(e + 1, '\n');
+	    /*
+	     * Nothing read after the header in a full buffer: a part of it,
+	     * or a folded line of it, may be missing.
+	     */
+	    if (full && (e == NULL || e[1] == 0))
+		return(0);
 	    if (e)
 		*e = 0;
 	    /*

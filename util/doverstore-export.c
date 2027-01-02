@@ -229,7 +229,7 @@ exportRow(DataFile *data, const char *group, artno_t number, const OverArt *row,
      */
     if (number > OA_ARTNOMASK && !headerIsArticle(header, row, group, number))
 	return;
-    printf("R\t%lld\t%d\t%d\t%lld\t%d\n", number, row->oa_TimeRcvd,
+    printf("R\t%lld\t%u\t%d\t%lld\t%d\n", number, row->oa_TimeRcvd,
 	   row->oa_ArtSize, (long long)row->oa_Lines - 1, row->oa_Bytes);
     if (fwrite(header, 1, row->oa_Bytes, stdout) != (size_t)row->oa_Bytes)
 	sourceError("stdout", "unable to write overview data");
