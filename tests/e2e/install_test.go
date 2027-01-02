@@ -191,7 +191,10 @@ func TestInstallNamesLeftNewScript(t *testing.T) {
 	t.Run("live", func(t *testing.T) {
 		s := newOwnedSite(t, false)
 		left := filepath.Join(s.home, "adm", "rot.new")
-		write(left, old)
+		// not with write(): its t is that of the test above
+		if err := os.WriteFile(left, old, 0o755); err != nil {
+			t.Fatal(err)
+		}
 		s.want("install", 0, "NOTE: "+left+" is left from an earlier installation")
 		if got, err := os.ReadFile(left); err != nil || !bytes.Equal(got, old) {
 			t.Errorf("%s was changed (%v): %q", left, err, got)
