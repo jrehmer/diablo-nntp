@@ -83,7 +83,6 @@ func offerFails(t *testing.T, s *Site, cmd, id string, art []string) {
 	}
 	if code, line, err := p.ReadStatus(); err != nil || line != "400 Error writing data" {
 		t.Errorf("%s, no write possible: %d %q %v, want 400 Error writing data", cmd, code, line, err)
-		return
 	}
 	wantClosed(t, p, cmd)
 }

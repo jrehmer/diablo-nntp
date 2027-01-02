@@ -209,7 +209,8 @@ func TestReaderControlOverviewSize(t *testing.T) {
 // TestReaderControlOverviewForms: the record of a newgroup whose header ends with a bare LF, that
 // has no body or no blank line, or that comes by a header-only feed. Each is listed with its Xref
 // and carried out. The description is taken from the body, so it also shows that the message is
-// carried out whole. With a write error the message gets 400 and is not carried out (D-786).
+// carried out whole. With a write error the message gets 400 and is not
+// carried out (D-786); it is, whole, when it is offered again after the repair.
 func TestReaderControlOverviewForms(t *testing.T) {
 	const descr = "For your newsgroups file:\r\ne2e.fresh\tA fresh group.\r\n"
 	for _, tc := range []struct {
@@ -224,18 +225,20 @@ func TestReaderControlOverviewForms(t *testing.T) {
 		{"no blank line", "", "", "", "0", false},
 		{"header-only feed", "\r\n", "", "MODE HEADFEED", "7", false},
 		{"headfeed, whole", "\r\n", descr, "MODE HEADFEED", "7", false},
-		{"write error", "\r\n", descr, "", "", true},
+		{"write error", "\r\n", descr, "", "2", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, spool := spoolStore(t)
 			s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", "control.newgroup"},
 				Files: map[string]string{"dcontrol.ctl": "newgroup:*:*:doit\n"}})
+			var blocked string
 			if tc.block {
 				f := strings.Fields(s.Run(t, "dgrpctl", "listgrouphashfile", "control.newgroup"))
 				path := filepath.Join(strings.TrimSpace(s.Run(t, "dpath", "group")), strings.Replace(f[0], "over.0.", "data.0.", 1))
 				if err := os.MkdirAll(path, 0o755); err != nil {
 					t.Fatal(err)
 				}
+				blocked = path
 			}
 			head, _ := splitArticle(controlArticle(t, "newgroup e2e.fresh"))
 			id := headerValue(head, "Message-ID")
@@ -244,8 +247,11 @@ func TestReaderControlOverviewForms(t *testing.T) {
 				p.ExpectCmd(250, "%s", tc.mode)
 				head = append(head, "Bytes: 700 7")
 			}
-			p.ExpectCmd(335, "IHAVE %s", id)
-			p.MustSend(strings.Join(head, "\r\n") + "\r\n" + tc.sep + tc.body + ".\r\n")
+			send := func() {
+				p.ExpectCmd(335, "IHAVE %s", id)
+				p.MustSend(strings.Join(head, "\r\n") + "\r\n" + tc.sep + tc.body + ".\r\n")
+			}
+			send()
 			want := map[bool]string{false: "235", true: "400 Error writing data"}[tc.block]
 			if _, line, err := p.ReadStatus(); err != nil || line != want {
 				t.Fatalf("IHAVE: %q %v, want %q", line, err, want)
@@ -255,7 +261,12 @@ func TestReaderControlOverviewForms(t *testing.T) {
 				if kpFields(t, s, "e2e.fresh") != nil {
 					t.Error("e2e.fresh was made although the message got 400")
 				}
-				return
+				if err := os.Remove(blocked); err != nil {
+					t.Fatal(err)
+				}
+				p = s.dialFrom(t, PeerIP)
+				send()
+				p.ExpectStatus(235, "IHAVE after the repair")
 			}
 			testkit.WaitFor(t, testkit.Deadline(), "the new group e2e.fresh", func() bool { return kpFields(t, s, "e2e.fresh") != nil })
 			if strings.Contains(tc.body, "A fresh group.") {

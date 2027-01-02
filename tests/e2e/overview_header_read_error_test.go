@@ -894,6 +894,9 @@ func TestReaderOverviewCrosspostWriteFails(t *testing.T) {
 				if n := countOver(t, s, g, id); n != want[i] {
 					t.Errorf("%s after 3 offers: %d records, want %d", g, n, want[i])
 				}
+				if n := strings.Count(generalLog(s), " - "+id+" "+g+":2"); n != 3-want[i] && !slave {
+					t.Errorf("%s: %d log lines of an article that was not written, want %d", g, n, 3-want[i])
+				}
 			}
 			s.Proc.Stop()
 			unblockB()
@@ -970,7 +973,7 @@ func TestCancelOverviewIndexFails(t *testing.T) {
 		slave      bool
 	}{{"read", "read", false}, {"pwrite", "pwrite", false}, {"slave", "read", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, st := feedErrorSite(t, "cancel:*:*:doit\n", "control.cancel")
+			s, st := feedErrorSite(t, "cancel:*:*:doit,break,log=cancel.log\n", "control.cancel")
 			startReaderEnv(t, s)
 			target := msgID(t)
 			feedReader(t, s, st, "e2e.test", newArticle(target, "e2e.other,e2e.test", "target", "body"))
@@ -991,6 +994,10 @@ func TestCancelOverviewIndexFails(t *testing.T) {
 				if n := countOver(t, s, "e2e.other", target); n != 0 {
 					t.Errorf("offer %d: the copy in e2e.other is still there", i+1)
 				}
+			}
+			if log := s.ReadFile(t, "log/cancel.log"); tc.call == "pwrite" &&
+				!strings.Contains(log, "1 of 2 not done, error writing the overview index") {
+				t.Errorf("the control log does not say that one copy was not cancelled:\n%s", log)
 			}
 			records := 0
 			if tc.slave {

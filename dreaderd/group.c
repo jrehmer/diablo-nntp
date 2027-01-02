@@ -428,7 +428,7 @@ OverCacheLimit(void)
  *		   not 0 afterwards when a cancel could not look at a group.
  */
 static void
-FeedControl(Connection *conn, const char *control, const char *newsgroups, const char *msgid, const char *art, int artLen)
+FeedControl(Connection *conn, char *control, const char *newsgroups, char *msgid, const char *art, int artLen)
 {
     if (DebugOpt)
 	printf("Control message: %s %s\n", msgid, newsgroups);
@@ -820,13 +820,11 @@ NNFeedOverview(Connection *conn)
 
 	    for (an = ANABase; an && !err; an = an->an_Next) {
 		char name[MAXGNAME + 1];	/* an_GroupName is not terminated */
-		char logbuf[1024];
 		OverInfo *ov;
 
 		snprintf(name, sizeof(name), "%.*s", an->an_GroupLen, an->an_GroupName);
 		if ((ov = OpenOverInfo(name, 1)) == NULL) {
-		    snprintf(logbuf, sizeof(logbuf), "%s %s:%lld", msgid, name, an->an_ArtNo);
-		    NoOverIndex(conn, name, msgid, logbuf);
+		    logit(LOG_ERR, "Error in GetOverInfo(%s) msgid=%s", name, msgid);
 		    err = 1;
 		}
 		if (held < OV_HOLD_MAX) {
@@ -887,7 +885,19 @@ NNFeedOverview(Connection *conn)
 	     * below needs the whole article.
 	     */
 	    if (err && !slave) {
-		r = 1;			/* not written any more (D-783) */
+		ArtNumAss *an;
+
+		for (an = ANABase; an && an->an_GroupName != group; an = an->an_Next)
+		    ;
+		if (an != NULL) {	/* not written any more (D-783) */
+		    char logbuf[1024];
+
+		    snprintf(logbuf, sizeof(logbuf), "%s %s:%lld", msgid, group, an->an_ArtNo);
+		    LogCmd(conn, '-', logbuf);
+		    if (DRIncomingLogPat != NULL)
+			LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
+		}
+		r = 1;
 	    } else {
 		endCh = art[overviewLen];
 		art[overviewLen] = 0;
@@ -1927,7 +1937,8 @@ YieldOverPause(OverInfo *ov)
  *		   lookups), or NULL when the group has no index file, or
  *		   it cannot be opened or read: a file that cannot be read
  *		   is left as it is (D-781).  The callers take NULL as a
- *		   group without articles.  The feed
+ *		   group without articles, but for the lookups of a cancel
+ *		   (CancelOverInfo()).  The feed
  *		   (WriteOverview(), the caller of OpenOverInfo() with
  *		   create) creates a missing index file, so
  *		   selecting a group that never had an article leaves no

@@ -1585,14 +1585,15 @@ cancelLookupStopped(Control *ctl, const char *id, int ngroups, const char *group
  * cancelCopy() - a copy of the target, the article artNo of ov, found: it
  * counts, is checked against its own Cancel-Lock (canLockDecide()) and is
  * cancelled when that check passes.  *pexec and *prefused count the copies
- * cancelled and refused; *pwhyExec and *pwhyRefused get the reason of the
- * first of each.  Releases ov.
+ * cancelled and refused (or not marked because of an error); *pwhyExec and
+ * *pwhyRefused get the reason of the first of each.  Releases ov.
  */
 static void
 cancelCopy(OverInfo *ov, artno_t artNo, const char *ckey, int *pcount,
     int *pexec, int *prefused, const char **pwhyExec, const char **pwhyRefused)
 {
     const char *w;
+    int errors = CancelOverErrors;
 
     ++*pcount;
     /*
@@ -1601,8 +1602,12 @@ cancelCopy(OverInfo *ov, artno_t artNo, const char *ckey, int *pcount,
      */
     if (canLockDecide(ov, artNo, ckey, &w, NULL) > 0) {
 	CancelOverArt(ov, artNo);
-	if ((*pexec)++ == 0)
+	if (CancelOverErrors != errors) {
+	    if ((*prefused)++ == 0)
+		*pwhyRefused = "not done, error writing the overview index";
+	} else if ((*pexec)++ == 0) {
 	    *pwhyExec = w;
+	}
     } else if ((*prefused)++ == 0) {
 	*pwhyRefused = w;
     }
