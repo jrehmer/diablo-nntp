@@ -40,8 +40,9 @@ func dcancelStatus(t *testing.T, s *Site, in string, args ...string) (string, in
 	return string(out), 0
 }
 
-// TestDcancelRewriteNames: dcancel -s of two articles in two spool files names the directory and
-// the file of each while it rewrites them. Fails before: the name of the first file came twice.
+// TestDcancelRewriteNames: dcancel -s of two articles in two spool files, as a rule in one
+// directory, names each file while it rewrites them, and the directory. Fails before: the name of
+// the first file came twice.
 func TestDcancelRewriteNames(t *testing.T) {
 	s := NewSite(t, SiteOptions{})
 	ids := s.Inject(t, "e2e.test", 1)
