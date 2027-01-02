@@ -2073,3 +2073,4 @@ TestDsyncgroupsExitStatus 0.12
 TestDsyncgroupsFileReadError 0.10
 TestDsyncgroupsLongLineReadError 0.10
 TestDsyncgroupsUnknownOption 0.15
+TestUnconfirmedNameNotLogged 0.13
