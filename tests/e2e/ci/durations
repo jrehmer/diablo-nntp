@@ -1062,6 +1062,7 @@ TestInspectionOutputFailure 0.00
 TestInstallConfigFiles 4.52
 TestInstallConvertsConfigSymlinks 2.28
 TestInstallNamesLeftNewScript 12.68
+TestUninstallKeepsChangedNewScript 4.15
 TestInstallKeepsDirectoryModes 1.89
 TestInstallNeedsBuiltPrograms 0.00
 TestInstallConfigLinkKept 0.57
