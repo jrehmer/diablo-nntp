@@ -783,6 +783,8 @@ TestDreadartShortSize 0.30
 TestDreadartShortSpoolCloses 0.2
 TestDreaderdOverDirRemovedBeforeCreate 1.00
 TestDreaderdOverDirRemovedBeforeMkdir 1.00
+TestDreadoverExitStatus 0.04
+TestDreadoverGzipCutInTrailer 0.09
 TestDreadoverHeaderOnlyOver 0.02
 TestDreadoverLargeArtnum 0.15
 TestDrequeueLongCSize 0.00
