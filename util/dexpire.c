@@ -142,6 +142,9 @@ int HistoryUpdateOpt = -1;	/* Do we actually update the history entry
 				 *	-1 = if changes
 				 */
 int WriteHashesToFileOpt = 0;
+static int ExpListFd = -1;		/* -o: the list for dexpireover */
+static hash_t ExpListBuf[512];
+static int ExpListCount = 0;
 const char *HistoryFile = NULL;
 off_t HistoryEnd;
 int HistoryFd = -1;
@@ -1373,9 +1376,44 @@ historySwapped(void)
     return(a.st_dev != b.st_dev || a.st_ino != b.st_ino);
 }
 
+/*
+ * flushExpList() - write the hashes of ExpListBuf to the list of -o.  When
+ *		    that fails, say so and go on without the list: dexpire
+ *		    ends with status 1.  Half a hash at the end is cut off:
+ *		    dexpireover would read all hashes added later wrongly
+ *		    (D-795).  Under a lock on the list: a dexpire for other
+ *		    spools (-S) may add to it at the same time.
+ */
+static void
+flushExpList(void)
+{
+    int bytes = ExpListCount * (int)sizeof(hash_t);
+    int locked;
+    struct stat st;
+
+    ExpListCount = 0;
+    if (ExpListFd < 0 || bytes == 0)
+	return;
+    locked = (xflock(ExpListFd, XLOCK_EX) == 0);
+    if (locked && WriteAll(ExpListFd, ExpListBuf, bytes) == 0) {
+	xflock(ExpListFd, XLOCK_UN);
+	return;
+    }
+    fprintf(stderr, "Error writing %s: %s: articles expired by this run are missing in it\n",
+	PatDbExpand(DExpireOverListPat), strerror(errno));
+    ExitStatus = 1;
+    if (locked && fstat(ExpListFd, &st) == 0 && st.st_size % (off_t)sizeof(hash_t) != 0 &&
+	ftruncate(ExpListFd, st.st_size - st.st_size % (off_t)sizeof(hash_t)) < 0)
+	fprintf(stderr, "Error truncating %s: %s\n",
+	    PatDbExpand(DExpireOverListPat), strerror(errno));
+    close(ExpListFd);			/* and the lock */
+    ExpListFd = -1;
+}
+
 static void
 replacedExit(void)
 {
+    flushExpList();
     fprintf(stderr,
 	"history %s was replaced (by dhisexpire) during the scan; run dexpire again%s\n",
 	HistoryFile, (NotForReal || TestOpt || UnexpireOpt || HistoryUpdateOpt == 2) ? "" :
@@ -1434,7 +1472,6 @@ updateHistory(void)
     off_t countTestExpired = 0;
     off_t countTestValid = 0;
     int lastPerc = 0;
-    FILE *DExpOverList = NULL;
     char path[PATH_MAX];
     int i;
     char spoolHome[PATH_MAX];
@@ -1452,10 +1489,12 @@ updateHistory(void)
     if (WriteHashesToFileOpt == 1 && !NotForReal) {
 	const char *filename = PatDbExpand(DExpireOverListPat);
 
-	DExpOverList = PrivateFOpen(filename, "a", 0640);
-	if (DExpOverList == NULL)	/* expire anyway, without the list */
+	ExpListFd = open(filename, O_WRONLY|O_APPEND|O_CREAT, 0640);
+	if (ExpListFd < 0) {		/* expire anyway, without the list */
 	    fprintf(stderr, "Error opening %s: %s\n", filename,
 						      strerror(errno));
+	    ExitStatus = 1;
+	}
     }
 
     /*
@@ -1696,8 +1735,11 @@ updateHistory(void)
 			    ExitStatus = 1;
 			}
 
-			if (WriteHashesToFileOpt == 1 && DExpOverList != NULL)
-			    fwrite(&h->hv, sizeof(hash_t), 1, DExpOverList);
+			if (ExpListFd >= 0) {
+			    ExpListBuf[ExpListCount++] = h->hv;
+			    if (ExpListCount == (int)arysize(ExpListBuf))
+				flushExpList();
+			}
 		    }
 		    ++countExp;
 		}
@@ -1712,8 +1754,13 @@ updateHistory(void)
 	hflock(HistoryFd, HUPDLOCK, XLOCK_UN);
     }
 
-    if (WriteHashesToFileOpt == 1 && DExpOverList != NULL)
-	fclose(DExpOverList);
+    flushExpList();
+    if (ExpListFd >= 0 && close(ExpListFd) < 0) {
+	fprintf(stderr, "Error writing %s: %s: articles expired by this run can be missing in it\n",
+	    PatDbExpand(DExpireOverListPat), strerror(errno));
+	ExitStatus = 1;
+    }
+    ExpListFd = -1;
 
     if (TestOpt) {
 	printf("Total entries scanned      : %12lld\n",
