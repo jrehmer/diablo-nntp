@@ -1183,6 +1183,8 @@ TestNulTakethisFraming 0.12
 TestOfflineOverviewSQLite 8.00
 TestReaderLimitsVserverReload 0.11
 TestReaderLimitsVserversWithoutInterface 0.11
+TestReaderRemovedGroup 0.60
+TestReaderRemovedGroupRequireGroup 0.05
 TestReaderRemovedReaderdef 0.15
 TestReaderRemovedReaderdefTimeout 13.00
 TestReaderRemovedReaderdefVserver 0.10
@@ -1617,6 +1619,7 @@ TestReaderRateLimitRangeHighRate 0.57
 TestReaderRateLimitTaxCountsFeed 3.93
 TestReaderReadErrorLogged 0.20
 TestReaderReadsGzipData 0.14
+TestReaderEmptyGroupReplies 0.05
 TestReaderRefusedGroupPostsMemory 1.65
 TestReaderRepeatedGroupNotActive 0.06
 TestReaderRepeatedGroupOneNumber 0.09

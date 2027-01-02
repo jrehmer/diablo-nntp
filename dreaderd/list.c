@@ -916,10 +916,10 @@ NNTPListGroup(Connection *conn, char **pptr)
 	    NNCommand(conn);
 	    return;
 	}
-    } else if ((group = conn->co_GroupName) == NULL) {
-	MBLogPrintf(conn, &conn->co_TMBuf, "412 No newsgroup selected\r\n");
-	NNCommand(conn);
-	return;
+    } else {
+	if (NoGroupReply(conn))
+	    return;
+	group = conn->co_GroupName;
     }
     if ((empty = GroupBounds(conn, group, &artBeg, &artEnd)) < 0) {
 	if (StoreErrorReply(conn))
