@@ -75,7 +75,8 @@ over file that cannot be read or has a wrong header, one without article slots
 (only with group:article; \fB\-a\fP, \fB\-h\fP and \fB\-H\fP show 0 slots),
 an overview line that cannot be read, or a data file that is missing.
 With \fB\-v\fP a compressed data file (.gz) that is cut off right behind its
-last overview line is reported too, when that line is asked for.
+last overview line is reported too, when that line is asked for, but for rare
+lengths where zlib does not see the cut.
 Without \fB\-v\fP the data files are not read.
 .PP
 The status stays 0 for an article that is not there (not found, cancelled,

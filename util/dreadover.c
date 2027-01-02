@@ -217,6 +217,8 @@ DReadOver(char *data)
     artno_t artNoStart = 0;
     artno_t artNoEnd = 0;
     int fd1;
+    int fd2;
+    const char *zmode;
     gzFile zfd2;
     OverHead oh;
     struct stat st;
@@ -358,7 +360,8 @@ DReadOver(char *data)
 	snprintf(path, sizeof(path), "%s/%s",
 				PatExpand(GroupHomePat), gfname);
 	printf("\t%s", gfname);
-	if (! ((zfd2 = gzopen(path, "r")))) {
+	zmode = "r";
+	if ((fd2 = open(path, O_RDONLY)) < 0) {
 
 	    snprintf(path, sizeof(path), "%s/%s.gz",
 				    PatExpand(GroupHomePat), gfname);
@@ -367,13 +370,16 @@ DReadOver(char *data)
 	     * mode zlib 1.3.2 reads a damaged first block as the end of an
 	     * empty file (D-347); older zlibs ignore the letter.
 	     */
-	    zfd2 = gzopen(path, "rG");
-	    if (! (zfd2)) {
-		printf("\t(data open fail)\n");
-		ExitCode |= own;
-	        close(fd1);
-	        return;
-	    }
+	    zmode = "rG";
+	    fd2 = open(path, O_RDONLY);
+	}
+	if (fd2 < 0 || (zfd2 = gzdopen(fd2, zmode)) == NULL) {
+	    printf("\t(data open fail)\n");
+	    ExitCode |= own;
+	    if (fd2 >= 0)
+		close(fd2);
+	    close(fd1);
+	    return;
 	}
 
 	printf("\tdataFilePos=%d\tsize=%d\treceived=%d\tbytes=%d\thash=%x.%x\n",
@@ -410,9 +416,10 @@ DReadOver(char *data)
 	     * zlib sees the end of the file only when a read comes back
 	     * short.  If the size is a multiple of the read buffer, zlib
 	     * 1.3.2 looks for more behind the trailer of a whole .gz, and
-	     * says Z_BUF_ERROR as for one that is cut off (see below).
+	     * says Z_BUF_ERROR as for one that is cut off (see below).  The
+	     * name can be gone by now: dreaderd may have restored the file.
 	     */
-	    if (stat(path, &st) == 0 && st.st_size > 0) {
+	    if (fstat(fd2, &st) == 0 && st.st_size > 0) {
 		int zbuf = 8192;
 
 		while (st.st_size % zbuf == 0)
@@ -459,8 +466,9 @@ DReadOver(char *data)
 				end == Z_OK)
 			gzerror(zfd2, &end);
 		}
-		if (zerr != Z_OK)	/* zlib's text names the file */
-		    fprintf(stderr, "\nCannot read overview data: %s\n", zmsg);
+		if (zerr != Z_OK)
+		    fprintf(stderr, "\nCannot read overview data: %s: %s\n",
+					path, zmsg);
 		else if (n > 0)
 		    fprintf(stderr, "\nCannot read overview data: %s: "
 					"%d bytes missing\n", path, n);

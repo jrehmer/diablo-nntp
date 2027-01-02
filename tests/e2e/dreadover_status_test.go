@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -46,13 +47,50 @@ func dreadoverCode(t *testing.T, s *Site, args ...string) (stdout, stderr string
 	return o.String(), e.String(), cmd.ProcessState.ExitCode()
 }
 
+// gzGoneSource is an LD_PRELOAD shim: a file whose name ends in .gz loses its name as soon as it is
+// open, as when dreaderd restores an overview data file for a late article.
+const gzGoneSource = `#define _GNU_SOURCE
+#define __EXTENSIONS__
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <string.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#define SHIM(NAME, REAL)							\
+int										\
+NAME(const char *path, int flags, ...)						\
+{										\
+    size_t n = strlen(path);							\
+    mode_t mode = 0;								\
+    va_list ap;									\
+    int fd;									\
+										\
+    if (flags & O_CREAT) {							\
+	va_start(ap, flags);							\
+	mode = (mode_t)va_arg(ap, int);						\
+	va_end(ap);								\
+    }										\
+    fd = ((int (*)(const char *, int, ...))dlsym(RTLD_NEXT, REAL))(path, flags, mode);	\
+    if (fd >= 0 && n > 3 && strcmp(path + n - 3, ".gz") == 0)			\
+	unlink(path);								\
+    return(fd);									\
+}
+
+SHIM(open, "open")
+#ifdef __linux__
+SHIM(open64, "open64")
+#endif
+`
+
 // TestDreadoverGzipCutInTrailer (D-359 f): a compressed overview data file that is cut off in its
 // gzip trailer (CRC32 and ISIZE, 8 bytes), so that every overview line in it is still whole.
 //
 // Input: e2e.test with the articles 1 and 2, compressed by `dexpireover -z`; the line of article 2,
 // the last one, is short or has more than 50 KB (zlib decodes that one straight into dreadover's buffer).
 // `dreadover -v` of each article with the whole .gz, with a whole .gz of the same lines whose size
-// is a multiple of 8192 (zlib's read buffer; a comment in the gzip header fills it up), and with 1 to
+// is a multiple of 8192 (zlib's read buffer; a comment in the gzip header fills it up; also when its name goes away once it is open), and with 1 to
 // 8 bytes cut off the end of the first.
 // Expected: with a whole file both lines, nothing on standard error and exit 0. With a cut file
 // the same standard output; for article 2 "Cannot read overview data: <path>.gz: unexpected end of
@@ -116,6 +154,18 @@ func TestDreadoverGzipCutInTrailer(t *testing.T) {
 					t.Errorf("whole .gz of %d bytes, article %d: exit %d, standard error %q, want the line and 0:\n%.2000s", z.Len(), i+1, code, errOut, out)
 				}
 			}
+			t.Run("name goes away", func(t *testing.T) {
+				env := s.Env
+				s.Env = append(slices.Clone(env), lockFaultEnv(preloadShim(t, "gzgone", gzGoneSource)))
+				out, errOut, code := dreadoverCode(t, s, "-v", "e2e.test:2")
+				s.Env = env
+				if out != whole[1] || errOut != "" || code != 0 {
+					t.Errorf("whole .gz of %d bytes whose name goes away: exit %d, standard error %q, want the line and 0:\n%.2000s", z.Len(), code, errOut, out)
+				}
+				if _, err := os.Stat(data + ".gz"); !os.IsNotExist(err) {
+					t.Errorf("test setup: the name of the .gz is still there (%v)", err)
+				}
+			})
 			for cut := 1; cut <= 8; cut++ {
 				writeOver(t, data+".gz", gz[:len(gz)-cut])
 				for i := range rec {
