@@ -783,6 +783,8 @@ TestDreadartShortSize 0.30
 TestDreadartShortSpoolCloses 0.2
 TestDreaderdOverDirRemovedBeforeCreate 1.00
 TestDreaderdOverDirRemovedBeforeMkdir 1.00
+TestDreadoverExitStatus 0.04
+TestDreadoverGzipCutInTrailer 0.09
 TestDreadoverHeaderOnlyOver 0.02
 TestDreadoverLargeArtnum 0.15
 TestDrequeueLongCSize 0.00
@@ -846,7 +848,7 @@ TestDsyncgroupsShortActiveLine 0.01
 TestDsyncgroupsUpwardPreview 0.01
 TestEarlyCancelNewsgroupsSpace 1.50
 TestFailedWriteKeepsHigherNumber 0.10
-TestFailedWriteKeepsNumber 1.00
+TestFailedWriteKeepsNumber 1.30
 TestFailedWriteRecreatedGroup 0.20
 TestFeederAgeRefusalReleasesArticle 4.51
 TestFeederArticleKeepsSpoolLock 0.04
@@ -2072,4 +2074,5 @@ TestDsyncgroupsExitStatus 0.12
 TestDsyncgroupsFileReadError 0.10
 TestDsyncgroupsLongLineReadError 0.10
 TestDsyncgroupsUnknownOption 0.15
+TestUnconfirmedNameNotLogged 0.13
 TestFeederNoSpoolDirectory 4.20
