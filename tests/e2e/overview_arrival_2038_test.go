@@ -4,8 +4,10 @@ package e2e
 // overview record (oa_TimeRcvd) is negative when it is read as a signed 32-bit number (D-794).
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -123,6 +125,95 @@ func TestOverviewExpiryGapAfter2038(t *testing.T) {
 		out := s.Run(t, "dexpireover", "-y", "-NB")
 		if rec := expiryRecord(t, s, "e2e.test"); !strings.Contains(rec, step.nb) {
 			t.Errorf("after %d days: %s, want %s\n%s", step.days, rec, step.nb, out)
+		}
+	}
+}
+
+// dreadover, dgrpctl groupinfo and doverstore-export print an arrival time of 2^31 as it is. The
+// export needs DIABLO_OVERVIEW_TOOL: the converter stores the time, its age limit goes by it, and
+// with E2E_SQLITE_READER=1 a reader lists the article from the SQLite snapshot by that time.
+func TestOverviewToolsArrivalAfter2038(t *testing.T) {
+	const arrival = 1 << 31 // 2038-01-19 03:14:08 UTC
+	st, spool := spoolStore(t)
+	access := strings.Replace(DefaultReaderAccess, "readerdef rp\n", "readerdef rp\n    allownewnews yes\n", 1)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access})
+	id := msgID(t)
+	feedReader(t, s, st, "e2e.test", newArticle(id, "e2e.test", "after 2038", "body"))
+	s.Proc.Stop()
+
+	index := overFilePath(t, s)
+	b, err := os.ReadFile(index)
+	if err != nil || len(b) < 16 {
+		t.Fatalf("read overview index: %v (%d bytes)", err, len(b))
+	}
+	o := binary.NativeEndian
+	p := int(o.Uint32(b[8:])) + 32 // slot 1, sizeof(OverArt) in dreaderd/defs.h
+	if p+64 > len(b) || o.Uint32(b[p:]) != 1 {
+		t.Fatalf("no record of article 1 at %d of %d", p, len(b))
+	}
+	o.PutUint32(b[p+24:], arrival) // oa_TimeRcvd
+	// slot 2: a record of readerxover trackonly, which has no data
+	o.PutUint32(b[p+32:], 2)          // oa_ArtNo
+	o.PutUint32(b[p+36:], 1<<32-1)    // oa_SeekPos -1
+	o.PutUint32(b[p+52:], 1<<31)      // oa_ArtSize INT_MIN
+	o.PutUint32(b[p+56:], arrival+1)  // oa_TimeRcvd
+	writeOver(t, index, b)
+
+	for _, c := range []struct{ name, arg1, arg2, want string }{
+		{"dreadover", "-v", "e2e.test:1", "\treceived=2147483648\t"},
+		{"dreadover", "-v", "e2e.test:2", "\t(trackonly)\treceived=2147483649\t"},
+		{"dgrpctl", "groupinfo", "e2e.test", "Time received: 2147483648 = "},
+	} {
+		if out := s.Run(t, c.name, c.arg1, c.arg2); !strings.Contains(out, c.want) {
+			t.Errorf("%s %s %s: no %q in %q", c.name, c.arg1, c.arg2, c.want, out)
+		}
+	}
+
+	tool := os.Getenv("DIABLO_OVERVIEW_TOOL")
+	if tool == "" {
+		return
+	}
+	convert := func(command, db, expire string, more ...string) string {
+		t.Helper()
+		ctl := db + ".ctl"
+		if err := os.WriteFile(ctl, []byte(expire), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		args := append([]string{tool, command, "--layout", "crc", "--active", filepath.Join(s.Dir, "dactive.kp"),
+			"--group-root", filepath.Join(s.Dir, "spool", "group"), "--expire-ctl", ctl,
+			"--exporter", filepath.Join(s.Bin, "doverstore-export")}, append(more, db)...)
+		out, err := exec.Command("python3", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v %s", command, err, out)
+		}
+		return string(out)
+	}
+	db := filepath.Join(s.Dir, "reader.sqlite")
+	convert("convert", db, "*:x3650\n")
+	convert("verify", db, "*:x3650\n")
+	out, err := exec.Command("python3", "-c", "import sqlite3,sys; "+
+		"print(sqlite3.connect(sys.argv[1]).execute('SELECT number,received FROM membership').fetchall())", db).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "[(1, 2147483648)]" {
+		t.Errorf("the SQLite snapshot has %s (%v), want article 1 with the time 2147483648", out, err)
+	}
+	for _, c := range []struct{ hours, rows int }{{23, 1}, {25, 0}} { // an age limit of one day
+		out := convert("convert", fmt.Sprintf("%s.%d", db, c.hours), "*:x3650:l1\n", "--as-of", fmt.Sprint(arrival+c.hours*3600))
+		if want := fmt.Sprintf("converted 2 groups and %d rows", c.rows); !strings.Contains(out, want) {
+			t.Errorf("age limit of a day, %d hours after the arrival: %q, want %q", c.hours, out, want)
+		}
+	}
+
+	if os.Getenv("E2E_SQLITE_READER") != "1" || dreaderdTime32(t) {
+		return
+	}
+	snapshotConfig(t, s, db)
+	restartReader(t, s)
+	c := s.Reader(t)
+	defer c.ExpectCmd(205, "QUIT")
+	for date, want := range map[string][]string{"20380119 031408": {id}, "20380119 031409": nil} {
+		c.ExpectCmd(230, "NEWNEWS e2e.test %s GMT", date)
+		if got := c.ReadDotLines(); !slices.Equal(got, want) {
+			t.Errorf("NEWNEWS %s GMT from the SQLite snapshot: %q, want %q", date, got, want)
 		}
 	}
 }
