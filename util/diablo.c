@@ -1550,14 +1550,7 @@ DoAccept(int lfd)
 	}
 
 	SpoolAllocTime = time(NULL);
-	if (AllocateSpools(SpoolAllocTime) == -1) {
-	    char buf[256];
-	    /* no spool directory (a full disk): temporary, so 400, not 502 */
-	    snprintf(buf, sizeof(buf), "400 %s: temporary server error\r\n",
-						DOpts.FeederHostName);
-	    WriteBestEffort(fd, buf, strlen(buf));
-	    ok = -1;
-	}
+	AllocateSpools(SpoolAllocTime);
 
 	if (ok == 0 && pipe(fds) == 0 && fds[0] < MAXFDS) {
 	    pid_t pid;
@@ -4677,10 +4670,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    printf("Allocating new spools\n");
 		ArticleFileCloseAll();
 		SpoolAllocTime = t;
-		if (AllocateSpools(SpoolAllocTime) == -1) {
-		    sleep(10);
-		    exit(-1);
-		}
+		AllocateSpools(SpoolAllocTime);
 		spool = GetSpool(msgid, nglist, size, arttype,
 						HLabel, NULL, &CompressLvl, &dirTime);
 	    }
@@ -6479,6 +6469,7 @@ ArticleFile(History *h, off_t *pbpos)
 	for (cnt = 0; cnt < 10000; ++cnt) {
 	    char path[PATH_MAX];
 	    int goesOn;
+	    int noDir = 0;
 
 	    errno = 0;
 	    af->af_Iter &= 0x7FFF;
@@ -6535,6 +6526,7 @@ ArticleFile(History *h, off_t *pbpos)
 		}
 		if (errno == EEXIST)
 		    continue;	/* exists (again): retry the same file */
+		noDir = 1;	/* a full or read-only disk: temporary */
 	    }
 		
 
@@ -6544,9 +6536,9 @@ ArticleFile(History *h, off_t *pbpos)
 	    }
 
 	    openErr = errno;	/* logit() and sleep() may change errno */
-	    goesOn = (openErr == ENOSPC || openErr == EDQUOT ||
-			openErr == EIO || openErr == EMFILE ||
-			openErr == ENFILE);
+	    goesOn = (noDir || openErr == ENOSPC || openErr == EDQUOT ||
+			openErr == EIO || openErr == EROFS ||
+			openErr == EMFILE || openErr == ENFILE);
 	    logit(LOG_CRIT, "unable to open/create article file %s (%s)%s",
 			path, strerror(openErr), goesOn ? "" : " - aborting");
 	    /*
@@ -6558,8 +6550,8 @@ ArticleFile(History *h, off_t *pbpos)
 		break;
 
 	    /*
-	     * The spool article directory is missing. This should not
-	     * happen so if it does, abort horribly.
+	     * Any other error should not happen, so if it does, abort
+	     * horribly.
 	     */
 	    ArticleFileCloseAll();
 	    LogSession();

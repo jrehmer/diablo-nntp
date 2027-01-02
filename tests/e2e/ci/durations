@@ -892,6 +892,7 @@ TestFeederNulCommandLine 0.04
 TestFeederOutqRunning 0.04
 TestFeederPidFileOfNewerMaster 0.03
 TestFeederQuotaTryAgain 10.06
+TestFeederReadOnlyDiskTryAgain 10.06
 TestFeederPieceBoundaryHeaderArtType 0.11
 TestFeederLogProgramNoPort 0.50
 TestFeederLogProgramNoSocket 1.60
