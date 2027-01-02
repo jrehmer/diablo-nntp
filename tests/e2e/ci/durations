@@ -1243,6 +1243,7 @@ TestOverviewZerosReadAgain 1.00
 TestOverviewExpiryAdvancesQuietCanceledGroup 0.11
 TestOverviewExpiryBoundsMissingNumber 1.32
 TestOverviewExpiryChecksEachDataRange 0.30
+TestOverviewExpiryGapAfter2038 0.20
 TestOverviewExpiryGapProofSurvivesShortRetention 0.22
 TestOverviewExpiryIgnoresMarkerFromPreviousRing 0.14
 TestOverviewExpiryKeepsCancelledHeader 0.84
@@ -1327,6 +1328,7 @@ TestReaderAccessCacheStampDiffers 2.58
 TestReaderAccessLongCommentIgnored 0.05
 TestReaderAccessLongLineRefused 0.26
 TestReaderAgeArgNarrowsPolicy 2.11
+TestReaderArrivalAfter2038 0.15
 TestReaderArticleLongLine 1.07
 TestReaderAuthinfoAfterLogin 0.06
 TestReaderAuthinfoCodes 0.06
@@ -1340,6 +1342,7 @@ TestReaderBodyByMessageIdNumber 0.07
 TestReaderBusySpoolServerIsAsked 13.00
 TestReaderByteLimitRateLimitNoSpin 5.63
 TestReaderByteLimitStopsPipelined 0.06
+TestReaderCacheableTimeAfter2038 0.15
 TestReaderCacheAgeLimitAsksSpool 2.06
 TestReaderCacheArticleWithCutLine 0.15
 TestReaderCacheCutArticle 35.00
