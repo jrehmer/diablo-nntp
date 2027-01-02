@@ -457,8 +457,9 @@ func TestDcanlockCancelNewsgroups(t *testing.T) {
 	}
 
 	// D-805: dcanlock reads the first 65535 bytes of the headers. A list that this cuts off
-	// is an error; a list that is whole within them is used. The stand-in ignores SIGPIPE, as
-	// a dreadart whose output is all in the pipe also ends with status 0.
+	// is an error; a list that is whole within them is used, if dreadart ends with status 0,
+	// as it does when the rest of its output fits in the pipe. The stand-in ignores SIGPIPE
+	// for that.
 	const read = 65535
 	for _, c := range []struct {
 		name, before, after string // the headers that end and start at byte 65535
