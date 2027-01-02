@@ -292,7 +292,8 @@ PrintCancelList(void)
     for (hl_sp = CancelList; hl_sp != NULL; hl_sp = hl_sp->nextspool) {
 	printf("SPOOL: %d\n", H_SPOOL(hl_sp->h.exp));
 	for (hl_dir = hl_sp; hl_dir != NULL; hl_dir = hl_dir->nextdir) {
-	    printf(" DIR: D.%08x\n", hl_dir->h.gmt);
+	    /* one for ten minutes, as in ArticleFileName() */
+	    printf(" DIR: D.%08x\n", hl_dir->h.gmt - hl_dir->h.gmt % 10);
 	    hl_file = hl_dir;
 	    while (hl_file != NULL) {
 		printf("   FILE: B.%04x\n", hl_file->h.iter);
@@ -895,7 +896,8 @@ RewriteFiles(void)
 	printf("SPOOL: %d\n", H_SPOOL(hl_spool->h.exp));
 	hl_dir = hl_spool;
 	while (hl_dir != NULL) {
-	    printf(" DIR: D.%08x\n", hl_dir->h.gmt);
+	    /* one for ten minutes, as in ArticleFileName() */
+	    printf(" DIR: D.%08x\n", hl_dir->h.gmt - hl_dir->h.gmt % 10);
 	    hl_file = hl_dir;
 	    while (hl_file != NULL) {
 		printf("   FILE: B.%04x\n", hl_file->h.iter);
