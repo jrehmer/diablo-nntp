@@ -278,23 +278,21 @@ StoreIgnoredAuthUser(const DnsReq *dreq, DnsRes *dres)
 
 /*
  * Append the configured realm only if the entire authenticated identity
- * fits both fixed-size IPC fields.  Rejecting an overlong identity is
+ * fits the fixed-size IPC field.  Rejecting an overlong identity is
  * preferable to validating a silently truncated username/realm.
  */
 static int
-AppendDefaultRealm(DnsReq *dreq, DnsRes *dres, const char *realm)
+AppendDefaultRealm(DnsRes *dres, const char *realm)
 {
     size_t userLen = strlen(dres->dr_AuthUser);
     size_t realmLen = strlen(realm);
     size_t totalLen = userLen + 1 + realmLen + 1;
 
-    if (totalLen > sizeof(dres->dr_AuthUser) ||
-        totalLen > sizeof(dreq->dr_AuthUser))
+    if (totalLen > sizeof(dres->dr_AuthUser))
         return 0;
 
     dres->dr_AuthUser[userLen] = '@';
     memcpy(dres->dr_AuthUser + userLen + 1, realm, realmLen + 1);
-    memcpy(dreq->dr_AuthUser, dres->dr_AuthUser, totalLen);
     return 1;
 }
 
@@ -2015,6 +2013,7 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
     /* 1: a backend named MatchedReader; -1: with a name too long for it */
     int MatchedByBackend = 0;
     int MatchedIgnoreAuth = 0;		/* ignoreauthinfo of matchedalp */
+    char MatchedUser[sizeof(dres->dr_AuthUser)] = "";	/* user for matchedalp */
     Vserver *vsp = NULL;
     AccessDef *alp;
     AccessDef *matchedalp = NULL;
@@ -2212,7 +2211,9 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 		    continue;
 	    }
 	    MatchType = 2;
-	    StoreDnsHost(dres, fqdn, ipname);
+	    /* an unconfirmed name is not logged; the line does not apply, see below */
+	    if (!dres->dr_DnsMismatch)
+		StoreDnsHost(dres, fqdn, ipname);
 	}
 	if (*alp->ad_IdentUser) {
 	    if (!DoneIdent && !*dres->dr_IdentUser) {
@@ -2247,12 +2248,6 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 			alp->ad_Reader);
 
 	SetAuthDetails(dres, alp->ad_Reader);
-
-	/*
-	 * Do we log with the hostname
-	 */
-	if (dres->dr_ReaderDef->rd_UseVerifiedDns && fqdn && *fqdn)
-	    StoreDnsHost(dres, fqdn, ipname);
 
 	/*
 	 *  We can optionally deny an entry that doesn't have a DNS entry,
@@ -2295,6 +2290,8 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	Authenticated = 0;
 	AuthNeeded = 0;
 	AuthReader = NULL;
+	/* the name the client sent, without the addrealm of a line before */
+	strcpy(dres->dr_AuthUser, dreq->dr_AuthUser);
 
 	if (*dres->dr_AuthDef->au_Radius ||
 		*dres->dr_AuthDef->au_Perl ||
@@ -2344,9 +2341,9 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	     */
 
 	    if (*dres->dr_AuthDef->au_AddRealm) {
-		realm = strchr(dreq->dr_AuthUser, '@');
-		if (*dreq->dr_AuthUser && ! realm) {
-		    if (!AppendDefaultRealm(dreq, dres,
+		realm = strchr(dres->dr_AuthUser, '@');
+		if (*dres->dr_AuthUser && ! realm) {
+		    if (!AppendDefaultRealm(dres,
 				    dres->dr_AuthDef->au_AddRealm)) {
 			logit(LOG_ERR, "AUTHINFO username plus default realm is too long");
 			if (af != NULL)
@@ -2357,7 +2354,7 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 		}
 	    }
 
-	    strncpy(user, dreq->dr_AuthUser, sizeof(user) - 1 );
+	    strncpy(user, dres->dr_AuthUser, sizeof(user) - 1 );
 	    user[sizeof(user) - 1] = '\0';
 	    authok = 1;
 
@@ -2741,6 +2738,7 @@ void DnsTest(DnsReq *dreq, DnsRes *dres, char *fqdn, char **ary, const char *ipn
 	    }
 	    MatchedDenied = Denied;
 	    MatchedIgnoreAuth = dres->dr_ReaderDef->rd_IgnoreAuthInfo;
+	    strcpy(MatchedUser, dres->dr_AuthUser);
 	    /*
 	     * The readerdef that a backend of this line named, or else the
 	     * one of the line, also when the name is empty ("110 ", as for
@@ -2790,6 +2788,10 @@ authtimeout:
 	dres->dr_Code = 0;
 	return;
     }
+
+    /* what is logged and counted: the user as the line that matched has it */
+    strcpy(dreq->dr_AuthUser, MatchedUser);
+    strcpy(dres->dr_AuthUser, MatchedUser);
 
     /*
      * SetAuthDetails() gives no rights for a name that is not a

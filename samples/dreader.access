@@ -258,6 +258,7 @@
 # 
 # The addrealm option is used to add a 'domain' part onto any unqualified
 # AUTHINFO user info; 'user' becomes 'user@domain'.
+# It counts only for the access lines that use this authdef.
 # 
 # The radius option specifies a radius configuration file. This option
 # needs to be enabled at compile time - see lib/vendor.h

@@ -33,6 +33,7 @@ TestAccessUndefinedNames 0.10
 TestActiveSortKilled 3.30
 TestActiveSortAfterKilledWrite 0.18
 TestActiveTrimOpener 0.48
+TestAddRealmOtherLines 0.10
 TestAdmActsync 0.04
 TestAdmBiweeklyAtrim 0.15
 TestAdmBiweeklyAtrimBusy 0.12
@@ -2056,3 +2057,4 @@ TestDsyncgroupsExitStatus 0.12
 TestDsyncgroupsFileReadError 0.10
 TestDsyncgroupsLongLineReadError 0.10
 TestDsyncgroupsUnknownOption 0.15
+TestUnconfirmedNameNotLogged 0.13
