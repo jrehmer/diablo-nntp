@@ -556,9 +556,10 @@ CtlLogArticle(FILE *fo, const char *art, int artLen)
  * CtlDateBad() - why a control message with this Date is not acted on, or NULL:
  * feedermaxacceptage and strictdate, as the feeder applies them to every
  * article (LoadArticle(), util/diablo.c).  The Date is copied to date as there:
- * without the spaces before it, only the first line of a folded one, and cut
- * when it is too long.  So both apply the same rule, each at its own time, to
- * an article with one Date line that fits in one input buffer of the feeder.
+ * without the spaces before it, with the continuation lines that a folded one
+ * needs to be read (DateUnfold()), and cut when it is too long.  So both apply
+ * the same rule, each at its own time, to an article with one Date header whose
+ * lines fit in one input buffer of the feeder.
  */
 static const char *
 CtlDateBad(const char *art, int artLen, char *date, int dateSize)
@@ -576,6 +577,12 @@ CtlDateBad(const char *art, int artLen, char *date, int dateSize)
 	    break;			/* empty line: end of headers */
 	if (e - i >= 5 && strncasecmp(art + i, "Date:", 5) == 0) {
 	    diablo_strlcpynl(date, art + i + 5, e - i - 5, dateSize);
+	    /* the continuation lines of a folded Date, as diablo reads them */
+	    for (i = e + 1; i < artLen && (art[i] == ' ' || art[i] == '\t'); i = e + 1) {
+		for (e = i; e < artLen && art[e] != '\n'; ++e)
+		    ;
+		DateUnfold(date, dateSize, art + i, e - i);
+	    }
 	    break;
 	}
     }

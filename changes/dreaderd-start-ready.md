@@ -1,0 +1,1 @@
+- `dreaderd`: the command that starts it ends with status 0 only when the socket for `drcmd` is ready. When the socket cannot be made, it prints and logs the reason and ends with 1. Before, it ended with 0 without a message, although no dreaderd was running (D-798).

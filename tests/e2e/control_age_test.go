@@ -218,8 +218,8 @@ func TestControlAgeCheckRestart(t *testing.T) {
 // strictdate is offered each one too. Expected: a group is made for each message inside the
 // limit; each one outside makes none and has one line in the general log that names the group and
 // the reason; with strictdate yes that is so for the unreadable Date too. The spaces and the
-// comment change nothing. Of a folded Date only the first line counts, so one folded before the
-// date is unreadable. diablo takes those whose group is made and refuses the others. All are
+// comment change nothing. A Date folded before the date is read too (D-797).
+// diablo takes those whose group is made and refuses the others. All are
 // stored in control.newgroup. An old newgroup that only a log line of dcontrol.ctl matches is not
 // reported as refused. "drcmd config" shows the option. Fails when dreaderd has the option but
 // does not check (every group is made), and when it reads the Date otherwise than diablo.
@@ -251,8 +251,8 @@ func TestControlMessageAge(t *testing.T) {
 				{"e2e.future-inside", "", ageAgo(6*time.Hour - c.limit), "", ""},
 				{"e2e.future-outside", "", ageAgo(-6*time.Hour - c.limit), "", outside},
 				{"e2e.unreadable", "", "banana", "", c.bad},
-				{"e2e.fold-first-now", "\r\n ", "", ageAgo(0), c.bad},
-				{"e2e.fold-first-old", "\r\n ", "", ageAgo(c.limit + 6*time.Hour), c.bad},
+				{"e2e.fold-first-now", "\r\n ", "", ageAgo(0), ""},
+				{"e2e.fold-first-old", "\r\n ", "", ageAgo(c.limit + 6*time.Hour), outside},
 			}
 			for name, at := range map[string]struct {
 				age time.Duration
