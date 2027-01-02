@@ -1,0 +1,1 @@
+- `dreaderd`: `XZVER` gives header values of 60000 octets or more. Before, the field was empty in its list, and only the log said so. A list with long values that do not compress well could also be broken, so that the client could not inflate it (D-600).

@@ -1585,14 +1585,15 @@ cancelLookupStopped(Control *ctl, const char *id, int ngroups, const char *group
  * cancelCopy() - a copy of the target, the article artNo of ov, found: it
  * counts, is checked against its own Cancel-Lock (canLockDecide()) and is
  * cancelled when that check passes.  *pexec and *prefused count the copies
- * cancelled and refused; *pwhyExec and *pwhyRefused get the reason of the
- * first of each.  Releases ov.
+ * cancelled and refused (or not marked because of an error); *pwhyExec and
+ * *pwhyRefused get the reason of the first of each.  Releases ov.
  */
 static void
 cancelCopy(OverInfo *ov, artno_t artNo, const char *ckey, int *pcount,
     int *pexec, int *prefused, const char **pwhyExec, const char **pwhyRefused)
 {
     const char *w;
+    int errors = CancelOverErrors;
 
     ++*pcount;
     /*
@@ -1601,8 +1602,12 @@ cancelCopy(OverInfo *ov, artno_t artNo, const char *ckey, int *pcount,
      */
     if (canLockDecide(ov, artNo, ckey, &w, NULL) > 0) {
 	CancelOverArt(ov, artNo);
-	if ((*pexec)++ == 0)
+	if (CancelOverErrors != errors) {
+	    if ((*prefused)++ == 0)
+		*pwhyRefused = "not done, error writing the overview index";
+	} else if ((*pexec)++ == 0) {
 	    *pwhyExec = w;
+	}
     } else if ((*prefused)++ == 0) {
 	*pwhyRefused = w;
     }
@@ -1631,6 +1636,8 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
     artno_t reserved;	/* the shares of the groups not searched yet */
     CancelGroup *cg;
     CancelXrefs xs;
+    OverInfo *xrefOv = NULL;	/* the copy whose Xref: was loaded */
+    artno_t xrefNo = -1;
     int nAlloc;
     int ng;
     int i;
@@ -1709,6 +1716,7 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
      * read); one searched in part that the Xref does not name no longer
      * counts as searched in part.
      */
+    CancelOverErrors = 0;
     glen = (groups != NULL) ? strlen(groups) : 0;
     bzero(&xs, sizeof(xs));
     cg = cancelGroups(conn, groups, &nAlloc, &ng);
@@ -1812,7 +1820,7 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 	 * process).  One searched in part that the Xref does not name no
 	 * longer counts as such; the others keep their state.  The groups
 	 * after it are skipped or looked up by number before they are
-	 * scanned.
+	 * scanned.  The copy with that Xref: is itself cancelled last, below.
 	 */
 	loaded = 0;
 	if (xs.xs_N == 0) {
@@ -1821,7 +1829,12 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 	    else
 		cancelXrefFree(conn, &xs);
 	}
-	cancelCopy(ov, artNo, ckey, &count, &executed, &refused, &whyExec, &whyRefused);
+	if (loaded) {
+	    xrefOv = ov;
+	    xrefNo = artNo;
+	} else {
+	    cancelCopy(ov, artNo, ckey, &count, &executed, &refused, &whyExec, &whyRefused);
+	}
 	for (j = 0; loaded && j < i; ++j) {
 	    if (cg[j].cg_Need < 0 || cg[j].cg_Found)
 		continue;
@@ -1834,6 +1847,20 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 		cg[j].cg_State = CGS_DONE;	/* not here, or not by number */
 	    }
 	}
+    }
+    /*
+     * When a group could not be searched, or a copy not be marked, the cancel
+     * comes again (D-787).  Then the copy whose Xref: has the numbers of the
+     * others stays: without it a copy deep in a big group would not be found.
+     * Not for a Supersedes, which is not run again.
+     */
+    if (xrefOv != NULL && CancelOverErrors && SupersedeBy == NULL) {
+	++count;
+	if (refused++ == 0)
+	    whyRefused = "not done, error in another group";
+	PutOverInfo(xrefOv);
+    } else if (xrefOv != NULL) {
+	cancelCopy(xrefOv, xrefNo, ckey, &count, &executed, &refused, &whyExec, &whyRefused);
     }
     for (i = 0; i < ng; ++i) {
 	if (cg[i].cg_State == CGS_PART && partly++ == 0)
@@ -1865,10 +1892,16 @@ scanned:
      * pre-cancel entry is still made under readercanlock all, as for any
      * target not found: it only refuses a copy fed later, which that mode
      * would cancel anyway, and does not touch an article already here.
+     *
+     * So is one for which the overview index of a group could not be used
+     * (CancelOverErrors): the target may be in that group.  The feed answers
+     * such a cancel with 400, and it is offered again (D-787); a Supersedes
+     * is not run again.  The control log says "processing failed".
      */
 
     if (count == 0) {
-	const char *notFound = (partly > 0) ?
+	const char *notFound = CancelOverErrors ?
+	    "target not found, an overview index cannot be used" : (partly > 0) ?
 	    "lookup limit reached" : "target not here yet";
 
 	if (validGroups && mode == CANLOCK_ALL) {
@@ -1883,7 +1916,8 @@ scanned:
 	    why = whyBuf;
 	} else if (validGroups) {
 	    snprintf(whyBuf, sizeof(whyBuf),
-		"%s, dropped (%s)", notFound, opt);
+		"%s, %s (%s)", notFound,
+		(CancelOverErrors && SupersedeBy == NULL) ? "not done" : "dropped", opt);
 	    why = whyBuf;
 	} else {
 	    why = "no valid groups, nothing canceled";
@@ -1908,7 +1942,7 @@ scanned:
 	fprintf(ctl->ct_LogFo, ">> control %s, %d items found, %s\n",
 	    kind, count, why);
     }
-    return(NULL);
+    return(CancelOverErrors ? "an overview index cannot be used\n" : NULL);
 }
 
 /*
