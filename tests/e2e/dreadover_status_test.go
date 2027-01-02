@@ -47,22 +47,37 @@ func dreadoverCode(t *testing.T, s *Site, args ...string) (stdout, stderr string
 	return o.String(), e.String(), cmd.ProcessState.ExitCode()
 }
 
-// gzGoneSource is an LD_PRELOAD shim: a file whose name ends in .gz loses its name as soon as it is
-// open, as when dreaderd restores an overview data file for a late article.
+// gzGoneSource is an LD_PRELOAD shim: dreaderd restores an overview data file for a late article. A
+// file whose name ends in .gz loses its name as soon as it is open; or, when there is a file
+// <name without .gz>.restored, that gets its plain name and the .gz is removed just before the .gz
+// is opened.
 const gzGoneSource = `#define _GNU_SOURCE
 #define __EXTENSIONS__
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/types.h>
 #include <unistd.h>
+
+static void
+restore(const char *gz, size_t n)
+{
+    char plain[4096], from[4096];
+
+    snprintf(plain, sizeof(plain), "%.*s", (int)(n - 3), gz);
+    snprintf(from, sizeof(from), "%s.restored", plain);
+    if (rename(from, plain) == 0)
+	unlink(gz);
+}
 
 #define SHIM(NAME, REAL)							\
 int										\
 NAME(const char *path, int flags, ...)						\
 {										\
     size_t n = strlen(path);							\
+    int isGz = (n > 3 && strcmp(path + n - 3, ".gz") == 0);			\
     mode_t mode = 0;								\
     va_list ap;									\
     int fd;									\
@@ -72,14 +87,16 @@ NAME(const char *path, int flags, ...)						\
 	mode = (mode_t)va_arg(ap, int);						\
 	va_end(ap);								\
     }										\
+    if (isGz)									\
+	restore(path, n);							\
     fd = ((int (*)(const char *, int, ...))dlsym(RTLD_NEXT, REAL))(path, flags, mode);	\
-    if (fd >= 0 && n > 3 && strcmp(path + n - 3, ".gz") == 0)			\
+    if (fd >= 0 && isGz)								\
 	unlink(path);								\
     return(fd);									\
 }
 
 SHIM(open, "open")
-#ifdef __linux__
+#if defined(__linux__) && !defined(open64)	/* musl: a macro for open */
 SHIM(open64, "open64")
 #endif
 `
@@ -164,6 +181,18 @@ func TestDreadoverGzipCutInTrailer(t *testing.T) {
 				}
 				if _, err := os.Stat(data + ".gz"); !os.IsNotExist(err) {
 					t.Errorf("test setup: the name of the .gz is still there (%v)", err)
+				}
+
+				writeOver(t, data+".gz", z.Bytes())
+				writeOver(t, data+".restored", raw)
+				s.Env = append(slices.Clone(env), lockFaultEnv(preloadShim(t, "gzgone", gzGoneSource)))
+				out, errOut, code = dreadoverCode(t, s, "-v", "e2e.test:2")
+				s.Env = env
+				if !strings.Contains(out, "\n"+rec[1]+"-----") || errOut != "" || code != 0 {
+					t.Errorf("the plain file comes back before the .gz is opened: exit %d, standard error %q, want the line and 0:\n%.2000s", code, errOut, out)
+				}
+				if err := os.Remove(data); err != nil {
+					t.Errorf("test setup: the plain file did not come back: %v", err)
 				}
 			})
 			for cut := 1; cut <= 8; cut++ {

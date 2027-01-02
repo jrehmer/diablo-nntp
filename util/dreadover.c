@@ -218,6 +218,7 @@ DReadOver(char *data)
     artno_t artNoEnd = 0;
     int fd1;
     int fd2;
+    int tries;
     const char *zmode;
     gzFile zfd2;
     OverHead oh;
@@ -357,12 +358,19 @@ DReadOver(char *data)
 
 	gfname = GFName(data, GRPFTYPE_DATA, artNo & ~(oh.oh_DataEntries - 1), 1,
 					iter, &DOpts.ReaderGroupHashMethod);
-	snprintf(path, sizeof(path), "%s/%s",
-				PatExpand(GroupHomePat), gfname);
 	printf("\t%s", gfname);
+	/*
+	 * Twice: dreaderd may restore the plain file for a late article, and
+	 * remove the .gz, between the two open()s.
+	 */
+	fd2 = -1;
 	zmode = "r";
-	if ((fd2 = open(path, O_RDONLY)) < 0) {
-
+	for (tries = 0; tries < 2 && fd2 < 0; ++tries) {
+	    snprintf(path, sizeof(path), "%s/%s",
+				    PatExpand(GroupHomePat), gfname);
+	    zmode = "r";
+	    if ((fd2 = open(path, O_RDONLY)) >= 0)
+		break;
 	    snprintf(path, sizeof(path), "%s/%s.gz",
 				    PatExpand(GroupHomePat), gfname);
 	    /*
