@@ -3642,7 +3642,7 @@ hasReceipt(ReceiptScan *scan, const OverArt *oa, artno_t no)
     char *buf = NULL;
     int ok;
 
-    if (no <= 0 || oa->oa_TimeRcvd == 0)
+    if (no <= 0 || oa->oa_TimeRcvd <= 0)
 	return(0);
     if (OA_ARTVALID(oa)) {
 	if (!OA_ARTNOEQ(no, oa->oa_ArtNo))
@@ -3829,7 +3829,7 @@ ExpireByDays(Group *group, int fd, OverHead *oh, int expireSecs)
 		printf("entry %lld artNo %d\n", i, artno);
 	    }
 	    if (OA_ARTVALID(oa)) {
-		unsigned int rcvd = oa->oa_TimeRcvd;
+		int rcvd = oa->oa_TimeRcvd;
 		int dt = (int)(t - rcvd);
 
 		expiredart = 0;
@@ -4041,7 +4041,7 @@ ExpireFromFile(Group *group, int fd, OverHead *oh, int expireSecs)
 
 	    if (oa && OA_ARTVALID(oa)) {
 		hash_t mh = oa->oa_MsgHash;
-		unsigned int rcvd = oa->oa_TimeRcvd;
+		int rcvd = oa->oa_TimeRcvd;
 		int dt = (int)(t - rcvd);
 		hash_t *hv = &mh;
 
@@ -5345,7 +5345,7 @@ void dumpovmap(OverArt *oa, long long n, char *filename)
 	if (oa[i].oa_ArtNo == 0 && nulrun != 0) {
 	    continue;
 	}
-	fprintf(fp, "%012lld a=%010d o=%07d b=%07d h=%08x s=%08d t=%08u %s\n", i, oa[i].oa_ArtNo, oa[i].oa_SeekPos, oa[i].oa_Bytes, oa[i].oa_MsgHash.h1, oa[i].oa_ArtSize, oa[i].oa_TimeRcvd, OA_ARTVALID(&oa[i]) ? "(valid)" : "(BAD)");
+	fprintf(fp, "%012lld a=%010d o=%07d b=%07d h=%08x s=%08d t=%08d %s\n", i, oa[i].oa_ArtNo, oa[i].oa_SeekPos, oa[i].oa_Bytes, oa[i].oa_MsgHash.h1, oa[i].oa_ArtSize, oa[i].oa_TimeRcvd, OA_ARTVALID(&oa[i]) ? "(valid)" : "(BAD)");
 	if (oa[i].oa_ArtNo == 0 && oa[i].oa_TimeRcvd == 0) {
 	    nulrun = 1;
 	    fprintf(fp, "	null entries\n");
