@@ -457,6 +457,7 @@ TestDgrpctlArgsStartingWithC 0.60
 TestDgrpctlCheckgroupsCommandsQuoted 1.65
 TestDgrpctlCheckgroupsLongDescriptionStable 0.01
 TestDgrpctlCheckgroupsNameAlone 0.03
+TestDgrpctlCheckgroupsWildcardName 0.03
 TestDgrpctlCheckgroupsPrintsAfterUnlock 0.56
 TestDgrpctlGroupinfoLongDescription 0.01
 TestDgrpctlGroupinfoTimes 0.01
