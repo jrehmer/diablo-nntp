@@ -1,1 +1,0 @@
-- `dhisexpire`: the records that it has copied are written to the disk (`fsync()`) before the old history is marked dead, so the pause at the end, in which `diablo` waits, is shorter with a large history (D-708). Still written in the pause: the hash table, the records that come in meanwhile and, with `-m` to another file system, the whole copy.

@@ -1,1 +1,0 @@
-- plock: exits with an error when it could not start the command (fork or shell failed); before, it reported success (D-726). Its line "waiting on lock" comes at once now, not after the command.

@@ -1,1 +1,0 @@
-- `diablo`: the `rejstats` log line has a `toobig=` count, before `addr=`, for articles over `feedermaxartsize` (D-725).

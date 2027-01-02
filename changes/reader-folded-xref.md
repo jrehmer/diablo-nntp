@@ -1,1 +1,0 @@
-- dreaderd: with `readerxrefslavehost`, a line break followed by a space or tab may separate the server name from the first group in `Xref:`, or one group from the next. A tab on the same line works too. Previously the reader could accept an article without filing it in some or all of its groups. The overview keeps the original tabs and line breaks.

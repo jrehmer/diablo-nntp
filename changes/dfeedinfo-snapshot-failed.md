@@ -1,1 +1,0 @@
-- `dfeedinfo -P`: when the snapshot cannot be written, no file is left, the exit status is 1 and `-z` does not clear the counters (D-722).

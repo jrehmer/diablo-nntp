@@ -1,1 +1,0 @@
-- When estimating how many overview data files to compress, `dexpireover -z -n` now accounts for article expiry and changes in index size. The estimate uses the articles present when the index is scanned.

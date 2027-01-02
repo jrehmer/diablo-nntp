@@ -1,1 +1,0 @@
-- diablo: when `diablo.hosts` or `dnewsfeeds` is changed while another process (`dprimehostcache -prime`) rebuilds the host cache, diablo now tries its own rebuild again after a minute. Before this change the change was taken as done and could take effect only with the next rebuild, by default an hour later (D-731).

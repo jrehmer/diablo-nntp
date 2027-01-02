@@ -1,1 +1,0 @@
-- `diablo`: `tested=` of `dicmd stats`, `rawstats` and the "DIABLO uptime=" line counts the IHAVE, CHECK and TAKETHIS commands; it was always 0. An article sent with CHECK and then TAKETHIS counts twice. A connection's share is added when it writes its status line (D-724).

@@ -1,1 +1,0 @@
-- dreaderd: when a reader ban runs out, the other bans in the same hash chain stay, and a full chain takes a new ban in its place (D-734). Before, some of them were lost, and these clients were let in again before their time. Only a build with `READER_BAN_LISTS` and without `INET6` that sets `readerban` is concerned; both are not the default (`lib/vendor.h`).

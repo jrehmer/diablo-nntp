@@ -1,1 +1,0 @@
-- dreaderd: the control log (and control mail) line of a newgroup for an existing group names the new moderator and description now; it always said `no chg` (D-717).

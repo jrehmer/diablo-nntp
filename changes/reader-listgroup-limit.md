@@ -1,1 +1,0 @@
-- With `XNUMBERING rfc3977`, dreaderd now lists article number 2147483647 at most once in `LISTGROUP`. If the whole group is above that limit, the number refers to the group's low mark, as it does for `STAT` and `OVER`.

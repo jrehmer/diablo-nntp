@@ -1,1 +1,0 @@
-- `samples/archive`: an example configuration for an archive that keeps all articles.

@@ -1,1 +1,0 @@
-- Diablo builds on DragonFly BSD (D-750).

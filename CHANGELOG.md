@@ -2,9 +2,207 @@
 
 All notable changes to this Diablo 6 portability and correctness effort are documented here.
 
-This changelog uses the categories **Added**, **Changed**, **Fixed**, and **Verified**. From 7.0-REL on it also uses **Removed**, for features, options and files that were taken out. The current tested build identifies itself as **`7.0.2-REL`** (`VERS=7.0.2`, `SUBREV=REL`); the release before it was `7.0.1-REL`. This is the project build/release identifier; the release is tagged `7.0.2-REL` in Git when it is published.
+This changelog uses the categories **Added**, **Changed**, **Fixed**, and **Verified**. From 7.0-REL on it also uses **Removed**, for features, options and files that were taken out. The current tested build identifies itself as **`7.0.3-REL`** (`VERS=7.0.3`, `SUBREV=REL`); the release before it was `7.0.2-REL`. This is the project build/release identifier; the release is tagged `7.0.3-REL` in Git when it is published.
 
 For installation instructions, see [`INSTALL`](INSTALL) and [`README.md`](README.md).
+
+## [7.0.3-REL] - 2027-01-01
+
+This release corrects faults of 7.0.2-REL. The most important ones are in dexpire. On ZFS, with several spools in one pool, it deleted more articles than `minfree` needs. On every system, it could mark all articles of a spool expired when the disk was not mounted. Some settings work in another way now: read the next part first.
+
+### Upgrade notes from 7.0.2-REL
+
+If you run an older version, read the upgrade notes of 7.0.2-REL first, further down.
+
+#### Check before the upgrade
+
+**diablo.hosts.** If the file is there, the user news must be able to read it. Otherwise diablo does not start.
+
+**dnewsfeeds.** Look for these lines, also in included files and in `feeds/`:
+
+```sh
+grep -nE '^[[:space:]]*(spamalias|arttypes|noprecomreject)' /news/dnewsfeeds
+```
+
+- **`spamalias` in `groupdef GLOBAL`,** or in a groupdef that it refers to, works for every label now. Matching articles go to no peer any more. Before, it worked only for labels with a `groupref` to GLOBAL.
+- **More than one `arttypes` line** in a label or groupdef: all of them count now, not only the first. The peer can get more or fewer articles. `IFILTER` can refuse more.
+- **`noprecomreject`** did the opposite of its name. Now, when another connection is already sending an article, the peer gets 431 (436 for IHAVE), "try again later", and not 438 (435). For a peer that cannot handle this, write `precomreject`.
+
+**dreader.access and password files**
+
+- **Password lines with an empty third field** (`user:password:`): the user gets the readerdef of the access line now, not `DEFAULT`. If that one gives no rights, write the right name in the third field. This prints the users:
+
+  ```sh
+  awk -F: 'NF > 2 && $3 == "" {print $1}' /path/to/the/password/file
+  ```
+
+- **Several vservers without an `interface`:** `maxconnpervs`, `maxconnperhost` and `maxconnperuser` count for each vserver now, not for all together. So one address can have 20 connections (the default) to each. Lower the limits if that is too much.
+- **`ignoreauthinfo`** counts only in the readerdef of the access line that applies.
+- **`noxrefhostupdate` and `noreadpath`** work for ARTICLE and HEAD by number too.
+- **Removing or renaming a readerdef:** its connected clients can no longer read or post until they connect again. Before, they got `DEFAULT`.
+
+**dcontrol.ctl.** Every line now compares the sender's address: the one in `Sender`, or in `From` without a `Sender`, in upper or lower case. Before, only checkgroups lines did. Check your own lines:
+
+- A `doit` line goes by this address alone. It now also matches the address in `Sender`. It no longer matches an address in `From` when `Sender` has another one, and no part of a name. A pattern with a space or `<` is still compared with the whole `From` line.
+- All other lines, such as `drop`, `log` and `verify-`, still match by `From` as before. They can now also hold back a message by its `Sender`.
+- For characters other than letters, digits and `-+_.@%`, write `_` in the address.
+
+**Posting.** A post with an empty `From` or no group in `Newsgroups` gets 441, also with `rfc5537 no`.
+
+**Peers with `realtime`.** A label with an empty queue keeps a connection open too. While the peer is down, each dspoolout run logs a new try.
+
+**Memory of diablo,** only with `wireformat on`, `feederarttypes off` and `feederbuffersize` 128k to 512k: a connection with large articles can use up to 896 KB more.
+
+**New exit statuses.** Cron and your scripts now see 1 (plock: also 127) from:
+
+- **dexpire,** when a spool is empty but the history has articles for it. Check that its disk is mounted. If you emptied it yourself, run `dexpire -a -h1 -S <number>` once.
+- **dexpire,** when dhisexpire replaced the history meanwhile. Run it again as the message says.
+- **dexpire,** when it cannot read or write the history. The reason is in `hourly.expire.log`. When the disk works again, run `dexpire -a -h1`.
+- **dexpireover,** when it left out a group in use or could not read a directory. `daily.reader` and `weekly.reader` pass this on.
+- **`dexpireover -R`,** when a new data file would reach 2 GB. Use a smaller `e` in dexpire.ctl.
+- **`dfeedinfo -P`,** when it cannot write the snapshot, and **plock,** when it cannot start the command.
+- **dgrpctl and dsyncgroups,** when they refuse something or cannot do it. `adm/actsync` passes this on.
+- **dgrpctl and dsyncgroups,** at an unknown option, before they change anything. Options cannot be joined: `-Dz` is refused. `-N20`, as the usage text of dsyncgroups wrongly had it, is `-P20`. Check your crontabs.
+
+**Other changes for your scripts**
+
+- **dexpireover** waits up to 30 seconds for a group in use (`-l`, before: 1). `-R` now rewrites busy groups too. A dreaderd process that needs the group waits, with all its clients: in a test with 500,000 articles up to 24 seconds.
+- **dcancel, `dnocem -h`, dhisctl, diloadfromspool and dexpire** can wait until a running dhisexpire has ended.
+- **`dexpire -S`** takes only a decimal number: `010` is spool 10, no longer 8.
+- **`drcmd config`** changes only `readerdnscachettl`, `readerdnscachenegttl`, `readerdnsqueue` and `readerdnswait`. It refuses others, with exit status 0. Before, running processes kept the old value.
+- **`dsyncgroups -B`** takes an IPv6 address as a whole. Write a port with brackets: `-B '[2001:db8::5]:8000'`.
+- **Logs:** the `rejstats` line has a new field `toobig=` before `addr=`. The control log says "processing failed" for some messages that did nothing.
+
+#### The upgrade
+
+These steps use the default path `/news`. Run them as root. On illumos, write `gmake` for `make`.
+
+1. **Build** the new version in its own directory. Give `./configure` the same options as last time.
+
+   ```sh
+   ./configure
+   make -j4
+   ```
+
+2. Go through "Check before the upgrade", and correct your files.
+3. **Check the owners:** `make show-owners`. If it shows a list, [INSTALL](INSTALL), "Who owns the files", has steps of its own. Do its steps 1 to 3 instead of steps 4 and 5 here, make the copy of step 6, do steps 4 and 5 of INSTALL, and go on here with step 7.
+4. **Save the crontab of the user news,** and look at the copy:
+
+   ```sh
+   crontab -u news -l > /root/news.cron && cat /root/news.cron
+   ```
+
+   Only when the copy is right, take the crontab out with `crontab -u news -r`. Then wait until its jobs have ended. On illumos the commands are `crontab -l news > /root/news.cron` and `crontab -r news`. If news has no crontab, leave out this step and step 10.
+5. **Stop the daemons,** and look for what is left. End a dnewslink with `kill -TERM` and its process number.
+
+   ```sh
+   /news/adm/diablo-ctl stop
+   ps -U news
+   ```
+
+6. **Make a copy** of `dbin`, `adm`, the configuration files, `dhistory` and `dactive.kp` in `/news`. Remove `.new` files that an earlier upgrade has left in `/news/adm`.
+7. **Install:** `make install`. It keeps your configuration files.
+8. **Scripts:** `diablo-ctl`, `dumphist`, `rot` and `weekly.reader` have changed. Where yours differs, the installer keeps it, puts the new one beside it as `.new` and names it. The fixes work only with the new ones. If you have changed a script, bring your changes into the new one first. Then move each one that the installer has named:
+
+   ```sh
+   cd /news/adm
+   mv diablo-ctl.new diablo-ctl
+   mv dumphist.new dumphist
+   mv rot.new rot
+   mv weekly.reader.new weekly.reader
+   ```
+
+9. **Start the daemons.** `check` names mistakes in the settings.
+
+   ```sh
+   /news/adm/diablo-ctl check
+   /news/adm/diablo-ctl start
+   /news/adm/diablo-ctl status
+   ```
+
+   `/news/dbin/dicmd version` (diablo) and `/news/dbin/drcmd version` (dreaderd) must show 7.0.3 - REL.
+10. **Put the crontab back:** `crontab -u news /root/news.cron`. On illumos: `su news -c crontab < /root/news.cron`.
+
+If you install while the daemons run, restart dreaderd before the next dexpireover: an old dreaderd does not close groups for it, and dexpireover waits for each one.
+
+#### Changing to a larger history (optional)
+
+A history can have at most 4,294,967,294 entries. That is enough for most sites, and you need to do nothing. A feeder with 300 million new articles a day has 4.2 billion after 14 days, and articles that are still on the spool count too. With `historyindex 64` in diablo.config there is no such limit.
+
+`/news/dbin/dhisctl -h /news/dhistory`, run as news, shows your number: "Total Entries". With 64, an entry takes 32 bytes, and the hash table (`hsize`) twice the space. The old history stays as `dhistory.bak`, so the disk needs room for both.
+
+Change it after the upgrade, when no program of an older version runs any more:
+
+1. Write `historyindex 64` in diablo.config.
+2. Run as the user news:
+
+   ```sh
+   /news/dbin/plock /news/.lock /news/dbin/dhisexpire -a /news/dhistory
+   /news/dbin/dhisctl -h /news/dhistory
+   ```
+
+   The second command must show version 4. `plock` waits until a running expire job has ended. The daemons can go on running, and peers stay connected. If you do not run dhisexpire yourself, the next `biweekly.atrim` makes the change.
+
+If dhisexpire ends with an error, look with `dhisctl -h` which version is in use. Nearly always it is the old history, which stays as it was.
+
+#### Going back to 7.0.2-REL
+
+1. While 7.0.3-REL is still installed, look at the history with `dhisctl -h`. **Only if it shows version 4,** also when the setting is 32 already: write `historyindex 32` in diablo.config, and run as the user news:
+
+   ```sh
+   /news/dbin/plock /news/.lock /news/dbin/dhisexpire -a /news/dhistory
+   /news/dbin/dhisctl -h /news/dhistory
+   ```
+
+   The second command must show version 2 or 3. With version 4, the diablo of 7.0.2-REL starts but serves no peer. If dhisexpire says that `dhistory.new` already exists, and no other dhisexpire runs, remove that file and run it again. If it fails for another reason, as with too many entries for 32, you cannot go back yet.
+2. Take out the crontab and stop the daemons, as in steps 4 and 5 above. No Diablo program may be left.
+3. Remove the `historyindex` line, also with 32. 7.0.2-REL does not start with it.
+4. As root, run `make install` in the source tree of 7.0.2-REL (`gmake` on illumos). The scripts in `adm` can stay. Remove the `.new` files that it makes: they are the old scripts.
+5. **Keep the history, the active file, the spool, the overview and `dqueue` as they are now.** With an old active file, article numbers would be given out twice. 7.0.2-REL does not send queued articles with a Message-ID of exactly 250 characters.
+6. Start the daemons, and put in the crontab last.
+
+### Added
+
+- `historyindex 32|64` in diablo.config, default 32: a history with more than 4,294,967,294 entries. See "Changing to a larger history" above.
+- `samples/archive`: an example for an archive of all articles.
+- A build for DragonFly BSD.
+
+### Fixed
+
+The upgrade notes have more.
+
+#### Feeder and history
+
+- When the main process was killed, connections could go on taking articles that reached no peer.
+- With `realtime` and `nobatch`, an article could stay unsent after a restart, or when the peer had been away.
+- A restarted realtime dnewslink no longer sends its queue file again. The restart for this upgrade still does.
+- An article whose transfer broke off is taken at the next offer.
+- When the clock is set back, peers are still let in.
+- diablo raises a low limit of open files. To keep a lower one, set `DIABLO_NOFILE`.
+- Message-IDs of 250 characters are accepted, also by the reader.
+- A cancel during dhisexpire is no longer lost.
+- diablo no longer pauses at each connection when it cannot make a spool directory.
+- `dicmd debug` with a label works.
+
+#### Reader
+
+- When the overview could not be written, each try used up an article number, and older articles could disappear from the group.
+- A read error of the disk no longer empties the overview of a group. While it lasts, articles to that group are refused with 400 and offered again. The log names the file.
+- `readerxrefslavehost`: folds or tabs in Xref no longer keep an article out of its groups.
+- Taking a server out of dserver.hosts no longer cuts an article.
+- Very large control messages can be read by number.
+- `NEWGROUPS` works with dates after January 2038 (on a system with 32-bit time, a later date counts as 19 January 2038).
+- `LIST ACTIVE` and similar commands take several patterns: `comp.*,!comp.lang.*`.
+- The answer to `POST` has the code 340 only once.
+
+#### Tools
+
+- dexpireover can resize and rewrite groups that are always in use.
+- `dexpireover -R` keeps the articles of data files over 2 GB, and needs no room in `/tmp`. A group that it cannot rewrite stays as it is.
+- `dexpireover -o -n` keeps the list for the real run.
+- dsyncgroups no longer lowers the numbers of groups that get articles while it runs.
+- `dgrpctl checkgroups` changes nothing when it cannot read the whole list.
+- pgpverify no longer calls a signature bad when its temporary file cannot be written.
 
 ## [7.0.2-REL] - 2026-12-30
 

@@ -1,1 +1,0 @@
-- **`drcmd config` now changes only `readerdnscachettl`, `readerdnscachenegttl`, `readerdnsqueue` and `readerdnswait`, and refuses every other directive (D-412).** Before, it also answered "Set" for the others, but the dreaderd processes that were running kept the old value. To change another directive, edit `diablo.config` and restart dreaderd.

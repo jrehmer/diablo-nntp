@@ -1,1 +1,0 @@
-- dreaderd with `readeroverstore sqlite-live`: a cancel, or an article with `Supersedes`, that comes while its target is still being saved is run again when the target is there. Before this change a TAKETHIS connection was closed with 400, and the feeder had to send the cancel again (D-745).

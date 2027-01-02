@@ -1,1 +1,0 @@
-- When another program replaces the history, `dlockhistory` without `-a` now waits while the new file is empty. It could exit before the other program wrote the header (D-655).

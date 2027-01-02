@@ -1,1 +1,0 @@
-- dreaderd: a change of `a` or `e` in dexpire.ctl now also applies to the groups that a feed-only connection (`readerfeedforks`) creates, without a restart (D-716).
