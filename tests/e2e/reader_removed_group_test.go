@@ -128,19 +128,45 @@ func TestReaderEmptyGroupReplies(t *testing.T) {
 }
 
 // TestReaderRemovedGroupRequireGroup (D-683): with requiregroupcmd a message-id needs a selected
-// group too, so it gets 412 after the group was removed.
-// **Fails** without the fix: 223.
+// group too, so it gets 412 after the group was removed. So does a bad argument, but a number above
+// 9223372036854775807 still gets 501, as with no group selected.
+// **Fails** without the fix: 223, and 501 for the bad argument.
 func TestReaderRemovedGroupRequireGroup(t *testing.T) {
 	st, spool := spoolStore(t)
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", "e2e.gone"},
 		Access: accessWith("requiregroupcmd yes")})
 	id := msgID(t)
 	feedReader(t, s, st, "e2e.test", newArticle(id, "e2e.test", "subject", "body"))
-	c := s.Reader(t)
-	c.ExpectCmd(211, "GROUP e2e.gone")
+	c, bad, big := s.Reader(t), s.Reader(t), s.Reader(t)
+	for _, r := range []*client.Conn{c, bad, big} {
+		r.ExpectCmd(211, "GROUP e2e.gone")
+	}
 	c.ExpectCmd(223, "STAT %s", id)
 	s.Run(t, "dgrpctl", "rmgroup", "e2e.gone")
+	bad.ExpectCmd(412, "STAT x")
+	big.ExpectCmd(501, "STAT 9223372036854775808")
 	c.ExpectCmd(412, "STAT %s", id)
 	c.ExpectCmd(211, "GROUP e2e.test")
 	c.ExpectCmd(223, "STAT %s", id)
+}
+
+// TestReaderRemovedGroupWindow (D-683): with XNUMBERING window the largest number that a range may
+// have depends on the high mark of the selected group. After the 412 for a removed group with the high
+// mark 1500000000 the largest number of all gets 412, as in a session that never selected a group.
+// **Fails** without the fix, and when only the name of the group is dropped: 501.
+func TestReaderRemovedGroupWindow(t *testing.T) {
+	_, spool := spoolStore(t)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Groups: []string{"e2e.test", "e2e.gone"}})
+	s.Run(t, "dgrpctl", "adjust", "e2e.gone", "NE", "=1500000000")
+	c, fresh := s.Reader(t), s.Reader(t)
+	c.ExpectCmd(203, "XNUMBERING window")
+	fresh.ExpectCmd(203, "XNUMBERING window")
+	c.ExpectCmd(211, "GROUP e2e.gone")
+	c.ExpectCmd(501, "OVER 9223372036854775807")
+	s.Run(t, "dgrpctl", "rmgroup", "e2e.gone")
+	if code, line := c.Cmd("LAST"); code != 412 {
+		t.Errorf("LAST after e2e.gone was removed: %q, want 412", line)
+	}
+	fresh.ExpectCmd(412, "OVER 9223372036854775807")
+	c.ExpectCmd(412, "OVER 9223372036854775807")
 }

@@ -562,6 +562,8 @@ NoGroupReply(Connection *conn)
 	    return(0);
 	GroupStats(conn);
 	zfreeStr(&conn->co_MemPool, &conn->co_GroupName);
+	/* as before the first GROUP: badRange() looks at the numbers too */
+	conn->co_ArtNo = conn->co_ArtBeg = conn->co_ArtEnd = 0;
     }
     MBLogPrintf(conn, &conn->co_TMBuf, "412 No newsgroup selected\r\n");
     NNCommand(conn);
