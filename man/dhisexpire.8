@@ -175,6 +175,15 @@ rewrite is complete, the history header magic flag is marked as
 invalid to prevent live processes from using it and to indicate to
 them that a new history file is available.
 .PP
+A backup on the same filesystem as the history is the old file itself, under
+another name. A program that has not noticed the new history yet can still
+have that file open. With
+.B \-u
+on the backup it would go on using it, and records that it adds would be
+missing in the new history. So use
+.B \-u
+on a copy of the backup, or when no program uses the history.
+.PP
 .B \-v
 This option turns on verbose mode.
 .PP

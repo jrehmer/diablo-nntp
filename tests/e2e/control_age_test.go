@@ -260,6 +260,8 @@ func TestControlMessageAge(t *testing.T) {
 				{"e2e.unreadable", "", "banana", "", c.bad},
 				{"e2e.fold-first-now", "\r\n ", "", ageAgo(0), ""},
 				{"e2e.fold-first-old", "\r\n ", "", ageAgo(c.limit + 6*time.Hour), outside},
+				{"e2e.fold-1023", "", "", ageFoldLimit(ageAgo(c.limit+6*time.Hour), 1023), outside},
+				{"e2e.fold-1024", "", "", ageFoldLimit(ageAgo(c.limit+6*time.Hour), 1024), c.bad},
 			}
 			// weekday, date and time in a line each: the date alone would be midnight, outside
 			edge := ageEdge(c.limit)

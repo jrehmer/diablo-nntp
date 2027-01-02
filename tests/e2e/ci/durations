@@ -211,6 +211,7 @@ TestDcancelReaderManyLines 0.10
 TestDcancelReaderNewArticle 1
 TestDcancelReaderNumber 1
 TestDcancelReaderStaleRecord 1
+TestDcancelRewriteNames 0.05
 TestDcancelRewriteStoresLatestRecord 0.34
 TestDcancelEntryGoneMeanwhile 0.30
 TestDcancelFlagTurnedTwice 0.30
@@ -548,8 +549,10 @@ TestDicmdDescriptor0 0.15
 TestDicmdDumphistBackground 11.09
 TestDicmdDumphistPause 1.40
 TestDicmdGoEndsWaitingPause 11.08
+TestDicmdGoEndsWaitingReadonly 1.62
 TestDicmdIdle 14.00
 TestDicmdLongLine 0.03
+TestDicmdReadonlyEndedSessions 7.75
 TestDicmdWaitingBehindFlush 0.09
 TestDidumpFollowReadError 0.27
 TestDidumpReadError 0.17
@@ -2102,3 +2105,4 @@ TestOverviewToolsRootThenFeed 0.08
 TestFeederFoldedDate 0.60
 TestReaderStartControlSocket 0.60
 TestReaderLargeArticleTime 0.85
+TestDexpireoverRaisedFileSizeOldGz 0.80
