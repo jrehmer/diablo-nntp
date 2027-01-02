@@ -211,6 +211,7 @@ TestDcancelReaderManyLines 0.10
 TestDcancelReaderNewArticle 1
 TestDcancelReaderNumber 1
 TestDcancelReaderStaleRecord 1
+TestDcancelRewriteNames 0.05
 TestDcancelRewriteStoresLatestRecord 0.34
 TestDcancelEntryGoneMeanwhile 0.30
 TestDcancelFlagTurnedTwice 0.30

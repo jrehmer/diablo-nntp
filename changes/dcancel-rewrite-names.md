@@ -1,0 +1,1 @@
+- `dcancel -s`, `-a`: the lines printed while the spool files are rewritten name the directory and the file being rewritten. Before, each line had the names of the first one.
