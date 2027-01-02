@@ -271,9 +271,7 @@ func TestDicmdGoEndsWaitingPause(t *testing.T) {
 	hosts := filepath.Join(s.Dir, "diablo.hosts")
 	rebuilds := func() int { return strings.Count(generalLog(s), "Rebuilding host cache") }
 	before := rebuilds()
-	if err := syscall.Mkfifo(hosts, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tlMkfifo(t, hosts)
 	endRebuild := func() {
 		f, err := os.OpenFile(hosts, os.O_WRONLY|syscall.O_NONBLOCK, 0)
 		_ = os.Remove(hosts)
