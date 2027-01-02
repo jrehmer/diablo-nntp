@@ -1516,6 +1516,7 @@ TestReaderLongLineLimitNamed 5.66
 TestReaderLongLineServerAddress 36
 TestReaderMaxConnPerVsAlone 0.84
 TestReaderModeratorGetsNoInjectionInfo 0.07
+TestReaderNewnewsAfterIdle 6.2
 TestReaderNewnewsKeepsSelectedGroup 0.07
 TestReaderNewnewsManyMissingGroupsSmallStack 0.54
 TestReaderNewnewsManyPlainNames 0.63

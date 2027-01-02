@@ -57,8 +57,8 @@ NewDFA(Connection *conn, int lf, long offset, long size)
     if (offset < 0 || size < 0 || offset > INT_MAX || size > INT_MAX ||
         fstat(lf, &st) != 0 ||
         st.st_size < (off_t)offset + (off_t)size) {
-      logit(LOG_ERR, "NewDFA : spool file ends before the end of article %s",
-          sreq->sr_MsgId);
+      logit(LOG_ERR, "NewDFA : offset %ld and length %ld of article %s are not in the spool file",
+          offset, size, sreq->sr_MsgId);
       el->dfa_Next = dfa_Trash;
       dfa_Trash = el;
       return NULL ;

@@ -119,6 +119,8 @@ NNTPNewNews(Connection *conn, char **pptr)
 	 */
 	conn->co_SavedGroupName = conn->co_GroupName;
 	conn->co_GroupName = NULL;
+	/* the command ends the idle time: the walk can take several passes */
+	conn->co_LastActiveTime = CurTime.tv_sec;
 	NNListNewNews(conn);
     }
 }

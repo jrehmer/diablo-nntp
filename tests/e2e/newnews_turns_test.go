@@ -138,3 +138,35 @@ func TestReaderNewnewsTurns(t *testing.T) {
 		date("after the client of a NEWNEWS list left")
 	}
 }
+
+// TestReaderNewnewsAfterIdle (D-250): idletimeout 5, and a client that sends NEWNEWS after 6 quiet
+// seconds. The idle check runs every 30 seconds, so the command is mostly there before it. The
+// walk, which takes many passes, must not be taken for idle time in the first of them: the list
+// comes, and the DATE after it is answered. Passes before the turns too. When the idle check came
+// before the command, the client gets its 400 and tries again.
+func TestReaderNewnewsAfterIdle(t *testing.T) {
+	_, spool := spoolStore(t)
+	access := strings.Replace(DefaultReaderAccess, "readerdef rp\n", "readerdef rp\n    allownewnews yes\n    idletimeout 5\n", 1)
+	s := NewReaderSite(t, ReaderOptions{Spool: spool, Access: access})
+	for try := 1; try <= 3; try++ {
+		nc, r := newnewsTurnsDial(t, s)
+		time.Sleep(6 * time.Second)
+		if _, err := nc.Write([]byte(newnewsTurnsLine() + "DATE\r\n")); err != nil {
+			continue // closed by the idle check
+		}
+		l, err := r.ReadString('\n')
+		if err != nil || strings.HasPrefix(l, "400 ") {
+			continue
+		}
+		if !strings.HasPrefix(l, "230 ") {
+			t.Fatalf("NEWNEWS after 6 quiet seconds: %q, want 230", l)
+		}
+		for _, want := range []string{".", "111 "} {
+			if l, err := r.ReadString('\n'); err != nil || !strings.HasPrefix(l, want) {
+				t.Fatalf("after the 230: %q %v, want %q", l, err, want)
+			}
+		}
+		return
+	}
+	t.Fatal("the idle check came before the command in three tries")
+}
