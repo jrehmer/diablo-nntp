@@ -799,7 +799,9 @@ NNFeedOverview(Connection *conn)
 	 * write it again.  The numbers of these groups are given back, but
 	 * not when a group before them has its record: that record stays, and
 	 * its Xref names them, so no other article may get them.  The number of
-	 * the group that failed goes back in any case, as before (D-671).
+	 * the group that failed goes back in any case, as before (D-671), and
+	 * so does that of a later group that could not be written either
+	 * (D-801).
 	 */
 
 	err = 0;
@@ -859,6 +861,7 @@ NNFeedOverview(Connection *conn)
 	    char c;
 	    char whspc = 0;
 	    char *whspptr;
+	    int keep = 0;	/* not written, but its number stays used */
 
 	    for (ngroup = group; *ngroup && *ngroup != ','; ++ngroup)
 		;
@@ -901,6 +904,26 @@ NNFeedOverview(Connection *conn)
 		    if (DRIncomingLogPat != NULL)
 			LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
 		}
+		/*
+		 * D-801: open and lock the files of the group, as
+		 * WriteOverview() does first.  When that fails, the group
+		 * could not be written either, and its number goes back: else
+		 * each new offer uses one, and the oldest articles fall out
+		 * of the range of the index.  An error that comes only with
+		 * the write is not seen here.  The index is given back, as
+		 * that of a written group below.
+		 */
+		if (an != NULL && written) {
+		    OverInfo *ov = an->an_Ov ? an->an_Ov : OpenOverInfo(group, 1);
+		    int hfd = ov ? LockOverDataForWrite(ov, an->an_ArtNo) : -1;
+
+		    if (hfd >= 0) {
+			hflock(hfd, 0, XLOCK_UN);
+			keep = 1;
+		    }
+		    PutOverInfo(ov);
+		    an->an_Ov = NULL;
+		}
 		r = 1;
 	    } else {
 		endCh = art[overviewLen];
@@ -924,7 +947,7 @@ NNFeedOverview(Connection *conn)
 		    }
 		}
 	    }
-	    if (r != 0 && !(err && !slave && written))
+	    if (r != 0 && !keep)
 		ReturnArticleNo(ANABase, group);
 	    if (r == OVER_SKIPPED_LONG)
 		++skipped;

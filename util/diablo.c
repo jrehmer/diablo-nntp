@@ -105,6 +105,7 @@ int SendArticle(const char *data, int fsize, FILE *fo, int doHead, int doBody);
 static int SendWireArticle(const char *art, int size, uint32 artHdrLen, FILE *fo, int doHead, int doBody);
 void ArticleFileInit(void);
 int ArticleFile(History *h, off_t *pbpos);
+int spoolFailPause(void);
 void ArticleFileCloseAll(void);
 void ArticleFileCacheFlush(time_t t);
 void ArticleFileIdle(Buffer *bi);
@@ -525,16 +526,19 @@ static volatile sig_atomic_t SessionExitReq = 0;
 
 /*
  * Articles this session could not write to the spool in a row: the spool
- * file could not be created (a full disk, an I/O error, no descriptors), or
- * writing to the open file failed (the disk filled up since).  Each such
+ * file could not be created (a full or read-only disk, no directory, an I/O
+ * error, no descriptors), or writing to the open file failed (the disk
+ * filled up since).  Each such
  * article is answered try-again; after SPOOL_FAIL_BACKOFF in a row the
  * session answers 400 and ends, so the peer backs off and reconnects later
- * instead of offering one article after another that cannot be stored (each
- * costs a second, in ArticleFile() or LoadArticle()).  A stored article sets
- * the count back to 0.  An article refused for what it is, or one the history
- * could not record, does not change it.
+ * instead of offering one article after another that cannot be stored.  The
+ * session pauses for it at most once in SPOOL_FAIL_PAUSE seconds
+ * (spoolFailPause()): the articles for other disks wait behind it.  A
+ * stored article sets the count back to 0.  An article refused for what it
+ * is, or one the history could not record, does not change it.
  */
 #define SPOOL_FAIL_BACKOFF	10
+#define SPOOL_FAIL_PAUSE	10
 static int SpoolFailRun = 0;
 static volatile sig_atomic_t ReadOnlyNotifyErr = 0;
 static char MasterSockPath[sizeof(((struct sockaddr_un *)0)->sun_path)];
@@ -1550,14 +1554,7 @@ DoAccept(int lfd)
 	}
 
 	SpoolAllocTime = time(NULL);
-	if (AllocateSpools(SpoolAllocTime) == -1) {
-	    char buf[256];
-	    /* no spool directory (a full disk): temporary, so 400, not 502 */
-	    snprintf(buf, sizeof(buf), "400 %s: temporary server error\r\n",
-						DOpts.FeederHostName);
-	    WriteBestEffort(fd, buf, strlen(buf));
-	    ok = -1;
-	}
+	AllocateSpools(SpoolAllocTime);
 
 	if (ok == 0 && pipe(fds) == 0 && fds[0] < MAXFDS) {
 	    pid_t pid;
@@ -2496,7 +2493,7 @@ DoSession(int fd, int count)
 	if (SpoolFailRun >= SPOOL_FAIL_BACKOFF) {
 	    logit(LOG_NOTICE, "%s: %d articles in a row could not be written to the spool, asking the peer to back off addr=%s",
 		HName, SpoolFailRun, HAddr);
-	    xfprintf(fo, "400 %s: no space in the spool, try again later\r\n",
+	    xfprintf(fo, "400 %s: cannot write to the spool, try again later\r\n",
 		DOpts.FeederHostName);
 	    fflush(fo);
 	    break;
@@ -3700,6 +3697,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	DistScan distScan;	/* what DistributionAdd() keeps from line to line */
 	int pathFolded = 0;	/* the header line before was Path: or its continuation (D-405) */
 	PathScan pathScan;	/* what pathAdd() keeps from line to line */
+	int hdrFailed = 0;	/* the spool header of the article could not be written */
 	int ctlFolded = 0;	/* control takes more of the Control: header (a piece of its line or a continuation line) */
 	int xrefLen = 0;	/* strlen(xrefdata) */
 	int bytes;
@@ -4677,10 +4675,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		    printf("Allocating new spools\n");
 		ArticleFileCloseAll();
 		SpoolAllocTime = t;
-		if (AllocateSpools(SpoolAllocTime) == -1) {
-		    sleep(10);
-		    exit(-1);
-		}
+		AllocateSpools(SpoolAllocTime);
 		spool = GetSpool(msgid, nglist, size, arttype,
 						HLabel, NULL, &CompressLvl, &dirTime);
 	    }
@@ -4724,8 +4719,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		     */
 		    if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0) {
 			buffer->bu_Error = errno;
-			logit(LOG_CRIT, "spool article header write failed: %s",
-							strerror(errno));
+			hdrFailed = 1;
 		    }
 		    bsetfd(buffer, artFd);
 		    /*
@@ -4774,8 +4768,7 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 		artHdr.StoreLen = compressedSize;
 		if (WriteAll(artFd, &artHdr, sizeof(artHdr)) < 0) {
 		    buffer->bu_Error = errno;	/* as above */
-		    logit(LOG_CRIT, "spool article header write failed: %s",
-							strerror(errno));
+		    hdrFailed = 1;
 		}
 		lseek(artFd, filePos, SEEK_SET);
 	    }
@@ -4982,9 +4975,13 @@ LoadArticle(Buffer *bi, const char *msgid, int noWrite, int headerOnly, char *re
 	if (retcode == RCOK && buffer != NULL) {
 	    int rcode;
 	    if ((rcode = berror(buffer)) != 0) {
-		sleep(1);		/* failsafe */
-		logit(LOG_CRIT, "%s Error writing article file (%s) addr=%s",
+		if (spoolFailPause()) {	/* failsafe */
+		    if (hdrFailed)
+			logit(LOG_CRIT, "spool article header write failed: %s",
+							strerror(rcode));
+		    logit(LOG_CRIT, "%s Error writing article file (%s) addr=%s",
 						HName, strerror(rcode), HAddr);
+		}
 		DoArtStats(STATS_REJECTED, STATS_REJ_FAILSAFE, size);
 		DEBUGLOG(msgid, "FileWriteError");
 		SETREJECT("FileWriteError");
@@ -6404,6 +6401,25 @@ ArticleFileCached(const char *path)
     return(-1);
 }
 
+/*
+ * spoolFailPause() - an article could not be written to the spool: wait a
+ *		      second and return 1, or return 0 at once when the
+ *		      last pause is less than SPOOL_FAIL_PAUSE seconds ago.
+ *		      The callers log the article only with a pause.
+ */
+int
+spoolFailPause(void)
+{
+    static time_t last = 0;
+    time_t now = time(NULL);
+
+    if (now >= last && now - last < SPOOL_FAIL_PAUSE)
+	return(0);
+    sleep(1);
+    last = time(NULL);
+    return(1);
+}
+
 int
 ArticleFile(History *h, off_t *pbpos)
 {
@@ -6479,6 +6495,7 @@ ArticleFile(History *h, off_t *pbpos)
 	for (cnt = 0; cnt < 10000; ++cnt) {
 	    char path[PATH_MAX];
 	    int goesOn;
+	    int noDir = 0;
 
 	    errno = 0;
 	    af->af_Iter &= 0x7FFF;
@@ -6535,6 +6552,7 @@ ArticleFile(History *h, off_t *pbpos)
 		}
 		if (errno == EEXIST)
 		    continue;	/* exists (again): retry the same file */
+		noDir = 1;	/* a full or read-only disk: temporary */
 	    }
 		
 
@@ -6544,22 +6562,22 @@ ArticleFile(History *h, off_t *pbpos)
 	    }
 
 	    openErr = errno;	/* logit() and sleep() may change errno */
-	    goesOn = (openErr == ENOSPC || openErr == EDQUOT ||
-			openErr == EIO || openErr == EMFILE ||
-			openErr == ENFILE);
-	    logit(LOG_CRIT, "unable to open/create article file %s (%s)%s",
-			path, strerror(openErr), goesOn ? "" : " - aborting");
-	    /*
-	     * The intermediate directory is missing
-	     */
-
-	    sleep(1);
-	    if (goesOn)
+	    goesOn = (noDir || openErr == ENOSPC || openErr == EDQUOT ||
+			openErr == EIO || openErr == EROFS ||
+			openErr == EMFILE || openErr == ENFILE);
+	    if (goesOn) {
+		if (spoolFailPause())
+		    logit(LOG_CRIT, "unable to open/create article file %s (%s)",
+					path, strerror(openErr));
 		break;
+	    }
+	    logit(LOG_CRIT, "unable to open/create article file %s (%s) - aborting",
+			path, strerror(openErr));
+	    sleep(1);
 
 	    /*
-	     * The spool article directory is missing. This should not
-	     * happen so if it does, abort horribly.
+	     * Any other error should not happen, so if it does, abort
+	     * horribly.
 	     */
 	    ArticleFileCloseAll();
 	    LogSession();

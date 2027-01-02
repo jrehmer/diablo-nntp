@@ -39,7 +39,7 @@ Prototype void ArticleFileName(char *path, int pathSize, History *h, int opt);
 Prototype int SpoolCompressed(uint16 spool);
 Prototype char *GetSpoolPath(uint16 spool, int gmt, int opt);
 Prototype uint16 GetSpool(const char *msgid, const char *nglist, int size, int arttype, char *label, int *t, int *complvl, uint32 *dirtime);
-Prototype int AllocateSpools(time_t t);
+Prototype void AllocateSpools(time_t t);
 Prototype void LoadSpoolCtl(time_t gmt, int force);
 Prototype time_t SpoolMTime;	/* mtime of the dspool.ctl that is loaded */
 Prototype int GetFirstSpool(uint16 *spoolnum, char **path, double *maxsize, double *minfree, long *minfreefiles, long *keeptime, int *expmethod);
@@ -342,8 +342,12 @@ createSpoolDir(SpoolObject *so, uint32 gmt)
  *
  * This is run from the master diablo process, with the allocation
  * carrying over from the fork().
+ *
+ * A directory that cannot be made (a full or read-only disk) is logged, and
+ * the metaspool keeps its allocation: ArticleFile() tries again to make the
+ * directory for each article, so only an article for that spool object fails.
  */
-int
+void
 AllocateSpools(time_t t)
 {
     uint32 gmt = t / 60;
@@ -482,10 +486,8 @@ AllocateSpools(time_t t)
 	}
 	if (dirTime != 0 && (ms->ms_AllocatedSpool->so_DirTime == 0 ||
 				dirTime != ms->ms_AllocatedSpool->so_DirTime))
-	    if (createSpoolDir(ms->ms_AllocatedSpool, dirTime) == -1)
-		return(-1);
+	    (void)createSpoolDir(ms->ms_AllocatedSpool, dirTime);
     }
-    return(1);
 }
 
 /*

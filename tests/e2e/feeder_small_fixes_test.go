@@ -47,8 +47,9 @@ func TestFeederMaxAgeClockBack(t *testing.T) {
 	p.ExpectCmd(205, "QUIT")
 }
 
-// TestFeederNoSpoolNoPause (D-776): without a spool directory a peer gets 400. The main process
-// waited two seconds after each one, and did nothing else meanwhile.
+// TestFeederNoSpoolNoPause (D-776): the directory for new articles cannot be made. The main process
+// waited two seconds after each connection, and did nothing else meanwhile. Since D-796 the
+// connection is accepted.
 func TestFeederNoSpoolNoPause(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes into a directory without write permission")
@@ -63,8 +64,8 @@ func TestFeederNoSpoolNoPause(t *testing.T) {
 	start := time.Now()
 	for range 5 {
 		c := s.Peer(t)
-		if !strings.HasPrefix(c.Greeting, "400 ") || !strings.Contains(c.Greeting, "temporary server error") {
-			t.Fatalf("greeting %q, want 400 and temporary server error", c.Greeting)
+		if !strings.HasPrefix(c.Greeting, "200 ") {
+			t.Fatalf("greeting %q, want 200", c.Greeting)
 		}
 		c.Close()
 	}

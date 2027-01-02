@@ -848,7 +848,7 @@ TestDsyncgroupsShortActiveLine 0.01
 TestDsyncgroupsUpwardPreview 0.01
 TestEarlyCancelNewsgroupsSpace 1.50
 TestFailedWriteKeepsHigherNumber 0.10
-TestFailedWriteKeepsNumber 1.00
+TestFailedWriteKeepsNumber 1.30
 TestFailedWriteRecreatedGroup 0.20
 TestFeederAgeRefusalReleasesArticle 4.51
 TestFeederArticleKeepsSpoolLock 0.04
@@ -864,12 +864,12 @@ TestFeederDroppedXrefDotLine 2.78
 TestFeederDuplicateHeaderReason 0.02
 TestFeederExitWithoutCleanupIsQuick 0.03
 TestFeederFlushKeepsSyslogName 5.31
-TestFeederFullDiskBacksOff 10.18
+TestFeederFullDiskBacksOff 1.10
 TestFeederGroupdefMaxsize 0.31
-TestFeederFullDiskCountsWriteFailuresInARow 19.58
-TestFeederFullDiskOpenFileBacksOff 11.26
-TestFeederFullDiskOpenFileBacksOffCompressed 11.23
-TestFeederFullDiskTryAgain 2.16
+TestFeederFullDiskCountsWriteFailuresInARow 1.10
+TestFeederFullDiskOpenFileBacksOff 2.10
+TestFeederFullDiskOpenFileBacksOffCompressed 2.10
+TestFeederFullDiskTryAgain 1.10
 TestFeederFullSpoolFileKeepsLock 0.04
 TestFeederHeaderDotLine 0.25
 TestFeederHeaderEndsAtDotLF 2.16
@@ -899,7 +899,8 @@ TestFeederNeedsNewsfeeds 0.02
 TestFeederNulCommandLine 0.04
 TestFeederOutqRunning 0.04
 TestFeederPidFileOfNewerMaster 0.03
-TestFeederQuotaTryAgain 10.06
+TestFeederQuotaTryAgain 1.10
+TestFeederReadOnlyDiskTryAgain 1.10
 TestFeederPieceBoundaryHeaderArtType 0.11
 TestFeederLogProgramNoPort 0.50
 TestFeederLogProgramNoSocket 1.60
@@ -2074,5 +2075,6 @@ TestDsyncgroupsFileReadError 0.10
 TestDsyncgroupsLongLineReadError 0.10
 TestDsyncgroupsUnknownOption 0.15
 TestUnconfirmedNameNotLogged 0.13
+TestFeederNoSpoolDirectory 4.20
 TestOverviewToolsNoIndexCreate 0.09
 TestOverviewToolsRootThenFeed 0.08
