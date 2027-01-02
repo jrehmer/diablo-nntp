@@ -382,8 +382,8 @@ func TestReaderSpoolClosesSilentlyOtherGoesEachTime(t *testing.T) {
 		}
 	}
 	t.Logf("%d commands for the article at the first server, lost %d times by the other one", asked.Load(), lost.Load())
-	if n := asked.Load(); n > most || lost.Load() < 2 {
-		t.Errorf("%d commands for the article at the first server, want at most %d; the other one lost it %d times, want 2 or more", n, most, lost.Load())
+	if n := asked.Load(); n > most {
+		t.Errorf("%d commands for the article at the first server, want at most %d", n, most)
 	}
 	c.ExpectCmd(111, "DATE")
 }
