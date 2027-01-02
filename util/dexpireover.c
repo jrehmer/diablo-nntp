@@ -2665,9 +2665,11 @@ again:
 			numArts = maxArts;
 
 		    /*
-		     * The minimum is somewhat contrived, but if we can
-		     * fit the index file into a fragment for unused groups
-		     * we save a considerable amount of space.
+		     * dreaderd never makes an index larger: when more new
+		     * articles come before the next run than there are
+		     * free slots, they take the slots of the oldest ones
+		     * (D-785).  The minimum leaves room for that, also in
+		     * a group with few articles.
 		     */
 
 		    if (numArts < maxArts) {

@@ -1018,11 +1018,8 @@ again:
 								group, path);
 		r = -1;
 	    }
-	    if (r == 0 && oh.oh_Version > OH_VERSION) {
-		logit(LOG_CRIT, "Incorrect overview version for %s (%s)",
-								group, path);
-		r = -1;
-	    }
+	    if (r == 0 && oh.oh_Version > OH_VERSION)
+		r = -1;		/* refused below, under the lock */
 	    if (r == 0 &&
 		(off_t)st.st_size - (off_t)oh.oh_HeadSize < (off_t)sizeof(OverArt)) {
 		/* header present but no room for even one OverArt: treat as a
@@ -1056,6 +1053,19 @@ again:
 						group, path, strerror(error));
 		    fprintf(stderr, "%s: overview read failed: %s\n",
 						group, strerror(error));
+		    dcancelFreeOverInfo(ov);
+		    return(NULL);
+		}
+		/*
+		 * As in dreaderd: an index of a newer version is not ours to
+		 * write to or to make again.  Also one that was installed
+		 * while we waited for the lock (D-789).
+		 */
+		if (n == sizeof(oh) && oh.oh_ByteOrder == OH_BYTEORDER &&
+		    oh.oh_Version > OH_VERSION) {
+		    logit(LOG_CRIT, "Incorrect overview version for %s (%s)",
+								group, path);
+		    fprintf(stderr, "%s: incorrect overview version\n", group);
 		    dcancelFreeOverInfo(ov);
 		    return(NULL);
 		}

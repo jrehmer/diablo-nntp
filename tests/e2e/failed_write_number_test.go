@@ -185,7 +185,8 @@ func TestFailedWriteKeepsNumber(t *testing.T) {
 		wantNE(t, s, "e2e.test", 10)
 	})
 
-	// The group that was written keeps its number, before and after the one that was not.
+	// A group that was written before the one that was not keeps its number; one after it is not
+	// written (D-783), and its number is free again too.
 	for _, groups := range []string{"e2e.test,e2e.other", "e2e.other,e2e.test", "e2e.test,e2e.other,e2e.test"} {
 		t.Run("crosspost "+strings.ReplaceAll(groups, "e2e.", ""), func(t *testing.T) {
 			s, ids := failedWriteSite(t, nil)
@@ -193,8 +194,12 @@ func TestFailedWriteKeepsNumber(t *testing.T) {
 			id := msgID(t)
 			offerFails(t, s, "IHAVE", id, newArticle(id, groups, "x", "body"))
 			wantNE(t, s, "e2e.test", 10)
-			wantNE(t, s, "e2e.other", 1)
 			wantArticles(t, s, 3, 10, ids, old...)
+			if !strings.HasPrefix(groups, "e2e.other") {
+				wantNE(t, s, "e2e.other", 0)
+				return
+			}
+			wantNE(t, s, "e2e.other", 1)
 			if line, records := expiryOver(t, s, "e2e.other", 1, 2); line != "211 1 1 1 e2e.other" || len(records) != 1 || records[1] != id {
 				t.Errorf("e2e.other: %q, OVER %v, want article 1 %s", line, records, id)
 			}

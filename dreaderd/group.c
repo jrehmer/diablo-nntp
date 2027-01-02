@@ -93,6 +93,7 @@ Prototype artno_t CancelScanSize(const char *group, artno_t *pbeg, artno_t *pend
 Prototype OverInfo *FindCanceledMsg(const char *group, const char *msgid, artno_t *partNo, artno_t *pleft, artno_t beg, artno_t end);
 Prototype OverInfo *FindCanceledMsgAt(const char *group, const char *msgid, artno_t artNo);
 Prototype int CancelOverArt(OverInfo *ov, artno_t artNo);
+Prototype int CancelOverErrors;
 
 Prototype int NNTestOverview(Connection *conn);
 Prototype const char *NNRetrieveHead(Connection *conn, int *povlen, const char **pmsgid, int *TimeRcvd, int *grpIter, artno_t *endNo);
@@ -108,7 +109,8 @@ int WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char
 /*
  * WriteOverview() returns 0 (the record is written; or the group has no
  * number for the article; or no record is written on purpose: a duplicate
- * in xref-slave mode, readerxovermode 0), 1 (an error, answered 400), or
+ * in xref-slave mode, readerxovermode 0), 1 (an error, logged; the caller
+ * answers 400), or
  * OVER_SKIPPED_LONG
  * (D-334: no record, the group's over or data file name would be too long).
  * AssignArticleNo() returns 0, or OVER_SKIPPED_LONG when the group gets no
@@ -120,6 +122,7 @@ OverData *MakeOverHFile(OverInfo *ov, artno_t artNo, int create);
 void FreeOverInfo(OverInfo *ov);
 void FreeOverData(OverData *od);
 static OverInfo *OpenOverInfo(const char *group, int create);
+static OverInfo *CancelOverInfo(const char *group);
 static void YieldOverPause(OverInfo *ov);
 static int artGap(artno_t a, artno_t b, long long n);
 static int artNext(artno_t *artNo, long long step, artno_t last);
@@ -224,6 +227,11 @@ static int	OvAsked;	/* the number of them with ov_Asked */
  */
 static long	OvFdHigh;
 static int	OvFdPressure;
+
+static int	OvNoFile;	/* OpenOverInfo() gave NULL for a group without an
+				   index or not in the active file: no error */
+int		CancelOverErrors;	/* D-787: what the cancel being run could not
+				   look up or mark because of an error */
 
 static void
 OvLruUnlink(OverInfo *ov)
@@ -413,6 +421,22 @@ OverCacheLimit(void)
 	}
     }
     return(OvCacheMax);
+}
+
+/*
+ * FeedControl() - carry out the control message msgid.  CancelOverErrors is
+ *		   not 0 afterwards when a cancel could not look at a group.
+ */
+static void
+FeedControl(Connection *conn, char *control, const char *newsgroups, char *msgid, const char *art, int artLen)
+{
+    if (DebugOpt)
+	printf("Control message: %s %s\n", msgid, newsgroups);
+    LogCmd(conn, 'c', control);
+    if (DRIncomingLogPat != NULL)
+	LogIncoming("%s c %s %s", conn->co_Auth.dr_Host, msgid, control);
+    CancelOverErrors = 0;
+    ExecuteControl(conn, control, art, artLen);
 }
 
 void
@@ -632,7 +656,11 @@ NNFeedOverview(Connection *conn)
 				   or would but for a long name */
 	int overviewLen = (conn->co_Flags & COF_WASCONTROL) ? (int)(line - art) : artLen;
 	int large = 0;		/* the record would be too long to be read */
-	int noIndex = 0;	/* a group's index cannot be had (D-781) */
+	int written = 0;	/* a group has its record */
+	int slave = (DOpts.ReaderXRefSlaveHost != NULL);
+	int cancel = ((conn->co_Flags & COF_WASCONTROL) && control != NULL &&
+	    strncasecmp(control, "cancel", 6) == 0 &&
+	    (control[6] == ' ' || control[6] == '\t'));
 	char endCh;		/* the byte of art behind the record's part */
 
 
@@ -764,6 +792,14 @@ NNFeedOverview(Connection *conn)
 
 	/*
 	 * pass 2 - write the records
+	 *
+	 * err is the result of the whole article.  Once it is set, and the
+	 * numbers are our own, no further record is written (D-783): the
+	 * article is answered 400 and offered again, and each offer would
+	 * write it again.  The numbers of these groups are given back, but
+	 * not when a group before them has its record: that record stays, and
+	 * its Xref names them, so no other article may get them.  The number of
+	 * the group that failed goes back in any case, as before (D-671).
 	 */
 
 	err = 0;
@@ -782,21 +818,18 @@ NNFeedOverview(Connection *conn)
 	 * offer finds its record there and writes no second one, and the
 	 * groups whose index is good get the article at once.
 	 */
-	if (!large && !DOpts.ReaderOverLive && DOpts.ReaderXOverMode != 0 &&
-	    DOpts.ReaderXRefSlaveHost == NULL) {
+	if (!large && !DOpts.ReaderOverLive && DOpts.ReaderXOverMode != 0 && !slave) {
 	    ArtNumAss *an;
 	    int held = 0;
 
-	    for (an = ANABase; an && !noIndex; an = an->an_Next) {
+	    for (an = ANABase; an && !err; an = an->an_Next) {
 		char name[MAXGNAME + 1];	/* an_GroupName is not terminated */
-		char logbuf[1024];
 		OverInfo *ov;
 
 		snprintf(name, sizeof(name), "%.*s", an->an_GroupLen, an->an_GroupName);
 		if ((ov = OpenOverInfo(name, 1)) == NULL) {
-		    snprintf(logbuf, sizeof(logbuf), "%s %s:%lld", msgid, name, an->an_ArtNo);
-		    NoOverIndex(conn, name, msgid, logbuf);
-		    noIndex = err = 1;
+		    logit(LOG_ERR, "Error in GetOverInfo(%s) msgid=%s", name, msgid);
+		    err = 1;
 		}
 		if (held < OV_HOLD_MAX) {
 		    an->an_Ov = ov;
@@ -810,7 +843,19 @@ NNFeedOverview(Connection *conn)
 	if (DOpts.ReaderOverLive && !large)
 	    OvWriterBegin(conn, ANABase, xref, msgid);
 #endif
-	for (group = newsgroups; *group && !large && !noIndex && !DOpts.ReaderOverLive; group = ngroup) {
+	/*
+	 * A cancel is carried out before its own record is written: when the
+	 * index of a group it names cannot be used, it is answered 400 and
+	 * comes again (D-787), and a record written first would be there once
+	 * more with each offer.  It is carried out also when its own record
+	 * cannot be written: a second run does no harm.
+	 */
+	if (cancel && !large) {
+	    FeedControl(conn, control, newsgroups, msgid, art, artLen);
+	    if (CancelOverErrors)
+		err = 1;
+	}
+	for (group = newsgroups; *group && !large && !DOpts.ReaderOverLive; group = ngroup) {
 	    char c;
 	    char whspc = 0;
 	    char *whspptr;
@@ -843,16 +888,30 @@ NNFeedOverview(Connection *conn)
 	     * them too: it is there for the call only, as ExecuteControl()
 	     * below needs the whole article.
 	     */
-	    endCh = art[overviewLen];
-	    art[overviewLen] = 0;
-	    r = WriteOverview(conn, ANABase, group, xref, art, overviewLen, msgid);
-	    art[overviewLen] = endCh;
+	    if (err && !slave) {
+		ArtNumAss *an;
+
+		for (an = ANABase; an && an->an_GroupName != group; an = an->an_Next)
+		    ;
+		if (an != NULL) {	/* not written any more (D-783) */
+		    char logbuf[1024];
+
+		    snprintf(logbuf, sizeof(logbuf), "%s %s:%lld", msgid, group, an->an_ArtNo);
+		    LogCmd(conn, '-', logbuf);
+		    if (DRIncomingLogPat != NULL)
+			LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
+		}
+		r = 1;
+	    } else {
+		endCh = art[overviewLen];
+		art[overviewLen] = 0;
+		r = WriteOverview(conn, ANABase, group, xref, art, overviewLen, msgid);
+		art[overviewLen] = endCh;
+	    }
 	    /*
 	     * This group is written: its index is given back, so that when
 	     * descriptors run short it and the group's data file can be closed
-	     * for the next ones (OvCacheReclaim()).  Not after an error: the
-	     * next groups would be written with the descriptors that this
-	     * frees, and the article gets 400 all the same.
+	     * for the next ones (OvCacheReclaim()).
 	     */
 	    if (r == 0) {
 		ArtNumAss *an;
@@ -861,10 +920,11 @@ NNFeedOverview(Connection *conn)
 		    if (an->an_GroupName == group) {
 			PutOverInfo(an->an_Ov);
 			an->an_Ov = NULL;
+			written = 1;
 		    }
 		}
 	    }
-	    if (r != 0)
+	    if (r != 0 && !(err && !slave && written))
 		ReturnArticleNo(ANABase, group);
 	    if (r == OVER_SKIPPED_LONG)
 		++skipped;
@@ -883,7 +943,7 @@ NNFeedOverview(Connection *conn)
 	while (ANABase) {
 	    ArtNumAss *an = ANABase;
 	    ANABase = an->an_Next;
-	    if (large || noIndex)
+	    if (large)
 		ReturnArticleNo(an, an->an_GroupName);
 	    PutOverInfo(an->an_Ov);	/* not written or skipped; else NULL */
 	    zfree(&conn->co_MemPool, an, sizeof(ArtNumAss));
@@ -930,15 +990,13 @@ NNFeedOverview(Connection *conn)
 		ExecuteSupersedes(conn, supers, msgid, art, artLen);
 	    }
 	}
-	if ((conn->co_Flags & COF_WASCONTROL) && !large) {
-	    if (DebugOpt)
-		printf("Control message: %s %s\n", msgid, newsgroups);
-	    LogCmd(conn, 'c', control);
-	    if (DRIncomingLogPat != NULL)
-		LogIncoming("%s c %s %s", conn->co_Auth.dr_Host,
-							msgid, control);
-	    ExecuteControl(conn, control, art, artLen);
-	}
+	/*
+	 * The other control messages, too, only without an error (D-786): one
+	 * that is answered 400 comes again, and would be carried out, logged
+	 * and mailed again.
+	 */
+	if ((conn->co_Flags & COF_WASCONTROL) && !cancel && !large && !err)
+	    FeedControl(conn, control, newsgroups, msgid, art, artLen);
 
 #ifdef SQLITE_READER_ENABLED
 	if (DOpts.ReaderOverLive && !large) {
@@ -999,6 +1057,10 @@ NNFeedOverview(Connection *conn)
 	    } else {
 		MBLogPrintf(conn, &conn->co_TMBuf, "239 %s\r\n",  conn->co_IHaveMsgId);
 	    }
+	} else {
+	    /* one reply, whatever the number of groups with an error */
+	    MBLogPrintf(conn, &conn->co_TMBuf, "400 Error writing data\r\n");
+	    NNTerminate(conn);
 	}
     }
 
@@ -1483,8 +1545,7 @@ OverviewSlotNewer(OverInfo *ov, artno_t artNo, artno_t endNo)
 
 /*
  * NoOverIndex() - the index of group cannot be had for the article msgid
- *		   (logbuf: "<msgid> <group>:<artno>"): log it, answer 400
- *		   and end the connection.
+ *		   (logbuf: "<msgid> <group>:<artno>"): log it.
  */
 static void
 NoOverIndex(Connection *conn, const char *group, const char *msgid, char *logbuf)
@@ -1493,8 +1554,6 @@ NoOverIndex(Connection *conn, const char *group, const char *msgid, char *logbuf
     LogCmd(conn, '-', logbuf);
     if (DRIncomingLogPat != NULL)
 	LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
-    MBLogPrintf(conn, &conn->co_TMBuf, "400 Error writing data\r\n");
-    NNTerminate(conn);
 }
 
 int
@@ -1780,8 +1839,6 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 		LogCmd(conn, '-', logbuf);
 		if (DRIncomingLogPat != NULL)
 		    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
-		MBLogPrintf(conn, &conn->co_TMBuf, "400 Error writing data\r\n");
-		NNTerminate(conn);
 		err = 1;
 	    } else {
 		hflock(ov->ov_OFd, 0, XLOCK_UN);
@@ -1797,8 +1854,6 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	    LogCmd(conn, '-', logbuf);
 	    if (DRIncomingLogPat != NULL)
 		LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
-	    MBLogPrintf(conn, &conn->co_TMBuf, "400 Error writing data\r\n");
-	    NNTerminate(conn);
 	    err = 1;
 	}
 	hflock(hfd, 0, XLOCK_UN);
@@ -1811,8 +1866,6 @@ WriteOverview(Connection *conn, ArtNumAss *an, const char *group, const char *xr
 	LogCmd(conn, '-', logbuf);
 	if (DRIncomingLogPat != NULL)
 	    LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
-	MBLogPrintf(conn, &conn->co_TMBuf, "400 Error writing data\r\n");
-	NNTerminate(conn);
 	PutOverInfo(ov);
 	return(1);
     }
@@ -1889,7 +1942,8 @@ YieldOverPause(OverInfo *ov)
  *		   lookups), or NULL when the group has no index file, or
  *		   it cannot be opened or read: a file that cannot be read
  *		   is left as it is (D-781).  The callers take NULL as a
- *		   group without articles.  The feed
+ *		   group without articles, but for the lookups of a cancel
+ *		   (CancelOverInfo()).  The feed
  *		   (WriteOverview(), the caller of OpenOverInfo() with
  *		   create) creates a missing index file, so
  *		   selecting a group that never had an article leaves no
@@ -1915,6 +1969,7 @@ OpenOverInfo(const char *group, int create)
     OverInfo **pov = &OvHash[shash(group) & OVHMASK];
     OverInfo *ov;
 
+    OvNoFile = 0;
     if (OvFdPressure)
 	OvCacheShrink();
     while ((ov = *pov) != NULL) {
@@ -1961,6 +2016,7 @@ OpenOverInfo(const char *group, int create)
 	    int recLen;
 	    if ((rec = KPDBReadRecord(KDBActive, group, KP_LOCK_RO, &recLen)) == NULL) {
 		FreeOverInfo(ov);
+		OvNoFile = 1;
 		return(NULL);
 	    }
 	    iter = strtol(KPDBGetField(rec, recLen, "ITER", NULL, "0"), NULL, 10);
@@ -2011,6 +2067,7 @@ again:
 	    goto again;
 	if (ov->ov_OFd < 0 && !create && errno == ENOENT) {
 	    /* no index yet: a group without articles, not an error */
+	    OvNoFile = 1;
 	    FreeOverInfo(ov);
 	    ov = NULL;
 	} else if (ov->ov_OFd < 0) {
@@ -2851,6 +2908,22 @@ cancelMatch(OverInfo *ov, artno_t artNo, const char *msgid, const hash_t *hv)
 }
 
 /*
+ * CancelOverInfo() - GetOverInfo() for the lookups of a cancel: an index that
+ *		      is there and cannot be used counts in CancelOverErrors
+ *		      (D-787).  Not one whose file name is too long: such a
+ *		      group has no articles (D-334).
+ */
+static OverInfo *
+CancelOverInfo(const char *group)
+{
+    OverInfo *ov = GetOverInfo(group);
+
+    if (ov == NULL && !OvNoFile && !OverNameTooLong(group, GRPFTYPE_OVER, 0, 0))
+	++CancelOverErrors;
+    return(ov);
+}
+
+/*
  * CancelScanSize() - for a cancel naming group: -1 if group is not in the
  *		      active file, else the number of index records
  *		      FindCanceledMsg() would look at to search all of it
@@ -2872,7 +2945,7 @@ CancelScanSize(const char *group, artno_t *pbeg, artno_t *pend)
     *pend = 0;
     if (KPDBReadRecord(KDBActive, group, 0, &recLen) == NULL)
 	return(-1);
-    if ((ov = GetOverInfo(group)) != NULL) {
+    if ((ov = CancelOverInfo(group)) != NULL) {
 	if (cancelRange(ov, group, &artBeg, &artEnd) && artEnd >= artBeg) {
 	    n = artEnd - artBeg + 1;
 	    *pbeg = artBeg;
@@ -2937,7 +3010,7 @@ FindCanceledMsg(const char *group, const char *msgid, artno_t *partNo, artno_t *
 
     if (KPDBReadRecord(KDBActive, group, 0, &recLen) == NULL)
 	return(NULL);
-    if ((ov = GetOverInfo(group)) == NULL)
+    if ((ov = CancelOverInfo(group)) == NULL)
 	return(NULL);
     hv = msgidhash(msgid);
     if (cancelRange(ov, group, &artBeg, &artEnd)) {
@@ -2986,7 +3059,7 @@ FindCanceledMsgAt(const char *group, const char *msgid, artno_t artNo)
 
     if (artNo < 1 || KPDBReadRecord(KDBActive, group, 0, &recLen) == NULL)
 	return(NULL);
-    if ((ov = GetOverInfo(group)) == NULL)
+    if ((ov = CancelOverInfo(group)) == NULL)
 	return(NULL);
     hv = msgidhash(msgid);
     if (cancelRange(ov, group, &artBeg, &artEnd) &&
@@ -3076,6 +3149,7 @@ CancelOverArt(OverInfo *ov, artno_t artNo)
 	if (hflock(ov->ov_OFd, 0, XLOCK_EX) < 0) {
 	    logit(LOG_ERR, "error locking overview index for %s: %s",
 		ov->ov_Group, strerror(errno));
+	    ++CancelOverErrors;
 	    return(0);
 	}
 	oa = GetOverArt(ov, artNo, &ovpos);
@@ -3085,9 +3159,11 @@ CancelOverArt(OverInfo *ov, artno_t artNo)
 	    copy.oa_ArtNo = -1;		/* CANCELED! */
 	    if (OverWriteAt(ov->ov_OFd, &copy, sizeof(copy), ovpos) == 0)
 		r = 1;
-	    else
+	    else {
 		logit(LOG_ERR, "error canceling overview record for %s: %s",
 		    ov->ov_Group, strerror(errno));
+		++CancelOverErrors;
+	    }
 	}
 	hflock(ov->ov_OFd, 0, XLOCK_UN);
     }

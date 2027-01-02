@@ -463,7 +463,7 @@ func TestOverToolsGroupRemovedWhileWaiting(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, home := overSite(t, map[string]string{"readergrouphash": "hierarchy"})
-			s.WriteFile(t, "dexpire.ctl", "e2e.*:x30\n")
+			s.WriteFile(t, "dexpire.ctl", "e2e.*:x30:i32\n")
 			over := filepath.Join(home, "e2e", "o.0.e2e.test")
 			data := filepath.Join(home, "e2e", "d.256.e2e.test")
 			// 500 empty OverArt slots: the right size for NB..NE 1..300, so

@@ -660,14 +660,21 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-771](#d-771-ignoreauthinfo-is-taken-from-an-access-line-that-did-not-apply) | Low | ignoreauthinfo is taken from an access line that did not apply | fixed (this PR) |
 | [D-772](#d-772-430-in-the-middle-of-a-list-when-the-article-goes-away) | Low | 430 in the middle of a list when the article goes away | fixed (this PR) |
 | [D-782](#d-782-dexpire-ends-with-0-when-the-history-cannot-be-read-or-written) | Low | dexpire ends with 0 when the history cannot be read or written | fixed (this PR) |
+| [D-783](#d-783-a-crosspost-is-written-to-later-groups-after-a-failed-write) | Medium | A crosspost is written to later groups after a failed write | fixed (this PR) |
 | [D-784](#d-784-dsyncgroups-takes-the-next-option-as-the-value-of-an-option) | Medium | dsyncgroups takes the next option as the value of an option | fixed (this PR) |
-| [D-785](#d-785-dexpireover-shrinks-the-overview-index-of-a-quiet-group-too-far) | Medium | dexpireover shrinks the overview index of a quiet group too far | open |
+| [D-785](#d-785-dexpireover-shrinks-the-overview-index-of-a-quiet-group-too-far) | Medium | dexpireover shrinks the overview index of a quiet group too far | fixed (this PR) |
+| [D-786](#d-786-a-control-message-is-carried-out-although-its-article-got-400) | Medium | A control message is carried out although its article got 400 | fixed (this PR) |
+| [D-787](#d-787-a-cancel-is-lost-while-an-overview-index-cannot-be-used) | Low | A cancel is lost while an overview index cannot be used | fixed (this PR) |
 | [D-788](#d-788-dgrpctl-listgrouphash-takes-an-unknown-md5-form-for-another-method) | Low | dgrpctl listgrouphash takes an unknown md5 form for another method | fixed (this PR) |
+| [D-789](#d-789-dcancel-uses-an-overview-index-of-a-newer-version) | Low | dcancel uses an overview index of a newer version | fixed (this PR) |
+| [D-790](#d-790-an-older-new-script-stays-beside-the-new-one-without-a-word) | Low | An older .new script stays beside the new one without a word | fixed (this PR) |
+| [D-791](#d-791-dhisexpire-does-not-say-what-to-do-about-a-left-over-dhistorynew) | Low | dhisexpire does not say what to do about a left-over dhistory.new | fixed (this PR) |
 | [D-792](#d-792-empty-patterns-in-a-list-wildmat-take-memory-that-is-not-used) | Low | Empty patterns in a LIST wildmat take memory that is not used | fixed (this PR) |
 | [D-793](#d-793-list-moderators-and-other-lists-ignore-arguments-and-a-question-mark-matches-one-byte) | Low | LIST MODERATORS and other lists ignore arguments, and a question mark matches one byte | partly fixed (this PR: the arguments of LIST) |
 | [D-794](#d-794-with-native-overview-newnews-misses-articles-that-arrive-after-january-2038) | Low | With native overview, NEWNEWS misses articles that arrive after January 2038 | open |
 | [D-795](#d-795-dexpire--o-ends-with-0-when-its-list-cannot-be-written) | Low | dexpire -o ends with 0 when its list cannot be written | fixed (this PR) |
 | [D-796](#d-796-one-full-spool-disk-can-stop-the-new-connections-of-the-feeder) | Medium | One full spool disk can stop the new connections of the feeder | fixed (this PR) |
+| [D-800](#d-800-tests-wait-in-vain-for-a-greeting-when-a-name-server-does-not-answer) | Low | Tests wait in vain for a greeting when a name server does not answer | fixed (this PR) |
 | [D-698](#d-698-dsyncgroups-takes-back-article-numbers-that-were-given-out-while-it-ran) | Medium | dsyncgroups takes back article numbers that were given out while it ran | fixed (this PR) |
 | [D-699](#d-699-with-realtime-and-nobatch-an-article-can-stay-unsent-when-no-dnewslink-runs) | Medium | With realtime and nobatch an article can stay unsent when no dnewslink runs | fixed (this PR) |
 | [D-730](#d-730-a-diablohosts-that-cannot-be-read-empties-the-host-cache-of-its-hosts) | Low | A diablo.hosts that cannot be read empties the host cache of its hosts | fixed (this PR) |
@@ -4019,6 +4026,12 @@ Triggering input: a disk or network file system with errors, or a full one where
 Fixed (this PR): exit status 1 in both cases, as Jesse decided, also when only `close()` reports the failed write. `adm/hourly.expire` passes it on. The other cases with status 1 are in dexpire(8); any other problem that dexpire reports and goes on from stays at 0 (the list of `-o`: 1 since D-795).
 Tests: `TestDexpireHistoryWriteFails`, `TestHistoryBadPage`, `TestAdmHourlyExpireHistoryError`.
 
+### D-783 A crosspost is written to later groups after a failed write
+When the overview of a crosspost could not be written in one group, `NNFeedOverview()` (`dreaderd/group.c:813` at main 6fc1ba428) went on with the groups after it. The article got 400 all the same, and each new offer wrote it once more there.
+Triggering input: a data file `data.*` that cannot be opened or written, or a feed process without free descriptors and a later group whose data file is open already. Who: nobody on purpose. Effect: copies of one article under several numbers in the healthy groups. Crash: none. The case with the descriptors was found by chatgpt-1 in the review of #853. Effort: S.
+Fixed (this PR): after the first failed write no later group is written. The groups written before it keep the article, and get it once more with each offer, as before. Then the numbers of the later groups stay used, one for each offer, as the Xref of that copy names them; with no copy written they are given back. The number of the group that failed is given back in both cases, as since D-671. In xref slave mode all groups that can be written get it at once, as before: a new offer finds its record there. The peer gets one 400, where it got one for each group.
+Tests: `TestReaderOverviewCrosspostWarmGroup`, `TestReaderOverviewCrosspostWriteFails`, `TestFailedWriteKeepsNumber`.
+
 ### D-784 dsyncgroups takes the next option as the value of an option
 An option of `util/dsyncgroups.c` that takes a value took the next word as it, also when that word was the next option.
 Triggering input: a value left out, for example by an empty variable in a script: `dsyncgroups -G list -D -M -z`. Who: the local admin. Effect: `-z` became the value of `-M`, so the run was no dry run, and groups that are not in the list were deleted.
@@ -4028,12 +4041,43 @@ Fixed (this PR): after `-B`, `-f`, `-F`, `-G`, `-h`, `-M`, `-p` and `-w` a separ
 `dexpireover -a`, `-s` and `-R` make the index of a group smaller when less than half of it is used, one step a run, down to about 1.5 times the articles present and no fewer than 32 slots (`resizeFloor()` and the resize that follows `getFirstArtAge()` in `util/dexpireover.c:2225` and `:2640-2715`, `oe_MinArts` in `lib/expire.c:41`; lines at main 6fc1ba428). `dreaderd` never makes it larger, and article N takes the slot of N modulo the size (`GetOverArt()`, `dreaderd/group.c:2206`).
 Triggering input: a group with few articles, some runs of `dexpireover -a` (`adm/daily.reader`), then more new articles than the index has slots, before the next run. Who: nobody on purpose: cron, and a group that suddenly gets many articles. Effect: the new records take the slots of the old ones, which are gone from `OVER` for good; by Message-ID the articles can still be read. Crash: none. Effort: S.
 Seen in runs on Debian and FreeBSD: 10 articles, five `-a` runs (32 slots), 40 more: articles 1 to 18 are no longer listed. No race is needed. 7.0.2-REL does the same.
-A way out today: a minimum for the groups in `dexpire.ctl`, for example `*:x30:i512`. Plan, as Jesse decided: the default minimum (`i` in `dexpire.ctl`) becomes 512 in place of 32, in a PR of its own, with the text on `i` in `samples/dexpire.ctl`; that costs about 16 KB for each small group.
+Fixed (this PR): without `i` in `dexpire.ctl` the minimum is 512 slots in place of 32, as many as a new index has, or the value of `j` if that is above 0 and below 512 (`GetOverExpire()`). `i` still wins over `j` when both are given. An index that is smaller already grows to 512 at the next run of `dexpireover -a`, `-s` or `-R` (for one of 492 to 511 slots the minimum alone is no reason to grow with `-a` and `-s`, which leave a difference of 20 or less alone; `-R` can make it larger); what is gone from `OVER` does not come back. A group that gets more than its free slots between two runs still loses its oldest entries; a larger `i` is the remedy. Tests: `TestDexpireoverMinimumKeepsBurst`, `TestDexpireoverMinimumAndMaximum`.
+
+### D-786 A control message is carried out although its article got 400
+`NNFeedOverview()` (`dreaderd/group.c:933` at main 6fc1ba428) ran `ExecuteControl()` without a look at the error; a `Supersedes` does look at it.
+Triggering input: a newgroup, rmgroup or checkgroups while the overview of its `control.<type>` group cannot be written. Who: nobody on purpose. Effect: it is carried out, logged and mailed with each offer; an rmgroup can remove a group again that the admin has made anew in between. Crash: none. Effort: S.
+Fixed (this PR): carried out only when its article got no error. Without a `control.<type>` group in the active file it is carried out as before. A cancel is the exception: it is carried out before its own article is written, because of D-787; a second run finds only the copies that are still there.
+Test: `TestControlArticleNotWritten`.
+
+### D-787 A cancel is lost while an overview index cannot be used
+The lookups of a cancel (`CancelScanSize()`, `FindCanceledMsg()`, `FindCanceledMsgAt()`, `dreaderd/group.c`) took an index that cannot be opened or read for a group without articles, and `CtlCancel()` did not see when `CancelOverArt()` could not write its mark. The cancel got 235 and was not tried again.
+Triggering input: a cancel for a group whose index file gives an I/O error, or when no descriptor is free. Who: nobody on purpose. Effect: the article stays. Crash: none. Found in the work on D-781. Effort: S.
+Fixed (this PR): such a cancel gets 400 and is offered again. It is carried out before its own article is written to `control.cancel`, so that nothing is stored there with a 400 (in xref slave mode it is stored once). The copy whose Xref leads to the others is cancelled last, and stays when something failed: without it the next offer would not find a copy deep in a big group. In a group so big that the next lookup stops before this copy it stays, as any copy beyond the limit of a cancel's lookup. Groups that are not carried, or have no index yet, count as before. When the error stays, the sender waits with its whole queue at this cancel until the index is repaired, as it does at an article for that group. A mark that could not be written is no longer logged as executed. A `Supersedes` is not run again: its article is stored already. The SQLite store gave 436 or 400 in this case before.
+Not changed: when the data file with the header of the target cannot be read, a `readercanlock` that checks keys refuses the cancel, with 235.
+Tests: `TestCancelOverviewIndexFails`, `TestCancelDeepCopyAfterError`, `TestCancelAcceptedAsBefore`, `TestReaderOverviewHeaderReadError`.
 
 ### D-788 dgrpctl listgrouphash takes an unknown md5 form for another method
 `SetGroupHashMethod()` (`lib/config.c`) sets the method before it has read all of the name, and `dgrpctl listgrouphash` looks at the method only.
 Triggering input: `dgrpctl listgrouphash 'x.*' md5-128`. Who: the local admin. Effect: the names of md5-32 are listed, with status 0; the same with `listgrouphashfile`.
 Fixed (this PR): letters or other text between `md5`, `md5-32` or `md5-64` and the first `:`, `/` or `\`, another number after `md5-`, and a value out of range leave no method, so `dgrpctl` refuses them with status 1. Text directly after a number of `:B`, `/N` or `\N` is still ignored (`md5-32/4x` is `md5-32/4`). `md5`, `md5-32`, `md5-64` and the forms with `:B`, `/N` and `\N` work as before. A name such as `md5x/4`, which `readergrouphash` in diablo.config took for `md5-32/4`, is now refused there too. Test: `TestDgrpctlUnknownOption`.
+
+### D-789 dcancel uses an overview index of a newer version
+`GetOverInfo()` in `util/dcancel.c` (`:1021`; lines at main 6fc1ba428) logs `Incorrect overview version` for an index with a newer version, takes the lock and does not look at the version again: it goes on. `dreaderd/group.c` refuses such an index, before and after the lock.
+Triggering input: `dcancel -r` for a group whose `over.*` file a program with a newer overview format has written. Who: the local admin; no released version writes a newer format than 4 today. Effect: dcancel writes into an index whose layout it does not know, and one that has only a header is cut and made again in the old format. Crash: none. Shown by a test. Effort: S.
+Fixed (this PR): as dreaderd, dcancel leaves such an index as it is, says `<group>: incorrect overview version`, writes the log line and goes on with the next input line. Also an index that is installed while it waits for the lock.
+Tests: `TestDcancelFutureOverviewVersion`, `TestDcancelFutureOverviewVersionAfterLock`.
+
+### D-790 An older .new script stays beside the new one without a word
+`install-portable.sh` (`:841`; lines at main 6fc1ba428) writes `adm/<script>.new` when the installed script differs from the new one. When the installed script is already the new one, an older `<script>.new` of an earlier installation stays, and nothing says so.
+Triggering input: going back to an older release, which puts its script beside the newer one as `.new`, and upgrading again. Who: the local admin. Effect: an admin who then moves the `.new` file over the script, as after a usual upgrade, has the older script again. Crash: none. Effort: S.
+Fixed (this PR): the installer names such a file and says not to move it over the script before looking at both. It does not remove or change it, as it can have the admin's changes. A symbolic link is not read.
+Test: `TestInstallNamesLeftNewScript`.
+
+### D-791 dhisexpire does not say what to do about a left-over dhistory.new
+`HistoryOpen()` (`lib/history.c:297`; lines at main 6fc1ba428) ends with `<file> in fast mode already exists - exiting` when the file for the new history of dhisexpire is there.
+Triggering input: `dhisexpire` while the file for the new history is there: after a run that was interrupted, or, once `dhisexpire -u` has made the old history valid again, after a run without `-a`; also when the history itself is named as the new one. Who: the local admin. Effect: every rebuild stops, and the message does not say what to do. Crash: none. Effort: S.
+Fixed (this PR): the message names the file and says to remove it only if it is not the history being expired, no other dhisexpire runs and no other program writes it. dhisexpire(8) says when the file is left, and that after a run without `-a` the old history needs `-u` before it is rebuilt again.
+Tests: `TestDhisexpireNewHistoryLeft`, `TestDhisexpireNoteWithoutA`.
 
 ### D-792 Empty patterns in a LIST wildmat take memory that is not used
 `ListPatSet()` (`dreaderd/list.c:61` at main 6fc1ba428) makes room for one pattern more than the wildmat has commas, and `strtok()` leaves the empty patterns out, so 16 bytes (64-bit system) stay unused for each of them.
@@ -4062,6 +4106,11 @@ Fixed (this PR): `flushExpList()` writes the hashes in blocks with `WriteAll()`,
 Triggering input: one spool disk of several that is full or read-only when an interval begins. Who: nobody on purpose. Effect: no articles for the other disks, and no reading, until the disk is repaired. Crash: none. Effort: S.
 Fixed (this PR): a directory that cannot be made is logged, and the other metaspools are allocated. That line comes for each attempt, so there can be more than one for a connection when two metaspools use the same spool object. `ArticleFile()` tries to make it again for each article, so only an article for that spool object fails: 431, IHAVE 436. No other spool object is chosen. A spool file that cannot be created with `EROFS` gives the same answer; before, the session ended without a reply. A session waits a second at most once in ten seconds for such articles, as the articles for the other disks wait behind it; before, it did for each one. The log lines about the article (`unable to open/create article file`, `Error writing article file`, `spool article header write failed`) come only with that pause. Ten such articles with none stored in between close the connection with 400, as before on a full disk; its text says `cannot write to the spool` now.
 Tests: `TestFeederNoSpoolDirectory`, `TestFeederReadOnlyDiskTryAgain`, `TestFeederNoSpoolNoPause`.
+
+### D-800 Tests wait in vain for a greeting when a name server does not answer
+A test matter. dreaderd looks up the name of a new client before it greets it. On a test machine without a name for 127.0.0.2 in `/etc/hosts` that query goes to the real name server, and the test can time out when the lookup takes longer than the 5 s that it waits for the greeting (`nulLineConn.line()` in `tests/e2e/deeprev_nul_cmdline_test.go`).
+On our Debian machines, with two name servers, one lost answer took about 5 s: the resolver waited that long before it asked the second server. Seen as `greeting from 127.0.0.2: ... i/o timeout` in `TestTakethisRefusedFraming` and `TestTakethisLongLineFraming`. Shown on Debian: 16 of 240 tests failed under load, and none of 240 at the same time with the addresses named; each of the 18 missing greetings belongs to a dreaderd whose DNS query was open for about 5 s. On a running site a slow lookup can delay the greeting, or lead to `400 Server too busy` for a client that waits in the queue; see D-700.
+Fixed (this PR): `tests/e2e/README.md` says to name the addresses in `/etc/hosts`, as the CI jobs do. No change in dreaderd.
 
 ### D-698 dsyncgroups takes back article numbers that were given out while it ran
 `dsyncgroups` reads the local groups first, then the lists of the remote host, and then writes. NE and NX were written with the numbers of the first step (`util/dsyncgroups.c:993` and `:1001` at main d89f4fc52), also with `-NX` and `-XX`, which only go up. Articles that came in meanwhile were hidden from readers for a while, or their numbers were given out twice. A group that was removed meanwhile was made again with a part of its fields.
