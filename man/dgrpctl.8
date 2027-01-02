@@ -148,8 +148,11 @@ shown as that method makes them.
 \fBmd5\fR, \fBmd5\-32\fR and \fBmd5\-64\fR may be given without directory levels.
 An unknown name, such as \fBmd5\-128\fR or \fBmd5x\fR, and a value out of range are
 refused with exit status 1, and nothing is listed.
-Text directly after a number of :B, /N or \eN may be ignored:
-\fBmd5\-32/4x\fR is taken as \fBmd5\-32/4\fR.
+After the name may come \fB:B\fR and then up to 10 levels, all \fB/N\fR or all \fB\eN\fR.
+Text after a number, such as \fBmd5\-32/4x\fR, and another order, such as
+\fBmd5/4:20/8\fR, are refused too.
+With such a value of \fBreadergrouphash\fR in \fBdiablo.config\fR the
+programs do not start.
 For example:
 .in +0.5i
 .nf
