@@ -1943,7 +1943,10 @@ hierSamePath(const char *a, const char *b, int *err)
  * blocked RewriteData()'s open() (on main too).  At the top (top) by
  * lstat(): no link, as for the scan there; below it by stat(), so a link to
  * a regular file is read and replaced by the rewrite, as on main.  Else 0,
- * with the first other one in bad.
+ * with the first other one in bad.  startNo is the group's first article
+ * before the expiry of this run.  The names of the first new file, which
+ * RewriteData() also removes when 'e' was raised (D-758), can lie below
+ * and are not looked at.
  */
 static int
 dataRegular(const Group *group, const char *dirPath, artno_t startNo,
@@ -4573,8 +4576,22 @@ RewriteData(Group *group, int fd, OverHead *oh, const char *dirPath, int oldData
      */
     {
 	artno_t artNo;
-	for (artNo = (startNo & ~(oldDataEntries-1));artNo <= endNo;
-						artNo += oldDataEntries) {
+	/* the old file of the oldest article left */
+	artno_t oldFirst = startNo & ~(oldDataEntries-1);
+	/*
+	 * When 'e' was raised, the first new file can start below
+	 * oldFirst.  An old .gz file on that name would stay beside the new
+	 * data. file, and -z would fail on it (D-758): remove that one too.
+	 * It ends below oldFirst, so its articles are expired.  The other
+	 * old files below oldFirst have no name of a new file, and the scan
+	 * of the data. files removes them as stale.
+	 */
+	artno_t newFirst = startNo & ~(newDataEntries-1);
+
+	for (artNo = (newFirst < oldFirst) ? newFirst : oldFirst;
+		artNo <= endNo;
+		artNo = (artNo < oldFirst) ? oldFirst :
+					artNo + oldDataEntries) {
 	    char path1[PATH_MAX];
 	    snprintf(path1, sizeof(path1), "%s/%s", dirPath,
 					GFName(group->gr_GroupName,

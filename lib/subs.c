@@ -134,11 +134,12 @@ DateUnfold(char *d, int dsize, const char *s, int n, int more)
 	--n;
     if (n <= 0)
 	return(2);
-    if (n >= dsize - len - 1) {
+    if (len + (len > 0) + n >= dsize) {
 	*d = 0;
 	return(0);
     }
-    d[len++] = ' ';		/* the fold separates two words */
+    if (len > 0)
+	d[len++] = ' ';		/* the fold separates two words */
     memcpy(d + len, s, n);
     d[len + n] = 0;
     return(2);

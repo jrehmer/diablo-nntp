@@ -116,7 +116,7 @@ func TestOverviewToolsRootThenFeed(t *testing.T) {
 			if out, err := runWith(t, s, tc.stdin, nil, tc.prog, tc.arg, tc.arg2); err != nil {
 				t.Errorf("%s: %v\n%s", tc.prog, err, out)
 			}
-			s.Proc = startSiteTCP(t, readerProc(s, s.Addr), s.Addr)
+			startReader(t, s, s.Addr)
 			feedReader(t, s, st, "e2e.test", newArticle(msgID(t), "e2e.test", "the first article", "body"))
 			for _, p := range groupTree(t, s) {
 				fi, err := os.Stat(p)

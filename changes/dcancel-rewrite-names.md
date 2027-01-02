@@ -1,0 +1,1 @@
+- `dcancel -s`, `-a`: the lines printed while the spool files are rewritten name the directory and the file being rewritten. Before, each line had the names of the first one of that spool. With a `reallocint` below 10 minutes the directory named could be one that does not exist; that is corrected in the list printed before the rewrite too.

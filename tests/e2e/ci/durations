@@ -211,6 +211,7 @@ TestDcancelReaderManyLines 0.10
 TestDcancelReaderNewArticle 1
 TestDcancelReaderNumber 1
 TestDcancelReaderStaleRecord 1
+TestDcancelRewriteNames 0.05
 TestDcancelRewriteStoresLatestRecord 0.34
 TestDcancelEntryGoneMeanwhile 0.30
 TestDcancelFlagTurnedTwice 0.30
@@ -2104,3 +2105,4 @@ TestOverviewToolsNoIndexCreate 0.09
 TestOverviewToolsRootThenFeed 0.08
 TestFeederFoldedDate 0.60
 TestReaderStartControlSocket 0.60
+TestDexpireoverRaisedFileSizeOldGz 0.80

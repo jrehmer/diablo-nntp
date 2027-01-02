@@ -9,6 +9,12 @@ import (
 	"github.com/go-while/nntp-testkit/client"
 )
 
+// ageFoldLimit returns a Date value whose first line is empty and whose two other lines, a comment
+// each and date at the end, are n bytes with one space between them.
+func ageFoldLimit(date string, n int) string {
+	return "\r\n (" + strings.Repeat("x", 499) + ")\r\n (" + strings.Repeat("y", n-504-len(date)) + ")" + date
+}
+
 // TestFeederFoldedDate: feedermaxacceptage and strictdate apply to a Date whose first line
 // alone is no date. Before, only that line was read: strictdate refused a current article and,
 // without it, an old one passed the age limit. A first line that is a date counts alone, as
@@ -38,6 +44,8 @@ func TestFeederFoldedDate(t *testing.T) {
 				{"1023 bytes in one line", fri + strings.Repeat(" ", 993) + now[5:], 235},
 				{"a line too long, year at the limit", fri + strings.Repeat(" ", 1010) + now[5:16] + "\r\n " + now[17:], unreadable},
 				{"lines too long together, year at the limit", fri + "\r\n (" + strings.Repeat("x", 1006) + ")" + now[5:16] + "\r\n " + now[17:], unreadable},
+				{"1023 bytes behind an empty first line", ageFoldLimit(now, 1023), 235},
+				{"1024 bytes behind an empty first line", ageFoldLimit(now, 1024), unreadable},
 				{"after a long comment", "(" + strings.Repeat("x", 46) + ")\r\n " + now, 235},
 				{"old, weekday, day and the rest", old[:4] + "\r\n " + old[5:7] + "\r\n " + old[8:], 437},
 				{"old, after the colon", "\r\n " + old, 437},
