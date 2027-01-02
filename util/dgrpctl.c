@@ -598,9 +598,9 @@ GrpCtlGroupInfo(char *group)
 	    printf("  artNoMismatch (got=%d  wanted=%d)\n", oa.oa_ArtNo,
 			OA_ARTNOSET(nb));
 	}
-	t = (time_t)oa.oa_TimeRcvd;
+	t = (time_t)oa.oa_TimeRcvd;	/* negative: too large for a 32-bit time_t */
 	printf("  Time received: %u = %s", oa.oa_TimeRcvd,
-		ctime_r(&t, tbuf) ? tbuf : "?\n");
+		t >= 0 && ctime_r(&t, tbuf) ? tbuf : "?\n");
     }
     return(NULL);
 }

@@ -88,8 +88,9 @@ func TestReaderCacheableTimeAfter2038(t *testing.T) {
 	hosts := "127.0.0.1\ts1p" + strings.TrimPrefix(spool.Addr(), "127.0.0.1:") + "\tcache=on cacheabletime=864000\n" // 10 days
 	s := NewReaderSite(t, ReaderOptions{Spool: spool, Env: env, Config: map[string]string{"readercache": "on"},
 		Files: map[string]string{"dserver.hosts": hosts}})
-	for range 2 {
-		feedReader(t, s, st, "e2e.test", newArticle(msgID(t), "e2e.test", "arrives in 2040", "body"))
+	ids := []string{msgID(t), msgID(t)}
+	for _, id := range ids {
+		feedReader(t, s, st, "e2e.test", newArticle(id, "e2e.test", "arrives in 2040", "body"))
 	}
 
 	// article 1 when it is too old for the cache, then article 2 when it is not
@@ -99,9 +100,17 @@ func TestReaderCacheableTimeAfter2038(t *testing.T) {
 			t.Fatalf("article %d after %d days: %s", i+1, age, d)
 		}
 	}
-	testkit.WaitFor(t, 10*time.Second, "article 2 in the cache", func() bool { return cacheFiles(t, s) > 0 })
-	if n := cacheFiles(t, s); n != 1 {
-		t.Errorf("%d files in the cache, want only article 2", n)
+	cached := func(id string) bool {
+		for path := range cacheDirState(t, s).files {
+			if b, err := os.ReadFile(path); err == nil && strings.Contains(string(b), id) {
+				return true
+			}
+		}
+		return false
+	}
+	testkit.WaitFor(t, 10*time.Second, "article 2 in the cache", func() bool { return cached(ids[1]) })
+	if cached(ids[0]) {
+		t.Errorf("article 1 is in the cache, 11 days after its arrival")
 	}
 }
 
@@ -159,13 +168,20 @@ func TestOverviewToolsArrivalAfter2038(t *testing.T) {
 	o.PutUint32(b[p+56:], arrival+1) // oa_TimeRcvd
 	writeOver(t, index, b)
 
+	date := " 2038\n"
+	if dreaderdTime32(t) {
+		date = " = ?\n" // no such date in a 32-bit time_t
+	}
 	for _, c := range []struct{ name, arg1, arg2, want string }{
 		{"dreadover", "-v", "e2e.test:1", "\treceived=2147483648\t"},
 		{"dreadover", "-v", "e2e.test:2", "\t(trackonly)\treceived=2147483649\t"},
 		{"dgrpctl", "groupinfo", "e2e.test", "Time received: 2147483648 = "},
 	} {
-		if out := s.Run(t, c.name, c.arg1, c.arg2); !strings.Contains(out, c.want) {
+		out := s.Run(t, c.name, c.arg1, c.arg2)
+		if _, after, ok := strings.Cut(out, c.want); !ok {
 			t.Errorf("%s %s %s: no %q in %q", c.name, c.arg1, c.arg2, c.want, out)
+		} else if c.name == "dgrpctl" && !strings.HasSuffix(c.want+after, date) {
+			t.Errorf("dgrpctl groupinfo: the arrival time does not end with %q: %q", date, after)
 		}
 	}
 
