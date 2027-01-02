@@ -107,13 +107,18 @@ func TestDgrpctlExitStatus(t *testing.T) {
 	run(0, ">> masscancel: invalid message-id: ", "\n", "masscancel", "e2e.new")
 	run(1, ">> masscancel: invalid message-id: no-brackets", "no-brackets\n", "masscancel", "e2e.new")
 
-	// masscancel has made the over file; now it cannot be read as one
+	// masscancel writes the header of an empty over file; then it cannot be read as one
 	out := s.Run(t, "dgrpctl", "groupinfo", "e2e.new")
 	_, over, ok := strings.Cut(out, "overfile=")
 	if !ok {
 		t.Fatalf("no overfile= line:\n%s", out)
 	}
 	over, _, _ = strings.Cut(over, "\n")
+	if err := os.MkdirAll(filepath.Dir(over), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeOver(t, over, nil)
+	run(0, "", "", "masscancel", "e2e.new")
 	good, err := os.ReadFile(over)
 	if err != nil {
 		t.Fatal(err)
