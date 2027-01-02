@@ -1,0 +1,2 @@
+- `diablo` asks the kernel for a queue of 65535 new connections instead of 10, as `dreaderd` does, and the kernel cuts that to its own limit (D-687). Before, when many peers connected at the same moment, for example after a restart, some of them could start a second or more late.
+- A `dicmd pause` that still waits for sessions or a dumphist to end no longer hangs when a `dicmd go` ends the pause (D-754). It prints `400 Ended by go before it was complete` and exits with 1. A script that works on the history must go on only when `dicmd pause` exits with 0.

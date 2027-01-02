@@ -85,6 +85,14 @@ typedef struct PathScan {
 #define RET_PAUSE	2
 #define RET_LOCK	3
 
+/*
+ * Listen backlog of the NNTP port, as READER_LISTEN_BACKLOG in
+ * dreaderd/main.c: the kernel cuts it to its own limit.  Past the backlog
+ * a new connection can be dropped, and the peer tries again a second or
+ * more later.
+ */
+#define FEEDER_LISTEN_BACKLOG	65535
+
 #define REJMSGSIZE	1024
 
 #define MINARTSIZE      80   /* Reject articles smaller than this. This is a conservative estimate */
@@ -967,7 +975,7 @@ DiabloServer(int lfd)
 #endif
     }
 
-    if (listen(lfd, 10) < 0) {
+    if (listen(lfd, FEEDER_LISTEN_BACKLOG) < 0) {
 	StartFailed("listen: %s", strerror(errno));
     }
     FD_SET(lfd, &RFds);
@@ -5817,8 +5825,25 @@ DoCommand(int ufd)
 			ReadOnlyMode = 0;
 		    }
 
-		    if (PausedCount)
-			--PausedCount;
+		    /*
+		     * A pause that still waits for sessions or a dumphist
+		     * to end is over too.  Without the "." line dicmd exits
+		     * with 1, so a script does not take it for a pause that
+		     * is in place (D-754).
+		     */
+		    if (PausedCount && --PausedCount == 0) {
+			Retain *ret;
+
+			for (ret = ReBase; ret != NULL; ret = ret->re_Next) {
+			    if (ret->re_What == RET_PAUSE && ret->re_Fo) {
+				fprintf(ret->re_Fo,
+				    "400 Ended by go before it was complete\n");
+				fclose(ret->re_Fo);
+				ret->re_Fo = NULL;
+			    }
+			}
+			FinishRetain(RET_PAUSE);	/* close and free them */
+		    }
 
 		    if (ReadOnlyMode && !PausedCount)
 			ReadOnlyMode = 0;

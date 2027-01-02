@@ -611,7 +611,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-684](#d-684-over-and-hdr-can-answer-423-for-a-range-of-more-than-10000-numbers-with-use_over_madvise) | Low | OVER and HDR can answer 423 for a range of more than 10000 numbers with USE_OVER_MADVISE | fixed (this PR) |
 | [D-685](#d-685-the-reservation-of-a-refused-article-is-released-twice) | Low | The reservation of a refused article is released twice | open |
 | [D-686](#d-686-a-comment-in-forkpipe-names-an-old-default-of-freebsd) | Low | A comment in ForkPipe() names an old default of FreeBSD | fixed (this PR) |
-| [D-687](#d-687-diablo-asks-for-a-queue-of-only-10-new-connections) | Low | diablo asks for a queue of only 10 new connections | open |
+| [D-687](#d-687-diablo-asks-for-a-queue-of-only-10-new-connections) | Low | diablo asks for a queue of only 10 new connections | fixed (this PR) |
 | [D-688](#d-688-the-sample-and-a-man-page-name-old-values-for-hsize-and-hiscachesize) | Low | The sample and a man page name old values for hsize and hiscachesize | fixed (this PR) |
 | [D-689](#d-689-the-ratio-column-of-feeder-stats-is-empty-or-wrong-for-many-peers) | Low | The ratio column of feeder-stats is empty or wrong for many peers | fixed (this PR) |
 | [D-690](#d-690-the-overview-writer-expires-a-quiet-group-late-while-other-groups-have-a-backlog) | Low | The overview writer expires a quiet group late while other groups have a backlog | fixed (this PR) |
@@ -630,7 +630,7 @@ advisory), #45 with its tests in #56, #53 to #55, #57 to #61, #63 to #65.
 | [D-752](#d-752-dexpirecache--f-removes-nothing-on-a-freebsd-disk-that-is-more-than-full) | Medium | dexpirecache -f removes nothing on a FreeBSD disk that is more than full | fixed (this PR) |
 | [D-697](#d-697-with-hsize-512m-on-linux-dhisexpire-and-diload--f-always-fail) | Medium | With hsize 512m on Linux dhisexpire and diload -f always fail | fixed (this PR) |
 | [D-703](#d-703-diablo-stands-still-while-the-dumphist-program-runs) | Medium | diablo stands still while the dumphist program runs | fixed (this PR) |
-| [D-754](#d-754-a-pause-that-still-waits-gets-no-reply-after-a-go) | Low | A pause that still waits gets no reply after a go | open |
+| [D-754](#d-754-a-pause-that-still-waits-gets-no-reply-after-a-go) | Low | A pause that still waits gets no reply after a go | fixed (this PR) |
 | [D-753](#d-753-dhisexpire-takes-a-page-that-cannot-be-read-for-the-end-of-the-history) | Medium | dhisexpire takes a page that cannot be read for the end of the history | fixed (this PR) |
 | [D-755](#d-755-dexpire-removes-almost-the-whole-spool-on-zfs) | Medium | dexpire removes almost the whole spool on ZFS | fixed (this PR) |
 | [D-756](#d-756-with-several-zfs-datasets-in-one-pool-dexpire-can-remove-more-than-needed) | Low | With several ZFS datasets in one pool dexpire can remove more than needed | fixed (this PR) |
@@ -3720,7 +3720,8 @@ Fixed (this PR): the comment names both defaults, 8 KiB up to 14.5 and 64 KiB si
 ### D-687 diablo asks for a queue of only 10 new connections
 diablo calls `listen()` for its NNTP port with 10 (`util/diablo.c:939`; lines at main 55c74b8a). This is the number of new connections that the kernel is asked to keep until diablo accepts them. dreaderd asks for 65535 since #276 (`READER_LISTEN_BACKLOG`, `dreaderd/main.c:97`), and the kernel cuts that to its own limit.
 Triggering input: clearly more than 10 connections that arrive before diablo accepts them, for example when many peers connect again after a restart. Who: the peers of a feeder with many connections. Effect: some connections start late. On Linux the kernel drops the first packet, and the peer sends it again after 1 s, then after 3 s. What other systems do was not checked. No article is lost. Crash: none. 7.0-REL has the same line. By reading, not run for diablo; for dreaderd the wait of 1 s was seen in the tests on Alpine Linux before #276. Noted by go-while/cc-1 beside #276. Effort: S.
-Plan: ask for the same number as dreaderd. Test: as `TestReaderListenBacklog`, with diablo in place of dreaderd.
+Fixed (this PR): diablo asks for 65535 too (`FEEDER_LISTEN_BACKLOG`). The control socket of `dicmd` keeps its 200.
+Test: `TestFeederListenBacklog` (`tests/e2e/feeder_listen_test.go`).
 
 ### D-688 The sample and a man page name old values for hsize and hiscachesize
 Three places are out of date (lines at main 55c74b8a):
@@ -3849,7 +3850,8 @@ Tests: `TestDicmdDumphistBackground`, `TestDicmdDumphistPause` (`tests/e2e/dicmd
 
 ### D-754 A pause that still waits gets no reply after a go
 `dicmd pause` gets its reply when all sessions, and since D-703 a running dumphist, have ended. When somebody gives `dicmd go` before that, the pause counter is 0 then, and `FinishRetain()` (`util/diablo.c`, main loop) is not called for it: that `dicmd pause` waits until the next pause, readonly or exit. Triggering input: `pause`, then `go` while a session or a dumphist still ends. Who: the admin. Effect: a dicmd that hangs; the feeder goes on. Crash: none. The same before D-703. Found in the review of #780, by reading. Effort: S.
-Plan: end the waiting replies of a pause when `go` brings the counter to 0.
+Fixed (this PR): when `go` brings the counter to 0, a `dicmd pause` that still waits gets "400 Ended by go before it was complete" and exits with 1, so that a script does not go on as if the feeder were paused. With two pauses and one `go` the counter is 1, and both wait on.
+Test: `TestDicmdGoEndsWaitingPause` (`tests/e2e/dicmd_test.go`).
 
 ### D-753 dhisexpire takes a page that cannot be read for the end of the history
 Before a page that cannot be read, `read()` gives the bytes in front of it, and only the next one gives the error. The read loop of `DoExpire()` (`util/dhisexpire.c:562` at main d89f4fc52) begins each read at a record. When the bad page begins inside a record, the read that begins at this record gives less than one, and that counted as the end of the file. D-85 stopped this only for an error at the start of a read. The scan of dexpire (`util/dexpire.c:1425`) ended at a read error without a word. When the read after the short one worked, dexpire and `dspoolrefeed` (`util/dspoolrefeed.c:162`) went on inside the record and read every later one from the wrong place.

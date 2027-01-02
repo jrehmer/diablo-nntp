@@ -27,7 +27,11 @@ reads command lines from standard input and sends each one.
 The exit status is 0 when diablo ended its reply with a line holding a
 single dot, 1 otherwise (no reply, or a command such as
 .B feednotify
-that sends no dot).
+that sends no dot).  It is also 1 for a
+.B pause
+that a
+.B go
+ended before it was complete.
 .PP
 The following commands are available:
 .PP
@@ -65,6 +69,15 @@ the effect of closing all diablo server references
 to the history file for the duration of the pause, allowing programs such
 as the weekly history cleaning run to freely operate on the history file.
 Diablo refuses connections with a 502 error when paused.
+If a
+.B go
+brings the counter back to zero before the pause is complete, the reply is
+"400 Ended by go before it was complete" and
+.B dicmd
+exits with 1: the server is not paused.  A script that works on the history
+must go on only when
+.B dicmd pause
+exits with 0.
 .PP
 .B go
 \- asks diablo to decrement its pause counter.  When the counter reaches
