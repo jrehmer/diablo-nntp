@@ -854,10 +854,11 @@ func countOver(t *testing.T, s *Site, group, id string) int {
 }
 
 // TestReaderOverviewCrosspostWriteFails (D-783): a crosspost to five groups; the data files of the
-// second and the fourth cannot be opened. Three offers: one 400 each. With own numbers the first
-// group keeps what was written, and gets it again with each offer; the groups from the second on
-// have no record and get their numbers back. In xref slave mode the third and the fifth have it
-// from the first offer on, once. After the repair one offer writes it where it is missing.
+// second and the fourth cannot be opened. Three offers: one 400 each. With own numbers no group has
+// the article: the record in the first is taken back, the others are not written, and all numbers go
+// back. Another article then takes the number in the last group, and no Xref names it for the first
+// article. In xref slave mode the groups that can be written have it from the first offer on, once.
+// After the repair one offer writes it where it is missing.
 func TestReaderOverviewCrosspostWriteFails(t *testing.T) {
 	groups := []string{"e2e.a", "e2e.b", "e2e.c", "e2e.d", "e2e.e"}
 	for _, slave := range []bool{false, true} {
@@ -880,7 +881,7 @@ func TestReaderOverviewCrosspostWriteFails(t *testing.T) {
 			for range 3 {
 				offerFails(t, s, "IHAVE", id, art)
 			}
-			want := []int{3, 0, 0, 0, 0}
+			want := make([]int, len(groups))
 			if slave {
 				want = []int{1, 0, 1, 0, 1}
 			}
@@ -888,29 +889,29 @@ func TestReaderOverviewCrosspostWriteFails(t *testing.T) {
 				if slave {
 					wantNE(t, s, g, 2)
 				} else {
-					wantNE(t, s, g, 1+want[i])
+					wantNE(t, s, g, 1)
 				}
 				testkit.WaitFor(t, testkit.Deadline(), g, func() bool { return countOver(t, s, g, id) >= want[i] })
 				if n := countOver(t, s, g, id); n != want[i] {
 					t.Errorf("%s after 3 offers: %d records, want %d", g, n, want[i])
 				}
-				if n := strings.Count(generalLog(s), " - "+id+" "+g+":2"); n != 3-want[i] && !slave {
-					t.Errorf("%s: %d log lines of an article that was not written, want %d", g, n, 3-want[i])
+				if n := strings.Count(generalLog(s), " - "+id+" "+g+":2"); n != 3 && !slave {
+					t.Errorf("%s: %d log lines of an article that is not there, want 3", g, n)
 				}
+			}
+			if !slave {
+				feedReader(t, s, st, "e2e.e", newArticle(msgID(t), "e2e.e", "another", "body"))
+				wantNE(t, s, "e2e.e", 2)
 			}
 			s.Proc.Stop()
 			unblockB()
 			unblockD()
 			startReaderEnv(t, s)
 			feedReader(t, s, st, "e2e.a", art)
-			for i, g := range groups {
-				n := 1
-				if !slave {
-					n = want[i] + 1
-				}
-				testkit.WaitFor(t, testkit.Deadline(), g, func() bool { return countOver(t, s, g, id) >= n })
-				if got := countOver(t, s, g, id); got != n {
-					t.Errorf("%s after the repair: %d records, want %d", g, got, n)
+			for _, g := range groups {
+				testkit.WaitFor(t, testkit.Deadline(), g, func() bool { return countOver(t, s, g, id) > 0 })
+				if got := countOver(t, s, g, id); got != 1 {
+					t.Errorf("%s after the repair: %d records, want 1", g, got)
 				}
 			}
 		})
@@ -961,11 +962,11 @@ func TestControlArticleNotWritten(t *testing.T) {
 }
 
 // TestCancelOverviewIndexFails (D-787): an article in e2e.other and e2e.test, and a cancel for it
-// while the index of e2e.test cannot be read (read) or not be written (pwrite). Each offer gets 400;
-// the copy in e2e.other is cancelled with the first one. The record of the cancel: none in
+// while the index of e2e.test cannot be read (read) or not be written (pwrite). Each offer gets 400,
+// and the control log ends with "processing failed". The copy in e2e.other, whose Xref names the
+// other one, stays until nothing fails any more. The record of the cancel: none in
 // control.cancel, and its number is free again; in xref slave mode one, from the first offer on.
-// After the repair one offer gets 235 and cancels the copy in e2e.test, and control.cancel has one
-// record.
+// After the repair one offer gets 235 and cancels both copies, and control.cancel has one record.
 func TestCancelOverviewIndexFails(t *testing.T) {
 	so := overHeadFailShim(t)
 	for _, tc := range []struct {
@@ -991,13 +992,15 @@ func TestCancelOverviewIndexFails(t *testing.T) {
 			}
 			for i := range 3 {
 				offerFails(t, s, "IHAVE", id, cancel)
-				if n := countOver(t, s, "e2e.other", target); n != 0 {
-					t.Errorf("offer %d: the copy in e2e.other is still there", i+1)
+				if n := countOver(t, s, "e2e.other", target); n != 1 {
+					t.Errorf("offer %d: e2e.other has %d records of the target, want 1", i+1, n)
 				}
 			}
-			if log := s.ReadFile(t, "log/cancel.log"); tc.call == "pwrite" &&
-				!strings.Contains(log, "1 of 2 not done, error writing the overview index") {
-				t.Errorf("the control log does not say that one copy was not cancelled:\n%s", log)
+			why := map[string]string{"read": "1 items found, not done, error in another group",
+				"pwrite": "2 items found, not done, error writing the overview index"}[tc.call]
+			if log := s.ReadFile(t, "log/cancel.log"); strings.Count(log, why) != 3 ||
+				strings.Count(log, ">> processing failed") != 3 {
+				t.Errorf("the control log does not say three times %q and that it failed:\n%s", why, log)
 			}
 			records := 0
 			if tc.slave {
@@ -1014,7 +1017,9 @@ func TestCancelOverviewIndexFails(t *testing.T) {
 				t.Fatalf("e2e.test has %d records of the target before the last offer, want 1", n)
 			}
 			feedReader(t, s, st, "control.cancel", cancel)
-			testkit.WaitFor(t, testkit.Deadline(), "the cancel in e2e.test", func() bool { return countOver(t, s, "e2e.test", target) == 0 })
+			for _, g := range []string{"e2e.test", "e2e.other"} {
+				testkit.WaitFor(t, testkit.Deadline(), "the cancel in "+g, func() bool { return countOver(t, s, g, target) == 0 })
+			}
 			wantNE(t, s, "control.cancel", 2)
 			testkit.WaitFor(t, testkit.Deadline(), "the record of the cancel", func() bool { return countOver(t, s, "control.cancel", id) > 0 })
 			if n := countOver(t, s, "control.cancel", id); n != 1 {
@@ -1022,6 +1027,48 @@ func TestCancelOverviewIndexFails(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCancelDeepCopyAfterError (D-787): a target in e2e.third, where it is the newest article, and
+// 900,001 records deep in e2e.test and e2e.other, more than their share of a cancel's lookup limit:
+// only the Xref of the copy in e2e.third leads there. The index of e2e.other cannot be written: 400,
+// the copy in e2e.test goes, and the one in e2e.third stays, as the next offer needs it. After the
+// repair that offer gets 235, and no copy is left.
+func TestCancelDeepCopyAfterError(t *testing.T) {
+	so := overHeadFailShim(t)
+	s, st := cancelScanBare(t, nil, "e2e.test", "e2e.other")
+	target := msgID(t)
+	feedReader(t, s, st, "e2e.test", newArticle(target, "e2e.test,e2e.other,e2e.third", "target", "body"))
+	waitTop(t, s, 1, "e2e.test", "e2e.other", "e2e.third")
+	fillAbove(t, s, st, cancelScanBigNE, "e2e.test", "e2e.other")
+	index := strings.Fields(s.Run(t, "dgrpctl", "listgrouphashfile", "e2e.other"))[0]
+	s.Proc.Stop()
+	on := filepath.Join(s.Dir, "on")
+	touch(t, on)
+	startReaderEnv(t, s, lockFaultEnv(so), "OVERHEAD_CALL=pwrite", "OVERHEAD_PATH=/"+index, "OVERHEAD_ON="+on)
+	cancel := cancelArticle(t, target, "e2e.third,e2e.test,e2e.other")
+	check := func(when string, want ...bool) {
+		t.Helper()
+		r := s.Reader(t)
+		defer r.Close()
+		for i, g := range []string{"e2e.test", "e2e.other", "e2e.third"} {
+			if got := storedIn(t, r, g, 1); got != want[i] {
+				t.Errorf("%s: the target in %s: %v, want %v", when, g, got, want[i])
+			}
+		}
+		for _, g := range []string{"e2e.test", "e2e.other"} {
+			if !storedIn(t, r, g, cancelScanBigNE+1) {
+				t.Errorf("%s: the newest article of %s is gone", when, g)
+			}
+		}
+	}
+	offerFails(t, s, "IHAVE", headerValue(cancel, "Message-ID"), cancel)
+	check("after the 400", false, true, true)
+	if err := os.Remove(on); err != nil {
+		t.Fatal(err)
+	}
+	feedReader(t, s, st, "e2e.third", cancel)
+	check("after the 235", false, false, false)
 }
 
 // TestCancelAcceptedAsBefore (D-787): cancels that get 235 although not all of their groups can be

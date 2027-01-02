@@ -88,6 +88,7 @@ TestBase64TextNotRejectedAsBinary 0.26
 TestCachedLFSeparator 0.07
 TestCacheFilesPrivate 0.06
 TestCancelAcceptedAsBefore 0.50
+TestCancelDeepCopyAfterError 0.60
 TestCancelLock 1.50
 TestCancelLockEarlyCancel 0.14
 TestCancelLockNoneNoLookup 0.07

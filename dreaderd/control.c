@@ -1636,6 +1636,8 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
     artno_t reserved;	/* the shares of the groups not searched yet */
     CancelGroup *cg;
     CancelXrefs xs;
+    OverInfo *xrefOv = NULL;	/* the copy whose Xref: was loaded */
+    artno_t xrefNo = -1;
     int nAlloc;
     int ng;
     int i;
@@ -1818,7 +1820,7 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 	 * process).  One searched in part that the Xref does not name no
 	 * longer counts as such; the others keep their state.  The groups
 	 * after it are skipped or looked up by number before they are
-	 * scanned.
+	 * scanned.  The copy with that Xref: is itself cancelled last, below.
 	 */
 	loaded = 0;
 	if (xs.xs_N == 0) {
@@ -1827,7 +1829,12 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 	    else
 		cancelXrefFree(conn, &xs);
 	}
-	cancelCopy(ov, artNo, ckey, &count, &executed, &refused, &whyExec, &whyRefused);
+	if (loaded) {
+	    xrefOv = ov;
+	    xrefNo = artNo;
+	} else {
+	    cancelCopy(ov, artNo, ckey, &count, &executed, &refused, &whyExec, &whyRefused);
+	}
 	for (j = 0; loaded && j < i; ++j) {
 	    if (cg[j].cg_Need < 0 || cg[j].cg_Found)
 		continue;
@@ -1840,6 +1847,19 @@ CtlCancel(Connection *conn, Control *ctl, const char **cmd, const char *art, con
 		cg[j].cg_State = CGS_DONE;	/* not here, or not by number */
 	    }
 	}
+    }
+    /*
+     * When a group could not be searched, or a copy not be marked, the cancel
+     * comes again (D-787).  Then the copy whose Xref: has the numbers of the
+     * others stays: without it a copy deep in a big group would not be found.
+     */
+    if (xrefOv != NULL && CancelOverErrors) {
+	++count;
+	if (refused++ == 0)
+	    whyRefused = "not done, error in another group";
+	PutOverInfo(xrefOv);
+    } else if (xrefOv != NULL) {
+	cancelCopy(xrefOv, xrefNo, ckey, &count, &executed, &refused, &whyExec, &whyRefused);
     }
     for (i = 0; i < ng; ++i) {
 	if (cg[i].cg_State == CGS_PART && partly++ == 0)
@@ -1875,7 +1895,7 @@ scanned:
      * So is one for which the overview index of a group could not be used
      * (CancelOverErrors): the target may be in that group.  The feed answers
      * such a cancel with 400, and it is offered again (D-787); a Supersedes
-     * is not run again.
+     * is not run again.  The control log ends with "processing failed".
      */
 
     if (count == 0) {
@@ -1921,7 +1941,7 @@ scanned:
 	fprintf(ctl->ct_LogFo, ">> control %s, %d items found, %s\n",
 	    kind, count, why);
     }
-    return(NULL);
+    return(CancelOverErrors ? "an overview index cannot be used\n" : NULL);
 }
 
 /*

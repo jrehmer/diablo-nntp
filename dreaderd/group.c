@@ -102,6 +102,7 @@ Prototype const OverArt *GetOverArt(OverInfo *ov, artno_t artNo, off_t *ppos);
 int AssignArticleNo(Connection *conn, ArtNumAss **pan, const char *group, const char *xref, int approved, const char *art, int artLen, const char *msgid);
 static int ArtNumAssigned(const ArtNumAss *an, const char *group);
 static void ReturnArticleNo(const ArtNumAss *an, const char *group);
+static void TakeBackOverview(Connection *conn, const ArtNumAss *an, const char *group, const char *msgid);
 static int OverNameTooLong(const char *group, int gftype, artno_t artBase, int iter);
 static void SkipLongGroup(Connection *conn, const char *group, char *logbuf);
 static void NoOverIndex(Connection *conn, const char *group, const char *msgid, char *logbuf);
@@ -794,8 +795,9 @@ NNFeedOverview(Connection *conn)
 	 *
 	 * err is the result of the whole article.  Once it is set, and the
 	 * numbers are our own, no further record is written and its number is
-	 * given back (D-783): the article is answered 400 and offered again,
-	 * and each offer would write it again.
+	 * given back, and the records written before are taken back (D-783):
+	 * the article is answered 400 and offered again, and each offer would
+	 * write it again.
 	 */
 
 	err = 0;
@@ -844,7 +846,7 @@ NNFeedOverview(Connection *conn)
 	 * index of a group it names cannot be used, it is answered 400 and
 	 * comes again (D-787), and a record written first would be there once
 	 * more with each offer.  It is carried out also when its own record
-	 * cannot be written: a second run finds nothing left to cancel.
+	 * cannot be written: a second run does no harm.
 	 */
 	if (cancel && !large) {
 	    FeedControl(conn, control, newsgroups, msgid, art, artLen);
@@ -921,6 +923,8 @@ NNFeedOverview(Connection *conn)
 	    }
 	    if (r != 0)
 		ReturnArticleNo(ANABase, group);
+	    if (r == 1 && !err && !slave)
+		TakeBackOverview(conn, ANABase, group, msgid);
 	    if (r == OVER_SKIPPED_LONG)
 		++skipped;
 	    else
@@ -1416,6 +1420,41 @@ ReturnArticleNo(const ArtNumAss *an, const char *group)
     }
     snprintf(buf, sizeof(buf), "%010lld", artEnd - 1);
     KPDBWrite(KDBActive, name, "NE", buf, KP_UNLOCK);
+}
+
+/*
+ * TakeBackOverview() - D-783: the article msgid could not be written in
+ *			group (its pointer in the list an).  Cancel its records
+ *			in the groups written before, and give their numbers
+ *			back: the article comes again, and would be there
+ *			twice, and the Xref of these records names numbers
+ *			that other articles get now.  AssignArticleNo() puts
+ *			each group in front of the list, so they are the ones
+ *			behind group in it.  A record that cannot be marked
+ *			stays, with the reason in the log.
+ */
+static void
+TakeBackOverview(Connection *conn, const ArtNumAss *an, const char *group, const char *msgid)
+{
+    while (an != NULL && an->an_GroupName != group)
+	an = an->an_Next;
+    while (an != NULL && (an = an->an_Next) != NULL) {
+	char name[MAXGNAME + 1];	/* an_GroupName is not terminated */
+	char logbuf[1024];
+	OverInfo *ov;
+
+	snprintf(name, sizeof(name), "%.*s", an->an_GroupLen, an->an_GroupName);
+	if ((ov = OpenOverInfo(name, 0)) == NULL)
+	    continue;
+	if (CancelOverArt(ov, an->an_ArtNo)) {
+	    ReturnArticleNo(an, an->an_GroupName);
+	    snprintf(logbuf, sizeof(logbuf), "%s %s:%lld taken back", msgid, name, an->an_ArtNo);
+	    LogCmd(conn, '-', logbuf);
+	    if (DRIncomingLogPat != NULL)
+		LogIncoming("%s - %s%s", conn->co_Auth.dr_Host, "", logbuf);
+	}
+	PutOverInfo(ov);
+    }
 }
 
 /*
