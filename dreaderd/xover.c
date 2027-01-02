@@ -396,13 +396,8 @@ NNStartListOverview(Connection *conn, const char *hdr, const char *ran, const ch
 	return;
     }
 
-    if (ran == NULL || ran[0] != '<') {
-	if (conn->co_GroupName == NULL) {
-	    MBLogPrintf(conn, &conn->co_TMBuf, "412 Not in a newsgroup\r\n");
-	    NNCommand(conn);
-	    return;
-	}
-    }
+    if ((ran == NULL || ran[0] != '<') && NoGroupReply(conn))
+	return;
 
     /* the numbers to list: without a range the current article */
     if (ran == NULL) {
